@@ -502,6 +502,13 @@ fn apply_both_cold(
             event.kind.as_str(),
             event.seq
         );
+        assert_eq!(
+            overlay_cold.bot_workspace_dir_reservations,
+            direct_cold.bot_workspace_dir_reservations,
+            "ColdDelta BotWorkspaceDirReservations differs after {} at {}",
+            event.kind.as_str(),
+            event.seq
+        );
     } else {
         let delta = overlay.clone().into_delta();
         assert_state_eq_ignoring_ephemeral_with_message(
@@ -1309,7 +1316,7 @@ fn entities_created_and_deleted_in_one_batch_match_at_every_prefix() {
     let base = ReplayState::from_snapshot(base.hot().clone(), snapshot);
     let mut direct = base.clone();
     let mut overlay = OverlayState::new(base.hot());
-    let mut cold = ColdStore::complete();
+    let mut cold = ColdStore::from_snapshot(base.cold_snapshot(), ReadSet::all());
     let events = [
         event(
             EventKind::ComputerCreated,

@@ -9,16 +9,22 @@ use neha::record::{
     Author, BotAccess, BotAccessChanged, BotCreated, BotDeleted, BotMoved, BotRenamed, BotUpdated,
     ComputerSharing, Event, FULL_ACCESS_CONSENT_VERSION,
 };
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashSet};
 
 use super::RunScope;
 
 use super::*;
 
 /// Creates a Bot on an existing Computer.
-pub(super) fn apply_created<S>(state: &mut S, event: &Event, data: BotCreated) -> Result<(), String>
+pub(super) fn apply_created<S, C>(
+    state: &mut S,
+    cold: &mut C,
+    event: &Event,
+    data: BotCreated,
+) -> Result<(), String>
 where
     S: StateAccess,
+    C: ColdAccess,
 {
     let computer = state
         .computer(&data.computer)
@@ -39,14 +45,15 @@ where
         .workspace_dir
         .as_deref()
         .map_or_else(|| data.bot.to_string(), str::to_owned)
-        .to_ascii_lowercase();
+        .to_lowercase();
     // A valid write path never creates two Bots in one folder on the same
     // Computer. Replayed events from older writers could not do it either,
     // because the flat reservation was global before per-Computer folders
     // existed; refusing it here keeps an imported or malformed event from
-    // creating an unrecoverable shared folder.
-    if used_workspace_dirs_for_computer(state, data.computer).contains(&used_workspace_dir)
-        && folder_owner_for_computer(state, data.computer, &used_workspace_dir) != Some(data.bot)
+    // creating an unrecoverable shared folder. The stored row keeps the full
+    // Unicode lowercase folder name, matching the folder derivation.
+    if let Some(owner) = cold.bot_workspace_dir_reservation(data.computer, &used_workspace_dir)
+        && owner != Some(data.bot)
     {
         return Err("a Bot's folder must be free on its Computer".to_owned());
     }
@@ -85,34 +92,24 @@ where
             usage: Default::default(),
         },
     );
-    let mut used_workspace_dirs = state.used_bot_workspace_dirs();
-    used_workspace_dirs.insert(used_workspace_dir.clone());
-    state.set_used_bot_workspace_dirs(used_workspace_dirs);
-    let mut by_computer = state.used_bot_workspace_dirs_by_computer();
-    by_computer
-        .entry(data.computer)
-        .or_default()
-        .insert(used_workspace_dir.clone());
-    state.set_used_bot_workspace_dirs_by_computer(by_computer);
-    let mut owners = state.used_bot_workspace_dir_owners_by_computer();
-    owners
-        .entry(data.computer)
-        .or_default()
-        .insert(used_workspace_dir, data.bot);
-    state.set_used_bot_workspace_dir_owners_by_computer(owners);
+    cold.reserve_bot_workspace_dir(data.computer, used_workspace_dir, Some(data.bot), false);
     state.remove_screen_moved_from(&data.bot);
     Ok(())
 }
 
 /// Moves a Bot to another Computer and remembers the screen it left.
-pub(super) fn apply_moved<S: StateAccess>(state: &mut S, data: BotMoved) -> Result<(), String> {
+pub(super) fn apply_moved<S, C>(state: &mut S, cold: &mut C, data: BotMoved) -> Result<(), String>
+where
+    S: StateAccess,
+    C: ColdAccess,
+{
     let Some(current) = state.bot(&data.bot) else {
         return Err("a moved Bot must exist".to_owned());
     };
     if current.computer != data.from {
         return Err("a move starts from the Bot's Computer".to_owned());
     }
-    let folder = current.effective_workspace_dir().to_ascii_lowercase();
+    let folder = current.effective_workspace_dir().to_lowercase();
     let target = state
         .computer(&data.to)
         .ok_or("a move goes to an existing Computer")?;
@@ -152,35 +149,25 @@ pub(super) fn apply_moved<S: StateAccess>(state: &mut S, data: BotMoved) -> Resu
     // the screen the Bot left.
     state.insert_screen_moved_from(data.bot, data.from);
     // The Bot keeps its folder name, so the target Computer now reserves it.
-    let mut used_workspace_dirs = state.used_bot_workspace_dirs();
-    used_workspace_dirs.insert(folder.clone());
-    state.set_used_bot_workspace_dirs(used_workspace_dirs);
-    let mut by_computer = state.used_bot_workspace_dirs_by_computer();
-    // Keep the source reservation too. New writers already recorded it at
+    // Keep the source reservation too: new writers already recorded it at
     // creation, but an N-1 move event may be the first proof of a former
-    // Computer that the old writer never added to the per-Computer marker.
-    by_computer
-        .entry(data.from)
-        .or_default()
-        .insert(folder.clone());
-    by_computer
-        .entry(data.to)
-        .or_default()
-        .insert(folder.clone());
-    state.set_used_bot_workspace_dirs_by_computer(by_computer);
-    let mut owners = state.used_bot_workspace_dir_owners_by_computer();
-    owners
-        .entry(data.from)
-        .or_default()
-        .entry(folder.clone())
-        .or_insert(data.bot);
-    owners.entry(data.to).or_default().insert(folder, data.bot);
-    state.set_used_bot_workspace_dir_owners_by_computer(owners);
+    // Computer the old writer never added to the per-Computer marker. A
+    // `preserve_existing` write keeps the stored source owner or tombstone.
+    cold.reserve_bot_workspace_dir(data.from, folder.clone(), Some(data.bot), true);
+    cold.reserve_bot_workspace_dir(data.to, folder, Some(data.bot), false);
     Ok(())
 }
 
 /// Applies a Bot's access, grants, Model, and thinking settings.
-pub(super) fn apply_updated<S: StateAccess>(state: &mut S, data: BotUpdated) -> Result<(), String> {
+pub(super) fn apply_updated<S, C>(
+    state: &mut S,
+    cold: &mut C,
+    data: BotUpdated,
+) -> Result<(), String>
+where
+    S: StateAccess,
+    C: ColdAccess,
+{
     let model_name = data
         .model
         .and_then(|model| state.model(&model))
@@ -264,22 +251,13 @@ pub(super) fn apply_updated<S: StateAccess>(state: &mut S, data: BotUpdated) -> 
         bot.description = Some(description);
     }
     // A Bot hydrated from a record written before per-Computer tracking still
-    // reserves its folder on its Home Computer after any update.
+    // reserves its folder on its Home Computer after any update; an existing
+    // reservation or tombstone stays untouched.
     let (home, folder) = state
         .bot(&data.bot)
-        .map(|view| {
-            (
-                view.computer,
-                view.effective_workspace_dir().to_ascii_lowercase(),
-            )
-        })
+        .map(|view| (view.computer, view.effective_workspace_dir().to_lowercase()))
         .ok_or("an updated Bot must exist")?;
-    let mut by_computer = state.used_bot_workspace_dirs_by_computer();
-    by_computer.entry(home).or_default().insert(folder.clone());
-    state.set_used_bot_workspace_dirs_by_computer(by_computer);
-    let mut used_workspace_dirs = state.used_bot_workspace_dirs();
-    used_workspace_dirs.insert(folder);
-    state.set_used_bot_workspace_dirs(used_workspace_dirs);
+    cold.reserve_bot_workspace_dir(home, folder, Some(data.bot), true);
     Ok(())
 }
 
@@ -337,10 +315,7 @@ where
         return Err("only a Bot's owner deletes it".to_owned());
     }
     let name = bot.name.clone();
-    let (home, folder) = (
-        bot.computer,
-        bot.effective_workspace_dir().to_ascii_lowercase(),
-    );
+    let (home, folder) = (bot.computer, bot.effective_workspace_dir().to_lowercase());
     let chats = state
         .chats_entries()
         .filter(|(_, chat)| chat.bot == data.bot)
@@ -499,50 +474,14 @@ where
     // the record, so the Space does not offer another one; the resolver can
     // still choose another Bot the User already owns.
     state.retain_primary_bots(|_, bot| *bot != data.bot);
-    // The deleted Bot's folder name stays in `used_bot_workspace_dirs`: the
+    // The deleted Bot's folder name stays reserved on its Home Computer: the
     // directory may still hold its files, so no later Bot may inherit it.
-    {
-        let mut by_computer = state.used_bot_workspace_dirs_by_computer();
-        by_computer.entry(home).or_default().insert(folder.clone());
-        state.set_used_bot_workspace_dirs_by_computer(by_computer);
-        let mut owners = state.used_bot_workspace_dir_owners_by_computer();
-        owners
-            .entry(home)
-            .or_default()
-            .insert(folder.clone(), data.bot);
-        state.set_used_bot_workspace_dir_owners_by_computer(owners);
-        let mut used_workspace_dirs = state.used_bot_workspace_dirs();
-        used_workspace_dirs.insert(folder);
-        state.set_used_bot_workspace_dirs(used_workspace_dirs);
-    }
+    cold.reserve_bot_workspace_dir(home, folder, Some(data.bot), false);
     state.remove_bot(&data.bot);
     Ok(())
 }
 
 impl State {
-    /// Returns every folder name reserved in one Computer's Workspace.
-    ///
-    /// The answer combines the recorded per-Computer tombstones, the folders
-    /// its live Bots hold, and — for a record written before per-Computer
-    /// tracking — the flat Space-wide names that no per-Computer map claims.
-    /// Those legacy names are conservative reservations on every Computer; a
-    /// name already claimed by any Computer's map belongs only to that
-    /// Computer, so two Computers can still hold same-named Bots.
-    #[must_use]
-    pub fn used_bot_workspace_dirs_for_computer(&self, computer: Id) -> BTreeSet<String> {
-        used_workspace_dirs_for_computer(self, computer)
-    }
-
-    /// Returns the Bot that last reserved one folder on one Computer.
-    ///
-    /// A live Bot using the folder always owns it; otherwise the recorded
-    /// owner (which may be a moved or deleted Bot) answers. Absent for a
-    /// legacy reservation whose owner was never recorded.
-    #[must_use]
-    pub fn workspace_folder_owner(&self, computer: Id, folder: &str) -> Option<Id> {
-        folder_owner_for_computer(self, computer, folder)
-    }
-
     /// Returns a Bot the User owns.
     #[must_use]
     pub fn owned_bot(&self, bot: Id, owner: Id) -> Option<&BotView> {
@@ -633,85 +572,4 @@ impl State {
             .get(&run)
             .is_some_and(|run| run.status.is_active())
     }
-}
-
-impl State {
-    /// Conservatively reserves every legacy flat folder name on every
-    /// Computer that already exists in this Space.
-    ///
-    /// Pre-per-Computer records only carried a global folder set. A Bot that
-    /// once lived on one Computer and was moved to another leaves files on
-    /// the former Computer, but hydration only knows the Bot's current
-    /// Computer. Once per-Computer names became legal, treating the flat name
-    /// as claimed only by the current Computer would let a new Bot reuse the
-    /// moved Bot's old folder. Expanding the legacy names over the existing
-    /// Computers preserves that history. Computers created later could not
-    /// have held the old files, so they stay free.
-    ///
-    /// When exactly one live Bot uses a folder name, it owns the expanded
-    /// reservation: a legacy record could not have two live Bots with the
-    /// same folder, and the same Bot may return to its former folder. Names
-    /// with no unique live owner keep no owner and stay closed to every Bot.
-    pub fn reserve_legacy_bot_workspace_dirs(&mut self) {
-        if self.used_bot_workspace_dirs.is_empty() || self.computers.is_empty() {
-            return;
-        }
-        let mut live_owner: BTreeMap<String, Option<Id>> = BTreeMap::new();
-        for bot in self.bots.values() {
-            let folder = bot.effective_workspace_dir().to_ascii_lowercase();
-            live_owner
-                .entry(folder)
-                .and_modify(|owner| *owner = None)
-                .or_insert(Some(bot.id));
-        }
-        let computers: Vec<Id> = self.computers.keys().copied().collect();
-        let names: Vec<String> = self.used_bot_workspace_dirs.iter().cloned().collect();
-        for computer in computers {
-            for name in &names {
-                self.used_bot_workspace_dirs_by_computer
-                    .entry(computer)
-                    .or_default()
-                    .insert(name.clone());
-                if let Some(Some(owner)) = live_owner.get(name) {
-                    self.used_bot_workspace_dir_owners_by_computer
-                        .entry(computer)
-                        .or_default()
-                        .entry(name.clone())
-                        .or_insert(*owner);
-                }
-            }
-        }
-    }
-}
-
-fn used_workspace_dirs_for_computer<S: StateAccess>(state: &S, computer: Id) -> BTreeSet<String> {
-    let by_computer = state.used_bot_workspace_dirs_by_computer();
-    let mut used = by_computer.get(&computer).cloned().unwrap_or_default();
-    let mut claimed: BTreeSet<String> = by_computer.values().flatten().cloned().collect();
-    for bot in state.bots() {
-        let folder = bot.effective_workspace_dir().to_ascii_lowercase();
-        claimed.insert(folder.clone());
-        if bot.computer == computer {
-            used.insert(folder);
-        }
-    }
-    for legacy in state.used_bot_workspace_dirs() {
-        if !claimed.contains(&legacy) {
-            used.insert(legacy);
-        }
-    }
-    used
-}
-
-fn folder_owner_for_computer<S: StateAccess>(state: &S, computer: Id, folder: &str) -> Option<Id> {
-    if let Some(bot) = state.bots().find(|bot| {
-        bot.computer == computer && bot.effective_workspace_dir().eq_ignore_ascii_case(folder)
-    }) {
-        return Some(bot.id);
-    }
-    state
-        .used_bot_workspace_dir_owners_by_computer()
-        .get(&computer)
-        .and_then(|owners| owners.get(folder))
-        .copied()
 }

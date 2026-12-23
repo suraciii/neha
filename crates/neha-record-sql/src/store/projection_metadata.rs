@@ -5,9 +5,8 @@
 //! cold-open projection metadata loading, and projection rebuild primitives in
 //! one authoritative backend-neutral module.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::HashSet;
 
-use neha::id::Id;
 use neha::seq::Seq;
 #[cfg(feature = "postgres")]
 use neha::time::Timestamp;
@@ -48,49 +47,6 @@ fn parse_meta_seq(text: &str, key: &str) -> Result<Seq, StoreError> {
         .ok()
         .and_then(Seq::from_i64)
         .ok_or_else(|| corrupt(format!("{key} is not a valid cursor")))
-}
-
-fn parse_used_bot_workspace_dirs(value: &str) -> Result<Vec<String>, StoreError> {
-    serde_json::from_str(value).map_err(|_| corrupt("used_bot_workspace_dirs is not a folder list"))
-}
-
-fn parse_used_bot_workspace_dirs_by_computer(
-    value: &str,
-) -> Result<BTreeMap<Id, BTreeSet<String>>, StoreError> {
-    let parsed: BTreeMap<Id, BTreeSet<String>> = serde_json::from_str(value)
-        .map_err(|_| corrupt("used_bot_workspace_dirs_by_computer is not a Computer folder map"))?;
-    Ok(parsed
-        .into_iter()
-        .map(|(computer, directories)| {
-            (
-                computer,
-                directories
-                    .into_iter()
-                    .map(|directory| directory.to_ascii_lowercase())
-                    .collect(),
-            )
-        })
-        .collect())
-}
-
-fn parse_used_bot_workspace_dir_owners_by_computer(
-    value: &str,
-) -> Result<BTreeMap<Id, BTreeMap<String, Id>>, StoreError> {
-    let parsed: BTreeMap<Id, BTreeMap<String, Id>> = serde_json::from_str(value).map_err(|_| {
-        corrupt("used_bot_workspace_dir_owners_by_computer is not a Computer folder owner map")
-    })?;
-    Ok(parsed
-        .into_iter()
-        .map(|(computer, owners)| {
-            (
-                computer,
-                owners
-                    .into_iter()
-                    .map(|(directory, bot)| (directory.to_ascii_lowercase(), bot))
-                    .collect(),
-            )
-        })
-        .collect())
 }
 
 /// Verifies that the unpruned physical `events` window forms a contiguous
@@ -1362,20 +1318,13 @@ pub async fn read_projection_metadata(
         .where_space()
         .push(
             "key IN ('projection_seq', 'hot_state_manifest_version', \
-             'max_authority_kind_version', 'floor_seq', 'rebuild_cursor', \
-             'used_bot_workspace_dirs', 'used_bot_workspace_dirs_by_computer', \
-             'used_bot_workspace_dir_owners_by_computer', \
-             'used_bot_workspace_dirs_complete_seq')",
+             'max_authority_kind_version', 'floor_seq', 'rebuild_cursor')",
         );
     let mut projection_seq = None;
     let mut manifest_version = None;
     let mut max_authority_kind_version = None;
     let mut floor_seq = Seq::ZERO;
     let mut rebuild_cursor = None;
-    let mut used_bot_workspace_dirs = Vec::new();
-    let mut used_bot_workspace_dirs_by_computer = BTreeMap::new();
-    let mut used_bot_workspace_dir_owners_by_computer = BTreeMap::new();
-    let mut used_bot_workspace_dirs_complete_seq = None;
     for row in exec.fetch_all(marker_q).await? {
         let key = row.get_str("key")?;
         let value = row.get_str("value")?;
@@ -1385,23 +1334,6 @@ pub async fn read_projection_metadata(
             "max_authority_kind_version" => max_authority_kind_version = Some(value),
             "floor_seq" => floor_seq = parse_meta_seq(&value, "floor_seq")?,
             "rebuild_cursor" => rebuild_cursor = Some(parse_meta_seq(&value, "rebuild_cursor")?),
-            "used_bot_workspace_dirs" => {
-                used_bot_workspace_dirs = parse_used_bot_workspace_dirs(&value)?;
-            }
-            "used_bot_workspace_dirs_by_computer" => {
-                used_bot_workspace_dirs_by_computer =
-                    parse_used_bot_workspace_dirs_by_computer(&value)?;
-            }
-            "used_bot_workspace_dir_owners_by_computer" => {
-                used_bot_workspace_dir_owners_by_computer =
-                    parse_used_bot_workspace_dir_owners_by_computer(&value)?;
-            }
-            "used_bot_workspace_dirs_complete_seq" => {
-                used_bot_workspace_dirs_complete_seq = Some(parse_meta_seq(
-                    &value,
-                    "used_bot_workspace_dirs_complete_seq",
-                )?);
-            }
             _ => unreachable!("marker query returned an unknown key"),
         }
     }
@@ -1443,10 +1375,14 @@ pub async fn read_projection_metadata(
     // absence on the source is not a missing projection.
     let legacy_usage_source = sqlite_version
         .is_some_and(|version| version < neha::schema::BOT_USAGE_TOTALS_SCHEMA_VERSION);
+    let legacy_workspace_dirs_source = sqlite_version.is_some_and(|version| {
+        version < neha::schema::BOT_WORKSPACE_DIR_RESERVATIONS_SCHEMA_VERSION
+    });
     if let Some(missing) = ProjectionTable::missing_core(|name| {
         tables.contains(name)
             || (legacy_source && name == ProjectionTable::BotTemplateLinks.name())
             || (legacy_usage_source && matches!(name, "bot_usage_totals" | "bot_usage_cost_totals"))
+            || (legacy_workspace_dirs_source && name == "bot_workspace_dir_reservations")
     }) {
         return Err(corrupt(format!(
             "the projection table {missing} is missing; this Space must be restored or rebuilt"
@@ -1461,10 +1397,6 @@ pub async fn read_projection_metadata(
         max_authority_kind_version,
         hot_projections: None,
         has_projection_rows: None,
-        used_bot_workspace_dirs,
-        used_bot_workspace_dirs_by_computer,
-        used_bot_workspace_dir_owners_by_computer,
-        used_bot_workspace_dirs_complete_seq,
     };
 
     if metadata.needs_hot_projections(crate::schema::build_schema_version()) {
@@ -1542,36 +1474,16 @@ pub async fn delete_projection_table_batch(
 /// at `expected_seq` inside the caller's read snapshot. Returns `Ok(None)`
 /// when the persisted checkpoint cannot be validated cleanly so an unpruned
 /// rebuild can fall back to seq0.
-/// Reads the cursor at which the per-Computer folder maps last proved
-/// completeness. A missing or malformed marker is `None`, so a resume treats
-/// the checkpoint as ambiguous rather than as complete.
-async fn read_used_bot_workspace_dirs_complete_seq(
-    exec: &mut DbExec<'_>,
-) -> Result<Option<Seq>, StoreError> {
-    let mut q = exec.sql();
-    q.push("SELECT value FROM meta WHERE ")
-        .where_space()
-        .push("key = 'used_bot_workspace_dirs_complete_seq'");
-    let Some(value) = exec.fetch_opt_str(q).await? else {
-        return Ok(None);
-    };
-    Ok(value.parse::<i64>().ok().and_then(Seq::from_i64))
-}
-
-/// Hydrates a resumed rebuild checkpoint only when its folder-map watermark
-/// says the checkpoint's maps were written with current provenance rules.
+/// Hydrates a resumed rebuild checkpoint from the projection tables.
 ///
-/// An interrupted rebuild started by an older writer can check point maps from
-/// N-1 Bot moves that the older reducer never added to the per-Computer maps.
-/// Resuming it would later stamp completeness over those stale maps, so a
-/// missing or lagging watermark forces the caller to restart from `Seq::ZERO`.
+/// The schema 70 reservation table is rewritten in the same batch
+/// transactions as the projection rows and checkpoint cursor, so any
+/// checkpoint written by this build is consistent. A pre-schema-70 checkpoint
+/// is cleared by the v70 migration and therefore never resumed.
 pub async fn hydrate_rebuild_resume_state(
     exec: &mut DbExec<'_>,
     expected_seq: Seq,
 ) -> Result<Option<(State, WakeupState)>, StoreError> {
-    if read_used_bot_workspace_dirs_complete_seq(exec).await? != Some(expected_seq) {
-        return Ok(None);
-    }
     hydrate_resume_state(exec, expected_seq).await
 }
 
@@ -1580,31 +1492,10 @@ pub async fn hydrate_resume_state(
     expected_seq: Seq,
 ) -> Result<Option<(State, WakeupState)>, StoreError> {
     let hot = load_hot_projection_rows(exec).await?;
-    let Ok(mut state) = neha_record::entities::hydrate_hot_state_checked(&hot, Some(expected_seq))
+    let Ok(state) = neha_record::entities::hydrate_hot_state_checked(&hot, Some(expected_seq))
     else {
         return Ok(None);
     };
-    // Tombstones live in `meta`, beside the rebuild cursor, because the
-    // `space_settings` table has no column for them. Merge the ones written by
-    // the committed rebuild batches back into the hydrated state so a resumed
-    // rebuild does not forget folders whose Bots it already replayed.
-    state
-        .used_bot_workspace_dirs
-        .extend(read_used_bot_workspace_dirs(exec).await?);
-    for (computer, directories) in read_used_bot_workspace_dirs_by_computer(exec).await? {
-        state
-            .used_bot_workspace_dirs_by_computer
-            .entry(computer)
-            .or_default()
-            .extend(directories);
-    }
-    for (computer, owners) in read_used_bot_workspace_dir_owners_by_computer(exec).await? {
-        state
-            .used_bot_workspace_dir_owners_by_computer
-            .entry(computer)
-            .or_default()
-            .extend(owners);
-    }
     let wakeup_request = neha_record::store::read::WakeupHydrationRequest::from_hot_state(&state);
     let wakeup_data = reads::read_wakeup_hydration(exec, wakeup_request).await?;
     let Ok(wakeup) = WakeupState::from_hot_and_projections(&state, &wakeup_data) else {
@@ -1634,63 +1525,7 @@ pub async fn write_rebuild_batch(
     exec: &mut DbExec<'_>,
     plan: &CommitPlan,
 ) -> Result<(), StoreError> {
-    writer::write_projections(exec, plan.projection_mutations()).await?;
-    if let Some(seq) = plan.used_bot_workspace_dirs_complete_seq() {
-        let workspace_dirs = writer::WorkspaceDirs {
-            directories: plan.used_bot_workspace_dirs(),
-            by_computer: plan.used_bot_workspace_dirs_by_computer(),
-            owners_by_computer: plan.used_bot_workspace_dir_owners_by_computer(),
-        };
-        writer::write_workspace_dirs_checkpoint(exec, seq, &workspace_dirs).await?;
-    }
-    Ok(())
-}
-
-/// Reads the Bot folder names ever reserved in this Space from the `meta`
-/// marker, in ASCII lowercase. A missing key reads as none; a corrupt list is
-/// the same corruption error `read_projection_metadata` reports.
-async fn read_used_bot_workspace_dirs(
-    exec: &mut DbExec<'_>,
-) -> Result<BTreeSet<String>, StoreError> {
-    let mut q = exec.sql();
-    q.push("SELECT value FROM meta WHERE ")
-        .where_space()
-        .push("key = 'used_bot_workspace_dirs'");
-    let Some(value) = exec.fetch_opt_str(q).await? else {
-        return Ok(BTreeSet::new());
-    };
-    Ok(parse_used_bot_workspace_dirs(&value)?
-        .into_iter()
-        .map(|directory| directory.to_ascii_lowercase())
-        .collect())
-}
-
-/// Reads the per-Computer Bot folder tombstones from the `meta` marker.
-async fn read_used_bot_workspace_dirs_by_computer(
-    exec: &mut DbExec<'_>,
-) -> Result<BTreeMap<Id, BTreeSet<String>>, StoreError> {
-    let mut q = exec.sql();
-    q.push("SELECT value FROM meta WHERE ")
-        .where_space()
-        .push("key = 'used_bot_workspace_dirs_by_computer'");
-    let Some(value) = exec.fetch_opt_str(q).await? else {
-        return Ok(BTreeMap::new());
-    };
-    parse_used_bot_workspace_dirs_by_computer(&value)
-}
-
-/// Reads the per-Computer Bot folder owners from the `meta` marker.
-async fn read_used_bot_workspace_dir_owners_by_computer(
-    exec: &mut DbExec<'_>,
-) -> Result<BTreeMap<Id, BTreeMap<String, Id>>, StoreError> {
-    let mut q = exec.sql();
-    q.push("SELECT value FROM meta WHERE ")
-        .where_space()
-        .push("key = 'used_bot_workspace_dir_owners_by_computer'");
-    let Some(value) = exec.fetch_opt_str(q).await? else {
-        return Ok(BTreeMap::new());
-    };
-    parse_used_bot_workspace_dir_owners_by_computer(&value)
+    writer::write_projections(exec, plan.projection_mutations()).await
 }
 
 /// Rebuilds the schema 69 usage summary tables from their canonical sources
@@ -1727,13 +1562,13 @@ pub async fn finalize_rebuild_in_tx(
         )
         .await?;
     }
-    let workspace_dirs = writer::WorkspaceDirs {
-        directories: Some(&state.used_bot_workspace_dirs),
-        by_computer: Some(&state.used_bot_workspace_dirs_by_computer),
-        owners_by_computer: Some(&state.used_bot_workspace_dir_owners_by_computer),
-    };
     rebuild_usage_totals_in_tx(exec).await?;
-    writer::write_marker_with_workspace_dirs(exec, last_seq, &workspace_dirs).await?;
+    if writer::workspace_dir_bridge_active(exec).await? {
+        crate::schema::rewrite_legacy_workspace_dir_meta(exec, &last_seq.as_i64().to_string())
+            .await
+            .map_err(|error| corrupt(error.to_string()))?;
+    }
+    writer::write_marker(exec, last_seq).await?;
     auxiliary::clear_rebuild_cursor(exec).await?;
     Ok(())
 }

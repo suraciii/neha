@@ -22,9 +22,9 @@ use serde::{Deserialize, Serialize};
 
 pub use access::{Lookup, ReadSet, StateAccess, StateCollections, optional, present, required};
 pub use cold::{
-    ColdAccess, ColdDelta, ColdSnapshot, ColdStore, FileLog, GroupThreads, HistoricalQuestions,
-    HistoryChange, HistoryEntity, HistoryError, HistoryKey, HistoryOrder, MessageLog, PageAcls,
-    Pages, ReplayState, Tasks, TerminalRuns,
+    BotWorkspaceDirReservationWrite, ColdAccess, ColdDelta, ColdSnapshot, ColdStore, FileLog,
+    GroupThreads, HistoricalQuestions, HistoryChange, HistoryEntity, HistoryError, HistoryKey,
+    HistoryOrder, MessageLog, PageAcls, Pages, ReplayState, Tasks, TerminalRuns,
 };
 pub use container::{ContainerKind, HasGrants};
 pub mod view;
@@ -1041,30 +1041,6 @@ pub struct State {
     /// The Space's Desktop quotas, when an Admin set them. `None` reads the
     /// deployment defaults.
     pub desktop_quotas: Option<(u32, u32)>,
-    /// The lowercased folder names Bots have locked in this Space's Workspaces.
-    ///
-    /// A deleted Bot keeps its name here so a later Bot never reuses a
-    /// directory its files may still occupy. Absent in an older record reads
-    /// as empty and is filled from the Bots the record still holds.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub used_bot_workspace_dirs: BTreeSet<String>,
-    /// The lowercased folder names reserved per Computer.
-    ///
-    /// Folder names are unique inside one Computer's Workspace, not across the
-    /// whole Space: two Computers may each hold a Bot named `Scout` in their
-    /// own `Scout` folder. A deleted Bot keeps its name under its Computer so
-    /// a later Bot there never inherits a directory its files may still
-    /// occupy. The flat [`Self::used_bot_workspace_dirs`] stays for older
-    /// readers; an absent map hydrates from the Bots and falls back to the
-    /// flat names so a record from before this field keeps its old rules.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub used_bot_workspace_dirs_by_computer: BTreeMap<Id, BTreeSet<String>>,
-    /// The last Bot that reserved each folder on a Computer.
-    ///
-    /// A folder reservation survives a move and a deletion; the owner lets a
-    /// Bot return to its own former folder while another Bot cannot inherit it.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub used_bot_workspace_dir_owners_by_computer: BTreeMap<Id, BTreeMap<String, Id>>,
     /// The Bots, by identifier.
     pub bots: HashMap<Id, BotView>,
     /// The Computers, by identifier.
@@ -1326,12 +1302,21 @@ impl State {
     /// [`ReplayState`]. A test that tries to apply an event whose state lives
     /// in the cold store is refused so it cannot silently pass with the cold
     /// write dropped; migrate that test to [`ReplayState`].
+    ///
+    /// Bot folder reservations are the one exempted cold collection: unrelated
+    /// single-Bot Hot tests apply one Bot event at a time and never read a
+    /// reservation back. A test that checks reservation collisions, tombstones,
+    /// or moves must run on [`ReplayState`], because this temporary cold store
+    /// is discarded after the event.
     #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn apply(&mut self, event: &Event) -> Result<(), String> {
         let mut cold = ColdStore::complete();
         apply_event(self, &mut cold, event)?;
-        if !cold.into_delta().is_empty() {
+        let mut delta = cold.into_delta();
+        delta.bot_workspace_dir_reservations.clear();
+        delta.bot_workspace_dir_computer_deletes.clear();
+        if !delta.is_empty() {
             return Err(
                 "this test applies an event with cold state; use ReplayState instead".to_owned(),
             );
@@ -1832,9 +1817,9 @@ pub fn apply_event<S: StateAccess, C: ColdAccess>(
             EventData::ProviderAdded(data) => providers::apply_added(state, data)?,
             EventData::ProviderUpdated(data) => providers::apply_updated(state, data)?,
             EventData::ProviderKeyReplaced(data) => providers::apply_key_replaced(state, data)?,
-            EventData::BotCreated(data) => bots::apply_created(state, event, data)?,
-            EventData::BotMoved(data) => bots::apply_moved(state, data)?,
-            EventData::BotUpdated(data) => bots::apply_updated(state, data)?,
+            EventData::BotCreated(data) => bots::apply_created(state, cold, event, data)?,
+            EventData::BotMoved(data) => bots::apply_moved(state, cold, data)?,
+            EventData::BotUpdated(data) => bots::apply_updated(state, cold, data)?,
             EventData::BotRenamed(data) => bots::apply_renamed(state, data)?,
             EventData::BotAccessChanged(data) => bots::apply_access_changed(state, event, data)?,
             EventData::BotDeleted(data) => bots::apply_deleted(state, cold, event, data)?,
@@ -1849,7 +1834,7 @@ pub fn apply_event<S: StateAccess, C: ColdAccess>(
             EventData::ComputerCreated(data) => computers::apply_created(state, data)?,
             EventData::ComputerUpdated(data) => computers::apply_updated(state, event, data)?,
             EventData::ComputerRenamed(data) => computers::apply_renamed(state, event, data)?,
-            EventData::ComputerDeleted(data) => computers::apply_deleted(state, event, data)?,
+            EventData::ComputerDeleted(data) => computers::apply_deleted(state, cold, event, data)?,
             EventData::ComputerGrantAdded(data) => {
                 computers::apply_grant_added(state, event, data)?
             }

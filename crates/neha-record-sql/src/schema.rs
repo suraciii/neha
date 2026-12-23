@@ -4,20 +4,25 @@
 //! tables. A home keeps it at a fixed name; the schema version lives inside
 //! the database and is upgraded in place.
 //!
-//! The fresh baseline is the schema 67 layout folded into one canonical DDL
-//! list. Only the additive schema 68 `computers.update_policy` and schema 69
-//! usage-total tables and `runs.started_at` index upgrade an existing
-//! database; anything older than the oldest supported baseline (schema 67) is
-//! refused instead of half-upgraded.
+//! The fresh baseline is the schema 68 layout folded into one canonical DDL
+//! list. Only the additive schema 69 usage-total tables and `runs.started_at`
+//! index and the schema 70 `bot_workspace_dir_reservations` projection table
+//! upgrade an existing database; anything older than the oldest supported
+//! baseline (schema 68) is refused instead of half-upgraded.
 
+use std::collections::{BTreeMap, BTreeSet};
+
+use neha::seq::Seq;
 use sqlx::{Connection, SqliteConnection};
+
+use crate::db::DbExec;
 
 pub use neha::schema::{
     BOT_TEMPLATE_LINKS_SCHEMA_VERSION, BOT_USAGE_TOTALS_SCHEMA_VERSION,
-    COMPUTE_POOLS_SPACE_SCHEMA_VERSION, COMPUTER_UPDATE_POLICY_SCHEMA_VERSION,
-    DIGEST_WATERMARKS_SCHEMA_VERSION, EVENT_RETENTION_SCHEMA_VERSION, P2P_PEERS_SCHEMA_VERSION,
-    SCHEMA_VERSION, SchemaError, build_schema_version, parse_schema_build_label,
-    schema_build_label,
+    BOT_WORKSPACE_DIR_RESERVATIONS_SCHEMA_VERSION, COMPUTE_POOLS_SPACE_SCHEMA_VERSION,
+    COMPUTER_UPDATE_POLICY_SCHEMA_VERSION, DIGEST_WATERMARKS_SCHEMA_VERSION,
+    EVENT_RETENTION_SCHEMA_VERSION, P2P_PEERS_SCHEMA_VERSION, SCHEMA_VERSION, SchemaError,
+    build_schema_version, parse_schema_build_label, schema_build_label,
 };
 
 /// Maps a SQL backend failure into the pure schema error, preserving
@@ -266,6 +271,16 @@ pub const V65_TABLES: [&str; 1] = ["bot_template_links"];
 /// so replay and a projection rebuild recreate them identically. PostgreSQL
 /// prefixes each table with `space_id`; SQLite keys the rows without it.
 pub const V69_TABLES: [&str; 2] = ["bot_usage_totals", "bot_usage_cost_totals"];
+/// The projection table added by the additive schema 70 expansion.
+///
+/// `bot_workspace_dir_reservations` holds one row per reserved
+/// `(Computer, folder)` pair: the folder name normalized by full Unicode
+/// lowercase (matching `derive_bot_workspace_dir`) and the optional Bot that
+/// last reserved it (`NULL` for a legacy tombstone with no recorded owner).
+/// It is projected from the Bot and Computer events, so replay and a
+/// projection rebuild recreate it identically. PostgreSQL prefixes the table
+/// with `space_id`; SQLite keys the rows without it.
+pub const V70_TABLES: [&str; 1] = ["bot_workspace_dir_reservations"];
 /// Tables the current schema's additive expansions create and the former
 /// current-schema repair path used to recreate.
 ///
@@ -549,7 +564,7 @@ const OLDEST_SUPPORTED_SCHEMA_VERSION: i64 = SCHEMA_VERSION - 2;
 /// update policy and schema 69 usage-total objects are applied after this
 /// baseline, so a version-0 database reaches the current schema through the
 /// same upgrade path as a schema 67/68 database.
-const BASELINE_V67_STATEMENTS: &[&str] = &[
+const BASELINE_V68_STATEMENTS: &[&str] = &[
     "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
     "CREATE TABLE events (seq INTEGER PRIMARY KEY, kind TEXT NOT NULL, class TEXT NOT NULL, version INTEGER NOT NULL, at INTEGER NOT NULL, author TEXT NOT NULL, acting TEXT, command TEXT, data TEXT NOT NULL)",
     "CREATE TABLE commands (command_id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, first_seq INTEGER NOT NULL, last_seq INTEGER NOT NULL, result TEXT, created_at INTEGER NOT NULL DEFAULT 0)",
@@ -669,7 +684,7 @@ const BASELINE_V67_STATEMENTS: &[&str] = &[
     "CREATE TABLE bots (bot_id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, access_json TEXT NOT NULL, manage_bots INTEGER NOT NULL, name TEXT NOT NULL, description TEXT, instructions TEXT, workspace_dir TEXT, computer_id TEXT NOT NULL, chat_id TEXT NOT NULL, created INTEGER NOT NULL, full_access INTEGER NOT NULL, grants_json TEXT NOT NULL, read_grants_json TEXT NOT NULL, computer_access_json TEXT NOT NULL, thinking TEXT, model_id TEXT, model_name TEXT, skills_json TEXT NOT NULL, mcps_json TEXT NOT NULL, picture_json TEXT, response_mode TEXT NOT NULL)",
     "CREATE INDEX bots_owner ON bots(owner_id)",
     "CREATE INDEX bots_computer ON bots(computer_id)",
-    "CREATE TABLE computers (computer_id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, kind TEXT NOT NULL, workspace TEXT, name TEXT NOT NULL, sharing TEXT NOT NULL, is_space INTEGER NOT NULL, ssh_json TEXT, execution_policy TEXT, screen_geometry TEXT)",
+    "CREATE TABLE computers (computer_id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, kind TEXT NOT NULL, workspace TEXT, name TEXT NOT NULL, sharing TEXT NOT NULL, is_space INTEGER NOT NULL, ssh_json TEXT, execution_policy TEXT, screen_geometry TEXT, update_policy TEXT)",
     "CREATE INDEX computers_owner ON computers(owner_id)",
     "CREATE TABLE computer_grants (computer_id TEXT NOT NULL, bot_id TEXT NOT NULL, PRIMARY KEY(computer_id, bot_id))",
     "CREATE INDEX computer_grants_bot ON computer_grants(bot_id, computer_id)",
@@ -925,12 +940,446 @@ pub const VERSION_SIXTY_NINE_STATEMENTS: &[&str] = &[
         GROUP BY acting_user_id, bot_id) split",
 ];
 
-/// The statements for each schema version after the schema 67 baseline, in
-/// upgrade order.
-const MIGRATIONS: [&[&str]; (SCHEMA_VERSION - OLDEST_SUPPORTED_SCHEMA_VERSION) as usize] = [
-    VERSION_SIXTY_EIGHT_STATEMENTS,
-    VERSION_SIXTY_NINE_STATEMENTS,
+/// Version 70 adds the `bot_workspace_dir_reservations` projection table.
+///
+/// Folder names are normalized by full Unicode `.to_lowercase()` in Rust (not
+/// SQLite's ASCII-only `lower()`) when the migration backfills the table from
+/// the canonical `bots`/`computers` rows and the legacy
+/// `meta.used_bot_workspace_dirs*` markers.
+pub const VERSION_SEVENTY_STATEMENTS: &[&str] = &[
+    "CREATE TABLE IF NOT EXISTS bot_workspace_dir_reservations (\
+        computer_id TEXT NOT NULL, \
+        folder_name TEXT NOT NULL, \
+        owner_bot_id TEXT, \
+        PRIMARY KEY (computer_id, folder_name))",
 ];
+
+fn parse_workspace_meta_seq(value: &str, key: &str) -> Result<Seq, SchemaError> {
+    if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(SchemaError::Database(format!(
+            "{key} is not a valid cursor"
+        )));
+    }
+    value
+        .parse::<i64>()
+        .ok()
+        .and_then(Seq::from_i64)
+        .ok_or_else(|| SchemaError::Database(format!("{key} is not a valid cursor")))
+}
+
+/// Normalizes one Bot workspace folder name for the reservation primary key.
+///
+/// Full Unicode lowercase, matching `derive_bot_workspace_dir` so `"Über"` and
+/// `"über"` collide on every platform.
+#[must_use]
+pub fn normalize_bot_workspace_folder(folder: &str) -> String {
+    folder.to_lowercase()
+}
+
+/// Computes the normalized schema 70 `bot_workspace_dir_reservations` rows
+/// from the canonical `bots`/`computers` tables and the retired legacy
+/// `meta.used_bot_workspace_dirs*` markers.
+///
+/// Inputs mirror the retired Hot State hydration rules with full Unicode
+/// lowercase normalization:
+/// - the raw per-Computer maps and owner maps are normalized;
+/// - a missing or lagging `used_bot_workspace_dirs_complete_seq`, missing
+///   maps, or any flat name / live Bot folder the maps cannot prove triggers
+///   the conservative `reserve_legacy_bot_workspace_dirs` expansion over the
+///   Computers that exist now (so former Computers of moved Bots are never
+///   resurrected);
+/// - live Bots always reserve their effective folder on their current
+///   Computer and own it there.
+#[allow(clippy::too_many_arguments)]
+pub fn workspace_dir_reservations_from_legacy(
+    computers: &[String],
+    bots: &[(String, String, Option<String>)],
+    flat_json: Option<&str>,
+    by_computer_json: Option<&str>,
+    owners_by_computer_json: Option<&str>,
+    complete_seq: Option<&str>,
+    projection_seq: Option<&str>,
+) -> Result<BTreeMap<(String, String), Option<String>>, SchemaError> {
+    let flat: Vec<String> = match flat_json {
+        Some(value) => serde_json::from_str(value).map_err(|_| {
+            SchemaError::Database("used_bot_workspace_dirs is not a folder list".to_owned())
+        })?,
+        None => Vec::new(),
+    };
+    let raw_by_computer: BTreeMap<String, BTreeSet<String>> = match by_computer_json {
+        Some(value) => serde_json::from_str(value).map_err(|_| {
+            SchemaError::Database(
+                "used_bot_workspace_dirs_by_computer is not a Computer folder map".to_owned(),
+            )
+        })?,
+        None => BTreeMap::new(),
+    };
+    let raw_owners: BTreeMap<String, BTreeMap<String, String>> = match owners_by_computer_json {
+        Some(value) => serde_json::from_str(value).map_err(|_| {
+            SchemaError::Database(
+                "used_bot_workspace_dir_owners_by_computer is not a Computer folder owner map"
+                    .to_owned(),
+            )
+        })?,
+        None => BTreeMap::new(),
+    };
+    let flat: BTreeSet<String> = flat
+        .into_iter()
+        .map(|folder| normalize_bot_workspace_folder(&folder))
+        .collect();
+    let mut by_computer: BTreeMap<String, BTreeSet<String>> = raw_by_computer
+        .into_iter()
+        .map(|(computer, folders)| {
+            (
+                computer,
+                folders
+                    .into_iter()
+                    .map(|folder| normalize_bot_workspace_folder(&folder))
+                    .collect(),
+            )
+        })
+        .collect();
+    let mut owners: BTreeMap<String, BTreeMap<String, String>> = raw_owners
+        .into_iter()
+        .map(|(computer, owners)| {
+            (
+                computer,
+                owners
+                    .into_iter()
+                    .map(|(folder, owner)| (normalize_bot_workspace_folder(&folder), owner))
+                    .collect(),
+            )
+        })
+        .collect();
+    let existing: BTreeSet<String> = computers.iter().cloned().collect();
+    let complete_seq = complete_seq
+        .map(|value| parse_workspace_meta_seq(value, "used_bot_workspace_dirs_complete_seq"))
+        .transpose()?;
+    let projection_seq = projection_seq
+        .map(|value| parse_workspace_meta_seq(value, "projection_seq"))
+        .transpose()
+        .ok()
+        .flatten();
+    let mut live: Vec<(String, String, String)> = bots
+        .iter()
+        .map(|(bot, computer, workspace_dir)| {
+            let folder =
+                normalize_bot_workspace_folder(workspace_dir.as_deref().unwrap_or(bot.as_str()));
+            (bot.clone(), computer.clone(), folder)
+        })
+        .collect();
+    // Hydration visited `State::bots` (a `BTreeMap` keyed by Bot id) and
+    // overwrote earlier owners; sort so the same Bot wins deterministically.
+    live.sort();
+
+    let mut legacy = projection_seq.is_none() || complete_seq != projection_seq;
+    legacy |= by_computer.is_empty() || owners.is_empty();
+    if !legacy {
+        legacy = flat.iter().any(|folder| {
+            !by_computer.values().any(|folders| folders.contains(folder))
+                || !owners.values().any(|owners| owners.contains_key(folder))
+        });
+    }
+    if !legacy {
+        legacy = live.iter().any(|(bot, computer, folder)| {
+            !by_computer
+                .get(computer)
+                .is_some_and(|folders| folders.contains(folder))
+                || owners.get(computer).and_then(|owners| owners.get(folder)) != Some(bot)
+        });
+    }
+
+    for (bot, computer, folder) in &live {
+        by_computer
+            .entry(computer.clone())
+            .or_default()
+            .insert(folder.clone());
+        owners
+            .entry(computer.clone())
+            .or_default()
+            .insert(folder.clone(), bot.clone());
+    }
+
+    if legacy {
+        let mut all_flat = flat;
+        for (_, _, folder) in &live {
+            all_flat.insert(folder.clone());
+        }
+        if !all_flat.is_empty() && !existing.is_empty() {
+            let mut live_owner: BTreeMap<String, Option<String>> = BTreeMap::new();
+            for (bot, _, folder) in &live {
+                live_owner
+                    .entry(folder.clone())
+                    .and_modify(|owner| *owner = None)
+                    .or_insert_with(|| Some(bot.clone()));
+            }
+            for computer in &existing {
+                for folder in &all_flat {
+                    by_computer
+                        .entry(computer.clone())
+                        .or_default()
+                        .insert(folder.clone());
+                    if let Some(Some(owner)) = live_owner.get(folder) {
+                        owners
+                            .entry(computer.clone())
+                            .or_default()
+                            .entry(folder.clone())
+                            .or_insert_with(|| owner.clone());
+                    }
+                }
+            }
+        }
+    }
+
+    let mut rows = BTreeMap::new();
+    for computer in &existing {
+        let Some(folders) = by_computer.get(computer) else {
+            continue;
+        };
+        for folder in folders {
+            let owner = owners
+                .get(computer)
+                .and_then(|owners| owners.get(folder))
+                .cloned();
+            rows.insert((computer.clone(), folder.clone()), owner);
+        }
+    }
+    Ok(rows)
+}
+
+/// Renders the retired legacy `meta.used_bot_workspace_dirs*` JSON maps from
+/// the normalized schema 70 reservation rows, for the N-1 bridge only.
+pub fn legacy_workspace_dir_meta_json(
+    rows: &[(String, String, Option<String>)],
+) -> Result<(String, String, String), SchemaError> {
+    let mut flat: BTreeSet<String> = BTreeSet::new();
+    let mut by_computer: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut owners: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+    for (computer, folder, owner) in rows {
+        flat.insert(folder.clone());
+        by_computer
+            .entry(computer.clone())
+            .or_default()
+            .insert(folder.clone());
+        if let Some(owner) = owner {
+            owners
+                .entry(computer.clone())
+                .or_default()
+                .insert(folder.clone(), owner.clone());
+        }
+    }
+    let encode = |error: serde_json::Error| {
+        SchemaError::Database(format!(
+            "used Bot folder metadata is not encodable: {error}"
+        ))
+    };
+    Ok((
+        serde_json::to_string(&flat).map_err(encode)?,
+        serde_json::to_string(&by_computer).map_err(encode)?,
+        serde_json::to_string(&owners).map_err(encode)?,
+    ))
+}
+
+/// Reads the schema 70 reservation rows for the current Space.
+pub async fn read_workspace_dir_reservation_rows(
+    exec: &mut DbExec<'_>,
+) -> Result<Vec<(String, String, Option<String>)>, SchemaError> {
+    let mut q = exec.sql();
+    q.push(
+        "SELECT computer_id, folder_name, owner_bot_id \
+            FROM bot_workspace_dir_reservations",
+    )
+    .where_space_only();
+    let rows = exec.fetch_all(q).await.map_err(schema_database)?;
+    let mut reservations = Vec::with_capacity(rows.len());
+    for row in rows {
+        reservations.push((
+            row.get_str("computer_id").map_err(schema_database)?,
+            row.get_str("folder_name").map_err(schema_database)?,
+            row.get_opt_str("owner_bot_id").map_err(schema_database)?,
+        ));
+    }
+    reservations.sort();
+    Ok(reservations)
+}
+
+/// Writes the N-1 bridge legacy meta keys from the current schema 70 rows.
+///
+/// Used only while `min_reader_version < 70` (schema 70 append bridge and the
+/// offline migration's expanded-target compatibility sync); a contracted
+/// Schema 70 Space never calls this.
+pub async fn rewrite_legacy_workspace_dir_meta(
+    exec: &mut DbExec<'_>,
+    seq: &str,
+) -> Result<(), SchemaError> {
+    let rows = read_workspace_dir_reservation_rows(exec).await?;
+    let (flat, by_computer, owners) = legacy_workspace_dir_meta_json(&rows)?;
+    let mut q = exec.sql();
+    q.push("INSERT INTO meta (")
+        .push_space_col()
+        .push("key, value) VALUES (")
+        .bind_space_col()
+        .push("'used_bot_workspace_dirs', ")
+        .bind(flat)
+        .push("), (")
+        .bind_space_col()
+        .push("'used_bot_workspace_dirs_by_computer', ")
+        .bind(by_computer)
+        .push("), (")
+        .bind_space_col()
+        .push("'used_bot_workspace_dir_owners_by_computer', ")
+        .bind(owners)
+        .push("), (")
+        .bind_space_col()
+        .push("'used_bot_workspace_dirs_complete_seq', ")
+        .bind(seq)
+        .push(")");
+    q.on_conflict(&["key"])
+        .push(" DO UPDATE SET value = excluded.value");
+    exec.execute(q).await.map_err(schema_database)?;
+    Ok(())
+}
+
+/// Sets `meta.workspace_dir_table_seq` equal to the projection marker.
+pub async fn set_workspace_dir_table_seq(
+    exec: &mut DbExec<'_>,
+    projection_seq: Option<&str>,
+) -> Result<(), SchemaError> {
+    match projection_seq {
+        Some(seq) => {
+            let mut q = exec.sql();
+            q.push("INSERT INTO meta (")
+                .push_space_col()
+                .push("key, value) VALUES (")
+                .bind_space_col()
+                .push("'workspace_dir_table_seq', ")
+                .bind(seq)
+                .push(")");
+            q.on_conflict(&["key"])
+                .push(" DO UPDATE SET value = excluded.value");
+            exec.execute(q).await.map_err(schema_database)?;
+        }
+        None => {
+            let mut q = exec.sql();
+            q.push("DELETE FROM meta WHERE ")
+                .where_space()
+                .push("key = 'workspace_dir_table_seq'");
+            exec.execute(q).await.map_err(schema_database)?;
+        }
+    }
+    Ok(())
+}
+
+/// Reads `meta.projection_seq` and aligns `meta.workspace_dir_table_seq`.
+pub async fn sync_workspace_dir_table_seq_from_meta(
+    exec: &mut DbExec<'_>,
+) -> Result<Option<String>, SchemaError> {
+    let mut q = exec.sql();
+    q.push("SELECT value FROM meta WHERE ")
+        .where_space()
+        .push("key = 'projection_seq'");
+    let projection_seq = exec.fetch_opt_str(q).await.map_err(schema_database)?;
+    set_workspace_dir_table_seq(exec, projection_seq.as_deref()).await?;
+    Ok(projection_seq)
+}
+
+/// Rebuilds the schema 70 reservation rows for the current Space from the
+/// canonical `bots`/`computers` tables and the legacy
+/// `meta.used_bot_workspace_dirs*` markers, then aligns
+/// `meta.workspace_dir_table_seq` to `meta.projection_seq`.
+///
+/// Used by the SQLite v69 -> v70 migration, PostgreSQL `--expand`,
+/// `open()`/`--contract` reconciliation, and the offline `migrate-db`
+/// backfill for an N-1/N-2 SQLite source.
+pub async fn backfill_workspace_dir_reservations(
+    exec: &mut DbExec<'_>,
+) -> Result<usize, SchemaError> {
+    let mut bots_q = exec.sql();
+    bots_q
+        .push("SELECT bot_id, computer_id, workspace_dir FROM bots")
+        .where_space_only();
+    let bot_rows = exec.fetch_all(bots_q).await.map_err(schema_database)?;
+    let mut bots = Vec::with_capacity(bot_rows.len());
+    for row in bot_rows {
+        bots.push((
+            row.get_str("bot_id").map_err(schema_database)?,
+            row.get_str("computer_id").map_err(schema_database)?,
+            row.get_opt_str("workspace_dir").map_err(schema_database)?,
+        ));
+    }
+    let mut computers_q = exec.sql();
+    computers_q
+        .push("SELECT computer_id FROM computers")
+        .where_space_only();
+    let computer_rows = exec.fetch_all(computers_q).await.map_err(schema_database)?;
+    let mut computers = Vec::with_capacity(computer_rows.len());
+    for row in computer_rows {
+        computers.push(row.get_str("computer_id").map_err(schema_database)?);
+    }
+    let mut meta_q = exec.sql();
+    meta_q
+        .push("SELECT key, value FROM meta WHERE ")
+        .where_space()
+        .push(
+            "key IN ('used_bot_workspace_dirs', \
+             'used_bot_workspace_dirs_by_computer', \
+             'used_bot_workspace_dir_owners_by_computer', \
+             'used_bot_workspace_dirs_complete_seq', 'projection_seq')",
+        );
+    let meta_rows = exec.fetch_all(meta_q).await.map_err(schema_database)?;
+    let mut flat = None;
+    let mut by_computer = None;
+    let mut owners_by_computer = None;
+    let mut complete_seq = None;
+    let mut projection_seq = None;
+    for row in meta_rows {
+        let key = row.get_str("key").map_err(schema_database)?;
+        let value = row.get_str("value").map_err(schema_database)?;
+        match key.as_str() {
+            "used_bot_workspace_dirs" => flat = Some(value),
+            "used_bot_workspace_dirs_by_computer" => by_computer = Some(value),
+            "used_bot_workspace_dir_owners_by_computer" => owners_by_computer = Some(value),
+            "used_bot_workspace_dirs_complete_seq" => complete_seq = Some(value),
+            "projection_seq" => projection_seq = Some(value),
+            _ => {}
+        }
+    }
+    let reservations = workspace_dir_reservations_from_legacy(
+        &computers,
+        &bots,
+        flat.as_deref(),
+        by_computer.as_deref(),
+        owners_by_computer.as_deref(),
+        complete_seq.as_deref(),
+        projection_seq.as_deref(),
+    )?;
+    let mut delete_q = exec.sql();
+    delete_q
+        .push("DELETE FROM bot_workspace_dir_reservations")
+        .where_space_only();
+    exec.execute(delete_q).await.map_err(schema_database)?;
+    for ((computer, folder), owner) in &reservations {
+        let mut q = exec.sql();
+        q.push("INSERT INTO bot_workspace_dir_reservations (")
+            .push_space_col()
+            .push("computer_id, folder_name, owner_bot_id) VALUES (")
+            .bind_space_col()
+            .bind(computer.as_str())
+            .push(", ")
+            .bind(folder.as_str())
+            .push(", ")
+            .bind(owner.clone())
+            .push(")");
+        exec.execute(q).await.map_err(schema_database)?;
+    }
+    set_workspace_dir_table_seq(exec, projection_seq.as_deref()).await?;
+    Ok(reservations.len())
+}
+
+/// The statements for each schema version after the schema 68 baseline, in
+/// upgrade order.
+const MIGRATIONS: [&[&str]; (SCHEMA_VERSION - OLDEST_SUPPORTED_SCHEMA_VERSION) as usize] =
+    [VERSION_SIXTY_NINE_STATEMENTS, VERSION_SEVENTY_STATEMENTS];
 
 async fn read_version_and_gate(
     connection: &mut SqliteConnection,
@@ -1109,7 +1558,7 @@ pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaErro
         .await
         .map_err(crate::schema::schema_database)?;
     if version == 0 {
-        for statement in BASELINE_V67_STATEMENTS {
+        for statement in BASELINE_V68_STATEMENTS {
             sqlx::query(sqlx::AssertSqlSafe(*statement))
                 .execute(&mut *transaction)
                 .await
@@ -1124,6 +1573,14 @@ pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaErro
                 .map_err(crate::schema::schema_database)?;
         }
     }
+    // A schema 69 checkpoint may have been written by an N-1 writer whose
+    // folder maps the new table replaced; clearing it forces a clean replay
+    // instead of resuming a checkpoint that skipped reservation writes.
+    sqlx::query("DELETE FROM meta WHERE key = 'rebuild_cursor'")
+        .execute(&mut *transaction)
+        .await
+        .map_err(crate::schema::schema_database)?;
+    backfill_workspace_dir_reservations(&mut DbExec::Sqlite(&mut transaction)).await?;
     verify_sqlite_catalog(&mut transaction).await?;
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "PRAGMA user_version = {SCHEMA_VERSION}"

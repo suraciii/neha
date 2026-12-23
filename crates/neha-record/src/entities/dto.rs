@@ -134,10 +134,6 @@ pub struct SpaceSettingsDto {
     pub web_search: Option<neha::surface::StoredWebSearchConfig>,
     #[serde(default)]
     pub desktop_quotas: Option<(u32, u32)>,
-    /// The lowercased folder names Bots have ever locked, so a deleted Bot's
-    /// directory is never reused. Absent reads as empty for older rows.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub used_bot_workspace_dirs: Vec<String>,
     #[serde(default)]
     pub user_order: Vec<Id>,
     #[serde(default)]

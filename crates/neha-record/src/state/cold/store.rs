@@ -17,7 +17,7 @@ use crate::state::{
 };
 
 use super::log::{HistoryChange, HistoryEntity, HistoryLog, LogWrites};
-use super::snapshot::{ColdDelta, ColdSnapshot};
+use super::snapshot::{BotWorkspaceDirReservationWrite, ColdDelta, ColdSnapshot};
 
 /// Nested Group Thread writes with base-thread replacement and deletion.
 #[derive(Clone, Debug, PartialEq)]
@@ -61,6 +61,9 @@ pub(super) struct ColdWrites {
     pub(super) tasks: HashMap<Id, Change<TaskView>>,
     pub(super) terminal_runs: HashMap<Id, Change<RunView>>,
     pub(super) questions: HashMap<Id, Change<QuestionView>>,
+    pub(super) bot_workspace_dir_reservations:
+        HashMap<(Id, String), BotWorkspaceDirReservationWrite>,
+    pub(super) bot_workspace_dir_computer_deletes: BTreeSet<Id>,
     pub(super) revived: BTreeSet<Id>,
 }
 
@@ -80,6 +83,8 @@ impl ColdWrites {
             && self.tasks.is_empty()
             && self.terminal_runs.is_empty()
             && self.questions.is_empty()
+            && self.bot_workspace_dir_reservations.is_empty()
+            && self.bot_workspace_dir_computer_deletes.is_empty()
     }
 
     /// Coalesces this batch's pending writes into one delta.
@@ -98,6 +103,11 @@ impl ColdWrites {
             tasks: map_delta(&self.tasks),
             terminal_runs: map_delta(&self.terminal_runs),
             questions: map_delta(&self.questions),
+            bot_workspace_dir_reservations: self
+                .bot_workspace_dir_reservations
+                .into_iter()
+                .collect(),
+            bot_workspace_dir_computer_deletes: self.bot_workspace_dir_computer_deletes,
             vault_uses: SetDelta {
                 changes: {
                     let mut changes: Vec<((Id, Id), bool, Seq)> = self

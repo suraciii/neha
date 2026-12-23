@@ -6,7 +6,7 @@ use crate::schema::{
     RETIRED_V39_TABLES, SCHEMA_VERSION, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES, V40_TABLES,
     V42_TABLES, V44_TABLES, V45_TABLES, V50_TABLES, V51_TABLES, V52_TABLES, V54_TABLE_RENAMES,
     V56_TABLES, V58_TABLES, V59_TABLES, V60_TABLES, V61_TABLES, V63_TABLES, V64_TABLES, V65_TABLES,
-    V69_TABLES,
+    V69_TABLES, V70_TABLES,
 };
 
 use super::indexes::BASELINE_SPACE_INDEXES;
@@ -18,8 +18,8 @@ use super::indexes::BASELINE_SPACE_INDEXES;
 /// contains the contracted schema 62 tables and index plus the schema 63
 /// `digest_watermarks` table, schema 64 `p2p_peers` table, and schema 65
 /// `bot_template_links` objects, schema 66 web-search columns, and schema 67
-/// lookup indexes, so only the additive schema 68 update policy and schema 69
-/// usage-total objects are installed by `--expand`.
+/// lookup indexes, schema 68 update policy, and schema 69 usage-total objects,
+/// so only the additive schema 70 reservation table is installed by `--expand`.
 pub const OLDEST_SUPPORTED_SPACE_VERSION: i64 = SCHEMA_VERSION - 2;
 
 /// Every retired Space table that may still exist on pre-contract databases.
@@ -96,6 +96,7 @@ const SPACE_TABLE_COUNT: usize = BASELINE_V36_TABLE_NAMES.len()
     + V64_TABLES.len()
     + V65_TABLES.len()
     + V69_TABLES.len()
+    + V70_TABLES.len()
     + 1;
 
 const fn all_space_tables() -> [&'static str; SPACE_TABLE_COUNT] {
@@ -213,6 +214,12 @@ const fn all_space_tables() -> [&'static str; SPACE_TABLE_COUNT] {
     let mut index = v69_base;
     while index < v69_base + V69_TABLES.len() {
         tables[index] = V69_TABLES[index - v69_base];
+        index += 1;
+    }
+    let v70_base = v69_base + V69_TABLES.len();
+    let mut index = v70_base;
+    while index < v70_base + V70_TABLES.len() {
+        tables[index] = V70_TABLES[index - v70_base];
         index += 1;
     }
     tables[tables.len() - 1] = "space_worker_cleanups";
@@ -649,6 +656,17 @@ pub(crate) const V69_SCHEMA: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS runs_started_at ON runs(space_id, started_at)",
 ];
 
+/// The additive schema 70 `bot_workspace_dir_reservations` projection table,
+/// also used by `--expand` and convergence.
+///
+/// One row per reserved `(Computer, folder)` pair with the folder name
+/// normalized by full Unicode lowercase and the optional recorded owner Bot
+/// (`NULL` for a legacy tombstone with no recorded owner). Forced RLS, the
+/// runtime grants, and the cold-Space purge follow from [`SPACE_TABLES`].
+pub(crate) const V70_SCHEMA: &[&str] = &[
+    "CREATE TABLE IF NOT EXISTS bot_workspace_dir_reservations (space_id UUID NOT NULL, computer_id TEXT NOT NULL, folder_name TEXT NOT NULL, owner_bot_id TEXT, PRIMARY KEY(space_id, computer_id, folder_name))",
+];
+
 /// The table locks the schema 69 `Contract` backfill takes before rewriting
 /// each totals table, in the same order as the live writer.
 ///
@@ -798,6 +816,9 @@ pub(crate) static FRESH_BASELINE_SQL: LazyLock<String> = LazyLock::new(|| {
         push(statement);
     }
     for statement in V69_SCHEMA {
+        push(statement);
+    }
+    for statement in V70_SCHEMA {
         push(statement);
     }
     for statement in BASELINE_SPACE_INDEXES {

@@ -2,13 +2,26 @@
 
 use super::*;
 
+use crate::commit::CommitPlan;
+use crate::projection::ProjectionMutation;
+use crate::state::cold_read::ColdReadRequest;
+use crate::state::{BotWorkspaceDirReservationWrite, ColdAccess as _, WakeupState};
+
+fn reservation_owner(state: &ReplayState, computer: Id, folder: &str) -> Option<Option<Id>> {
+    state.cold().bot_workspace_dir_reservation(computer, folder)
+}
+
+fn at(value: i64) -> Seq {
+    Seq::from_i64(value).unwrap()
+}
+
 #[test]
 fn a_deleted_bot_keeps_its_used_workspace_folder() {
     let owner = Id::new();
     let home = Id::new();
     let scout = Id::new();
     let legacy = Id::new();
-    let mut state = State::default();
+    let mut state = ReplayState::default();
     state
         .apply(&event(
             EventKind::ComputerCreated,
@@ -39,7 +52,7 @@ fn a_deleted_bot_keeps_its_used_workspace_folder() {
             2,
         ))
         .unwrap();
-    assert!(state.used_bot_workspace_dirs.contains("scout"));
+    assert_eq!(reservation_owner(&state, home, "scout"), Some(Some(scout)));
     // A historical Bot without a locked folder occupies its id as its folder.
     state
         .apply(&event(
@@ -55,7 +68,10 @@ fn a_deleted_bot_keeps_its_used_workspace_folder() {
             3,
         ))
         .unwrap();
-    assert!(state.used_bot_workspace_dirs.contains(&legacy.to_string()));
+    assert_eq!(
+        reservation_owner(&state, home, &legacy.to_string().to_lowercase()),
+        Some(Some(legacy))
+    );
 
     // The tombstone outlives the Bot: its directory may still hold files.
     state
@@ -67,7 +83,7 @@ fn a_deleted_bot_keeps_its_used_workspace_folder() {
         ))
         .unwrap();
     assert!(!state.bots.contains_key(&scout));
-    assert!(state.used_bot_workspace_dirs.contains("scout"));
+    assert_eq!(reservation_owner(&state, home, "scout"), Some(Some(scout)));
 }
 
 #[test]
@@ -76,7 +92,7 @@ fn a_bot_workspace_folder_is_locked_at_creation_and_survives_rename_and_move() {
     let home = Id::new();
     let other = Id::new();
     let bot = Id::new();
-    let mut state = State::default();
+    let mut state = ReplayState::default();
     for (computer, seq, name) in [(home, 1, "Laptop"), (other, 2, "Other")] {
         state
             .apply(&event(
@@ -110,6 +126,7 @@ fn a_bot_workspace_folder_is_locked_at_creation_and_survives_rename_and_move() {
             3,
         ))
         .unwrap();
+    assert_eq!(reservation_owner(&state, home, "scout"), Some(Some(bot)));
     {
         let view = &state.bots[&bot];
         assert_eq!(view.workspace_dir.as_deref(), Some("Scout"));
@@ -151,7 +168,8 @@ fn a_bot_workspace_folder_is_locked_at_creation_and_survives_rename_and_move() {
     assert_eq!(state.bots[&bot].name, "Renamed");
     assert_eq!(state.bots[&bot].workspace_dir.as_deref(), Some("Scout"));
 
-    // A move to another Computer keeps the folder name as well.
+    // A move to another Computer keeps the folder name as well and reserves
+    // it on the target, preserving the former Computer's reservation.
     state
         .apply(&event(
             EventKind::BotMoved,
@@ -162,6 +180,8 @@ fn a_bot_workspace_folder_is_locked_at_creation_and_survives_rename_and_move() {
         .unwrap();
     assert_eq!(state.bots[&bot].computer, other);
     assert_eq!(state.bots[&bot].workspace_dir.as_deref(), Some("Scout"));
+    assert_eq!(reservation_owner(&state, other, "scout"), Some(Some(bot)));
+    assert_eq!(reservation_owner(&state, home, "scout"), Some(Some(bot)));
 }
 
 #[test]
@@ -172,7 +192,7 @@ fn bot_workspace_folders_are_reserved_per_computer_and_follow_a_move() {
     let third = Id::new();
     let one = Id::new();
     let two = Id::new();
-    let mut state = State::default();
+    let mut state = ReplayState::default();
     for (computer, seq, name) in [
         (first, 1, "First"),
         (second, 2, "Second"),
@@ -212,22 +232,9 @@ fn bot_workspace_folders_are_reserved_per_computer_and_follow_a_move() {
             ))
             .unwrap();
     }
-    assert!(
-        state
-            .used_bot_workspace_dirs_for_computer(first)
-            .contains("scout")
-    );
-    assert!(
-        state
-            .used_bot_workspace_dirs_for_computer(second)
-            .contains("scout")
-    );
-    assert!(
-        !state
-            .used_bot_workspace_dirs_for_computer(third)
-            .contains("scout")
-    );
-    assert!(state.used_bot_workspace_dirs.contains("scout"));
+    assert_eq!(reservation_owner(&state, first, "scout"), Some(Some(one)));
+    assert_eq!(reservation_owner(&state, second, "scout"), Some(Some(two)));
+    assert_eq!(reservation_owner(&state, third, "scout"), None);
 
     // Moving a Bot to a free Computer reserves the folder there. The command
     // refuses a folder collision; the reducer deliberately accepts a recorded
@@ -240,17 +247,9 @@ fn bot_workspace_folders_are_reserved_per_computer_and_follow_a_move() {
             7,
         ))
         .unwrap();
-    assert!(
-        state
-            .used_bot_workspace_dirs_for_computer(third)
-            .contains("scout")
-    );
+    assert_eq!(reservation_owner(&state, third, "scout"), Some(Some(one)));
     // The folder the Bot left stays reserved on the Computer it left.
-    assert!(
-        state
-            .used_bot_workspace_dirs_for_computer(first)
-            .contains("scout")
-    );
+    assert_eq!(reservation_owner(&state, first, "scout"), Some(Some(one)));
 
     // Deleting a Bot keeps its tombstone under its Computer.
     state
@@ -261,7 +260,7 @@ fn bot_workspace_folders_are_reserved_per_computer_and_follow_a_move() {
             8,
         ))
         .unwrap();
-    assert!(state.used_bot_workspace_dirs_by_computer[&third].contains("scout"));
+    assert_eq!(reservation_owner(&state, third, "scout"), Some(Some(one)));
     assert!(!state.bots.contains_key(&one));
     // A deleted Bot's folder stays reserved for the new-command path (which
     // refuses a same-named move). Replay itself stays tolerant: the reducer
@@ -275,85 +274,95 @@ fn bot_workspace_folders_are_reserved_per_computer_and_follow_a_move() {
             9,
         ))
         .unwrap();
-    assert!(
-        state
-            .used_bot_workspace_dirs_for_computer(third)
-            .contains("scout")
+    assert_eq!(
+        reservation_owner(&state, third, "scout"),
+        Some(Some(two)),
+        "a replaying move overwrites the target reservation owner"
     );
+    assert_eq!(reservation_owner(&state, second, "scout"), Some(Some(two)));
 }
 
 #[test]
-fn legacy_flat_folder_reservations_expand_over_existing_computers() {
+fn a_cold_snapshot_reservation_refuses_a_colliding_bot_creation() {
     let owner = Id::new();
     let first = Id::new();
     let second = Id::new();
-    let bot = Id::new();
-    let mut state = State::default();
+    let previous = Id::new();
+    let newcomer = Id::new();
+    let mut hot = State::default();
     for (computer, seq, name) in [(first, 1, "First"), (second, 2, "Second")] {
-        state
-            .apply(&event(
-                EventKind::ComputerCreated,
-                Author::User(owner),
-                serde_json::json!({
-                    "computer": computer,
-                    "owner": owner,
-                    "kind": "local",
-                    "workspace": format!("/tmp/{name}"),
-                    "name": name,
-                    "sharing": "shared",
-                }),
-                seq,
-            ))
-            .unwrap();
+        hot.apply(&event(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "computer": computer,
+                "owner": owner,
+                "kind": "local",
+                "workspace": format!("/tmp/{name}"),
+                "name": name,
+                "sharing": "shared",
+            }),
+            seq,
+        ))
+        .unwrap();
     }
+    let snapshot = ColdSnapshot {
+        bot_workspace_dir_reservations: std::collections::BTreeMap::from([
+            ((first, "scout".to_owned()), Some(previous)),
+            ((second, "scout".to_owned()), None),
+        ]),
+        ..ColdSnapshot::default()
+    };
+    let mut state = ReplayState::from_snapshot(hot, snapshot);
+    assert_eq!(
+        reservation_owner(&state, first, "scout"),
+        Some(Some(previous))
+    );
+    assert_eq!(reservation_owner(&state, second, "scout"), Some(None));
+
+    for computer in [first, second] {
+        let refused = state.apply(&event(
+            EventKind::BotCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "bot": newcomer,
+                "owner": owner,
+                "name": "Scout",
+                "computer": computer,
+                "chat": Id::new(),
+                "workspace_dir": "Scout",
+            }),
+            3,
+        ));
+        assert_eq!(
+            refused,
+            Err("a Bot's folder must be free on its Computer".to_owned())
+        );
+        assert!(!state.bots.contains_key(&newcomer));
+    }
+    // A free folder on the same Computer succeeds.
     state
         .apply(&event(
             EventKind::BotCreated,
             Author::User(owner),
             serde_json::json!({
-                "bot": bot,
+                "bot": newcomer,
                 "owner": owner,
-                "name": "Scout",
-                "computer": second,
+                "name": "Other",
+                "computer": first,
                 "chat": Id::new(),
-                "workspace_dir": "Scout",
+                "workspace_dir": "Other",
             }),
             3,
         ))
         .unwrap();
-    // Simulate a pre-per-Computer record: only the flat reservation survived.
-    state.used_bot_workspace_dirs_by_computer.clear();
-    state.used_bot_workspace_dir_owners_by_computer.clear();
-    state.reserve_legacy_bot_workspace_dirs();
-    assert!(
-        state
-            .used_bot_workspace_dirs_for_computer(first)
-            .contains("scout"),
-        "the moved Bot's former Computer must stay reserved"
+    assert_eq!(
+        reservation_owner(&state, first, "other"),
+        Some(Some(newcomer))
     );
     assert_eq!(
-        state.workspace_folder_owner(first, "scout"),
-        Some(bot),
-        "the uniquely named live Bot can still return to its former folder"
-    );
-    // A new Bot cannot reuse the former folder.
-    assert!(
-        state
-            .apply(&event(
-                EventKind::BotCreated,
-                Author::User(owner),
-                serde_json::json!({
-                    "bot": Id::new(),
-                    "owner": owner,
-                    "name": "Scout",
-                    "computer": first,
-                    "chat": Id::new(),
-                    "workspace_dir": "Scout",
-                }),
-                4,
-            ))
-            .is_err(),
-        "a legacy moved folder must refuse a new same-named Bot"
+        reservation_owner(&state, first, "scout"),
+        Some(Some(previous))
     );
 }
 
@@ -364,53 +373,48 @@ fn an_old_bot_moved_event_into_an_occupied_folder_still_replays() {
     let second = Id::new();
     let one = Id::new();
     let two = Id::new();
-    let mut state = State::default();
+    let mut hot = State::default();
     for (computer, seq, name) in [(first, 1, "First"), (second, 2, "Second")] {
-        state
-            .apply(&event(
-                EventKind::ComputerCreated,
-                Author::User(owner),
-                serde_json::json!({
-                    "computer": computer,
-                    "owner": owner,
-                    "kind": "local",
-                    "workspace": format!("/tmp/{name}"),
-                    "name": name,
-                    "sharing": "shared",
-                }),
-                seq,
-            ))
-            .unwrap();
+        hot.apply(&event(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "computer": computer,
+                "owner": owner,
+                "kind": "local",
+                "workspace": format!("/tmp/{name}"),
+                "name": name,
+                "sharing": "shared",
+            }),
+            seq,
+        ))
+        .unwrap();
     }
     for (bot, computer, seq) in [(one, first, 3), (two, second, 4)] {
-        state
-            .apply(&event(
-                EventKind::BotCreated,
-                Author::User(owner),
-                serde_json::json!({
-                    "bot": bot,
-                    "owner": owner,
-                    "name": "Scout",
-                    "computer": computer,
-                    "chat": Id::new(),
-                    "workspace_dir": "Scout",
-                }),
-                seq,
-            ))
-            .unwrap();
+        hot.apply(&event(
+            EventKind::BotCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "bot": bot,
+                "owner": owner,
+                "name": "Scout",
+                "computer": computer,
+                "chat": Id::new(),
+                "workspace_dir": "Scout",
+            }),
+            seq,
+        ))
+        .unwrap();
     }
-    // Simulate an N-1 writer that left only the flat marker for the moving
-    // Bot's source Computer.
-    state
-        .used_bot_workspace_dirs_by_computer
-        .get_mut(&first)
-        .unwrap()
-        .remove("scout");
-    state
-        .used_bot_workspace_dir_owners_by_computer
-        .get_mut(&first)
-        .unwrap()
-        .remove("scout");
+    // Simulate an N-1 writer that left only the target Computer's reservation.
+    let snapshot = ColdSnapshot {
+        bot_workspace_dir_reservations: std::collections::BTreeMap::from([(
+            (second, "scout".to_owned()),
+            Some(two),
+        )]),
+        ..ColdSnapshot::default()
+    };
+    let mut state = ReplayState::from_snapshot(hot, snapshot);
     // An N-1 Pod's BotMove had no per-Computer collision check. Its event is
     // already committed, so the newer reducer must project it rather than
     // leaving the record unreadable; new commands still refuse the move.
@@ -423,35 +427,33 @@ fn an_old_bot_moved_event_into_an_occupied_folder_still_replays() {
         ))
         .unwrap();
     assert_eq!(state.bots[&one].computer, second);
-    assert!(
-        state
-            .used_bot_workspace_dirs_for_computer(second)
-            .contains("scout")
-    );
-    assert!(
-        state.used_bot_workspace_dirs_by_computer[&first].contains("scout"),
-        "a replaying move records the source Computer's flat reservation"
+    assert_eq!(
+        reservation_owner(&state, second, "scout"),
+        Some(Some(one)),
+        "the target Computer records the moved Bot"
     );
     assert_eq!(
-        state.used_bot_workspace_dir_owners_by_computer[&first].get("scout"),
-        Some(&one)
+        reservation_owner(&state, first, "scout"),
+        Some(Some(one)),
+        "a replaying move records the source Computer's flat reservation"
     );
 }
 
 #[test]
-fn a_hydrated_record_keeps_unclaimed_legacy_tombstones_per_computer() {
+fn a_tombstone_reservation_blocks_only_its_computer() {
     let owner = Id::new();
-    let computer = Id::new();
-    let other = Id::new();
-    let bot = Id::new();
-    let mut state = State::default();
-    for (id, seq, name) in [(computer, 1, "Laptop"), (other, 2, "Other")] {
+    let first = Id::new();
+    let second = Id::new();
+    let deleted = Id::new();
+    let newcomer = Id::new();
+    let mut state = ReplayState::default();
+    for (computer, seq, name) in [(first, 1, "First"), (second, 2, "Second")] {
         state
             .apply(&event(
                 EventKind::ComputerCreated,
                 Author::User(owner),
                 serde_json::json!({
-                    "computer": id,
+                    "computer": computer,
                     "owner": owner,
                     "kind": "local",
                     "workspace": format!("/tmp/{name}"),
@@ -467,42 +469,71 @@ fn a_hydrated_record_keeps_unclaimed_legacy_tombstones_per_computer() {
             EventKind::BotCreated,
             Author::User(owner),
             serde_json::json!({
-                "bot": bot,
+                "bot": deleted,
                 "owner": owner,
                 "name": "Scout",
-                "computer": computer,
+                "computer": second,
                 "chat": Id::new(),
+                "workspace_dir": "Scout",
             }),
             3,
         ))
         .unwrap();
-    // Hydration backfills the live Bot into the per-Computer map. A legacy
-    // flat name no map claims is still a reservation on every Computer; a
-    // name the map does claim belongs only to its Computer. This is also the
-    // shape an N-1 writer leaves when it adds only the flat key.
-    state.used_bot_workspace_dirs.insert("old-bot".to_owned());
-    assert!(
-        state
-            .used_bot_workspace_dirs_for_computer(other)
-            .contains("old-bot"),
-        "a hydrated record keeps legacy names no map claims"
+    state
+        .apply(&event(
+            EventKind::BotDeleted,
+            Author::User(owner),
+            serde_json::json!({"bot": deleted, "deleted_by": owner, "groups": []}),
+            4,
+        ))
+        .unwrap();
+    assert_eq!(
+        reservation_owner(&state, second, "scout"),
+        Some(Some(deleted)),
+        "the deleted Bot's folder keeps its tombstone owner"
     );
-    assert!(
-        state
-            .used_bot_workspace_dirs_for_computer(computer)
-            .contains(&bot.to_string())
+    assert_eq!(reservation_owner(&state, first, "scout"), None);
+
+    // The tombstone refuses a same-named Bot on its own Computer.
+    assert_eq!(
+        state.apply(&event(
+            EventKind::BotCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "bot": newcomer,
+                "owner": owner,
+                "name": "Scout",
+                "computer": second,
+                "chat": Id::new(),
+                "workspace_dir": "Scout",
+            }),
+            5,
+        )),
+        Err("a Bot's folder must be free on its Computer".to_owned())
     );
-    assert!(
-        !state
-            .used_bot_workspace_dirs_for_computer(other)
-            .contains("scout"),
-        "a name claimed by one Computer's map is free on another Computer"
+    // Another Computer may still use the same folder name.
+    state
+        .apply(&event(
+            EventKind::BotCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "bot": newcomer,
+                "owner": owner,
+                "name": "Scout",
+                "computer": first,
+                "chat": Id::new(),
+                "workspace_dir": "Scout",
+            }),
+            5,
+        ))
+        .unwrap();
+    assert_eq!(
+        reservation_owner(&state, first, "scout"),
+        Some(Some(newcomer))
     );
-    assert!(
-        !state
-            .used_bot_workspace_dirs_for_computer(other)
-            .contains(&bot.to_string()),
-        "the live Bot's folder stays with its own Computer"
+    assert_eq!(
+        reservation_owner(&state, second, "scout"),
+        Some(Some(deleted))
     );
 }
 
@@ -511,7 +542,7 @@ fn a_bot_recorded_without_a_workspace_folder_uses_its_id() {
     let owner = Id::new();
     let home = Id::new();
     let bot = Id::new();
-    let mut state = State::default();
+    let mut state = ReplayState::default();
     state
         .apply(&event(
             EventKind::ComputerCreated,
@@ -548,6 +579,616 @@ fn a_bot_recorded_without_a_workspace_folder_uses_its_id() {
         view.effective_workspace_dir(),
         std::borrow::Cow::Owned(_)
     ));
+    assert_eq!(
+        reservation_owner(&state, home, &bot.to_string().to_lowercase()),
+        Some(Some(bot))
+    );
+}
+
+#[test]
+fn unicode_case_folding_keeps_folders_unique_on_one_computer() {
+    let owner = Id::new();
+    let home = Id::new();
+    let other = Id::new();
+    let first = Id::new();
+    let second = Id::new();
+    let mut state = ReplayState::default();
+    for (computer, seq, name) in [(home, 1, "Laptop"), (other, 2, "Other")] {
+        state
+            .apply(&event(
+                EventKind::ComputerCreated,
+                Author::User(owner),
+                serde_json::json!({
+                    "computer": computer,
+                    "owner": owner,
+                    "kind": "local",
+                    "workspace": format!("/tmp/{name}"),
+                    "name": name,
+                    "sharing": "shared",
+                }),
+                seq,
+            ))
+            .unwrap();
+    }
+    state
+        .apply(&event(
+            EventKind::BotCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "bot": first,
+                "owner": owner,
+                "name": "Über",
+                "computer": home,
+                "chat": Id::new(),
+                "workspace_dir": "Über",
+            }),
+            3,
+        ))
+        .unwrap();
+    assert_eq!(
+        reservation_owner(&state, home, "über"),
+        Some(Some(first)),
+        "the table key uses full Unicode lowercase"
+    );
+    for folder in ["über", "ÜBER", "Über"] {
+        assert_eq!(
+            state.apply(&event(
+                EventKind::BotCreated,
+                Author::User(owner),
+                serde_json::json!({
+                    "bot": second,
+                    "owner": owner,
+                    "name": "Other",
+                    "computer": home,
+                    "chat": Id::new(),
+                    "workspace_dir": folder,
+                }),
+                4,
+            )),
+            Err("a Bot's folder must be free on its Computer".to_owned()),
+            "{folder:?} must collide with Über on the same Computer"
+        );
+    }
+    // Another Computer keeps its own `über` folder.
+    state
+        .apply(&event(
+            EventKind::BotCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "bot": second,
+                "owner": owner,
+                "name": "Other",
+                "computer": other,
+                "chat": Id::new(),
+                "workspace_dir": "über",
+            }),
+            4,
+        ))
+        .unwrap();
+    assert_eq!(reservation_owner(&state, other, "über"), Some(Some(second)));
+}
+
+#[test]
+fn deleting_a_computer_clears_its_folder_reservations() {
+    let owner = Id::new();
+    let home = Id::new();
+    let other = Id::new();
+    let bot = Id::new();
+    let mut state = ReplayState::default();
+    state
+        .apply(&event(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "computer": home,
+                "owner": owner,
+                "kind": "local",
+                "workspace": "/tmp/Laptop",
+                "name": "Laptop",
+                "sharing": "shared",
+            }),
+            1,
+        ))
+        .unwrap();
+    state
+        .apply(&event(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "computer": other,
+                "owner": owner,
+                "kind": "local",
+                "workspace": "/tmp/Other",
+                "name": "Other",
+                "sharing": "shared",
+            }),
+            2,
+        ))
+        .unwrap();
+    state
+        .apply(&event(
+            EventKind::BotCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "bot": bot,
+                "owner": owner,
+                "name": "Scout",
+                "computer": home,
+                "chat": Id::new(),
+                "workspace_dir": "Scout",
+            }),
+            3,
+        ))
+        .unwrap();
+    state
+        .apply(&event(
+            EventKind::BotDeleted,
+            Author::User(owner),
+            serde_json::json!({"bot": bot, "deleted_by": owner, "groups": []}),
+            4,
+        ))
+        .unwrap();
+    assert_eq!(reservation_owner(&state, home, "scout"), Some(Some(bot)));
+    let delete_event = event(
+        EventKind::ComputerDeleted,
+        Author::User(owner),
+        serde_json::json!({"computer": home}),
+        5,
+    );
+    state.apply(&delete_event).unwrap();
+    assert_eq!(reservation_owner(&state, home, "scout"), None);
+    assert!(
+        !state
+            .cold()
+            .snapshot()
+            .bot_workspace_dir_reservations
+            .keys()
+            .any(|(computer, _)| *computer == home),
+        "deleting a Computer removes every folder row it held"
+    );
+
+    // The commit plan carries the Computer deletion as one custom-statement
+    // mutation; ComputerDeleted does not read the folder table.
+    let mut hot = State::default();
+    hot.apply(&event(
+        EventKind::ComputerCreated,
+        Author::User(owner),
+        serde_json::json!({
+            "computer": home,
+            "owner": owner,
+            "kind": "local",
+            "workspace": "/tmp/Laptop",
+            "name": "Laptop",
+            "sharing": "shared",
+        }),
+        1,
+    ))
+    .unwrap();
+    hot.apply(&event(
+        EventKind::BotCreated,
+        Author::User(owner),
+        serde_json::json!({
+            "bot": bot,
+            "owner": owner,
+            "name": "Scout",
+            "computer": home,
+            "chat": Id::new(),
+            "workspace_dir": "Scout",
+        }),
+        2,
+    ))
+    .unwrap();
+    hot.apply(&event(
+        EventKind::BotDeleted,
+        Author::User(owner),
+        serde_json::json!({"bot": bot, "deleted_by": owner, "groups": []}),
+        3,
+    ))
+    .unwrap();
+    let delete_event = event(
+        EventKind::ComputerDeleted,
+        Author::User(owner),
+        serde_json::json!({"computer": home}),
+        4,
+    );
+    let plan = CommitPlan::build(
+        &hot,
+        at(3),
+        vec![delete_event],
+        &WakeupState::default(),
+        Timestamp::UNIX_EPOCH,
+    )
+    .unwrap();
+    assert!(plan.projection_mutations().iter().any(|mutation| matches!(
+        mutation,
+        ProjectionMutation::BotWorkspaceDirComputerDelete { computer } if *computer == home
+    )));
+    assert!(
+        plan.cold_delta()
+            .bot_workspace_dir_computer_deletes
+            .contains(&home)
+    );
+    assert!(
+        !plan
+            .cold_delta()
+            .bot_workspace_dir_reservations
+            .keys()
+            .any(|(computer, _)| *computer == home),
+        "ComputerDeleted clears pending writes for its Computer instead of keeping them"
+    );
+}
+
+#[test]
+fn a_move_preserves_an_existing_source_reservation_owner() {
+    let owner = Id::new();
+    let first = Id::new();
+    let second = Id::new();
+    let bot = Id::new();
+    let stored_owner = Id::new();
+    let mut hot = State::default();
+    for (computer, seq, name) in [(first, 1, "First"), (second, 2, "Second")] {
+        hot.apply(&event(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "computer": computer,
+                "owner": owner,
+                "kind": "local",
+                "workspace": format!("/tmp/{name}"),
+                "name": name,
+                "sharing": "shared",
+            }),
+            seq,
+        ))
+        .unwrap();
+    }
+    hot.apply(&event(
+        EventKind::BotCreated,
+        Author::User(owner),
+        serde_json::json!({
+            "bot": bot,
+            "owner": owner,
+            "name": "Scout",
+            "computer": first,
+            "chat": Id::new(),
+            "workspace_dir": "Scout",
+        }),
+        3,
+    ))
+    .unwrap();
+    let snapshot = ColdSnapshot {
+        watermark: at(3),
+        bot_workspace_dir_reservations: std::collections::BTreeMap::from([(
+            (first, "scout".to_owned()),
+            Some(stored_owner),
+        )]),
+        ..ColdSnapshot::default()
+    };
+    let moved = event(
+        EventKind::BotMoved,
+        Author::User(owner),
+        serde_json::json!({"bot": bot, "from": first, "to": second}),
+        4,
+    );
+    let plan = CommitPlan::build_with_snapshot(
+        &hot,
+        at(3),
+        vec![moved.clone()],
+        &WakeupState::default(),
+        Timestamp::UNIX_EPOCH,
+        Some(snapshot.clone()),
+    )
+    .unwrap();
+    assert_eq!(
+        plan.cold_delta()
+            .bot_workspace_dir_reservations
+            .get(&(first, "scout".to_owned())),
+        Some(&BotWorkspaceDirReservationWrite {
+            owner: Some(bot),
+            preserve_existing: true,
+        }),
+        "a move preserves an existing source reservation"
+    );
+    assert_eq!(
+        plan.cold_delta()
+            .bot_workspace_dir_reservations
+            .get(&(second, "scout".to_owned())),
+        Some(&BotWorkspaceDirReservationWrite {
+            owner: Some(bot),
+            preserve_existing: false,
+        }),
+        "a move sets the target reservation"
+    );
+    assert!(plan.projection_mutations().iter().any(|mutation| matches!(
+        mutation,
+        ProjectionMutation::BotWorkspaceDirReservationUpsert {
+            computer,
+            folder,
+            owner: Some(owner),
+            preserve_existing: true,
+        } if *computer == first && folder == "scout" && *owner == bot
+    )));
+    assert!(plan.projection_mutations().iter().any(|mutation| matches!(
+        mutation,
+        ProjectionMutation::BotWorkspaceDirReservationUpsert {
+            computer,
+            folder,
+            owner: Some(owner),
+            preserve_existing: false,
+        } if *computer == second && folder == "scout" && *owner == bot
+    )));
+
+    let mut state = ReplayState::from_snapshot(hot, snapshot);
+    state.apply(&moved).unwrap();
+    assert_eq!(
+        reservation_owner(&state, first, "scout"),
+        Some(Some(stored_owner)),
+        "the stored source owner survives the move"
+    );
+    assert_eq!(
+        reservation_owner(&state, second, "scout"),
+        Some(Some(bot)),
+        "the target Computer reserves the Bot's folder"
+    );
+}
+
+#[test]
+fn an_updated_bot_preserves_an_existing_folder_reservation() {
+    let owner = Id::new();
+    let home = Id::new();
+    let bot = Id::new();
+    let mut hot = State::default();
+    hot.apply(&event(
+        EventKind::ComputerCreated,
+        Author::User(owner),
+        serde_json::json!({
+            "computer": home,
+            "owner": owner,
+            "kind": "local",
+            "workspace": "/tmp/Laptop",
+            "name": "Laptop",
+            "sharing": "shared",
+        }),
+        1,
+    ))
+    .unwrap();
+    hot.apply(&event(
+        EventKind::BotCreated,
+        Author::User(owner),
+        serde_json::json!({
+            "bot": bot,
+            "owner": owner,
+            "name": "Scout",
+            "computer": home,
+            "chat": Id::new(),
+            "workspace_dir": "Scout",
+        }),
+        2,
+    ))
+    .unwrap();
+    // A stored tombstone (`None` owner) stays through an update.
+    let snapshot = ColdSnapshot {
+        watermark: at(2),
+        bot_workspace_dir_reservations: std::collections::BTreeMap::from([(
+            (home, "scout".to_owned()),
+            None,
+        )]),
+        ..ColdSnapshot::default()
+    };
+    let updated = event(
+        EventKind::BotUpdated,
+        Author::User(owner),
+        serde_json::json!({"bot": bot}),
+        3,
+    );
+    let plan = CommitPlan::build_with_snapshot(
+        &hot,
+        at(2),
+        vec![updated.clone()],
+        &WakeupState::default(),
+        Timestamp::UNIX_EPOCH,
+        Some(snapshot.clone()),
+    )
+    .unwrap();
+    assert_eq!(
+        plan.cold_delta()
+            .bot_workspace_dir_reservations
+            .get(&(home, "scout".to_owned())),
+        Some(&BotWorkspaceDirReservationWrite {
+            owner: Some(bot),
+            preserve_existing: true,
+        })
+    );
+    assert!(plan.projection_mutations().iter().any(|mutation| matches!(
+        mutation,
+        ProjectionMutation::BotWorkspaceDirReservationUpsert {
+            computer,
+            folder,
+            owner: Some(owner),
+            preserve_existing: true,
+        } if *computer == home && folder == "scout" && *owner == bot
+    )));
+    let mut state = ReplayState::from_snapshot(hot, snapshot);
+    state.apply(&updated).unwrap();
+    assert_eq!(
+        reservation_owner(&state, home, "scout"),
+        Some(None),
+        "an update never overwrites a stored tombstone"
+    );
+}
+
+#[test]
+fn cold_read_requests_only_the_reservation_pairs_the_batch_reads() {
+    let owner = Id::new();
+    let home = Id::new();
+    let other = Id::new();
+    let bot = Id::new();
+    let mut hot = State::default();
+    hot.apply(&event(
+        EventKind::ComputerCreated,
+        Author::User(owner),
+        serde_json::json!({
+            "computer": home,
+            "owner": owner,
+            "kind": "local",
+            "workspace": "/tmp/Laptop",
+            "name": "Laptop",
+            "sharing": "shared",
+        }),
+        1,
+    ))
+    .unwrap();
+    hot.apply(&event(
+        EventKind::BotCreated,
+        Author::User(owner),
+        serde_json::json!({
+            "bot": bot,
+            "owner": owner,
+            "name": "Scout",
+            "computer": home,
+            "chat": Id::new(),
+            "workspace_dir": "Scout",
+        }),
+        2,
+    ))
+    .unwrap();
+    let draft = |kind, data| neha::record::EventDraft::new(kind, Author::User(owner), data);
+
+    let updated = ColdReadRequest::for_batch(
+        &hot,
+        at(2),
+        &[draft(
+            EventKind::BotUpdated,
+            serde_json::json!({"bot": bot}),
+        )],
+    );
+    assert!(updated.bot_workspace_dir_reservations.is_empty());
+    assert!(!updated.needs_cold_read());
+
+    let deleted = ColdReadRequest::for_batch(
+        &hot,
+        at(2),
+        &[draft(
+            EventKind::BotDeleted,
+            serde_json::json!({"bot": bot, "deleted_by": owner, "groups": []}),
+        )],
+    );
+    assert!(deleted.bot_workspace_dir_reservations.is_empty());
+
+    let computer_deleted = ColdReadRequest::for_batch(
+        &hot,
+        at(2),
+        &[draft(
+            EventKind::ComputerDeleted,
+            serde_json::json!({"computer": home}),
+        )],
+    );
+    assert!(computer_deleted.bot_workspace_dir_reservations.is_empty());
+    assert!(!computer_deleted.needs_cold_read());
+
+    let created = ColdReadRequest::for_batch(
+        &hot,
+        at(2),
+        &[draft(
+            EventKind::BotCreated,
+            serde_json::json!({
+                "bot": Id::new(),
+                "owner": owner,
+                "name": "Über",
+                "computer": home,
+                "chat": Id::new(),
+                "workspace_dir": "Über",
+            }),
+        )],
+    );
+    assert_eq!(
+        created.bot_workspace_dir_reservations,
+        std::collections::BTreeSet::from([(home, "über".to_owned())])
+    );
+    assert!(created.needs_cold_read());
+
+    let moved = ColdReadRequest::for_batch(
+        &hot,
+        at(2),
+        &[draft(
+            EventKind::BotMoved,
+            serde_json::json!({"bot": bot, "from": home, "to": other}),
+        )],
+    );
+    assert_eq!(
+        moved.bot_workspace_dir_reservations,
+        std::collections::BTreeSet::from([(home, "scout".to_owned())])
+    );
+    assert!(moved.needs_cold_read());
+}
+
+#[test]
+fn cold_access_preserves_existing_reservations_and_deletes_computers() {
+    let home = Id::new();
+    let other = Id::new();
+    let stored = Id::new();
+    let bot = Id::new();
+    let snapshot = ColdSnapshot {
+        bot_workspace_dir_reservations: std::collections::BTreeMap::from([
+            ((home, "scout".to_owned()), Some(stored)),
+            ((other, "kept".to_owned()), None),
+        ]),
+        ..ColdSnapshot::default()
+    };
+    let mut cold = ColdStore::from_snapshot(snapshot.clone(), ReadSet::all());
+    cold.reserve_bot_workspace_dir(home, "scout".to_owned(), Some(bot), true);
+    assert_eq!(
+        cold.bot_workspace_dir_reservation(home, "scout"),
+        Some(Some(stored)),
+        "preserve_existing keeps the stored owner"
+    );
+    cold.reserve_bot_workspace_dir(home, "new".to_owned(), Some(bot), false);
+    assert_eq!(
+        cold.bot_workspace_dir_reservation(home, "new"),
+        Some(Some(bot))
+    );
+    cold.reserve_bot_workspace_dir(other, "kept".to_owned(), Some(bot), false);
+    assert_eq!(
+        cold.bot_workspace_dir_reservation(other, "kept"),
+        Some(Some(bot)),
+        "a non-preserving write replaces a tombstone"
+    );
+
+    cold.delete_computer_bot_workspace_dirs(home);
+    assert_eq!(cold.bot_workspace_dir_reservation(home, "scout"), None);
+    assert_eq!(cold.bot_workspace_dir_reservation(home, "new"), None);
+    let delta = cold.clone().into_delta();
+    assert!(delta.bot_workspace_dir_computer_deletes.contains(&home));
+    assert!(
+        !delta
+            .bot_workspace_dir_reservations
+            .keys()
+            .any(|(computer, _)| *computer == home),
+        "deleting a Computer clears its pending writes"
+    );
+    assert_eq!(
+        delta
+            .bot_workspace_dir_reservations
+            .get(&(other, "kept".to_owned())),
+        Some(&BotWorkspaceDirReservationWrite {
+            owner: Some(bot),
+            preserve_existing: false,
+        })
+    );
+    let mut applied = snapshot;
+    delta.apply_to(&mut applied);
+    assert!(
+        !applied
+            .bot_workspace_dir_reservations
+            .keys()
+            .any(|(computer, _)| *computer == home)
+    );
+    assert_eq!(
+        applied
+            .bot_workspace_dir_reservations
+            .get(&(other, "kept".to_owned())),
+        Some(&Some(bot))
+    );
 }
 
 #[test]

@@ -1,6 +1,5 @@
 //! SQLite and PostgreSQL integration tests for the projected store.
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -2541,17 +2540,28 @@ async fn a_used_bot_folder_stays_reserved_across_a_cold_open() {
         .await
         .unwrap();
     let read = |pool: sqlx::SqlitePool| async move {
-        sqlx::query_scalar::<_, String>(
-            "SELECT value FROM meta WHERE key = 'used_bot_workspace_dirs'",
+        sqlx::query_as::<_, (String, String, Option<String>)>(
+            "SELECT computer_id, folder_name, owner_bot_id \
+             FROM bot_workspace_dir_reservations ORDER BY computer_id, folder_name",
         )
-        .fetch_one(&pool)
+        .fetch_all(&pool)
         .await
         .unwrap()
     };
     let before = read(pool.clone()).await;
-    assert!(
-        before.contains("scout"),
-        "the deleted Bot's folder is written beside the marker: {before}"
+    assert_eq!(
+        before,
+        vec![(
+            computer.to_string(),
+            "scout".to_owned(),
+            Some(bot.to_string())
+        )],
+        "the deleted Bot's folder stays reserved in the schema 70 table"
+    );
+    assert_eq!(
+        meta_value(&pool, "used_bot_workspace_dirs").await,
+        None,
+        "SQLite writes no legacy folder meta"
     );
     drop(projected);
     let db = sqlite_db_path(directory.path());
@@ -2560,7 +2570,7 @@ async fn a_used_bot_folder_stays_reserved_across_a_cold_open() {
     let after = read(pool).await;
     assert_eq!(
         after, before,
-        "a cold open keeps the marker-side tombstone for the Bot's folder"
+        "a cold open keeps the tombstone for the Bot's folder"
     );
     drop(reopened);
 }
@@ -3226,7 +3236,7 @@ async fn approval_exceptions_follow_incremental_appends_cascades_and_a_rebuild()
 }
 
 #[tokio::test]
-async fn routine_commits_advance_the_folder_map_cursor_without_rewriting_the_maps() {
+async fn routine_commits_leave_reservations_alone_and_bot_moves_reserve_both_computers() {
     let (directory, _record, projected) = sqlite_store().await;
     let (owner, computer, target, bot, chat, message) = (
         Id::new(),
@@ -3269,62 +3279,30 @@ async fn routine_commits_advance_the_folder_map_cursor_without_rewriting_the_map
         ))
         .await
         .unwrap();
-    let setup_seq = projected.last_seq().await.unwrap();
     let url = format!("sqlite://{}", sqlite_db_path(directory.path()).display());
     let pool = sqlx::sqlite::SqlitePoolOptions::new()
         .max_connections(1)
         .connect(&url)
         .await
         .unwrap();
+    let rows = |pool: sqlx::SqlitePool| async move {
+        sqlx::query_as::<_, (String, String, Option<String>)>(
+            "SELECT computer_id, folder_name, owner_bot_id \
+             FROM bot_workspace_dir_reservations ORDER BY computer_id, folder_name",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap()
+    };
     assert_eq!(
-        meta_value(&pool, "used_bot_workspace_dirs_complete_seq").await,
-        Some(setup_seq.as_i64().to_string()),
-        "the first commit after open writes and advances the folder-map cursor"
+        rows(pool.clone()).await,
+        vec![(
+            computer.to_string(),
+            "scout".to_owned(),
+            Some(bot.to_string())
+        )]
     );
-    let setup_flat: Vec<String> = serde_json::from_str(
-        &meta_value(&pool, "used_bot_workspace_dirs")
-            .await
-            .expect("the first commit writes the flat folder list with the marker"),
-    )
-    .unwrap();
-    assert_eq!(setup_flat, vec!["scout".to_owned()]);
-    let setup_maps: BTreeMap<Id, BTreeSet<String>> = serde_json::from_str(
-        &meta_value(&pool, "used_bot_workspace_dirs_by_computer")
-            .await
-            .expect("the first commit writes the per-Computer folder map with the marker"),
-    )
-    .unwrap();
-    assert!(
-        setup_maps
-            .get(&computer)
-            .is_some_and(|directories| directories.contains("scout"))
-    );
-    let setup_owners: BTreeMap<Id, BTreeMap<String, Id>> = serde_json::from_str(
-        &meta_value(&pool, "used_bot_workspace_dir_owners_by_computer")
-            .await
-            .expect("the first commit writes the folder owner map with the marker"),
-    )
-    .unwrap();
-    assert_eq!(
-        setup_owners
-            .get(&computer)
-            .and_then(|owners| owners.get("scout")),
-        Some(&bot)
-    );
-    // Replace the maps with parseable sentinels: a routine commit must leave
-    // them alone while still advancing the cursor.
-    for (key, value) in [
-        ("used_bot_workspace_dirs", r#"["sentinel"]"#),
-        ("used_bot_workspace_dirs_by_computer", "{}"),
-        ("used_bot_workspace_dir_owners_by_computer", "{}"),
-    ] {
-        sqlx::query("UPDATE meta SET value = ? WHERE key = ?")
-            .bind(value)
-            .bind(key)
-            .execute(&pool)
-            .await
-            .unwrap();
-    }
+
     projected
         .append(AppendRequest::new(
             Id::new(),
@@ -3337,33 +3315,27 @@ async fn routine_commits_advance_the_folder_map_cursor_without_rewriting_the_map
         ))
         .await
         .unwrap();
-    let routine_seq = projected.last_seq().await.unwrap();
     assert_eq!(
-        meta_value(&pool, "used_bot_workspace_dirs_complete_seq").await,
-        Some(routine_seq.as_i64().to_string()),
-        "a routine commit still advances the completeness cursor"
+        rows(pool.clone()).await,
+        vec![(
+            computer.to_string(),
+            "scout".to_owned(),
+            Some(bot.to_string())
+        )],
+        "a routine commit leaves the reservation rows alone"
     );
-    assert_eq!(
-        meta_value(&pool, "used_bot_workspace_dirs")
-            .await
-            .as_deref(),
-        Some(r#"["sentinel"]"#),
-        "a routine commit does not rewrite the flat folder list"
-    );
-    assert_eq!(
-        meta_value(&pool, "used_bot_workspace_dirs_by_computer")
-            .await
-            .as_deref(),
-        Some("{}"),
-        "a routine commit does not rewrite the per-Computer folder map"
-    );
-    assert_eq!(
-        meta_value(&pool, "used_bot_workspace_dir_owners_by_computer")
-            .await
-            .as_deref(),
-        Some("{}"),
-        "a routine commit does not rewrite the folder owner map"
-    );
+    for key in [
+        "used_bot_workspace_dirs",
+        "used_bot_workspace_dirs_by_computer",
+        "used_bot_workspace_dir_owners_by_computer",
+        "used_bot_workspace_dirs_complete_seq",
+    ] {
+        assert_eq!(
+            meta_value(&pool, key).await,
+            None,
+            "SQLite writes no legacy folder metadata: {key}"
+        );
+    }
 
     projected
         .append(AppendRequest::new(
@@ -3377,51 +3349,27 @@ async fn routine_commits_advance_the_folder_map_cursor_without_rewriting_the_map
         ))
         .await
         .unwrap();
-    let moved_seq = projected.last_seq().await.unwrap();
     assert_eq!(
-        meta_value(&pool, "used_bot_workspace_dirs_complete_seq").await,
-        Some(moved_seq.as_i64().to_string())
-    );
-    let flat: Vec<String> = serde_json::from_str(
-        &meta_value(&pool, "used_bot_workspace_dirs")
-            .await
-            .expect("the Bot move writes the flat folder list"),
-    )
-    .unwrap();
-    assert_eq!(flat, vec!["scout".to_owned()]);
-    let by_computer: BTreeMap<Id, BTreeSet<String>> = serde_json::from_str(
-        &meta_value(&pool, "used_bot_workspace_dirs_by_computer")
-            .await
-            .expect("the Bot move writes the per-Computer folder map"),
-    )
-    .unwrap();
-    for side in [computer, target] {
-        assert!(
-            by_computer
-                .get(&side)
-                .is_some_and(|directories| directories.contains("scout")),
-            "the Bot move reserves its folder on both Computers"
-        );
-    }
-    let owners: BTreeMap<Id, BTreeMap<String, Id>> = serde_json::from_str(
-        &meta_value(&pool, "used_bot_workspace_dir_owners_by_computer")
-            .await
-            .expect("the Bot move writes the folder owner map"),
-    )
-    .unwrap();
-    assert_eq!(
-        owners.get(&computer).and_then(|owners| owners.get("scout")),
-        Some(&bot)
-    );
-    assert_eq!(
-        owners.get(&target).and_then(|owners| owners.get("scout")),
-        Some(&bot)
+        rows(pool.clone()).await,
+        vec![
+            (
+                computer.to_string(),
+                "scout".to_owned(),
+                Some(bot.to_string())
+            ),
+            (
+                target.to_string(),
+                "scout".to_owned(),
+                Some(bot.to_string())
+            ),
+        ],
+        "the Bot move reserves its folder on both the former and current Computer"
     );
     pool.close().await;
 }
 
 #[tokio::test]
-async fn the_first_commit_after_open_repairs_legacy_folder_maps() {
+async fn sqlite_open_ignores_legacy_folder_maps() {
     let (directory, record, projected) = sqlite_store().await;
     let (owner, computer, bot, chat, message) =
         (Id::new(), Id::new(), Id::new(), Id::new(), Id::new());
@@ -3452,32 +3400,40 @@ async fn the_first_commit_after_open_repairs_legacy_folder_maps() {
         ))
         .await
         .unwrap();
+    drop(projected);
+    let record = Arc::try_unwrap(record).ok().expect("single record handle");
+    record.close().await.unwrap();
+
     let url = format!("sqlite://{}", sqlite_db_path(directory.path()).display());
     let pool = sqlx::sqlite::SqlitePoolOptions::new()
         .max_connections(1)
         .connect(&url)
         .await
         .unwrap();
-    // An N-1 writer only maintained the flat list: its per-Computer maps and
-    // their completeness cursor do not exist.
-    sqlx::query(
-        "DELETE FROM meta WHERE key IN ('used_bot_workspace_dirs_by_computer', \
-         'used_bot_workspace_dir_owners_by_computer', 'used_bot_workspace_dirs_complete_seq')",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-    drop(projected);
-    drop(record);
+    // A schema 69 writer's legacy markers, including a sentinel name that the
+    // new build must never consult or expand on SQLite.
+    let legacy = [
+        ("used_bot_workspace_dirs", r#"["sentinel"]"#),
+        ("used_bot_workspace_dirs_by_computer", "{}"),
+        ("used_bot_workspace_dir_owners_by_computer", "{}"),
+        ("used_bot_workspace_dirs_complete_seq", "1"),
+    ];
+    for (key, value) in legacy {
+        sqlx::query(
+            "INSERT INTO meta (key, value) VALUES (?, ?) \
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        )
+        .bind(key)
+        .bind(value)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    drop(pool);
 
     let db = sqlite_db_path(directory.path());
     let record = Arc::new(Store::open(&db).await.unwrap());
-    let reopened = ProjectedStore::open(record).await.unwrap();
-    assert_eq!(
-        meta_value(&pool, "used_bot_workspace_dirs_by_computer").await,
-        None,
-        "opening a Space does not write; the first commit repairs the maps"
-    );
+    let reopened = ProjectedStore::open(record.clone()).await.unwrap();
     reopened
         .append(AppendRequest::new(
             Id::new(),
@@ -3490,43 +3446,38 @@ async fn the_first_commit_after_open_repairs_legacy_folder_maps() {
         ))
         .await
         .unwrap();
-    let repaired_seq = reopened.last_seq().await.unwrap();
-    assert_eq!(
-        meta_value(&pool, "used_bot_workspace_dirs_complete_seq").await,
-        Some(repaired_seq.as_i64().to_string()),
-        "the first commit after takeover advances the completeness cursor"
-    );
-    let by_computer: BTreeMap<Id, BTreeSet<String>> = serde_json::from_str(
-        &meta_value(&pool, "used_bot_workspace_dirs_by_computer")
-            .await
-            .expect("the first commit after open repairs the per-Computer folder map"),
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect(&url)
+        .await
+        .unwrap();
+    let rows: Vec<(String, String, Option<String>)> = sqlx::query_as(
+        "SELECT computer_id, folder_name, owner_bot_id \
+         FROM bot_workspace_dir_reservations ORDER BY computer_id, folder_name",
     )
-    .unwrap();
-    assert!(
-        by_computer
-            .get(&computer)
-            .is_some_and(|directories| directories.contains("scout")),
-        "the legacy flat folder expands onto the existing Computer"
-    );
-    let owners: BTreeMap<Id, BTreeMap<String, Id>> = serde_json::from_str(
-        &meta_value(&pool, "used_bot_workspace_dir_owners_by_computer")
-            .await
-            .expect("the first commit after open repairs the folder owner map"),
-    )
+    .fetch_all(&pool)
+    .await
     .unwrap();
     assert_eq!(
-        owners.get(&computer).and_then(|owners| owners.get("scout")),
-        Some(&bot),
-        "the live Bot stays the owner of its expanded folder"
+        rows,
+        vec![(
+            computer.to_string(),
+            "scout".to_owned(),
+            Some(bot.to_string())
+        )],
+        "SQLite never expands legacy flat maps on open or append"
     );
-    let flat: Vec<String> = serde_json::from_str(
-        &meta_value(&pool, "used_bot_workspace_dirs")
-            .await
-            .expect("the first commit after open writes the flat folder list"),
-    )
-    .unwrap();
-    assert_eq!(flat, vec!["scout".to_owned()]);
+    for (key, value) in legacy {
+        assert_eq!(
+            meta_value(&pool, key).await.as_deref(),
+            Some(value),
+            "SQLite leaves legacy marker {key} untouched"
+        );
+    }
     pool.close().await;
+    drop(reopened);
+    let record = Arc::try_unwrap(record).ok().expect("single record handle");
+    record.close().await.unwrap();
 }
 
 #[tokio::test]
@@ -3955,6 +3906,335 @@ async fn postgres_usage_reads_gate_on_min_reader_version_and_keep_legacy_fallbac
 
     pool.close().await;
     admin.close().await;
+    crate::postgres::drop_test_schema(&url, &schema)
+        .await
+        .unwrap();
+}
+
+#[cfg(feature = "postgres")]
+async fn pg_bridge_meta(pool: &sqlx::PgPool, space: Id, key: &str) -> Option<String> {
+    let mut tx = crate::db::ScopedPgTx::begin_read(pool, space)
+        .await
+        .unwrap();
+    let value: Option<String> =
+        sqlx::query_scalar("SELECT value FROM meta WHERE space_id = $1 AND key = $2")
+            .bind(*space.as_uuid())
+            .bind(key)
+            .fetch_optional(tx.conn_mut())
+            .await
+            .unwrap();
+    tx.commit().await.unwrap();
+    value
+}
+
+#[cfg(feature = "postgres")]
+async fn pg_set_bridge_meta(pool: &sqlx::PgPool, space: Id, key: &str, value: &str) {
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("SELECT set_config('neha.space_id', $1, true)")
+        .bind(space.to_string())
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO meta (space_id, key, value) VALUES ($1, $2, $3) \
+         ON CONFLICT (space_id, key) DO UPDATE SET value = EXCLUDED.value",
+    )
+    .bind(*space.as_uuid())
+    .bind(key)
+    .bind(value)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+}
+
+#[cfg(feature = "postgres")]
+async fn pg_workspace_rows(
+    pool: &sqlx::PgPool,
+    space: Id,
+) -> Vec<(String, String, Option<String>)> {
+    let mut tx = crate::db::ScopedPgTx::begin_read(pool, space)
+        .await
+        .unwrap();
+    let rows = sqlx::query_as::<_, (String, String, Option<String>)>(
+        "SELECT computer_id, folder_name, owner_bot_id \
+         FROM bot_workspace_dir_reservations WHERE space_id = $1 \
+         ORDER BY computer_id, folder_name",
+    )
+    .bind(*space.as_uuid())
+    .fetch_all(tx.conn_mut())
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    rows
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn postgres_workspace_dir_bridge_tracks_min_reader_and_reconciles_once() {
+    let Some(url) = crate::postgres::test_database_url() else {
+        return;
+    };
+    let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+    let admin = crate::postgres::test_admin_pool(&url, &schema)
+        .await
+        .unwrap();
+    // Expanded (pre-contract) Schema 70 database: version 69 and reader gate 69.
+    sqlx::query("UPDATE neha_schema SET version = 69, min_reader_version = 69")
+        .execute(&admin)
+        .await
+        .unwrap();
+    let space = Id::new();
+    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
+    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    let (owner, computer, target, bot, chat) =
+        (Id::new(), Id::new(), Id::new(), Id::new(), Id::new());
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "bridge:setup".to_owned(),
+            vec![
+                joined(owner, "Ada"),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({"computer": computer, "owner": owner, "kind": "local",
+                           "workspace": "/tmp/one", "name": "One", "sharing": "shared"}),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({"computer": target, "owner": owner, "kind": "local",
+                           "workspace": "/tmp/two", "name": "Two", "sharing": "shared"}),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({"bot": bot, "owner": owner, "name": "Scout", "computer": computer,
+                           "chat": chat, "workspace_dir": "Über"}),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(owner),
+                    json!({"chat": chat, "owner": owner, "bot": bot}),
+                ),
+            ],
+        ))
+        .await
+        .unwrap();
+    let setup_seq = projected.last_seq().await.unwrap();
+    let setup_seq_text = setup_seq.as_i64().to_string();
+    assert_eq!(
+        pg_workspace_rows(&pool, space).await,
+        vec![(
+            computer.to_string(),
+            "über".to_owned(),
+            Some(bot.to_string())
+        )]
+    );
+    assert_eq!(
+        pg_bridge_meta(&pool, space, "workspace_dir_table_seq").await,
+        Some(setup_seq_text.clone())
+    );
+    assert_eq!(
+        pg_bridge_meta(&pool, space, "used_bot_workspace_dirs_complete_seq").await,
+        Some(setup_seq_text)
+    );
+    assert_eq!(
+        pg_bridge_meta(&pool, space, "used_bot_workspace_dirs")
+            .await
+            .as_deref(),
+        Some("[\"über\"]")
+    );
+    let by_computer: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> =
+        serde_json::from_str(
+            &pg_bridge_meta(&pool, space, "used_bot_workspace_dirs_by_computer")
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+    assert!(
+        by_computer[&computer.to_string()].contains("über"),
+        "the legacy per-Computer map mirrors the Unicode-lowercased table key"
+    );
+
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "bridge:move".to_owned(),
+            vec![EventDraft::new(
+                EventKind::BotMoved,
+                Author::User(owner),
+                json!({"bot": bot, "from": computer, "to": target}),
+            )],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        pg_workspace_rows(&pool, space).await,
+        vec![
+            (
+                computer.to_string(),
+                "über".to_owned(),
+                Some(bot.to_string())
+            ),
+            (target.to_string(), "über".to_owned(), Some(bot.to_string())),
+        ]
+    );
+    let owners: std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>> =
+        serde_json::from_str(
+            &pg_bridge_meta(&pool, space, "used_bot_workspace_dir_owners_by_computer")
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+    for side in [computer, target] {
+        assert_eq!(
+            owners
+                .get(&side.to_string())
+                .and_then(|owners| owners.get("über")),
+            Some(&bot.to_string()),
+            "the legacy owner map tracks the moved Bot on {side}"
+        );
+    }
+
+    // Close the writer and simulate an N-1 Pod takeover: the table marker is
+    // stale and only the legacy meta maps carry the new reservation.
+    drop(projected);
+    let record = Arc::try_unwrap(record).ok().expect("single record handle");
+    record.close().await.unwrap();
+    pg_set_bridge_meta(&pool, space, "workspace_dir_table_seq", "0").await;
+    pg_set_bridge_meta(
+        &pool,
+        space,
+        "used_bot_workspace_dirs",
+        r#"["über","legacy"]"#,
+    )
+    .await;
+    pg_set_bridge_meta(
+        &pool,
+        space,
+        "used_bot_workspace_dirs_by_computer",
+        &json!({
+            computer.to_string(): ["über", "legacy"],
+            target.to_string(): ["über"],
+        })
+        .to_string(),
+    )
+    .await;
+    pg_set_bridge_meta(
+        &pool,
+        space,
+        "used_bot_workspace_dir_owners_by_computer",
+        &json!({
+            computer.to_string(): {"über": bot.to_string()},
+            target.to_string(): {"über": bot.to_string()},
+        })
+        .to_string(),
+    )
+    .await;
+    pg_set_bridge_meta(
+        &pool,
+        space,
+        "used_bot_workspace_dirs_complete_seq",
+        &setup_seq.as_i64().to_string(),
+    )
+    .await;
+    // Reopening while min_reader_version is 69 reconciles the lagging table
+    // from bots + legacy meta and aligns workspace_dir_table_seq.
+    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
+    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    let expected = vec![
+        (computer.to_string(), "legacy".to_owned(), None),
+        (
+            computer.to_string(),
+            "über".to_owned(),
+            Some(bot.to_string()),
+        ),
+        (target.to_string(), "legacy".to_owned(), None),
+        (target.to_string(), "über".to_owned(), Some(bot.to_string())),
+    ];
+    assert_eq!(
+        pg_workspace_rows(&pool, space).await,
+        expected,
+        "open while min_reader_version < 70 reconciles once from legacy meta + bots"
+    );
+    let projection_seq = pg_bridge_meta(&pool, space, "projection_seq").await;
+    assert_eq!(
+        pg_bridge_meta(&pool, space, "workspace_dir_table_seq").await,
+        projection_seq
+    );
+
+    // Contract flips the global gate to 70. A later open with stale legacy
+    // meta and a lagging table marker must NOT reconcile, and appends must not
+    // write legacy metadata.
+    drop(projected);
+    let record = Arc::try_unwrap(record).ok().expect("single record handle");
+    record.close().await.unwrap();
+    sqlx::query("UPDATE neha_schema SET version = 70, min_reader_version = 70")
+        .execute(&admin)
+        .await
+        .unwrap();
+    pg_set_bridge_meta(&pool, space, "workspace_dir_table_seq", "0").await;
+    pg_set_bridge_meta(&pool, space, "used_bot_workspace_dirs", r#"["ghost"]"#).await;
+    pg_set_bridge_meta(&pool, space, "used_bot_workspace_dirs_by_computer", "{}").await;
+    pg_set_bridge_meta(
+        &pool,
+        space,
+        "used_bot_workspace_dir_owners_by_computer",
+        "{}",
+    )
+    .await;
+    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
+    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    assert_eq!(
+        pg_workspace_rows(&pool, space).await,
+        expected,
+        "open after contract must not replay stale legacy meta"
+    );
+    assert_eq!(
+        pg_bridge_meta(&pool, space, "workspace_dir_table_seq").await,
+        Some("0".to_owned()),
+        "open after contract does not touch the retired bridge marker"
+    );
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "bridge:post-contract".to_owned(),
+            vec![EventDraft::new(
+                EventKind::BotDeleted,
+                Author::User(owner),
+                json!({"bot": bot, "deleted_by": owner, "groups": []}),
+            )],
+        ))
+        .await
+        .unwrap();
+    assert!(
+        pg_workspace_rows(&pool, space).await.contains(&(
+            computer.to_string(),
+            "über".to_owned(),
+            Some(bot.to_string())
+        )),
+        "the table still records the deleted Bot's reservation"
+    );
+    assert_eq!(
+        pg_bridge_meta(&pool, space, "used_bot_workspace_dirs")
+            .await
+            .as_deref(),
+        Some("[\"ghost\"]"),
+        "post-contract appends write no legacy folder meta"
+    );
+    assert_eq!(
+        pg_bridge_meta(&pool, space, "workspace_dir_table_seq").await,
+        Some("0".to_owned()),
+        "post-contract appends do not advance the retired bridge marker"
+    );
+
+    drop(projected);
+    let record = Arc::try_unwrap(record).ok().expect("single record handle");
+    record.close().await.unwrap();
+    admin.close().await;
+    pool.close().await;
     crate::postgres::drop_test_schema(&url, &schema)
         .await
         .unwrap();

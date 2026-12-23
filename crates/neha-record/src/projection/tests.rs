@@ -730,21 +730,23 @@ fn every_projection_row_matches_its_serialized_fields_and_primary_key() {
             .copied()
             .filter(|table| !matches!(
                 table,
-                ProjectionTable::BotUsageTotals | ProjectionTable::BotUsageCostTotals
+                ProjectionTable::BotUsageTotals
+                    | ProjectionTable::BotUsageCostTotals
+                    | ProjectionTable::BotWorkspaceDirReservations
             ))
             .collect::<Vec<_>>(),
         "every row-backed projection table needs a sample row"
     );
 }
 
-/// The two schema 69 usage summary tables are maintained by dedicated
-/// increment and recompute statements rather than whole-row upserts, so they
-/// have no sample row. Their catalog metadata still has to match the stored
-/// columns: the reset loop names them, and the read paths decode every
+/// The two schema 69 usage summary tables and the schema 70 folder reservation
+/// table are maintained by dedicated statements rather than whole-row upserts,
+/// so they have no sample row. Their catalog metadata still has to match the
+/// stored columns: the reset loop names them, and the read paths decode every
 /// integer column.
 #[test]
 fn usage_summary_tables_carry_their_stored_catalog() {
-    assert_eq!(ProjectionTable::ALL.len(), 50);
+    assert_eq!(ProjectionTable::ALL.len(), 51);
     assert_eq!(ProjectionTable::BotUsageTotals.name(), "bot_usage_totals");
     assert_eq!(
         ProjectionTable::BotUsageCostTotals.name(),
@@ -790,5 +792,18 @@ fn usage_summary_tables_carry_their_stored_catalog() {
     assert!(
         !ProjectionTable::BotUsageCostTotals.is_integer_column("acting_user_id")
             && !ProjectionTable::BotUsageCostTotals.is_integer_column("bot_id")
+    );
+    assert_eq!(
+        ProjectionTable::BotWorkspaceDirReservations.name(),
+        "bot_workspace_dir_reservations"
+    );
+    assert_eq!(
+        ProjectionTable::BotWorkspaceDirReservations.primary_key(),
+        &["computer_id", "folder_name"]
+    );
+    assert!(
+        !ProjectionTable::BotWorkspaceDirReservations.is_integer_column("computer_id")
+            && !ProjectionTable::BotWorkspaceDirReservations.is_integer_column("folder_name")
+            && !ProjectionTable::BotWorkspaceDirReservations.is_integer_column("owner_bot_id")
     );
 }

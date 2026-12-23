@@ -68,6 +68,28 @@ pub trait ColdAccess: Sized {
     /// Returns whether one Computer was recorded as receiving one Vault entry.
     fn vault_use_seen(&self, entry: Id, computer: Id) -> bool;
 
+    /// Reads the folder reservation of one Computer for a lowercased folder.
+    ///
+    /// `None` means the folder is free on that Computer; `Some(owner)` means a
+    /// row reserves it, with `None` owner for a tombstone (a deleted or
+    /// imported Bot's folder).
+    fn bot_workspace_dir_reservation(&self, computer: Id, folder: &str) -> Option<Option<Id>>;
+    /// Reserves one lowercased folder name on one Computer.
+    ///
+    /// `preserve_existing` keeps a stored reservation or tombstone, matching
+    /// the writer's `ON CONFLICT DO NOTHING`; otherwise the write replaces the
+    /// stored owner.
+    fn reserve_bot_workspace_dir(
+        &mut self,
+        computer: Id,
+        folder: String,
+        owner: Option<Id>,
+        preserve_existing: bool,
+    );
+    /// Deletes every folder reservation one removed Computer held, clearing its
+    /// loaded and pending rows and recording the deletion.
+    fn delete_computer_bot_workspace_dirs(&mut self, computer: Id);
+
     /// Reads one Approval after applying the batch read set.
     fn approval(&self, id: &Id) -> Lookup<&ApprovalView, Approvals>;
     /// Reads one Approval for a point write or in-place update.
@@ -401,6 +423,59 @@ impl ColdAccess for ColdStore {
             Some((inserted, _)) => *inserted,
             None => self.base.vault_uses.contains(&(entry, computer)),
         }
+    }
+
+    fn bot_workspace_dir_reservation(&self, computer: Id, folder: &str) -> Option<Option<Id>> {
+        let key = (computer, folder.to_owned());
+        let stored = || {
+            if self
+                .writes
+                .bot_workspace_dir_computer_deletes
+                .contains(&computer)
+            {
+                None
+            } else {
+                self.base.bot_workspace_dir_reservations.get(&key).copied()
+            }
+        };
+        match self.writes.bot_workspace_dir_reservations.get(&key) {
+            Some(write) if write.preserve_existing => stored().or(Some(write.owner)),
+            Some(write) => Some(write.owner),
+            None => stored(),
+        }
+    }
+
+    fn reserve_bot_workspace_dir(
+        &mut self,
+        computer: Id,
+        folder: String,
+        owner: Option<Id>,
+        preserve_existing: bool,
+    ) {
+        let key = (computer, folder);
+        let write = super::snapshot::BotWorkspaceDirReservationWrite {
+            owner,
+            preserve_existing,
+        };
+        if preserve_existing {
+            self.writes
+                .bot_workspace_dir_reservations
+                .entry(key)
+                .or_insert(write);
+        } else {
+            self.writes
+                .bot_workspace_dir_reservations
+                .insert(key, write);
+        }
+    }
+
+    fn delete_computer_bot_workspace_dirs(&mut self, computer: Id) {
+        self.writes
+            .bot_workspace_dir_reservations
+            .retain(|(known, _), _| *known != computer);
+        self.writes
+            .bot_workspace_dir_computer_deletes
+            .insert(computer);
     }
 
     fn approval(&self, id: &Id) -> Lookup<&ApprovalView, Approvals> {

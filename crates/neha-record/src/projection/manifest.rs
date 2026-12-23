@@ -9,9 +9,6 @@
 //! so rolling N / N-1 writers stay compatible without downgrading markers or
 //! triggering ping-pong rebuilds.
 
-use std::collections::{BTreeMap, BTreeSet};
-
-use neha::id::Id;
 use neha::seq::Seq;
 
 pub const HOT_STATE_MANIFEST_VERSION: &str = "32";
@@ -123,26 +120,6 @@ pub struct ProjectionMetadata {
     pub max_authority_kind_version: Option<String>,
     pub hot_projections: Option<HotProjectionRows>,
     pub has_projection_rows: Option<bool>,
-    /// Bot folder names ever reserved in this Space, kept beside the
-    /// projection marker (existing `meta` table, no schema change).
-    pub used_bot_workspace_dirs: Vec<String>,
-    /// Bot folder names reserved per Computer (`meta.used_bot_workspace_dirs_by_computer`).
-    ///
-    /// Absent on a record written before per-Computer tracking; the live Bots
-    /// and the flat names above then keep the old Space-wide collision rules.
-    pub used_bot_workspace_dirs_by_computer: BTreeMap<Id, BTreeSet<String>>,
-    /// The last Bot that reserved each folder per Computer
-    /// (`meta.used_bot_workspace_dir_owners_by_computer`).
-    pub used_bot_workspace_dir_owners_by_computer: BTreeMap<Id, BTreeMap<String, Id>>,
-    /// The projection cursor at which the per-Computer folder map and owner
-    /// history were last known complete (`meta.used_bot_workspace_dirs_complete_seq`).
-    ///
-    /// N-1 writers do not advance this watermark, even when they move or
-    /// delete a Bot and only update the flat list. A missing or lower value
-    /// means the flat names may have history the per-Computer maps cannot
-    /// prove, so hydration reserves them conservatively over existing
-    /// Computers.
-    pub used_bot_workspace_dirs_complete_seq: Option<Seq>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -250,108 +227,13 @@ impl ProjectionMetadata {
             return self.fail_trust("required hot projection rows were not loaded".to_owned());
         };
         match crate::entities::hydrate_hot_state_checked(hot_projections, Some(cursor.seq())) {
-            Ok(mut state) => {
-                // A record written before per-Computer folder metadata (or
-                // after only the map was introduced) has no complete
-                // provenance: its flat names may have belonged to a former
-                // Computer of a Bot that moved away. Re-expand them across
-                // the existing Computers instead of letting a live Bot's
-                // current Computer claim the name away from that history.
-                let legacy_workspace_reservations =
-                    self.used_bot_workspace_dirs_complete_seq != Some(cursor.seq())
-                        || self.used_bot_workspace_dirs_by_computer.is_empty()
-                        || self.used_bot_workspace_dir_owners_by_computer.is_empty()
-                        || self.used_bot_workspace_dirs.iter().any(|directory| {
-                            let in_map = self.used_bot_workspace_dirs_by_computer.values().any(
-                                |directories| {
-                                    directories
-                                        .iter()
-                                        .any(|stored| stored.eq_ignore_ascii_case(directory))
-                                },
-                            );
-                            let in_owners = self
-                                .used_bot_workspace_dir_owners_by_computer
-                                .values()
-                                .any(|owners| {
-                                    owners
-                                        .keys()
-                                        .any(|stored| stored.eq_ignore_ascii_case(directory))
-                                });
-                            !in_map || !in_owners
-                        })
-                        || state.bots.values().any(|bot| {
-                            let folder = bot.effective_workspace_dir();
-                            let folder = folder.as_ref();
-                            let on_map = self
-                                .used_bot_workspace_dirs_by_computer
-                                .get(&bot.computer)
-                                .is_some_and(|directories| {
-                                    directories
-                                        .iter()
-                                        .any(|stored| stored.eq_ignore_ascii_case(folder))
-                                });
-                            let owner_here = self
-                                .used_bot_workspace_dir_owners_by_computer
-                                .get(&bot.computer)
-                                .is_some_and(|owners| {
-                                    owners.iter().any(|(stored, owner)| {
-                                        stored.eq_ignore_ascii_case(folder) && *owner == bot.id
-                                    })
-                                });
-                            !on_map || !owner_here
-                        });
-                for directory in &self.used_bot_workspace_dirs {
-                    state
-                        .used_bot_workspace_dirs
-                        .insert(directory.to_ascii_lowercase());
-                }
-                for (computer, directories) in &self.used_bot_workspace_dirs_by_computer {
-                    state
-                        .used_bot_workspace_dirs_by_computer
-                        .entry(*computer)
-                        .or_default()
-                        .extend(
-                            directories
-                                .iter()
-                                .map(|directory| directory.to_ascii_lowercase()),
-                        );
-                }
-                for (computer, owners) in &self.used_bot_workspace_dir_owners_by_computer {
-                    state
-                        .used_bot_workspace_dir_owners_by_computer
-                        .entry(*computer)
-                        .or_default()
-                        .extend(
-                            owners
-                                .iter()
-                                .map(|(directory, bot)| (directory.to_ascii_lowercase(), *bot)),
-                        );
-                }
-                for bot in state.bots.values() {
-                    let folder = bot.effective_workspace_dir().to_ascii_lowercase();
-                    state.used_bot_workspace_dirs.insert(folder.clone());
-                    state
-                        .used_bot_workspace_dirs_by_computer
-                        .entry(bot.computer)
-                        .or_default()
-                        .insert(folder);
-                    state
-                        .used_bot_workspace_dir_owners_by_computer
-                        .entry(bot.computer)
-                        .or_default()
-                        .insert(bot.effective_workspace_dir().to_ascii_lowercase(), bot.id);
-                }
-                if legacy_workspace_reservations {
-                    state.reserve_legacy_bot_workspace_dirs();
-                }
-                match cursor {
-                    MarkerCursor::Exact(_) => HydratedProjectionTrust::Trusted(Box::new(state)),
-                    MarkerCursor::CatchUp(from_seq) => HydratedProjectionTrust::CatchUp {
-                        state: Box::new(state),
-                        from_seq,
-                    },
-                }
-            }
+            Ok(state) => match cursor {
+                MarkerCursor::Exact(_) => HydratedProjectionTrust::Trusted(Box::new(state)),
+                MarkerCursor::CatchUp(from_seq) => HydratedProjectionTrust::CatchUp {
+                    state: Box::new(state),
+                    from_seq,
+                },
+            },
             Err(reason) => self.fail_trust(reason),
         }
     }
@@ -565,10 +447,6 @@ mod tests {
                 max_authority_kind_version: Some(MAX_AUTHORITY_KIND_VERSION.to_string()),
                 hot_projections: None,
                 has_projection_rows: None,
-                used_bot_workspace_dirs: Vec::new(),
-                used_bot_workspace_dirs_by_computer: BTreeMap::new(),
-                used_bot_workspace_dir_owners_by_computer: BTreeMap::new(),
-                used_bot_workspace_dirs_complete_seq: None,
             };
             assert!(
                 !metadata.needs_cache_validation(MAX_AUTHORITY_KIND_VERSION),
@@ -586,358 +464,6 @@ mod tests {
                 "{marker:?}"
             );
         }
-    }
-
-    #[test]
-    fn hydrating_a_legacy_record_reserves_a_moved_bot_folder_on_its_former_computer() {
-        use crate::projection::{BotRow, ComputerRow, SpaceSettingsRow};
-        use crate::state::State;
-
-        let owner = neha::id::Id::new();
-        let first = neha::id::Id::new();
-        let second = neha::id::Id::new();
-        let bot = neha::id::Id::new();
-        let make_event = |kind, data, at_seq: i64| neha::record::Event {
-            seq: Seq::from_i64(at_seq).unwrap(),
-            kind,
-            version: neha::record::KIND_VERSION,
-            at: neha::time::Timestamp::UNIX_EPOCH,
-            author: neha::record::Author::User(owner),
-            acting: None,
-            command: Some(neha::id::Id::new()),
-            data,
-        };
-        let mut state = State::default();
-        for (computer, seq, name) in [(first, 1, "First"), (second, 2, "Second")] {
-            state
-                .apply(&make_event(
-                    neha::record::EventKind::ComputerCreated,
-                    serde_json::json!({
-                        "computer": computer,
-                        "owner": owner,
-                        "kind": "local",
-                        "workspace": format!("/tmp/{name}"),
-                        "name": name,
-                        "sharing": "shared",
-                    }),
-                    seq,
-                ))
-                .unwrap();
-        }
-        state
-            .apply(&make_event(
-                neha::record::EventKind::BotCreated,
-                serde_json::json!({
-                    "bot": bot,
-                    "owner": owner,
-                    "name": "Scout",
-                    "computer": second,
-                    "chat": neha::id::Id::new(),
-                    "workspace_dir": "Scout",
-                }),
-                3,
-            ))
-            .unwrap();
-        // Only the legacy flat reservation survives this old record: the Bot
-        // has since moved to `second` and no per-Computer marker exists.
-        let hot = HotProjectionRows {
-            space_settings: vec![SpaceSettingsRow::from_state(&state, Seq::ZERO).unwrap()],
-            computers: state
-                .computers
-                .values()
-                .map(ComputerRow::from_view)
-                .collect::<Result<Vec<_>, _>>()
-                .unwrap(),
-            bots: state
-                .bots
-                .values()
-                .map(BotRow::from_view)
-                .collect::<Result<Vec<_>, _>>()
-                .unwrap(),
-            ..HotProjectionRows::default()
-        };
-        let metadata = ProjectionMetadata {
-            last_seq: Seq::from_i64(3).unwrap(),
-            floor_seq: Seq::ZERO,
-            rebuild_cursor: None,
-            projection_seq: Some("3".to_owned()),
-            manifest_version: Some(HOT_STATE_MANIFEST_VERSION.to_owned()),
-            max_authority_kind_version: Some(MAX_AUTHORITY_KIND_VERSION.to_string()),
-            hot_projections: Some(hot),
-            has_projection_rows: Some(true),
-            used_bot_workspace_dirs: vec!["Scout".to_owned()],
-            used_bot_workspace_dirs_by_computer: BTreeMap::new(),
-            used_bot_workspace_dir_owners_by_computer: BTreeMap::new(),
-            used_bot_workspace_dirs_complete_seq: None,
-        };
-        let HydratedProjectionTrust::Trusted(state) =
-            metadata.trust_and_hydrate(MAX_AUTHORITY_KIND_VERSION)
-        else {
-            panic!("the legacy record should hydrate");
-        };
-        assert!(
-            state
-                .used_bot_workspace_dirs_for_computer(first)
-                .contains("scout"),
-            "the moved Bot's former Computer must reserve its folder"
-        );
-        assert_eq!(state.workspace_folder_owner(first, "scout"), Some(bot));
-    }
-
-    #[test]
-    fn hydrating_a_mixed_n_minus_one_record_reserves_an_unrecorded_bot_folder() {
-        use crate::projection::{BotRow, ComputerRow, SpaceSettingsRow};
-        use crate::state::State;
-
-        let owner = neha::id::Id::new();
-        let first = neha::id::Id::new();
-        let second = neha::id::Id::new();
-        let known_bot = neha::id::Id::new();
-        let legacy_bot = neha::id::Id::new();
-        let make_event = |kind, data, at_seq: i64| neha::record::Event {
-            seq: Seq::from_i64(at_seq).unwrap(),
-            kind,
-            version: neha::record::KIND_VERSION,
-            at: neha::time::Timestamp::UNIX_EPOCH,
-            author: neha::record::Author::User(owner),
-            acting: None,
-            command: Some(neha::id::Id::new()),
-            data,
-        };
-        let mut state = State::default();
-        for (computer, seq, name) in [(first, 1, "First"), (second, 2, "Second")] {
-            state
-                .apply(&make_event(
-                    neha::record::EventKind::ComputerCreated,
-                    serde_json::json!({
-                        "computer": computer,
-                        "owner": owner,
-                        "kind": "local",
-                        "workspace": format!("/tmp/{name}"),
-                        "name": name,
-                        "sharing": "shared",
-                    }),
-                    seq,
-                ))
-                .unwrap();
-        }
-        // Another new-version Bot made both per-Computer maps nonempty before
-        // an N-1 Pod created the legacy Bot on `second`.
-        for (bot, name, folder, seq) in [
-            (known_bot, "Other", "Other", 3),
-            (legacy_bot, "Scout", "Scout", 4),
-        ] {
-            state
-                .apply(&make_event(
-                    neha::record::EventKind::BotCreated,
-                    serde_json::json!({
-                        "bot": bot,
-                        "owner": owner,
-                        "name": name,
-                        "computer": second,
-                        "chat": neha::id::Id::new(),
-                        "workspace_dir": folder,
-                    }),
-                    seq,
-                ))
-                .unwrap();
-        }
-        let hot = HotProjectionRows {
-            space_settings: vec![SpaceSettingsRow::from_state(&state, Seq::ZERO).unwrap()],
-            computers: state
-                .computers
-                .values()
-                .map(ComputerRow::from_view)
-                .collect::<Result<Vec<_>, _>>()
-                .unwrap(),
-            bots: state
-                .bots
-                .values()
-                .map(BotRow::from_view)
-                .collect::<Result<Vec<_>, _>>()
-                .unwrap(),
-            ..HotProjectionRows::default()
-        };
-        let second_map = BTreeSet::from(["other".to_owned()]);
-        let second_owners = BTreeMap::from([("other".to_owned(), known_bot)]);
-        let metadata = ProjectionMetadata {
-            last_seq: Seq::from_i64(4).unwrap(),
-            floor_seq: Seq::ZERO,
-            rebuild_cursor: None,
-            projection_seq: Some("4".to_owned()),
-            manifest_version: Some(HOT_STATE_MANIFEST_VERSION.to_owned()),
-            max_authority_kind_version: Some(MAX_AUTHORITY_KIND_VERSION.to_string()),
-            hot_projections: Some(hot),
-            has_projection_rows: Some(true),
-            used_bot_workspace_dirs: vec!["Other".to_owned(), "Scout".to_owned()],
-            used_bot_workspace_dirs_by_computer: BTreeMap::from([(second, second_map)]),
-            used_bot_workspace_dir_owners_by_computer: BTreeMap::from([(second, second_owners)]),
-            used_bot_workspace_dirs_complete_seq: None,
-        };
-        let HydratedProjectionTrust::Trusted(state) =
-            metadata.trust_and_hydrate(MAX_AUTHORITY_KIND_VERSION)
-        else {
-            panic!("the mixed-version record should hydrate");
-        };
-        assert!(
-            state
-                .used_bot_workspace_dirs_for_computer(first)
-                .contains("scout"),
-            "a flat name missing from otherwise nonempty markers must stay reserved on existing Computers"
-        );
-        assert_eq!(
-            state.workspace_folder_owner(first, "scout"),
-            Some(legacy_bot)
-        );
-        assert!(
-            state
-                .used_bot_workspace_dirs_for_computer(first)
-                .contains("other")
-        );
-    }
-
-    #[test]
-    fn hydrating_complete_markers_does_not_expand_legacy_names_onto_a_later_computer() {
-        use crate::projection::{BotRow, ComputerRow, SpaceSettingsRow};
-        use crate::state::State;
-
-        let owner = neha::id::Id::new();
-        let first = neha::id::Id::new();
-        let second = neha::id::Id::new();
-        let fresh = neha::id::Id::new();
-        let other_bot = neha::id::Id::new();
-        let scout_bot = neha::id::Id::new();
-        let make_event = |kind, data, at_seq: i64| neha::record::Event {
-            seq: Seq::from_i64(at_seq).unwrap(),
-            kind,
-            version: neha::record::KIND_VERSION,
-            at: neha::time::Timestamp::UNIX_EPOCH,
-            author: neha::record::Author::User(owner),
-            acting: None,
-            command: Some(neha::id::Id::new()),
-            data,
-        };
-        let mut state = State::default();
-        for (computer, seq, name) in [
-            (first, 1, "First"),
-            (second, 2, "Second"),
-            (fresh, 3, "Fresh"),
-        ] {
-            state
-                .apply(&make_event(
-                    neha::record::EventKind::ComputerCreated,
-                    serde_json::json!({
-                        "computer": computer,
-                        "owner": owner,
-                        "kind": "local",
-                        "workspace": format!("/tmp/{name}"),
-                        "name": name,
-                        "sharing": "shared",
-                    }),
-                    seq,
-                ))
-                .unwrap();
-        }
-        for (bot, name, folder, seq) in [
-            (other_bot, "Other", "Other", 4),
-            (scout_bot, "Scout", "Scout", 5),
-        ] {
-            state
-                .apply(&make_event(
-                    neha::record::EventKind::BotCreated,
-                    serde_json::json!({
-                        "bot": bot,
-                        "owner": owner,
-                        "name": name,
-                        "computer": second,
-                        "chat": neha::id::Id::new(),
-                        "workspace_dir": folder,
-                    }),
-                    seq,
-                ))
-                .unwrap();
-        }
-        let hot = HotProjectionRows {
-            space_settings: vec![SpaceSettingsRow::from_state(&state, Seq::ZERO).unwrap()],
-            computers: state
-                .computers
-                .values()
-                .map(ComputerRow::from_view)
-                .collect::<Result<Vec<_>, _>>()
-                .unwrap(),
-            bots: state
-                .bots
-                .values()
-                .map(BotRow::from_view)
-                .collect::<Result<Vec<_>, _>>()
-                .unwrap(),
-            ..HotProjectionRows::default()
-        };
-        let metadata = ProjectionMetadata {
-            last_seq: Seq::from_i64(5).unwrap(),
-            floor_seq: Seq::ZERO,
-            rebuild_cursor: None,
-            projection_seq: Some("5".to_owned()),
-            manifest_version: Some(HOT_STATE_MANIFEST_VERSION.to_owned()),
-            max_authority_kind_version: Some(MAX_AUTHORITY_KIND_VERSION.to_string()),
-            hot_projections: Some(hot),
-            has_projection_rows: Some(true),
-            used_bot_workspace_dirs: vec!["Other".to_owned(), "Scout".to_owned()],
-            used_bot_workspace_dirs_by_computer: BTreeMap::from([(
-                second,
-                BTreeSet::from(["other".to_owned(), "scout".to_owned()]),
-            )]),
-            used_bot_workspace_dir_owners_by_computer: BTreeMap::from([(
-                second,
-                BTreeMap::from([
-                    ("other".to_owned(), other_bot),
-                    ("scout".to_owned(), scout_bot),
-                ]),
-            )]),
-            used_bot_workspace_dirs_complete_seq: Some(Seq::from_i64(5).unwrap()),
-        };
-        let stale = ProjectionMetadata {
-            used_bot_workspace_dirs_complete_seq: Some(Seq::from_i64(4).unwrap()),
-            ..metadata.clone()
-        };
-        let HydratedProjectionTrust::Trusted(state) =
-            metadata.trust_and_hydrate(MAX_AUTHORITY_KIND_VERSION)
-        else {
-            panic!("the complete record should hydrate");
-        };
-        for computer in [first, fresh] {
-            assert!(
-                !state
-                    .used_bot_workspace_dirs_for_computer(computer)
-                    .contains("scout"),
-                "a complete marker must not expand Scout onto an unused Computer"
-            );
-            assert!(
-                !state
-                    .used_bot_workspace_dirs_for_computer(computer)
-                    .contains("other")
-            );
-        }
-        // A lagging watermark means an N-1 writer may have moved or deleted
-        // the Bot through a Computer that the raw maps already contain. Even
-        // with complete-looking maps,hydration must reserve the flat names on
-        // every existing Computer until a new Pod persists the repaired maps.
-        let HydratedProjectionTrust::Trusted(state) =
-            stale.trust_and_hydrate(MAX_AUTHORITY_KIND_VERSION)
-        else {
-            panic!("the stale-marker record should hydrate");
-        };
-        assert!(
-            state
-                .used_bot_workspace_dirs_for_computer(first)
-                .contains("scout"),
-            "a stale watermark must conservatively reserve the flat names"
-        );
-        assert!(
-            state
-                .used_bot_workspace_dirs_for_computer(fresh)
-                .contains("scout")
-        );
     }
 
     #[test]
@@ -960,10 +486,6 @@ mod tests {
             max_authority_kind_version: Some(MAX_AUTHORITY_KIND_VERSION.to_string()),
             hot_projections: Some(hot_projections),
             has_projection_rows: Some(true),
-            used_bot_workspace_dirs: Vec::new(),
-            used_bot_workspace_dirs_by_computer: BTreeMap::new(),
-            used_bot_workspace_dir_owners_by_computer: BTreeMap::new(),
-            used_bot_workspace_dirs_complete_seq: None,
         };
         let valid_hot = |updated_seq: i64| HotProjectionRows {
             space_settings: vec![settings_row(updated_seq)],
@@ -980,18 +502,6 @@ mod tests {
             valid.trust(MAX_AUTHORITY_KIND_VERSION),
             ProjectionTrust::Trusted
         );
-
-        // The marker-side folder list survives a trusted open even when no
-        // live Bot owns the folder any more.
-        let mut reserved = make_metadata(valid_hot(5));
-        reserved.used_bot_workspace_dirs = vec!["Scout".to_owned()];
-        match reserved.trust_and_hydrate(MAX_AUTHORITY_KIND_VERSION) {
-            HydratedProjectionTrust::Trusted(state) => assert!(
-                state.used_bot_workspace_dirs.contains("scout"),
-                "the marker-side tombstone seeds hydration"
-            ),
-            _ => panic!("expected a trusted hydration"),
-        }
 
         // Missing space_settings forces Rebuild.
         let missing_settings = make_metadata(HotProjectionRows::default());
@@ -1330,10 +840,6 @@ mod tests {
                 ..HotProjectionRows::default()
             }),
             has_projection_rows: Some(true),
-            used_bot_workspace_dirs: Vec::new(),
-            used_bot_workspace_dirs_by_computer: BTreeMap::new(),
-            used_bot_workspace_dir_owners_by_computer: BTreeMap::new(),
-            used_bot_workspace_dirs_complete_seq: None,
         };
         assert!(catchup.needs_cache_validation(MAX_AUTHORITY_KIND_VERSION));
         assert!(catchup.needs_hot_projections(MAX_AUTHORITY_KIND_VERSION));

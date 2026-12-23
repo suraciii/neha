@@ -382,12 +382,19 @@ fn bot_state(seq: i64) -> (ReplayState, Id, Id, Id) {
         ))
         .unwrap();
 
-    (
-        ReplayState::from_snapshot(state, ColdSnapshot::default()),
-        owner,
-        bot,
-        chat,
-    )
+    // `State::apply` discards the temporary cold store, so seed the
+    // ReplayState snapshot with the folder reservation the BotCreated event
+    // writes; a full event replay then ends at the same cold state.
+    let mut cold = ColdSnapshot::default();
+    let bot_view = &state.bots[&bot];
+    cold.bot_workspace_dir_reservations.insert(
+        (
+            bot_view.computer,
+            bot_view.effective_workspace_dir().to_lowercase(),
+        ),
+        Some(bot_view.id),
+    );
+    (ReplayState::from_snapshot(state, cold), owner, bot, chat)
 }
 
 /// One memory write as the record keeps it.

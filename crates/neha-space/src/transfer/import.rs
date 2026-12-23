@@ -22,7 +22,7 @@
 //!   store are left for the deployment to purge from the new Space's blob
 //!   prefix.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -990,10 +990,6 @@ fn manifest_markers(
             "manifest hot_state_manifest_version is not supported by this build",
         ));
     }
-    let used_dirs =
-        serde_json::to_string(&manifest.meta.used_bot_workspace_dirs).map_err(|error| {
-            archive_error(format!("cannot encode used_bot_workspace_dirs: {error}"))
-        })?;
     let last = manifest.meta.last_seq;
     Ok(vec![
         ("space_scope", new_space_id.to_string()),
@@ -1008,7 +1004,6 @@ fn manifest_markers(
             HOT_STATE_MANIFEST_VERSION.to_owned(),
         ),
         ("max_authority_kind_version", authority.to_string()),
-        ("used_bot_workspace_dirs", used_dirs),
     ])
 }
 
@@ -1139,6 +1134,32 @@ impl Backend<'_> {
                 .bind(last)
                 .execute(&mut *conn)
                 .await?;
+                // An expanded schema 70 target (physical schema 70 while the
+                // global minimum reader is still N-1) is still read by schema
+                // 69 Pods and would be reconciled on first schema 70 open or
+                // --contract from bots plus legacy meta. Publish the imported
+                // live owners and tombstones through the N-1 bridge markers so
+                // that reconciliation does not discard the tombstones.
+                let global_minimum: i64 =
+                    sqlx::query_scalar("SELECT min_reader_version FROM neha_schema")
+                        .fetch_one(&mut *conn)
+                        .await?;
+                if global_minimum < neha::schema::BOT_WORKSPACE_DIR_RESERVATIONS_SCHEMA_VERSION {
+                    let seq = last.to_string();
+                    let mut exec = neha_sql::db::DbExec::Postgres {
+                        conn,
+                        space_id: Some(space_uuid),
+                    };
+                    neha_record_sql::schema::rewrite_legacy_workspace_dir_meta(&mut exec, &seq)
+                        .await
+                        .map_err(|error| database_error(error.to_string()))?;
+                    neha_record_sql::schema::set_workspace_dir_table_seq(
+                        &mut exec,
+                        Some(seq.as_str()),
+                    )
+                    .await
+                    .map_err(|error| database_error(error.to_string()))?;
+                }
                 Ok(())
             }
             #[cfg(feature = "postgres")]
@@ -1206,6 +1227,65 @@ impl Backend<'_> {
             #[cfg(feature = "postgres")]
             Self::PostgresBatched(_) => Err(database_error(
                 "rebuild_usage_totals must run inside the final PostgreSQL transaction",
+            )),
+        }
+    }
+
+    /// Rewrites the imported Space's schema 70 folder reservations from the
+    /// copied live Bots and the manifest's historical flat folder names (the
+    /// remaining entries are tombstones with no recorded owner).
+    async fn write_workspace_dir_reservations(
+        &mut self,
+        _new_space_id: Id,
+        new_computer_id: Id,
+        reservations: &BTreeMap<String, Option<Id>>,
+    ) -> Result<(), TransferError> {
+        match self {
+            Self::Sqlite(conn) => {
+                let conn: &mut SqliteConnection = conn;
+                sqlx::query("DELETE FROM bot_workspace_dir_reservations")
+                    .execute(&mut *conn)
+                    .await?;
+                for (folder, owner) in reservations {
+                    sqlx::query(
+                        "INSERT INTO bot_workspace_dir_reservations \
+                         (computer_id, folder_name, owner_bot_id) VALUES (?, ?, ?)",
+                    )
+                    .bind(new_computer_id.to_string())
+                    .bind(folder)
+                    .bind(owner.map(|owner| owner.to_string()))
+                    .execute(&mut *conn)
+                    .await?;
+                }
+                Ok(())
+            }
+            #[cfg(feature = "postgres")]
+            Self::PostgresTx(conn) => {
+                let conn: &mut sqlx::postgres::PgConnection = conn;
+                let space_uuid = *_new_space_id.as_uuid();
+                sqlx::query("DELETE FROM bot_workspace_dir_reservations WHERE space_id = $1::uuid")
+                    .bind(space_uuid)
+                    .execute(&mut *conn)
+                    .await?;
+                let computer_id = new_computer_id.to_string();
+                for (folder, owner) in reservations {
+                    sqlx::query(
+                        "INSERT INTO bot_workspace_dir_reservations \
+                         (space_id, computer_id, folder_name, owner_bot_id) \
+                         VALUES ($1::uuid, $2, $3, $4)",
+                    )
+                    .bind(space_uuid)
+                    .bind(&computer_id)
+                    .bind(folder)
+                    .bind(owner.map(|owner| owner.to_string()))
+                    .execute(&mut *conn)
+                    .await?;
+                }
+                Ok(())
+            }
+            #[cfg(feature = "postgres")]
+            Self::PostgresBatched(_) => Err(database_error(
+                "write_workspace_dir_reservations must run inside the final PostgreSQL transaction",
             )),
         }
     }
@@ -2218,7 +2298,7 @@ fn resolve_imported_bot_folders(
 ) -> Result<(), TransferError> {
     let mut reserved: HashSet<String> = used_dirs
         .iter()
-        .map(|directory| directory.to_ascii_lowercase())
+        .map(|directory| directory.to_lowercase())
         .collect();
     let mut live_dirs: HashSet<String> = HashSet::new();
     let mut renamed: Vec<String> = Vec::new();
@@ -2240,11 +2320,11 @@ fn resolve_imported_bot_folders(
         };
         let effective = original.clone().unwrap_or_else(|| bot_id_text.clone());
         let mut resolved = original;
-        if !live_dirs.insert(effective.to_ascii_lowercase()) {
+        if !live_dirs.insert(effective.to_lowercase()) {
             let mut existing: Vec<String> = live_dirs.iter().cloned().collect();
             existing.extend(reserved.iter().cloned());
             let directory = neha::folder::derive_bot_workspace_dir(&effective, bot_id, existing);
-            let canonical = directory.to_ascii_lowercase();
+            let canonical = directory.to_lowercase();
             if !live_dirs.insert(canonical.clone()) || reserved.contains(&canonical) {
                 return Err(archive_error(
                     "could not resolve a colliding imported Bot folder",
@@ -2261,12 +2341,40 @@ fn resolve_imported_bot_folders(
     for directory in renamed {
         if !used_dirs
             .iter()
-            .any(|existing| existing.eq_ignore_ascii_case(&directory))
+            .any(|existing| existing.to_lowercase() == directory.to_lowercase())
         {
             used_dirs.push(directory);
         }
     }
     Ok(())
+}
+
+/// Builds the normalized schema 70 reservation rows for a freshly imported
+/// Space: every live Bot owns its effective folder on the replacement
+/// Computer, and every historical folder name left in the manifest that no
+/// live Bot claims becomes a tombstone (`owner = None`).
+fn imported_workspace_dir_reservations(
+    schema: &TableSchema,
+    bots: &[Row],
+    used_dirs: &[String],
+) -> Result<BTreeMap<String, Option<Id>>, TransferError> {
+    let mut reservations: BTreeMap<String, Option<Id>> = BTreeMap::new();
+    for row in bots {
+        let bot_id_text = required_text(row, schema, "bot_id")?.to_owned();
+        let bot_id: Id = bot_id_text
+            .parse()
+            .map_err(|_| archive_error("bots.bot_id is not an Id"))?;
+        let folder = if cell_is_null(row, schema, "workspace_dir")? {
+            bot_id_text
+        } else {
+            required_text(row, schema, "workspace_dir")?.to_owned()
+        };
+        reservations.insert(folder.to_lowercase(), Some(bot_id));
+    }
+    for directory in used_dirs {
+        reservations.entry(directory.to_lowercase()).or_insert(None);
+    }
+    Ok(reservations)
 }
 
 async fn finalize_parsed(
@@ -2295,6 +2403,11 @@ async fn finalize_parsed(
         schema_bots,
         &mut bots,
         &mut manifest.meta.used_bot_workspace_dirs,
+    )?;
+    let reservations = imported_workspace_dir_reservations(
+        schema_bots,
+        &bots,
+        &manifest.meta.used_bot_workspace_dirs,
     )?;
     let (owner_account_id, owner_created_at) = resolve_owner_and_members(
         schema_accounts,
@@ -2332,6 +2445,9 @@ async fn finalize_parsed(
         .await?;
     backend.flush_table().await?;
     backend.rebuild_usage_totals(new_space_id).await?;
+    backend
+        .write_workspace_dir_reservations(new_space_id, new_computer_id, &reservations)
+        .await?;
     backend.write_markers(new_space_id, &manifest).await?;
     backend.rebuild_fts().await?;
     Ok(FinalizedImport {
@@ -2942,7 +3058,7 @@ mod tests {
     #[test]
     fn marker_versions_match_the_export_contract() {
         assert_eq!(neha_record::projection::HOT_STATE_MANIFEST_VERSION, "32");
-        assert_eq!(neha_record_sql::schema::SCHEMA_VERSION, 69);
+        assert_eq!(neha_record_sql::schema::SCHEMA_VERSION, 70);
     }
 
     #[test]

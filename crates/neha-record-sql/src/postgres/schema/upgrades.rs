@@ -3,7 +3,9 @@
 use sqlx::postgres::PgPool;
 use sqlx::{Connection, PgConnection};
 
-use crate::schema::{SCHEMA_VERSION, SchemaError, V63_TABLES, V64_TABLES, V65_TABLES, V69_TABLES};
+use crate::schema::{
+    SCHEMA_VERSION, SchemaError, V63_TABLES, V64_TABLES, V65_TABLES, V69_TABLES, V70_TABLES,
+};
 
 use super::catalog::{
     acquire_init_lock, baseline_space_catalog_present, check_version, column_exists,
@@ -12,7 +14,7 @@ use super::catalog::{
 };
 use super::ddl::{
     BASELINE_SPACE_DDL, FRESH_BASELINE_SQL, OLDEST_SUPPORTED_SPACE_VERSION, V63_SCHEMA, V64_SCHEMA,
-    V65_SCHEMA, V66_SCHEMA, V68_SCHEMA, V69_SCHEMA,
+    V65_SCHEMA, V66_SCHEMA, V68_SCHEMA, V69_SCHEMA, V70_SCHEMA,
 };
 use super::indexes::{
     BASELINE_SPACE_INDEXES, CLEAN_TABLE_TRGM_INDEXES, V62_ACTIVE_BOT_CHAT_INDEX,
@@ -113,12 +115,13 @@ pub async fn verify_existing_space_objects_in_tx(
         || !v66_schema_present(connection).await?
         || !v68_schema_present(connection).await?
         || !v69_schema_present(connection).await?
+        || !v70_schema_present(connection).await?
         || !clean_space_indexes_valid(connection).await?
     {
         return Err(SchemaError::Database(
             sqlx::Error::Configuration(
                 format!(
-                    "the PostgreSQL schema {space} baseline is missing schema 63/64/65/66 objects, schema 67 indexes, schema 68 update policy, schema 69 usage-total objects, or valid clean indexes; run migrate-schema --expand before startup"
+                    "the PostgreSQL schema {space} baseline is missing schema 63/64/65/66 objects, schema 67 indexes, schema 68 update policy, schema 69 usage-total objects, schema 70 reservation table, or valid clean indexes; run migrate-schema --expand before startup"
                 )
                 .into(),
             )
@@ -139,6 +142,7 @@ pub async fn upgrade_space_tables_in_tx(connection: &mut PgConnection) -> Result
     ensure_v66_schema(connection).await?;
     ensure_v68_schema(connection).await?;
     ensure_v69_schema(connection).await?;
+    ensure_v70_schema(connection).await?;
     ensure_event_delete_guard(connection).await?;
     ensure_migrate_reader(connection).await?;
     enable_space_security(connection).await?;
@@ -167,6 +171,7 @@ pub async fn expand_space_in_tx(connection: &mut PgConnection) -> Result<(), Sch
     ensure_v66_schema(connection).await?;
     ensure_v68_schema(connection).await?;
     ensure_v69_schema(connection).await?;
+    ensure_v70_schema(connection).await?;
     ensure_event_delete_guard(connection).await?;
     ensure_migrate_reader(connection).await?;
     enable_space_security(connection).await?;
@@ -193,6 +198,7 @@ pub async fn converge_space_tables_in_tx(connection: &mut PgConnection) -> Resul
     ensure_v66_schema(connection).await?;
     ensure_v68_schema(connection).await?;
     ensure_v69_schema(connection).await?;
+    ensure_v70_schema(connection).await?;
     for statement in BASELINE_SPACE_INDEXES {
         sqlx::query(statement)
             .execute(&mut *connection)
@@ -654,4 +660,34 @@ pub async fn v69_schema_present(connection: &mut PgConnection) -> Result<bool, S
     .await
     .map_err(crate::schema::schema_database)?;
     Ok(valid_index == 1)
+}
+
+/// Creates the additive schema 70 `bot_workspace_dir_reservations` projection
+/// table without changing the physical baseline version.
+pub(crate) async fn ensure_v70_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
+    if !table_exists(connection, "events").await? {
+        return Ok(());
+    }
+    for statement in V70_SCHEMA {
+        sqlx::query(*statement)
+            .execute(&mut *connection)
+            .await
+            .map_err(crate::schema::schema_database)?;
+    }
+    Ok(())
+}
+
+/// Checks whether the schema 70 `bot_workspace_dir_reservations` projection
+/// table carries every column and is accessible to the active role.
+pub async fn v70_schema_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {
+    if existing_table_count(connection, &V70_TABLES).await? != V70_TABLES.len() {
+        return Ok(false);
+    }
+    Ok(existing_column_count(
+        connection,
+        "bot_workspace_dir_reservations",
+        &["space_id", "computer_id", "folder_name", "owner_bot_id"],
+    )
+    .await?
+        == 4)
 }

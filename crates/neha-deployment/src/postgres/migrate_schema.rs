@@ -15,7 +15,7 @@ use neha_record_sql::postgres::schema::{
     expand_space_in_tx, finalize_event_delete_guard, preserve_finalized_event_delete_guard,
     quote_pg_identifier, release_schema_session_lock, space_tables_present, table_exists,
     v63_schema_present, v64_schema_present, v65_schema_present, v66_schema_present,
-    v67_schema_present, v68_schema_present, v69_schema_present,
+    v67_schema_present, v68_schema_present, v69_schema_present, v70_schema_present,
 };
 use neha_record_sql::schema::{SCHEMA_VERSION, SchemaError, schema_build_label};
 use sqlx::Connection as _;
@@ -361,6 +361,14 @@ async fn apply(
                             "contract refused: {old_nodes} active N-1 Cluster Pods still heartbeat"
                         )));
                     }
+                    // Reconcile every idle Space an N-1 Pod wrote during
+                    // Expand before flipping `min_reader_version` to 70. The
+                    // helper locks each lagging `space_cursors` row FOR UPDATE
+                    // and rechecks, serializing with any Schema-70 Pod that is
+                    // concurrently opening or appending to an idle Space. It
+                    // runs before the usage-total table locks so the lock order
+                    // matches live writers (`space_cursors` first).
+                    reconcile_workspace_dir_reservations(connection).await?;
                     // Schema 69 advances `min_reader_version` to 69 below, so
                     // every exact usage/cost total must be rebuilt in this same
                     // transaction first. Live Schema-69 Pods still write
@@ -402,6 +410,64 @@ async fn apply(
     })
 }
 
+/// Whether one Space's schema 70 reservation table lags its projection marker.
+async fn workspace_dir_table_lagging(
+    connection: &mut PgConnection,
+    space: Uuid,
+) -> Result<bool, PostgresError> {
+    let (projection_seq, table_seq): (Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT \
+           (SELECT value FROM meta WHERE space_id = $1::uuid AND key = 'projection_seq'), \
+           (SELECT value FROM meta WHERE space_id = $1::uuid AND key = 'workspace_dir_table_seq')",
+    )
+    .bind(space)
+    .fetch_one(&mut *connection)
+    .await?;
+    Ok(projection_seq != table_seq)
+}
+
+/// Reconciles every lagging Space's schema 70 `bot_workspace_dir_reservations`
+/// rows from its canonical `bots`/`computers` tables and the legacy
+/// `meta.used_bot_workspace_dirs*` markers.
+///
+/// A lagging Space takes `space_cursors ... FOR UPDATE` and is rechecked
+/// before the rewrite, matching the live writer's lock order and racing safely
+/// with a concurrent Schema-70 Pod that opens or appends to an idle Space.
+async fn reconcile_workspace_dir_reservations(
+    connection: &mut PgConnection,
+) -> Result<(), PostgresError> {
+    let spaces: Vec<String> = sqlx::query_scalar("SELECT id FROM host_spaces ORDER BY id")
+        .fetch_all(&mut *connection)
+        .await?;
+    for space in spaces {
+        let uuid = space.parse::<Uuid>().map_err(|error| {
+            PostgresError::Config(format!("host_spaces contains an invalid Space id: {error}"))
+        })?;
+        set_space_scope(connection, uuid).await?;
+        if !workspace_dir_table_lagging(connection, uuid).await? {
+            continue;
+        }
+        let cursor: Option<i64> = sqlx::query_scalar(
+            "SELECT last_seq FROM space_cursors WHERE space_id = $1::uuid FOR UPDATE",
+        )
+        .bind(uuid)
+        .fetch_optional(&mut *connection)
+        .await?;
+        if cursor.is_none() {
+            continue;
+        }
+        if !workspace_dir_table_lagging(connection, uuid).await? {
+            continue;
+        }
+        let mut exec = neha_sql::db::DbExec::Postgres {
+            conn: connection,
+            space_id: Some(uuid),
+        };
+        neha_record_sql::schema::backfill_workspace_dir_reservations(&mut exec).await?;
+    }
+    Ok(())
+}
+
 pub(crate) async fn expand(connection: &mut PgConnection) -> Result<(), PostgresError> {
     if !space_tables_present(connection).await?
         || !baseline_space_catalog_present(connection).await?
@@ -414,6 +480,7 @@ pub(crate) async fn expand(connection: &mut PgConnection) -> Result<(), Postgres
     ensure_host_cluster_schema(connection).await?;
     ensure_host_schema(connection).await?;
     expand_space_in_tx(connection).await?;
+    reconcile_workspace_dir_reservations(connection).await?;
     grant_gateway_host_role(connection).await?;
     Ok(())
 }
@@ -436,6 +503,7 @@ async fn verify_contract_objects_present(
         || !v67_schema_present(connection).await?
         || !v68_schema_present(connection).await?
         || !v69_schema_present(connection).await?
+        || !v70_schema_present(connection).await?
         || !clean_space_indexes_valid(connection).await?
         || !host_v15_schema_present(connection).await?
         || !host_v16_schema_present(connection).await?
@@ -444,7 +512,7 @@ async fn verify_contract_objects_present(
         || !host_v19_schema_present(connection).await?
     {
         return Err(PostgresError::Config(
-            "contract requires Space rollout objects (schema 63/64/65/66/67/68/69 objects and valid clean indexes) and Host schema 15/16/17/18/19 objects; run migrate-schema --expand first"
+            "contract requires Space rollout objects (schema 63/64/65/66/67/68/69/70 objects and valid clean indexes) and Host schema 15/16/17/18/19 objects; run migrate-schema --expand first"
                 .to_owned(),
         ));
     }
@@ -2851,7 +2919,7 @@ mod tests {
             matches!(&contract_error, PostgresError::Config(_))
                 && contract_error
                     .to_string()
-                    .contains("schema 63/64/65/66/67/68/69 objects")
+                    .contains("schema 63/64/65/66/67/68/69/70 objects")
                 && contract_error
                     .to_string()
                     .contains("migrate-schema --expand"),

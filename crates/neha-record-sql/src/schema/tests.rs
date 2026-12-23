@@ -1,9 +1,9 @@
 use super::{
-    BASELINE_V67_STATEMENTS, REQUIRED_AUXILIARY_COLUMNS, REQUIRED_AUXILIARY_INDEXES,
+    BASELINE_V68_STATEMENTS, REQUIRED_AUXILIARY_COLUMNS, REQUIRED_AUXILIARY_INDEXES,
     REQUIRED_AUXILIARY_TABLES, RETIRED_V39_TABLES, SCHEMA_VERSION, SchemaError, V37_TABLES,
     V38_PROJECTION_TABLES, V38_TABLES, V40_TABLES, V42_TABLES, V44_TABLES, V45_TABLES, V50_TABLES,
     V51_TABLES, V52_TABLES, V56_TABLES, V58_TABLES, V59_TABLES, V60_TABLES, V61_TABLES, V63_TABLES,
-    V64_TABLES, V65_TABLES, V69_TABLES, VERSION_SIXTY_EIGHT_STATEMENTS,
+    V64_TABLES, V65_TABLES, V69_TABLES, V70_TABLES, VERSION_SIXTY_EIGHT_STATEMENTS,
     VERSION_SIXTY_NINE_STATEMENTS, build_schema_version, migrate, parse_schema_build_label,
     schema_build_label, verify_current_reader,
 };
@@ -57,7 +57,7 @@ async fn index_exists(connection: &mut SqliteConnection, name: &str) -> bool {
 }
 
 #[tokio::test]
-async fn a_fresh_database_creates_the_schema_sixty_seven_baseline_and_additive_objects() {
+async fn a_fresh_database_creates_the_schema_sixty_eight_baseline_and_additive_objects() {
     let mut connection = connection().await;
 
     migrate(&mut connection).await.unwrap();
@@ -91,9 +91,17 @@ async fn a_fresh_database_creates_the_schema_sixty_seven_baseline_and_additive_o
         .chain(V64_TABLES)
         .chain(V65_TABLES)
         .chain(V69_TABLES)
+        .chain(V70_TABLES)
     {
         assert!(table_exists(&mut connection, table).await, "{table}");
     }
+    assert_bot_workspace_dir_reservation_shape(&mut connection).await;
+    let reservations: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM bot_workspace_dir_reservations")
+            .fetch_one(&mut connection)
+            .await
+            .unwrap();
+    assert_eq!(reservations, 0, "a fresh Space has no reserved Bot folders");
     assert!(table_exists(&mut connection, "messages_fts").await);
     assert!(index_exists(&mut connection, "runs_active_bot_chat").await);
     assert!(index_exists(&mut connection, "accounts_name_lower").await);
@@ -364,6 +372,41 @@ async fn insert_usage_record(
     .unwrap();
 }
 
+/// Schema 70 adds the normalized Bot folder reservation table.
+async fn assert_bot_workspace_dir_reservation_shape(connection: &mut SqliteConnection) {
+    assert_eq!(
+        table_columns(connection, "bot_workspace_dir_reservations").await,
+        vec![
+            ("computer_id".to_owned(), "TEXT".to_owned(), 1, None, 1),
+            ("folder_name".to_owned(), "TEXT".to_owned(), 1, None, 2),
+            ("owner_bot_id".to_owned(), "TEXT".to_owned(), 0, None, 0),
+        ],
+        "bot_workspace_dir_reservations keys the normalized (Computer, folder) pair"
+    );
+}
+
+async fn insert_bot_with_folder(
+    connection: &mut SqliteConnection,
+    bot: &str,
+    computer: &str,
+    workspace_dir: Option<&str>,
+) {
+    sqlx::query(
+        "INSERT INTO bots \
+         (bot_id, owner_id, access_json, manage_bots, name, workspace_dir, computer_id, \
+          chat_id, created, full_access, grants_json, read_grants_json, \
+          computer_access_json, skills_json, mcps_json, response_mode) \
+         VALUES (?, 'owner', '{}', 0, ?, ?, ?, 'chat', 1, 0, '[]', '[]', '{}', '[]', '[]', 'auto')",
+    )
+    .bind(bot)
+    .bind(bot)
+    .bind(workspace_dir)
+    .bind(computer)
+    .execute(&mut *connection)
+    .await
+    .unwrap();
+}
+
 async fn assert_digest_watermark_shape(connection: &mut SqliteConnection) {
     let columns: Vec<(String, String, i64, i64)> = sqlx::query_as(
         "SELECT name, type, \"notnull\", pk FROM pragma_table_info('digest_watermarks') \
@@ -478,7 +521,7 @@ async fn assert_bots_starter_prompts_shape(connection: &mut SqliteConnection) {
 }
 
 #[tokio::test]
-async fn upgrades_a_schema_sixty_seven_database_through_sixty_eight_and_sixty_nine() {
+async fn upgrades_a_schema_sixty_eight_database_through_sixty_nine_and_seventy() {
     let mut connection = connection().await;
     migrate(&mut connection).await.unwrap();
     // Seed record rows that the schema 69 backfill must aggregate. `bot-a`
@@ -573,9 +616,9 @@ async fn upgrades_a_schema_sixty_seven_database_through_sixty_eight_and_sixty_ni
         "DROP INDEX runs_started_at",
         "DROP TABLE bot_usage_totals",
         "DROP TABLE bot_usage_cost_totals",
-        "ALTER TABLE computers DROP COLUMN update_policy",
-        "PRAGMA user_version = 67",
-        "UPDATE meta SET value = '67' WHERE key = 'min_reader_version'",
+        "DROP TABLE bot_workspace_dir_reservations",
+        "PRAGMA user_version = 68",
+        "UPDATE meta SET value = '68' WHERE key = 'min_reader_version'",
     ] {
         sqlx::query(statement)
             .execute(&mut connection)
@@ -588,6 +631,9 @@ async fn upgrades_a_schema_sixty_seven_database_through_sixty_eight_and_sixty_ni
     assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
     assert_eq!(min_reader_version(&mut connection).await, SCHEMA_VERSION);
     for table in V69_TABLES {
+        assert!(table_exists(&mut connection, table).await, "{table}");
+    }
+    for table in V70_TABLES {
         assert!(table_exists(&mut connection, table).await, "{table}");
     }
     assert!(index_exists(&mut connection, "runs_started_at").await);
@@ -667,7 +713,7 @@ async fn upgrades_a_schema_sixty_seven_database_through_sixty_eight_and_sixty_ni
 }
 
 #[tokio::test]
-async fn upgrades_a_schema_sixty_eight_database_to_sixty_nine_and_backfills_usage_totals() {
+async fn upgrades_a_schema_sixty_eight_database_to_seventy_and_backfills_usage_totals() {
     let mut connection = connection().await;
     migrate(&mut connection).await.unwrap();
     sqlx::query(
@@ -720,6 +766,7 @@ async fn upgrades_a_schema_sixty_eight_database_to_sixty_nine_and_backfills_usag
     for table in V69_TABLES {
         assert!(table_exists(&mut connection, table).await, "{table}");
     }
+    assert_bot_workspace_dir_reservation_shape(&mut connection).await;
     assert!(index_exists(&mut connection, "runs_started_at").await);
     assert_usage_totals_shapes(&mut connection).await;
     assert_computer_update_policy_shape(&mut connection).await;
@@ -751,9 +798,192 @@ async fn upgrades_a_schema_sixty_eight_database_to_sixty_nine_and_backfills_usag
     migrate(&mut connection).await.unwrap();
     assert!(verify_current_reader(&mut connection).await.unwrap());
 }
+
+#[tokio::test]
+async fn upgrades_a_schema_sixty_nine_database_to_seventy_with_unicode_folder_keys() {
+    let mut connection = connection().await;
+    migrate(&mut connection).await.unwrap();
+    for computer in ["computer-one", "computer-two"] {
+        sqlx::query(
+            "INSERT INTO computers \
+             (computer_id, owner_id, kind, workspace, name, sharing, is_space) \
+             VALUES (?, 'owner', 'local', '/tmp', 'Laptop', 'shared', 0)",
+        )
+        .bind(computer)
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    }
+    insert_bot_with_folder(&mut connection, "bot-live", "computer-one", Some("Über")).await;
+    for (key, value) in [
+        ("projection_seq", "7"),
+        ("used_bot_workspace_dirs_complete_seq", "7"),
+        ("used_bot_workspace_dirs", r#"["Über","über"]"#),
+        (
+            "used_bot_workspace_dirs_by_computer",
+            r#"{"computer-one":["Über","über"],"computer-two":["über"]}"#,
+        ),
+        (
+            "used_bot_workspace_dir_owners_by_computer",
+            r#"{"computer-one":{"Über":"bot-live","über":"bot-live"},"computer-two":{"über":"bot-dead"}}"#,
+        ),
+    ] {
+        sqlx::query(
+            "INSERT INTO meta (key, value) VALUES (?, ?) \
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        )
+        .bind(key)
+        .bind(value)
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    }
+    sqlx::query("DROP TABLE bot_workspace_dir_reservations")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM meta WHERE key = 'workspace_dir_table_seq'")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    sqlx::query("PRAGMA user_version = 69")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE meta SET value = '69' WHERE key = 'min_reader_version'")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+
+    migrate(&mut connection).await.unwrap();
+
+    assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
+    assert_eq!(min_reader_version(&mut connection).await, SCHEMA_VERSION);
+    assert_bot_workspace_dir_reservation_shape(&mut connection).await;
+    // Full Unicode lowercase collapses `"Über"` and `"über"` into one key;
+    // the live Bot owns its folder on its Computer, and the deleted Bot's
+    // tombstone keeps its recorded owner on the other Computer.
+    let rows: Vec<(String, String, Option<String>)> = sqlx::query_as(
+        "SELECT computer_id, folder_name, owner_bot_id \
+         FROM bot_workspace_dir_reservations ORDER BY computer_id, folder_name",
+    )
+    .fetch_all(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(
+        rows,
+        vec![
+            (
+                "computer-one".to_owned(),
+                "über".to_owned(),
+                Some("bot-live".to_owned())
+            ),
+            (
+                "computer-two".to_owned(),
+                "über".to_owned(),
+                Some("bot-dead".to_owned())
+            ),
+        ]
+    );
+    let table_seq: String =
+        sqlx::query_scalar("SELECT value FROM meta WHERE key = 'workspace_dir_table_seq'")
+            .fetch_one(&mut connection)
+            .await
+            .unwrap();
+    assert_eq!(
+        table_seq, "7",
+        "the migration aligns workspace_dir_table_seq with projection_seq"
+    );
+    migrate(&mut connection).await.unwrap();
+    assert!(verify_current_reader(&mut connection).await.unwrap());
+}
+
+#[tokio::test]
+async fn upgrades_a_schema_sixty_nine_database_expands_legacy_flat_folders() {
+    let mut connection = connection().await;
+    migrate(&mut connection).await.unwrap();
+    for computer in ["computer-one", "computer-two"] {
+        sqlx::query(
+            "INSERT INTO computers \
+             (computer_id, owner_id, kind, workspace, name, sharing, is_space) \
+             VALUES (?, 'owner', 'local', '/tmp', 'Laptop', 'shared', 0)",
+        )
+        .bind(computer)
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    }
+    insert_bot_with_folder(&mut connection, "bot-live", "computer-one", Some("Alpha")).await;
+    for (key, value) in [
+        ("projection_seq", "9"),
+        ("used_bot_workspace_dirs", r#"["Über"]"#),
+    ] {
+        sqlx::query(
+            "INSERT INTO meta (key, value) VALUES (?, ?) \
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        )
+        .bind(key)
+        .bind(value)
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    }
+    // A legacy record with no completeness watermark or per-Computer maps.
+    sqlx::query("DROP TABLE bot_workspace_dir_reservations")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM meta WHERE key = 'workspace_dir_table_seq'")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    sqlx::query("PRAGMA user_version = 69")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE meta SET value = '69' WHERE key = 'min_reader_version'")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+
+    migrate(&mut connection).await.unwrap();
+
+    let rows: Vec<(String, String, Option<String>)> = sqlx::query_as(
+        "SELECT computer_id, folder_name, owner_bot_id \
+         FROM bot_workspace_dir_reservations ORDER BY computer_id, folder_name",
+    )
+    .fetch_all(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(
+        rows,
+        vec![
+            (
+                "computer-one".to_owned(),
+                "alpha".to_owned(),
+                Some("bot-live".to_owned())
+            ),
+            ("computer-one".to_owned(), "über".to_owned(), None),
+            (
+                "computer-two".to_owned(),
+                "alpha".to_owned(),
+                Some("bot-live".to_owned())
+            ),
+            ("computer-two".to_owned(), "über".to_owned(), None),
+        ],
+        "missing completeness expands the legacy flat name and live Bot folder over every existing Computer"
+    );
+    let table_seq: String =
+        sqlx::query_scalar("SELECT value FROM meta WHERE key = 'workspace_dir_table_seq'")
+            .fetch_one(&mut connection)
+            .await
+            .unwrap();
+    assert_eq!(table_seq, "9");
+}
+
 #[tokio::test]
 async fn refuses_a_schema_older_than_the_supported_baseline() {
-    assert_eq!(OLDEST_SUPPORTED, 67);
+    assert_eq!(OLDEST_SUPPORTED, 68);
     for version in [1_i64, 42, OLDEST_SUPPORTED - 1] {
         let mut connection = connection().await;
         sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -964,8 +1194,8 @@ async fn current_schema_requires_auxiliary_catalog_and_refuses_damaged_opens() {
         "a refused migrate must not record the current reader gate"
     );
 
-    // An upgrade that would advance a schema 67 database with a missing
-    // baseline table is rolled back instead of committing schema 68/69 over
+    // An upgrade that would advance a schema 68 database with a missing
+    // baseline table is rolled back instead of committing schema 69/70 over
     // damage.
     let mut opened = connection().await;
     migrate(&mut opened).await.unwrap();
@@ -985,22 +1215,22 @@ async fn current_schema_requires_auxiliary_catalog_and_refuses_damaged_opens() {
         .execute(&mut opened)
         .await
         .unwrap();
-    sqlx::query("ALTER TABLE computers DROP COLUMN update_policy")
+    sqlx::query("DROP TABLE bot_workspace_dir_reservations")
         .execute(&mut opened)
         .await
         .unwrap();
-    sqlx::query("PRAGMA user_version = 67")
+    sqlx::query("PRAGMA user_version = 68")
         .execute(&mut opened)
         .await
         .unwrap();
-    sqlx::query("UPDATE meta SET value = '67' WHERE key = 'min_reader_version'")
+    sqlx::query("UPDATE meta SET value = '68' WHERE key = 'min_reader_version'")
         .execute(&mut opened)
         .await
         .unwrap();
     let error = migrate(&mut opened).await.unwrap_err();
     assert!(error.to_string().contains("user_locales"), "{error}");
-    assert_eq!(user_version(&mut opened).await, 67);
-    assert_eq!(min_reader_version(&mut opened).await, 67);
+    assert_eq!(user_version(&mut opened).await, 68);
+    assert_eq!(min_reader_version(&mut opened).await, 68);
     assert!(
         table_exists(&mut opened, "p2p_peers").await,
         "the rolled-back upgrade keeps the schema 64 baseline table"
@@ -1039,11 +1269,8 @@ async fn current_schema_requires_auxiliary_catalog_and_refuses_damaged_opens() {
         "the rolled-back upgrade must not keep the additive schema 69 table"
     );
     assert!(
-        !computer_columns(&mut opened)
-            .await
-            .iter()
-            .any(|name| name == "update_policy"),
-        "the rolled-back upgrade must not keep the additive schema 68 column"
+        !table_exists(&mut opened, "bot_workspace_dir_reservations").await,
+        "the rolled-back upgrade must not keep the additive schema 70 table"
     );
 
     // Projection tables are not part of the auxiliary catalog: a missing
@@ -1056,6 +1283,7 @@ async fn current_schema_requires_auxiliary_catalog_and_refuses_damaged_opens() {
         "bot_template_links",
         "bot_usage_totals",
         "bot_usage_cost_totals",
+        "bot_workspace_dir_reservations",
     ] {
         let mut opened = connection().await;
         migrate(&mut opened).await.unwrap();
@@ -1085,7 +1313,7 @@ async fn required_auxiliary_catalog_matches_the_fresh_schema_and_old_repairs() {
     .fetch_all(&mut connection)
     .await
     .unwrap();
-    let baseline_statements = BASELINE_V67_STATEMENTS
+    let baseline_statements = BASELINE_V68_STATEMENTS
         .iter()
         .copied()
         .chain(VERSION_SIXTY_EIGHT_STATEMENTS.iter().copied())

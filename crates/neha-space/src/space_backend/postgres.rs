@@ -1,6 +1,6 @@
 //! PostgreSQL offline Space access for Hosting.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
@@ -59,14 +59,10 @@ async fn read_marker(
              (SELECT value FROM meta WHERE space_id = c.space_id AND key = 'rebuild_cursor') AS rebuild_cursor, \
              (SELECT value FROM meta WHERE space_id = c.space_id AND key = 'projection_seq') AS projection_seq, \
              (SELECT value FROM meta WHERE space_id = c.space_id AND key = 'hot_state_manifest_version') AS manifest_version, \
-             (SELECT value FROM meta WHERE space_id = c.space_id AND key = 'max_authority_kind_version') AS max_authority_kind_version, \
-             (SELECT value FROM meta WHERE space_id = c.space_id AND key = 'used_bot_workspace_dirs') AS used_bot_workspace_dirs, \
-             (SELECT value FROM meta WHERE space_id = c.space_id AND key = 'used_bot_workspace_dirs_by_computer') AS used_bot_workspace_dirs_by_computer, \
-             (SELECT value FROM meta WHERE space_id = c.space_id AND key = 'used_bot_workspace_dir_owners_by_computer') AS used_bot_workspace_dir_owners_by_computer, \
-             (SELECT value FROM meta WHERE space_id = c.space_id AND key = 'used_bot_workspace_dirs_complete_seq') AS used_bot_workspace_dirs_complete_seq \
+             (SELECT value FROM meta WHERE space_id = c.space_id AND key = 'max_authority_kind_version') AS max_authority_kind_version \
            FROM space_cursors c WHERE c.space_id = $1 \
          ) \
-         SELECT last_seq, floor_seq, rebuild_cursor, projection_seq, manifest_version, max_authority_kind_version, used_bot_workspace_dirs, used_bot_workspace_dirs_by_computer, used_bot_workspace_dir_owners_by_computer, used_bot_workspace_dirs_complete_seq FROM marker",
+         SELECT last_seq, floor_seq, rebuild_cursor, projection_seq, manifest_version, max_authority_kind_version FROM marker",
     )
     .bind(*space_id.as_uuid())
     .fetch_optional(&mut *transaction)
@@ -83,24 +79,6 @@ async fn read_marker(
     let Some(rebuild_cursor) = parse_optional_meta_seq(row.try_get("rebuild_cursor")?) else {
         return Ok(None);
     };
-    let used_bot_workspace_dirs: Option<String> = row.try_get("used_bot_workspace_dirs")?;
-    let used_bot_workspace_dirs = used_bot_workspace_dirs
-        .and_then(|value| serde_json::from_str(&value).ok())
-        .unwrap_or_default();
-    let used_bot_workspace_dirs_by_computer: Option<String> =
-        row.try_get("used_bot_workspace_dirs_by_computer")?;
-    let used_bot_workspace_dirs_by_computer: BTreeMap<Id, BTreeSet<String>> =
-        used_bot_workspace_dirs_by_computer
-            .and_then(|value| serde_json::from_str(&value).ok())
-            .unwrap_or_default();
-    let used_bot_workspace_dir_owners_by_computer: Option<String> =
-        row.try_get("used_bot_workspace_dir_owners_by_computer")?;
-    let used_bot_workspace_dir_owners_by_computer: BTreeMap<Id, BTreeMap<String, Id>> =
-        used_bot_workspace_dir_owners_by_computer
-            .and_then(|value| serde_json::from_str(&value).ok())
-            .unwrap_or_default();
-    let used_bot_workspace_dirs_complete_seq =
-        parse_optional_meta_seq(row.try_get("used_bot_workspace_dirs_complete_seq")?).flatten();
     Ok(Some(ProjectionMetadata {
         last_seq,
         floor_seq: floor_seq.unwrap_or(Seq::ZERO),
@@ -110,10 +88,6 @@ async fn read_marker(
         max_authority_kind_version: row.try_get("max_authority_kind_version")?,
         hot_projections: None,
         has_projection_rows: None,
-        used_bot_workspace_dirs,
-        used_bot_workspace_dirs_by_computer,
-        used_bot_workspace_dir_owners_by_computer,
-        used_bot_workspace_dirs_complete_seq,
     }))
 }
 
@@ -155,10 +129,6 @@ fn parse_roster_watermark_row(row: &PgRow) -> Result<Option<Seq>, sqlx::Error> {
         max_authority_kind_version: row.try_get("max_authority_kind_version")?,
         hot_projections: None,
         has_projection_rows: None,
-        used_bot_workspace_dirs: Vec::new(),
-        used_bot_workspace_dirs_by_computer: BTreeMap::new(),
-        used_bot_workspace_dir_owners_by_computer: BTreeMap::new(),
-        used_bot_workspace_dirs_complete_seq: None,
     };
     if offline_marker_seq(&metadata) != Some(last_seq) {
         return Ok(None);

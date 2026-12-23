@@ -1504,17 +1504,8 @@ async fn catch_up_projections(
         let mut transaction = connection
             .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
             .await?;
-        let workspace_dirs = crate::projection::writer::WorkspaceDirs {
-            directories: Some(&state.used_bot_workspace_dirs),
-            by_computer: Some(&state.used_bot_workspace_dirs_by_computer),
-            owners_by_computer: Some(&state.used_bot_workspace_dir_owners_by_computer),
-        };
-        crate::projection::writer::write_marker_with_workspace_dirs(
-            &mut DbExec::Sqlite(&mut transaction),
-            last,
-            &workspace_dirs,
-        )
-        .await?;
+        crate::projection::writer::write_marker(&mut DbExec::Sqlite(&mut transaction), last)
+            .await?;
         transaction.commit().await.map_err(|error| {
             SqlError::CommitUnknown(format!("SQLite catch-up marker failed: {error}"))
         })?;

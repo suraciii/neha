@@ -28,6 +28,7 @@ use neha_deployment::test_support::postgres as pg_test;
 use neha_deployment::{Hosting, RunningHosting};
 use neha_host::{Config, Role};
 use neha_record_sql::postgres::drop_test_schema;
+use neha_record_sql::store::AppendRequest;
 use neha_space::config::Storage;
 use neha_space::server::SpaceServer;
 use neha_space::server::test_support as server_test;
@@ -273,22 +274,25 @@ async fn create_primary_bot(server: &Arc<SpaceServer>) -> Id {
     // A Bot needs a Computer; channel delivery never runs it, so a process
     // local Computer keeps the fixture off the container backend.
     let computer = Id::new();
-    neha_space::commands::test_support::append(
-        server_test::store(server),
-        server_test::state(server),
-        vec![EventDraft::new(
-            EventKind::ComputerCreated,
-            Author::User(account.id),
-            json!({
-                "computer": computer,
-                "owner": account.id,
-                "kind": "local",
-                "workspace": "/tmp/channel-pg-worker",
-                "name": "Channel Worker",
-                "sharing": "exclusive",
-                "space": false,
-            }),
-        )],
+    server_test::append_for_test(
+        server,
+        AppendRequest::new(
+            Id::new(),
+            format!("test-fixture:{}", Id::new()),
+            vec![EventDraft::new(
+                EventKind::ComputerCreated,
+                Author::User(account.id),
+                json!({
+                    "computer": computer,
+                    "owner": account.id,
+                    "kind": "local",
+                    "workspace": "/tmp/channel-pg-worker",
+                    "name": "Channel Worker",
+                    "sharing": "exclusive",
+                    "space": false,
+                }),
+            )],
+        ),
     )
     .await
     .expect("the hosted Computer");

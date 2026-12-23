@@ -93,30 +93,36 @@ pub(crate) async fn bot_move(
         ));
     }
     {
-        let state = context
-            .state
-            .read()
-            .map_err(|_| ApiError::internal("state lock"))?;
-        if state.bots.values().any(|other| {
-            other.computer == computer
-                && other.id != bot
-                && other
-                    .effective_workspace_dir()
-                    .eq_ignore_ascii_case(&bot_view.effective_workspace_dir())
-        }) {
-            return Err(ApiError::invalid_argument(
-                "another Bot on that Computer already uses this Bot's folder",
-            ));
-        }
-        let folder = bot_view.effective_workspace_dir().to_ascii_lowercase();
-        if state
-            .used_bot_workspace_dirs_for_computer(computer)
-            .contains(&folder)
-            && state.workspace_folder_owner(computer, &folder) != Some(bot)
+        // One primary-key point lookup proves the target Computer's folder is
+        // free, owned by this Bot already, or held by another Bot or a deleted
+        // Bot's tombstone. The stored key uses full Unicode lowercase.
+        let folder = bot_view.effective_workspace_dir().to_lowercase();
+        let reservations = context
+            .store
+            .reader()
+            .bot_workspace_dir_reservations(computer, vec![folder.clone()])
+            .await
+            .map_err(store_error)?;
+        if let Some(owner) = reservations.get(&folder).copied()
+            && owner != Some(bot)
         {
-            return Err(ApiError::invalid_argument(
-                "another Bot or a deleted Bot's folder on that Computer already reserves this Bot's folder",
-            ));
+            let live_other = owner.is_some_and(|owner| {
+                context
+                    .state
+                    .read()
+                    .map(|state| {
+                        state
+                            .bots
+                            .get(&owner)
+                            .is_some_and(|other| other.computer == computer)
+                    })
+                    .unwrap_or(false)
+            });
+            return Err(ApiError::invalid_argument(if live_other {
+                "another Bot on that Computer already uses this Bot's folder"
+            } else {
+                "another Bot or a deleted Bot's folder on that Computer already reserves this Bot's folder"
+            }));
         }
     }
     if to_view.sharing == ComputerSharing::Exclusive {

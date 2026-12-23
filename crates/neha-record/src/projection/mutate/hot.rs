@@ -372,7 +372,6 @@ fn collect_config_entities(
                 .get(&state.allow_personal_providers_setting),
             web_search: delta.space_web_search.get(&state.space_web_search),
             desktop_quotas: delta.desktop_quotas.get(&state.desktop_quotas),
-            used_bot_workspace_dirs: state.used_bot_workspace_dirs.iter().cloned().collect(),
             user_order: apply_order(&delta.user_order, &state.user_order),
             computer_order: apply_order(&delta.computer_order, &state.computer_order),
             group_order: apply_order(&delta.group_order, &state.group_order),

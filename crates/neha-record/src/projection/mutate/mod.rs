@@ -122,6 +122,9 @@ impl ProjectionPlanner {
 struct MutationSet {
     rows: BTreeMap<ProjectionRowKey, ProjectionMutation>,
     followups: BTreeMap<ProjectionRowKey, ProjectionMutation>,
+    /// Mutations whose custom statements must run in batch order after every
+    /// generic row write (folder reservation writes and Computer deletions).
+    ordered: Vec<ProjectionMutation>,
 }
 
 impl MutationSet {
@@ -150,6 +153,10 @@ impl MutationSet {
 
     fn remove(&mut self, key: &ProjectionRowKey) {
         self.rows.remove(key);
+    }
+
+    fn push_ordered(&mut self, mutation: ProjectionMutation) {
+        self.ordered.push(mutation);
     }
 
     fn delete_page(&mut self, page: Id) {
@@ -190,18 +197,22 @@ impl MutationSet {
     }
 
     fn finish(self) -> Vec<ProjectionMutation> {
-        let deleted = self
-            .rows
+        let MutationSet {
+            rows,
+            followups,
+            ordered,
+        } = self;
+        let deleted = rows
             .iter()
             .filter_map(|(key, mutation)| mutation.is_delete().then_some(key.clone()))
             .collect::<BTreeSet<_>>();
-        self.rows
-            .into_values()
+        rows.into_values()
             .chain(
-                self.followups
+                followups
                     .into_iter()
                     .filter_map(|(key, mutation)| (!deleted.contains(&key)).then_some(mutation)),
             )
+            .chain(ordered)
             .collect()
     }
 }

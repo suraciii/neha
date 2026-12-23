@@ -193,13 +193,15 @@ where
 }
 
 /// Deletes a Computer only after its Bots have moved elsewhere.
-pub(super) fn apply_deleted<S>(
+pub(super) fn apply_deleted<S, C>(
     state: &mut S,
+    cold: &mut C,
     event: &neha::record::Event,
     data: ComputerDeleted,
 ) -> Result<(), String>
 where
     S: StateAccess,
+    C: super::ColdAccess,
 {
     let computer = state
         .computer(&data.computer)
@@ -216,6 +218,10 @@ where
     state.retain_first_use_allowed(|(_, _, computer)| *computer != data.computer);
     state.retain_owner_computer_allowed(|(_, computer)| *computer != data.computer);
     state.retain_screen_generations(|(computer, _), _| *computer != data.computer);
+    // Every folder name reserved on the removed Computer goes with it; a
+    // permanent row would keep a future Computer with the same identifier from
+    // reusing its folders.
+    cold.delete_computer_bot_workspace_dirs(data.computer);
     Ok(())
 }
 

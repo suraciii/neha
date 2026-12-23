@@ -1180,9 +1180,34 @@ async fn import_sqlite_archive_round_trip_sanitizes_and_verifies() {
         meta.get("space_scope").map(String::as_str),
         Some(space_id.to_string().as_str())
     );
+    assert!(!meta.contains_key("used_bot_workspace_dirs"));
+    let computer_id: String = sqlx::query_scalar("SELECT computer_id FROM computers")
+        .fetch_one(&mut conn)
+        .await
+        .unwrap();
+    let reservations: Vec<(String, String, Option<String>)> = sqlx::query_as(
+        "SELECT computer_id, folder_name, owner_bot_id \
+         FROM bot_workspace_dir_reservations ORDER BY folder_name",
+    )
+    .fetch_all(&mut conn)
+    .await
+    .unwrap();
     assert_eq!(
-        meta.get("used_bot_workspace_dirs").map(String::as_str),
-        Some("[\"old-bot-folder\"]")
+        reservations,
+        vec![
+            (
+                computer_id.clone(),
+                "buddy".to_owned(),
+                Some(fixture.ids.bot_member.to_string()),
+            ),
+            (computer_id.clone(), "old-bot-folder".to_owned(), None,),
+            (
+                computer_id.clone(),
+                "scout".to_owned(),
+                Some(fixture.ids.bot_owner.to_string()),
+            ),
+        ],
+        "import writes live Bot owners and historical tombstones into the schema 70 table"
     );
     assert!(!meta.contains_key("rebuild_cursor"));
 
@@ -1719,7 +1744,6 @@ async fn import_sqlite_archive_round_trip_sanitizes_and_verifies() {
         assert_eq!(state.standing_work.len(), 1);
         assert!(state.standing_work[&fixture.ids.work].paused);
         assert!(!state.standing_work[&fixture.ids.work].done);
-        assert!(state.used_bot_workspace_dirs.contains("old-bot-folder"));
         assert_eq!(state.plugins.len(), 1);
         assert_eq!(state.plugins[0].digest, fixture.plugin_digest);
     }
@@ -2415,9 +2439,34 @@ mod postgres {
             meta.get("space_scope").map(String::as_str),
             Some(space.to_string().as_str())
         );
+        assert!(!meta.contains_key("used_bot_workspace_dirs"));
+        let computer_id: String = sqlx::query_scalar("SELECT computer_id FROM computers")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+        let reservations: Vec<(String, String, Option<String>)> = sqlx::query_as(
+            "SELECT computer_id, folder_name, owner_bot_id \
+             FROM bot_workspace_dir_reservations ORDER BY folder_name",
+        )
+        .fetch_all(&mut *tx)
+        .await
+        .unwrap();
         assert_eq!(
-            meta.get("used_bot_workspace_dirs").map(String::as_str),
-            Some("[\"old-bot-folder\"]")
+            reservations,
+            vec![
+                (
+                    computer_id.clone(),
+                    "buddy".to_owned(),
+                    Some(fixture.ids.bot_member.to_string()),
+                ),
+                (computer_id.clone(), "old-bot-folder".to_owned(), None,),
+                (
+                    computer_id.clone(),
+                    "scout".to_owned(),
+                    Some(fixture.ids.bot_owner.to_string()),
+                ),
+            ],
+            "import writes live Bot owners and historical tombstones into the schema 70 table"
         );
         assert!(!meta.contains_key("last_seq"));
         assert!(!meta.contains_key("rebuild_cursor"));
@@ -2850,7 +2899,6 @@ mod postgres {
             );
             assert_eq!(state.standing_work.len(), 1);
             assert!(state.standing_work[&fixture.ids.work].paused);
-            assert!(state.used_bot_workspace_dirs.contains("old-bot-folder"));
         }
         drop(projected);
         let record = Arc::try_unwrap(record).ok().expect("single record handle");
@@ -3331,5 +3379,140 @@ mod postgres {
             );
         }
         tx.commit().await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn expanded_target_import_bridges_workspace_tombstones_through_reconciliation() {
+        let Some(url) = test_database_url() else {
+            eprintln!("skipping PostgreSQL import test: NEHA_TEST_DATABASE_URL is not set");
+            return;
+        };
+        // Isolated schema: this test lowers the global reader floor to mimic
+        // a physical schema 70 target during a rolling upgrade.
+        let (pool, schema) = neha_record_sql::postgres::test_pool(&url).await.unwrap();
+        let admin = neha_record_sql::postgres::test_admin_pool(&url, &schema)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE neha_schema SET min_reader_version = 69")
+            .execute(&admin)
+            .await
+            .unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let fixture = Box::pin(fixture()).await;
+        let archive = Box::pin(build_archive(&fixture)).await;
+        let blobs = Blobs::open(&directory.path().join("blobs"), &Storage::Local).unwrap();
+        let space = Id::new();
+        Box::pin(import_postgres_archive(
+            &pool,
+            &blobs,
+            archive.as_slice(),
+            space,
+            "neha-host:expanded-import-owner",
+            "Owner",
+        ))
+        .await
+        .unwrap();
+
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("SELECT set_config('neha.space_id', $1, true)")
+            .bind(space.to_string())
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let computer_id: String = sqlx::query_scalar("SELECT computer_id FROM computers")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+        let meta = scoped_meta(&mut tx).await;
+        assert_eq!(
+            meta.get("workspace_dir_table_seq").map(String::as_str),
+            Some("20"),
+            "an expanded target import must synchronize the schema 70 table marker"
+        );
+        assert_eq!(
+            meta.get("used_bot_workspace_dirs_complete_seq")
+                .map(String::as_str),
+            Some("20")
+        );
+        let flat: Vec<String> =
+            serde_json::from_str(meta.get("used_bot_workspace_dirs").unwrap()).unwrap();
+        assert!(
+            flat.contains(&"old-bot-folder".to_owned()),
+            "legacy flat folders must include imported tombstones: {flat:?}"
+        );
+        let by_computer: HashMap<String, Vec<String>> =
+            serde_json::from_str(meta.get("used_bot_workspace_dirs_by_computer").unwrap()).unwrap();
+        let mut folders = by_computer.get(&computer_id).unwrap().clone();
+        folders.sort();
+        assert_eq!(
+            folders,
+            vec![
+                "buddy".to_owned(),
+                "old-bot-folder".to_owned(),
+                "scout".to_owned()
+            ]
+        );
+        let owners: HashMap<String, HashMap<String, String>> = serde_json::from_str(
+            meta.get("used_bot_workspace_dir_owners_by_computer")
+                .unwrap(),
+        )
+        .unwrap();
+        let owned = owners.get(&computer_id).unwrap();
+        assert_eq!(
+            owned.get("buddy").map(String::as_str),
+            Some(fixture.ids.bot_member.to_string().as_str())
+        );
+        assert_eq!(
+            owned.get("scout").map(String::as_str),
+            Some(fixture.ids.bot_owner.to_string().as_str())
+        );
+        assert!(
+            !owned.contains_key("old-bot-folder"),
+            "imported tombstones have no live owner in the legacy owner map"
+        );
+
+        // Run the exact reconciliation helper used by schema 70 open() and
+        // --contract; it must rebuild from legacy meta + bots without dropping
+        // the imported tombstone.
+        {
+            let mut exec = neha_sql::db::DbExec::Postgres {
+                conn: &mut tx,
+                space_id: Some(*space.as_uuid()),
+            };
+            let rebuilt = neha_record_sql::schema::backfill_workspace_dir_reservations(&mut exec)
+                .await
+                .unwrap();
+            assert_eq!(rebuilt, 3);
+        }
+        let reservations: Vec<(String, String, Option<String>)> = sqlx::query_as(
+            "SELECT computer_id, folder_name, owner_bot_id \
+             FROM bot_workspace_dir_reservations ORDER BY folder_name",
+        )
+        .fetch_all(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(
+            reservations,
+            vec![
+                (
+                    computer_id.clone(),
+                    "buddy".to_owned(),
+                    Some(fixture.ids.bot_member.to_string())
+                ),
+                (computer_id.clone(), "old-bot-folder".to_owned(), None),
+                (
+                    computer_id,
+                    "scout".to_owned(),
+                    Some(fixture.ids.bot_owner.to_string())
+                ),
+            ],
+            "reconciliation must preserve imported tombstones and live owners"
+        );
+        tx.commit().await.unwrap();
+        drop(pool);
+        drop(admin);
+        neha_record_sql::postgres::drop_test_schema(&url, &schema)
+            .await
+            .unwrap();
     }
 }

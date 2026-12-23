@@ -803,7 +803,21 @@ async fn primary_offer_records_the_owners_machine_without_a_hosted_sandbox() {
             Some("Neha"),
             "the BotCreated event locks the folder"
         );
-        assert!(state.used_bot_workspace_dirs.contains("neha"));
+    }
+    {
+        use neha_record::store::RecordBackend as _;
+        let reservations = space
+            .plane
+            .store
+            .reader()
+            .bot_workspace_dir_reservations(computer, vec!["neha".to_owned()])
+            .await
+            .unwrap();
+        assert_eq!(
+            reservations.get("neha").copied().flatten(),
+            Some(bot),
+            "the BotCreated event reserves the folder on its Computer"
+        );
     }
 
     // A later Bot named Neha never inherits the first Bot's folder.

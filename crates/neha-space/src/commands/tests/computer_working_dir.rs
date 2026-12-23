@@ -441,47 +441,26 @@ async fn two_computers_lock_same_named_bots_in_their_own_folders() {
         "another Computer's Scout does not take a suffixed folder"
     );
     let first_id: Id = first.result["bot"]["id"].as_str().unwrap().parse().unwrap();
-    {
-        let state = fixture.space.plane.state.read().unwrap();
-        assert!(
-            state
-                .used_bot_workspace_dirs_for_computer(fixture.laptop)
-                .contains("scout")
-        );
-        assert!(
-            state
-                .used_bot_workspace_dirs_for_computer(fixture.second_laptop)
-                .contains("scout")
-        );
-    }
-    // Both `meta` keys persist so an N-1 reader and a restarted Pod agree.
+    let second_id: Id = second.result["bot"]["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
     {
         use neha_record::store::RecordBackend as _;
-        let metadata = fixture
-            .space
-            .plane
-            .store
-            .record()
-            .projection_metadata()
+        let reader = fixture.space.plane.store.reader();
+        let laptop = reader
+            .bot_workspace_dir_reservations(fixture.laptop, Vec::new())
             .await
-            .expect("the record reads its metadata");
-        assert!(
-            metadata
-                .used_bot_workspace_dirs
-                .iter()
-                .any(|dir| dir == "scout")
-        );
-        assert!(
-            metadata
-                .used_bot_workspace_dirs_by_computer
-                .get(&fixture.laptop)
-                .is_some_and(|dirs| dirs.contains("scout"))
-        );
-        assert!(
-            metadata
-                .used_bot_workspace_dirs_by_computer
-                .get(&fixture.second_laptop)
-                .is_some_and(|dirs| dirs.contains("scout"))
+            .expect("the laptop's folder reservations read");
+        assert_eq!(laptop.get("scout").copied().flatten(), Some(first_id));
+        let second_laptop = reader
+            .bot_workspace_dir_reservations(fixture.second_laptop, Vec::new())
+            .await
+            .expect("the second laptop's folder reservations read");
+        assert_eq!(
+            second_laptop.get("scout").copied().flatten(),
+            Some(second_id)
         );
     }
 
@@ -509,11 +488,6 @@ async fn two_computers_lock_same_named_bots_in_their_own_folders() {
     // Deleting the target's Bot keeps its folder reserved: a same-named Bot
     // from another Computer must not move into a directory that may still
     // hold the deleted Bot's files.
-    let second_id: Id = second.result["bot"]["id"]
-        .as_str()
-        .unwrap()
-        .parse()
-        .unwrap();
     execute(
         &context,
         &fixture.owner,
@@ -523,6 +497,22 @@ async fn two_computers_lock_same_named_bots_in_their_own_folders() {
     )
     .await
     .unwrap();
+    {
+        use neha_record::store::RecordBackend as _;
+        let reservations = fixture
+            .space
+            .plane
+            .store
+            .reader()
+            .bot_workspace_dir_reservations(fixture.second_laptop, vec!["scout".to_owned()])
+            .await
+            .expect("the deleted Bot's tombstone reads");
+        assert_eq!(
+            reservations.get("scout").copied(),
+            Some(Some(second_id)),
+            "the deleted Bot's folder stays reserved as its tombstone"
+        );
+    }
     let refused_after_delete = refused(
         execute(
             &context,
@@ -753,4 +743,117 @@ async fn deleting_a_bot_removes_only_an_empty_process_local_hosted_folder() {
         );
         assert!(outside.exists(), "the symlink target stays intact");
     }
+}
+
+#[tokio::test]
+async fn unicode_named_bots_keep_their_folders_unique_on_one_computer() {
+    let fixture = setup().await;
+    let context = fixture.space.context();
+    let session = session();
+    let first = execute(
+        &context,
+        &fixture.owner,
+        &session,
+        Id::new(),
+        CommandCall::BotCreate(create_bot("Über", fixture.laptop)),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        first.result["bot"]["workspace_dir"], "Über",
+        "a Unicode named Bot keeps its readable folder name"
+    );
+    let second = execute(
+        &context,
+        &fixture.owner,
+        &session,
+        Id::new(),
+        CommandCall::BotCreate(create_bot("über", fixture.laptop)),
+    )
+    .await
+    .unwrap();
+    let second_id: Id = second.result["bot"]["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let second_text = second_id.to_string();
+    assert_eq!(
+        second.result["bot"]["workspace_dir"],
+        format!("über-{}", &second_text[second_text.len() - 4..]),
+        "a case-folded collision on the same Computer takes the short id suffix"
+    );
+
+    // The other Computer may hold its own `Über` folder.
+    let other = execute(
+        &context,
+        &fixture.owner,
+        &session,
+        Id::new(),
+        CommandCall::BotCreate(create_bot("Über", fixture.second_laptop)),
+    )
+    .await
+    .unwrap();
+    assert_eq!(other.result["bot"]["workspace_dir"], "Über");
+    let other_id: Id = other.result["bot"]["id"].as_str().unwrap().parse().unwrap();
+    let first_id: Id = first.result["bot"]["id"].as_str().unwrap().parse().unwrap();
+
+    // Moving onto the live same-named Bot's folder is refused with the live
+    // Bot message; the point lookup compares full Unicode lowercase names.
+    let refused_live = refused(
+        execute(
+            &context,
+            &fixture.owner,
+            &session,
+            Id::new(),
+            CommandCall::BotMove {
+                bot: first_id,
+                computer: fixture.second_laptop,
+            },
+        )
+        .await,
+    );
+    assert_eq!(refused_live.code(), neha::error::ErrorCode::InvalidArgument);
+    assert!(
+        refused_live
+            .message()
+            .contains("already uses this Bot's folder"),
+        "{}",
+        refused_live.message()
+    );
+
+    // Deleting that Bot keeps the tombstone and refuses a later move.
+    execute(
+        &context,
+        &fixture.owner,
+        &session,
+        Id::new(),
+        CommandCall::BotDelete { bot: other_id },
+    )
+    .await
+    .unwrap();
+    let refused_tombstone = refused(
+        execute(
+            &context,
+            &fixture.owner,
+            &session,
+            Id::new(),
+            CommandCall::BotMove {
+                bot: first_id,
+                computer: fixture.second_laptop,
+            },
+        )
+        .await,
+    );
+    assert_eq!(
+        refused_tombstone.code(),
+        neha::error::ErrorCode::InvalidArgument
+    );
+    assert!(
+        refused_tombstone
+            .message()
+            .contains("already reserves this Bot's folder"),
+        "{}",
+        refused_tombstone.message()
+    );
 }

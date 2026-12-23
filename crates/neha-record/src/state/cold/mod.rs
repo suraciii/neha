@@ -18,7 +18,7 @@ pub use log::{
     HistoryLog, HistoryOrder, HistoryProjectionChange, MessageLog,
 };
 pub use replay::ReplayState;
-pub use snapshot::{ColdDelta, ColdSnapshot};
+pub use snapshot::{BotWorkspaceDirReservationWrite, ColdDelta, ColdSnapshot};
 pub use store::ColdStore;
 
 pub use super::access::required;

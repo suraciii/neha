@@ -109,6 +109,12 @@ pub enum ReadRequest {
         bot: Option<Id>,
         now: Timestamp,
     },
+    /// Folder reservations of one Computer, restricted to `folders` when it
+    /// names any; an empty list reads every reservation the Computer holds.
+    BotWorkspaceDirReservations {
+        computer: Id,
+        folders: Vec<String>,
+    },
     File {
         file: Id,
     },
@@ -389,6 +395,7 @@ pub enum ReadResponse {
     Runs(RunSnapshotBatch),
     Subagents(SubagentBatch),
     BotUsages(HashMap<Id, BotUsage>),
+    BotWorkspaceDirReservations(HashMap<String, Option<Id>>),
     File(Option<FileView>),
     ActionImage(Option<ActionImageSnapshot>),
     Page(Option<PageView>),
@@ -500,6 +507,7 @@ impl ReadResponse {
             (runs, Runs, RunSnapshotBatch, "Run history"),
             (subagents, Subagents, SubagentBatch, "Subagent history"),
             (bot_usages, BotUsages, HashMap<Id, BotUsage>, "bot usages"),
+            (bot_workspace_dir_reservations, BotWorkspaceDirReservations, HashMap<String, Option<Id>>, "Bot workspace folder reservations"),
             (file, File, Option<FileView>, "file"),
             (action_image, ActionImage, Option<ActionImageSnapshot>, "action image"),
             (page, Page, Option<PageView>, "page"),

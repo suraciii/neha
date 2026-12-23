@@ -66,7 +66,8 @@ pub(crate) use self::view::{bot_list, bot_show};
 use self::delete::{BotDeletePlan, build_bot_delete_drafts};
 use self::update::check_instructions;
 use self::view::{
-    bot_usage_for_caller, bot_workspace_existing_dirs, viewed_bot, workspace_folder_visible,
+    bot_usage_for_caller, bot_workspace_dir_candidates, bot_workspace_existing_dirs, viewed_bot,
+    workspace_folder_visible,
 };
 
 /// Notes that a Bot was assigned to a Hosted Computer.

@@ -6,7 +6,7 @@
 use thiserror::Error;
 
 /// The schema version this build writes.
-pub const SCHEMA_VERSION: i64 = 69;
+pub const SCHEMA_VERSION: i64 = 70;
 
 /// Space schema version that introduced `cluster_nodes.compute_pool` and pool isolation.
 ///
@@ -77,6 +77,17 @@ pub const COMPUTER_UPDATE_POLICY_SCHEMA_VERSION: i64 = 68;
 /// 68 reader keeps scanning the source tables during a mixed-version rollout.
 pub const BOT_USAGE_TOTALS_SCHEMA_VERSION: i64 = 69;
 
+/// Space schema version that added the `bot_workspace_dir_reservations`
+/// projection table.
+///
+/// The table keeps one row per reserved `(Computer, folder)` pair with the
+/// folder name normalized by full Unicode lowercase, matching
+/// `derive_bot_workspace_dir`, and an optional recorded owner Bot. It replaces
+/// the Hot State sets and `meta.used_bot_workspace_dirs*` JSON maps, so a
+/// schema 69 reader keeps its legacy meta markers during a mixed-version
+/// rollout while schema 70 reads and writes the table alone.
+pub const BOT_WORKSPACE_DIR_RESERVATIONS_SCHEMA_VERSION: i64 = 70;
+
 const _: () = assert!(COMPUTE_POOLS_SPACE_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(EVENT_RETENTION_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(DIGEST_WATERMARKS_SCHEMA_VERSION <= SCHEMA_VERSION);
@@ -85,6 +96,7 @@ const _: () = assert!(BOT_TEMPLATE_LINKS_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(WEB_SEARCH_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(COMPUTER_UPDATE_POLICY_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(BOT_USAGE_TOTALS_SCHEMA_VERSION <= SCHEMA_VERSION);
+const _: () = assert!(BOT_WORKSPACE_DIR_RESERVATIONS_SCHEMA_VERSION <= SCHEMA_VERSION);
 
 /// Returns the PostgreSQL schema version this process presents during a
 /// mixed-version rollout. Production builds always present [`SCHEMA_VERSION`].
