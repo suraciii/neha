@@ -1714,7 +1714,7 @@ fn print_web_search_view(view: &neha::surface::WebSearchConfigView, json_out: bo
         WebSearchProviderKind::Auto => "automatic",
         WebSearchProviderKind::DeepSeek => "DeepSeek Search",
         WebSearchProviderKind::Tavily => "Tavily",
-        WebSearchProviderKind::Brave => "Brave",
+        WebSearchProviderKind::Brave => "Brave Search",
         WebSearchProviderKind::Searxng => "SearXNG",
     };
     println!("Mode: {mode}");

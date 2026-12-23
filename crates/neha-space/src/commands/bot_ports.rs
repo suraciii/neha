@@ -1517,7 +1517,7 @@ impl PlaneModel {
         acting: Id,
     ) -> RunWebSearchPlan {
         use crate::model::web_search::{
-            ClientSearchScope, WebSearchScope, can_user_configure_search, effective_web_search,
+            ClientSearchScope, can_user_configure_search, effective_web_search,
             plan_step_web_tools, resolve_client_search,
         };
         use neha_model_client::web::{native_search_capability, native_search_is_blocked};
@@ -1567,11 +1567,8 @@ impl PlaneModel {
             };
             let native_blocked =
                 native_search_is_blocked(&provider.id.to_string(), &provider.base_url, &model.name);
-            let search_scope = ClientSearchScope::from_state(
-                &guard,
-                acting,
-                solo && matches!(scope, WebSearchScope::Personal | WebSearchScope::Default),
-            );
+            let search_scope =
+                ClientSearchScope::for_effective(&guard, acting, solo, scope, &effective);
             (
                 solo,
                 effective,

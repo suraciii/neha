@@ -474,7 +474,13 @@ pub(super) async fn web_search_test(
             WebSearchScope::Default
         };
         let config = stored.unwrap_or_default();
-        let search_scope = ClientSearchScope::from_state(&state, account.id, personal);
+        let search_scope = ClientSearchScope::for_effective(
+            &state,
+            account.id,
+            personal,
+            effective_scope,
+            &config,
+        );
         (config, effective_scope, search_scope)
     };
     let resolved = resolve_client_search_for_test(
@@ -504,11 +510,7 @@ pub(super) async fn web_search_test(
             provider: config.provider,
             provider_name: provider_label(config.provider).to_owned(),
             result_count: 0,
-            error: Some(no_test_source_error(
-                &config,
-                effective_scope == WebSearchScope::Deployment,
-                deployment_unavailable,
-            )),
+            error: Some(no_test_source_error(&config, deployment_unavailable)),
         });
     };
     let result = match neha_model_client::web::search(
@@ -549,22 +551,7 @@ fn test_outcome(result: WebSearchTestResult) -> Result<Outcome, ApiError> {
 }
 
 /// Explains why a scope's saved configuration resolved no search source.
-fn no_test_source_error(
-    config: &StoredWebSearchConfig,
-    inherited_deployment: bool,
-    deployment_unavailable: bool,
-) -> String {
-    if inherited_deployment {
-        let backend = if config.names_provider() {
-            format!(
-                "the Deployment's {} web search",
-                provider_label(config.provider)
-            )
-        } else {
-            "the Deployment's web search".to_owned()
-        };
-        return format!("{backend} is unavailable for this Space");
-    }
+fn no_test_source_error(config: &StoredWebSearchConfig, deployment_unavailable: bool) -> String {
     let mut message = if config.names_provider() {
         let backend = provider_label(config.provider);
         match config.provider {
@@ -634,25 +621,20 @@ mod tests {
             ..StoredWebSearchConfig::default()
         };
         assert!(
-            no_test_source_error(&config(WebSearchProviderKind::Searxng), false, false)
+            no_test_source_error(&config(WebSearchProviderKind::Searxng), false)
                 .contains("base URL")
         );
         assert!(
-            no_test_source_error(&config(WebSearchProviderKind::Tavily), false, false)
-                .contains("API key")
+            no_test_source_error(&config(WebSearchProviderKind::Tavily), false).contains("API key")
         );
         assert!(
-            no_test_source_error(&config(WebSearchProviderKind::Auto), false, false)
-                .contains("source")
+            no_test_source_error(&config(WebSearchProviderKind::Auto), false).contains("source")
         );
-        let deployment = no_test_source_error(&config(WebSearchProviderKind::Auto), false, true);
+        let deployment = no_test_source_error(&config(WebSearchProviderKind::Auto), true);
         assert!(deployment.contains("Deployment"), "{deployment}");
         assert!(
             deployment.contains("unavailable for this Space"),
             "{deployment}"
         );
-        let inherited = no_test_source_error(&config(WebSearchProviderKind::Tavily), true, true);
-        assert!(inherited.contains("Deployment's Tavily"), "{inherited}");
-        assert!(!inherited.contains("API key"), "{inherited}");
     }
 }

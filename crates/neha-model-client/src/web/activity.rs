@@ -259,14 +259,18 @@ impl WebActivityCollector {
         let values = value.as_array()?;
         if values.is_empty()
             || !values.iter().all(|value| {
+                value
+                    .as_object()
+                    .is_some_and(|object| !object.contains_key("type"))
+            })
+            || !values.iter().any(|value| {
                 value.as_object().is_some_and(|object| {
-                    !object.contains_key("type")
-                        && ["url", "href", "link"].iter().any(|key| {
-                            object
-                                .get(*key)
-                                .and_then(Value::as_str)
-                                .is_some_and(is_http_url)
-                        })
+                    ["url", "href", "link"].iter().any(|key| {
+                        object
+                            .get(*key)
+                            .and_then(Value::as_str)
+                            .is_some_and(is_http_url)
+                    })
                 })
             })
         {

@@ -138,10 +138,48 @@ pub(crate) struct ClientSearchScope {
     pub space_provider: Option<ProviderView>,
 }
 
+/// Whether one acting User in one container may reuse a Personal web search
+/// configuration or Personal DeepSeek Provider under `effective_scope`.
+#[must_use]
+fn allows_personal_search(
+    solo: bool,
+    allow_personal_providers: bool,
+    effective_scope: WebSearchScope,
+    config: &StoredWebSearchConfig,
+) -> bool {
+    solo && allow_personal_providers
+        && match effective_scope {
+            // A Space that saved only the default Automatic configuration did
+            // not choose a provider; its solo owner may still reuse a
+            // Personal DeepSeek Provider.
+            WebSearchScope::Space => !config.names_provider(),
+            WebSearchScope::Personal | WebSearchScope::Default | WebSearchScope::Deployment => true,
+        }
+}
+
 impl ClientSearchScope {
+    /// Snapshots the reusable DeepSeek Providers permitted for one resolved
+    /// container scope.
+    #[must_use]
+    pub(crate) fn for_effective(
+        state: &State,
+        acting: Id,
+        solo: bool,
+        effective_scope: WebSearchScope,
+        config: &StoredWebSearchConfig,
+    ) -> Self {
+        let include_personal = allows_personal_search(
+            solo,
+            state.allow_personal_providers(),
+            effective_scope,
+            config,
+        );
+        Self::from_state(state, acting, include_personal)
+    }
+
     /// Snapshots the reusable DeepSeek Providers for one acting User.
     #[must_use]
-    pub(crate) fn from_state(state: &State, acting: Id, include_personal: bool) -> Self {
+    fn from_state(state: &State, acting: Id, include_personal: bool) -> Self {
         let personal_provider = include_personal
             .then(|| {
                 state
@@ -413,15 +451,12 @@ async fn resolve_client_search_inner(
     config: &StoredWebSearchConfig,
     respect_cooldown: bool,
 ) -> Option<ResolvedClientSearch> {
-    let personal_allowed = solo
-        && scope.allow_personal_providers
-        && match effective_scope {
-            // A Space that saved only the default Automatic configuration did
-            // not choose a provider; its solo owner may still reuse a
-            // Personal DeepSeek Provider.
-            WebSearchScope::Space => !config.names_provider(),
-            WebSearchScope::Personal | WebSearchScope::Default | WebSearchScope::Deployment => true,
-        };
+    let personal_allowed = allows_personal_search(
+        solo,
+        scope.allow_personal_providers,
+        effective_scope,
+        config,
+    );
     if effective_scope == WebSearchScope::Deployment {
         // The Deployment backend is an inherited hosted fallback, never a
         // local choice: reuse the local DeepSeek Providers first so a hosted
