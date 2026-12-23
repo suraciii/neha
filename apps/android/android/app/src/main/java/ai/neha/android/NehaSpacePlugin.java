@@ -185,19 +185,17 @@ public class NehaSpacePlugin extends Plugin {
             call.reject(getContext().getString(R.string.error_shell_unavailable));
             return;
         }
-        // A refusal this device can already prove never needs the network: the
-        // plain-Java list knows the cap and every hostname it holds.
+        // The saved list already knows the refusals a save would meet. They stay
+        // a hint, not a verdict: a deployment root is never saved, so it may
+        // still reach its Console with the cap full or a sibling port saved
+        // under the same hostname.
         SpaceList saved = store.spaces();
-        if (!saved.contains(address.origin()) && saved.origins().size() >= SpaceList.MAX_SPACES) {
-            call.reject(getContext().getString(R.string.error_space_limit, SpaceList.MAX_SPACES));
-            return;
-        }
-        if (saved.hasHostnameConflict(address.origin())) {
-            call.reject(addressErrorMessage(new IllegalArgumentException(
-                SpaceList.HOSTNAME_CONFLICT
-            )));
-            return;
-        }
+        String refusal = !saved.contains(address.origin())
+                && saved.origins().size() >= SpaceList.MAX_SPACES
+            ? getContext().getString(R.string.error_space_limit, SpaceList.MAX_SPACES)
+            : saved.hasHostnameConflict(address.origin())
+                ? getContext().getString(R.string.error_hostname_conflict)
+                : null;
         call.setKeepAlive(true);
         new Thread(
             () -> {
@@ -225,6 +223,12 @@ public class NehaSpacePlugin extends Plugin {
                             rootShell.openDeploymentRoot(kind.deploymentRoot, address.page());
                         }
                     );
+                    return;
+                }
+                if (refusal != null) {
+                    // The address is no deployment root, so the hint stands.
+                    call.setKeepAlive(false);
+                    call.reject(refusal);
                     return;
                 }
                 try {
