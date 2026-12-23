@@ -217,6 +217,7 @@ fn web_search_commands_parse_modes_providers_and_safe_key_sources() {
                     super::web_search::WebSearchSetOptions {
                         mode,
                         provider,
+                        base_url,
                         api_key_stdin,
                         api_key_file,
                         clear_api_key,
@@ -236,6 +237,7 @@ fn web_search_commands_parse_modes_providers_and_safe_key_sources() {
     };
     assert_eq!(mode.as_deref(), Some("prefer-native"));
     assert_eq!(provider.as_deref(), Some("deepseek"));
+    assert_eq!(base_url, None);
     assert!(api_key_stdin);
     assert_eq!(api_key_file, None);
     assert!(!clear_api_key);
@@ -254,12 +256,58 @@ fn web_search_commands_parse_modes_providers_and_safe_key_sources() {
     };
     assert_eq!(options.mode.as_deref(), Some("off"));
     assert_eq!(options.provider, None);
+    assert_eq!(options.base_url, None);
     assert!(options.clear_api_key);
+
+    // Every dedicated backend the Space routes to is a valid provider, and
+    // SearXNG takes its instance URL as a separate option.
+    let Top::WebSearch {
+        command: super::web_search::WebSearchCommand::SetPersonal { options },
+    } = parse(&[
+        "web-search",
+        "set-personal",
+        "--provider",
+        "searxng",
+        "--base-url",
+        "https://searxng.example",
+    ])
+    else {
+        panic!("expected web-search set-personal");
+    };
+    assert_eq!(options.provider.as_deref(), Some("searxng"));
+    assert_eq!(options.base_url.as_deref(), Some("https://searxng.example"));
+
+    for provider in ["auto", "deepseek", "tavily", "brave", "searxng"] {
+        assert!(
+            Cli::try_parse_from(["neha", "web-search", "set-space", "--provider", provider])
+                .is_ok(),
+            "{provider} must parse"
+        );
+    }
+
+    assert!(matches!(
+        parse(&["web-search", "test", "--personal", "--json"]),
+        Top::WebSearch {
+            command: super::web_search::WebSearchCommand::Test {
+                personal: true,
+                json: true,
+            }
+        }
+    ));
+    assert!(matches!(
+        parse(&["web-search", "test"]),
+        Top::WebSearch {
+            command: super::web_search::WebSearchCommand::Test {
+                personal: false,
+                json: false,
+            }
+        }
+    ));
 
     for arguments in [
         vec!["web-search", "set-space", "--api-key", "raw"],
         vec!["web-search", "set-personal", "--mode", "unknown"],
-        vec!["web-search", "set-personal", "--provider", "tavily"],
+        vec!["web-search", "set-personal", "--provider", "unknown"],
         vec![
             "web-search",
             "set-space",
@@ -4205,6 +4253,7 @@ fn cli_exposes_every_user_facing_command_call() {
             ApprovalExceptionToggle { .. },
             SpaceReviewModelSet { .. },
             WebSearchGet,
+            WebSearchTest { .. },
             SpaceWebSearchSet { .. },
             PersonalWebSearchSet { .. },
             StandingWorkList { .. },

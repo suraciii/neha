@@ -495,6 +495,7 @@ export class FakeCommands {
       case "web_search_get":
       case "space_web_search_set":
       case "personal_web_search_set":
+      case "web_search_test":
       case "user_set_role":
       case "user_transfer":
       case "subagent_list":

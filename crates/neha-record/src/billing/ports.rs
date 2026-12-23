@@ -51,6 +51,8 @@ pub struct DeploymentModelCatalog {
 pub struct DeploymentWebSearchRuntime {
     /// The deterministic sentinel Provider identifier the usage ledger records.
     pub provider_id: Id,
+    /// The dedicated backend this runtime calls.
+    pub provider: neha::surface::WebSearchProviderKind,
     /// The backend name the usage ledger snapshots, such as `"DeepSeek Search"`.
     pub provider_name: String,
     /// The backend's base address.
@@ -66,6 +68,7 @@ impl std::fmt::Debug for DeploymentWebSearchRuntime {
         formatter
             .debug_struct("DeploymentWebSearchRuntime")
             .field("provider_id", &self.provider_id)
+            .field("provider", &self.provider)
             .field("provider_name", &self.provider_name)
             .field("base_url", &self.base_url)
             .field("api_key", &"<redacted>")

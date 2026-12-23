@@ -336,6 +336,60 @@ pub(super) async fn admin_list_deployment_models(
     Ok(Json(AdminModelsResponse { config, models }))
 }
 
+pub(super) async fn admin_get_web_search(
+    State(hosting): State<Arc<ControlPlane>>,
+    authed: HostAuthed,
+) -> Result<Json<neha::surface::WebSearchConfigView>, HostApiError> {
+    let view = hosting.admin_get_web_search(&authed.account).await?;
+    Ok(Json(view))
+}
+
+pub(super) async fn admin_update_web_search(
+    State(hosting): State<Arc<ControlPlane>>,
+    headers: HeaderMap,
+    authed: HostAuthed,
+    Json(request): Json<super::AdminWebSearchUpdate>,
+) -> Result<Json<neha::surface::WebSearchConfigView>, HostApiError> {
+    require_admin_origin(&headers, &hosting)?;
+    let view = hosting
+        .admin_update_web_search(&authed.account, request.config)
+        .await?;
+    Ok(Json(view))
+}
+
+pub(super) async fn admin_set_web_search_key(
+    State(hosting): State<Arc<ControlPlane>>,
+    headers: HeaderMap,
+    authed: HostAuthed,
+    Json(request): Json<super::AdminWebSearchKeyRequest>,
+) -> Result<Json<neha::surface::WebSearchConfigView>, HostApiError> {
+    require_admin_origin(&headers, &hosting)?;
+    let view = hosting
+        .admin_set_web_search_key(&authed.account, request.api_key)
+        .await?;
+    Ok(Json(view))
+}
+
+pub(super) async fn admin_clear_web_search_key(
+    State(hosting): State<Arc<ControlPlane>>,
+    headers: HeaderMap,
+    authed: HostAuthed,
+) -> Result<Json<neha::surface::WebSearchConfigView>, HostApiError> {
+    require_admin_origin(&headers, &hosting)?;
+    let view = hosting.admin_clear_web_search_key(&authed.account).await?;
+    Ok(Json(view))
+}
+
+pub(super) async fn admin_test_web_search(
+    State(hosting): State<Arc<ControlPlane>>,
+    headers: HeaderMap,
+    authed: HostAuthed,
+) -> Result<Json<super::AdminWebSearchTestResponse>, HostApiError> {
+    require_admin_origin(&headers, &hosting)?;
+    let result = hosting.admin_test_web_search(&authed.account).await?;
+    Ok(Json(result))
+}
+
 pub(super) async fn admin_update_deployment_model(
     State(hosting): State<Arc<ControlPlane>>,
     headers: HeaderMap,

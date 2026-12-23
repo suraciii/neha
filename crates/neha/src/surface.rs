@@ -55,6 +55,7 @@ pub use providers::{
     ProviderEdit, ProviderPreview, ProviderProtocol, ProviderTest, StoredWebSearchConfig, Thinking,
     ThinkingApi, ThinkingLevel, ThinkingLevelInput, ThinkingOption, ThinkingOverride,
     WebSearchConfigView, WebSearchMode, WebSearchProviderKind, WebSearchSettingsView,
+    WebSearchTestResult,
 };
 pub use runs::{
     ActionDetail, RunCreatedBot, RunItemDetail, RunItemDetailResult, RunItemTarget, RunList,
@@ -70,7 +71,7 @@ pub use usage::{
 };
 
 /// The protocol version this build speaks.
-pub const PROTOCOL_VERSION: u16 = 45;
+pub const PROTOCOL_VERSION: u16 = 46;
 
 /// The oldest protocol version this build still accepts.
 ///

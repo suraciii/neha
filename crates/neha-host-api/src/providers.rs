@@ -1,7 +1,7 @@
 //! Wire shapes for Deployment hosted Providers and Models.
 
 use neha::id::Id;
-use neha::surface::ProviderProtocol;
+use neha::surface::{ProviderProtocol, StoredWebSearchConfig};
 use neha::usage::ModelPricing;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -204,3 +204,51 @@ pub struct AdminCatalogVendor {
     pub model_count: usize,
     pub priced_model_count: usize,
 }
+
+#[cfg(test)]
+mod web_search_tests {
+    use super::AdminWebSearchKeyRequest;
+
+    #[test]
+    fn web_search_key_debug_is_redacted() {
+        let request = AdminWebSearchKeyRequest {
+            api_key: "sk-web-search-secret".to_owned(),
+        };
+        assert_eq!(
+            format!("{request:?}"),
+            "AdminWebSearchKeyRequest { api_key: \"<redacted>\" }"
+        );
+        assert!(!format!("{request:?}").contains("sk-web-search-secret"));
+    }
+}
+
+/// Request payload for replacing the Deployment's hosted web-search configuration.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct AdminWebSearchUpdate {
+    /// The complete stored configuration. The API key is managed separately.
+    pub config: StoredWebSearchConfig,
+}
+
+/// Request payload for sealing the Deployment's hosted web-search API key.
+#[derive(Clone, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct AdminWebSearchKeyRequest {
+    /// Upstream API key, sealed at rest and never returned.
+    pub api_key: String,
+}
+
+impl std::fmt::Debug for AdminWebSearchKeyRequest {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("AdminWebSearchKeyRequest")
+            .field("api_key", &"<redacted>")
+            .finish()
+    }
+}
+
+/// Operator-facing result of testing the saved Deployment search backend.
+///
+/// This reuses the Space command's response shape so the Console and CLI read
+/// one wire contract. Its TypeScript definition is exported to `surface.ts`.
+pub type AdminWebSearchTestResponse = neha::surface::WebSearchTestResult;

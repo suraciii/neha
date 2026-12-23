@@ -25,7 +25,7 @@ use serde_json::json;
 use super::RedactingRuntime;
 use crate::model::web_search::{
     ClientSearchScope, ResolvedClientSearch, WebSearchScope, effective_web_search,
-    resolve_client_search,
+    resolve_client_search, search_backend,
 };
 
 /// The most results one `web_search` output lists.
@@ -137,7 +137,7 @@ impl RedactingRuntime<'_> {
             self.acting,
             solo,
             scope,
-            effective.provider,
+            &effective,
         )
         .await;
         let Some(resolved) = resolved else {
@@ -145,6 +145,16 @@ impl RedactingRuntime<'_> {
                 "no web search source is connected for this Run; ask a Space Admin to connect a Search backend or a DeepSeek Provider in Settings -> Models".to_owned(),
             );
         };
+        // A provider in its cooldown window is not called again: an explicit
+        // backend is never silently replaced, so the call fails clearly and
+        // the automatic planner skips it on the next step instead.
+        let backend = search_backend(resolved.provider);
+        if neha_model_client::web::is_cooling_down(backend, &resolved.base_url) {
+            return ActionResult::failed(format!(
+                "web_search failed: the {} search provider is cooling down after a recent failure; try again shortly",
+                resolved.provider_name
+            ));
+        }
         let meter = self.web_search_meter(plane, &resolved).await;
         let guard = match meter
             .begin_attempt(CallEstimate {
@@ -156,8 +166,9 @@ impl RedactingRuntime<'_> {
             Ok(guard) => guard,
             Err(refusal) => return ActionResult::failed(refusal),
         };
-        let result = neha_model_client::web::deepseek::search(
+        let result = neha_model_client::web::search(
             &plane.model,
+            backend,
             &resolved.base_url,
             &resolved.api_key,
             query,

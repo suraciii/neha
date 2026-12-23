@@ -171,19 +171,29 @@ function webSearchSettings(space: FakeSpace): WebSearchSettingsView {
 // configuration, keeping the saved key unless the write replaces or clears it.
 function storedWebSearch(current: WebSearchConfigView, args: unknown): WebSearchConfigView {
   const asked = (args ?? {}) as {
-    config?: { mode?: WebSearchConfigView["mode"]; provider?: WebSearchConfigView["provider"] };
+    config?: {
+      mode?: WebSearchConfigView["mode"];
+      provider?: WebSearchConfigView["provider"];
+      base_url?: string;
+    };
     api_key?: string | null;
     clear_api_key?: boolean;
   };
+  const provider = asked.config?.provider ?? current.provider;
+  const baseUrl = provider === "searxng" ? (asked.config?.base_url ?? current.base_url) : undefined;
+  const slotChanged = current.provider !== provider || (current.base_url ?? "") !== (baseUrl ?? "");
   return {
     mode: asked.config?.mode ?? current.mode,
-    provider: asked.config?.provider ?? current.provider,
+    provider,
+    ...(baseUrl === undefined ? {} : { base_url: baseUrl }),
     has_api_key:
-      typeof asked.api_key === "string" && asked.api_key !== ""
-        ? true
-        : asked.clear_api_key === true
-          ? false
-          : current.has_api_key,
+      provider === "searxng"
+        ? false
+        : typeof asked.api_key === "string" && asked.api_key !== ""
+          ? true
+          : asked.clear_api_key === true || slotChanged
+            ? false
+            : current.has_api_key,
   };
 }
 
@@ -284,6 +294,32 @@ export function workspaceCommand(ctx: FakeContext, name: string, args: unknown):
         ({ mode: "auto", provider: "auto", has_api_key: false } satisfies WebSearchConfigView);
       space.webSearch.personal = storedWebSearch(personal, args);
       return webSearchSettings(space) satisfies CommandResultMap["personal_web_search_set"];
+    }
+    case "web_search_test": {
+      const asked = (args ?? {}) as { personal?: boolean };
+      if (asked.personal === true && !space.allowPersonalProviders) {
+        throw refuseCommand("invalid_argument", "this Space does not allow personal web search");
+      }
+      if (asked.personal !== true && !space.account.is_admin) {
+        throw refuseCommand(
+          "forbidden",
+          "only the Space Owner or an Admin tests the Space's web search",
+        );
+      }
+      const config = asked.personal
+        ? (space.webSearch.personal ?? {
+            mode: "auto",
+            provider: "auto",
+            has_api_key: false,
+          })
+        : space.webSearch.space;
+      return {
+        ok: false,
+        provider: config.provider,
+        provider_name: config.provider,
+        result_count: 0,
+        error: "the fake Space has no live search backend",
+      } satisfies CommandResultMap["web_search_test"];
     }
     case "space_update": {
       if (!space.account.is_admin) {

@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, Result, bail};
 use clap::Subcommand;
 use neha::id::Id;
-use neha::surface::ProviderProtocol;
+use neha::surface::{
+    ProviderProtocol, StoredWebSearchConfig, WebSearchMode, WebSearchProviderKind,
+};
 use neha::time::Timestamp;
 use neha::usage::{
     ModelPricing, format_micro_usd, format_signed_micro_usd, parse_usd_to_micro_usd,
@@ -15,7 +17,7 @@ use neha_host::{AdminCreditsOverview, AdminUsageSummary};
 use serde_json::{Value, json};
 
 use crate::cli::providers::{parse_protocol, provider_key, read_provider_key};
-use crate::cli::resolve::confirm_destructive;
+use crate::cli::resolve::{confirm_destructive, read_secret};
 use crate::cli::usage::UsageKind;
 use crate::cli::{compute_usage_text, escape_text, format_compute_price, format_duration};
 use crate::host::{
@@ -95,6 +97,11 @@ pub(super) enum OperatorCommand {
     Provider {
         #[command(subcommand)]
         command: OperatorProviderCommand,
+    },
+    /// Manage the Deployment's hosted standalone web search backend.
+    WebSearch {
+        #[command(subcommand)]
+        command: OperatorWebSearchCommand,
     },
     /// Manage Deployment hosted Models, pricing, publish state, and default.
     Model {
@@ -270,6 +277,107 @@ pub(super) enum OperatorProviderCommand {
         /// Remove without asking for confirmation.
         #[arg(long)]
         yes: bool,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub(super) enum OperatorWebSearchMode {
+    /// Reuse an enabled official DeepSeek Deployment Provider.
+    Auto,
+    /// Prefer the current Model's native search when it supports one.
+    PreferNative,
+    /// Turn off built-in web search and fetch.
+    Off,
+}
+
+impl OperatorWebSearchMode {
+    fn wire(self) -> WebSearchMode {
+        match self {
+            Self::Auto => WebSearchMode::Auto,
+            Self::PreferNative => WebSearchMode::PreferNative,
+            Self::Off => WebSearchMode::Off,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub(super) enum OperatorWebSearchProvider {
+    /// Reuse an enabled official DeepSeek Deployment Provider.
+    Auto,
+    /// DeepSeek's standalone search API.
+    Deepseek,
+    /// Tavily search.
+    Tavily,
+    /// Brave Search.
+    Brave,
+    /// A self-hosted SearXNG instance.
+    Searxng,
+}
+
+impl OperatorWebSearchProvider {
+    fn wire(self) -> WebSearchProviderKind {
+        match self {
+            Self::Auto => WebSearchProviderKind::Auto,
+            Self::Deepseek => WebSearchProviderKind::DeepSeek,
+            Self::Tavily => WebSearchProviderKind::Tavily,
+            Self::Brave => WebSearchProviderKind::Brave,
+            Self::Searxng => WebSearchProviderKind::Searxng,
+        }
+    }
+}
+
+#[derive(Subcommand)]
+pub(super) enum OperatorWebSearchCommand {
+    /// Show the saved Deployment web-search configuration and key presence.
+    Show {
+        /// Print raw JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Update the saved Deployment web-search configuration.
+    Set {
+        /// How this Deployment chooses its search supply.
+        #[arg(long, value_enum)]
+        mode: Option<OperatorWebSearchMode>,
+        /// Dedicated search backend, or automatic DeepSeek reuse.
+        #[arg(long, value_enum)]
+        provider: Option<OperatorWebSearchProvider>,
+        /// SearXNG base URL (only valid with `--provider searxng`).
+        #[arg(long)]
+        base_url: Option<String>,
+        /// Price in USD per 1,000 successful searches (0 is Free).
+        #[arg(long, value_name = "USD", conflicts_with = "free")]
+        price_per_1k_usd: Option<String>,
+        /// Mark the selected dedicated backend explicitly Free.
+        #[arg(long, conflicts_with = "price_per_1k_usd")]
+        free: bool,
+        /// Print raw JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Set the sealed API key from NEHA_WEB_SEARCH_KEY, stdin, or a file.
+    SetKey {
+        /// Read the API key from stdin.
+        #[arg(long, conflicts_with = "api_key_file")]
+        api_key_stdin: bool,
+        /// Read the API key from a file.
+        #[arg(long, value_name = "PATH", conflicts_with = "api_key_stdin")]
+        api_key_file: Option<PathBuf>,
+        /// Print raw JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Clear the sealed API key without changing the saved configuration.
+    ClearKey {
+        /// Print raw JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Test the saved backend without recording usage or charging credit.
+    Test {
+        /// Print raw JSON instead of text.
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -703,6 +811,7 @@ pub(super) async fn run(command: OperatorCommand) -> Result<()> {
         OperatorCommand::Revoke { id } => revoke(credential, &id).await,
         OperatorCommand::Mail { command } => operator_mail(credential, command).await,
         OperatorCommand::Provider { command } => operator_provider(credential, command).await,
+        OperatorCommand::WebSearch { command } => operator_web_search(credential, command).await,
         OperatorCommand::Model { command } => operator_model(credential, command).await,
         OperatorCommand::Credit { command } => operator_credit(credential, command).await,
         OperatorCommand::Compute { command } => operator_compute(credential, command).await,
@@ -1445,6 +1554,191 @@ async fn resolve_operator_model(credential: &HostCredential, target: &str) -> Re
         [id] => Ok(id.clone()),
         [] => bail!("no Deployment Model is named {target:?}"),
         _ => bail!("Deployment Model {target:?} is ambiguous; pass its Model id"),
+    }
+}
+
+/// The stored price is micro-USD per 1,000 successful searches, so the
+/// operator's USD-per-1,000 input converts directly to micro-USD.
+fn parse_web_search_price(raw: &str) -> Result<u64, String> {
+    parse_usd_to_micro_usd(raw)
+}
+
+fn update_web_search_config(
+    current: &neha::surface::WebSearchConfigView,
+    mode: Option<OperatorWebSearchMode>,
+    provider: Option<OperatorWebSearchProvider>,
+    base_url: Option<String>,
+    price_per_1k_micro_usd: Option<u64>,
+) -> StoredWebSearchConfig {
+    let mut config = StoredWebSearchConfig {
+        mode: current.mode,
+        provider: current.provider,
+        base_url: current.base_url.clone(),
+        price_per_1k_micro_usd: current.price_per_1k_micro_usd,
+    };
+    if let Some(mode) = mode {
+        config.mode = mode.wire();
+    }
+    if let Some(provider) = provider {
+        let provider = provider.wire();
+        if provider != config.provider && provider != WebSearchProviderKind::Searxng {
+            config.base_url = None;
+        }
+        config.provider = provider;
+    }
+    if let Some(base_url) = base_url {
+        config.base_url = Some(base_url);
+    }
+    if let Some(price) = price_per_1k_micro_usd {
+        config.price_per_1k_micro_usd = Some(price);
+    }
+    if config.provider == WebSearchProviderKind::Auto {
+        config.base_url = None;
+        config.price_per_1k_micro_usd = None;
+    }
+    config
+}
+
+fn print_web_search_view(view: &neha::surface::WebSearchConfigView, json_out: bool) -> Result<()> {
+    if json_out {
+        println!("{}", serde_json::to_string_pretty(view)?);
+        return Ok(());
+    }
+    let mode = match view.mode {
+        WebSearchMode::Auto => "auto",
+        WebSearchMode::PreferNative => "prefer-native",
+        WebSearchMode::Off => "off",
+    };
+    let provider = match view.provider {
+        WebSearchProviderKind::Auto => "automatic",
+        WebSearchProviderKind::DeepSeek => "DeepSeek Search",
+        WebSearchProviderKind::Tavily => "Tavily",
+        WebSearchProviderKind::Brave => "Brave",
+        WebSearchProviderKind::Searxng => "SearXNG",
+    };
+    println!("Mode: {mode}");
+    println!("Provider: {provider}");
+    println!(
+        "Base URL: {}",
+        view.base_url
+            .as_deref()
+            .map_or_else(|| "-".to_owned(), escape_text)
+    );
+    println!(
+        "API key: {}",
+        if view.has_api_key {
+            "stored"
+        } else {
+            "not stored"
+        }
+    );
+    println!(
+        "Price per 1,000 searches: {}",
+        view.price_per_1k_micro_usd.map_or_else(
+            || "automatic".to_owned(),
+            |price| {
+                if price == 0 {
+                    "Free".to_owned()
+                } else {
+                    format_micro_usd(price)
+                }
+            },
+        )
+    );
+    Ok(())
+}
+
+async fn operator_web_search(
+    credential: HostCredential,
+    command: OperatorWebSearchCommand,
+) -> Result<()> {
+    match command {
+        OperatorWebSearchCommand::Show { json } => {
+            print_web_search_view(&host::admin_web_search(&credential).await?, json)
+        }
+        OperatorWebSearchCommand::Set {
+            mode,
+            provider,
+            base_url,
+            price_per_1k_usd,
+            free,
+            json,
+        } => {
+            if mode.is_none()
+                && provider.is_none()
+                && base_url.is_none()
+                && price_per_1k_usd.is_none()
+                && !free
+            {
+                bail!(
+                    "specify at least one of --mode, --provider, --base-url, --price-per-1k-usd, or --free"
+                );
+            }
+            let price = if free {
+                Some(0)
+            } else {
+                price_per_1k_usd
+                    .as_deref()
+                    .map(parse_web_search_price)
+                    .transpose()
+                    .map_err(anyhow::Error::msg)?
+            };
+            let explicit_base_url = base_url.is_some();
+            let explicit_price = price.is_some();
+            let current = host::admin_web_search(&credential).await?;
+            let config = update_web_search_config(&current, mode, provider, base_url, price);
+            if config.provider == WebSearchProviderKind::Auto
+                && (explicit_base_url || explicit_price)
+            {
+                bail!("automatic Deployment web search cannot set a base URL or price");
+            }
+            let update = host::AdminWebSearchUpdate { config };
+            let view = host::admin_update_web_search(&credential, &update).await?;
+            print_web_search_view(&view, json)
+        }
+        OperatorWebSearchCommand::SetKey {
+            api_key_stdin,
+            api_key_file,
+            json,
+        } => {
+            let api_key = read_secret(
+                "Deployment web-search API key",
+                "NEHA_WEB_SEARCH_KEY",
+                api_key_stdin,
+                api_key_file.as_deref(),
+            )?;
+            let request = host::AdminWebSearchKeyRequest { api_key };
+            let view = host::admin_set_web_search_key(&credential, &request).await?;
+            print_web_search_view(&view, json)
+        }
+        OperatorWebSearchCommand::ClearKey { json } => {
+            let view = host::admin_clear_web_search_key(&credential).await?;
+            print_web_search_view(&view, json)
+        }
+        OperatorWebSearchCommand::Test { json } => {
+            let result = host::admin_test_web_search(&credential).await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&result)?);
+                if !result.ok {
+                    bail!(
+                        "Deployment web-search test failed: {}",
+                        escape_text(result.error.as_deref().unwrap_or("unknown error"))
+                    );
+                }
+            } else if result.ok {
+                println!(
+                    "{} is reachable ({} result(s)).",
+                    escape_text(&result.provider_name),
+                    result.result_count
+                );
+            } else {
+                bail!(
+                    "Deployment web-search test failed: {}",
+                    escape_text(result.error.as_deref().unwrap_or("unknown error"))
+                );
+            }
+            Ok(())
+        }
     }
 }
 
@@ -2781,12 +3075,13 @@ mod tests {
     use super::{
         AccountCommand, AddressCommand, OAuthClientAuthMethod, OAuthSecretChoice, OperatorCommand,
         OperatorComputeCommand, OperatorMailCommand, OperatorOAuthClientCommand,
-        OperatorPluginsCommand, PluginSettingsUpdate, PublicDirectoryFlag, SpaceCommand,
+        OperatorPluginsCommand, OperatorWebSearchCommand, OperatorWebSearchMode,
+        OperatorWebSearchProvider, PluginSettingsUpdate, PublicDirectoryFlag, SpaceCommand,
         apply_plugin_settings_update, build_oauth_client_input, client_secret_line,
         credit_grant_row, find_oauth_client, hosted_compute_text, import_refusal,
         invitation_status, invitation_token, normalized_client_url, oauth_client_lines,
-        oauth_secret_choice, operator_usage_text, parse_bool_flag, plugin_settings_lines,
-        select_owner_account,
+        oauth_secret_choice, operator_usage_text, parse_bool_flag, parse_web_search_price,
+        plugin_settings_lines, select_owner_account, update_web_search_config,
     };
     use crate::cli::usage::UsageKind;
     use crate::cli::{Cli, Top};
@@ -2794,8 +3089,123 @@ mod tests {
         AdminMcpOAuthClientView, AdminPluginSettings, AdminPluginSettingsView, HostInvitation,
     };
     use neha::id::Id;
+    use neha::surface::{WebSearchMode, WebSearchProviderKind};
     use neha_host::HostSpaceCreditGrant;
     use neha_host::{AdminCreditsOverview, AdminUsageSummary};
+
+    #[test]
+    fn operator_web_search_commands_parse_without_raw_secret_flags() {
+        assert!(matches!(
+            Cli::try_parse_from(["neha", "operator", "web-search", "show", "--json"])
+                .unwrap()
+                .command,
+            Top::Operator {
+                command: OperatorCommand::WebSearch {
+                    command: OperatorWebSearchCommand::Show { json: true }
+                }
+            }
+        ));
+        assert!(matches!(
+            Cli::try_parse_from([
+                "neha",
+                "operator",
+                "web-search",
+                "set",
+                "--provider",
+                "searxng",
+                "--base-url",
+                "http://127.0.0.1:8080",
+                "--price-per-1k-usd",
+                "0",
+                "--mode",
+                "prefer-native",
+            ])
+            .unwrap()
+            .command,
+            Top::Operator {
+                command: OperatorCommand::WebSearch {
+                    command: OperatorWebSearchCommand::Set {
+                        provider: Some(OperatorWebSearchProvider::Searxng),
+                        mode: Some(OperatorWebSearchMode::PreferNative),
+                        price_per_1k_usd: Some(price),
+                        ..
+                    }
+                }
+            } if price == "0"
+        ));
+        assert!(matches!(
+            Cli::try_parse_from([
+                "neha",
+                "operator",
+                "web-search",
+                "set-key",
+                "--api-key-stdin",
+            ])
+            .unwrap()
+            .command,
+            Top::Operator {
+                command: OperatorCommand::WebSearch {
+                    command: OperatorWebSearchCommand::SetKey {
+                        api_key_stdin: true,
+                        ..
+                    }
+                }
+            }
+        ));
+        assert!(
+            Cli::try_parse_from([
+                "neha",
+                "operator",
+                "web-search",
+                "set-key",
+                "--api-key",
+                "raw-secret",
+            ])
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn web_search_set_preserves_or_clears_the_key_binding_by_field() {
+        let current = neha::surface::WebSearchConfigView {
+            mode: WebSearchMode::Auto,
+            provider: WebSearchProviderKind::Searxng,
+            base_url: Some("http://127.0.0.1:8080".to_owned()),
+            has_api_key: false,
+            price_per_1k_micro_usd: Some(0),
+        };
+        let price_only = update_web_search_config(&current, None, None, None, Some(25));
+        assert_eq!(price_only.base_url, current.base_url);
+        assert_eq!(price_only.price_per_1k_micro_usd, Some(25));
+
+        let switched = update_web_search_config(
+            &current,
+            None,
+            Some(OperatorWebSearchProvider::Tavily),
+            None,
+            None,
+        );
+        assert_eq!(switched.provider, WebSearchProviderKind::Tavily);
+        assert_eq!(switched.base_url, None);
+
+        let automatic = update_web_search_config(
+            &current,
+            None,
+            Some(OperatorWebSearchProvider::Auto),
+            None,
+            None,
+        );
+        assert_eq!(automatic.provider, WebSearchProviderKind::Auto);
+        assert_eq!(automatic.base_url, None);
+        assert_eq!(automatic.price_per_1k_micro_usd, None);
+    }
+
+    #[test]
+    fn web_search_price_input_converts_to_micro_usd_per_thousand() {
+        assert_eq!(parse_web_search_price("0").unwrap(), 0);
+        assert_eq!(parse_web_search_price("0.50").unwrap(), 500_000);
+        assert_eq!(parse_web_search_price("$1.25").unwrap(), 1_250_000);
+    }
 
     #[test]
     fn operator_commands_parse() {

@@ -558,6 +558,68 @@ const console: Record<ConsoleKey, string> = {
   "console.admin.plugins.oauth.reset_hint":
     "移除所有控制台 OAuth 客户端覆盖并恢复部署配置？插件设置保持不变。",
   "console.admin.plugins.oauth.reset_done": "OAuth 客户端已恢复为部署配置。",
+  "console.admin.webSearch.title": "部署联网搜索",
+  "console.admin.webSearch.hint":
+    "为没有单独联网搜索设置的 Space 选择搜索后端。每次调用按你设置的价格计入 Space 额度。",
+  "console.admin.webSearch.provider": "搜索后端",
+  "console.admin.webSearch.provider.auto": "自动",
+  "console.admin.webSearch.provider.auto.hint":
+    "复用已启用的官方 DeepSeek 部署提供商。自动模式不读取保存的密钥，也不设置价格。",
+  "console.admin.webSearch.provider.deepseek": "DeepSeek 搜索",
+  "console.admin.webSearch.provider.deepseek.hint":
+    "DeepSeek 独立搜索 API，按你设置的每 1,000 次价格计费。",
+  "console.admin.webSearch.provider.tavily": "Tavily",
+  "console.admin.webSearch.provider.tavily.hint":
+    "Tavily 搜索 API，按你设置的每 1,000 次价格计入 Space 费用。",
+  "console.admin.webSearch.provider.brave": "Brave",
+  "console.admin.webSearch.provider.brave.hint":
+    "Brave 搜索 API，按你设置的每 1,000 次价格计入 Space 费用。",
+  "console.admin.webSearch.provider.searxng": "SearXNG",
+  "console.admin.webSearch.provider.searxng.hint":
+    "你自己的 SearXNG 实例，按你设置的每 1,000 次价格计费，不需要 API 密钥。",
+  "console.admin.webSearch.baseUrl": "SearXNG 基础 URL",
+  "console.admin.webSearch.baseUrl.placeholder": "https://search.example.com",
+  "console.admin.webSearch.baseUrl.hint":
+    "不含账号密码、查询参数或 # 之后部分的 http:// 或 https:// 地址。",
+  "console.admin.webSearch.baseUrl.required": "请填写 SearXNG 基础 URL。",
+  "console.admin.webSearch.baseUrl.invalid":
+    "请填写不含账号密码、查询参数或 # 之后部分的 http:// 或 https:// 地址。",
+  "console.admin.webSearch.price": "价格（USD / 1,000 次）",
+  "console.admin.webSearch.price.hint": "0 表示免费。指定后端必须填写价格。",
+  "console.admin.webSearch.price.invalid": "请填写 0 到 1,000,000 USD / 1,000 次之间的价格。",
+  "console.admin.webSearch.price.current": "当前价格：每 1,000 次 {price}",
+  "console.admin.webSearch.price.free": "免费（每 1,000 次 $0）",
+  "console.admin.webSearch.key": "API 密钥",
+  "console.admin.webSearch.key.deepseek": "DeepSeek 搜索 API 密钥",
+  "console.admin.webSearch.key.tavily": "Tavily API 密钥",
+  "console.admin.webSearch.key.brave": "Brave 搜索 API 密钥",
+  "console.admin.webSearch.key.placeholder": "粘贴 API 密钥",
+  "console.admin.webSearch.key.status.saved": "密钥已保存",
+  "console.admin.webSearch.key.status.missing": "未保存密钥",
+  "console.admin.webSearch.key.status.available": "密钥已保存或可用",
+  "console.admin.webSearch.key.hint.saved": "已保存密钥。留空则保持不变。",
+  "console.admin.webSearch.key.hint.none": "此来源尚未保存密钥。请输入密钥并保存。",
+  "console.admin.webSearch.key.hint.available":
+    "已保存密钥，或有可用的部署 DeepSeek 提供商。输入新密钥可替换已保存的密钥。",
+  "console.admin.webSearch.key.hint.notNeeded": "SearXNG 不需要 API 密钥。",
+  "console.admin.webSearch.key.hint.auto":
+    "自动模式复用已启用的官方 DeepSeek 部署提供商，不读取保存的密钥。",
+  "console.admin.webSearch.key.hint.saveFirst": "请先保存后端，再设置密钥。",
+  "console.admin.webSearch.key.save": "保存密钥",
+  "console.admin.webSearch.key.clear": "清除密钥",
+  "console.admin.webSearch.key.clearConfirm": "确认清除",
+  "console.admin.webSearch.key.clearHint":
+    "清除已保存的部署 API 密钥？在保存新密钥之前，Space 将无法使用它。",
+  "console.admin.webSearch.key.saved": "部署联网搜索密钥已保存",
+  "console.admin.webSearch.key.cleared": "部署联网搜索密钥已清除",
+  "console.admin.webSearch.save": "保存",
+  "console.admin.webSearch.saved": "部署联网搜索设置已保存",
+  "console.admin.webSearch.test": "测试",
+  "console.admin.webSearch.test.hint": "用已保存的后端执行一次搜索。要测试修改，请先保存。",
+  "console.admin.webSearch.test.ok.one": "{provider} 返回了 1 条结果。",
+  "console.admin.webSearch.test.ok.many": "{provider} 返回了 {count} 条结果。",
+  "console.admin.webSearch.test.error": "部署联网搜索测试失败。",
+  "console.admin.webSearch.loadFailed": "未能读取部署联网搜索设置。",
 };
 
 export default console;

@@ -20,7 +20,7 @@ When Providers offer Models with the same name, check the source in the Model pi
 
 For both cost and token counts, open [Run details](#run-activity) or **Advanced settings → Usage & runs** in the Bot's settings. In Run details, open **Model and usage** below the steps to see the five counters.
 
-Costs for Personal and Space Providers are estimates derived from the built-in Catalog price table, explicit Model overrides, or native cost values reported by compatible gateways. Deployment hosted Model charges are authoritative debits against the Space's credit balance.
+Costs for Personal and Space Providers are estimates derived from the built-in Catalog price table, explicit Model overrides, or native cost values reported by compatible gateways. Deployment hosted Model and hosted web search charges are authoritative debits against the Space's credit balance.
 
 Models without a Catalog price or manual override are marked unpriced: their tokens are still counted, while their monetary amount is reported separately rather than treated as `$0.00`.
 
@@ -53,7 +53,7 @@ If the Space has unpriced Space Models while a Member quota is active, **Setting
 
 In a multi-Space Deployment, the Operator configures Deployment Providers, published Models, and authoritative prices in `/console/admin` (or with `neha operator`).
 
-Each Space has a single dollar credit balance (`granted`, `spent`, `remaining`) for Deployment Models and Hosted Compute. The Operator can grant or revoke credits with an audit note, suspend a Space's hosted access, set a one-time default initial credit per Account, pause all Deployment hosted Models globally, or pause Hosted Compute.
+Each Space has a single dollar credit balance (`granted`, `spent`, `remaining`) for Deployment Models, Deployment hosted web search, and Hosted Compute. The Operator can grant or revoke credits with an audit note, suspend a Space's hosted access, set a one-time default initial credit per Account, pause all Deployment hosted Models globally, or pause Hosted Compute.
 
 ## Deployment safety limits
 

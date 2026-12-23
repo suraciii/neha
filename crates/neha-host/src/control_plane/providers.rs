@@ -4,6 +4,9 @@
 use std::collections::{HashMap, HashSet};
 
 use neha::id::Id;
+use neha::surface::{
+    StoredWebSearchConfig, WebSearchConfigView, WebSearchMode, WebSearchProviderKind,
+};
 use neha::time::Timestamp;
 
 use neha_model_client::{discover_models, discover_models_with_timeout};
@@ -47,7 +50,43 @@ pub use neha_host_api::providers::{
     AdminAddProviderRequest, AdminCatalogVendor, AdminModelDeclaration, AdminModelView,
     AdminPreviewModelView, AdminPreviewProviderRequest, AdminProviderTestResponse,
     AdminProviderView, AdminUpdateModelRequest, AdminUpdateProviderRequest,
+    AdminWebSearchKeyRequest, AdminWebSearchTestResponse, AdminWebSearchUpdate,
 };
+
+const WEB_SEARCH_KEY_AAD: &[u8] = b"neha/host-web-search-key/v1\0";
+const DEEPSEEK_SEARCH_BASE_URL: &str = "https://api.deepseek.com";
+const TAVILY_SEARCH_BASE_URL: &str = "https://api.tavily.com";
+const BRAVE_SEARCH_BASE_URL: &str = "https://api.search.brave.com";
+
+fn web_search_provider_name(provider: WebSearchProviderKind) -> &'static str {
+    match provider {
+        WebSearchProviderKind::Auto => "Automatic",
+        WebSearchProviderKind::DeepSeek => "DeepSeek Search",
+        WebSearchProviderKind::Tavily => "Tavily",
+        WebSearchProviderKind::Brave => "Brave",
+        WebSearchProviderKind::Searxng => "SearXNG",
+    }
+}
+
+fn reusable_deepseek_available(providers: &[HostProviderRecord]) -> bool {
+    providers
+        .iter()
+        .any(|provider| provider.enabled && deployment_provider_is_deepseek(provider))
+}
+
+fn web_search_view(
+    config: &StoredWebSearchConfig,
+    has_sealed_key: bool,
+    reusable_deepseek: bool,
+) -> WebSearchConfigView {
+    let has_api_key = config.provider != WebSearchProviderKind::Searxng
+        && (has_sealed_key
+            || (matches!(
+                config.provider,
+                WebSearchProviderKind::Auto | WebSearchProviderKind::DeepSeek
+            ) && reusable_deepseek));
+    WebSearchConfigView::from_stored(config, has_api_key)
+}
 
 impl ControlPlane {
     fn validate_deployment_provider_url(&self, base_url: &str) -> Result<(), HostingError> {
@@ -120,12 +159,18 @@ impl ControlPlane {
         })
     }
 
+    fn seal_web_search_key(&self, api_key: &str) -> Result<Vec<u8>, HostingError> {
+        neha_crypto::crypto::seal(&self.key, api_key.as_bytes(), WEB_SEARCH_KEY_AAD).map_err(|_| {
+            HostingError::Message("cannot seal the Deployment web-search API key".to_owned())
+        })
+    }
+
     /// Opens the sealed Deployment web-search API key bound to its fixed slot.
     fn open_web_search_key(&self, sealed: &[u8]) -> Result<String, HostingError> {
-        let aad = b"neha/host-web-search-key/v1\0";
-        let bytes = neha_crypto::crypto::open(&self.key, sealed, aad).map_err(|_| {
-            HostingError::Message("cannot open the Deployment web-search API key".to_owned())
-        })?;
+        let bytes =
+            neha_crypto::crypto::open(&self.key, sealed, WEB_SEARCH_KEY_AAD).map_err(|_| {
+                HostingError::Message("cannot open the Deployment web-search API key".to_owned())
+            })?;
         String::from_utf8(bytes).map_err(|_| {
             HostingError::Message("the Deployment web-search API key is not UTF-8".to_owned())
         })
@@ -920,6 +965,312 @@ impl ControlPlane {
         })
     }
 
+    async fn current_web_search_view(&self) -> Result<WebSearchConfigView, HostingError> {
+        let config = self.store.deployment_config().await?;
+        let stored = config.web_search.unwrap_or_default();
+        let sealed = self
+            .store
+            .sealed_web_search_api_key()
+            .await?
+            .is_some_and(|key| !key.is_empty());
+        let reusable = if matches!(
+            stored.provider,
+            WebSearchProviderKind::Auto | WebSearchProviderKind::DeepSeek
+        ) {
+            reusable_deepseek_available(&self.store.list_host_providers().await?)
+        } else {
+            false
+        };
+        Ok(web_search_view(&stored, sealed, reusable))
+    }
+
+    /// Reads the Deployment's hosted web-search configuration (Operator only).
+    pub async fn admin_get_web_search(
+        &self,
+        operator: &HostAccount,
+    ) -> Result<WebSearchConfigView, HostingError> {
+        self.require_fresh_operator(operator, "only an Operator manages Deployment web search")
+            .await?;
+        self.current_web_search_view().await
+    }
+
+    /// Replaces the Deployment's hosted web-search configuration (Operator only).
+    ///
+    /// Auto keeps PR1's reuse of an enabled official DeepSeek Provider and
+    /// ignores a dedicated key. A provider or SearXNG endpoint change clears
+    /// the old sealed key in the same transaction as the configuration write.
+    pub async fn admin_update_web_search(
+        &self,
+        operator: &HostAccount,
+        stored: StoredWebSearchConfig,
+    ) -> Result<WebSearchConfigView, HostingError> {
+        self.require_fresh_operator(operator, "only an Operator manages Deployment web search")
+            .await?;
+        stored.validate(true).map_err(HostingError::Message)?;
+        if stored.provider == WebSearchProviderKind::Auto {
+            if stored.price_per_1k_micro_usd.is_some() || stored.base_url.is_some() {
+                return Err(HostingError::Message(
+                    "automatic Deployment web search cannot set a base URL or price".to_owned(),
+                ));
+            }
+        } else if stored.price_per_1k_micro_usd.is_none() {
+            return Err(HostingError::Message(
+                "a dedicated Deployment web search backend needs a price per 1,000 calls (0 is Free)"
+                    .to_owned(),
+            ));
+        }
+        let mut config = self.store.deployment_config().await?;
+        let previous = config.web_search.clone().unwrap_or_default();
+        let key_binding_changed =
+            previous.provider != stored.provider || previous.base_url != stored.base_url;
+        config.web_search = Some(stored);
+        config.updated_at = Timestamp::now().as_microseconds();
+        if key_binding_changed {
+            self.store
+                .set_deployment_config_and_clear_web_search_key(&config)
+                .await?;
+        } else {
+            self.store.set_deployment_config(&config).await?;
+        }
+        self.current_web_search_view().await
+    }
+
+    /// Seals the Deployment hosted web-search API key (Operator only).
+    pub async fn admin_set_web_search_key(
+        &self,
+        operator: &HostAccount,
+        api_key: String,
+    ) -> Result<WebSearchConfigView, HostingError> {
+        self.require_fresh_operator(operator, "only an Operator manages Deployment web search")
+            .await?;
+        let api_key = api_key.trim();
+        if api_key.is_empty() {
+            return Err(HostingError::Message(
+                "a Deployment web-search API key cannot be empty".to_owned(),
+            ));
+        }
+        let config = self.store.deployment_config().await?;
+        if config
+            .web_search
+            .as_ref()
+            .is_some_and(|stored| stored.provider == WebSearchProviderKind::Searxng)
+        {
+            return Err(HostingError::Message(
+                "SearXNG does not use an API key".to_owned(),
+            ));
+        }
+        let sealed = self.seal_web_search_key(api_key)?;
+        self.store
+            .set_sealed_web_search_api_key(Some(&sealed))
+            .await?;
+        self.current_web_search_view().await
+    }
+
+    /// Clears the Deployment hosted web-search API key (Operator only).
+    pub async fn admin_clear_web_search_key(
+        &self,
+        operator: &HostAccount,
+    ) -> Result<WebSearchConfigView, HostingError> {
+        self.require_fresh_operator(operator, "only an Operator manages Deployment web search")
+            .await?;
+        self.store.set_sealed_web_search_api_key(None).await?;
+        self.current_web_search_view().await
+    }
+
+    /// Tests the saved Deployment search backend without usage or credit writes.
+    pub async fn admin_test_web_search(
+        &self,
+        operator: &HostAccount,
+    ) -> Result<AdminWebSearchTestResponse, HostingError> {
+        self.require_fresh_operator(operator, "only an Operator tests Deployment web search")
+            .await?;
+        let config = self.store.deployment_config().await?;
+        let stored = config.web_search.clone().unwrap_or_default();
+        let sealed = self.store.sealed_web_search_api_key().await?;
+        if stored.mode == WebSearchMode::Off {
+            return Ok(AdminWebSearchTestResponse {
+                ok: false,
+                provider: stored.provider,
+                provider_name: web_search_provider_name(stored.provider).to_owned(),
+                result_count: 0,
+                error: Some("Deployment web search is turned off".to_owned()),
+            });
+        }
+        let runtime = match self
+            .resolve_web_search_config(Some(stored.clone()), sealed)
+            .await
+        {
+            Ok(runtime) => runtime,
+            Err(_) => {
+                return Ok(AdminWebSearchTestResponse {
+                    ok: false,
+                    provider: stored.provider,
+                    provider_name: web_search_provider_name(stored.provider).to_owned(),
+                    result_count: 0,
+                    error: Some(
+                        "the saved Deployment web search configuration could not be loaded"
+                            .to_owned(),
+                    ),
+                });
+            }
+        };
+        let Some(runtime) = runtime else {
+            return Ok(AdminWebSearchTestResponse {
+                ok: false,
+                provider: stored.provider,
+                provider_name: web_search_provider_name(stored.provider).to_owned(),
+                result_count: 0,
+                error: Some(if stored.provider == WebSearchProviderKind::Auto {
+                    "no enabled official DeepSeek Deployment Provider is available for automatic search"
+                        .to_owned()
+                } else {
+                    "the selected Deployment web search backend has no usable API key or base URL"
+                        .to_owned()
+                }),
+            });
+        };
+        let backend = match runtime.provider {
+            WebSearchProviderKind::DeepSeek => neha_model_client::web::SearchBackend::DeepSeek,
+            WebSearchProviderKind::Tavily => neha_model_client::web::SearchBackend::Tavily,
+            WebSearchProviderKind::Brave => neha_model_client::web::SearchBackend::Brave,
+            WebSearchProviderKind::Searxng => neha_model_client::web::SearchBackend::Searxng,
+            WebSearchProviderKind::Auto => {
+                return Err(HostingError::Message(
+                    "automatic search did not resolve to a concrete backend".to_owned(),
+                ));
+            }
+        };
+        let client = neha_model_client::ModelClient::new(self.policy.security.clone())
+            .map_err(|error| HostingError::Message(error.to_string()))?;
+        match neha_model_client::web::search(
+            &client,
+            backend,
+            &runtime.base_url,
+            &runtime.api_key,
+            "Neha web search connectivity test",
+        )
+        .await
+        {
+            Ok(result) => Ok(AdminWebSearchTestResponse {
+                ok: true,
+                provider: runtime.provider,
+                provider_name: runtime.provider_name,
+                result_count: result.results.len(),
+                error: None,
+            }),
+            Err(error) => {
+                let mut detail = error.to_string();
+                if !runtime.api_key.is_empty() {
+                    detail = detail.replace(&runtime.api_key, "<redacted>");
+                }
+                Ok(AdminWebSearchTestResponse {
+                    ok: false,
+                    provider: runtime.provider,
+                    provider_name: runtime.provider_name,
+                    result_count: 0,
+                    error: Some(detail),
+                })
+            }
+        }
+    }
+
+    /// Resolves one saved hosted-search configuration without reading or writing usage.
+    async fn resolve_web_search_config(
+        &self,
+        configured: Option<StoredWebSearchConfig>,
+        sealed: Option<Vec<u8>>,
+    ) -> Result<Option<ResolvedDeploymentWebSearch>, String> {
+        let config = configured.unwrap_or_default();
+        if config.mode == WebSearchMode::Off {
+            return Ok(None);
+        }
+        config.validate(true).map_err(|error| error.to_string())?;
+        let sealed = sealed.filter(|key| !key.is_empty());
+        if matches!(
+            config.provider,
+            WebSearchProviderKind::Tavily | WebSearchProviderKind::Brave
+        ) && sealed.is_none()
+        {
+            return Ok(None);
+        }
+        if config.provider == WebSearchProviderKind::Searxng {
+            let Some(base_url) = config.base_url else {
+                return Ok(None);
+            };
+            let Some(price) = config.price_per_1k_micro_usd else {
+                return Err("a hosted SearXNG backend needs a price".to_owned());
+            };
+            return Ok(Some(ResolvedDeploymentWebSearch {
+                provider: WebSearchProviderKind::Searxng,
+                base_url,
+                api_key: String::new(),
+                provider_name: web_search_provider_name(WebSearchProviderKind::Searxng).to_owned(),
+                price_per_1k_micro_usd: Some(price),
+            }));
+        }
+        if matches!(
+            config.provider,
+            WebSearchProviderKind::Tavily | WebSearchProviderKind::Brave
+        ) {
+            let Some(sealed) = sealed else {
+                return Ok(None);
+            };
+            let Some(price) = config.price_per_1k_micro_usd else {
+                return Err("a dedicated hosted search backend needs a price".to_owned());
+            };
+            let api_key = self
+                .open_web_search_key(&sealed)
+                .map_err(|error| error.to_string())?;
+            let base_url = match config.provider {
+                WebSearchProviderKind::Tavily => TAVILY_SEARCH_BASE_URL,
+                WebSearchProviderKind::Brave => BRAVE_SEARCH_BASE_URL,
+                _ => unreachable!("dedicated backend matched above"),
+            };
+            return Ok(Some(ResolvedDeploymentWebSearch {
+                provider: config.provider,
+                base_url: base_url.to_owned(),
+                api_key,
+                provider_name: web_search_provider_name(config.provider).to_owned(),
+                price_per_1k_micro_usd: Some(price),
+            }));
+        }
+        if config.provider == WebSearchProviderKind::DeepSeek
+            && let Some(sealed) = sealed
+        {
+            let api_key = self
+                .open_web_search_key(&sealed)
+                .map_err(|error| error.to_string())?;
+            return Ok(Some(ResolvedDeploymentWebSearch {
+                provider: WebSearchProviderKind::DeepSeek,
+                base_url: DEEPSEEK_SEARCH_BASE_URL.to_owned(),
+                api_key,
+                provider_name: web_search_provider_name(WebSearchProviderKind::DeepSeek).to_owned(),
+                price_per_1k_micro_usd: config.price_per_1k_micro_usd,
+            }));
+        }
+        let providers = self
+            .store
+            .list_host_providers()
+            .await
+            .map_err(|error| error.to_string())?;
+        let Some(provider) = providers
+            .into_iter()
+            .find(|provider| provider.enabled && deployment_provider_is_deepseek(provider))
+        else {
+            return Ok(None);
+        };
+        let api_key = self
+            .open_provider_key(provider.id, &provider.sealed_api_key)
+            .map_err(|error| error.to_string())?;
+        Ok(Some(ResolvedDeploymentWebSearch {
+            provider: WebSearchProviderKind::DeepSeek,
+            base_url: provider.base_url,
+            api_key,
+            provider_name: web_search_provider_name(WebSearchProviderKind::DeepSeek).to_owned(),
+            price_per_1k_micro_usd: config.price_per_1k_micro_usd,
+        }))
+    }
+
     /// Builds the Space-facing Deployment Model catalog for one Space.
     pub async fn delegated_catalog(&self, space_id: Id) -> Result<DeploymentCatalog, String> {
         let config = self
@@ -958,9 +1309,11 @@ impl ControlPlane {
         let reusable_deepseek = enabled_providers
             .values()
             .any(deployment_provider_is_deepseek);
-        let has_api_key = sealed_search_key.is_some_and(|key| !key.is_empty()) || reusable_deepseek;
-        let web_search =
-            neha::surface::WebSearchConfigView::from_stored(&web_search_config, has_api_key);
+        let web_search = web_search_view(
+            &web_search_config,
+            sealed_search_key.is_some_and(|key| !key.is_empty()),
+            reusable_deepseek,
+        );
         if enabled_providers.is_empty() {
             return Ok(DeploymentCatalog {
                 web_search,
@@ -1019,9 +1372,9 @@ impl ControlPlane {
 
     /// Resolves the Deployment's hosted standalone web search backend, if any.
     ///
-    /// An explicit DeepSeek Search key is preferred; otherwise an enabled
-    /// official DeepSeek Deployment Provider's key is reused. The returned key
-    /// is transient and never stored in Space state.
+    /// Explicit backends use their saved key (SearXNG uses none); Auto reuses
+    /// an enabled official DeepSeek Deployment Provider. The returned key is
+    /// transient and never stored in Space state.
     pub async fn delegated_web_search_runtime(
         &self,
     ) -> Result<Option<ResolvedDeploymentWebSearch>, String> {
@@ -1031,58 +1384,12 @@ impl ControlPlane {
             .await
             .map_err(|error| error.to_string())?;
         let configured = config.web_search.clone();
-        let provider = configured
-            .as_ref()
-            .map(|config| config.provider)
-            .unwrap_or(neha::surface::WebSearchProviderKind::Auto);
-        let price = configured
-            .as_ref()
-            .and_then(|config| config.price_per_1k_micro_usd);
-        if provider == neha::surface::WebSearchProviderKind::DeepSeek
-            && let Some(sealed) = self
-                .store
-                .sealed_web_search_api_key()
-                .await
-                .map_err(|error| error.to_string())?
-                .filter(|key| !key.is_empty())
-        {
-            let api_key = self
-                .open_web_search_key(&sealed)
-                .map_err(|error| error.to_string())?;
-            return Ok(Some(ResolvedDeploymentWebSearch {
-                base_url: "https://api.deepseek.com".to_owned(),
-                api_key,
-                provider_name: "DeepSeek Search".to_owned(),
-                price_per_1k_micro_usd: price,
-            }));
-        }
-        if !matches!(
-            provider,
-            neha::surface::WebSearchProviderKind::Auto
-                | neha::surface::WebSearchProviderKind::DeepSeek
-        ) {
-            return Ok(None);
-        }
-        let providers = self
+        let sealed = self
             .store
-            .list_host_providers()
+            .sealed_web_search_api_key()
             .await
             .map_err(|error| error.to_string())?;
-        let Some(provider) = providers
-            .into_iter()
-            .find(|provider| provider.enabled && deployment_provider_is_deepseek(provider))
-        else {
-            return Ok(None);
-        };
-        let api_key = self
-            .open_provider_key(provider.id, &provider.sealed_api_key)
-            .map_err(|error| error.to_string())?;
-        Ok(Some(ResolvedDeploymentWebSearch {
-            base_url: provider.base_url,
-            api_key,
-            provider_name: "DeepSeek Search".to_owned(),
-            price_per_1k_micro_usd: price,
-        }))
+        self.resolve_web_search_config(configured, sealed).await
     }
 
     /// Resolves one published Deployment Model and transiently unseals its API
@@ -1124,5 +1431,31 @@ impl ControlPlane {
             model,
             api_key,
         }))
+    }
+}
+
+#[cfg(test)]
+mod web_search_tests {
+    use super::{StoredWebSearchConfig, WebSearchProviderKind, web_search_view};
+
+    #[test]
+    fn web_search_key_presence_follows_the_selected_backend() {
+        let automatic = StoredWebSearchConfig::default();
+        assert!(web_search_view(&automatic, false, true).has_api_key);
+        assert!(!web_search_view(&automatic, false, false).has_api_key);
+
+        let tavily = StoredWebSearchConfig {
+            provider: WebSearchProviderKind::Tavily,
+            ..StoredWebSearchConfig::default()
+        };
+        assert!(web_search_view(&tavily, true, true).has_api_key);
+        assert!(!web_search_view(&tavily, false, true).has_api_key);
+
+        let searxng = StoredWebSearchConfig {
+            provider: WebSearchProviderKind::Searxng,
+            base_url: Some("http://127.0.0.1:8080".to_owned()),
+            ..StoredWebSearchConfig::default()
+        };
+        assert!(!web_search_view(&searxng, true, true).has_api_key);
     }
 }

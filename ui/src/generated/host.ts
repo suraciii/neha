@@ -520,6 +520,24 @@ export type AdminUsageSummary = { period: UsagePeriod,
 kind: UsageKindFilter, total_cost_micro_usd: number, model_cost_micro_usd: number, compute_cost_micro_usd: number, compute_seconds: number, compute_sessions: number, cache_savings_micro_usd: number, active_remaining_exposure_micro_usd: number, usage: Usage, calls: number, daily: Array<AdminDailyUsage>, by_space: Array<AdminSpaceUsageRow>, by_computer: Array<AdminComputerUsageRow>, by_model: Array<AdminModelUsageRow>, };
 
 /**
+ * Request payload for sealing the Deployment's hosted web-search API key.
+ */
+export type AdminWebSearchKeyRequest = {
+/**
+ * Upstream API key, sealed at rest and never returned.
+ */
+api_key: string, };
+
+/**
+ * Request payload for replacing the Deployment's hosted web-search configuration.
+ */
+export type AdminWebSearchUpdate = {
+/**
+ * The complete stored configuration. The API key is managed separately.
+ */
+config: StoredWebSearchConfig, };
+
+/**
  * Resolved Deployment admission settings.
  */
 export type AdmissionSettings = {
