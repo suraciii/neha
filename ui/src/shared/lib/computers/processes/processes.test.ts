@@ -299,6 +299,10 @@ describe("coding agent detection", () => {
         "codex-remote",
       ],
       [
+        "codex --add-dir=/tmp --remote-auth-token-env=T --no-alt-screen resume codex-equals",
+        "codex-equals",
+      ],
+      [
         "codex --full-auto --dangerously-bypass-approvals-and-sandbox exec resume codex-skip",
         "codex-skip",
       ],

@@ -353,7 +353,9 @@ function flagValue(args: CommandToken[], names: readonly string[]): string | nul
 // value is consumed so a model, config pair, or directory is never mistaken
 // for the subcommand; the boolean options take no value. These are the
 // current CLI's options (see `codex --help`); `--full-auto` was removed but is
-// kept so an older installed CLI still parses.
+// kept so an older installed CLI still parses. `-i`/`--image` is variadic in
+// clap, so only its first value is consumed; a second one becomes a free word,
+// which stops the scan instead of guessing.
 const CODEX_GLOBAL_VALUE_FLAGS = new Set([
   "-a",
   "--ask-for-approval",
