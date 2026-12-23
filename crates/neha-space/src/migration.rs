@@ -1527,7 +1527,7 @@ pub async fn verify_target_space_objects(
         || !postgres::clean_space_indexes_valid(connection).await?
     {
         return Err(invalid(format!(
-            "unsupported PostgreSQL target schema: Space {space_version}/{space_minimum} is missing schema 63/64/65/66 objects, schema 67 indexes, schema 68 update policy, or valid clean indexes; run migrate-schema --expand before migration"
+            "unsupported PostgreSQL target schema: Space {space_version}/{space_minimum} is missing schema 63/64/65/66/67/68 objects (schema 67 indexes, schema 68 update policy) or valid clean indexes; run migrate-schema --expand before migration"
         )));
     }
     Ok(())
