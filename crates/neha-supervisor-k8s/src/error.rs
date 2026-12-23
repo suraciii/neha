@@ -19,6 +19,9 @@ pub enum Error {
     /// Every active slot and queue position is occupied.
     #[error("hosted compute queue is full")]
     CapacityExhausted,
+    /// The Pod cache has not synced, so active capacity is unknown.
+    #[error("the Hosted Worker capacity is not known yet; retry")]
+    CapacityUnknown,
     /// A previous write may still be reaching the Kubernetes API server.
     #[error("a previous operation is unresolved; retry")]
     UnresolvedOperation,
@@ -57,6 +60,7 @@ impl Error {
             Self::Unauthorized => StatusCode::UNAUTHORIZED,
             Self::TooManyRequests => StatusCode::TOO_MANY_REQUESTS,
             Self::CapacityExhausted => StatusCode::SERVICE_UNAVAILABLE,
+            Self::CapacityUnknown => StatusCode::SERVICE_UNAVAILABLE,
             Self::UnresolvedOperation => StatusCode::SERVICE_UNAVAILABLE,
             Self::PreparationTimeout => StatusCode::SERVICE_UNAVAILABLE,
             Self::RequestBudgetExhausted => StatusCode::SERVICE_UNAVAILABLE,
@@ -96,7 +100,7 @@ impl IntoResponse for Error {
                 axum::http::header::RETRY_AFTER,
                 axum::http::HeaderValue::from_static("5"),
             );
-        } else if matches!(self, Self::NotLeader) {
+        } else if matches!(self, Self::NotLeader | Self::CapacityUnknown) {
             response.headers_mut().insert(
                 axum::http::header::RETRY_AFTER,
                 axum::http::HeaderValue::from_static("1"),
@@ -165,6 +169,16 @@ mod tests {
                 "code": neha::cluster::CAPACITY_EXHAUSTED_CODE,
                 "error": "hosted compute queue is full",
             })
+        );
+    }
+
+    #[test]
+    fn an_unknown_capacity_is_retryable_in_one_second() {
+        let response = Error::CapacityUnknown.into_response();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            response.headers().get(axum::http::header::RETRY_AFTER),
+            Some(&axum::http::HeaderValue::from_static("1"))
         );
     }
 }

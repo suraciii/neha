@@ -25,7 +25,7 @@ use crate::commands::{selected_mcp_credential, store_error};
 use crate::computer_link::ComputerLinks;
 use crate::error::ApiError;
 use crate::local::LocalSandboxRoot;
-use crate::remote::{RemoteConnector, RemoteRuntime, TIMEOUT_GRACE};
+use crate::remote::{RemoteConnector, RemoteRuntime, TIMEOUT_GRACE, is_unattended_origin};
 use crate::secrets::Secrets;
 use crate::workers::DemandKind;
 use neha_blob::blobs::Blobs;
@@ -62,7 +62,7 @@ fn lazy_connector(
             .get(&pending.run)
             .and_then(|run| run.budget_deadline)
     });
-    Arc::new(RemoteConnector::new(
+    let connector = RemoteConnector::new(
         computer,
         owner,
         pending.acting,
@@ -76,7 +76,11 @@ fn lazy_connector(
         plane.state.clone(),
         plane.runs.stop_changes(),
         budget,
-    ))
+    )
+    // A Schedule Standing Work Run is unattended even when it is not a quiet
+    // check: it queues and idles at Watcher priority, not the User's.
+    .with_unattended(is_unattended_origin(pending.origin));
+    Arc::new(connector)
 }
 
 /// Runs one quiet Watcher check without calling the Model.

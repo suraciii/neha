@@ -6,10 +6,12 @@
 //! the overall budget still caps it.
 //!
 //! A Hosted Worker may also wait in the Supervisor's queue for a free active
-//! slot. That queue has its own budget. Leaving the queue starts the ordinary
-//! attach and pull windows from the moment the Worker is admitted, so queue
-//! time never consumes the startup budget and a pull observed before or during
-//! the queue cannot shorten the new window.
+//! slot. That queue has its own budget, anchored when the wait first enters
+//! the queue so a long image pull or Workspace restore before it cannot eat
+//! the queue window. Leaving the queue starts the ordinary attach and pull
+//! windows from the moment the Worker is admitted, so queue time never
+//! consumes the startup budget and a pull observed before or during the queue
+//! cannot shorten the new window.
 
 /// The moving deadline of one wait for a Computer's channel.
 pub struct WaitWindow {
@@ -20,7 +22,9 @@ pub struct WaitWindow {
     pull_seen: bool,
     pull_finished: Option<tokio::time::Instant>,
     queued: bool,
-    queued_seen: bool,
+    /// When this wait first entered the queue. A later re-entry keeps the
+    /// first anchor so a Worker that keeps queuing cannot reset its budget.
+    first_queued: Option<tokio::time::Instant>,
     queue_finished: Option<tokio::time::Instant>,
 }
 
@@ -42,7 +46,7 @@ impl WaitWindow {
             pull_seen: false,
             pull_finished: None,
             queued: false,
-            queued_seen: false,
+            first_queued: None,
             queue_finished: None,
         }
     }
@@ -56,15 +60,18 @@ impl WaitWindow {
 
     /// Records the pull and queue state this wait observed.
     ///
-    /// While queued the wait follows the queue budget and ignores pull state:
-    /// a pull seen before or during the queue belongs to an earlier admission
-    /// attempt. Each observation that leaves the queue records when the
-    /// ordinary startup window began, clears the old pull record, and resumes
-    /// from the pull state current at that moment.
+    /// While queued the wait follows the queue budget from the first instant
+    /// it entered the queue and ignores pull state: a pull seen before or
+    /// during the queue belongs to an earlier admission attempt. Each
+    /// observation that leaves the queue records when the ordinary startup
+    /// window began, clears the old pull record, and resumes from the pull
+    /// state current at that moment.
     pub fn observe(&mut self, pulling: bool, queued: bool, now: tokio::time::Instant) {
         if queued {
             self.queued = true;
-            self.queued_seen = true;
+            // Anchor the queue budget on the first entry. A Worker that
+            // re-enters the queue later keeps the original anchor.
+            self.first_queued.get_or_insert(now);
             return;
         }
         if self.queued {
@@ -93,16 +100,11 @@ impl WaitWindow {
         self.queued
     }
 
-    /// Returns whether this wait was ever queued for a Worker slot.
-    #[must_use]
-    pub fn queued_seen(&self) -> bool {
-        self.queued_seen
-    }
-
     /// Returns the instant this wait ends.
     pub fn deadline(&self) -> tokio::time::Instant {
         if self.queued {
-            return self.started + self.queue_limit;
+            let queued_at = self.first_queued.unwrap_or(self.started);
+            return queued_at + self.queue_limit;
         }
         let anchor = self.queue_finished.unwrap_or(self.started);
         let overall = anchor + self.pull_limit;
@@ -135,11 +137,9 @@ mod tests {
         let started = base();
         let mut window = WaitWindow::new(started, ATTACH, PULL).with_queue_limit(QUEUE);
         assert!(!window.is_queued());
-        assert!(!window.queued_seen());
 
         window.observe(false, true, started);
         assert!(window.is_queued());
-        assert!(window.queued_seen());
         assert_eq!(window.deadline(), started + QUEUE);
 
         // A pull seen while queued must not shorten or extend the queue
@@ -151,6 +151,47 @@ mod tests {
     }
 
     #[test]
+    fn a_long_pull_before_the_queue_does_not_consume_the_queue_window() {
+        let started = base();
+        let mut window = WaitWindow::new(started, ATTACH, PULL).with_queue_limit(QUEUE);
+        // A restore or pull runs for 150 seconds before the Worker queues.
+        window.observe(true, false, started);
+        let queued_at = started + Duration::from_secs(150);
+        window.observe(true, true, queued_at);
+        assert!(window.is_queued());
+        assert_eq!(
+            window.deadline(),
+            queued_at + QUEUE,
+            "the queue budget starts when the wait first enters the queue"
+        );
+
+        // A later queue read does not move the anchor.
+        window.observe(false, true, queued_at + Duration::from_secs(30));
+        assert_eq!(window.deadline(), queued_at + QUEUE);
+
+        // Leaving the queue gives the full attach window from admission.
+        let admitted = queued_at + Duration::from_secs(100);
+        window.observe(false, false, admitted);
+        assert_eq!(window.deadline(), admitted + ATTACH);
+    }
+
+    #[test]
+    fn a_second_queue_keeps_the_first_queue_anchor() {
+        let started = base();
+        let mut window = WaitWindow::new(started, ATTACH, PULL).with_queue_limit(QUEUE);
+        let first_queued = started + Duration::from_secs(10);
+        window.observe(false, true, first_queued);
+        let admitted = first_queued + Duration::from_secs(20);
+        window.observe(false, false, admitted);
+        assert_eq!(window.deadline(), admitted + ATTACH);
+
+        // Re-entering the queue after admission keeps the first queue start:
+        // repeated queueing cannot renew the queue budget forever.
+        window.observe(false, true, admitted + Duration::from_secs(5));
+        assert_eq!(window.deadline(), first_queued + QUEUE);
+    }
+
+    #[test]
     fn leaving_the_queue_starts_a_full_attach_window() {
         let started = base();
         let mut window = WaitWindow::new(started, ATTACH, PULL).with_queue_limit(QUEUE);
@@ -158,7 +199,6 @@ mod tests {
         let admitted = started + Duration::from_secs(110);
         window.observe(false, false, admitted);
         assert!(!window.is_queued());
-        assert!(window.queued_seen());
         assert_eq!(window.deadline(), admitted + ATTACH);
     }
 
@@ -238,7 +278,6 @@ mod tests {
         let mut window = WaitWindow::new(started, ATTACH, PULL);
         window.observe(false, false, started);
         assert!(!window.is_queued());
-        assert!(!window.queued_seen());
         assert_eq!(window.deadline(), started + ATTACH);
 
         let mut pulling = WaitWindow::new(started, ATTACH, PULL);

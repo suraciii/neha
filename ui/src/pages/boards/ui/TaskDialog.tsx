@@ -1518,6 +1518,8 @@ export default function TaskDialog(props: TaskDialogProps) {
                     refreshKey={threadRefresh()}
                     onVaultChanged={props.onVaultChanged}
                     onOpenBotChat={props.onOpenBotChat}
+                    onOpenBotComputerSettings={props.onOpenBotComputerSettings}
+                    onOpenComputers={props.onOpenComputers}
                     onOpenApprovalsSettings={props.onOpenApprovalsSettings}
                     onOpenAction={props.onOpenAction}
                     onOpenPage={openPage}

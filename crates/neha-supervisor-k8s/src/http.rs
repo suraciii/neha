@@ -429,8 +429,15 @@ async fn capacity(State(state): State<Arc<AppState>>) -> Response {
     Json(state.supervisor.capacity_snapshot()).into_response()
 }
 
-async fn metrics() -> Response {
-    match neha_telemetry::metrics::install().render() {
+async fn metrics(State(state): State<Arc<AppState>>) -> Response {
+    // Refresh the capacity gauges from this replica's own observation before
+    // the scrape. A Standby has no Leader to forward to here: its local view
+    // reports `Full` while the Pod cache is unsynced and its last known active
+    // count otherwise, so the scrape is always safe and never stale by omission.
+    let _ = state.supervisor.capacity_snapshot();
+    let instruments = neha_telemetry::metrics::install();
+    instruments.scrape();
+    match instruments.render() {
         Ok(body) => {
             let mut response = body.into_response();
             response.headers_mut().insert(
@@ -1669,6 +1676,46 @@ mod tests {
                 case["valid"].as_bool().expect("a valid flag"),
                 "{}",
                 case["name"]
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn the_metrics_route_refreshes_capacity_gauges_and_scrapes() {
+        // No other unit test in this binary records the Supervisor capacity
+        // gauges or scrapes, so this process-wide registry starts empty here.
+        let supervisor = Arc::new(Supervisor::new(
+            not_found_client(),
+            Config::new("neha-workers", TOKEN).with_max_active(4),
+        ));
+        let app = router(app_state(Arc::clone(&supervisor), 4));
+        let response = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .method(Method::GET)
+                    .uri("/metrics")
+                    .header(axum::http::header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body = String::from_utf8(bytes.to_vec()).unwrap();
+        for expected in [
+            "neha_supervisor_workers_active 0",
+            "neha_supervisor_workers_limit 4",
+            "neha_supervisor_queue_depth{priority=\"interactive\"} 0",
+            "neha_supervisor_queue_depth{priority=\"unattended\"} 0",
+            "neha_build_info{",
+        ] {
+            assert!(
+                body.contains(expected),
+                "the metrics route must refresh capacity and scrape before rendering; \
+                 missing {expected} in {body}"
             );
         }
     }

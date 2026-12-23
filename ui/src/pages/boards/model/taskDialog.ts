@@ -43,6 +43,11 @@ export interface TaskDialogProps {
   publicPagesEnabled?: boolean;
   onVaultChanged: () => void;
   onOpenBotChat: (bot: string) => void;
+  // Opens the Bot's own Computer settings from a queued Run's hint, without
+  // stopping the Run or its queue entry.
+  onOpenBotComputerSettings?: (bot: string) => void;
+  // Opens the Computer add flow from a queued Run's hint, without stopping it.
+  onOpenComputers?: () => void;
   onOpenApprovalsSettings?: () => void;
   // Opens Settings → Models from a dictation notice that has no voice Model
   // yet. Absent leaves the notice as guidance text.

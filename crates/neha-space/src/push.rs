@@ -1621,6 +1621,15 @@ fn finished(event: &Event, state: &State, projections: &PushNotifications) -> Op
     if run.quiet || run.subagent.is_some() {
         return None;
     }
+    // A Standing Work Run the Hosted Worker queue refused ends quietly: the
+    // platform was busy, so it waits for its next scheduled chance instead of
+    // buzzing the User.
+    if run.origin == RunOrigin::StandingWork
+        && data.status == RunStatus::Failed
+        && data.error.as_deref() == Some(neha::computer::HOSTED_COMPUTER_BUSY_REFUSAL)
+    {
+        return None;
+    }
     // A process wake that succeeded with NO_REPLY changed nothing a person can
     // see: it renewed a watch or kept waiting. Only a real reply, a presented
     // view card, or a failure reaches the User's notifications, or every quiet

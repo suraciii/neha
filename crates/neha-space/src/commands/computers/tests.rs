@@ -284,6 +284,22 @@ async fn viewed_computer_projects_the_queued_phase_for_older_clients() {
     assert!(queued.starting, "older clients only know the starting flag");
     assert!(!queued.asleep);
     assert_eq!(queued.start_failed, None);
+
+    // The channel coming up before the manager's next phase write must not
+    // project a connected Computer as still queued.
+    let (frames, _outgoing) = tokio::sync::mpsc::channel(1);
+    let _link = links.connect(
+        hosted.id,
+        frames,
+        crate::computer_link::AccessCapabilities::SUPPORTED,
+    );
+    let connected = viewed_computer(&hosted, &runtime, &links, &ssh, Some(&worker), None);
+    assert!(connected.online);
+    assert_eq!(
+        connected.queued, None,
+        "an online Computer must not also read as queued"
+    );
+    assert!(!connected.starting && !connected.asleep);
 }
 
 #[tokio::test]

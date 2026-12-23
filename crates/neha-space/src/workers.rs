@@ -56,9 +56,10 @@ const WAKE_HOLD: Duration = Duration::from_secs(10 * 60);
 /// The user-facing refusal when a Hosted Worker cannot start because the
 /// Supervisor's active slot queue is full or the wait for a slot ran out.
 ///
-/// The UI matches this exact sentence to word the refusal and offer a retry.
-pub(crate) const QUEUE_EXHAUSTED_MESSAGE: &str =
-    "the Hosted Computer is busy and could not start right now";
+/// The shared wording lives in [`neha::computer::HOSTED_COMPUTER_BUSY_REFUSAL`]
+/// so push notifications and the Standing Work reducer match the same
+/// sentence the UI does.
+pub(crate) const QUEUE_EXHAUSTED_MESSAGE: &str = neha::computer::HOSTED_COMPUTER_BUSY_REFUSAL;
 
 /// Test-only hook forcing one `ComputerReset` command settlement to fail so
 /// tests can verify settle-before-release and recovery settlement.
@@ -2140,6 +2141,14 @@ impl WorkerRuntime {
             .phases
             .lock()
             .map(|mut phases| {
+                if phases.get(&computer).copied() == Some(WorkerPhase::Queued) {
+                    // A queued Worker keeps its queue phase: overwriting it
+                    // with Starting would end a waiting Run's or viewer's
+                    // WaitWindow queue state. The manager still wakes from
+                    // the demand notification and can upgrade the queue
+                    // priority in place.
+                    return false;
+                }
                 phases.insert(computer, WorkerPhase::Starting) != Some(WorkerPhase::Starting)
             })
             .unwrap_or(false);

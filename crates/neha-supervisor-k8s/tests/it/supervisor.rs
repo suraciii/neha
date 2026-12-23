@@ -9129,8 +9129,8 @@ async fn capacity_limits_queue_a_start_over_the_active_limit_and_resume_after_st
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         snapshot,
-        json!({ "active": 0, "limit": 1, "queued": 0, "pressure": "normal" }),
-        "the capacity route needs no X-Neha-Epoch and reports the synced cache"
+        json!({ "active": 0, "limit": 1, "queued": 0, "pressure": "full" }),
+        "the capacity route needs no X-Neha-Epoch; an unsynced Pod cache fails closed to Full"
     );
     assert_eq!(
         app.call("GET", "/v1/capacity", None, None, false).await.0,
@@ -9671,6 +9671,372 @@ async fn an_unschedulable_pending_worker_pod_queues_capable_clients() {
         .0,
         StatusCode::NO_CONTENT,
         "only reason=Unschedulable queues a capable client"
+    );
+}
+
+#[tokio::test]
+async fn a_start_fails_closed_while_the_pod_reflector_is_unsynced() {
+    let app = TestApp::with_capacity_limits(1, None);
+    assert_eq!(
+        app.call(
+            "POST",
+            "/v1/workers",
+            Some(worker_body(COMPUTER, None)),
+            Some(1),
+            true,
+        )
+        .await
+        .0,
+        StatusCode::CREATED
+    );
+    app.supervisor.start_cache();
+    app.supervisor.wait_cache_synced().await;
+
+    let (reached, release) = app.mock.pause_after_get("pods", &pod_name(COMPUTER));
+    let start_app = app.clone();
+    let start = tokio::spawn(async move {
+        start_app
+            .call_with_headers(
+                "POST",
+                &worker_uri(COMPUTER, "start"),
+                Some(json!({})),
+                Some(2),
+                true,
+            )
+            .await
+    });
+    reached.notified().await;
+    // The start passed the mutation barrier and its first Pod read. The Pod
+    // watch now expires and cannot reconnect while the Job watch stays healthy.
+    app.mock.reject_watch_requests("pods", 500);
+    app.mock.expire_watches("pods");
+    wait_for_supervisor(&app, "the Pod reflector to lose readiness", |supervisor| {
+        !supervisor.cache_synced()
+    })
+    .await;
+
+    assert_eq!(
+        app.call("GET", "/v1/capacity", None, None, true).await.1,
+        json!({ "active": 0, "limit": 1, "queued": 0, "pressure": "full" }),
+        "an unsynced Pod cache never reports free capacity"
+    );
+
+    release.notify_one();
+    let (status, headers, body) = start.await.expect("the start task finishes");
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        headers
+            .get("retry-after")
+            .and_then(|value| value.to_str().ok()),
+        Some("1"),
+        "an unknown capacity is retryable"
+    );
+    assert_ne!(
+        body.get("code").and_then(Value::as_str),
+        Some("capacity_exhausted"),
+        "unknown capacity must not look like a full queue: {body}"
+    );
+    assert!(body["error"].is_string(), "{body}");
+    assert!(
+        app.mock.get("pods", &pod_name(COMPUTER)).is_none(),
+        "a start with unknown capacity must not create a Pod"
+    );
+}
+
+#[tokio::test]
+async fn a_job_reflector_failure_does_not_poison_capacity_or_admission() {
+    let app = TestApp::with_capacity_limits(2, None);
+    for computer in [COMPUTER, COMPUTER_2] {
+        assert_eq!(
+            app.call(
+                "POST",
+                "/v1/workers",
+                Some(worker_body(computer, None)),
+                Some(1),
+                true,
+            )
+            .await
+            .0,
+            StatusCode::CREATED
+        );
+    }
+    app.supervisor.start_cache();
+    app.supervisor.wait_cache_synced().await;
+    assert_eq!(
+        app.call(
+            "POST",
+            &worker_uri(COMPUTER, "start"),
+            Some(json!({})),
+            Some(2),
+            true,
+        )
+        .await
+        .0,
+        StatusCode::NO_CONTENT
+    );
+
+    let (reached, release) = app.mock.pause_after_get("pods", &pod_name(COMPUTER_2));
+    let start_app = app.clone();
+    let start = tokio::spawn(async move {
+        start_app
+            .call_with_headers(
+                "POST",
+                &worker_uri(COMPUTER_2, "start"),
+                Some(json!({})),
+                Some(2),
+                true,
+            )
+            .await
+    });
+    reached.notified().await;
+    // The start passed the mutation barrier; the Job watch now fails while the
+    // Pod watch stays healthy.
+    app.mock.reject_watch_requests("jobs", 500);
+    app.mock.expire_watches("jobs");
+    wait_for_supervisor(&app, "the Job reflector to lose readiness", |supervisor| {
+        !supervisor.cache_synced()
+    })
+    .await;
+    assert_eq!(
+        app.call("GET", "/v1/capacity", None, None, true).await.1,
+        json!({ "active": 1, "limit": 2, "queued": 0, "pressure": "normal" }),
+        "the Pod observation still counts the active Worker while Jobs reconnect"
+    );
+
+    release.notify_one();
+    let (status, headers, _) = start.await.expect("the start task finishes");
+    assert_eq!(
+        status,
+        StatusCode::NO_CONTENT,
+        "a reconnect Job cache does not block admission on the healthy Pod observation"
+    );
+    assert_eq!(
+        headers
+            .get("x-neha-capacity-pressure")
+            .and_then(|value| value.to_str().ok()),
+        Some("full"),
+        "the started answer counts both active Workers"
+    );
+    wait_for_supervisor(&app, "the second Worker Pod active", |supervisor| {
+        supervisor.observed_active() == 2
+    })
+    .await;
+    assert_eq!(
+        app.call("GET", "/v1/capacity", None, None, true).await.1,
+        json!({ "active": 2, "limit": 2, "queued": 0, "pressure": "full" })
+    );
+}
+
+#[tokio::test]
+async fn a_pending_pod_holds_its_slot_until_the_watch_delivers_it() {
+    let app = TestApp::with_capacity_limits(1, None);
+    for computer in [COMPUTER, COMPUTER_2] {
+        assert_eq!(
+            app.call(
+                "POST",
+                "/v1/workers",
+                Some(worker_body(computer, None)),
+                Some(1),
+                true,
+            )
+            .await
+            .0,
+            StatusCode::CREATED
+        );
+    }
+    app.supervisor.start_cache();
+    app.supervisor.wait_cache_synced().await;
+    app.mock.suppress_watch_events();
+
+    let (status, headers, _) = app
+        .call_with_headers(
+            "POST",
+            &worker_uri(COMPUTER, "start"),
+            Some(json!({})),
+            Some(2),
+            true,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        headers
+            .get("x-neha-capacity-pressure")
+            .and_then(|value| value.to_str().ok()),
+        Some("full"),
+        "the freshly created Pod is already counted for the 204 pressure header"
+    );
+    assert_eq!(
+        app.call("GET", "/v1/capacity", None, None, true).await.1,
+        json!({ "active": 1, "limit": 1, "queued": 0, "pressure": "full" }),
+        "the watch has not delivered the new Pod, but the pending record counts it"
+    );
+
+    let (status, headers, body) = app
+        .call_with_headers(
+            "POST",
+            &worker_uri(COMPUTER_2, "start"),
+            Some(json!({ "priority": "interactive", "fair_key": "owner-a" })),
+            Some(2),
+            true,
+        )
+        .await;
+    assert_eq!(
+        status,
+        StatusCode::ACCEPTED,
+        "the second Worker must queue instead of over-admitting while the first Pod is pending"
+    );
+    assert_eq!(
+        headers
+            .get("x-neha-capacity-pressure")
+            .and_then(|value| value.to_str().ok()),
+        Some("full")
+    );
+    assert_eq!(body["reason"], json!("capacity_limit"));
+    assert!(
+        app.mock.get("pods", &pod_name(COMPUTER_2)).is_none(),
+        "a queued start must not create a Pod"
+    );
+    assert_eq!(
+        app.call("GET", "/v1/capacity", None, None, true).await.1,
+        json!({ "active": 1, "limit": 1, "queued": 1, "pressure": "full" })
+    );
+}
+
+#[tokio::test]
+async fn stopping_or_deleting_a_pending_worker_releases_its_slot() {
+    let app = TestApp::with_capacity_limits(3, None);
+    for computer in [COMPUTER, COMPUTER_2, COMPUTER_3] {
+        assert_eq!(
+            app.call(
+                "POST",
+                "/v1/workers",
+                Some(worker_body(computer, None)),
+                Some(1),
+                true,
+            )
+            .await
+            .0,
+            StatusCode::CREATED
+        );
+    }
+    app.supervisor.start_cache();
+    app.supervisor.wait_cache_synced().await;
+    app.mock.suppress_watch_events();
+    for computer in [COMPUTER, COMPUTER_2, COMPUTER_3] {
+        assert_eq!(
+            app.call(
+                "POST",
+                &worker_uri(computer, "start"),
+                Some(json!({})),
+                Some(2),
+                true,
+            )
+            .await
+            .0,
+            StatusCode::NO_CONTENT
+        );
+    }
+    assert_eq!(
+        app.call("GET", "/v1/capacity", None, None, true).await.1,
+        json!({ "active": 3, "limit": 3, "queued": 0, "pressure": "full" })
+    );
+
+    assert_eq!(
+        app.call("POST", &worker_uri(COMPUTER, "stop"), None, Some(3), true)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        app.call("GET", "/v1/capacity", None, None, true).await.1,
+        json!({ "active": 2, "limit": 3, "queued": 0, "pressure": "normal" }),
+        "stopping a pending Worker releases its slot"
+    );
+    assert_eq!(
+        app.call(
+            "DELETE",
+            &format!("/v1/workers/{COMPUTER_2}?space_id={SPACE}"),
+            None,
+            Some(3),
+            true,
+        )
+        .await
+        .0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        app.call("GET", "/v1/capacity", None, None, true).await.1,
+        json!({ "active": 1, "limit": 3, "queued": 0, "pressure": "normal" }),
+        "deleting a pending Worker releases its slot"
+    );
+    assert_eq!(
+        app.call(
+            "DELETE",
+            &format!("/v1/spaces/{SPACE}/workers?keep_data=true"),
+            None,
+            Some(4),
+            true,
+        )
+        .await
+        .0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        app.call("GET", "/v1/capacity", None, None, true).await.1,
+        json!({ "active": 0, "limit": 3, "queued": 0, "pressure": "normal" }),
+        "a Space-wide delete releases pending Workers too"
+    );
+}
+
+#[tokio::test]
+async fn a_pod_the_reflector_also_reports_is_counted_once() {
+    let app = TestApp::with_capacity_limits(2, None);
+    assert_eq!(
+        app.call(
+            "POST",
+            "/v1/workers",
+            Some(worker_body(COMPUTER, None)),
+            Some(1),
+            true,
+        )
+        .await
+        .0,
+        StatusCode::CREATED
+    );
+    seed_worker_pod(
+        &app.mock,
+        COMPUTER,
+        &pod_name(COMPUTER),
+        labels(COMPUTER),
+        Some(json!({ "phase": "Running" })),
+        false,
+    );
+    app.supervisor.start_cache();
+    app.supervisor.wait_cache_synced().await;
+    assert_eq!(
+        app.call("GET", "/v1/capacity", None, None, true).await.1,
+        json!({ "active": 1, "limit": 2, "queued": 0, "pressure": "normal" })
+    );
+
+    // Adopting the Pod records a pending observation while the Pod key is
+    // already in the reflector; the union must still count one Worker.
+    assert_eq!(
+        app.call(
+            "POST",
+            &worker_uri(COMPUTER, "start"),
+            Some(json!({})),
+            Some(2),
+            true,
+        )
+        .await
+        .0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(app.supervisor.observed_active(), 1);
+    assert_eq!(
+        app.call("GET", "/v1/capacity", None, None, true).await.1,
+        json!({ "active": 1, "limit": 2, "queued": 0, "pressure": "normal" }),
+        "the pending record and the reflector Pod must not double count"
     );
 }
 

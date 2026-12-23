@@ -16,6 +16,7 @@ import {
 import { computerCanControl } from "../model/computer";
 import { primaryBotChatId } from "../model/digest";
 import type { ChatLocateRequest, LibraryOrigin } from "../model/libraryOrigin";
+import type { BotPanelEntry } from "../model/panels";
 import type { FrozenChat } from "../model/panes";
 import type { PlanPeekSource } from "../model/planPeek";
 import { canReadRun } from "../model/runAccess";
@@ -156,7 +157,6 @@ export default function ChatPage(props: ChatPageProps) {
     onOpenChannels,
     onAutomations,
     onOpenComputers,
-    onOpenComputerSettings,
     peopleEvents,
     onOpenAction,
     onGroupSettings,
@@ -245,8 +245,8 @@ export default function ChatPage(props: ChatPageProps) {
     const answer = pairing();
     return answer && answer.computer === chat.activeComputer?.id ? answer.localId : undefined;
   };
-  // Opens a Bot's Memory or Model settings from a sharing notice.
-  const openBotSettings = (botId: string, tab: "info" | "memory") => {
+  // Opens one of a Bot's settings pages from a notice or a queued Run's hint.
+  const openBotSettings = (botId: string, tab: BotPanelEntry) => {
     const known = chat.bots.find((entry) => entry.id === botId);
     if (known) openBotPanel(known, tab);
   };
@@ -788,7 +788,7 @@ export default function ChatPage(props: ChatPageProps) {
                 onOpenPlan={!retiring() && currentPlan() ? openPlanPeek : undefined}
                 onOpenPlugins={onOpenPlugins}
                 onOpenModelsSettings={onOpenModelsSettings}
-                onOpenComputerSettings={onOpenComputerSettings}
+                onOpenBotComputerSettings={(botId) => openBotSettings(botId, "computer")}
                 onOpenComputers={onOpenComputers}
                 onOpenPersonalModelsSettings={onOpenPersonalModelsSettings}
                 onOpenApprovalsSettings={onOpenApprovalsSettings}

@@ -321,9 +321,10 @@ export interface ChatViewProps {
   // Opens Settings → Models. A Run that failed on a Model or Provider offers
   // this shortcut beside its reason.
   onOpenModelsSettings?: (model?: string, scope?: ProviderScope) => void;
-  // Opens Settings → Computers at the Bot's Computer detail, from a queued
-  // Hosted Computer hint. It leaves the Run and its queue entry running.
-  onOpenComputerSettings?: (computer: string) => void;
+  // Opens the Bot's own Computer settings, from a queued Hosted Computer hint,
+  // so the reader can switch the Bot to a Local Computer. It leaves the Run and
+  // its queue entry running.
+  onOpenBotComputerSettings?: (botId: string) => void;
   // Opens Settings → Computers at its add-a-Computer flow, from a queued
   // Hosted Computer hint that offers a Local Computer.
   onOpenComputers?: () => void;

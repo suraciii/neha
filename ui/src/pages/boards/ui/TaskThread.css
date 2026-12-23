@@ -1,4 +1,20 @@
 @layer pages {
+  /* The active Run's Hosted Worker wait: one quiet status phrase above the
+     same shared hint the Chat shows, with no frame, fill, or card. */
+  .task-dialog__queue {
+    display: flex;
+    flex-direction: column;
+    gap: var(--gap-detail);
+    min-width: 0;
+  }
+
+  .task-dialog__queue-state {
+    margin: 0;
+    color: var(--ink-2);
+    font-size: var(--text-md);
+    line-height: 1.5;
+  }
+
   /* The Task discussion's copy control appears on hover or keyboard focus; a
      touch screen keeps it visible beside the author and time. It is an
      ordinary button, so the Message stays free of any custom context menu. */

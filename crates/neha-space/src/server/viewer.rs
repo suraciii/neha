@@ -338,6 +338,17 @@ async fn attach_viewer(
     // observes the new watcher can record a pull failure before the wait
     // begins, and that failure belongs to this watch.
     let wait_started = std::time::Instant::now();
+    // Subscribe to the queue refusal before telling the manager about this
+    // watch's demand. A fast `503 capacity_exhausted` can be recorded before
+    // the wait begins; a generation captured after that would mistake the
+    // fresh refusal for an old one and leave the viewer waiting out its
+    // attach limit.
+    let queue_rejected = server.worker_runtime.as_ref().map(|workers| {
+        (
+            workers.queue_rejected_changes(),
+            workers.queue_rejected_generation(computer),
+        )
+    });
     let viewer = server
         .screens
         .open_scoped(computer, bot, account_id, is_local);
@@ -359,6 +370,7 @@ async fn attach_viewer(
         credential,
         is_local,
         wait_started,
+        queue_rejected,
     )
     .await;
     // The stop waits for this handler to end before it returns.
@@ -394,6 +406,7 @@ fn discard_viewer_session(server: &SpaceServer, session: &str) {
     let _ = server.screens.close(session);
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn serve_viewer(
     server: Arc<SpaceServer>,
     bot: Id,
@@ -402,6 +415,7 @@ async fn serve_viewer(
     credential: crate::identity::Session,
     is_local: bool,
     wait_started: std::time::Instant,
+    queue_rejected: Option<(tokio::sync::watch::Receiver<u64>, Option<u64>)>,
 ) {
     let (mut sink, mut stream) = socket.split();
     let crate::screens::Viewer {
@@ -450,6 +464,10 @@ async fn serve_viewer(
     // lost: the wait buffers them and the watch loop serves them in order.
     let mut buffered = std::collections::VecDeque::new();
     let mut buffered_bytes = 0;
+    let (mut queue_rejected_changes, queue_rejected_generation) = match queue_rejected {
+        Some((changes, generation)) => (Some(changes), generation),
+        None => (None, None),
+    };
     let link = match wait_for_link(
         &server,
         computer,
@@ -464,6 +482,8 @@ async fn serve_viewer(
         &credential,
         &mut revocations,
         wait_started,
+        &mut queue_rejected_changes,
+        queue_rejected_generation,
     )
     .await
     {
@@ -1579,6 +1599,8 @@ async fn wait_for_link(
     login: &crate::identity::Session,
     revocations: &mut broadcast::Receiver<Id>,
     wait_started: std::time::Instant,
+    queue_rejected_changes: &mut Option<tokio::sync::watch::Receiver<u64>>,
+    queue_rejected_generation: Option<u64>,
 ) -> LinkWait {
     // Subscribe before the first look: a channel that comes up between the
     // check and the wait would otherwise leave the viewer waiting for an
@@ -1588,9 +1610,8 @@ async fn wait_for_link(
     // an offline viewer would hold the Space through the whole attach limit.
     let mut stopping = server.subscribe_stopping();
     let worker_runtime = server.worker_runtime.clone();
-    // Subscribe to pull, drain, and queue-refusal transitions before the first
-    // state read: a transition between the read and the wait would otherwise
-    // be missed.
+    // Subscribe to pull and drain transitions before the first state read: a
+    // transition between the read and the wait would otherwise be missed.
     let mut pull_changes = worker_runtime
         .as_ref()
         .map(|runtime| runtime.pull_changes());
@@ -1599,12 +1620,6 @@ async fn wait_for_link(
     let mut drain_changes = worker_runtime
         .as_ref()
         .map(|runtime| runtime.drain_changes());
-    let mut queue_rejected_changes = worker_runtime
-        .as_ref()
-        .map(|runtime| runtime.queue_rejected_changes());
-    let queue_rejected_generation = worker_runtime
-        .as_ref()
-        .and_then(|runtime| runtime.queue_rejected_generation(computer));
     let started = tokio::time::Instant::now();
     // A restoring Workspace gets the relaxed five-minute restore budget, an
     // archiving one the archive timeout plus the restore budget; every
@@ -1713,7 +1728,7 @@ async fn wait_for_link(
             // A drain change re-reads the reason at the top of the loop.
             _ = wait_drain_change(&mut drain_changes) => {}
             // A queue refusal ends the wait with the busy message.
-            _ = wait_queue_rejected_change(&mut queue_rejected_changes) => {}
+            _ = wait_queue_rejected_change(queue_rejected_changes) => {}
             // The viewer may close the panel while the Computer is offline:
             // read its half of the socket so the watch does not outlive it.
             // Frames it sent first are buffered for the watch loop.

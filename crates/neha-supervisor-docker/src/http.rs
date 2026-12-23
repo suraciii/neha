@@ -113,8 +113,13 @@ async fn health() -> Response {
     Json(json!({"ok": true})).into_response()
 }
 
-async fn metrics() -> Response {
-    match neha_telemetry::metrics::install().render() {
+async fn metrics(State(state): State<Arc<AppState>>) -> Response {
+    // Refresh the capacity gauges from the live active set and admission queue
+    // before the scrape, so a first scrape is not missing the latest values.
+    let _ = state.supervisor.capacity_snapshot();
+    let instruments = neha_telemetry::metrics::install();
+    instruments.scrape();
+    match instruments.render() {
         Ok(body) => {
             let mut response = body.into_response();
             response.headers_mut().insert(
@@ -2065,5 +2070,56 @@ mod tests {
             let text = body_text(response).await;
             assert!(text.contains(message), "{body}: {text}");
         }
+    }
+
+    #[tokio::test]
+    async fn the_metrics_scrape_refreshes_the_capacity_gauges() {
+        let (app, _, _) = engine_app(Some(2), Some(16), &[COMPUTER, OTHER, THIRD]);
+        for computer in [COMPUTER, OTHER] {
+            let response = app
+                .clone()
+                .oneshot(start_request(computer, 0, None))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::NO_CONTENT, "{computer}");
+        }
+        // The queued start does not refresh the gauges itself; only the scrape
+        // publishing the live snapshot can show the waiting Worker.
+        let response = app
+            .clone()
+            .oneshot(start_request(
+                THIRD,
+                0,
+                Some(r#"{"priority":"interactive","fair_key":"owner-a"}"#),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::ACCEPTED);
+        assert_eq!(pressure_of(&response), "full");
+
+        // Several unit-test Supervisors share this process-wide Prometheus
+        // registry. A scrape can therefore observe another test's capacity
+        // update; retry until this Supervisor's refresh is the one rendered.
+        let mut last = String::new();
+        for _ in 0..64 {
+            let response = app
+                .clone()
+                .oneshot(request(Method::GET, "/metrics"))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            last = body_text(response).await;
+            let expected = [
+                "neha_supervisor_workers_active 2",
+                "neha_supervisor_workers_limit 2",
+                "neha_supervisor_queue_depth{priority=\"interactive\"} 1",
+                "neha_supervisor_queue_depth{priority=\"unattended\"} 0",
+            ];
+            if expected.iter().all(|line| last.contains(line)) {
+                return;
+            }
+            tokio::task::yield_now().await;
+        }
+        panic!("the scrape did not publish the refreshed capacity and queue gauges: {last}");
     }
 }

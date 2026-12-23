@@ -312,7 +312,7 @@ impl Supervisor {
             priority,
             fair_key,
             queued_since,
-        ) {
+        )? {
             AdmitDecision::Allow => {}
             AdmitDecision::Queued {
                 retry_after,
@@ -326,7 +326,7 @@ impl Supervisor {
             }
             AdmitDecision::QueueFull { .. } => return Err(Error::CapacityExhausted),
         }
-        let _in_flight = InFlightGuard::new(self, key);
+        let _in_flight = InFlightGuard::new(self, key.clone());
         if let Some(pod) = replace_pod {
             self.delete_pod_and_wait(
                 computer,
@@ -352,6 +352,10 @@ impl Supervisor {
         self.assert_live()?;
         match self.pods.create(&PostParams::default(), &pod).await {
             Ok(_) => {
+                // The watch has not delivered this Pod yet: count it from the
+                // pending record before the in-flight slot is released so a
+                // queued Worker cannot be promoted from a view that misses it.
+                self.record_pending_active(key.clone());
                 self.clear_pvc_intent(computer, &pvc, START_INTENT_ANNOTATION)
                     .await?;
             }
@@ -368,6 +372,7 @@ impl Supervisor {
                 if pod_takeoverable(&existing, &image)
                     && pod_uses_pvc(&existing, &pvc_name(computer))
                 {
+                    self.record_pending_active(key.clone());
                     if pod_is_unschedulable(&existing) && request.is_some() {
                         self.clear_pvc_intent(computer, &pvc, START_INTENT_ANNOTATION)
                             .await?;
@@ -994,9 +999,8 @@ impl Supervisor {
                 .await?;
             }
         }
-        for computer in computers {
-            self.release_worker_capacity(Some(space_id), &computer);
-        }
+        let computers: Vec<String> = computers.into_iter().collect();
+        self.release_space_capacity(space_id, &computers);
         Ok(())
     }
 }

@@ -31,6 +31,14 @@ use crate::transfer::{
     TransferStatusOutcome,
 };
 
+/// The shortest wait the client accepts before polling a queued Worker again.
+pub(crate) const QUEUE_RETRY_MIN: Duration = Duration::from_millis(100);
+/// The longest wait the client accepts before polling a queued Worker again.
+///
+/// A malformed Supervisor answer must not produce a wait that overflows a
+/// caller's `Instant + Duration` deadline or parks a Worker indefinitely.
+pub(crate) const QUEUE_RETRY_MAX: Duration = Duration::from_secs(30);
+
 /// The small internal API the Supervisor exposes.
 pub struct SupervisorClient {
     client: Arc<reqwest::Client>,
@@ -244,7 +252,18 @@ impl SupervisorClient {
         let status = response.status();
         if status == reqwest::StatusCode::ACCEPTED {
             let body = response.text().await.unwrap_or_default();
-            let queued: StartWorkerResponse = serde_json::from_str(&body).map_err(|_| {
+            // The Supervisor protocol answers an object. Serde would also
+            // accept a positional array for a derived struct; keep that
+            // refusal so a malformed reply cannot look like a queued start.
+            let value: serde_json::Value = serde_json::from_str(&body).map_err(|_| {
+                StartError::Failed("the Supervisor start answer was not a queued answer".to_owned())
+            })?;
+            if !value.is_object() {
+                return Err(StartError::Failed(
+                    "the Supervisor start answer was not a queued answer object".to_owned(),
+                ));
+            }
+            let queued: StartWorkerResponse = serde_json::from_value(value).map_err(|_| {
                 StartError::Failed("the Supervisor start answer was not a queued answer".to_owned())
             })?;
             if queued.status != StartWorkerStatus::Queued {
@@ -252,8 +271,10 @@ impl SupervisorClient {
                     "the Supervisor start answer named an unknown status".to_owned(),
                 ));
             }
+            let retry_after = Duration::from_millis(queued.retry_after_ms)
+                .clamp(QUEUE_RETRY_MIN, QUEUE_RETRY_MAX);
             return Ok(StartOutcome::Queued {
-                retry_after: Duration::from_millis(queued.retry_after_ms),
+                retry_after,
                 pressure: queued.pressure,
                 reason: queued.reason,
             });
@@ -299,7 +320,12 @@ impl SupervisorClient {
             return Err(supervisor_response_failure("capacity", response).await);
         }
         let body = response.text().await.unwrap_or_default();
-        serde_json::from_str::<CapacitySnapshot>(&body)
+        let value: serde_json::Value = serde_json::from_str(&body)
+            .map_err(|_| "the Supervisor capacity answer was invalid".to_owned())?;
+        if !value.is_object() {
+            return Err("the Supervisor capacity answer was not an object".to_owned());
+        }
+        serde_json::from_value::<CapacitySnapshot>(value)
             .map(Some)
             .map_err(|_| "the Supervisor capacity answer was invalid".to_owned())
     }

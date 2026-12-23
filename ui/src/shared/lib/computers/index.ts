@@ -4,5 +4,6 @@ export * from "./computerKind";
 export * from "./computerMcp";
 export * from "./computerState";
 export * from "./processes";
+export * from "./queueHint";
 export * from "./sshStatus";
 export * from "./updateState";

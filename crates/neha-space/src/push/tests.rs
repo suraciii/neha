@@ -1242,6 +1242,42 @@ fn a_silent_standing_work_notifies_only_when_it_answers_or_fails() {
         .expect("a failed Standing Work Run still notifies");
     assert_eq!(notice.kind, "failed");
 
+    let busy = event(
+        EventKind::RunFinished,
+        user,
+        serde_json::json!({
+            "run": run,
+            "status": "failed",
+            "error": neha::computer::HOSTED_COMPUTER_BUSY_REFUSAL,
+        }),
+    );
+    assert!(
+        super::finished(&busy, &state, &projections_from_state(&state)).is_none(),
+        "a Standing Work Run the Hosted Worker queue refused sends no notification"
+    );
+
+    // An ordinary User Run keeps notifying on the same failure.
+    let mut user_state = state.clone();
+    user_state.runs.get_mut(&run).unwrap().origin = neha::record::RunOrigin::User;
+    let user_busy = event(
+        EventKind::RunFinished,
+        user,
+        serde_json::json!({
+            "run": run,
+            "status": "failed",
+            "error": neha::computer::HOSTED_COMPUTER_BUSY_REFUSAL,
+        }),
+    );
+    assert!(
+        super::finished(
+            &user_busy,
+            &user_state,
+            &projections_from_state(&user_state)
+        )
+        .is_some(),
+        "a User Run must still notify when the queue was busy"
+    );
+
     state
         .runs
         .get_mut(&run)

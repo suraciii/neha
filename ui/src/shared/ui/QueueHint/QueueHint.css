@@ -1,0 +1,40 @@
+@layer primitives {
+  /* A quiet sentence under a queued or queue-exhausted Run: muted secondary
+     text on the surface's own ground, with no frame, fill, or shadow. Its
+     action is a plain text button inside the sentence, not a control pill. */
+  .queue-hint {
+    margin: 0;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+  }
+
+  .queue-hint__link {
+    display: inline;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: inherit;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+    cursor: pointer;
+  }
+
+  .queue-hint__link:hover {
+    color: var(--ink-2);
+  }
+
+  /* A keyboard stop follows the shape of its control instead of drawing a
+     second, larger frame around it. Forced colors keep the native outline. */
+  @media (forced-colors: none) {
+    .queue-hint__link:focus-visible {
+      outline: none;
+      box-shadow: var(--focus-ring);
+    }
+  }
+}

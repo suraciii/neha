@@ -3848,7 +3848,9 @@ async fn a_queued_bind_times_out_with_the_busy_message() {
     assert!(!worker.has_run_demand(computer));
 }
 
-/// Interactive Runs get ten minutes in the queue and quiet Watcher checks two.
+/// Interactive Runs get ten minutes in the queue and quiet Watcher checks two;
+/// unattended Standing Work uses the Watcher budget even for its normal action
+/// bind.
 #[test]
 fn queue_limits_follow_the_demand_reason() {
     let (worker, runs, state, links, computer, run) = hosted_bind_fixture();
@@ -3862,7 +3864,15 @@ fn queue_limits_follow_the_demand_reason() {
         "action",
     );
     assert_eq!(action.queue_limit(), Duration::from_secs(10 * 60));
-    let watcher = hosted_connector_reason(computer, run, worker, &runs, state, &links, "watcher");
+    let watcher = hosted_connector_reason(
+        computer,
+        run,
+        Arc::clone(&worker),
+        &runs,
+        state.clone(),
+        &links,
+        "watcher",
+    );
     assert_eq!(watcher.queue_limit(), Duration::from_secs(2 * 60));
     assert_eq!(
         watcher
@@ -3870,6 +3880,170 @@ fn queue_limits_follow_the_demand_reason() {
             .queue_limit(),
         Duration::from_millis(25)
     );
+    let standing = hosted_connector_reason(computer, run, worker, &runs, state, &links, "action")
+        .with_unattended(true);
+    assert_eq!(
+        standing.queue_limit(),
+        Duration::from_secs(2 * 60),
+        "unattended Standing Work uses the Watcher queue budget"
+    );
+}
+
+/// Only Standing Work is unattended: a User, Board Task, Subagent delivery, or
+/// Process event keeps interactive demand and its ten-minute queue budget.
+#[test]
+fn only_standing_work_origins_are_unattended() {
+    use neha::record::RunOrigin;
+
+    assert!(super::is_unattended_origin(RunOrigin::StandingWork));
+    for origin in [
+        RunOrigin::User,
+        RunOrigin::BoardTask,
+        RunOrigin::Subagent,
+        RunOrigin::SubagentDelivery,
+        RunOrigin::ProcessEvent,
+    ] {
+        assert!(
+            !super::is_unattended_origin(origin),
+            "{origin:?} must stay interactive"
+        );
+    }
+}
+
+/// An unattended hot bind holds Watcher demand, so the manager starts the
+/// Worker at unattended priority and keeps only the short Watcher idle window.
+#[tokio::test]
+async fn an_unattended_bind_uses_watcher_demand_kind() {
+    let (worker, runs, state, links, computer, run) = hosted_bind_fixture();
+    let (frames, mut outgoing) = mpsc::channel(crate::computer_link::FRAME_QUEUE);
+    let link = links.connect(
+        computer,
+        frames,
+        crate::computer_link::AccessCapabilities::SUPPORTED,
+    );
+    let connector = hosted_connector_reason(
+        computer,
+        run,
+        Arc::clone(&worker),
+        &runs,
+        state,
+        &links,
+        "action",
+    )
+    .with_unattended(true);
+    let runtime = Arc::new(RemoteRuntime::lazy(
+        Arc::new(connector),
+        Id::new(),
+        links.ids(),
+        Duration::from_millis(50),
+    ));
+    let call = tokio::spawn({
+        let runtime = Arc::clone(&runtime);
+        async move {
+            runtime
+                .execute(Action::Shell {
+                    command: "echo hi".to_owned(),
+                })
+                .await
+        }
+    });
+    let HostFrame::Action { id, .. } =
+        tokio::time::timeout(Duration::from_secs(1), outgoing.recv())
+            .await
+            .expect("the bind reaches the channel")
+            .unwrap()
+    else {
+        panic!("expected an action frame");
+    };
+    link.deliver(
+        id,
+        Answer::ActionResult {
+            result: neha_computer::ActionResult::succeeded(ToolOutput::full("hi")),
+            picture: None,
+        },
+    );
+    assert_eq!(call.await.unwrap().status, ActionStatus::Succeeded);
+    assert!(worker.has_run_demand(computer));
+    assert!(
+        worker.demanding_interactive_runs(computer).is_empty(),
+        "unattended Standing Work registered interactive demand"
+    );
+    assert_eq!(worker.demanding_runs(computer), vec![run]);
+    drop(runtime);
+    assert!(!worker.has_run_demand(computer));
+}
+
+/// An unattended queued bind acquires Watcher demand too, not only the hot
+/// path: the Worker stays at unattended priority while it waits for a slot.
+#[tokio::test]
+async fn an_unattended_queued_bind_keeps_watcher_demand_kind() {
+    let (worker, runs, state, links, computer, run) = hosted_bind_fixture();
+    worker.set_phase(computer, crate::workers::WorkerPhase::Queued);
+    let connector = hosted_connector_reason(
+        computer,
+        run,
+        Arc::clone(&worker),
+        &runs,
+        state,
+        &links,
+        "action",
+    )
+    .with_unattended(true)
+    .with_wait_timeouts(Duration::from_secs(2), Duration::from_secs(3))
+    .with_queue_timeout(Duration::from_secs(2));
+    let runtime = Arc::new(RemoteRuntime::lazy(
+        Arc::new(connector),
+        Id::new(),
+        links.ids(),
+        Duration::from_millis(50),
+    ));
+    let call = tokio::spawn({
+        let runtime = Arc::clone(&runtime);
+        async move {
+            runtime
+                .execute(Action::Shell {
+                    command: "echo hi".to_owned(),
+                })
+                .await
+        }
+    });
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+    while !worker.has_run_demand(computer) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the bind never acquired demand"
+        );
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    assert!(
+        worker.demanding_interactive_runs(computer).is_empty(),
+        "an unattended queued bind registered interactive demand"
+    );
+    assert_eq!(worker.demanding_runs(computer), vec![run]);
+
+    let (frames, mut outgoing) = mpsc::channel(crate::computer_link::FRAME_QUEUE);
+    let link = links.connect(
+        computer,
+        frames,
+        crate::computer_link::AccessCapabilities::SUPPORTED,
+    );
+    let HostFrame::Action { id, .. } =
+        tokio::time::timeout(Duration::from_secs(1), outgoing.recv())
+            .await
+            .expect("the bind reaches the channel")
+            .unwrap()
+    else {
+        panic!("expected an action frame");
+    };
+    link.deliver(
+        id,
+        Answer::ActionResult {
+            result: neha_computer::ActionResult::succeeded(ToolOutput::full("hi")),
+            picture: None,
+        },
+    );
+    assert_eq!(call.await.unwrap().status, ActionStatus::Succeeded);
+    drop(runtime);
 }
 
 /// Leaving the queue gives the bind a fresh attach window from that moment.

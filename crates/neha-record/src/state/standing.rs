@@ -332,6 +332,7 @@ where
     let Some(work_id) = record.standing_work else {
         return Ok(());
     };
+    let origin = record.origin;
     let started = optional(cold.standing_firing(&work_id))?.is_some_and(|history| {
         history.iter().any(|firing| {
             matches!(firing.outcome, StandingOutcome::Started { run: started, .. } if started == run)
@@ -367,8 +368,15 @@ where
     }
     match status {
         RunStatus::Failed => {
-            work.failures = work.failures.saturating_add(1);
-            work.last_failed_run = Some(run);
+            // A Hosted Worker queue that is temporarily full or whose wait ran
+            // out is platform contention, not a failure of the Standing Work:
+            // it must not count toward the auto-pause or name the failed Run.
+            let platform_busy = error == Some(neha::computer::HOSTED_COMPUTER_BUSY_REFUSAL)
+                && origin == neha::record::RunOrigin::StandingWork;
+            if !platform_busy {
+                work.failures = work.failures.saturating_add(1);
+                work.last_failed_run = Some(run);
+            }
         }
         RunStatus::Succeeded => {
             work.failures = 0;

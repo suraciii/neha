@@ -30,7 +30,7 @@ interface Options {
   getBot?: () => Bot;
   getUsers?: () => User[];
   users?: User[];
-  initialTab?: "info" | "share";
+  initialTab?: "info" | "computer" | "share";
   soloLocal?: boolean;
   getSoloLocal?: () => boolean;
   mobile?: boolean;
@@ -1250,6 +1250,17 @@ describe("the Bot's Home Computer", () => {
     expect(detail.textContent).not.toContain("Online");
     const target = detail.querySelector<HTMLSelectElement>('select[name="move_target"]');
     expect([...(target?.options ?? [])].map((option) => option.value)).toEqual(["", "p9"]);
+  });
+
+  it("opens the Computer settings page from a Bot Computer deep link", async () => {
+    const view = renderPanel({
+      bot: { ...space.bot, computer: "p1" },
+      computer: space.computer,
+      computers: space.computers,
+      initialTab: "computer",
+    });
+    await waitFor(() => expect(panel(view).getAttribute("data-bot-section")).toBe("computer"));
+    expect(view.container.querySelector('[data-bot-page="computer"]')).toBeTruthy();
   });
 
   it("shows no unpaired warning for a paired Home Computer", () => {

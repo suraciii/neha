@@ -33,11 +33,20 @@ import { unpackMessagePage } from "@/shared/api";
 import { localComputerId as readLocalComputerId } from "@/shared/desktop";
 import { type MessageKey, t } from "@/shared/i18n";
 import { isAudienceApproval, messageFiles, normalizeOutgoingDraftValues } from "@/shared/lib/chat";
-import { botDisplayName, computerCanControl } from "@/shared/lib/computers";
+import {
+  botDisplayName,
+  computerCanControl,
+  computerDisplayName,
+  createQueueSettle,
+  hostedWorkerState,
+  onlineLocalComputer,
+  type QueueHintKind,
+  queueHintKind,
+} from "@/shared/lib/computers";
 import { type TaskSourceKind, taskExecutor } from "@/shared/lib/domain";
-import { messageFor } from "@/shared/lib/errors";
+import { failureLooksLikeQueueExhausted, messageFor } from "@/shared/lib/errors";
 import { dateTimeLabel } from "@/shared/lib/format";
-import { createCopyFeedback } from "@/shared/lib/interaction";
+import { createCopyFeedback, createNarrowViewport } from "@/shared/lib/interaction";
 import type { ActionTarget } from "@/shared/lib/navigation";
 import { compareSeq, sameJson } from "@/shared/lib/primitives";
 import { type CredentialSubmission, submitCredentialAnswer } from "@/shared/lib/vault";
@@ -48,6 +57,7 @@ import EmptyState from "@/shared/ui/EmptyState";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
 import Markdown, { markdownToClipboard } from "@/shared/ui/Markdown";
+import QueueHint from "@/shared/ui/QueueHint";
 import { LoadingState } from "@/shared/ui/Spinner";
 import {
   ACTION_CARD_KIND,
@@ -154,6 +164,11 @@ export interface TaskThreadProps {
   refreshKey: number;
   onVaultChanged: () => void;
   onOpenBotChat: (bot: string) => void;
+  // Opens the active Run's Bot Computer settings from its queued hint, without
+  // stopping the Run or its queue entry.
+  onOpenBotComputerSettings?: (botId: string) => void;
+  // Opens the Computer add flow from a queued hint, without stopping the Run.
+  onOpenComputers?: () => void;
   onOpenApprovalsSettings?: () => void;
   onOpenAction?: (target: ActionTarget) => Promise<string | null> | string | null;
   onOpenPage: (page: string, trigger?: HTMLElement) => void;
@@ -195,6 +210,7 @@ export default function TaskThread(props: TaskThreadProps) {
   const [cardsError, setCardsError] = createSignal<string | null>(null);
   const [localComputerId, setLocalComputerId] = createSignal<string | null | undefined>(undefined);
   const [pageTitles, setPageTitles] = createSignal<Record<string, string>>({});
+  const narrow = createNarrowViewport();
   let generation = 0;
   let visitGeneration = 0;
   let cardsGeneration = 0;
@@ -229,6 +245,54 @@ export default function TaskThread(props: TaskThreadProps) {
     return computer === undefined
       ? null
       : (props.computers.find((known) => known.id === computer) ?? null);
+  };
+  // The Hosted Computer the active Run waits to wake, while it is queued.
+  const queuedComputer = () => {
+    if (props.task.active_run === null) return null;
+    const computer = taskComputer();
+    return computer !== null && hostedWorkerState(computer, false) === "queued" ? computer : null;
+  };
+  // A queued target keeps the ordinary waking phrase for five seconds; a
+  // target change, leaving the queue, or the Task ending cancels the wait.
+  const queuedTargetKey = createMemo(() => {
+    const computer = queuedComputer();
+    return computer === null ? null : `${props.task.active_run}:${computer.id}`;
+  });
+  const queueSettled = createQueueSettle(queuedTargetKey);
+  const queueComputerName = (computer: Computer): string =>
+    computer.space ? t("computer.space") : computer.name;
+  // The reader's own online Local Computer, when they have one to switch to.
+  const localComputer = () => onlineLocalComputer(props.computers, props.account.id);
+  const localComputerName = () => {
+    const local = localComputer();
+    return local === null ? "" : computerDisplayName(local, props.computers);
+  };
+  // The quiet hint under the queued wake, chosen by who the reader is and what
+  // they have at hand. Only the Bot's owner may change its Computer.
+  const queueHint = (): QueueHintKind | null => {
+    const bot = taskBot();
+    return queueHintKind({
+      live: true,
+      settled: queueSettled(),
+      botOwner: bot !== undefined && bot.owner === props.account.id,
+      queueExhausted: false,
+      local: localComputer(),
+      narrow: narrow(),
+      canOpenBotComputer: props.onOpenBotComputerSettings !== undefined && bot !== undefined,
+      canOpenComputers: props.onOpenComputers !== undefined,
+    });
+  };
+  const openBotComputer = () => {
+    const bot = taskBot();
+    if (bot !== undefined) props.onOpenBotComputerSettings?.(bot.id);
+  };
+  // A failed Bot Message keeps the record's English sentence for copying; the
+  // thread explains a queue-exhausted failure in the reader's language.
+  const shownMessageText = (message: Message): string => {
+    if (message.author.kind !== "bot") return message.text;
+    return failureLooksLikeQueueExhausted(message.text)
+      ? t("chat.activity.queueExhausted")
+      : message.text;
   };
 
   function commandError(reason: unknown): string {
@@ -1066,6 +1130,30 @@ export default function TaskThread(props: TaskThreadProps) {
               </Banner>
             )}
           </Show>
+          <Show when={queuedComputer()}>
+            {(computer) => (
+              <div class="task-dialog__queue" data-queued-computer={computer().id}>
+                <p class="task-dialog__queue-state" aria-live="polite">
+                  {queueSettled()
+                    ? t("chat.activity.queued", { computer: queueComputerName(computer()) })
+                    : t("chat.activity.waking", { computer: queueComputerName(computer()) })}
+                </p>
+                <Show when={queueHint()}>
+                  {(kind) => (
+                    <QueueHint
+                      class="task-dialog__queue-hint"
+                      data-queue-hint={kind()}
+                      live
+                      kind={kind()}
+                      localComputer={localComputerName()}
+                      onUseLocal={openBotComputer}
+                      onAddLocal={() => props.onOpenComputers?.()}
+                    />
+                  )}
+                </Show>
+              </div>
+            )}
+          </Show>
 
           <Show when={hasRequests()}>
             <section
@@ -1357,7 +1445,7 @@ export default function TaskThread(props: TaskThreadProps) {
                         >
                           <Show when={message.text.trim() !== ""}>
                             <div class="task-dialog__markdown">
-                              <Markdown text={message.text} />
+                              <Markdown text={shownMessageText(message)} />
                             </div>
                           </Show>
                         </Show>

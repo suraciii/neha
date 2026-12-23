@@ -41,13 +41,14 @@
 //! garbage-collected by reconciliation.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::sync::{Arc, Mutex, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use k8s_openapi::api::batch::v1::Job;
 use k8s_openapi::api::core::v1::{ConfigMap, PersistentVolumeClaim, Pod, Secret};
 use kube::api::Api;
-use neha::cluster::admission::WorkerAdmissionQueue;
+use neha::cluster::admission::{WorkerAdmissionQueue, WorkerKey};
 use tokio::sync::OwnedMutexGuard;
 
 use crate::cache::ReflectorCache;
@@ -146,6 +147,13 @@ pub struct Supervisor {
     config_maps: Api<ConfigMap>,
     cache: Arc<ReflectorCache>,
     admission: Arc<Mutex<WorkerAdmissionQueue>>,
+    /// Worker Pods this process created or adopted, with when the record was
+    /// made, until the Pod reflector sees them or the record expires.
+    pending_observed: Arc<Mutex<HashMap<WorkerKey, Instant>>>,
+    /// The last active Worker count observed from a synced Pod reflector.
+    last_known_active: Arc<AtomicUsize>,
+    /// Whether the last synced Pod observation included an unschedulable Pod.
+    last_known_unschedulable: Arc<AtomicBool>,
     locks: Arc<SpaceLocks>,
     leader: Arc<LeaderRuntime>,
 }

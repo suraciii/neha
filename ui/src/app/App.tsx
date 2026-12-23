@@ -1491,7 +1491,6 @@ export default function App() {
         onOpenChannels: openChannelsSettings,
         onAutomations: () => selectView("automations"),
         onOpenComputers: openComputerPairing,
-        onOpenComputerSettings: openComputerSettings,
         onOpenAttentionSheet: () => boardInbox.show(),
         peopleEvents,
         onOpenAction: openActionTarget,
@@ -2294,6 +2293,18 @@ export default function App() {
                                   if (!known) return;
                                   void taskCard.closeThen(() => {
                                     void openBotChat(known);
+                                  });
+                                }}
+                                onOpenBotComputerSettings={(bot) => {
+                                  const known = chatState.bots.find((row) => row.id === bot);
+                                  if (!known) return;
+                                  void taskCard.closeThen(() => {
+                                    openBotPanel(known, "computer");
+                                  });
+                                }}
+                                onOpenComputers={() => {
+                                  void taskCard.closeThen(() => {
+                                    openComputerPairing();
                                   });
                                 }}
                                 onOpenApprovalsSettings={() => {

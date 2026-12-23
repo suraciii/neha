@@ -484,7 +484,7 @@ describe("the screen panel's controls", () => {
       ["not_taking_work", "The Computer is not taking new work. Try again in a moment."],
       ["taken", "Another viewer is using this screen."],
       ["not_started", "The screen could not be shown."],
-      ["queue_exhausted", "Hosted computers are busy and could not start right now."],
+      ["queue_exhausted", "Hosted Computers are busy and could not start right now."],
       [
         "image_pull_failed",
         "The Computer runtime image could not be downloaded. Try again in a moment.",
@@ -633,7 +633,7 @@ describe("the screen panel's starting note", () => {
     } as Computer;
     const [computer, setComputer] = createSignal<Computer>(queued);
     const view = render(() => <ScreenPanel bot="b1" onClose={() => {}} computer={computer()} />);
-    expect(note(view)).toBe("Hosted computers are busy. Waiting for a slot…");
+    expect(note(view)).toBe("Hosted Computers are busy. Waiting for a slot…");
     expect(view.container.querySelector(".screen__state")?.textContent).toBe("Queued");
 
     flush(() => setLocale("zh-CN"));
@@ -657,7 +657,7 @@ describe("the screen panel's starting note", () => {
     expect(note(view)).toBe("The screen is starting…");
     expect(view.container.querySelector(".screen__state")?.textContent).toBe("Starting…");
     flush(() => current().callbacks.onPhase?.("queued"));
-    expect(note(view)).toBe("Hosted computers are busy. Waiting for a slot…");
+    expect(note(view)).toBe("Hosted Computers are busy. Waiting for a slot…");
     expect(view.container.querySelector(".screen__state")?.textContent).toBe("Queued");
     // A later stage replaces the queue wait once the Space moves on.
     flush(() => current().callbacks.onPhase?.("starting_desktop"));

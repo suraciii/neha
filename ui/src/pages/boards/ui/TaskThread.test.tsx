@@ -1,8 +1,8 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Account, Commands, Message, TaskView } from "@/shared/api";
-import { setLocale } from "@/shared/i18n";
+import type { Account, Bot, Commands, Computer, Message, TaskView } from "@/shared/api";
+import { setLocale, t } from "@/shared/i18n";
 import TaskThread from "./TaskThread";
 
 const account: Account = { id: "u1", display_name: "Ada", is_admin: true, role: "owner" };
@@ -52,17 +52,83 @@ function threadCommands(list: Message[] = messages): Commands {
   return { command } as unknown as Commands;
 }
 
-function renderThread(list: Message[] = messages) {
+const runBot = { id: "b1", owner: "u1", name: "Scout", computer: "p5" } as unknown as Bot;
+
+function hostedComputer(overrides: Partial<Computer> = {}): Computer {
+  return {
+    id: "p5",
+    owner: "u1",
+    kind: "hosted",
+    online: false,
+    workspace: "/hosted",
+    name: "Default Computer",
+    sharing: "shared",
+    space: false,
+    screen: true,
+    app_control: false,
+    permissions: [],
+    asleep: false,
+    starting: true,
+    queued: true,
+    supports_grants: false,
+    supports_full_access: false,
+    supports_cwd: false,
+    path_style: "posix",
+    ...overrides,
+  } as Computer;
+}
+
+function localComputer(overrides: Partial<Computer> = {}): Computer {
+  return {
+    id: "l1",
+    owner: "u1",
+    kind: "local",
+    online: true,
+    workspace: "/Users/ada",
+    name: "Studio Laptop",
+    sharing: "exclusive",
+    space: false,
+    screen: false,
+    app_control: false,
+    permissions: [],
+    asleep: false,
+    starting: false,
+    supports_grants: true,
+    supports_full_access: false,
+    supports_cwd: false,
+    path_style: "posix",
+    ...overrides,
+  } as Computer;
+}
+
+const claimedTask: TaskView = {
+  ...task,
+  state: "claimed",
+  active_run: "r1",
+  claimed_by: "b1",
+};
+
+interface ThreadOptions {
+  task?: TaskView;
+  account?: Account;
+  bots?: Bot[];
+  computers?: Computer[];
+  onOpenBotComputerSettings?: (botId: string) => void;
+  onOpenComputers?: () => void;
+}
+
+function renderThread(list: Message[] = messages, options: ThreadOptions = {}) {
   const commands = threadCommands(list);
+  const command = commands.command as unknown as ReturnType<typeof vi.fn>;
   const view = render(() => (
     <TaskThread
       kind="group"
       containerId="g1"
-      task={task}
-      account={account}
+      task={options.task ?? task}
+      account={options.account ?? account}
       users={[]}
-      bots={[]}
-      computers={[]}
+      bots={options.bots ?? []}
+      computers={options.computers ?? []}
       deletedBots={[]}
       files={{}}
       credentials={[]}
@@ -81,12 +147,38 @@ function renderThread(list: Message[] = messages) {
       refreshKey={0}
       onVaultChanged={() => {}}
       onOpenBotChat={() => {}}
+      onOpenBotComputerSettings={options.onOpenBotComputerSettings}
+      onOpenComputers={options.onOpenComputers}
       onOpenPage={() => {}}
       onOpenTask={() => {}}
       onChanged={() => {}}
     />
   ));
-  return { view, commands };
+  return { view, commands, command };
+}
+
+// jsdom has no matchMedia; this stands in as a narrow phone viewport.
+function withNarrowViewport(run: () => void): void {
+  const original = Object.getOwnPropertyDescriptor(window, "matchMedia");
+  Object.defineProperty(window, "matchMedia", {
+    configurable: true,
+    value: (query: string) => ({
+      matches: query.includes("900px"),
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }),
+  });
+  try {
+    run();
+  } finally {
+    if (original) Object.defineProperty(window, "matchMedia", original);
+    else Reflect.deleteProperty(window, "matchMedia");
+  }
 }
 
 beforeEach(() => {
@@ -95,8 +187,10 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   document.body.replaceChildren();
   Reflect.deleteProperty(navigator, "clipboard");
+  setLocale("en-US");
 });
 
 describe("TaskThread message copy", () => {
@@ -175,5 +269,163 @@ describe("TaskThread message copy", () => {
     await waitFor(() =>
       expect(writeText).toHaveBeenCalledWith("Review ready for launch (https://example.com/)."),
     );
+  });
+});
+
+describe("TaskThread queued Hosted Computer", () => {
+  const leave = () => t("chat.activity.queuedHint.leave");
+  const separator = () => t("chat.activity.queuedHint.separator");
+  const useLocalLink = (computer: string) =>
+    t("chat.activity.queuedHint.useLocal.link", { computer });
+  const useLocal = (computer: string) =>
+    `${t("chat.activity.queuedHint.useLocal.before")}${useLocalLink(computer)}${t("chat.activity.queuedHint.useLocal.after")}`;
+  const addLocal = () =>
+    `${t("chat.activity.queuedHint.addLocal.before")}${t("chat.activity.queuedHint.addLocal.link")}${t("chat.activity.queuedHint.addLocal.after")}`;
+
+  async function settle(): Promise<void> {
+    await vi.advanceTimersByTimeAsync(0);
+    flush();
+  }
+
+  function queueState(view: { container: HTMLElement }): string {
+    return view.container.querySelector(".task-dialog__queue-state")?.textContent ?? "";
+  }
+
+  it("keeps the waking phrase for five seconds, then queues and opens the Bot's Computer settings", async () => {
+    vi.useFakeTimers();
+    const onOpenBotComputerSettings = vi.fn();
+    const onOpenComputers = vi.fn();
+    const { view, command } = renderThread(messages, {
+      task: claimedTask,
+      bots: [runBot],
+      computers: [hostedComputer(), localComputer()],
+      onOpenBotComputerSettings,
+      onOpenComputers,
+    });
+    await settle();
+    expect(queueState(view)).toBe("Waking Default Computer…");
+    expect(view.container.querySelector(".task-dialog__queue-hint")).toBeNull();
+
+    await vi.advanceTimersByTimeAsync(4999);
+    flush();
+    expect(queueState(view)).toBe("Waking Default Computer…");
+    expect(view.container.querySelector(".task-dialog__queue-hint")).toBeNull();
+
+    await vi.advanceTimersByTimeAsync(1);
+    flush();
+    expect(queueState(view)).toBe("Waiting to wake Default Computer…");
+    const hint = view.container.querySelector<HTMLElement>(".task-dialog__queue-hint");
+    expect(hint?.dataset.queueHint).toBe("useLocal");
+    expect(hint?.textContent).toBe(`${leave()}${separator()}${useLocal("Studio Laptop")}`);
+    const link = view.container.querySelector<HTMLButtonElement>(".queue-hint__link");
+    expect(link).not.toBeNull();
+    fireEvent.click(link as HTMLButtonElement);
+    expect(onOpenBotComputerSettings).toHaveBeenCalledTimes(1);
+    expect(onOpenBotComputerSettings).toHaveBeenCalledWith("b1");
+    expect(onOpenComputers).not.toHaveBeenCalled();
+    // Opening the Bot's settings never stops the Task's queued Run.
+    expect(command.mock.calls.map(([name]) => name)).not.toContain("run_stop");
+    expect(view.container.querySelector(".task-dialog__queue")).toBeTruthy();
+  });
+
+  it("offers adding a Local Computer on desktop without stopping the queued Run", async () => {
+    vi.useFakeTimers();
+    const onOpenComputers = vi.fn();
+    const { view, command } = renderThread(messages, {
+      task: claimedTask,
+      bots: [runBot],
+      computers: [hostedComputer()],
+      onOpenComputers,
+    });
+    await settle();
+    await vi.advanceTimersByTimeAsync(5000);
+    flush();
+    const hint = view.container.querySelector<HTMLElement>(".task-dialog__queue-hint");
+    expect(hint?.dataset.queueHint).toBe("addLocal");
+    expect(hint?.textContent).toBe(`${leave()}${separator()}${addLocal()}`);
+    fireEvent.click(view.container.querySelector(".queue-hint__link") as HTMLButtonElement);
+    expect(onOpenComputers).toHaveBeenCalledTimes(1);
+    expect(command.mock.calls.map(([name]) => name)).not.toContain("run_stop");
+  });
+
+  it("keeps the leave sentence on a phone without a Local Computer and for a non-owner", async () => {
+    vi.useFakeTimers();
+    let phone: ReturnType<typeof renderThread> | null = null;
+    withNarrowViewport(() => {
+      phone = renderThread(messages, {
+        task: claimedTask,
+        bots: [runBot],
+        computers: [hostedComputer()],
+        onOpenComputers: vi.fn(),
+      });
+    });
+    if (phone === null) throw new Error("no narrow TaskThread rendered");
+    const narrow = phone as ReturnType<typeof renderThread>;
+    await settle();
+    await vi.advanceTimersByTimeAsync(5000);
+    flush();
+    const hint = narrow.view.container.querySelector<HTMLElement>(".task-dialog__queue-hint");
+    expect(hint?.dataset.queueHint).toBe("leave");
+    expect(hint?.textContent).toBe(leave());
+    expect(narrow.view.container.querySelector(".queue-hint__link")).toBeNull();
+    narrow.view.unmount();
+
+    const otherAccount: Account = {
+      id: "u2",
+      display_name: "Grace",
+      is_admin: false,
+      role: "member",
+    };
+    const other = renderThread(messages, {
+      task: claimedTask,
+      account: otherAccount,
+      bots: [runBot],
+      computers: [hostedComputer(), localComputer()],
+      onOpenBotComputerSettings: vi.fn(),
+      onOpenComputers: vi.fn(),
+    });
+    await settle();
+    await vi.advanceTimersByTimeAsync(5000);
+    flush();
+    const otherHint = other.view.container.querySelector<HTMLElement>(".task-dialog__queue-hint");
+    expect(otherHint?.dataset.queueHint).toBe("leave");
+    expect(otherHint?.textContent).toBe(leave());
+    expect(other.view.container.querySelector(".queue-hint__link")).toBeNull();
+  });
+
+  it("cancels its queue timer when the thread unmounts", async () => {
+    vi.useFakeTimers();
+    const { view } = renderThread(messages, {
+      task: claimedTask,
+      bots: [runBot],
+      computers: [hostedComputer()],
+    });
+    await settle();
+    expect(vi.getTimerCount()).toBeGreaterThan(0);
+    view.unmount();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("explains a queue-exhausted Bot failure in Chinese", async () => {
+    setLocale("zh-CN");
+    const QUEUE_BUSY = "the Hosted Computer is busy and could not start right now";
+    const failed: Message = {
+      id: "m-bot",
+      chat: "g1",
+      author: { kind: "bot", id: "b1" },
+      acting: "u1",
+      text: QUEUE_BUSY,
+      file: null,
+      at: "2026-01-01T09:00:00.000Z",
+      seq: "2",
+      run: "r1",
+    };
+    const { view } = renderThread([message("m1", "The task"), failed]);
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-message="m-bot"]')).toBeTruthy(),
+    );
+    const displayed = view.container.querySelector('[data-message="m-bot"] .task-dialog__markdown');
+    expect(displayed?.textContent).toBe("托管电脑正忙，暂时无法启动。");
+    expect(view.container.textContent).not.toContain(QUEUE_BUSY);
   });
 });

@@ -724,3 +724,50 @@ describe("Message timeline responsiveness", () => {
     expect(second.observed).toEqual([]);
   });
 });
+
+describe("Message timeline queue-exhausted failure", () => {
+  const QUEUE_BUSY = "the Hosted Computer is busy and could not start right now";
+
+  it("explains the queue-exhausted sentence in Chinese without leaking the English one", async () => {
+    flush(() => setLocale("zh-CN"));
+    const activity: RunActivity = {
+      run: "r1",
+      bot: "b1",
+      step: 0,
+      actions: [],
+      plan: [],
+      files: [],
+      error: QUEUE_BUSY,
+      failed: true,
+      usage: null,
+    };
+    const view = renderTimeline({
+      messages: [botMessage("m-queue", QUEUE_BUSY, "r1")],
+      activity: () => activity,
+    });
+    await waitFor(() =>
+      expect(
+        view.container.querySelector('article[data-message="m-queue"] .chat__text'),
+      ).toBeTruthy(),
+    );
+    expect(
+      view.container.querySelector('article[data-message="m-queue"] .chat__text')?.textContent,
+    ).toBe("托管电脑正忙，暂时无法启动。");
+    expect(view.container.textContent).not.toContain(QUEUE_BUSY);
+  });
+
+  it("keeps another failure's own words", async () => {
+    const failure = "the shell exited with code 1";
+    const view = renderTimeline({
+      messages: [botMessage("m-other", failure, "r2")],
+    });
+    await waitFor(() =>
+      expect(
+        view.container.querySelector('article[data-message="m-other"] .chat__text'),
+      ).toBeTruthy(),
+    );
+    expect(
+      view.container.querySelector('article[data-message="m-other"] .chat__text')?.textContent,
+    ).toBe(failure);
+  });
+});
