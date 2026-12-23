@@ -254,6 +254,7 @@ impl SqliteSpaceBackend {
              ('last_seq', 'floor_seq', 'rebuild_cursor', 'projection_seq', \
              'hot_state_manifest_version', 'max_authority_kind_version', \
               'used_bot_workspace_dirs', 'used_bot_workspace_dirs_by_computer', \
+              'used_bot_workspace_dirs_complete_seq', \
               'used_bot_workspace_dir_owners_by_computer', \
               'space_scope', 'min_reader_version')",
         )

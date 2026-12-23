@@ -166,7 +166,7 @@ mod tests {
     async fn running() -> (tempfile::TempDir, crate::Running) {
         let directory = tempfile::tempdir().unwrap();
         let home = crate::home::Home::open(directory.path()).unwrap();
-        let running = crate::server::start(home, 0).await.unwrap();
+        let running = crate::space::start::start(home, 0).await.unwrap();
         (directory, running)
     }
 

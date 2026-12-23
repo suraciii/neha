@@ -38,7 +38,7 @@ pub(crate) async fn computer_revoke(
     // Withdraw transport authority before any fallible step below. Even if a
     // wedged channel link makes `links.forget` refuse this attempt, the P2P
     // listener filters the Computer out of its active set immediately.
-    crate::server::direct::note_revoked_computer(computer);
+    crate::transport::note_revoked_computer(computer);
     // A Hello that passed authentication may still be about to publish its
     // link. The same gate orders that handshake's final check with this
     // revocation, so no channel survives behind the answer.
@@ -1109,7 +1109,7 @@ async fn computer_delete_with_space(
     // either replay or first-run result handling, so a process that died
     // between the append and this point still revokes its P2P peers when the
     // command is retried (both steps are idempotent).
-    crate::server::direct::note_revoked_computer(computer);
+    crate::transport::note_revoked_computer(computer);
     if let Err(error) = context
         .store
         .revoke_p2p_peers_for_computer(computer, neha::time::Timestamp::now())

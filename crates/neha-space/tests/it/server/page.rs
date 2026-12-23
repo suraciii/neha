@@ -21,7 +21,7 @@ async fn running_with_public_pages() -> (tempfile::TempDir, Running) {
     options.workers = WorkerPlan::LocalOnly;
     options.database_plan = Some(DatabasePlan::Sqlite);
     options.delegated = None;
-    let running = neha_space::server::start_with_options_for_test(options, 0)
+    let running = neha_space::test_support::server::start_with_options_for_test(options, 0)
         .await
         .unwrap();
     (directory, running)

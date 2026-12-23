@@ -624,7 +624,7 @@ async fn audio_reservation_blocks_a_second_member_while_a_low_hint_call_is_in_fl
         deployment_flags: None,
         hosted_compute: None,
     });
-    let running = neha_space::server::start_with_options_for_test(options, 0)
+    let running = neha_space::test_support::server::start_with_options_for_test(options, 0)
         .await
         .unwrap();
     let (mut socket, token) = admin(&running, "").await;
@@ -1655,7 +1655,7 @@ async fn deployment_model_transcribes_calls_its_runtime_and_enforces_credit() {
         deployment_flags: None,
         hosted_compute: None,
     });
-    let running = neha_space::server::start_with_options_for_test(options, 0)
+    let running = neha_space::test_support::server::start_with_options_for_test(options, 0)
         .await
         .unwrap();
     let (mut socket, token) = admin(&running, "").await;
@@ -3060,7 +3060,7 @@ async fn delegated_tts_space(
         deployment_flags: None,
         hosted_compute: None,
     });
-    let running = neha_space::server::start_with_options_for_test(options, 0)
+    let running = neha_space::test_support::server::start_with_options_for_test(options, 0)
         .await
         .unwrap();
     let (socket, token) = admin(&running, "").await;

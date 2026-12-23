@@ -11,11 +11,13 @@ use std::time::Duration;
 use neha::id::Id;
 use neha::record::{Author, Event, EventKind, RunFinished, RunOrigin, RunQueued};
 use neha::time::Timestamp;
+use tokio::sync::broadcast;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::task::JoinHandle;
 
-use crate::server::SpaceServer;
+use crate::commands::plane::CommandPlane;
 use neha_bot::automation::{StandingOps, fire_command, latest_due_with};
+use neha_bot::run::RunDeps;
 use neha_record::state::{RunStatus, StandingWorkView, State};
 
 /// A gate the hosting open provides: true once the deployment stopped opening.
@@ -120,13 +122,13 @@ fn record_startup_wake(space: Option<Id>, bot: Id) {
 
 /// Returns the Space identifier a test hook keys on.
 #[cfg(feature = "test-support")]
-fn startup_space(server: &SpaceServer) -> Option<Id> {
-    server.space_id.parse().ok()
+fn startup_space(plane: &CommandPlane) -> Option<Id> {
+    plane.space_id.parse().ok()
 }
 
 /// Returns whether a startup scan or watcher must stop before acting.
-fn startup_stopped(server: &SpaceServer, halt: Option<&StartupHalt>) -> bool {
-    server.is_closed() || server.runs.draining() || halt.is_some_and(|halt| halt())
+fn startup_stopped(plane: &CommandPlane, halt: Option<&StartupHalt>) -> bool {
+    plane.is_closed() || plane.runs.draining() || halt.is_some_and(|halt| halt())
 }
 
 fn next_backoff(current: Duration) -> Duration {
@@ -303,8 +305,8 @@ fn has_standing_work_for_bot(state: &State, bot: Id) -> bool {
     state.standing_work.values().any(|work| work.bot == bot)
 }
 
-fn standing_work_present(server: &SpaceServer) -> Result<bool, String> {
-    let state = server.state.read().map_err(|_| "state lock".to_owned())?;
+fn standing_work_present(plane: &CommandPlane) -> Result<bool, String> {
+    let state = plane.state.read().map_err(|_| "state lock".to_owned())?;
     Ok(!state.standing_work.is_empty() || state.standing_active_count() > 0)
 }
 
@@ -314,7 +316,7 @@ fn standing_work_present(server: &SpaceServer) -> Result<bool, String> {
 /// failure path stays serialised with the tick it belongs to. `true` means the
 /// Space started stopping and the caller must return.
 async fn wait_after_failure(
-    server: &SpaceServer,
+    plane: &CommandPlane,
     stopping: &mut tokio::sync::broadcast::Receiver<()>,
     error: &str,
     message: &'static str,
@@ -325,13 +327,13 @@ async fn wait_after_failure(
     *backoff = next_backoff(*backoff);
     tracing::warn!(target: "neha::standing", event = "standing.failed", error_message = %error, "{}", message);
     let retry = Timestamp::from_microseconds(
-        server.expiry.clock().now().as_microseconds()
+        plane.expiry.clock().now().as_microseconds()
             + i64::try_from(backoff.as_micros()).unwrap_or(i64::MAX),
     )
     .unwrap_or(Timestamp::UNIX_EPOCH);
     tokio::select! {
         _ = stopping.recv() => true,
-        _ = server.expiry.clock().sleep_until(retry) => false,
+        _ = plane.expiry.clock().sleep_until(retry) => false,
     }
 }
 
@@ -359,8 +361,12 @@ fn settle_watcher_result(
 }
 
 /// Runs the startup scan and then the record-driven deadline watcher.
-pub(crate) async fn spawn(server: Arc<SpaceServer>) -> Result<JoinHandle<()>, String> {
-    spawn_with_halt(server, None).await
+pub(crate) async fn spawn(
+    plane: Arc<CommandPlane>,
+    deps: RunDeps,
+    stopping: broadcast::Receiver<()>,
+) -> Result<JoinHandle<()>, String> {
+    spawn_with_halt(plane, deps, stopping, None).await
 }
 
 /// Runs the startup scan behind a hosting stop gate, then the watcher.
@@ -368,25 +374,26 @@ pub(crate) async fn spawn(server: Arc<SpaceServer>) -> Result<JoinHandle<()>, St
 /// The scan re-checks the gate before firing or waking Standing Work: an open
 /// that a shutdown refuses must not start a Run pump on an unpublished runtime.
 pub(crate) async fn spawn_with_halt(
-    server: Arc<SpaceServer>,
+    plane: Arc<CommandPlane>,
+    deps: RunDeps,
+    mut stopping: broadcast::Receiver<()>,
     halt: Option<StartupHalt>,
 ) -> Result<JoinHandle<()>, String> {
-    if startup_stopped(&server, halt.as_ref()) {
+    if startup_stopped(&plane, halt.as_ref()) {
         return Ok(tokio::spawn(async {}));
     }
-    let mut events = server.events.subscribe();
-    let mut stopping = server.subscribe_stopping();
+    let mut events = plane.events.subscribe();
     let mut standing_runs = StandingRunTracker::new();
     {
         // The startup scan runs in the starting task; a spawn does not inherit
         // task-locals, so it enters its own command root here.
         crate::commands::command_root(async {
-            if startup_stopped(&server, halt.as_ref()) {
+            if startup_stopped(&plane, halt.as_ref()) {
                 return Ok::<(), String>(());
             }
-            let _decision = server.standing.lock.lock().await;
-            let ops = server.standing_ops();
-            tick_with_halt(&server, &ops, true, halt.as_ref(), &mut standing_runs)
+            let _decision = plane.standing.lock.lock().await;
+            let ops = plane.standing_ops();
+            tick_with_halt(&plane, &deps, &ops, true, halt.as_ref(), &mut standing_runs)
                 .await
                 .map_err(|error| error.to_string())?;
             Ok::<(), String>(())
@@ -394,33 +401,34 @@ pub(crate) async fn spawn_with_halt(
         .await?;
     }
     // A stop that began after the scan must not start the watcher either.
-    if startup_stopped(&server, halt.as_ref()) {
+    if startup_stopped(&plane, halt.as_ref()) {
         return Ok(tokio::spawn(async {}));
     }
     Ok(tokio::spawn(crate::commands::command_root(async move {
         let mut backoff = Duration::ZERO;
         let mut pending_check_recovery = false;
         loop {
-            if startup_stopped(&server, halt.as_ref()) {
+            if startup_stopped(&plane, halt.as_ref()) {
                 return;
             }
-            let now = server.expiry.clock().now();
+            let now = plane.expiry.clock().now();
             let next = if pending_check_recovery {
                 Some(now)
             } else {
-                next_wake(&server, now)
+                next_wake(&plane, now)
             };
-            let clock = server.expiry.clock();
+            let clock = plane.expiry.clock();
             tokio::select! {
                 _ = stopping.recv() => return,
                 result = events.recv() => match result {
                     Ok(event) => {
-                        if startup_stopped(&server, halt.as_ref()) {
+                        if startup_stopped(&plane, halt.as_ref()) {
                             return;
                         }
                         if let Err(error) = settle_watcher_result(
                             on_event(
-                                &server,
+                                &plane,
+                                &deps,
                                 &event,
                                 pending_check_recovery,
                                 halt.as_ref(),
@@ -432,7 +440,7 @@ pub(crate) async fn spawn_with_halt(
                             &mut backoff,
                             &mut pending_check_recovery,
                         ) && wait_after_failure(
-                            &server,
+                            &plane,
                             &mut stopping,
                             &error,
                             "cannot process Standing Work",
@@ -446,11 +454,12 @@ pub(crate) async fn spawn_with_halt(
                     }
                     Err(RecvError::Lagged(_)) => {
                         standing_runs.mark_lagged();
-                        let _decision = server.standing.lock.lock().await;
+                        let _decision = plane.standing.lock.lock().await;
                         if let Err(error) = settle_watcher_result(
                             tick_with_halt(
-                                &server,
-                                &server.standing_ops(),
+                                &plane,
+                                &deps,
+                                &plane.standing_ops(),
                                 true,
                                 halt.as_ref(),
                                 &mut standing_runs,
@@ -462,7 +471,7 @@ pub(crate) async fn spawn_with_halt(
                             &mut backoff,
                             &mut pending_check_recovery,
                         ) && wait_after_failure(
-                            &server,
+                            &plane,
                             &mut stopping,
                             &error,
                             "cannot scan Standing Work",
@@ -483,17 +492,18 @@ pub(crate) async fn spawn_with_halt(
                         std::future::pending::<()>().await;
                     }
                 } => {
-                    if startup_stopped(&server, halt.as_ref()) {
+                    if startup_stopped(&plane, halt.as_ref()) {
                         return;
                     }
-                    let _decision = server.standing.lock.lock().await;
-                    if startup_stopped(&server, halt.as_ref()) {
+                    let _decision = plane.standing.lock.lock().await;
+                    if startup_stopped(&plane, halt.as_ref()) {
                         return;
                     }
                     if let Err(error) = settle_watcher_result(
                         tick_with_halt(
-                            &server,
-                            &server.standing_ops(),
+                            &plane,
+                            &deps,
+                            &plane.standing_ops(),
                             true,
                             halt.as_ref(),
                             &mut standing_runs,
@@ -505,7 +515,7 @@ pub(crate) async fn spawn_with_halt(
                         &mut backoff,
                         &mut pending_check_recovery,
                     ) && wait_after_failure(
-                        &server,
+                        &plane,
                         &mut stopping,
                         &error,
                         "cannot fire Standing Work",
@@ -523,7 +533,8 @@ pub(crate) async fn spawn_with_halt(
 }
 
 async fn on_event(
-    server: &Arc<SpaceServer>,
+    plane: &Arc<CommandPlane>,
+    deps: &RunDeps,
     event: &Event,
     recover_checks: bool,
     halt: Option<&StartupHalt>,
@@ -541,7 +552,7 @@ async fn on_event(
                     standing_runs.record_queued(queued.run);
                     // No Standing lock is held here, and the wake reads Hot
                     // state without SQL.
-                    server.runs.enqueue_deps(&server.run_deps(), queued.bot);
+                    plane.runs.enqueue_deps(deps, queued.bot);
                 }
             }
             // A payload this version cannot read might belong to Standing
@@ -559,7 +570,7 @@ async fn on_event(
         let tracked = standing_runs.finish(payload.run);
         let bot = event_bot(event);
         let (queued, work_for_bot) = {
-            let state = server.state.read().map_err(|_| "state lock".to_owned())?;
+            let state = plane.state.read().map_err(|_| "state lock".to_owned())?;
             (
                 bot.is_some_and(|bot| has_queued_standing_run(&state, bot)),
                 bot.is_some_and(|bot| has_standing_work_for_bot(&state, bot)),
@@ -573,7 +584,7 @@ async fn on_event(
                 // A lagged broadcast may have dropped the RunQueued event. A
                 // Bot that still owns Standing Work gets one authoritative
                 // record read before an ordinary finish is ignored.
-                let run = server
+                let run = plane
                     .store
                     .reader()
                     .run_by_id(payload.run)
@@ -593,20 +604,21 @@ async fn on_event(
 
     // An idle watcher pays one read lock and no SQL: with no Automation and
     // no Standing Work Run there is nothing to scan, pause, or wake.
-    if !recover_checks && !standing_runs.needs_resync && !standing_work_present(server)? {
+    if !recover_checks && !standing_runs.needs_resync && !standing_work_present(plane)? {
         return Ok(EventAction::Ignored);
     }
 
-    let _decision = server.standing.lock.lock().await;
-    if startup_stopped(server, halt) {
+    let _decision = plane.standing.lock.lock().await;
+    if startup_stopped(plane, halt) {
         return Ok(EventAction::Ignored);
     }
-    let ops = server.standing_ops();
+    let ops = plane.standing_ops();
     if handle_finished && let Some(finished) = finished.as_ref() {
-        handle_run_finished(server, &ops, finished).await?;
+        handle_run_finished(plane, &ops, finished).await?;
     }
     tick_with_halt(
-        server,
+        plane,
+        deps,
         &ops,
         recover_checks || standing_runs.needs_resync,
         halt,
@@ -618,11 +630,11 @@ async fn on_event(
 
 /// Settles the Standing Work side of a finished Standing Work Run.
 async fn handle_run_finished(
-    server: &Arc<SpaceServer>,
+    plane: &Arc<CommandPlane>,
     ops: &StandingOps<'_>,
     finished: &RunFinished,
 ) -> Result<(), String> {
-    let hot_run = server
+    let hot_run = plane
         .state
         .read()
         .map_err(|_| "state lock".to_owned())?
@@ -631,7 +643,7 @@ async fn handle_run_finished(
         .cloned();
     let run = match hot_run {
         Some(run) => Some(run),
-        None => server
+        None => plane
             .store
             .reader()
             .run_by_id(finished.run)
@@ -655,13 +667,14 @@ async fn handle_run_finished(
 }
 
 async fn tick_with_halt(
-    server: &Arc<SpaceServer>,
+    plane: &Arc<CommandPlane>,
+    deps: &RunDeps,
     ops: &StandingOps<'_>,
     recover_checks: bool,
     halt: Option<&StartupHalt>,
     standing_runs: &mut StandingRunTracker,
 ) -> Result<(), String> {
-    if startup_stopped(server, halt) {
+    if startup_stopped(plane, halt) {
         return Ok(());
     }
     // One active-Run read serves both the stale scan and the wake pass.
@@ -673,7 +686,7 @@ async fn tick_with_halt(
     ops.scan_stale_with_ids(&active_ids)
         .await
         .map_err(|error| error.to_string())?;
-    let work_ids: Vec<Id> = server
+    let work_ids: Vec<Id> = plane
         .state
         .read()
         .map_err(|_| "state lock".to_owned())?
@@ -682,16 +695,16 @@ async fn tick_with_halt(
         .copied()
         .collect();
     for work in work_ids {
-        if startup_stopped(server, halt) {
+        if startup_stopped(plane, halt) {
             return Ok(());
         }
         ops.maybe_auto_pause(work)
             .await
             .map_err(|error| error.to_string())?;
     }
-    let now = server.expiry.clock().now();
+    let now = plane.expiry.clock().now();
     let candidate_works: Vec<(StandingWorkView, Timestamp)> = {
-        let state = server.state.read().map_err(|_| "state lock".to_owned())?;
+        let state = plane.state.read().map_err(|_| "state lock".to_owned())?;
         if state.standing_work_paused {
             // A global pause writes no skipped firing; resume recalculates
             // every next_due from that instant.
@@ -709,7 +722,7 @@ async fn tick_with_halt(
         }
     };
     let mut due = Vec::new();
-    let reader = server.store.reader();
+    let reader = plane.store.reader();
     for (work, first) in candidate_works {
         let handled = reader
             .standing_handled_occurrences(work.work, first, Some(now))
@@ -720,12 +733,12 @@ async fn tick_with_halt(
         }
     }
     for (work, at) in due {
-        if startup_stopped(server, halt) {
+        if startup_stopped(plane, halt) {
             return Ok(());
         }
         // A Space that paused every Automation after the due scan must not
         // record a skipped firing.
-        if server
+        if plane
             .state
             .read()
             .map_err(|_| "state lock".to_owned())?
@@ -746,7 +759,7 @@ async fn tick_with_halt(
             .await
             .map_err(|error| error.to_string())?;
         for check in checks {
-            if startup_stopped(server, halt) {
+            if startup_stopped(plane, halt) {
                 return Ok(());
             }
             ops.complete_check(check)
@@ -754,7 +767,7 @@ async fn tick_with_halt(
                 .map_err(|error| error.to_string())?;
         }
     }
-    wake_standing_bots(server, halt).await?;
+    wake_standing_bots(plane, deps, halt).await?;
     // The tick is complete: a later successful settle may mark the tracker
     // reliable once the broadcast backlog is drained.
     standing_runs.mark_resynced();
@@ -762,10 +775,11 @@ async fn tick_with_halt(
 }
 
 async fn wake_standing_bots(
-    server: &Arc<SpaceServer>,
+    plane: &Arc<CommandPlane>,
+    deps: &RunDeps,
     halt: Option<&StartupHalt>,
 ) -> Result<(), String> {
-    if startup_stopped(server, halt) {
+    if startup_stopped(plane, halt) {
         return Ok(());
     }
     // Read queued Standing Work Runs from Hot state after the fire pass, so a
@@ -773,7 +787,7 @@ async fn wake_standing_bots(
     // active Run IDs once for the stale scan; this keeps the wake pass at zero
     // extra SQL.
     let bots: Vec<Id> = {
-        let state = server.state.read().map_err(|_| "state lock".to_owned())?;
+        let state = plane.state.read().map_err(|_| "state lock".to_owned())?;
         let mut bots: Vec<Id> = state
             .runs
             .values()
@@ -785,26 +799,26 @@ async fn wake_standing_bots(
         bots
     };
     for bot in bots {
-        if startup_stopped(server, halt) {
+        if startup_stopped(plane, halt) {
             return Ok(());
         }
-        server.runs.enqueue_deps(&server.run_deps(), bot);
+        plane.runs.enqueue_deps(deps, bot);
         #[cfg(feature = "test-support")]
-        record_startup_wake(startup_space(server), bot);
+        record_startup_wake(startup_space(plane), bot);
     }
     #[cfg(feature = "test-support")]
-    for bot in take_forced_startup_wakes(startup_space(server)) {
-        pause_startup_wake(startup_space(server)).await;
-        if startup_stopped(server, halt) {
+    for bot in take_forced_startup_wakes(startup_space(plane)) {
+        pause_startup_wake(startup_space(plane)).await;
+        if startup_stopped(plane, halt) {
             return Ok(());
         }
-        record_startup_wake(startup_space(server), bot);
+        record_startup_wake(startup_space(plane), bot);
     }
     Ok(())
 }
 
-fn next_wake(server: &SpaceServer, now: Timestamp) -> Option<Timestamp> {
-    if let Ok(state) = server.state.read()
+fn next_wake(plane: &CommandPlane, now: Timestamp) -> Option<Timestamp> {
+    if let Ok(state) = plane.state.read()
         && state.standing_work_paused
     {
         // While every Automation is paused, overdue schedules wait for the
@@ -817,29 +831,13 @@ fn next_wake(server: &SpaceServer, now: Timestamp) -> Option<Timestamp> {
             .filter(|stale| *stale > now)
             .min();
     }
-    server.store.next_standing_wake(now).ok().flatten()
-}
-
-impl SpaceServer {
-    /// Builds the shared Standing Work operation seam.
-    pub(crate) fn standing_ops(&self) -> StandingOps<'_> {
-        StandingOps {
-            store: &self.store,
-            state: &self.state,
-            events: &self.events,
-            runs: &self.runs,
-            links: self.links.as_ref(),
-            expiry: &self.expiry,
-            control: &self.standing,
-            server: Some(self.plane.as_ref()),
-            quota: Some(self.plane.as_ref()),
-        }
-    }
+    plane.store.next_standing_wake(now).ok().flatten()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::server::SpaceServer;
     use neha::record::EventDraft;
     use neha_record_sql::store::AppendRequest;
 
@@ -1206,9 +1204,16 @@ mod tests {
             7,
         );
         assert_eq!(
-            on_event(&server, &standing, false, None, &mut tracker)
-                .await
-                .unwrap(),
+            on_event(
+                &server.plane,
+                &server.run_deps(),
+                &standing,
+                false,
+                None,
+                &mut tracker
+            )
+            .await
+            .unwrap(),
             EventAction::Ignored
         );
         assert!(tracker.finish(run_a));
@@ -1226,9 +1231,16 @@ mod tests {
             8,
         );
         assert_eq!(
-            on_event(&server, &ordinary, false, None, &mut tracker)
-                .await
-                .unwrap(),
+            on_event(
+                &server.plane,
+                &server.run_deps(),
+                &ordinary,
+                false,
+                None,
+                &mut tracker
+            )
+            .await
+            .unwrap(),
             EventAction::Ignored
         );
         assert!(!tracker.finish(run_b));
@@ -1254,9 +1266,16 @@ mod tests {
             serde_json::json!({"run": "not-an-id"}),
             1,
         );
-        let action = on_event(&server, &malformed, false, None, &mut tracker)
-            .await
-            .unwrap();
+        let action = on_event(
+            &server.plane,
+            &server.run_deps(),
+            &malformed,
+            false,
+            None,
+            &mut tracker,
+        )
+        .await
+        .unwrap();
         assert_eq!(action, EventAction::Ignored);
 
         let mut backoff = Duration::ZERO;
@@ -1426,9 +1445,16 @@ mod tests {
                 serde_json::json!({})
             };
             let event = event(kind, Author::User(Id::new()), None, data, index + 1);
-            let action = on_event(&server, &event, pending_check_recovery, None, &mut tracker)
-                .await
-                .unwrap();
+            let action = on_event(
+                &server.plane,
+                &server.run_deps(),
+                &event,
+                pending_check_recovery,
+                None,
+                &mut tracker,
+            )
+            .await
+            .unwrap();
             let before = backoff;
             settle_watcher_result(
                 Ok(action),

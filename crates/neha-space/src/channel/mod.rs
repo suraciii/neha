@@ -22,6 +22,27 @@ pub use service::{ChannelConnection, ChannelStatus, Channels, DeliveredCard, Del
 
 use neha::id::Id;
 
+/// Collapses whitespace in one Card or summary line.
+pub(crate) fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Truncates one collapsed field to `limit` characters.
+pub(crate) fn truncate_chars(text: &str, limit: usize) -> String {
+    text.chars().take(limit).collect()
+}
+
+/// Returns one collapsed field capped at `limit` characters, or `None` when
+/// the field is empty.
+pub(crate) fn short_field(text: &str, limit: usize) -> Option<String> {
+    let collapsed = one_line(text);
+    if collapsed.is_empty() {
+        None
+    } else {
+        Some(truncate_chars(&collapsed, limit))
+    }
+}
+
 pub use neha_record::channel::{TELEGRAM, WEIXIN, secret_name, secret_name_for};
 
 /// The default synchronous mode: deliver what needs a phone and stay quiet

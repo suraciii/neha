@@ -1,10 +1,10 @@
-//! Space startup, listener lifecycle, observability, and crash recovery.
+//! Space open, startup recovery, observability, and crash recovery.
 //!
-//! The module keeps the listener and recovery order in one place; the server
-//! root owns the shared types and public entry-point re-exports.
+//! The module keeps the open and recovery order in one place; the server root
+//! owns the shared types, and `space::start` owns listener binding and the
+//! public start entry points.
 
 use std::collections::HashMap;
-use std::net::ToSocketAddrs;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -24,6 +24,7 @@ use axum::{Json, Router};
 use bytes::Bytes;
 use neha::error::ErrorCode;
 use neha::id::Id;
+use neha::seq::Seq;
 use serde_json::json;
 use subtle::ConstantTimeEq as _;
 use tokio::sync::OwnedSemaphorePermit;
@@ -646,7 +647,7 @@ impl SpaceServer {
     }
 
     /// The one constructor every open path goes through.
-    async fn open_with(options: SpaceOptions) -> Result<Self, ServerError> {
+    pub(crate) async fn open_with(options: SpaceOptions) -> Result<Self, ServerError> {
         let SpaceOptions {
             mut home,
             ui,
@@ -713,7 +714,7 @@ impl SpaceServer {
                     Arc::new(super::auth::UnavailableSessionAuthority);
                 #[cfg(not(any(test, feature = "test-support")))]
                 let directory: Arc<dyn super::SpaceDirectory> =
-                    Arc::new(super::directory::UnavailableSpaceDirectory);
+                    Arc::new(crate::seam::UnavailableSpaceDirectory);
                 (
                     authority, directory, None, policy, None, None, None, None, None, None, None,
                     None, None,
@@ -1729,32 +1730,32 @@ impl SpaceServer {
             .route("/api/me", get(me))
             .route(
                 "/api/me/locale",
-                axum::routing::put(crate::commands::channel_api::set_my_locale),
+                axum::routing::put(crate::server::channel_api::set_my_locale),
             )
             .route("/api/diagnostics", get(diagnostics))
             .route("/api/logout", post(logout))
             .route("/api/push", get(push_status))
-            .route("/api/channels", get(crate::commands::channel_api::list))
+            .route("/api/channels", get(crate::server::channel_api::list))
             .route(
                 "/api/channels/weixin/auth/start",
-                post(crate::commands::channel_api::auth_start),
+                post(crate::server::channel_api::auth_start),
             )
             .route(
                 "/api/channels/weixin/auth/{auth}",
-                get(crate::commands::channel_api::auth_poll),
+                get(crate::server::channel_api::auth_poll),
             )
             .route(
                 "/api/channels/telegram/auth/start",
-                post(crate::commands::channel_api::telegram_auth_start),
+                post(crate::server::channel_api::telegram_auth_start),
             )
             .route(
                 "/api/channels/telegram/auth/{auth}",
-                get(crate::commands::channel_api::telegram_auth_poll),
+                get(crate::server::channel_api::telegram_auth_poll),
             )
             .route(
                 "/api/channels/{kind}",
-                patch(crate::commands::channel_api::patch)
-                    .delete(crate::commands::channel_api::disconnect),
+                patch(crate::server::channel_api::patch)
+                    .delete(crate::server::channel_api::disconnect),
             )
             .route(
                 "/api/push/subscriptions",
@@ -2322,374 +2323,75 @@ async fn wake_space(
     StatusCode::NO_CONTENT.into_response()
 }
 
-/// Binds a home on loopback and starts serving it.
-pub async fn start(home: Home, port: u16) -> Result<Running, ServerError> {
-    let mut options = SpaceOptions::from_env(home)?;
-    options.public_url = public_url_from_env()?;
-    start_with_options(options, port).await
-}
-
-/// Binds a home on loopback and starts serving it with a browser client.
-pub async fn start_with_ui(
-    home: Home,
-    port: u16,
-    ui: Option<PathBuf>,
-) -> Result<Running, ServerError> {
-    start_with_ui_public(home, port, ui, public_url_from_env()?).await
-}
-
-/// Starts a UI-serving Space with an explicit public origin.
-///
-/// The origin is a full `https://` origin. `--domain` builds one from a host;
-/// tests pass an origin directly.
-pub async fn start_with_ui_public(
-    home: Home,
-    port: u16,
-    ui: Option<PathBuf>,
-    public_url: Option<String>,
-) -> Result<Running, ServerError> {
-    let mut options = SpaceOptions::from_env(home)?;
-    options.ui = ui;
-    options.public_url = normalize_public_url(public_url)?;
-    start_with_options(options, port).await
-}
-
-/// Binds a home on loopback and starts serving it with a tool time limit.
-pub async fn start_with_tool_timeout(
-    home: Home,
-    port: u16,
-    tool_timeout: Duration,
-) -> Result<Running, ServerError> {
-    let mut options = SpaceOptions::from_env(home)?;
-    options.tool_timeout = tool_timeout;
-    options.public_url = public_url_from_env()?;
-    start_with_options(options, port).await
-}
-
-/// Starts one Space from its already-parsed options, binding its listener first.
-pub(super) async fn start_with_options(
-    mut options: SpaceOptions,
-    port: u16,
-) -> Result<Running, ServerError> {
-    options.public_url = normalize_public_url(options.public_url)?;
-    let (listener, addr) = bind_startup_listener(port, options.public_url.as_deref()).await?;
-    start_bound(options, listener, addr).await
-}
-
-/// Starts a Space with an explicit worker configuration, for tests.
-#[cfg(any(test, feature = "test-support"))]
-pub async fn start_with_worker_config(
-    home: Home,
-    port: u16,
-    worker_config: Option<crate::workers::WorkerConfig>,
-) -> Result<Running, ServerError> {
-    let mut options = SpaceOptions::from_env(home)?;
-    options.public_url = public_url_from_env()?;
-    options.workers = WorkerPlan::from_parts(worker_config, false);
-    start_with_options(options, port).await
-}
-
-/// Starts one Space from explicit options in an integration test.
-#[cfg(any(test, feature = "test-support"))]
-pub async fn start_with_options_for_test(
-    options: SpaceOptions,
-    port: u16,
-) -> Result<Running, ServerError> {
-    start_with_options(options, port).await
-}
-
-/// Starts a test Space with an explicit clock for unattended expiry.
-#[cfg(any(test, feature = "test-support"))]
-pub async fn start_with_clock(
-    home: Home,
-    port: u16,
-    clock: Arc<dyn neha_record::clock::Clock>,
-) -> Result<Running, ServerError> {
-    let mut options = SpaceOptions::from_env(home)?;
-    options.public_url = None;
-    options.workers = WorkerPlan::LocalOnly;
-    options.clock = clock;
-    options.presence_clock = Box::new(crate::presence::SystemClock);
-    start_with_options(options, port).await
-}
-
-/// Starts a Local test Space with one external HTTPS origin.
-#[cfg(any(test, feature = "test-support"))]
-pub async fn start_with_external_origin(
-    home: Home,
-    port: u16,
-    external_origin: &str,
-) -> Result<Running, ServerError> {
-    let mut options = SpaceOptions::from_env(home)?;
-    options.public_url = None;
-    options.external_origin = normalize_public_url(Some(external_origin.to_owned()))?;
-    options.workers = WorkerPlan::LocalOnly;
-    start_with_options(options, port).await
-}
-
-/// Validates the startup configuration and binds its listener.
-///
-/// Resolve the configuration in one place before the caller opens its home.
-/// A hostname is resolved once here and every address is checked; the bound
-/// address is checked again so a wildcard listener cannot pass by name. This
-/// is the production entry, so it also reads the deployment's worker
-/// configuration.
-pub async fn prepare_start(port: u16, public_url: Option<String>) -> Result<Startup, ServerError> {
-    let workers = WorkerPlan::from_parts(
-        crate::workers::WorkerConfig::from_env()
-            .map_err(|error| ServerError::Config(crate::config::ConfigError::Invalid(error)))?,
-        crate::workers::workers_disabled_from_env(),
-    );
-    prepare_start_with(port, public_url, workers).await
-}
-
-pub(super) async fn prepare_start_with(
-    port: u16,
-    public_url: Option<String>,
-    workers: WorkerPlan,
-) -> Result<Startup, ServerError> {
-    let public_url = normalize_public_url(public_url)?;
-    let deployment = DeploymentMode::from_env()?;
-    let proxy = ProxyConfig::from_env(deployment).map_err(ServerError::TrustedProxies)?;
-    let kek = if deployment == DeploymentMode::Local {
-        None
-    } else {
-        neha_crypto::kek::from_env().map_err(crate::secrets::SecretsError::from)?
-    };
-    let containerized = crate::config::containerized_space();
-    let database_plan = crate::config::DatabasePlan::from_env(deployment)?;
-    let (listener, addr) = bind_startup_listener(port, public_url.as_deref()).await?;
-
-    Ok(Startup {
-        listener,
-        addr,
-        public_url,
-        proxy,
-        workers,
-        kek,
-        containerized,
-        database_plan,
-    })
-}
-
-/// Resolves `NEHA_BIND`, validates TLS-proxy rules, and binds the TCP listener.
-async fn bind_startup_listener(
-    port: u16,
-    public_url: Option<&str>,
-) -> Result<(TcpListener, SocketAddr), ServerError> {
-    // A containerized Space listens on its private network so Caddy and its
-    // workers can reach it; a Local Space keeps the loopback default. A
-    // listener beyond this machine needs the TLS proxy its public origin names.
-    let bind = std::env::var("NEHA_BIND").unwrap_or_else(|_| "127.0.0.1".to_owned());
-    let addresses = (bind.as_str(), port)
-        .to_socket_addrs()
-        .map_err(ServerError::Io)?
-        .collect::<Vec<_>>();
-    if addresses.is_empty() {
-        return Err(ServerError::Io(std::io::Error::new(
-            std::io::ErrorKind::AddrNotAvailable,
-            format!("{bind}:{port} resolves to no address"),
-        )));
-    }
-    for address in &addresses {
-        refuse_unencrypted_listener(*address, public_url)?;
-    }
-    let mut last_error = None;
-    let mut listener = None;
-    for address in addresses {
-        match TcpListener::bind(address).await {
-            Ok(bound) => {
-                listener = Some(bound);
-                break;
+impl SpaceServer {
+    /// Validates the browser client, records the browser authority, recovers
+    /// interrupted Runs, reconciles pairings and orphan Computer tokens, and
+    /// issues the local start ticket before the listener serves traffic.
+    ///
+    /// Returns the Record cursor captured before recovery and the path of the
+    /// local start ticket, when one was written.
+    pub(crate) async fn prepare_for_running(
+        &self,
+        addr: SocketAddr,
+    ) -> Result<(Seq, Option<PathBuf>), ServerError> {
+        let home_root = self.home.root();
+        let ticket_path = ticket::path(&self.home);
+        let ticket_configuration = ticket::configuration_directory(&self.home);
+        validate_client_directory(self, home_root, ticket_configuration.as_deref()).await?;
+        let browser_authority = match &self.public_url {
+            Some(public) => public.strip_prefix("https://").unwrap_or(public).to_owned(),
+            None => format!("{}:{}", self.browser_host, addr.port()),
+        };
+        *self
+            .browser_authority
+            .lock()
+            .expect("browser authority lock") = Some(browser_authority);
+        if let Ok(mut runtime) = self.runtime.lock() {
+            runtime.url = Some(format!("http://{addr}"));
+        }
+        // Capture the cursor before recovery. A run that recovery fails during
+        // startup is a RunFinished and belongs to this start's notification stream.
+        let push_cursor = self.store.last_seq().await.map_err(ServerError::Store)?;
+        recover_interrupted(&self.plane).await?;
+        reconcile_pairings(self).await?;
+        // The record is the truth about Computers: a token whose Computer the
+        // replay does not hold is an orphan from a crash between a pairing's token
+        // write and its append, and must not authenticate anything.
+        let recorded: Vec<Id> = self
+            .state
+            .read()
+            .map_err(|_| {
+                ServerError::Store(StoreError::Corrupt("the Space state is locked".to_owned()))
+            })?
+            .computers
+            .keys()
+            .copied()
+            .collect();
+        self.identity
+            .forget_unrecorded_computer_tokens(&recorded)
+            .await?;
+        // A local ticket binds one start of the Space: the previous start's
+        // tickets are void before this one issues its own for the Admin.
+        ticket::clear(&self.identity).await?;
+        // The standard configuration directory is the only place the file lives.
+        // A Space clears and writes only its own `spaces/<home-key>` folder, so
+        // starting one Space never removes another Space's waiting ticket. When
+        // neither XDG_CONFIG_HOME nor HOME names a directory no file ticket is
+        // issued; a pairing takes its ticket from the signed-in CLI instead.
+        if let Some(path) = &ticket_path {
+            ticket::remove_file(path).await?;
+        }
+        let start_ticket = match (self.identity.owner_account().await?, ticket_path) {
+            (Some(admin), Some(path)) => {
+                let url = format!("http://{addr}");
+                let start = ticket::issue_for_start(&self.identity, &path, admin.id, &url).await?;
+                *self.start_ticket.lock().expect("start ticket lock") = Some(start.clone());
+                Some(start)
             }
-            Err(error) => last_error = Some(error),
-        }
+            (Some(_), None) | (None, _) => None,
+        };
+        Ok((push_cursor, start_ticket.map(|start| start.path)))
     }
-    let listener = listener.ok_or_else(|| {
-        ServerError::Io(last_error.unwrap_or_else(|| {
-            std::io::Error::new(std::io::ErrorKind::AddrNotAvailable, "no address to bind")
-        }))
-    })?;
-    let addr = listener.local_addr()?;
-    refuse_unencrypted_listener(addr, public_url)?;
-    Ok((listener, addr))
-}
-
-/// Starts a UI-serving Space from a prepared start without re-reading
-/// deployment environment variables.
-pub async fn start_with_ui_prepared(
-    home: Home,
-    ui: Option<PathBuf>,
-    startup: Startup,
-) -> Result<Running, ServerError> {
-    let Startup {
-        listener,
-        addr,
-        public_url,
-        proxy,
-        workers,
-        kek,
-        containerized,
-        database_plan,
-    } = startup;
-    let options = SpaceOptions {
-        home,
-        ui,
-        tool_timeout: neha_computer::local::DEFAULT_TIMEOUT,
-        public_url,
-        external_origin: None,
-        workers,
-        proxy,
-        kek,
-        containerized,
-        database_plan: Some(database_plan),
-        clock: Arc::new(neha_record::clock::SystemClock),
-        presence_clock: Box::new(crate::presence::SystemClock),
-        delegated: None,
-    };
-    start_bound(options, listener, addr).await
-}
-
-/// Starts one Space against an already-bound listener.
-async fn start_bound(
-    options: SpaceOptions,
-    listener: TcpListener,
-    addr: SocketAddr,
-) -> Result<Running, ServerError> {
-    let SpaceOptions {
-        home,
-        ui,
-        tool_timeout,
-        public_url,
-        external_origin,
-        workers,
-        proxy,
-        kek,
-        containerized,
-        database_plan,
-        clock,
-        presence_clock,
-        delegated,
-    } = options;
-    neha_telemetry::diagnostics::install_propagator();
-    let _ = crate::metrics::install();
-    if let Some(reason) = crate::metrics::token_problem() {
-        tracing::warn!(
-            target: "neha::metrics",
-            event = "metrics.disabled",
-            reason,
-            "NEHA_METRICS_TOKEN is invalid, so the metrics endpoint stays closed"
-        );
-    }
-    let ui_enabled = ui.is_some();
-    if let Some(dir) = &ui
-        && !dir.join("index.html").is_file()
-    {
-        return Err(ServerError::Ui(dir.clone()));
-    }
-    let home_root = home.root().to_path_buf();
-    let ticket_path = ticket::path(&home);
-    let ticket_configuration = ticket::configuration_directory(&home);
-    let server = SpaceServer::open_with(SpaceOptions {
-        home,
-        ui,
-        tool_timeout,
-        public_url,
-        external_origin,
-        workers,
-        proxy,
-        kek,
-        containerized,
-        database_plan,
-        clock,
-        presence_clock,
-        delegated,
-    })
-    .await?;
-    let server = Arc::new(server);
-    validate_client_directory(&server, &home_root, ticket_configuration.as_deref()).await?;
-    let browser_authority = match &server.public_url {
-        Some(public) => public.strip_prefix("https://").unwrap_or(public).to_owned(),
-        None => format!("{}:{}", server.browser_host, addr.port()),
-    };
-    *server
-        .browser_authority
-        .lock()
-        .expect("browser authority lock") = Some(browser_authority);
-    if let Ok(mut runtime) = server.runtime.lock() {
-        runtime.url = Some(format!("http://{addr}"));
-    }
-    // Capture the cursor before recovery. A run that recovery fails during
-    // startup is a RunFinished and belongs to this start's notification stream.
-    let push_cursor = server.store.last_seq().await.map_err(ServerError::Store)?;
-    recover_interrupted(&server.plane).await?;
-    reconcile_pairings(&server).await?;
-    // The record is the truth about Computers: a token whose Computer the
-    // replay does not hold is an orphan from a crash between a pairing's token
-    // write and its append, and must not authenticate anything.
-    let recorded: Vec<Id> = server
-        .state
-        .read()
-        .map_err(|_| {
-            ServerError::Store(StoreError::Corrupt("the Space state is locked".to_owned()))
-        })?
-        .computers
-        .keys()
-        .copied()
-        .collect();
-    server
-        .identity
-        .forget_unrecorded_computer_tokens(&recorded)
-        .await?;
-    // A local ticket binds one start of the Space: the previous start's
-    // tickets are void before this one issues its own for the Admin.
-    ticket::clear(&server.identity).await?;
-    // The standard configuration directory is the only place the file lives.
-    // A Space clears and writes only its own `spaces/<home-key>` folder, so
-    // starting one Space never removes another Space's waiting ticket. When
-    // neither XDG_CONFIG_HOME nor HOME names a directory no file ticket is
-    // issued; a pairing takes its ticket from the signed-in CLI instead.
-    if let Some(path) = &ticket_path {
-        ticket::remove_file(path).await?;
-    }
-    let start_ticket = match (server.identity.owner_account().await?, ticket_path) {
-        (Some(admin), Some(path)) => {
-            let url = format!("http://{addr}");
-            let start = ticket::issue_for_start(&server.identity, &path, admin.id, &url).await?;
-            *server.start_ticket.lock().expect("start ticket lock") = Some(start.clone());
-            Some(start)
-        }
-        (Some(_), None) | (None, _) => None,
-    };
-    let router = server.router();
-    let storage = server.storage.clone();
-    let running = Running::spawn(
-        server,
-        listener,
-        addr,
-        router,
-        push_cursor,
-        start_ticket.map(|start| start.path),
-        storage,
-        home_root,
-    )
-    .await?;
-
-    tracing::info!(
-        target: "neha::space",
-        event = "space.start",
-        version = env!("CARGO_PKG_VERSION"),
-        schema_version = neha_record_sql::schema::build_schema_version(),
-        protocol_version = neha::surface::PROTOCOL_VERSION,
-        addr = %addr,
-        public_origin = running.server.public_url.as_deref().unwrap_or(""),
-        storage_kind = storage_kind(running.storage()),
-        worker_mode = running.server.worker_runtime.is_some(),
-        ui = ui_enabled,
-        "the Space is serving"
-    );
-
-    Ok(running)
 }
 
 async fn validate_client_directory(
@@ -3174,7 +2876,7 @@ async fn reconcile_identity(
 ///   and the machine keeps polling pending;
 /// - the record has the Computer but the claim is not finished: write the
 ///   token, so the machine becomes approved and can authenticate.
-async fn reconcile_pairings(server: &Arc<SpaceServer>) -> Result<(), ServerError> {
+async fn reconcile_pairings(server: &SpaceServer) -> Result<(), ServerError> {
     for claim in server.identity.pairing_claims().await? {
         let recorded = {
             let state = server.state.read().map_err(|_| {
@@ -4179,7 +3881,7 @@ mod workspace_archive_start_tests {
         let home = crate::home::Home::open(directory.path()).unwrap();
         let clock = Arc::new(neha_record::clock::ManualClock::default());
         clock.pause();
-        let running = crate::server::start_with_clock(
+        let running = crate::space::start::start_with_clock(
             home,
             0,
             Arc::clone(&clock) as Arc<dyn neha_record::clock::Clock>,

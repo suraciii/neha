@@ -33,7 +33,7 @@ use neha::time::Timestamp;
 use serde_json::json;
 
 use crate::assist_llm::{AssistKind, AssistPrompt};
-use crate::commands::channel_outbound::short_field;
+use crate::channel::short_field;
 use crate::commands::responses::{
     ApprovalCard, ApprovalCardFull, ApprovalScopeDisplay, AttentionConversationKind, AttentionItem,
     AttentionKind, AttentionListResult, BoardTaskOutcome, DigestAckResult, DigestSnapshotResult,

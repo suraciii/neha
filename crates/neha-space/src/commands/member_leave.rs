@@ -1,6 +1,7 @@
 //! Trusted disposal of the local resources a delegated Member leaves behind.
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use neha::id::Id;
 use neha::record::{
@@ -10,9 +11,10 @@ use neha::record::{
 use neha::time::Timestamp;
 use serde_json::json;
 
+use crate::commands::plane::CommandPlane;
 use crate::error::{ApiError, identity_error};
 use crate::identity::Account;
-use crate::server::SpaceServer;
+use neha_bot::run::RunDeps;
 use neha_record::state::HasGrants;
 
 use super::{
@@ -175,11 +177,12 @@ async fn pause_page_transfer(account: Id) {
 /// resource it removes; the final `UserRemoved` event transfers Pages and
 /// Groups according to the Space contract.
 pub(crate) async fn remove(
-    server: &SpaceServer,
+    plane: &CommandPlane,
+    run_deps: &Arc<RunDeps>,
     subject: &str,
     generation: i64,
 ) -> Result<(), ApiError> {
-    let Some(account) = server
+    let Some(account) = plane
         .identity
         .delegated_account(crate::seam::DELEGATED_ISSUER, subject)
         .await
@@ -187,26 +190,29 @@ pub(crate) async fn remove(
     else {
         return Ok(());
     };
-    remove_account(server, &account, generation).await
+    remove_account(plane, run_deps, &account, generation).await
 }
 
 pub(crate) async fn remove_account(
-    server: &SpaceServer,
+    plane: &CommandPlane,
+    run_deps: &Arc<RunDeps>,
     account: &Account,
     generation: i64,
 ) -> Result<(), ApiError> {
     // Departure cleanup reaches here from a hosting background task as well
     // as from an HTTP request; a spawn does not inherit task-locals, so the
     // disposal enters its own command root.
-    crate::commands::command_root(remove_account_inner(server, account, generation)).await
+    crate::commands::command_root(remove_account_inner(plane, run_deps, account, generation)).await
 }
 
 async fn remove_account_inner(
-    server: &SpaceServer,
+    plane: &CommandPlane,
+    run_deps: &Arc<RunDeps>,
     account: &Account,
     generation: i64,
 ) -> Result<(), ApiError> {
-    let context = server.command_context();
+    let mut context = plane.context(Id::new());
+    context.run_wake = Some(Arc::clone(run_deps));
     let exists = context
         .state
         .read()
@@ -285,7 +291,7 @@ async fn remove_account_inner(
         )
         .await?;
         for bot in outcome.queued {
-            server.runs.enqueue_deps(&server.run_deps(), bot);
+            plane.runs.enqueue_deps(run_deps, bot);
         }
     }
 
@@ -393,7 +399,7 @@ async fn remove_account_inner(
         )
         .await?;
         for bot in outcome.queued {
-            server.runs.enqueue_deps(&server.run_deps(), bot);
+            plane.runs.enqueue_deps(run_deps, bot);
         }
     }
 
@@ -594,9 +600,11 @@ async fn remove_account_inner(
     drop(_groups);
     drop(_decisions);
     drop(_roles);
-    server.channels.forget_user_locale(account.id).await;
+    if let Some(channels) = &plane.channels {
+        channels.forget_user_locale(account.id).await;
+    }
     for bot in schedule_stopped_work(&context, stopped_work).await {
-        server.runs.enqueue_deps(&server.run_deps(), bot);
+        plane.runs.enqueue_deps(run_deps, bot);
     }
     Ok(())
 }

@@ -779,3 +779,206 @@ impl SpaceDirectory for UnavailableSpaceDirectory {
         Box::pin(async { Ok(()) })
     }
 }
+
+/// Test-only seams re-exported to integration fixtures.
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub mod test_support {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    use neha::id::Id;
+
+    use super::{
+        BoxFuture, DelegatedCredentialSource, DelegatedIdentity, DelegatedSignIn, SessionAuthority,
+    };
+
+    pub use super::UnavailableSpaceDirectory as TestSpaceDirectory;
+
+    #[derive(Clone)]
+    struct TestSession {
+        space_id: String,
+        token: String,
+        identity: DelegatedIdentity,
+    }
+
+    static TEST_SESSIONS: std::sync::LazyLock<Mutex<HashMap<Id, TestSession>>> =
+        std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+
+    /// An in-memory Control Plane Session authority for integration fixtures.
+    #[derive(Default)]
+    pub struct TestSessionAuthority;
+
+    impl TestSessionAuthority {
+        pub(crate) fn add(space_id: String, token: String, identity: DelegatedIdentity) -> Id {
+            let id = identity.host_session_id;
+            TEST_SESSIONS
+                .lock()
+                .expect("test Session authority")
+                .insert(
+                    id,
+                    TestSession {
+                        space_id,
+                        token,
+                        identity,
+                    },
+                );
+            id
+        }
+    }
+
+    impl SessionAuthority for TestSessionAuthority {
+        fn session_cookie_name(&self, _space_id: &str) -> String {
+            "neha_test_session".to_owned()
+        }
+
+        fn resolve_token<'a>(
+            &'a self,
+            space_id: &'a str,
+            token: &'a str,
+        ) -> BoxFuture<'a, Result<Option<DelegatedIdentity>, String>> {
+            // The map holds only live Sessions; every revocation removes its
+            // entry, so a hit is this test authority's liveness proof.
+            Box::pin(async move {
+                Ok(TEST_SESSIONS
+                    .lock()
+                    .expect("test Session authority")
+                    .values()
+                    .find(|session| session.space_id == space_id && session.token == token)
+                    .map(|session| session.identity.clone()))
+            })
+        }
+
+        fn exchange_handoff<'a>(
+            &'a self,
+            _space_id: &'a str,
+            _code: &'a str,
+        ) -> BoxFuture<'a, Result<Option<DelegatedSignIn>, String>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn live_sessions<'a>(
+            &'a self,
+            space_id: &'a str,
+            subject: &'a str,
+        ) -> BoxFuture<'a, Result<Vec<Id>, String>> {
+            Box::pin(async move {
+                Ok(TEST_SESSIONS
+                    .lock()
+                    .expect("test Session authority")
+                    .iter()
+                    .filter(|(_, session)| {
+                        session.space_id == space_id && session.identity.subject == subject
+                    })
+                    .map(|(id, _)| *id)
+                    .collect())
+            })
+        }
+
+        fn all_live_sessions<'a>(
+            &'a self,
+            space_id: &'a str,
+        ) -> BoxFuture<'a, Result<Vec<Id>, String>> {
+            Box::pin(async move {
+                Ok(TEST_SESSIONS
+                    .lock()
+                    .expect("test Session authority")
+                    .iter()
+                    .filter(|(_, session)| session.space_id == space_id)
+                    .map(|(id, _)| *id)
+                    .collect())
+            })
+        }
+
+        fn space_session_active<'a>(
+            &'a self,
+            space_id: &'a str,
+            subject: &'a str,
+            host_session_id: Id,
+            _source: DelegatedCredentialSource,
+        ) -> BoxFuture<'a, Result<bool, String>> {
+            Box::pin(async move {
+                Ok(TEST_SESSIONS
+                    .lock()
+                    .expect("test Session authority")
+                    .get(&host_session_id)
+                    .is_some_and(|session| {
+                        session.space_id == space_id && session.identity.subject == subject
+                    }))
+            })
+        }
+
+        fn member_active<'a>(
+            &'a self,
+            _space_id: &'a str,
+            _subject: &'a str,
+        ) -> BoxFuture<'a, Result<bool, String>> {
+            Box::pin(async { Ok(true) })
+        }
+
+        fn requires_delegated_subject(&self) -> bool {
+            false
+        }
+
+        fn touch_session<'a>(&'a self, _session: Id) -> BoxFuture<'a, Result<(), String>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn root_origin<'a>(
+            &'a self,
+            _space_id: &'a str,
+        ) -> BoxFuture<'a, Result<Option<String>, String>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn space_name<'a>(
+            &'a self,
+            _space_id: &'a str,
+        ) -> BoxFuture<'a, Result<Option<String>, String>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn revoke_session<'a>(&'a self, session: Id) -> BoxFuture<'a, Result<(), String>> {
+            Box::pin(async move {
+                TEST_SESSIONS
+                    .lock()
+                    .expect("test Session authority")
+                    .remove(&session);
+                Ok(())
+            })
+        }
+
+        fn revoke_space_session<'a>(
+            &'a self,
+            _space_id: &'a str,
+            host_session_id: Id,
+        ) -> BoxFuture<'a, Result<(), String>> {
+            Box::pin(async move { self.revoke_session(host_session_id).await })
+        }
+
+        fn revoke_all<'a>(
+            &'a self,
+            subject: &'a str,
+            caller: Id,
+        ) -> BoxFuture<'a, Result<Option<Vec<Id>>, String>> {
+            Box::pin(async move {
+                let mut sessions = TEST_SESSIONS.lock().expect("test Session authority");
+                let Some(caller_session) = sessions.get(&caller) else {
+                    return Ok(None);
+                };
+                let space_id = caller_session.space_id.clone();
+                let revoked: Vec<Id> = sessions
+                    .iter()
+                    .filter(|(_, session)| {
+                        session.space_id == space_id && session.identity.subject == subject
+                    })
+                    .map(|(id, _)| *id)
+                    .collect();
+                sessions.retain(|_, session| {
+                    session.space_id != space_id || session.identity.subject != subject
+                });
+                Ok(Some(revoked))
+            })
+        }
+    }
+}

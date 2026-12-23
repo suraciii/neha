@@ -15,6 +15,13 @@ use neha_model_client::catalog::build_http_client as build_catalog_http_client;
 use neha_model_client::{ModelClient, ModelError};
 use neha_supervisor_client::build_http_client as build_worker_http_client;
 
+mod direct_revocations;
+
+pub use direct_revocations::direct_peers_notify;
+pub(crate) use direct_revocations::{
+    note_revoked_computer, note_revoked_session, peer_is_withdrawn,
+};
+
 /// A failure to build one process-owned HTTP pool.
 #[derive(Debug, thiserror::Error)]
 pub enum SharedTransportError {

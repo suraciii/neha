@@ -12,8 +12,8 @@ use neha::time::Timestamp;
 use neha_record::store::{RecordBackend, StoreError};
 use tokio::sync::broadcast;
 
+use crate::commands::plane::CommandPlane;
 use crate::config::{COMMAND_TTL_DAYS, EVENT_RETENTION_MIN_EVENTS, EventRetentionPolicy};
-use crate::server::SpaceServer;
 
 /// Maintenance cadence in production.
 const RETENTION_INTERVAL: Duration = Duration::from_secs(3_600);
@@ -108,11 +108,11 @@ pub(crate) async fn run_once(
 
 /// Spawns the periodic retention task for one live Space.
 pub(crate) fn spawn(
-    server: Arc<SpaceServer>,
+    plane: Arc<CommandPlane>,
+    policy: EventRetentionPolicy,
     mut stopping: broadcast::Receiver<()>,
 ) -> tokio::task::JoinHandle<()> {
-    let policy = server.event_retention_policy;
-    let initial_delay = initial_delay_for_space(Some(server.plane.space_id.as_str()));
+    let initial_delay = initial_delay_for_space(Some(plane.space_id.as_str()));
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval_at(
             tokio::time::Instant::now() + initial_delay,
@@ -124,11 +124,11 @@ pub(crate) fn spawn(
                 biased;
                 _ = stopping.recv() => break,
                 _ = ticker.tick() => {
-                    if server.is_closed() {
+                    if plane.is_closed() {
                         break;
                     }
-                    let now = server.expiry.clock().now();
-                    if run_once(server.store.as_ref(), policy, now).await == RetentionTick::Stop {
+                    let now = plane.expiry.clock().now();
+                    if run_once(plane.store.as_ref(), policy, now).await == RetentionTick::Stop {
                         break;
                     }
                 }
