@@ -19,6 +19,7 @@ use neha_deployment::test_support::postgres as pg_test;
 use neha_deployment::{Hosting, RunningHosting};
 use neha_host::{Config, Mailer, Role};
 use neha_record_sql::postgres::drop_test_schema;
+use neha_record_sql::store::AppendRequest;
 use neha_space::config::Storage;
 use neha_space::server::test_support as server_test;
 use neha_supervisor_client::WorkerConfig;
@@ -794,22 +795,25 @@ async fn two_hosting_replicas_share_auth_and_cross_pod_control() {
         .unwrap()
         .unwrap();
     let computer = Id::new();
-    neha_space::commands::test_support::append(
-        server_test::store(&server),
-        server_test::state(&server),
-        vec![EventDraft::new(
-            EventKind::ComputerCreated,
-            Author::User(local.id),
-            json!({
-                "computer": computer,
-                "owner": local.id,
-                "kind": "hosted",
-                "workspace": "/tmp/t4-2-worker",
-                "name": "Member Worker",
-                "sharing": "exclusive",
-                "space": false,
-            }),
-        )],
+    server_test::append_for_test(
+        &server,
+        AppendRequest::new(
+            Id::new(),
+            format!("test-fixture:{}", Id::new()),
+            vec![EventDraft::new(
+                EventKind::ComputerCreated,
+                Author::User(local.id),
+                json!({
+                    "computer": computer,
+                    "owner": local.id,
+                    "kind": "hosted",
+                    "workspace": "/tmp/t4-2-worker",
+                    "name": "Member Worker",
+                    "sharing": "exclusive",
+                    "space": false,
+                }),
+            )],
+        ),
     )
     .await
     .unwrap();
@@ -862,24 +866,27 @@ async fn two_hosting_replicas_share_auth_and_cross_pod_control() {
         "the impact preview must not move the lease"
     );
     let run = Id::new();
-    neha_space::commands::test_support::append(
-        server_test::store(&server),
-        server_test::state(&server),
-        vec![
-            EventDraft::new(
-                EventKind::RunQueued,
-                Author::Bot(bot_id),
-                json!({
-                    "run": run,
-                    "chat": chat_id,
-                    "bot": bot_id,
-                    "command": Id::new(),
-                    "message": Id::new(),
-                    "settles_command": false,
-                }),
-            )
-            .acting(local.id),
-        ],
+    server_test::append_for_test(
+        &server,
+        AppendRequest::new(
+            Id::new(),
+            format!("test-fixture:{}", Id::new()),
+            vec![
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot_id),
+                    json!({
+                        "run": run,
+                        "chat": chat_id,
+                        "bot": bot_id,
+                        "command": Id::new(),
+                        "message": Id::new(),
+                        "settles_command": false,
+                    }),
+                )
+                .acting(local.id),
+            ],
+        ),
     )
     .await
     .unwrap();

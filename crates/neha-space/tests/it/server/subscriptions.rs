@@ -788,15 +788,15 @@ async fn a_long_history_streams_in_pages_without_gaps() {
         .append(AppendRequest::new(Id::new(), "seed", drafts))
         .await
         .unwrap();
-    let mut cold = neha_record::state::ColdStore::complete();
-    for event in appended.events {
-        neha_record::state::apply_event(
-            &mut *running.test_fields().state.write().unwrap(),
-            &mut cold,
-            &event,
-        )
-        .unwrap();
-    }
+    assert_eq!(appended.events.len(), 261);
+    // A raw append invalidates the projection marker; restart so the Space
+    // rebuilds and certifies the history (schema 70 commands cold-read folder
+    // reservations from the projection before they commit).
+    drop(socket);
+    running.shutdown().await;
+    let home = Home::open(directory.path()).unwrap();
+    let running = crate::start(home, 0).await.unwrap();
+    let (mut socket, _token) = admin(&running, &invite).await;
     // The first create also records the owner's Space Computer; a later
     // create joins it and writes only the Bot and its Chat.
     let history = running
