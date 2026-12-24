@@ -3857,6 +3857,28 @@ describe("ComputersSection execution policy", () => {
     expect(onNote).toHaveBeenCalledWith("settings.computers.policy.saved");
   });
 
+  it("keeps the policy editable while the Computer is offline", async () => {
+    // The policy is a stored preference, not an action on the running machine:
+    // an offline Computer must not read as if its policy were disabled.
+    const onSetExecutionPolicy = vi.fn(async () => true);
+    const view = renderSection({
+      computers: [localComputer({ online: false, execution_policy: "ask_first" })],
+      onSetExecutionPolicy,
+    });
+    const detail = openDetail(view, "Work");
+    const group = policyGroup(detail);
+    const choices = [...group.querySelectorAll<HTMLInputElement>('input[type="radio"]')];
+    expect(choices.length).toBe(3);
+    expect(choices.some((choice) => choice.disabled)).toBe(false);
+    press(within(group).getByRole("radio", { name: /Ask every time/ }));
+    await waitFor(() =>
+      expect(onSetExecutionPolicy).toHaveBeenCalledWith(
+        expect.objectContaining({ id: "c1" }),
+        "ask_every",
+      ),
+    );
+  });
+
   it("puts the control back when the Space refuses the write", async () => {
     const onSetExecutionPolicy = vi.fn(async () => false);
     const onNote = vi.fn();

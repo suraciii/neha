@@ -10,7 +10,6 @@ const settingsGrants = {
   "settingsGrants.grant.done": "Bot granted access",
   // Taking one granted Bot's access away.
   "settingsGrants.revoke.label": "Revoke {name}'s access to {computer}",
-  "settingsGrants.revoke.hint": "{name} will no longer be able to use {computer}.",
   "settingsGrants.revoke.confirm": "Revoke access",
   "settingsGrants.revoke.consequence":
     "{name} will no longer be able to use {computer}. Any background processes it started there also stop.",

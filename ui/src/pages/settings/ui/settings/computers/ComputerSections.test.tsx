@@ -444,11 +444,16 @@ function enter(element: Element | null, value: string) {
 }
 
 describe("Computer MCP section", () => {
-  it("keeps an unconfigured Computer's MCP servers folded behind Advanced", () => {
-    const unknown = renderInfo(makeComputer({ kind: "local", name: "Studio" }));
+  it("keeps an unconfigured Computer's MCP servers folded behind Advanced", async () => {
+    const onGetMcpConfig = vi.fn(async () => ({ servers: [] }));
+    const unknown = renderInfo(makeComputer({ kind: "local", name: "Studio" }), { onGetMcpConfig });
     expect(unknown.view.container.querySelector(".computer-mcp")).toBeNull();
+    // A closed fold must not read the machine's configuration at all: the
+    // read belongs to the owner opening the editor, not to rendering a page.
+    expect(onGetMcpConfig).not.toHaveBeenCalled();
     openAdvanced(unknown.view.container);
     expect(unknown.view.container.querySelector(".computer-mcp")).toBeTruthy();
+    expect(onGetMcpConfig).not.toHaveBeenCalled();
     expect(unknown.view.container.querySelector(".computer-mcp__unknown")?.textContent).toContain(
       "Not reported",
     );

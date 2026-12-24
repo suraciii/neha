@@ -1680,14 +1680,6 @@ const HEIGHT_EXCEPTIONS: readonly HeightException[] = [
   },
   {
     path: "pages/settings/ui/settings/ComputersSection.css",
-    selector: ".computer-device__details > .disclosure__trigger",
-    prop: "min-height",
-    value: "48px",
-    media: [""],
-    reason: "large disclosure row hit area",
-  },
-  {
-    path: "pages/settings/ui/settings/ComputersSection.css",
     selector: ".computer-bot__row",
     prop: "min-height",
     value: "48px",
