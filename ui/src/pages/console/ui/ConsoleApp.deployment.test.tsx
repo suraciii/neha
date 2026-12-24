@@ -3065,6 +3065,34 @@ describe("ConsoleApp administration", () => {
     expect(text).not.toContain("/data");
   });
 
+  it("names the whole platform set when every slot is ready", async () => {
+    window.history.replaceState(null, "", "/admin");
+    mockHostApi({
+      account: operator,
+      quota: 1,
+      // The shape an official release build reports: every slot is available.
+      clientDownloads: {
+        source: "official",
+        disabled: false,
+        version: "2026.12.1",
+        platforms: ["macos_arm64", "macos_x64", "windows_x64", "android"],
+      },
+    });
+    const view = render(() => <ConsoleApp />);
+
+    await waitFor(() => expect(view.getByRole("tab", { name: "System" })).toBeTruthy());
+    flush(() => fireEvent.click(view.getByRole("tab", { name: "System" })));
+    await waitFor(() => expect(view.baseElement.textContent).toContain("Client downloads"));
+
+    // The most common state must still tell an Operator which platforms are
+    // ready, rather than naming only the source and the version.
+    const text = view.baseElement.textContent ?? "";
+    expect(text).toContain("Official releases");
+    expect(text).toContain("v2026.12.1");
+    expect(text).toContain("macOS (Apple Silicon)");
+    expect(text).toContain("Android");
+  });
+
   it("shows the client distribution as off when the Operator turned it off", async () => {
     window.history.replaceState(null, "", "/admin");
     mockHostApi({

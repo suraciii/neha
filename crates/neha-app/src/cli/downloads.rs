@@ -28,7 +28,7 @@ use anyhow::{Context as _, Result, bail, ensure};
 use clap::{Subcommand, ValueEnum};
 use neha::build_info;
 use neha::client_downloads::{CalVer, ClientDownloadPlatform, RELEASES_PAGE_URL, parse_platforms};
-use neha::config::SecurityPolicy;
+use neha::config::{DeploymentPolicy, SecurityPolicy};
 use neha_crypto::release_manifest::{ReleaseManifest, parse_manifest};
 use neha_net::net::{apply_outbound_policy, endpoint_is_allowed, url_is_loopback};
 use neha_space::config::{
@@ -318,13 +318,27 @@ pub(super) async fn run(command: DownloadsCommand) -> Result<()> {
 
 /// The outbound policy the Operator's environment already configures for the
 /// Deployment, so the sync reaches what the Deployment reaches and no more.
+///
+/// The assembly goes through the same builders a running Deployment uses
+/// rather than setting the fields directly: a non-empty
+/// `NEHA_OUTBOUND_ALLOWLIST` switches private endpoints off unless
+/// `NEHA_ALLOW_PRIVATE_ENDPOINTS` says otherwise, and reading only the override
+/// would silently widen the sync past what the Deployment itself permits.
 fn outbound_policy() -> Result<SecurityPolicy> {
-    Ok(SecurityPolicy {
-        require_email: false,
-        allow_private_endpoints: private_endpoints_override_from_env()?.unwrap_or(true),
-        outbound_proxy: outbound_proxy_from_env()?.map(Arc::from),
-        outbound_allowlist: Arc::from(outbound_allowlist_from_env()?),
-    })
+    let policy = DeploymentPolicy {
+        security: SecurityPolicy {
+            require_email: false,
+            allow_private_endpoints: true,
+            outbound_proxy: None,
+            outbound_allowlist: Arc::from([]),
+        },
+        ..DeploymentPolicy::default()
+    };
+    let policy = policy
+        .with_outbound_allowlist(outbound_allowlist_from_env()?)
+        .with_private_endpoints(private_endpoints_override_from_env()?)
+        .with_outbound_proxy(outbound_proxy_from_env()?);
+    Ok(policy.security)
 }
 
 /// The byte limits one sync enforces.
@@ -2023,6 +2037,57 @@ mod tests {
             "the initial request plus five hops"
         );
         assert_eq!(hits.len(), 8, "every refused hop was never requested");
+    }
+
+    /// The sync's egress must not be wider than the Deployment's own. A
+    /// non-empty allowlist fails closed for private endpoints unless the
+    /// Operator explicitly overrides it, exactly as a running Deployment does;
+    /// reading only the override would leave the sync reaching hosts the
+    /// Deployment refuses.
+    #[test]
+    fn an_allowlist_fails_closed_like_the_deployment_it_mirrors() {
+        use neha::config::DeploymentPolicy;
+
+        // No allowlist and no override: the single-Space default applies.
+        let default = DeploymentPolicy::default()
+            .with_outbound_allowlist(Vec::new())
+            .with_private_endpoints(None);
+        assert!(default.security.allow_private_endpoints);
+
+        // A non-empty allowlist alone refuses every other private range.
+        let listed = DeploymentPolicy::default()
+            .with_outbound_allowlist(vec![
+                neha::config::OutboundAllowEntry::parse("10.20.0.0/16")
+                    .expect("an allowlist entry"),
+            ])
+            .with_private_endpoints(None);
+        assert!(
+            !listed.security.allow_private_endpoints,
+            "an Operator allowlist fails closed unless the override says otherwise"
+        );
+
+        // An explicit override still wins, which is the one case the Operator
+        // asked for by name.
+        let overridden = DeploymentPolicy::default()
+            .with_outbound_allowlist(vec![
+                neha::config::OutboundAllowEntry::parse("10.20.0.0/16")
+                    .expect("an allowlist entry"),
+            ])
+            .with_private_endpoints(Some(true));
+        assert!(overridden.security.allow_private_endpoints);
+
+        // The composition the command builds must be the same one.
+        let composed = DeploymentPolicy::default()
+            .with_outbound_allowlist(vec![
+                neha::config::OutboundAllowEntry::parse("10.20.0.0/16")
+                    .expect("an allowlist entry"),
+            ])
+            .with_private_endpoints(None)
+            .with_outbound_proxy(None);
+        assert_eq!(
+            composed.security.allow_private_endpoints, listed.security.allow_private_endpoints,
+            "the sync mirrors the Deployment's own failure mode"
+        );
     }
 
     #[test]
