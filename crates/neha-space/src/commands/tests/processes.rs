@@ -2701,6 +2701,222 @@ async fn same_session_turns_stitch_only_inside_one_permission_domain() {
     assert!(!conversation.truncated);
 }
 
+/// A turn the Computer still calls running is answered but never kept, and a
+/// person's stop is what the kept answer records.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unfinished_turn_is_answered_but_never_kept_as_its_snapshot() {
+    let fixture = Fixture::open().await;
+    let context = fixture.space.context();
+    let author = fixture.account(fixture.owner, false);
+    seal_launch(&fixture, "e-half", &LaunchSecrets::default()).await;
+    coding_row(
+        &fixture,
+        "e-half",
+        BackgroundProcessStatus::Exited,
+        Some("session-7"),
+    )
+    .await;
+    let link = |fixture: &Fixture| {
+        let (frames, outgoing) = tokio::sync::mpsc::channel(8);
+        let link = fixture.space.plane.links.connect_with_version(
+            fixture.computer,
+            frames,
+            AccessCapabilities::UNSUPPORTED,
+            None,
+            None,
+            ScreenDeclaration::default(),
+            neha_computer::channel::CHANNEL_VERSION,
+            None,
+        );
+        (link, outgoing)
+    };
+    let (connected, mut outgoing) = link(&fixture);
+    let half = peek_conversation(
+        "e-half",
+        neha::coding_conversation::CodingConversationTurn {
+            agent_session_id: Some("session-7".to_owned()),
+            prompt: Some("fix the build".to_owned()),
+            replies: vec!["still going".to_owned()],
+            status: neha::coding_conversation::CodingTurnStatus::Running,
+            ..neha::coding_conversation::CodingConversationTurn::default()
+        },
+    );
+    let snapshot: ProcessSessionSnapshot = serde_json::from_value(
+        inspect_conversation_with_answer(
+            &fixture,
+            &context,
+            &author,
+            &connected,
+            &mut outgoing,
+            "e-half",
+            half,
+        )
+        .await
+        .unwrap()
+        .result,
+    )
+    .unwrap();
+    assert_eq!(
+        snapshot.conversation.expect("the answer").status,
+        neha::coding_conversation::CodingTurnStatus::Running
+    );
+    let stored = fixture
+        .space
+        .plane
+        .store
+        .background_process(fixture.computer, "e-half".to_owned())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        stored.conversation_snapshot, None,
+        "an unfinished turn is never kept as the durable answer"
+    );
+
+    // The same row, now stopped by a person: the kept answer records the stop
+    // and carries no failure text.
+    fixture
+        .space
+        .plane
+        .process_sessions()
+        .mark_user_stopped(fixture.computer, "e-half");
+    let (connected, mut outgoing) = link(&fixture);
+    let stopped = peek_conversation(
+        "e-half",
+        neha::coding_conversation::CodingConversationTurn {
+            agent_session_id: Some("session-7".to_owned()),
+            prompt: Some("fix the build".to_owned()),
+            replies: vec!["stopped early".to_owned()],
+            status: neha::coding_conversation::CodingTurnStatus::Failed,
+            error: Some("the process exited with code 1".to_owned()),
+            ..neha::coding_conversation::CodingConversationTurn::default()
+        },
+    );
+    let snapshot: ProcessSessionSnapshot = serde_json::from_value(
+        inspect_conversation_with_answer(
+            &fixture,
+            &context,
+            &author,
+            &connected,
+            &mut outgoing,
+            "e-half",
+            stopped,
+        )
+        .await
+        .unwrap()
+        .result,
+    )
+    .unwrap();
+    let conversation = snapshot.conversation.expect("the answer");
+    assert_eq!(
+        conversation.status,
+        neha::coding_conversation::CodingTurnStatus::Stopped
+    );
+    assert_eq!(conversation.turns[0].error, None);
+    let stored = fixture
+        .space
+        .plane
+        .store
+        .background_process(fixture.computer, "e-half".to_owned())
+        .await
+        .unwrap()
+        .unwrap();
+    let kept = stored
+        .conversation_snapshot
+        .expect("a finished turn is kept");
+    let kept: neha::coding_conversation::CodingConversationTurn =
+        serde_json::from_str(&kept).unwrap();
+    assert_eq!(
+        kept.status,
+        neha::coding_conversation::CodingTurnStatus::Stopped
+    );
+    assert_eq!(kept.error, None);
+}
+
+/// The header names the newest turn's state, so opening an earlier turn of a
+/// session that has since failed never reports the session as finished well.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_conversation_header_names_its_newest_turn_state() {
+    let fixture = Fixture::open().await;
+    let context = fixture.space.context();
+    let author = fixture.account(fixture.owner, false);
+    let mut first = coding_row(
+        &fixture,
+        "n-1",
+        BackgroundProcessStatus::Exited,
+        Some("session-7"),
+    )
+    .await;
+    first.created_at = 1_000;
+    first.updated_at = 1_000;
+    first.conversation_snapshot = Some(snapshot_for(
+        &["first pass"],
+        neha::coding_conversation::CodingTurnStatus::Completed,
+    ));
+    fixture
+        .space
+        .plane
+        .store
+        .insert_background_process(first)
+        .await
+        .unwrap();
+    let mut second = coding_row(
+        &fixture,
+        "n-2",
+        BackgroundProcessStatus::Exited,
+        Some("session-7"),
+    )
+    .await;
+    second.created_at = 2_000;
+    second.updated_at = 2_000;
+    let failed = neha::coding_conversation::CodingConversationTurn {
+        agent_session_id: Some("session-7".to_owned()),
+        prompt: Some("fix the build".to_owned()),
+        replies: vec!["the build broke".to_owned()],
+        status: neha::coding_conversation::CodingTurnStatus::Failed,
+        error: Some("the build broke".to_owned()),
+        ..neha::coding_conversation::CodingConversationTurn::default()
+    };
+    second.conversation_snapshot = Some(serde_json::to_string(&failed).unwrap());
+    fixture
+        .space
+        .plane
+        .store
+        .insert_background_process(second)
+        .await
+        .unwrap();
+
+    let snapshot: ProcessSessionSnapshot = serde_json::from_value(
+        execute(
+            &context,
+            &author,
+            &session(),
+            Id::new(),
+            CommandCall::ProcessSessionInspect(ProcessSessionInspect {
+                computer: fixture.computer,
+                session_id: "n-1".to_owned(),
+                view: ProcessSessionView::Conversation,
+            }),
+        )
+        .await
+        .unwrap()
+        .result,
+    )
+    .unwrap();
+    let conversation = snapshot.conversation.expect("the stitched answer");
+    let ids: Vec<&str> = conversation
+        .turns
+        .iter()
+        .map(|turn| turn.process_session_id.as_str())
+        .collect();
+    assert_eq!(ids, vec!["n-1", "n-2"]);
+    assert_eq!(
+        conversation.status,
+        neha::coding_conversation::CodingTurnStatus::Failed,
+        "the header names the newest turn, not the one that was opened"
+    );
+}
+
 /// More than twenty earlier turns keeps only the newest twenty and marks the
 /// conversation truncated.
 #[tokio::test(flavor = "multi_thread")]
@@ -2774,7 +2990,9 @@ async fn a_read_snapshot_is_scrubbed_again_with_current_keys() {
     let author = fixture.account(fixture.owner, false);
     let entry = Id::new();
     let sealed = Id::new();
-    let secret = "sk-rotated-after-exit-0001";
+    // No built-in vendor prefix names this value, so a read can scrub it only
+    // by loading the current Vault keys; a plain token shape is deliberate.
+    let secret = "custom-rotated-token-9981";
     let ciphertext = fixture
         .space
         .plane
@@ -2856,4 +3074,86 @@ async fn a_read_snapshot_is_scrubbed_again_with_current_keys() {
         "a value added after the exit is scrubbed on read: {json}"
     );
     assert!(json.contains("[redacted]"), "{json}");
+}
+
+/// A current Vault key whose sealed value cannot be opened withholds the stored
+/// snapshot instead of answering a partial scrub.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_snapshot_with_an_unreadable_current_key_is_withheld() {
+    let fixture = Fixture::open().await;
+    let context = fixture.space.context();
+    let author = fixture.account(fixture.owner, false);
+    let entry = Id::new();
+    let sealed = Id::new();
+    fixture
+        .space
+        .record_with_vault(
+            Id::new(),
+            "vault-unreadable",
+            vec![
+                EventDraft::new(
+                    EventKind::VaultSaved,
+                    Author::User(fixture.owner),
+                    json!({
+                        "entry": entry,
+                        "owner": fixture.owner,
+                        "kind": "secret",
+                        "name": "damaged-key",
+                        "label": "Damaged key",
+                        "hint": "Its sealed bytes cannot be opened.",
+                        "bots": "all",
+                        "request": null,
+                        "replaced": null,
+                        "sealed": sealed,
+                    }),
+                )
+                .acting(fixture.owner),
+            ],
+            json!({}),
+            vec![neha_record_sql::store::VaultValueWrite::Upsert {
+                entry,
+                owner: fixture.owner,
+                sealed,
+                ciphertext: b"not a sealed value".to_vec(),
+            }],
+        )
+        .await;
+    let mut turn = coding_row(
+        &fixture,
+        "damaged-key",
+        BackgroundProcessStatus::Exited,
+        Some("session-7"),
+    )
+    .await;
+    turn.conversation_snapshot = Some(snapshot_for(
+        &["the build is fixed"],
+        neha::coding_conversation::CodingTurnStatus::Completed,
+    ));
+    fixture
+        .space
+        .plane
+        .store
+        .insert_background_process(turn)
+        .await
+        .unwrap();
+    let refused = execute(
+        &context,
+        &author,
+        &session(),
+        Id::new(),
+        CommandCall::ProcessSessionInspect(ProcessSessionInspect {
+            computer: fixture.computer,
+            session_id: "damaged-key".to_owned(),
+            view: ProcessSessionView::Conversation,
+        }),
+    )
+    .await
+    .err()
+    .expect("an unreadable current key withholds the snapshot");
+    assert_eq!(refused.code(), neha::error::ErrorCode::RedactionUnavailable);
+    assert!(
+        refused.test_message().contains("withheld"),
+        "{}",
+        refused.test_message()
+    );
 }

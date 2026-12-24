@@ -502,6 +502,7 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
         computer: Id,
         acting_user_id: Id,
         chat_id: Id,
+        agent_tool: String,
         agent_session_id: String,
         limit: usize,
     ) -> BoxFuture<'_, Result<Vec<BackgroundProcessRow>, StoreError>>;

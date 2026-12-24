@@ -151,9 +151,10 @@ macro_rules! common_record_backend_methods {
         })
     }
 
-    fn background_processes_for_conversation( &self, computer: Id, acting_user_id: Id, chat_id: Id, agent_session_id: String, limit: usize, ) -> BoxFuture<'_, Result<Vec<background::BackgroundProcessRow>, StoreError>> {
+    fn background_processes_for_conversation( &self, computer: Id, acting_user_id: Id, chat_id: Id, agent_tool: String,
+        agent_session_id: String, limit: usize, ) -> BoxFuture<'_, Result<Vec<background::BackgroundProcessRow>, StoreError>> {
         Box::pin(async move {
-            self.read_op(move |mut exec| Box::pin(async move { background::background_processes_for_conversation(&mut exec, computer, acting_user_id, chat_id, &agent_session_id, limit).await }))
+            self.read_op(move |mut exec| Box::pin(async move { background::background_processes_for_conversation(&mut exec, computer, acting_user_id, chat_id, &agent_tool, &agent_session_id, limit).await }))
                 .await
                 .map_err(StoreError::from)
         })

@@ -1,13 +1,11 @@
 #!/usr/bin/env node
 // Read-only observation of coding-agent sessions saved on this Computer.
 //
-// Every supported agent keeps its own session log on disk (or, for OpenCode,
-// offers an official read-only CLI). This script reads those logs and prints
-// exactly one JSON object on stdout. It never writes a file, never starts a
-// login or a model run, and never opens a credential file: it only touches the
-// session logs named below. A layout it does not recognize becomes
-// `{"status":"unsupported_format"}` instead of a crash, and every unexpected
-// failure becomes `{"status":"error"}`.
+// Each agent keeps its own session log on disk (OpenCode also offers a
+// read-only CLI). This script reads those logs and prints exactly one JSON
+// object on stdout: it never writes, never starts a login or model run, and
+// never opens a credential file. An unrecognized layout answers
+// `{"status":"unsupported_format"}` and an unexpected failure `{"status":"error"}`.
 
 import fs from 'node:fs';
 import os from 'node:os';
@@ -24,16 +22,14 @@ const MAX_SEGMENT = 4 * 1024;
 const MAX_TOTAL = 32 * 1024;
 const MAX_LAST_REPLY = 2 * 1024;
 const MAX_TEXT = 4 * 1024 * 1024;
-// A decompression bound: a small session file can expand enormously, so a
-// damaged or hostile log is refused instead of filling memory.
+// A damaged or hostile log can expand enormously, so decompression is bounded.
 const MAX_DECOMPRESSED = 64 * 1024 * 1024;
 const MAX_FRAME_OUTPUT = 16 * 1024 * 1024;
 const MAX_CWD = 4 * 1024;
 const MAX_ID_HINT = 300;
 const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const ZSTD_MAGIC = Buffer.from([0x28, 0xb5, 0x2f, 0xfd]);
-// Belt and braces: these files sit beside session data and are never session
-// text. A path that names one is refused before any read happens.
+// These files sit beside session data and are never session text.
 const NEVER_READ = new Set([
   '.credentials.yaml',
   '.env',
@@ -61,7 +57,7 @@ function emit(payload, code) {
 }
 
 function refuse(status, hint) {
-  return { status, hint: clipText(String(hint ?? ''), MAX_ID_HINT) };
+  return { status, hint: clipText(String(hint ?? ''), MAX_ID_HINT) ?? '' };
 }
 
 function ok(fields) {
@@ -74,14 +70,15 @@ function ok(fields) {
 
 // --- text and time helpers -------------------------------------------------
 
-/** Strips control characters other than tab/newline and bounds the length. */
+/** Strips control characters and bounds the length; a missing value is `null`. */
 function clipText(value, limit) {
-  if (typeof value !== 'string') return '';
+  if (typeof value !== 'string') return null;
   const stripped = value
     .replace(/\r\n/g, '\n')
     .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, ' ')
     .replace(/[ \t]+\n/g, '\n');
   const trimmed = stripped.trim();
+  if (!trimmed) return null;
   if (limit > 0 && trimmed.length > limit) return `${trimmed.slice(0, limit - 1)}…`;
   return trimmed;
 }
@@ -137,10 +134,10 @@ function isDir(target) {
 }
 
 function statOrNull(target) {
-  if (!target || NEVER_READ.has(path.basename(target))) return null;
+  // Case-insensitive: `AUTH.JSON` is `auth.json` on a case-insensitive filesystem.
+  if (!target || NEVER_READ.has(path.basename(target).toLowerCase())) return null;
   try {
-    // A session path is a real file the agent wrote. A symbolic link beside it
-    // could point anywhere on the machine, so it is never followed.
+    // A session path is a real file the agent wrote; a link is never followed.
     const stat = fs.lstatSync(target);
     if (stat.isSymbolicLink()) return null;
     return fs.statSync(target);
@@ -233,9 +230,8 @@ function firstJsonLine(file, limit = 64 * 1024) {
   return null;
 }
 
-// A live dsh session checkpoints its projection cache every few seconds, and
-// every agent that appends to a session log touches the file, so a file this
-// old is not a run in progress.
+// A live dsh checkpoints its projection cache every few seconds and every
+// agent appends to its log, so a file this old is not a run in progress.
 function freshSession(stat, minutes = 10) {
   if (!stat || !Number.isFinite(stat.mtimeMs)) return false;
   return Date.now() - stat.mtimeMs < minutes * 60 * 1000;
@@ -256,14 +252,17 @@ function parseArguments(argv) {
     return { error: `unknown subcommand ${JSON.stringify(command)}; use list, status, or reply` };
   }
   const options = {};
-  for (let index = 0; index < rest.length; index += 2) {
+  for (let index = 0; index < rest.length; index++) {
     const flag = rest[index];
     if (typeof flag !== 'string' || !flag.startsWith('--')) {
       return { error: `unexpected argument ${JSON.stringify(flag)}; options look like --name value` };
     }
-    const name = flag.slice(2);
+    // `--name value` and `--name=value` name the same option.
+    const equals = flag.indexOf('=');
+    const name = equals === -1 ? flag.slice(2) : flag.slice(2, equals);
     if (!allowed.includes(name)) return { error: `unknown option --${name} for ${command}` };
-    const value = rest[index + 1];
+    const value = equals === -1 ? rest[index + 1] : flag.slice(equals + 1);
+    if (equals === -1) index++;
     if (typeof value !== 'string' || value === '') return { error: `--${name} needs a value` };
     if (value.startsWith('--')) return { error: `--${name} needs a value` };
     if (Object.hasOwn(options, name)) return { error: `--${name} is given twice` };
@@ -308,7 +307,7 @@ function blockText(content, types) {
   return parts.join('\n');
 }
 
-/** Pairs user and assistant events into turns, keeping the last reply. */
+/** Pairs events into turns, keeping every assistant message. */
 function pairTurns(events) {
   const turns = [];
   let current = null;
@@ -328,17 +327,15 @@ function pairTurns(events) {
       current = { assistant: '', at: event.at || null };
       turns.push(current);
     }
-    current.assistant = event.text;
+    current.assistant = current.assistant ? `${current.assistant}\n\n${event.text}` : event.text;
     current.at = current.at || event.at || null;
   }
   return turns;
 }
 
 /**
- * Keeps the newest `limit` turns inside the per-segment and total budget.
- *
- * Older turns are dropped first, so a very long session still yields a usable
- * recent conversation and says so with `truncated: true`.
+ * Keeps the newest `limit` turns inside the per-segment and total budget,
+ * dropping older turns first and reporting `truncated: true` when it does.
  */
 function trimTurns(turns, limit, windowLimited) {
   const usable = turns.filter(turn => typeof turn.assistant === 'string' && turn.assistant.trim());
@@ -347,8 +344,9 @@ function trimTurns(turns, limit, windowLimited) {
   let truncated = windowLimited === true;
   for (let index = usable.length - 1; index >= 0 && kept.length < limit; index--) {
     const turn = usable[index];
-    const assistant = clipText(turn.assistant, MAX_SEGMENT);
-    const user = turn.user ? clipText(turn.user, MAX_SEGMENT) : '';
+    const assistant = clipText(turn.assistant, MAX_SEGMENT) || '';
+    const user = (turn.user && clipText(turn.user, MAX_SEGMENT)) || '';
+    if (!assistant) { truncated = true; continue; }
     if (assistant.length < turn.assistant.trim().length) truncated = true;
     if (user.length < (turn.user || '').trim().length) truncated = true;
     const size = assistant.length + user.length;
@@ -487,8 +485,7 @@ function dshRow(file, mtimeMs, cwdFilter) {
   const cwd = identity && typeof identity.cwd === 'string' ? identity.cwd : null;
   if (cwdFilter && (!cwd || normalizeCwd(cwd) !== cwdFilter)) return null;
   const id = path.basename(file, '.json');
-  // A listed id is one a later `status`/`reply` accepts: a cache file whose
-  // name is not a session id names nothing this script can read.
+  // A listed id is one a later `status`/`reply` accepts.
   if (!ID_PATTERN.test(id)) return null;
   return {
     id,
@@ -543,14 +540,12 @@ function dshTranscriptFile(id) {
 }
 
 /**
- * Decompresses a dsh session log.
+ * Decompresses a dsh session log, a concatenation of zstd frames.
  *
- * A session log is a concatenation of zstd frames. Node's zstd decoder reads
- * the whole concatenation, so a small log is decompressed in one call. A large
- * log is read from its tail only: the frames found in the last `tailBytes` are
- * decompressed one by one, newest first, which needs no frame index and never
- * loads the whole file. A caller that needs more history passes a larger
- * window; `reply` widens it until it holds the requested turns.
+ * A small log is decompressed in one call. A large log is read from its tail
+ * only: the frames in the last `tailBytes` are decompressed one by one, newest
+ * first, which needs no frame index and never loads the whole file. `reply`
+ * widens the window until it holds the requested turns.
  */
 function decodeDshLog(file, tailBytes = 8 * 1024 * 1024, textBudget = 1024 * 1024) {
   if (typeof zlib.zstdDecompressSync !== 'function') {
@@ -593,9 +588,8 @@ function decodeDshLog(file, tailBytes = 8 * 1024 * 1024, textBudget = 1024 * 102
     }
   }
   if (!pieces.length) return { error: 'the dsh session log could not be decompressed' };
-  // Frames older than the window, or a budget that stopped the walk before
-  // the oldest one, both leave the log incomplete: only a whole file read in
-  // one call is whole.
+  // Frames older than the window leave the log incomplete: only a whole-file
+  // read in one call is whole.
   return {
     text: pieces.join(''),
     complete: start === 0 && oldestRead === 0,
@@ -663,12 +657,13 @@ function dshStateFromLog(text) {
   return state;
 }
 
-function dshSummary(id) {
+function dshSummary(id, options = {}) {
   const cache = dshProjcache(id);
   const rows = projcacheRows(cache);
   const cacheName = dshCacheFile(id);
   const cacheStat = cacheName ? statOrNull(cacheName) : null;
-  const file = dshTranscriptFile(id);
+  // `status` skips the log when its projection cache already holds the answer.
+  const file = options.transcript === false ? null : dshTranscriptFile(id);
   let decoded = null;
   let decodeError = null;
   if (file) {
@@ -689,7 +684,12 @@ function dshSummary(id) {
 }
 
 function dshStatus(id) {
-  const summary = dshSummary(id);
+  // A running dsh keeps rewriting its projection cache, so a complete cache is live.
+  const cached = dshSummary(id, { transcript: false });
+  const summary = cached.rows
+    && (cell(cached.rows, 'sessionStats') || cell(cached.rows, 'turnBoundary'))
+    ? cached
+    : dshSummary(id);
   if (!summary.cache && !summary.decoded) {
     if (summary.decodeError) return refuse('unsupported_format', summary.decodeError);
     return refuse('not_found', `no dsh session ${id} under ${dshSessionsRoot()} or ${dshCacheDir()}`);
@@ -698,8 +698,7 @@ function dshStatus(id) {
   const events = summary.events;
   const cacheState = rows ? dshRowState(rows, summary.cacheStat) : 'unknown';
   const logState = summary.decoded ? dshStateFromLog(summary.decoded.text) : null;
-  const transcriptStat = summary.decoded ? summary.decoded : null;
-  const live = freshSession(summary.cacheStat) || freshSession(transcriptStat);
+  const live = freshSession(summary.cacheStat) || freshSession(summary.decoded);
   let state;
   if (cacheState === 'running' || logState === 'running') state = live ? 'running' : 'unknown';
   else state = logState || cacheState;
@@ -708,15 +707,15 @@ function dshStatus(id) {
   let turns = numberOrNull(stats && stats.turns) ?? numberOrNull(boundary && boundary.lastTurn);
   if (turns === null) turns = events.length ? countEvents(events, 'user') : 0;
   const lastReply = clipText(lastAssistantText(events), MAX_LAST_REPLY);
+  const fallbackMs = summary.cacheStat ? summary.cacheStat.mtimeMs : summary.decoded ? summary.decoded.mtimeMs : null;
   return ok({
     agent: 'dsh',
     id,
     state,
     title: summary.title,
     cwd: clipText(summary.cwd, MAX_CWD),
-    updated_at: rows
-      ? dshRowUpdated(rows, summary.cacheStat ? summary.cacheStat.mtimeMs : null)
-      : isoFromMs(summary.cacheStat ? summary.cacheStat.mtimeMs : null),
+    // A log-only session falls back to the log's mtime rather than `null`.
+    updated_at: rows ? dshRowUpdated(rows, fallbackMs) : isoFromMs(fallbackMs),
     turns,
     last_reply: lastReply || null,
   });
@@ -727,9 +726,8 @@ function dshReply(id, limit) {
   if (!summary.file) {
     return refuse('not_found', `no dsh session log for ${id} under ${dshSessionsRoot()}`);
   }
-  // A coding session is mostly tool payload, so the newest assistant text can
-  // sit megabytes before the end. Widen the decompressed window until it holds
-  // the requested turns, then stop: a small session still costs one read.
+  // Tool payload can push the newest assistant text megabytes from the end, so
+  // widen the decompressed window until it holds the requested turns.
   let decoded = summary.decoded;
   let decodeError = summary.decodeError;
   let events = summary.events;
@@ -777,7 +775,12 @@ function piFiles() {
     const directory = path.join(root, project);
     if (!isDir(directory)) continue;
     for (const name of fs.readdirSync(directory)) {
-      if (name.endsWith('.jsonl')) files.push(path.join(directory, name));
+      if (!name.endsWith('.jsonl')) continue;
+      const file = path.join(directory, name);
+      // A symbolic link could point anywhere and would read as an empty session.
+      const stat = statOrNull(file);
+      if (!stat || !stat.isFile()) continue;
+      files.push({ file, mtimeMs: stat.mtimeMs });
     }
   }
   return files;
@@ -853,13 +856,7 @@ function piTurnEvents(messages) {
 function piList(limit, cwdFilter) {
   const files = piFiles();
   if (!files) return { unavailable: `no pi sessions at ${piRoot()}` };
-  const entries = [];
-  for (const file of files) {
-    const stat = statOrNull(file);
-    if (!stat || !stat.isFile()) continue;
-    entries.push({ file, stat });
-  }
-  entries.sort((left, right) => right.stat.mtimeMs - left.stat.mtimeMs);
+  const entries = files.slice().sort((left, right) => right.mtimeMs - left.mtimeMs);
   const rows = [];
   for (const entry of entries) {
     if (rows.length >= Math.max(limit * 4, 40)) break;
@@ -882,9 +879,9 @@ function piList(limit, cwdFilter) {
 function piStatus(id) {
   const files = piFiles() || [];
   let target = null;
-  for (const file of files) {
-    if (piSessionMeta(file).id === id) {
-      target = file;
+  for (const entry of files) {
+    if (piSessionMeta(entry.file).id === id) {
+      target = entry.file;
       break;
     }
   }
@@ -907,9 +904,9 @@ function piStatus(id) {
 function piReply(id, limit) {
   const files = piFiles() || [];
   let target = null;
-  for (const file of files) {
-    if (piSessionMeta(file).id === id) {
-      target = file;
+  for (const entry of files) {
+    if (piSessionMeta(entry.file).id === id) {
+      target = entry.file;
       break;
     }
   }
@@ -973,22 +970,29 @@ function agyStateFromStatus(status) {
   return 'unknown';
 }
 
-function agyTailState(id) {
-  const { values } = jsonTailValues(agyTranscriptFile(id), 64 * 1024);
+/** A stale `RUNNING` transcript belongs to a crashed run. */
+function agyStateFromValues(values, stat) {
   for (let index = values.length - 1; index >= 0; index--) {
     const value = values[index];
-    if (!value || typeof value !== 'object') continue;
-    const state = agyStateFromStatus(value.status);
-    if (state !== 'unknown') return state;
+    const state = agyStateFromStatus(value && value.status);
+    if (state === 'unknown') continue;
+    return state === 'running' && !freshSession(stat) ? 'unknown' : state;
   }
   return 'unknown';
+}
+
+function agyTailState(id) {
+  const file = agyTranscriptFile(id);
+  return agyStateFromValues(jsonTailValues(file, 64 * 1024).values, statOrNull(file));
 }
 
 function agyTranscript(id) {
   const file = agyTranscriptFile(id);
   const stat = statOrNull(file);
-  if (!stat || !stat.isFile()) return { values: [], complete: false, mtimeMs: 0 };
-  return jsonLinesOf(file, 16 * 1024 * 1024);
+  if (!stat || !stat.isFile()) return { values: [], complete: false, mtimeMs: 0, malformed: false };
+  const parsed = jsonLinesOf(file, 16 * 1024 * 1024);
+  // An existing transcript with no JSON line is damaged, not missing.
+  return { ...parsed, malformed: parsed.values.length === 0 && stat.size > 0 };
 }
 
 function agyUserText(content) {
@@ -1041,19 +1045,11 @@ function agyList(limit, cwdFilter) {
 }
 
 function agyStatus(id) {
-  const { values, mtimeMs } = agyTranscript(id);
-  if (!values.length) return refuse('not_found', `no agy transcript for ${id} in ${agyRoot()}/brain`);
-  const events = agyTurnEvents(values);
-  let state = 'unknown';
-  for (let index = values.length - 1; index >= 0; index--) {
-    const value = values[index];
-    if (!value || typeof value !== 'object') continue;
-    const found = agyStateFromStatus(value.status);
-    if (found !== 'unknown') {
-      state = found;
-      break;
-    }
-  }
+  const transcript = agyTranscript(id);
+  if (transcript.malformed) return refuse('unsupported_format', `the agy transcript for ${id} is not a JSON-lines log`);
+  if (!transcript.values.length) return refuse('not_found', `no agy transcript for ${id} in ${agyRoot()}/brain`);
+  const events = agyTurnEvents(transcript.values);
+  const state = agyStateFromValues(transcript.values, { mtimeMs: transcript.mtimeMs });
   const group = (agyGroups() || []).find(candidate => candidate.id === id);
   return ok({
     agent: 'agy',
@@ -1061,17 +1057,18 @@ function agyStatus(id) {
     state,
     title: (group && group.title) || (events.length ? clipText(events.find(event => event.role === 'user')?.text || '', 120) : null),
     cwd: clipText(group ? group.cwd : null, MAX_CWD),
-    updated_at: isoFromMs(mtimeMs),
+    updated_at: isoFromMs(transcript.mtimeMs),
     turns: countEvents(events, 'user'),
     last_reply: clipText(lastAssistantText(events), MAX_LAST_REPLY) || null,
   });
 }
 
 function agyReply(id, limit) {
-  const { values, complete } = agyTranscript(id);
-  if (!values.length) return refuse('not_found', `no agy transcript for ${id} in ${agyRoot()}/brain`);
+  const transcript = agyTranscript(id);
+  if (transcript.malformed) return refuse('unsupported_format', `the agy transcript for ${id} is not a JSON-lines log`);
+  if (!transcript.values.length) return refuse('not_found', `no agy transcript for ${id} in ${agyRoot()}/brain`);
   const group = (agyGroups() || []).find(candidate => candidate.id === id);
-  const trimmed = trimTurns(pairTurns(agyTurnEvents(values)), limit, !complete);
+  const trimmed = trimTurns(pairTurns(agyTurnEvents(transcript.values)), limit, !transcript.complete);
   return ok({
     agent: 'agy',
     id,
@@ -1184,8 +1181,8 @@ function codexTurnEvents(values) {
     }
   }
   if (sawResponseMessage) return events;
-  // Newer rollouts also carry the same text as event messages; use them when
-  // the response items are absent or hold no natural language.
+  // Newer rollouts also carry the text as event messages; use them when the
+  // response items hold no natural language.
   for (const value of values) {
     if (!value || typeof value !== 'object' || value.type !== 'event_msg' || !value.payload) continue;
     const payload = value.payload;
@@ -1368,11 +1365,31 @@ function claudeTurnEvents(values) {
   return events;
 }
 
+/** Whether an assistant message only calls a tool, so its turn is still open. */
+function claudeToolOnlyTurn(content) {
+  if (!Array.isArray(content) || !content.length) return false;
+  let sawTool = false;
+  for (const block of content) {
+    if (!block || typeof block !== 'object') continue;
+    if (block.type === 'tool_use' || block.type === 'server_tool_use') {
+      sawTool = true;
+      continue;
+    }
+    // Thinking and empty text blocks carry no answer.
+    if (typeof block.text === 'string' && !block.text.trim()) continue;
+    return false;
+  }
+  return sawTool;
+}
+
 function claudeState(values, stat) {
   for (let index = values.length - 1; index >= 0; index--) {
     const value = values[index];
     if (!value || typeof value !== 'object') continue;
-    if (value.type === 'assistant') return 'completed';
+    if (value.type === 'assistant') {
+      if (claudeToolOnlyTurn(value.message?.content)) return freshSession(stat) ? 'running' : 'unknown';
+      return 'completed';
+    }
     if (value.type === 'user') return freshSession(stat) ? 'running' : 'unknown';
     if (value.type === 'result') return value.is_error === true ? 'failed' : 'completed';
   }
@@ -1457,33 +1474,61 @@ function claudeReply(id, limit) {
 
 // --- opencode --------------------------------------------------------------
 
-/** Runs the official read-only OpenCode CLI without a shell. */
-function runOpencode(args) {
-  const names = process.platform === 'win32' ? ['opencode.cmd', 'opencode'] : ['opencode'];
-  for (const name of names) {
-    const result = spawnSync(name, args, {
-      encoding: 'utf8',
-      timeout: 10_000,
-      shell: false,
-      windowsHide: true,
-      maxBuffer: 16 * 1024 * 1024,
-    });
-    if (result.error) {
-      if (result.error.code === 'ENOENT') continue;
-      // EINVAL on Windows means a `.cmd` shim cannot start without a shell; a
-      // later candidate may still be a real executable.
-      if (result.error.code === 'EACCES' || result.error.code === 'EINVAL') continue;
+// A Windows `.cmd` shim cannot start without a shell (Node answers EINVAL since
+// the CVE-2024-27980 fix) and the suffix-free npm shim beside it is a POSIX
+// script, so Windows tries `opencode.exe`, the `.cmd` through `cmd.exe`, then
+// the bare script. Only the command shapes below reach a shell, and their
+// session id reuses ID_PATTERN.
+const OPENCODE_ARGS = new RegExp(`^session (?:list --standalone --format json|export --standalone --sanitize ${ID_PATTERN.source.slice(1, -1)})$`);
+// cmd.exe parses these itself, so such a path is refused.
+const CMD_UNSAFE_PATH = /["%^&|<>()\r\n]/;
+const OPENCODE_SPAWN = { encoding: 'utf8', timeout: 10_000, shell: false, windowsHide: true, maxBuffer: 16 * 1024 * 1024 };
+
+function opencodeShim(args, env, spawn) {
+  const line = args.join(' ');
+  if (!OPENCODE_ARGS.test(line)) return null;
+  const where = spawn('where.exe', ['opencode.cmd'], { ...OPENCODE_SPAWN, maxBuffer: 64 * 1024 });
+  if (!where || where.error || where.status !== 0) return null;
+  const shim = String(where.stdout || '').split(/\r?\n/).map(entry => entry.trim())
+    .find(entry => entry.toLowerCase().endsWith('opencode.cmd') && !CMD_UNSAFE_PATH.test(entry));
+  if (!shim) return null;
+  const comSpec = typeof env.ComSpec === 'string' && /^[A-Za-z]:[\\/]/i.test(env.ComSpec) ? env.ComSpec : 'cmd.exe';
+  // `cmd.exe /s /c` strips one leading and one trailing quote: wrap the line.
+  return { command: comSpec, args: ['/d', '/s', '/c', `""${shim}" ${line}"`], extended: { windowsVerbatimArguments: true } };
+}
+
+/** Runs the official read-only OpenCode CLI; no startable candidate answers `{missing}`. */
+function runOpencode(args, overrides = {}) {
+  const platform = overrides.platform || process.platform;
+  const spawn = overrides.spawn || spawnSync;
+  const env = overrides.env || process.env;
+  const attempts = platform === 'win32'
+    ? [() => ({ command: 'opencode.exe', args }), () => opencodeShim(args, env, spawn), () => ({ command: 'opencode', args })]
+    : [() => ({ command: 'opencode', args })];
+  const tried = [];
+  for (const attempt of attempts) {
+    const candidate = attempt();
+    if (!candidate) {
+      tried.push('opencode.cmd');
+      continue;
+    }
+    const result = spawn(candidate.command, candidate.args, { ...OPENCODE_SPAWN, ...candidate.extended });
+    if (result && result.error) {
+      if (['ENOENT', 'EACCES', 'EINVAL', 'ENOTDIR'].includes(result.error.code)) {
+        tried.push(candidate.command);
+        continue;
+      }
       return { error: `opencode ${args[0]} failed: ${result.error.message}` };
     }
-    if (result.status !== 0) {
+    if (!result || result.status !== 0) {
       return {
-        error: `opencode ${args.slice(0, 2).join(' ')} exited ${result.status}`,
-        stderr: clipText(String(result.stderr || ''), 200),
+        error: `opencode ${args.slice(0, 2).join(' ')} exited ${result ? result.status : 'unknown'}`,
+        stderr: clipText(String((result && result.stderr) || ''), 200),
       };
     }
     return { stdout: String(result.stdout || '') };
   }
-  return { missing: `the opencode CLI is not installed (looked for ${names.join(' and ')})` };
+  return { missing: `the opencode CLI is not installed (tried ${tried.join(', ')})` };
 }
 
 function parseJsonOutput(stdout) {
@@ -1506,12 +1551,14 @@ function opencodeList(limit, cwdFilter) {
   const list = Array.isArray(payload)
     ? payload
     : (payload && Array.isArray(payload.sessions) ? payload.sessions : (payload && Array.isArray(payload.data) ? payload.data : null));
-  if (!list) return { unsupported_format: `opencode session list printed JSON this script does not know: ${clipText(result.stdout, 160)}` };
+  if (!list) return { unsupported_format: `opencode session list printed JSON this script does not know: ${clipText(result.stdout, 160) ?? ''}` };
   const rows = [];
+  let sawRecognizedId = false;
   for (const item of list) {
     if (!item || typeof item !== 'object') continue;
     const id = [item.id, item.sessionID, item.session_id].find(value => typeof value === 'string' && ID_PATTERN.test(value));
     if (!id) continue;
+    sawRecognizedId = true;
     const cwd = [item.cwd, item.directory, item.path, item.workspace].find(value => typeof value === 'string');
     if (cwdFilter && (!cwd || normalizeCwd(cwd) !== cwdFilter)) continue;
     const title = [item.title, item.name, item.summary].find(value => typeof value === 'string');
@@ -1519,10 +1566,10 @@ function opencodeList(limit, cwdFilter) {
       .map(isoFromValue)
       .find(Boolean);
     const state = [item.state, item.status].find(value => ['running', 'completed', 'failed', 'unknown'].includes(value)) || 'unknown';
-    rows.push({ id, title: title ? clipText(title, 200) : null, cwd: clipText(cwd || null, MAX_CWD), state, updated_at: updated || null });
+    rows.push({ id, title: title ? clipText(title, 200) : null, cwd: cwd ? clipText(cwd, MAX_CWD) : null, state, updated_at: updated || null });
     if (rows.length >= limit) break;
   }
-  if (!rows.length && list.length) {
+  if (!rows.length && list.length && !sawRecognizedId) {
     return { unsupported_format: 'opencode session list returned sessions without a recognizable id' };
   }
   return rows;
@@ -1567,7 +1614,7 @@ function opencodeStatus(id) {
   if (result.error) return refuse('agent_unavailable', result.error);
   const payload = parseJsonOutput(result.stdout);
   const parsed = opencodeTurns(payload);
-  if (!parsed) return refuse('unsupported_format', `opencode session export printed JSON this script does not know: ${clipText(result.stdout, 160)}`);
+  if (!parsed) return refuse('unsupported_format', `opencode session export printed JSON this script does not know: ${clipText(result.stdout, 160) ?? ''}`);
   const turns = pairTurns(parsed.events);
   const info = payload && typeof payload === 'object' && !Array.isArray(payload) ? (payload.session || payload.info || {}) : {};
   const title = [info.title, info.name].find(value => typeof value === 'string');
@@ -1577,7 +1624,7 @@ function opencodeStatus(id) {
     id,
     state: 'unknown',
     title: title ? clipText(title, 200) : null,
-    cwd: clipText(cwd || null, MAX_CWD),
+    cwd: cwd ? clipText(cwd, MAX_CWD) : null,
     updated_at: isoFromValue(info.time?.updated ?? info.updated_at ?? info.updated),
     turns: countEvents(parsed.events, 'user') || turns.length,
     last_reply: clipText(lastAssistantText(parsed.events), MAX_LAST_REPLY) || null,
@@ -1590,7 +1637,7 @@ function opencodeReply(id, limit) {
   if (result.error) return refuse('agent_unavailable', result.error);
   const payload = parseJsonOutput(result.stdout);
   const parsed = opencodeTurns(payload);
-  if (!parsed) return refuse('unsupported_format', `opencode session export printed JSON this script does not know: ${clipText(result.stdout, 160)}`);
+  if (!parsed) return refuse('unsupported_format', `opencode session export printed JSON this script does not know: ${clipText(result.stdout, 160) ?? ''}`);
   const info = payload && typeof payload === 'object' && !Array.isArray(payload) ? (payload.session || payload.info || {}) : {};
   const title = [info.title, info.name].find(value => typeof value === 'string');
   const cwd = [info.cwd, info.directory, info.path].find(value => typeof value === 'string');
@@ -1599,7 +1646,7 @@ function opencodeReply(id, limit) {
     agent: 'opencode',
     id,
     title: title ? clipText(title, 200) : null,
-    cwd: clipText(cwd || null, MAX_CWD),
+    cwd: cwd ? clipText(cwd, MAX_CWD) : null,
     turns: trimmed.turns,
     truncated: trimmed.truncated,
   });
@@ -1685,12 +1732,19 @@ function run(argv) {
   }
 }
 
-process.on('uncaughtException', error => emit(refuse('error', error && error.message ? error.message : String(error)), 0));
-process.on('unhandledRejection', error => emit(refuse('error', error && error.message ? error.message : String(error)), 0));
+function main() {
+  process.on('uncaughtException', error => emit(refuse('error', error && error.message ? error.message : String(error)), 0));
+  process.on('unhandledRejection', error => emit(refuse('error', error && error.message ? error.message : String(error)), 0));
 
-try {
-  const outcome = run(process.argv.slice(2));
-  emit(outcome.payload, outcome.code ?? 0);
-} catch (error) {
-  emit(refuse('error', error && error.message ? error.message : String(error)), 0);
+  try {
+    const outcome = run(process.argv.slice(2));
+    emit(outcome.payload, outcome.code ?? 0);
+  } catch (error) {
+    emit(refuse('error', error && error.message ? error.message : String(error)), 0);
+  }
 }
+
+// The runtime test suite imports this module to drive the Windows launcher.
+if (import.meta.main !== false) main();
+
+export { runOpencode };

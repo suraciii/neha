@@ -290,27 +290,38 @@ pub async fn inspect_scrubber(
 /// Resolves the scrubber one stored conversation snapshot must pass through.
 ///
 /// The snapshot was already scrubbed when its turn exited, but a Vault value
-/// this Computer was exposed to afterwards may still appear in the retained
-/// text. A read re-scrubs with every current and historical value and no
-/// launch rules: a finished session's sealed rules are no longer part of the
-/// answer. `None` means the Space cannot name every value, so the caller must
-/// withhold the conversation instead of showing it.
+/// this Computer was exposed to afterwards, or one the Bot could use now, may
+/// still appear in the retained text. A read re-scrubs with every current and
+/// historical value and no launch rules: a finished session's sealed rules are
+/// no longer part of the answer. `None` means the Space cannot name every
+/// value, so the caller must withhold the conversation instead of showing it.
 pub async fn snapshot_scrubber(
     state: neha_record::state::StateRef<'_>,
     store: &dyn neha_record::store::RecordBackend,
     secrets: Option<&dyn BotSecrets>,
     acting: Id,
+    bot: Id,
     computer: Id,
 ) -> Option<Scrubbed> {
-    let values = redaction_values(
-        state,
-        store,
-        secrets,
-        acting,
-        computer,
-        &VaultSelection::default(),
-    )
-    .await?;
+    let selection = match secrets {
+        Some(secrets) => {
+            // Current keys are what makes a snapshot written before the key
+            // existed scrubbable; the historical exposures `redaction_values`
+            // adds are not enough on their own.
+            let selection = secret_scrubber_selection(store, state, secrets, acting, bot, None)
+                .await
+                .ok()?;
+            // A finished session names no action, so an unreadable entry has no
+            // historical value to stand in for it: withhold the conversation,
+            // as the after-exit read path does.
+            if !selection.unreadable.is_empty() {
+                return None;
+            }
+            selection
+        }
+        None => VaultSelection::default(),
+    };
+    let values = redaction_values(state, store, secrets, acting, computer, &selection).await?;
     Some(process_scrubber(None, &LaunchSecrets::default(), &values))
 }
 

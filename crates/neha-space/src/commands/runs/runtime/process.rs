@@ -1091,10 +1091,13 @@ impl RedactingRuntime<'_> {
         .unwrap_or_default();
         let agent_kind = neha::coding_conversation::detect_coding_agent_command(command);
         let agent_tool = agent_kind.map(|kind| kind.as_str().to_owned());
+        // The id is part of the durable row, so it passes the same scrubber as
+        // the command summary before it is stored.
         let agent_session_id = agent_kind
             .and_then(|kind| {
                 neha::coding_conversation::extract_session_id_from_command(kind, command)
             })
+            .map(|session_id| scrubber.text(&session_id))
             .filter(|session_id| neha::coding_conversation::is_safe_session_id(session_id));
         let row = neha_record_sql::store::background::BackgroundProcessRow {
             computer_id: computer,

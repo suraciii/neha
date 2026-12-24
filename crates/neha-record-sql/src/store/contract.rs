@@ -10392,12 +10392,37 @@ async fn background_conversation_round_trips_and_stitches_one_domain<F: Contract
         .await
         .unwrap();
 
+    // Another tool can hand out the same session id. Its turns are not this
+    // conversation's, and they must not fill the newest-turns window either.
+    for (session, at) in [("turn-8", 8_000_i64), ("turn-9", 9_000)] {
+        let mut row = background_row(computer, bot, chat, "owner-a");
+        row.session_id = session.to_owned();
+        row.acting_user_id = acting;
+        row.agent_tool = Some("codex".to_owned());
+        row.agent_session_id = Some("session-abc123".to_owned());
+        row.conversation_snapshot = Some(format!(r#"{{"replies":["{session}"]}}"#));
+        row.created_at = at;
+        row.updated_at = at;
+        first.store.insert_background_process(row).await.unwrap();
+    }
+    // A row recorded before the tool column existed still answers.
+    let mut legacy = background_row(computer, bot, chat, "owner-a");
+    legacy.session_id = "turn-10".to_owned();
+    legacy.acting_user_id = acting;
+    legacy.agent_tool = None;
+    legacy.agent_session_id = Some("session-abc123".to_owned());
+    legacy.conversation_snapshot = Some(r#"{"replies":["turn-10"]}"#.to_owned());
+    legacy.created_at = 10_000;
+    legacy.updated_at = 10_000;
+    first.store.insert_background_process(legacy).await.unwrap();
+
     let domain = first
         .store
         .background_processes_for_conversation(
             computer,
             acting,
             chat,
+            "claude".to_owned(),
             "session-abc123".to_owned(),
             21,
         )
@@ -10406,8 +10431,28 @@ async fn background_conversation_round_trips_and_stitches_one_domain<F: Contract
     let sessions: Vec<&str> = domain.iter().map(|row| row.session_id.as_str()).collect();
     assert_eq!(
         sessions,
-        vec!["turn-1", "turn-2", "turn-5"],
-        "only this Computer, acting User, and Conversation join, oldest first, and only rows with a snapshot"
+        vec!["turn-1", "turn-2", "turn-5", "turn-10"],
+        "only this Computer, acting User, Conversation, and coding agent join, oldest first, and only rows with a snapshot"
+    );
+    let codex_turns = first
+        .store
+        .background_processes_for_conversation(
+            computer,
+            acting,
+            chat,
+            "codex".to_owned(),
+            "session-abc123".to_owned(),
+            21,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        codex_turns
+            .iter()
+            .map(|row| row.session_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["turn-8", "turn-9", "turn-10"],
+        "the same session id under another tool answers other turns"
     );
     let limited = first
         .store
@@ -10415,6 +10460,7 @@ async fn background_conversation_round_trips_and_stitches_one_domain<F: Contract
             computer,
             acting,
             chat,
+            "claude".to_owned(),
             "session-abc123".to_owned(),
             2,
         )
@@ -10425,7 +10471,7 @@ async fn background_conversation_round_trips_and_stitches_one_domain<F: Contract
             .iter()
             .map(|row| row.session_id.as_str())
             .collect::<Vec<_>>(),
-        vec!["turn-2", "turn-5"],
+        vec!["turn-5", "turn-10"],
         "the limit keeps the newest turns in ascending order"
     );
     assert!(
@@ -10435,6 +10481,7 @@ async fn background_conversation_round_trips_and_stitches_one_domain<F: Contract
                 computer,
                 acting,
                 chat,
+                "claude".to_owned(),
                 "session-abc123".to_owned(),
                 21,
             )
