@@ -91,6 +91,17 @@ pub struct DeploymentConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub console: Option<ConsoleCapabilities>,
+    /// The desktop and Android installers this Deployment offers. Absent when
+    /// the Operator turned native downloads off, and absent from a server that
+    /// predates the field, which the client reads as the official releases page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub client_downloads: Option<neha::client_downloads::ClientDownloadsConfig>,
+    /// Whether the Operator turned every native download off. Absent keeps an
+    /// earlier deployment's wording.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub client_downloads_disabled: Option<bool>,
     pub account: Option<HostAccount>,
 }
 
@@ -520,6 +531,11 @@ pub struct AdminSystemView {
     pub allow_custom_space_domains: bool,
     pub outbound_proxy_configured: bool,
     pub max_spaces: Option<u32>,
+    /// The client-installer distribution in effect. It names no host path, so a
+    /// Cluster Pod's or a host's directory never reaches the Console.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub client_downloads: Option<neha::client_downloads::ClientDownloadsStatus>,
 }
 
 /// The answer that accepts an Account invitation.

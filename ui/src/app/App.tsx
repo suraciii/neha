@@ -99,6 +99,7 @@ import {
   isLocalDeployment,
 } from "@/shared/api";
 import { normalizeDeviceCode, returnToFromLocation } from "@/shared/authentication";
+import { appDownloadStateFrom } from "@/shared/client-apps";
 import { spacePageBridge } from "@/shared/desktop";
 import { locale, t, useCatalog } from "@/shared/i18n";
 import {
@@ -1069,6 +1070,8 @@ export default function App() {
         </Show>
         <Show when={homeConnectHint()}>
           <ConnectHintBanner
+            deployment={deployment()}
+            downloads={appDownloadStateFrom(deployment())}
             onDismiss={() => {
               dismissBrowserConnectHint();
               setHomeConnectHint(false);
@@ -1738,6 +1741,7 @@ export default function App() {
                           }}
                           hostedSpace={hostedSpace()}
                           consoleLinks={consoleLinks()}
+                          deployment={deployment()}
                           onSignOut={() => signOut()}
                           notificationMuted={notificationMuted}
                           notificationBusy={notificationBusy}

@@ -1,0 +1,485 @@
+import { createMemo, For, Show } from "solid-js";
+import { t } from "@/shared/i18n";
+import type { ClientEnvironment } from "@/shared/lib/browser";
+import Badge from "@/shared/ui/Badge";
+import Button from "@/shared/ui/Button";
+import CopyableValue from "@/shared/ui/CopyableValue";
+import DialogShell from "@/shared/ui/DialogShell";
+import LinkQr from "@/shared/ui/LinkQr";
+import "./GetAppsDialog.css";
+import type { AppDeploymentFacts } from "./connectability";
+import { type AppDownloadState, desktopOpenHref } from "./model";
+import {
+  type AppGuide,
+  androidDownloadLink,
+  type DownloadLink,
+  macDownloadLinks,
+  releasesLink,
+  resolveAppGuide,
+  windowsDownloadLink,
+} from "./presentation";
+
+export interface GetAppsDialogProps {
+  /** The Deployment facts this page resolved. */
+  deployment: AppDeploymentFacts;
+  /** The installers the server offers, or the Operator's off switch. */
+  downloads: AppDownloadState;
+  /** The page's own address, so the dialog can decide reachability. */
+  location: { origin: string; protocol: string; hostname: string };
+  /** The browser facts this page runs in. */
+  env: ClientEnvironment;
+  /** The Mac's CPU architecture, when the browser would say. */
+  macArchitecture: "arm64" | "x64" | null;
+  /** Close the dialog. */
+  onClose: () => void;
+  /** Open the notification settings beside an already installed Home Screen app. */
+  onOpenNotifications?: () => void;
+  /** Open the page that explains installation from the command line. */
+  onOpenInstallDocs?: () => void;
+}
+
+// One dialog for every "how do I get the native app" question. It is a pure
+// function of the browser it runs in and the plan the server resolved: the
+// primary block is this reader's own device, the blocks below name what is
+// left, and nothing is offered that the deployment cannot actually serve.
+export default function GetAppsDialog(props: GetAppsDialogProps) {
+  const guide = createMemo<AppGuide>(() =>
+    resolveAppGuide({
+      env: props.env,
+      deployment: props.deployment,
+      downloads: props.downloads,
+      location: props.location,
+    }),
+  );
+  const downloads = () => guide().downloads;
+
+  return (
+    <DialogShell
+      title={t("clientApps.title")}
+      closeLabel={t("clientApps.close")}
+      size="md"
+      onClose={props.onClose}
+    >
+      <div class="get-apps">
+        <Show when={guide().branch === "ios-safari"}>
+          <IosSafariGuide guide={guide()} onOpenNotifications={props.onOpenNotifications} />
+        </Show>
+        <Show when={guide().branch === "ios-other"}>
+          <IosOtherGuide location={props.location} />
+        </Show>
+        <Show when={guide().branch === "ios-installed"}>
+          <IosInstalledGuide onOpenNotifications={props.onOpenNotifications} />
+        </Show>
+        <Show when={guide().branch === "macos"}>
+          <DesktopGuide platform="macos" guide={guide()} macArchitecture={props.macArchitecture} />
+        </Show>
+        <Show when={guide().branch === "windows"}>
+          <DesktopGuide platform="windows" guide={guide()} macArchitecture={null} />
+        </Show>
+        <Show when={guide().branch === "android-browser" || guide().branch === "android-inapp"}>
+          <AndroidGuide guide={guide()} location={props.location} />
+        </Show>
+        <Show when={guide().branch === "linux"}>
+          <LinuxGuide guide={guide()} onOpenInstallDocs={props.onOpenInstallDocs} />
+        </Show>
+        <Show when={guide().branch === "desktop-shell" || guide().branch === "android-shell"}>
+          <ShellGuide guide={guide()} branch={guide().branch} />
+        </Show>
+        <Show when={guide().branch === "other"}>
+          <OtherDeviceGuide guide={guide()} location={props.location} />
+        </Show>
+
+        <Show when={guide().showBrowserAlternative}>
+          <BrowserInstallBlock />
+        </Show>
+        <Show when={guide().others.length > 0}>
+          <OtherDevices guide={guide()} location={props.location} />
+        </Show>
+        <Show when={releasesLink(downloads())}>
+          {(link) => (
+            <p class="get-apps__releases">
+              <a href={link().href} target="_blank" rel="noopener noreferrer">
+                {t("clientApps.releases")}
+              </a>
+            </p>
+          )}
+        </Show>
+      </div>
+    </DialogShell>
+  );
+}
+
+// iOS Safari: the three steps that add the Space to the Home Screen.
+function IosSafariGuide(props: { guide: AppGuide; onOpenNotifications?: () => void }) {
+  return (
+    <section class="get-apps__primary" aria-labelledby="get-apps-primary-title">
+      <h3 class="get-apps__primary-title" id="get-apps-primary-title">
+        {t("clientApps.ios.safariTitle")}
+      </h3>
+      <p class="get-apps__text">{t("clientApps.ios.safariBody")}</p>
+      <ol class="get-apps__steps">
+        <li>{t("clientApps.ios.safariStep1")}</li>
+        <li>{t("clientApps.ios.safariStep2")}</li>
+        <li>{t("clientApps.ios.safariStep3")}</li>
+      </ol>
+      <Show when={props.guide.consoleRoot}>
+        <p class="get-apps__note">{t("clientApps.ios.spaceNote")}</p>
+      </Show>
+      <Show when={props.guide.connectability.browserInstall === "needs-https"}>
+        <p class="get-apps__note">{t("clientApps.ios.httpsNote")}</p>
+      </Show>
+      <Show when={props.onOpenNotifications}>
+        <Button variant="link" size="sm" onClick={() => props.onOpenNotifications?.()}>
+          {t("clientApps.ios.notifications")}
+        </Button>
+      </Show>
+    </section>
+  );
+}
+
+// iOS behind a browser that cannot add a Home Screen app.
+function IosOtherGuide(props: { location: { origin: string } }) {
+  return (
+    <section class="get-apps__primary" aria-labelledby="get-apps-primary-title">
+      <h3 class="get-apps__primary-title" id="get-apps-primary-title">
+        {t("clientApps.ios.otherTitle")}
+      </h3>
+      <p class="get-apps__text">{t("clientApps.ios.otherBody")}</p>
+      <ol class="get-apps__steps">
+        <li>{t("clientApps.ios.otherStep1")}</li>
+        <li>{t("clientApps.ios.otherStep2")}</li>
+      </ol>
+      <CopyableValue value={props.location.origin} class="get-apps__copy" />
+    </section>
+  );
+}
+
+function IosInstalledGuide(props: { onOpenNotifications?: () => void }) {
+  return (
+    <section class="get-apps__primary" aria-labelledby="get-apps-primary-title">
+      <h3 class="get-apps__primary-title" id="get-apps-primary-title">
+        {t("clientApps.ios.alreadyAdded")}
+      </h3>
+      <Show when={props.onOpenNotifications}>
+        <Button variant="link" size="sm" onClick={() => props.onOpenNotifications?.()}>
+          {t("clientApps.ios.notifications")}
+        </Button>
+      </Show>
+    </section>
+  );
+}
+
+// The macOS and Windows primary blocks: the download, the preview badge, and
+// the handoff that opens the page in the app once it is installed.
+function DesktopGuide(props: {
+  platform: "macos" | "windows";
+  guide: AppGuide;
+  macArchitecture: "arm64" | "x64" | null;
+}) {
+  const macLinks = createMemo(() =>
+    props.platform === "macos"
+      ? macDownloadLinks(props.guide.downloads, props.macArchitecture)
+      : null,
+  );
+  const windows = createMemo(() =>
+    props.platform === "windows" ? windowsDownloadLink(props.guide.downloads) : null,
+  );
+  return (
+    <section class="get-apps__primary" aria-labelledby="get-apps-primary-title">
+      <div class="get-apps__primary-head">
+        <h3 class="get-apps__primary-title" id="get-apps-primary-title">
+          {t(props.platform === "macos" ? "clientApps.desktop.title" : "clientApps.windows.title")}
+        </h3>
+        <Badge>{t("clientApps.desktop.preview")}</Badge>
+      </div>
+      <p class="get-apps__text">
+        {t(props.platform === "macos" ? "clientApps.desktop.text" : "clientApps.windows.text")}
+      </p>
+      <div class="get-apps__actions">
+        <Show when={macLinks()}>
+          {(links) => (
+            <>
+              <DownloadAnchor link={links().primary} variant="primary" />
+              <Show when={links().secondary}>
+                {(secondary) => <DownloadAnchor link={secondary()} variant="link" />}
+              </Show>
+            </>
+          )}
+        </Show>
+        <Show when={windows()}>{(link) => <DownloadAnchor link={link()} variant="primary" />}</Show>
+      </div>
+      <DesktopHandoff guide={props.guide} />
+      <p class="get-apps__note">{t("clientApps.desktop.previewHint")}</p>
+    </section>
+  );
+}
+
+// The "open it in the desktop app, or copy the address" row.
+function DesktopHandoff(props: { guide: AppGuide }) {
+  const connectability = () => props.guide.connectability;
+  return (
+    <div class="get-apps__handoff">
+      <Show
+        when={connectability().desktopTargetOrigin}
+        fallback={
+          <p class="get-apps__note">
+            {t(
+              connectability().desktopBlocker === "plain-http-lan"
+                ? "clientApps.desktop.plainHttp"
+                : "clientApps.desktop.localLoopback",
+            )}
+          </p>
+        }
+      >
+        {(origin) => (
+          <>
+            <Button href={desktopOpenHref(origin())} variant="soft" size="sm" icon="download">
+              {t("clientApps.desktop.openInstalled")}
+            </Button>
+            <p class="get-apps__note">{t("clientApps.desktop.connectHint")}</p>
+            <CopyableValue value={origin()} class="get-apps__copy" />
+          </>
+        )}
+      </Show>
+    </div>
+  );
+}
+
+// The Android primary block: the installer, the browser app alternative, and
+// what the reader should do inside a third-party browser first.
+function AndroidGuide(props: { guide: AppGuide; location: { origin: string } }) {
+  const inApp = () => props.guide.branch === "android-inapp";
+  const apk = createMemo(() => androidDownloadLink(props.guide.downloads));
+  const qrTarget = () => props.guide.connectability.androidQrTarget;
+  return (
+    <section class="get-apps__primary" aria-labelledby="get-apps-primary-title">
+      <Show when={inApp()}>
+        <h3 class="get-apps__primary-title" id="get-apps-primary-title">
+          {t("clientApps.android.inappTitle")}
+        </h3>
+        <p class="get-apps__text">{t("clientApps.android.inappBody")}</p>
+        <CopyableValue value={props.location.origin} class="get-apps__copy" />
+      </Show>
+      <Show when={!inApp()}>
+        <h3 class="get-apps__primary-title" id="get-apps-primary-title">
+          {t("clientApps.android.title")}
+        </h3>
+        <div class="get-apps__paths">
+          <Show when={apk()}>
+            {(link) => (
+              <div class="get-apps__path">
+                <DownloadAnchor link={link()} variant="primary" />
+                <p class="get-apps__note">{t("clientApps.android.apkHint")}</p>
+              </div>
+            )}
+          </Show>
+          <Show when={qrTarget()}>
+            {(target) => (
+              <div class="get-apps__qr">
+                <LinkQr
+                  value={target()}
+                  label={t("clientApps.qr.android")}
+                  class="get-apps__qr-code"
+                />
+                <p class="get-apps__note">{t("clientApps.qr.android")}</p>
+              </div>
+            )}
+          </Show>
+          <Show when={props.guide.connectability.browserInstall === "available"}>
+            <div class="get-apps__path">
+              <p class="get-apps__text">{t("clientApps.browser.addHint")}</p>
+              <p class="get-apps__note">{t("clientApps.android.addHint")}</p>
+            </div>
+          </Show>
+        </div>
+        <PairingHint guide={props.guide} />
+      </Show>
+    </section>
+  );
+}
+
+// How the installed app joins this Deployment.
+function PairingHint(props: { guide: AppGuide }) {
+  const pairing = () => props.guide.connectability.androidPairing;
+  return (
+    <>
+      <Show when={pairing() === "connect"}>
+        <p class="get-apps__note">{t("clientApps.connect.afterInstall")}</p>
+      </Show>
+      <Show when={pairing() === "direct-access"}>
+        <p class="get-apps__note">{t("clientApps.connect.directAfterInstall")}</p>
+      </Show>
+      <Show when={props.guide.deploymentAddress}>
+        {(address) => (
+          <>
+            <p class="get-apps__note">{t("clientApps.connect.switchSpaces")}</p>
+            <div class="get-apps__qr">
+              <LinkQr
+                value={address()}
+                label={t("clientApps.qr.deployment")}
+                class="get-apps__qr-code"
+              />
+              <CopyableValue value={address()} class="get-apps__copy" />
+            </div>
+          </>
+        )}
+      </Show>
+    </>
+  );
+}
+
+function LinuxGuide(props: { guide: AppGuide; onOpenInstallDocs?: () => void }) {
+  return (
+    <section class="get-apps__primary" aria-labelledby="get-apps-primary-title">
+      <h3 class="get-apps__primary-title" id="get-apps-primary-title">
+        {t("clientApps.linux.title")}
+      </h3>
+      <p class="get-apps__text">{t("clientApps.linux.body")}</p>
+      <Show when={props.onOpenInstallDocs}>
+        <Button variant="link" size="sm" onClick={() => props.onOpenInstallDocs?.()}>
+          {t("clientApps.linux.install")}
+        </Button>
+      </Show>
+      <Show when={props.guide.connectability.browserInstall === "needs-https"}>
+        <p class="get-apps__note">{t("clientApps.browser.https")}</p>
+      </Show>
+    </section>
+  );
+}
+
+// Inside a Neha shell: never offer the shell's own installer again.
+function ShellGuide(props: { guide: AppGuide; branch: AppGuide["branch"] }) {
+  const android = createMemo(() => androidDownloadLink(props.guide.downloads));
+  return (
+    <section class="get-apps__primary" aria-labelledby="get-apps-primary-title">
+      <Show when={props.branch === "android-shell"}>
+        <h3 class="get-apps__primary-title" id="get-apps-primary-title">
+          {t("clientApps.android.title")}
+        </h3>
+        <p class="get-apps__text">{t("clientApps.browser.addHint")}</p>
+      </Show>
+      <Show when={props.branch === "desktop-shell"}>
+        <h3 class="get-apps__primary-title" id="get-apps-primary-title">
+          {t("clientApps.android.title")}
+        </h3>
+        <Show when={android()}>{(link) => <DownloadAnchor link={link()} variant="primary" />}</Show>
+        <PairingHint guide={props.guide} />
+      </Show>
+    </section>
+  );
+}
+
+function OtherDeviceGuide(props: { guide: AppGuide; location: { origin: string } }) {
+  return (
+    <section class="get-apps__primary" aria-labelledby="get-apps-primary-title">
+      <h3 class="get-apps__primary-title" id="get-apps-primary-title">
+        {t("clientApps.browser.add")}
+      </h3>
+      <p class="get-apps__text">{t("clientApps.browser.addHint")}</p>
+      <Show when={props.guide.connectability.browserInstall === "needs-https"}>
+        <p class="get-apps__note">{t("clientApps.browser.https")}</p>
+      </Show>
+      <OtherDevices guide={props.guide} location={props.location} />
+    </section>
+  );
+}
+
+function BrowserInstallBlock() {
+  return (
+    <section class="get-apps__secondary" aria-label={t("clientApps.browser.add")}>
+      <p class="get-apps__text">{t("clientApps.browser.addHint")}</p>
+    </section>
+  );
+}
+
+// The devices below the primary block, each with its own next step.
+function OtherDevices(props: { guide: AppGuide; location: { origin: string } }) {
+  return (
+    <section class="get-apps__devices" aria-labelledby="get-apps-other-title">
+      <h3 class="get-apps__devices-title" id="get-apps-other-title">
+        {t("clientApps.other.title")}
+      </h3>
+      <For each={props.guide.others}>
+        {(device) => (
+          <div class="get-apps__device">
+            <h4 class="get-apps__device-title">
+              {t(
+                device === "android"
+                  ? "clientApps.other.android"
+                  : device === "macos"
+                    ? "clientApps.other.macos"
+                    : device === "windows"
+                      ? "clientApps.other.windows"
+                      : "clientApps.other.ios",
+              )}
+            </h4>
+            <Show when={device === "android"}>
+              <div class="get-apps__device-body">
+                <Show when={androidDownloadLink(props.guide.downloads)}>
+                  {(link) => <DownloadAnchor link={link()} variant="link" />}
+                </Show>
+                <Show when={props.guide.connectability.androidQrTarget}>
+                  {(target) => (
+                    <div class="get-apps__qr">
+                      <LinkQr
+                        value={target()}
+                        label={t("clientApps.qr.android")}
+                        class="get-apps__qr-code"
+                      />
+                      <p class="get-apps__note">{t("clientApps.qr.android")}</p>
+                    </div>
+                  )}
+                </Show>
+                <p class="get-apps__note">{t("clientApps.other.androidHint")}</p>
+              </div>
+            </Show>
+            <Show when={device === "macos"}>
+              <div class="get-apps__device-body">
+                <Show when={macDownloadLinks(props.guide.downloads, null)}>
+                  {(links) => <DownloadAnchor link={links().primary} variant="link" />}
+                </Show>
+              </div>
+            </Show>
+            <Show when={device === "windows"}>
+              <div class="get-apps__device-body">
+                <Show when={windowsDownloadLink(props.guide.downloads)}>
+                  {(link) => <DownloadAnchor link={link()} variant="link" />}
+                </Show>
+              </div>
+            </Show>
+            <Show when={device === "ios"}>
+              <div class="get-apps__device-body">
+                <p class="get-apps__note">{t("clientApps.other.iosHint")}</p>
+                <CopyableValue value={props.location.origin} class="get-apps__copy" />
+              </div>
+            </Show>
+          </div>
+        )}
+      </For>
+    </section>
+  );
+}
+
+// One installer link. A file link never opens a second tab: Safari and Chromium
+// would leave an empty one behind while the download starts.
+function DownloadAnchor(props: { link: DownloadLink; variant: "primary" | "link" }) {
+  const label = () => {
+    switch (props.link.label) {
+      case "apple-silicon":
+        return t("clientApps.macos.silicon");
+      case "intel":
+        return t("clientApps.macos.intel");
+      case "windows":
+        return t("clientApps.windows.download");
+      case "android":
+        return t("clientApps.android.apk");
+      default:
+        return t("clientApps.releases");
+    }
+  };
+  return (
+    <Button href={props.link.href} variant={props.variant} size="sm" icon="download">
+      {label()}
+    </Button>
+  );
+}

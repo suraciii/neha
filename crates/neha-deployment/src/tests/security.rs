@@ -240,6 +240,12 @@ async fn local_setup_identifier_login_and_single_origin_config_use_usernames() {
             "passkey_enabled": true,
             "password_login": true,
             "external_providers": [],
+            // The fixture resolves the default a development build does: the
+            // official releases page, with no version-specific link.
+            "client_downloads": {
+                "source": "official",
+                "releases_url": neha::client_downloads::RELEASES_PAGE_URL,
+            },
             "default_space_id": null,
             "root_origin": fixture.origin,
             "domain": "localhost",
@@ -372,6 +378,12 @@ async fn hosted_config_and_identifier_login_keep_email_accounts() {
             "passkey_enabled": true,
             "password_login": true,
             "external_providers": [],
+            // The fixture resolves the default a development build does: the
+            // official releases page, with no version-specific link.
+            "client_downloads": {
+                "source": "official",
+                "releases_url": neha::client_downloads::RELEASES_PAGE_URL,
+            },
             "default_space_id": null,
             "root_origin": ORIGIN,
             "domain": DOMAIN,
@@ -425,6 +437,12 @@ async fn hosted_config_and_identifier_login_keep_email_accounts() {
             "allow_private_endpoints": false,
             "public_pages_enabled": false,
             "document_preview": neha_computer::document_preview_available(),
+            // A test deployment resolves the same default a development build
+            // does: the official releases page, with no version-specific link.
+            "client_downloads": {
+                "source": "official",
+                "releases_url": neha::client_downloads::RELEASES_PAGE_URL,
+            },
         })
     );
     let login = fixture

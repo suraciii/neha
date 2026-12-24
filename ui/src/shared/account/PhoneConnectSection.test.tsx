@@ -331,6 +331,94 @@ describe("PhoneConnectSection", () => {
     expect(state).toHaveBeenCalledTimes(2);
   });
 
+  it("folds the Android installer under a direct code, and leaves it out when downloads are off", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(api, "directPair").mockResolvedValue(directPair);
+    vi.spyOn(api, "directPairState").mockResolvedValue({ state: "waiting", expires_in: 480 });
+    const downloads = {
+      source: "hosted" as const,
+      android_qr_url: "https://phone.space.test/downloads/android",
+      android_apk: "https://phone.space.test/downloads/Neha-2026.12.1-release.apk",
+    };
+    const view = render(() => (
+      <PhoneConnectSection deployment={{ ...directOnly, client_downloads: downloads }} />
+    ));
+    flush(() => fireEvent.click(view.getByRole("button", { name: /Connect phone/ })));
+    await vi.advanceTimersByTimeAsync(0);
+    flush();
+
+    // The pairing code stays the first thing to scan; the installer waits folded.
+    const fold = screen
+      .getByText("Download the Android app", { selector: ".disclosure__summary" })
+      .closest("details");
+    if (!(fold instanceof HTMLDetailsElement)) throw new Error("no installer fold");
+    expect(fold.open).toBe(false);
+    expect(fold.previousElementSibling?.classList.contains("phone-connect__qr")).toBe(true);
+    fireEvent.click(fold.querySelector("summary") as HTMLElement);
+    flush();
+    expect(fold.open).toBe(true);
+    const download = screen.getByRole("img", { name: "Scan to download the Android app" });
+    expect(download.closest(".phone-connect__fallback-body")).toBeTruthy();
+    // The compact redirect is the one address a phone can always reach.
+    const link = screen.getByRole("link", { name: "Download the Android app" });
+    expect(link.getAttribute("href")).toBe("https://phone.space.test/downloads/android");
+    expect(link.getAttribute("target")).toBeNull();
+    expect(screen.getByRole("img", { name: "Direct connection code" })).toBeTruthy();
+    cleanup();
+
+    vi.spyOn(api, "directPair").mockResolvedValue(directPair);
+    vi.spyOn(api, "directPairState").mockResolvedValue({ state: "waiting", expires_in: 480 });
+    const off = render(() => (
+      <PhoneConnectSection
+        deployment={{ ...directOnly, client_downloads: downloads, client_downloads_disabled: true }}
+      />
+    ));
+    flush(() => fireEvent.click(off.getByRole("button", { name: /Connect phone/ })));
+    await vi.advanceTimersByTimeAsync(0);
+    flush();
+    expect(screen.getByRole("img", { name: "Direct connection code" })).toBeTruthy();
+    expect(
+      screen.queryByText("Download the Android app", { selector: ".disclosure__summary" }),
+    ).toBeNull();
+    expect(screen.queryByRole("link", { name: "Download the Android app" })).toBeNull();
+    expect(screen.queryByText("Scan to download the Android app")).toBeNull();
+  });
+
+  it("folds the Android installer and the Home Screen step under the web pairing code", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(api, "connectPair").mockResolvedValue(paired);
+    const apk = "https://phone.space.test/downloads/Neha-2026.12.1-release.apk";
+    const view = render(() => (
+      <PhoneConnectSection
+        deployment={{ ...local, client_downloads: { source: "hosted", android_apk: apk } }}
+      />
+    ));
+    flush(() => fireEvent.click(view.getByRole("button", { name: /Connect phone/ })));
+    await vi.advanceTimersByTimeAsync(0);
+    flush();
+
+    // The web scan stays the main path; the installer and the iOS step sit
+    // quietly under it, after the typed-code fold.
+    expect(screen.getByRole("img", { name: "Connection QR code" })).toBeTruthy();
+    expect(screen.getByText("Add this page to your Home Screen in Safari.")).toBeTruthy();
+    const fold = screen
+      .getByText("Download the Android app", { selector: ".disclosure__summary" })
+      .closest("details");
+    if (!(fold instanceof HTMLDetailsElement)) throw new Error("no installer fold");
+    expect(fold.open).toBe(false);
+    expect(screen.getByText("Can't scan?").closest("details")?.compareDocumentPosition(fold)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+    fireEvent.click(fold.querySelector("summary") as HTMLElement);
+    flush();
+    expect(fold.open).toBe(true);
+    // With no compact redirect, the file itself is what the phone scans and opens.
+    expect(
+      screen.getByRole("link", { name: "Download the Android app" }).getAttribute("href"),
+    ).toBe(apk);
+    expect(screen.getByRole("img", { name: "Scan to download the Android app" })).toBeTruthy();
+  });
+
   it("shows the expired code with a new one on request", async () => {
     vi.useFakeTimers();
     const mint = vi.spyOn(api, "directPair").mockResolvedValue(directPair);

@@ -53,6 +53,7 @@ sqlx = { workspace = true, features = ["runtime-tokio", "sqlite"] }
 subtle.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "net", "process", "rt", "sync", "time"] }
+tokio-util = { workspace = true, features = ["io"] }
 tracing.workspace = true
 webauthn-rs = { version = "0.6.2", default-features = false, features = ["danger-allow-state-serialisation"] }
 

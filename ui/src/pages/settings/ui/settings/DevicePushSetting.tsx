@@ -1,8 +1,10 @@
 import { type Accessor, createSignal, onSettled, Show } from "solid-js";
-import { api } from "@/shared/api";
+import { api, type DeploymentConfig } from "@/shared/api";
+import { appDownloadStateFrom, GetAppsDialog } from "@/shared/client-apps";
 import { type MessageKey, t } from "@/shared/i18n";
 import {
   createPushSyncCoordinator,
+  currentClientEnvironment,
   currentPushEnvironment,
   type PushSyncCoordinator,
   pushCapability,
@@ -191,6 +193,9 @@ export function createDevicePushSetting(
 export default function DevicePushSetting(props: {
   controller?: DevicePushSettingController;
   spaceMuted?: boolean;
+  // The Deployment this page resolved, which lets the iOS note open the Add to
+  // Home Screen steps in the Get the app dialog. Absent keeps the note alone.
+  deployment?: DeploymentConfig | null;
 }) {
   const controller = props.controller ?? createDevicePushSetting();
   const { state, busy, error } = controller;
@@ -202,6 +207,14 @@ export default function DevicePushSetting(props: {
     if (!switchable()) return t(STATE_MESSAGE[state()]);
     if (props.spaceMuted) return t("settings.notifications.device.muted");
     return t("settings.notifications.device.scope");
+  };
+  // The Home Screen steps an iPhone needs before it can notify at all.
+  const [appsOpen, setAppsOpen] = createSignal(false);
+  const clientEnv = currentClientEnvironment();
+  const pageLocation = {
+    origin: window.location.origin,
+    protocol: window.location.protocol,
+    hostname: window.location.hostname,
   };
 
   onSettled(() => {
@@ -238,10 +251,27 @@ export default function DevicePushSetting(props: {
           </Show>
         </div>
       </div>
+      <Show when={state() === "ios-install" && props.deployment}>
+        <Button variant="link" size="sm" onClick={() => setAppsOpen(true)}>
+          {t("clientApps.ios.safariTitle")}
+        </Button>
+      </Show>
       <Show when={error()}>
         <p class="field__error" role="alert">
           {error()}
         </p>
+      </Show>
+      <Show when={appsOpen() ? props.deployment : null}>
+        {(deployment) => (
+          <GetAppsDialog
+            deployment={deployment()}
+            downloads={appDownloadStateFrom(deployment())}
+            location={pageLocation}
+            env={clientEnv}
+            macArchitecture={null}
+            onClose={() => setAppsOpen(false)}
+          />
+        )}
       </Show>
     </div>
   );

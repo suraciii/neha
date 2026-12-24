@@ -248,6 +248,10 @@ fn main() {
         neha::record::VaultUpdated,
         neha::record::VaultUsed,
         // The Deployment topology vocabulary.
+        neha::client_downloads::ClientDownloadPlatform,
+        neha::client_downloads::ClientDownloadSource,
+        neha::client_downloads::ClientDownloadsConfig,
+        neha::client_downloads::ClientDownloadsStatus,
         neha::deployment::AddressMode,
         neha::deployment::DeploymentMode,
         neha::deployment::UxMode,

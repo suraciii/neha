@@ -7,6 +7,7 @@ mod account;
 mod admin;
 mod auth;
 mod devices;
+mod downloads;
 mod error;
 mod external;
 mod invitations;
@@ -96,6 +97,7 @@ pub fn router(hosting: Arc<ControlPlane>) -> Router {
     let router = Router::new()
         .route("/healthz", get(health))
         .route("/readyz", get(ready))
+        .merge(downloads::router())
         .route("/api/host/config", get(config))
         .route("/api/host/space-domain", get(verify_space_domain))
         .route("/api/host/login", post(login))

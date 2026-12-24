@@ -1907,6 +1907,7 @@ impl DeploymentRuntime {
                 env_registration_mode: neha_host::RegistrationMode::InviteOnly,
                 env_default_space_quota,
                 billing_support_url: None,
+                client_downloads: neha_host::client_downloads::ClientDownloads::default(),
                 #[cfg(feature = "postgres")]
                 cluster_pool: None,
                 space_control: std::sync::Mutex::new(None),
@@ -2006,6 +2007,26 @@ impl DeploymentRuntime {
         Self::start_with_plan(config, plan, listener, role).await
     }
 
+    /// Starts a real Hosting listener that distributes an explicit set of
+    /// client installers, for the download routes' end-to-end tests.
+    #[cfg(test)]
+    pub(crate) async fn start_for_test_with_client_downloads(
+        config: Config,
+        listener: TcpListener,
+        deployment: neha_space::config::DeploymentMode,
+        client_downloads: neha_host::client_downloads::ClientDownloads,
+    ) -> Result<RunningHosting, HostingError> {
+        Self::start_for_test_inner_with_downloads(
+            config,
+            listener,
+            deployment,
+            None,
+            None,
+            Some(client_downloads),
+        )
+        .await
+    }
+
     /// Starts a real Hosting listener with an explicit policy for tests.
     #[cfg(test)]
     pub(crate) async fn start_for_test(
@@ -2055,6 +2076,26 @@ impl DeploymentRuntime {
         auth: Option<neha_space::config::AuthConfig>,
         default_local_space_name: Option<String>,
     ) -> Result<RunningHosting, HostingError> {
+        Self::start_for_test_inner_with_downloads(
+            config,
+            listener,
+            deployment,
+            auth,
+            default_local_space_name,
+            None,
+        )
+        .await
+    }
+
+    #[cfg(test)]
+    async fn start_for_test_inner_with_downloads(
+        config: Config,
+        listener: TcpListener,
+        deployment: neha_space::config::DeploymentMode,
+        auth: Option<neha_space::config::AuthConfig>,
+        default_local_space_name: Option<String>,
+        client_downloads: Option<neha_host::client_downloads::ClientDownloads>,
+    ) -> Result<RunningHosting, HostingError> {
         let normalized_domain = config.domain.trim_end_matches('.').to_ascii_lowercase();
         let workers =
             neha_space::config::WorkerPlan::from_parts(config.worker_config.clone(), false);
@@ -2081,13 +2122,14 @@ impl DeploymentRuntime {
             gateway_url: None,
             default_local_space_name,
         };
-        Self::start_with_plan_and_auth(
+        Self::start_with_plan_and_auth_and_downloads(
             config,
             plan,
             listener,
             Role::All,
             auth,
             RuntimeTimers::FOR_TEST,
+            client_downloads,
         )
         .await
     }
@@ -2112,12 +2154,31 @@ impl DeploymentRuntime {
     }
 
     async fn start_with_plan_and_auth(
+        config: Config,
+        plan: neha_space::DeploymentPlan,
+        listener: TcpListener,
+        role: Role,
+        auth: Option<neha_space::config::AuthConfig>,
+        timers: RuntimeTimers,
+    ) -> Result<RunningHosting, HostingError> {
+        Self::start_with_plan_and_auth_and_downloads(
+            config, plan, listener, role, auth, timers, None,
+        )
+        .await
+    }
+
+    /// Starts hosting with an explicit client-installer distribution.
+    ///
+    /// The environment is read only when the caller passes none, so a test can
+    /// exercise each distribution plan without touching process-global state.
+    async fn start_with_plan_and_auth_and_downloads(
         mut config: Config,
         mut plan: neha_space::DeploymentPlan,
         listener: TcpListener,
         role: Role,
         auth: Option<neha_space::config::AuthConfig>,
         timers: RuntimeTimers,
+        client_downloads: Option<neha_host::client_downloads::ClientDownloads>,
     ) -> Result<RunningHosting, HostingError> {
         let deployment = plan.deployment;
         if !deployment.is_cluster() && role != Role::All {
@@ -2223,6 +2284,21 @@ impl DeploymentRuntime {
             .unwrap_or(if config.multi_space { 1 } else { 0 });
         let billing_support_url = neha_host::billing_support_url_from_env()
             .map_err(|error| HostingError::Message(error.to_string()))?;
+        // A Cluster deployment owns no local volumes, so a distribution
+        // directory there is refused rather than silently ignored. A release
+        // build links its own version; a development build links only the
+        // releases page, never a version that was never published.
+        let client_downloads = match client_downloads {
+            Some(downloads) => downloads,
+            None => neha_host::client_downloads::ClientDownloads::resolve_from_env(
+                neha::client_downloads::ClientDownloadsFacts {
+                    cluster: deployment.is_cluster(),
+                    official_version: neha::build_info::is_release_build()
+                        .then_some(neha::build_info::APP_VERSION),
+                },
+            )
+            .map_err(|error| HostingError::Message(error.to_string()))?,
+        };
         let pool_config = ComputePoolConfig::from_env()?;
         let single_origin = matches!(
             plan.policy.address_mode,
@@ -2408,6 +2484,7 @@ impl DeploymentRuntime {
                 env_registration_mode,
                 env_default_space_quota,
                 billing_support_url,
+                client_downloads,
                 #[cfg(feature = "postgres")]
                 cluster_pool,
                 space_control: std::sync::Mutex::new(None),
@@ -2860,6 +2937,7 @@ impl DeploymentRuntime {
                 env_registration_mode: neha_host::RegistrationMode::InviteOnly,
                 env_default_space_quota,
                 billing_support_url: None,
+                client_downloads: neha_host::client_downloads::ClientDownloads::default(),
                 cluster_pool: Some(pool.clone()),
                 space_control: std::sync::Mutex::new(None),
                 direct_access: std::sync::RwLock::new(None),

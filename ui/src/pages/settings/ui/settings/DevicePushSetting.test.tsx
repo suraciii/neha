@@ -1,6 +1,7 @@
 import { fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import type { DeploymentConfig } from "@/generated/host";
 import { api } from "@/shared/api";
 import { createPushSyncCoordinator } from "@/shared/lib/browser";
 import DevicePushSetting, { createDevicePushSetting } from "./DevicePushSetting";
@@ -23,8 +24,37 @@ const environment = vi.hoisted(() => ({
 
 vi.mock("@/shared/lib/browser", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/shared/lib/browser")>();
-  return { ...actual, currentPushEnvironment: () => environment.current };
+  return {
+    ...actual,
+    currentPushEnvironment: () => environment.current,
+    currentClientEnvironment: () =>
+      actual.clientEnvironmentFrom({
+        userAgent: environment.current.userAgent,
+        navigatorPlatform: environment.current.platform,
+        maxTouchPoints: environment.current.maxTouchPoints,
+        standalone: false,
+        desktopShell: false,
+      }),
+  };
 });
+
+const HOSTED: DeploymentConfig = {
+  initialized: true,
+  ux_mode: "single",
+  address_mode: "single_origin",
+  require_email: true,
+  email_delivery: false,
+  email_otp_enabled: false,
+  registration_mode: "invite_only",
+  default_space_quota: 0,
+  passkey_enabled: false,
+  default_space_id: "s1",
+  root_origin: "https://neha.test",
+  domain: "neha.test",
+  password_login: true,
+  external_providers: [],
+  account: null,
+};
 
 function browser(options: {
   permission?: NotificationPermission;

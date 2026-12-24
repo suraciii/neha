@@ -44,4 +44,16 @@ pub struct SpaceBootstrap {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub document_preview: Option<bool>,
+    /// The desktop and Android installers this Deployment offers. A Subdomain
+    /// Space page never calls the Control Plane's own config endpoint, so the
+    /// same distribution rides along here. Absent from a Space that predates
+    /// the field, and absent when the Operator turned native downloads off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub client_downloads: Option<neha::client_downloads::ClientDownloadsConfig>,
+    /// Whether the Operator turned every native download off. Absent from a
+    /// Space that predates the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub client_downloads_disabled: Option<bool>,
 }

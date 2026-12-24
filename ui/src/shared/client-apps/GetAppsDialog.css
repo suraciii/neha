@@ -1,0 +1,128 @@
+@layer primitives {
+  .get-apps {
+    display: grid;
+    gap: var(--gap-group);
+    min-width: 0;
+  }
+
+  .get-apps__primary {
+    display: grid;
+    gap: var(--gap-item);
+    min-width: 0;
+  }
+
+  .get-apps__primary-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--gap-item);
+  }
+
+  .get-apps__primary-title,
+  .get-apps__device-title {
+    margin: 0;
+    font-size: var(--text-lg);
+    font-weight: 600;
+    line-height: 1.35;
+    overflow-wrap: anywhere;
+  }
+
+  .get-apps__device-title {
+    font-size: var(--text-md);
+  }
+
+  .get-apps__text,
+  .get-apps__note,
+  .get-apps__releases {
+    margin: 0;
+    color: var(--ink-2);
+    font-size: var(--text-md);
+    line-height: 1.55;
+    overflow-wrap: anywhere;
+  }
+
+  .get-apps__note {
+    color: var(--ink-3);
+  }
+
+  .get-apps__steps {
+    display: grid;
+    gap: var(--gap-cluster);
+    margin: 0;
+    padding-left: 1.4em;
+    color: var(--ink-2);
+    font-size: var(--text-md);
+    line-height: 1.55;
+    overflow-wrap: anywhere;
+  }
+
+  .get-apps__actions,
+  .get-apps__device-body,
+  .get-apps__handoff {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--gap-item);
+    min-width: 0;
+  }
+
+  .get-apps__handoff {
+    display: grid;
+    gap: var(--gap-cluster);
+    justify-items: start;
+    min-width: 0;
+  }
+
+  .get-apps__paths {
+    display: grid;
+    gap: var(--gap-group);
+    min-width: 0;
+  }
+
+  .get-apps__path {
+    display: grid;
+    gap: var(--gap-cluster);
+    justify-items: start;
+    min-width: 0;
+  }
+
+  .get-apps__qr {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--gap-group);
+    min-width: 0;
+  }
+
+  .get-apps__qr-code {
+    width: 120px;
+    height: 120px;
+    flex: none;
+  }
+
+  .get-apps__copy {
+    max-width: 100%;
+    min-width: 0;
+  }
+
+  .get-apps__devices {
+    display: grid;
+    gap: var(--gap-item);
+    padding-top: var(--gap-item);
+    border-top: 1px solid var(--line);
+    min-width: 0;
+  }
+
+  .get-apps__devices-title {
+    margin: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    font-weight: 600;
+  }
+
+  .get-apps__device {
+    display: grid;
+    gap: var(--gap-cluster);
+    min-width: 0;
+  }
+}

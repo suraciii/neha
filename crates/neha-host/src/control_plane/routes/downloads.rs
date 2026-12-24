@@ -1,0 +1,427 @@
+//! The public client-installer download routes.
+//!
+//! Two routes share one prefix and one policy:
+//!
+//! - `GET /downloads/{filename}` serves one immutable, version-stamped asset
+//!   from the Operator's directory with `Range` support, so a large installer
+//!   resumes instead of restarting.
+//! - `GET /downloads/{target}` answers one platform slot's short route with a
+//!   `302` to that slot's newest asset, for a QR code that outlives a release.
+//!
+//! Both are public: a phone that scans a QR code has no Session, and the
+//! "install, then sign in" flow the Console offers depends on that. Nothing here
+//! reads a request body, so an unauthenticated caller gains only the ability to
+//! download the Operator's published installers.
+
+use axum::body::Body;
+use axum::extract::{Path as PathParams, State};
+use axum::http::header::{
+    ACCEPT_RANGES, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE,
+    ETAG, IF_NONE_MATCH, RANGE, STRICT_TRANSPORT_SECURITY,
+};
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
+use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _};
+use tokio_util::io::ReaderStream;
+
+use super::error::HostApiError;
+use crate::client_downloads::HostedAsset;
+
+/// One year, for an asset whose name never changes.
+const IMMUTABLE_CACHE: &str = "public, max-age=31536000, immutable";
+
+/// The public download routes, merged into the Control Plane router.
+pub fn router() -> axum::Router<std::sync::Arc<crate::control_plane::ControlPlane>> {
+    // One wildcard route catches every spelling under the prefix, including a
+    // doubled slash or an encoded separator. Those must answer `404` rather
+    // than falling through to the browser shell, and the handler refuses any
+    // target that is not one segment.
+    axum::Router::new()
+        .route(
+            "/downloads/{*target}",
+            axum::routing::get(download).head(download_head),
+        )
+        .route("/downloads", axum::routing::get(not_found).head(not_found))
+}
+
+/// Answers one download request.
+async fn download(
+    State(hosting): State<std::sync::Arc<crate::control_plane::ControlPlane>>,
+    PathParams(target): PathParams<String>,
+    headers: HeaderMap,
+) -> Response {
+    serve(&hosting, &target, &headers, false).await
+}
+
+/// Answers one `HEAD` request: the same headers, no body.
+async fn download_head(
+    State(hosting): State<std::sync::Arc<crate::control_plane::ControlPlane>>,
+    PathParams(target): PathParams<String>,
+    headers: HeaderMap,
+) -> Response {
+    serve(&hosting, &target, &headers, true).await
+}
+
+/// Answers a request for the prefix itself.
+async fn not_found() -> Response {
+    HostApiError::not_found("no such download").into_response()
+}
+
+/// Serves one asset, or redirects one short route.
+///
+/// A request naming an asset is answered from the directory snapshot. A request
+/// naming a platform slug is answered with a redirect to that slot's newest
+/// asset. Any other name is `404`, including a name that tries to reach outside
+/// the directory: the snapshot only ever holds filenames the scan listed, so an
+/// unmatched spelling simply misses.
+async fn serve(
+    hosting: &crate::control_plane::ControlPlane,
+    target: &str,
+    headers: &HeaderMap,
+    head_only: bool,
+) -> Response {
+    // One segment only: a name that still carries a path separator, an escape,
+    // or a control character is not an asset, whatever it spells.
+    if target.is_empty()
+        || target.contains(['/', '\\', '\0'])
+        || target.chars().any(char::is_control)
+        || target.starts_with('.')
+    {
+        return no_such_file();
+    }
+    let downloads = hosting.client_downloads();
+    // The exact filename wins, so a version the Operator kept reachable stays
+    // downloadable. Only then does a platform slug resolve.
+    if let Some(asset) = downloads.hosted_asset(target) {
+        return asset_response(asset, hosting, headers, head_only)
+            .await
+            .unwrap_or_else(no_such_file);
+    }
+    if let Some(asset) = downloads.hosted_short_route(target) {
+        let location = format!("/downloads/{}", asset.filename);
+        return match HeaderValue::from_str(&location) {
+            Ok(location) => {
+                let mut response = StatusCode::FOUND.into_response();
+                let response_headers = response.headers_mut();
+                response_headers.insert(axum::http::header::LOCATION, location);
+                response_headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+                response_headers.insert(
+                    axum::http::header::X_CONTENT_TYPE_OPTIONS,
+                    HeaderValue::from_static("nosniff"),
+                );
+                response
+            }
+            Err(_) => no_such_file(),
+        };
+    }
+    no_such_file()
+}
+
+/// The `404` every unmatched name answers, so a probe learns nothing about the
+/// directory's contents.
+fn no_such_file() -> Response {
+    HostApiError::not_found("no such download").into_response()
+}
+
+/// Builds one asset response with `Range`, `ETag`, and the download headers.
+///
+/// Returns `None` when the file is no longer where the snapshot found it, so a
+/// deleted or replaced asset answers `404` instead of a broken body.
+async fn asset_response(
+    asset: HostedAsset,
+    hosting: &crate::control_plane::ControlPlane,
+    request_headers: &HeaderMap,
+    head_only: bool,
+) -> Option<Response> {
+    let etag = HeaderValue::from_str(&asset.etag).ok()?;
+    if if_none_match(request_headers, &etag) {
+        let mut response = Response::new(Body::empty());
+        *response.status_mut() = StatusCode::NOT_MODIFIED;
+        add_download_headers(response.headers_mut(), &asset, hosting, request_headers)?;
+        response.headers_mut().insert(ETAG, etag);
+        response.headers_mut().remove(CONTENT_LENGTH);
+        return Some(response);
+    }
+    let mut file = tokio::fs::File::open(&asset.path).await.ok()?;
+    let metadata = file.metadata().await.ok()?;
+    if !metadata.is_file() {
+        return None;
+    }
+    let total = metadata.len();
+    let range = resolve_range(request_headers, total);
+    if range == ResolvedRange::Unsatisfiable {
+        let mut response = Response::new(Body::empty());
+        *response.status_mut() = StatusCode::RANGE_NOT_SATISFIABLE;
+        add_download_headers(response.headers_mut(), &asset, hosting, request_headers)?;
+        response.headers_mut().insert(ETAG, etag);
+        response.headers_mut().insert(
+            CONTENT_RANGE,
+            HeaderValue::from_str(&format!("bytes */{total}")).ok()?,
+        );
+        response
+            .headers_mut()
+            .insert(CONTENT_LENGTH, HeaderValue::from(0));
+        return Some(response);
+    }
+    let (status, length, content_range) = match range {
+        ResolvedRange::Full => (StatusCode::OK, total, None),
+        ResolvedRange::Partial { start, end } => (
+            StatusCode::PARTIAL_CONTENT,
+            end - start + 1,
+            Some(HeaderValue::from_str(&format!("bytes {start}-{end}/{total}")).ok()?),
+        ),
+        ResolvedRange::Unsatisfiable => unreachable!("handled above"),
+    };
+    if let ResolvedRange::Partial { start, .. } = range {
+        file.seek(std::io::SeekFrom::Start(start)).await.ok()?;
+    }
+    let body = if head_only {
+        Body::empty()
+    } else {
+        Body::from_stream(ReaderStream::new(file.take(length)))
+    };
+    let mut response = Response::new(body);
+    *response.status_mut() = status;
+    add_download_headers(response.headers_mut(), &asset, hosting, request_headers)?;
+    let response_headers = response.headers_mut();
+    response_headers.insert(ETAG, etag);
+    response_headers.insert(CONTENT_LENGTH, HeaderValue::from(length));
+    if let Some(content_range) = content_range {
+        response_headers.insert(CONTENT_RANGE, content_range);
+    }
+    Some(response)
+}
+
+/// Adds the media type, disposition, cache, and transport-security headers.
+///
+/// HSTS is set only when the request reached this deployment over HTTPS, which
+/// mirrors the browser shell's static-file policy: a plain-HTTP loopback
+/// development listener must not pin a browser to HTTPS for that host.
+fn add_download_headers(
+    headers: &mut HeaderMap,
+    asset: &HostedAsset,
+    hosting: &crate::control_plane::ControlPlane,
+    request_headers: &HeaderMap,
+) -> Option<()> {
+    headers.insert(
+        CONTENT_TYPE,
+        HeaderValue::from_static(asset.platform.content_type()),
+    );
+    headers.insert(
+        CONTENT_DISPOSITION,
+        HeaderValue::from_str(&format!("attachment; filename=\"{}\"", asset.filename)).ok()?,
+    );
+    headers.insert(CACHE_CONTROL, HeaderValue::from_static(IMMUTABLE_CACHE));
+    headers.insert(ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    headers.insert(
+        axum::http::header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    let secure = hosting
+        .external_origin()
+        .is_some_and(|origin| origin.starts_with("https://"))
+        || hosting.config.origin.starts_with("https://");
+    let host_over_https = request_headers
+        .get(axum::http::header::HOST)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|host| {
+            hosting
+                .external_origin()
+                .is_some_and(|origin| neha_net::authority::same_authority(origin, host, "https"))
+                || hosting.config.origin.starts_with("https://")
+        });
+    if secure && host_over_https {
+        headers.insert(
+            STRICT_TRANSPORT_SECURITY,
+            HeaderValue::from_static("max-age=31536000; includeSubDomains"),
+        );
+    }
+    Some(())
+}
+
+/// A single byte range the server can answer for one file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ResolvedRange {
+    /// Serve the whole file with `200 OK`.
+    Full,
+    /// Serve one inclusive byte span with `206 Partial Content`.
+    Partial {
+        /// The first byte offset.
+        start: u64,
+        /// The last byte offset, inclusive.
+        end: u64,
+    },
+    /// The request named bytes outside the file: answer `416`.
+    Unsatisfiable,
+}
+
+/// Resolves one request's `Range` header against a file's length.
+///
+/// Only a single `bytes` range is supported, matching the Space's File
+/// responses: a multi-range request, another unit, and malformed syntax are
+/// ignored as RFC 9110 permits, so the caller serves the whole file.
+fn resolve_range(headers: &HeaderMap, total: u64) -> ResolvedRange {
+    let Some(value) = headers.get(RANGE).and_then(|value| value.to_str().ok()) else {
+        return ResolvedRange::Full;
+    };
+    let Some((unit, spec)) = value.trim().split_once('=') else {
+        return ResolvedRange::Full;
+    };
+    if !unit.trim().eq_ignore_ascii_case("bytes") {
+        return ResolvedRange::Full;
+    }
+    let spec = spec.trim();
+    if spec.is_empty() || spec.contains(',') {
+        return ResolvedRange::Full;
+    }
+    let Some((first, last)) = spec.split_once('-') else {
+        return ResolvedRange::Full;
+    };
+    let first = first.trim();
+    let last = last.trim();
+    if total == 0 {
+        return ResolvedRange::Unsatisfiable;
+    }
+    if first.is_empty() {
+        let Some(suffix) = byte_position(last) else {
+            return ResolvedRange::Full;
+        };
+        if suffix == 0 {
+            return ResolvedRange::Unsatisfiable;
+        }
+        let start = total.saturating_sub(suffix);
+        return ResolvedRange::Partial {
+            start,
+            end: total - 1,
+        };
+    }
+    let Some(start) = byte_position(first) else {
+        return ResolvedRange::Full;
+    };
+    if start >= total {
+        return ResolvedRange::Unsatisfiable;
+    }
+    let end = if last.is_empty() {
+        total - 1
+    } else {
+        let Some(end) = byte_position(last) else {
+            return ResolvedRange::Full;
+        };
+        if end < start {
+            return ResolvedRange::Full;
+        }
+        end.min(total - 1)
+    };
+    ResolvedRange::Partial { start, end }
+}
+
+/// Parses one byte position, accepting only ASCII digits.
+fn byte_position(text: &str) -> Option<u64> {
+    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    text.parse().ok()
+}
+
+/// Matches `If-None-Match` with RFC 9110's weak comparison for GET and HEAD.
+fn if_none_match(headers: &HeaderMap, etag: &HeaderValue) -> bool {
+    let Ok(expected) = etag.to_str() else {
+        return false;
+    };
+    headers.get_all(IF_NONE_MATCH).iter().any(|value| {
+        let Ok(value) = value.to_str() else {
+            return false;
+        };
+        value
+            .split(',')
+            .map(str::trim)
+            .any(|candidate| candidate == "*" || candidate.trim_start_matches("W/") == expected)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ResolvedRange, resolve_range};
+    use axum::http::header::RANGE;
+    use axum::http::{HeaderMap, HeaderValue};
+
+    fn range_headers(value: &str) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(RANGE, HeaderValue::from_str(value).expect("a range header"));
+        headers
+    }
+
+    #[test]
+    fn one_bytes_range_resolves_to_an_inclusive_span() {
+        assert_eq!(
+            resolve_range(&range_headers("bytes=0-499"), 1000),
+            ResolvedRange::Partial { start: 0, end: 499 }
+        );
+        assert_eq!(
+            resolve_range(&range_headers("bytes=500-"), 1000),
+            ResolvedRange::Partial {
+                start: 500,
+                end: 999
+            }
+        );
+        assert_eq!(
+            resolve_range(&range_headers("bytes=-100"), 1000),
+            ResolvedRange::Partial {
+                start: 900,
+                end: 999
+            }
+        );
+        assert_eq!(
+            resolve_range(&range_headers("bytes=0-9999"), 1000),
+            ResolvedRange::Partial { start: 0, end: 999 },
+            "a range past the end is clamped, not refused"
+        );
+        assert_eq!(resolve_range(&HeaderMap::new(), 1000), ResolvedRange::Full);
+    }
+
+    #[test]
+    fn an_unreachable_range_is_unsatisfiable_and_junk_serves_the_whole_file() {
+        assert_eq!(
+            resolve_range(&range_headers("bytes=1000-"), 1000),
+            ResolvedRange::Unsatisfiable
+        );
+        assert_eq!(
+            resolve_range(&range_headers("bytes=-0"), 1000),
+            ResolvedRange::Unsatisfiable
+        );
+        assert_eq!(
+            resolve_range(&range_headers("bytes=-1"), 0),
+            ResolvedRange::Unsatisfiable,
+            "an empty file has no representable span"
+        );
+        for value in [
+            "bytes=0-9,20-29",
+            "items=0-9",
+            "bytes=abc-def",
+            "bytes=10-5",
+            "0-9",
+            "bytes=",
+        ] {
+            assert_eq!(
+                resolve_range(&range_headers(value), 1000),
+                ResolvedRange::Full,
+                "{value:?} serves the whole file"
+            );
+        }
+    }
+
+    #[test]
+    fn a_first_byte_at_or_past_the_end_is_unsatisfiable() {
+        assert_eq!(
+            resolve_range(&range_headers("bytes=999-1000"), 1000),
+            ResolvedRange::Partial {
+                start: 999,
+                end: 999
+            }
+        );
+        assert_eq!(
+            resolve_range(&range_headers("bytes=1000-1000"), 1000),
+            ResolvedRange::Unsatisfiable
+        );
+    }
+}

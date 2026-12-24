@@ -774,6 +774,12 @@ async fn config_reports_the_external_origin_and_deployment_mode() {
             "direct_invitations": false,
             "public_pages_enabled": false,
             "document_preview": neha_computer::document_preview_available(),
+            // A test deployment resolves the same default a development build
+            // does: the official releases page, with no version-specific link.
+            "client_downloads": {
+                "source": "official",
+                "releases_url": neha::client_downloads::RELEASES_PAGE_URL,
+            },
             "root_origin": fixture.local_origin,
         })
     );
@@ -804,6 +810,12 @@ async fn config_reports_the_external_origin_and_deployment_mode() {
             "direct_invitations": false,
             "public_pages_enabled": false,
             "document_preview": neha_computer::document_preview_available(),
+            // A test deployment resolves the same default a development build
+            // does: the official releases page, with no version-specific link.
+            "client_downloads": {
+                "source": "official",
+                "releases_url": neha::client_downloads::RELEASES_PAGE_URL,
+            },
             "root_origin": EXTERNAL,
         })
     );

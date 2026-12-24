@@ -158,6 +158,27 @@ pub trait SessionAuthority: Send + Sync {
         Box::pin(async { Ok(false) })
     }
 
+    /// Returns the client installers this Deployment distributes, or `None`
+    /// when its browser client should offer only the official releases page.
+    ///
+    /// A Space answers from its Control Plane rather than from its own
+    /// configuration: only the Control Plane knows the Operator's distribution
+    /// plan, and a Space page never calls the Control Plane's own endpoints.
+    fn client_downloads<'a>(
+        &'a self,
+        _space_id: &'a str,
+    ) -> BoxFuture<'a, Result<Option<neha::client_downloads::ClientDownloadsConfig>, String>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    /// Returns whether the Operator turned every native download off.
+    fn client_downloads_disabled<'a>(
+        &'a self,
+        _space_id: &'a str,
+    ) -> BoxFuture<'a, Result<Option<bool>, String>> {
+        Box::pin(async { Ok(None) })
+    }
+
     /// Returns the display name the directory gives this Space.
     fn space_name<'a>(&'a self, space_id: &'a str)
     -> BoxFuture<'a, Result<Option<String>, String>>;

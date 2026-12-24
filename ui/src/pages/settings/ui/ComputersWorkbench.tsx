@@ -133,6 +133,7 @@ export default function ComputersWorkbench(props: ComputersWorkbenchProps) {
         onHead={props.onHead}
         spaceName={props.spaceName}
         externalOrigin={props.externalOrigin}
+        deployment={props.deployment}
         computers={props.computers}
         bots={props.bots}
         computersCapability={props.computersCapability}

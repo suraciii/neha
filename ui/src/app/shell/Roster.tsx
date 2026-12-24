@@ -24,6 +24,7 @@ import type {
   Commands,
   Computer,
   ComputerUpdateNotice,
+  DeploymentConfig,
   Group,
   Model,
   NotificationScope,
@@ -252,6 +253,9 @@ interface RosterProps {
   // The Console pages the account menu links to on a Hosted Space; null on a
   // Local Space, whose account menu keeps Settings and Sign out alone.
   consoleLinks?: ConsoleLinks | null;
+  // The Deployment this page resolved, which names the installers the account
+  // menu's Get the app item offers. Absent keeps the menu without the item.
+  deployment?: DeploymentConfig | null;
   onSignOut: () => void;
   notificationBusy: (scope: NotificationScope) => boolean;
   notificationMuted: (scope: NotificationScope) => boolean;
@@ -1869,6 +1873,7 @@ export default function Roster(props: RosterProps) {
           soloLocal={props.soloLocal}
           lockedOutIfSignedOut={props.lockedOutIfSignedOut}
           consoleLinks={props.consoleLinks}
+          deployment={props.deployment}
           onSettings={props.onSettings}
           onSignOut={props.onSignOut}
           onOpenChange={noteResidentMenu}

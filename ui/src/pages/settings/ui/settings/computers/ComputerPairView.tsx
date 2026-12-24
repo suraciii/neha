@@ -8,6 +8,7 @@ import {
   untrack,
 } from "solid-js";
 import { api } from "@/shared/api";
+import { appDownloadStateFrom } from "@/shared/client-apps";
 import { type MessageKey, t } from "@/shared/i18n";
 import Button from "@/shared/ui/Button";
 import Checkbox from "@/shared/ui/Checkbox";
@@ -16,7 +17,7 @@ import CopyButton from "@/shared/ui/CopyButton";
 import Icon, { type IconName } from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
 import ComputerArrival from "./ComputerArrival";
-import { DESKTOP_RELEASES_URL, remoteSpaceOrigin } from "./presentation";
+import { releasesPageHref, remoteSpaceOrigin } from "./presentation";
 import type { ComputersViewContext } from "./types";
 import "./ComputerPairView.css";
 
@@ -355,6 +356,9 @@ export default function ComputerPairView(props: { ctx: ComputersViewContext }) {
     untrack(ctx.state.pairingCode) ? "code" : null,
   );
   const origin = () => remoteSpaceOrigin(ctx.props.externalOrigin);
+  // The command line comes from the releases page the Deployment names; an
+  // Operator who turned downloads off leaves no link to bypass it with.
+  const cliHref = () => releasesPageHref(appDownloadStateFrom(ctx.props.deployment));
   // A token needs a usable --space argument. A direct code carries its own
   // destination; entering an existing short code needs neither address.
   const available = (kind: PairMethod) =>
@@ -395,17 +399,21 @@ export default function ComputerPairView(props: { ctx: ComputersViewContext }) {
             <h3 class="computer-pair__title" id={runHeadingId}>
               {t("settings.computers.pair.command.title")}
             </h3>
-            <Button
-              variant="link"
-              size="sm"
-              class="computer-pair__cli"
-              href={DESKTOP_RELEASES_URL}
-              target="_blank"
-              rel="noopener noreferrer"
-              iconEnd="arrow-up-right"
-            >
-              {t("settings.computers.pair.installCli")}
-            </Button>
+            <Show when={cliHref()}>
+              {(href) => (
+                <Button
+                  variant="link"
+                  size="sm"
+                  class="computer-pair__cli"
+                  href={href()}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  iconEnd="arrow-up-right"
+                >
+                  {t("settings.computers.pair.installCli")}
+                </Button>
+              )}
+            </Show>
           </div>
           <div class="computer-pair__service">
             <Checkbox

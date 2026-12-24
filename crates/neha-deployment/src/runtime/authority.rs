@@ -30,6 +30,31 @@ impl SessionAuthority for DeploymentRuntime {
         Box::pin(async move { Ok(self.cp.direct_space_invitations_enabled().await) })
     }
 
+    /// The Space page answers from the Control Plane's distribution plan, so a
+    /// Subdomain Space offers exactly what the Console does.
+    fn client_downloads<'a>(
+        &'a self,
+        _space_id: &'a str,
+    ) -> neha_space::server::BoxFuture<
+        'a,
+        Result<Option<neha::client_downloads::ClientDownloadsConfig>, String>,
+    > {
+        Box::pin(async move {
+            let root_origin = self.cp.public_origin();
+            Ok(self
+                .cp
+                .client_downloads()
+                .config_for(&root_origin, self.cp.external_origin()))
+        })
+    }
+
+    fn client_downloads_disabled<'a>(
+        &'a self,
+        _space_id: &'a str,
+    ) -> neha_space::server::BoxFuture<'a, Result<Option<bool>, String>> {
+        Box::pin(async move { Ok(self.cp.client_downloads().is_off().then_some(true)) })
+    }
+
     fn resolve_token<'a>(
         &'a self,
         space_id: &'a str,

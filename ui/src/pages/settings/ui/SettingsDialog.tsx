@@ -1548,6 +1548,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
               spaceMuted={props.state.spaceMuted}
               onSpaceMuted={props.actions.onSpaceMuted}
               devicePush={props.devicePush}
+              deployment={props.state.deployment}
               bots={props.state.bots}
               boards={props.boards}
               groups={props.groups}
@@ -1751,6 +1752,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                 onHead={setComputersHead}
                 spaceName={props.state.deployment?.space_name ?? null}
                 externalOrigin={props.state.deployment?.external_origin}
+                deployment={props.state.deployment}
                 computers={props.state.computers}
                 bots={props.state.bots}
                 computersCapability={props.state.computersCapability}

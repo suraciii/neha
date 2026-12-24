@@ -409,6 +409,16 @@ function buildEnglishMessages(appName) {
     linkFailedMessage: "This invitation could not open",
     linkFailedDetail: (/** @type {string} */ origin) =>
       `The link from ${origin} may have expired. Return to the invitation page and try again.`,
+    linkOpenSpaceTitle: `Open Space in ${appName}`,
+    linkOpenSpaceMessage: `Open this Space in ${appName}?`,
+    linkOpenRootTitle: `Open Console in ${appName}`,
+    linkOpenRootMessage: `Open this deployment's Console in ${appName}?`,
+    linkOpenRootDetail: (/** @type {string} */ origin) =>
+      `${origin} is a deployment's Console, not a Space. It opens in the app but is never saved as a Space.`,
+    linkOpenFailedTitle: "Address could not open",
+    linkOpenFailedMessage: "The address in this link could not open",
+    linkOpenFailedDetail: (/** @type {string} */ origin, /** @type {string} */ reason) =>
+      reason ? `${origin}: ${reason}` : `Nothing answered at ${origin}.`,
     monitorWaitApproval: (/** @type {string} */ bot) =>
       bot ? `${bot} needs your approval` : "Approval needed",
     monitorWaitQuestion: (/** @type {string} */ bot) =>
@@ -554,6 +564,16 @@ function buildChineseMessages(appName) {
     linkFailedMessage: "无法打开这个邀请",
     linkFailedDetail: (/** @type {string} */ origin) =>
       `来自 ${origin} 的链接可能已过期。请回到邀请页面再试一次。`,
+    linkOpenSpaceTitle: `在 ${appName} 中打开 Space`,
+    linkOpenSpaceMessage: `在 ${appName} 中打开这个 Space？`,
+    linkOpenRootTitle: `在 ${appName} 中打开控制台`,
+    linkOpenRootMessage: `在 ${appName} 中打开这个部署的控制台？`,
+    linkOpenRootDetail: (/** @type {string} */ origin) =>
+      `${origin} 是部署的控制台，不是 Space。它会在应用中打开，但不会保存为 Space。`,
+    linkOpenFailedTitle: "无法打开该地址",
+    linkOpenFailedMessage: "无法打开链接中的地址",
+    linkOpenFailedDetail: (/** @type {string} */ origin, /** @type {string} */ reason) =>
+      reason ? `${origin}：${reason}` : `${origin} 没有响应。`,
     monitorWaitApproval: (/** @type {string} */ bot) =>
       bot ? `${bot} 需要你的审批` : "有待处理审批",
     monitorWaitQuestion: (/** @type {string} */ bot) =>

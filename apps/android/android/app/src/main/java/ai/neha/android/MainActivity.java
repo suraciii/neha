@@ -371,6 +371,12 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
         settings.setJavaScriptCanOpenWindowsAutomatically(false);
         settings.setMediaPlaybackRequiresUserGesture(true);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) settings.setSafeBrowsingEnabled(true);
+        // The Space page reads this tag to know it runs inside the shell. The
+        // WebView's own agent stays the base; the auth window and the root
+        // view keep the plain agent.
+        String agent = settings.getUserAgentString();
+        if (agent == null || agent.trim().isEmpty()) agent = WebSettings.getDefaultUserAgent(this);
+        settings.setUserAgentString(UserAgentTag.appendTag(agent, BuildConfig.VERSION_NAME));
         space.setBackgroundColor(surfaceGroundColor());
         CookieManager.getInstance().setAcceptThirdPartyCookies(space, false);
         space.setWebViewClient(new SpaceWebViewClient(this));

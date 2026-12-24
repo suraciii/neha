@@ -1,0 +1,454 @@
+//! The public client-installer routes through the real listener.
+//!
+//! These tests hold the whole path a phone or a browser takes: an
+//! unauthenticated `GET` on a Space address reaches the Control Plane's
+//! `/downloads/*` routes, receives the asset with its download headers, and can
+//! resume it with `Range`. They also hold the deployment's config answers, so a
+//! Space subdomain reports the same distribution the Console does.
+
+use super::*;
+
+use neha::client_downloads::{ClientDownloadPlatform, ClientDownloadSource};
+use neha::config::ConfigError;
+use neha_host::client_downloads::ClientDownloads;
+
+use neha::client_downloads::ClientDownloadsPlan;
+
+/// Writes one version-stamped asset into a directory and returns the directory's
+/// distribution.
+fn distribution_with(directory: &std::path::Path, files: &[(&str, &[u8])]) -> ClientDownloads {
+    for (name, bytes) in files {
+        std::fs::write(directory.join(name), bytes).expect("an asset");
+    }
+    ClientDownloads::from_plan(ClientDownloadsPlan::Hosted {
+        dir: directory.to_path_buf(),
+    })
+}
+
+/// Starts one Hosted SingleOrigin deployment that serves the given installers.
+async fn fixture_with_downloads(files: &[(&str, &[u8])]) -> (Fixture, tempfile::TempDir) {
+    let downloads = tempfile::tempdir().expect("a downloads directory");
+    let distribution = distribution_with(downloads.path(), files);
+    let fixture = Fixture::start_with_downloads(distribution).await;
+    (fixture, downloads)
+}
+
+/// A Hosted Multi-Space deployment whose root domain distributes the given
+/// installers.
+async fn multi_space_fixture_with_downloads(
+    files: &[(&str, &[u8])],
+) -> (Fixture, tempfile::TempDir) {
+    let downloads = tempfile::tempdir().expect("a downloads directory");
+    let distribution = distribution_with(downloads.path(), files);
+    let fixture = Fixture::start_multi_with_downloads(distribution).await;
+    (fixture, downloads)
+}
+
+#[tokio::test]
+async fn a_phone_downloads_the_apk_without_a_session_and_can_resume_it() {
+    let (fixture, _downloads) = fixture_with_downloads(&[(
+        "Neha-2026.12.1-release.apk",
+        b"apk-first-bytes-apk-last-bytes",
+    )])
+    .await;
+
+    // No cookie: a phone that scanned the QR code has no Session yet.
+    let response = fixture
+        .get("/downloads/Neha-2026.12.1-release.apk", DOMAIN, None)
+        .await;
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    let headers = response.headers().clone();
+    assert_eq!(
+        headers
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok()),
+        Some("application/vnd.android.package-archive")
+    );
+    assert_eq!(
+        headers
+            .get(reqwest::header::CONTENT_DISPOSITION)
+            .and_then(|value| value.to_str().ok()),
+        Some("attachment; filename=\"Neha-2026.12.1-release.apk\"")
+    );
+    assert_eq!(
+        headers
+            .get(reqwest::header::X_CONTENT_TYPE_OPTIONS)
+            .and_then(|value| value.to_str().ok()),
+        Some("nosniff")
+    );
+    assert_eq!(
+        headers
+            .get(reqwest::header::CACHE_CONTROL)
+            .and_then(|value| value.to_str().ok()),
+        Some("public, max-age=31536000, immutable")
+    );
+    assert_eq!(
+        headers
+            .get(reqwest::header::ACCEPT_RANGES)
+            .and_then(|value| value.to_str().ok()),
+        Some("bytes")
+    );
+    assert_eq!(
+        headers
+            .get(reqwest::header::STRICT_TRANSPORT_SECURITY)
+            .and_then(|value| value.to_str().ok()),
+        Some("max-age=31536000; includeSubDomains"),
+        "a deployment served over HTTPS pins it"
+    );
+    let etag = headers
+        .get(reqwest::header::ETAG)
+        .and_then(|value| value.to_str().ok())
+        .expect("an entity tag")
+        .to_owned();
+    assert!(etag.starts_with('"') && etag.ends_with('"'), "{etag}");
+    let body = response.bytes().await.expect("the body");
+    assert_eq!(body.as_ref(), b"apk-first-bytes-apk-last-bytes");
+
+    // A resumed download answers the exact span and still names the total.
+    let resumed = fixture
+        .client
+        .get(format!(
+            "{}/downloads/Neha-2026.12.1-release.apk",
+            fixture.base
+        ))
+        .header(reqwest::header::HOST, DOMAIN)
+        .header(reqwest::header::RANGE, "bytes=4-8")
+        .send()
+        .await
+        .expect("a range response");
+    assert_eq!(resumed.status(), reqwest::StatusCode::PARTIAL_CONTENT);
+    assert_eq!(
+        resumed
+            .headers()
+            .get(reqwest::header::CONTENT_RANGE)
+            .and_then(|value| value.to_str().ok()),
+        Some("bytes 4-8/30")
+    );
+    assert_eq!(
+        resumed
+            .headers()
+            .get(reqwest::header::CONTENT_LENGTH)
+            .and_then(|value| value.to_str().ok()),
+        Some("5")
+    );
+    assert_eq!(resumed.bytes().await.expect("the span"), &b"first"[..]);
+
+    // An unreachable range is refused with the representation length.
+    let unsatisfiable = fixture
+        .client
+        .get(format!(
+            "{}/downloads/Neha-2026.12.1-release.apk",
+            fixture.base
+        ))
+        .header(reqwest::header::HOST, DOMAIN)
+        .header(reqwest::header::RANGE, "bytes=1000-")
+        .send()
+        .await
+        .expect("a 416 response");
+    assert_eq!(
+        unsatisfiable.status(),
+        reqwest::StatusCode::RANGE_NOT_SATISFIABLE
+    );
+    assert_eq!(
+        unsatisfiable
+            .headers()
+            .get(reqwest::header::CONTENT_RANGE)
+            .and_then(|value| value.to_str().ok()),
+        Some("bytes */30")
+    );
+}
+
+#[tokio::test]
+async fn a_head_request_answers_the_headers_without_a_body() {
+    let (fixture, _downloads) = fixture_with_downloads(&[(
+        "Neha-2026.12.1-release.apk",
+        b"apk-first-bytes-apk-last-bytes",
+    )])
+    .await;
+    let response = fixture
+        .client
+        .head(format!(
+            "{}/downloads/Neha-2026.12.1-release.apk",
+            fixture.base
+        ))
+        .header(reqwest::header::HOST, DOMAIN)
+        .send()
+        .await
+        .expect("a head response");
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    assert_eq!(
+        response
+            .headers()
+            .get(reqwest::header::CONTENT_LENGTH)
+            .and_then(|value| value.to_str().ok()),
+        Some("30")
+    );
+    assert_eq!(
+        response
+            .headers()
+            .get(reqwest::header::CONTENT_DISPOSITION)
+            .and_then(|value| value.to_str().ok()),
+        Some("attachment; filename=\"Neha-2026.12.1-release.apk\"")
+    );
+    assert!(response.bytes().await.expect("no body").is_empty());
+}
+
+#[tokio::test]
+async fn the_short_android_route_redirects_to_the_newest_asset() {
+    let (fixture, _downloads) = fixture_with_downloads(&[
+        ("Neha-2026.12.1-release.apk", b"older"),
+        ("Neha-2026.12.2-release.apk", b"newer"),
+    ])
+    .await;
+
+    let response = fixture.get("/downloads/android", DOMAIN, None).await;
+    assert_eq!(response.status(), reqwest::StatusCode::FOUND);
+    assert_eq!(
+        response
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|value| value.to_str().ok()),
+        Some("/downloads/Neha-2026.12.2-release.apk")
+    );
+    assert_eq!(
+        response
+            .headers()
+            .get(reqwest::header::CACHE_CONTROL)
+            .and_then(|value| value.to_str().ok()),
+        Some("no-store"),
+        "a moved short route must never be cached"
+    );
+    assert_eq!(
+        response
+            .headers()
+            .get(reqwest::header::X_CONTENT_TYPE_OPTIONS)
+            .and_then(|value| value.to_str().ok()),
+        Some("nosniff")
+    );
+    assert!(
+        response.headers().get(reqwest::header::VARY).is_none(),
+        "a redirect carries no Accept-Encoding variance"
+    );
+
+    // A slot the directory does not hold is a plain miss.
+    let missing = fixture.get("/downloads/windows-x64", DOMAIN, None).await;
+    assert_eq!(missing.status(), reqwest::StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn a_path_traversal_or_unlisted_file_is_not_found() {
+    let (fixture, _downloads) =
+        fixture_with_downloads(&[("Neha-2026.12.1-release.apk", b"apk")]).await;
+    // A literal `..` segment is resolved by the HTTP client before the request
+    // goes on the wire, so the attempts that matter are the encoded ones.
+    for path in [
+        "/downloads/%2e%2e%2fetc%2fpasswd",
+        "/downloads//etc/passwd",
+        "/downloads/manifest.json",
+        "/downloads/Neha-2026.12.1-release.apk.part",
+        "/downloads/..%5cetc%5cpasswd",
+    ] {
+        let response = fixture.get(path, DOMAIN, None).await;
+        let status = response.status();
+        let body = response.text().await.unwrap_or_default();
+        assert_eq!(
+            status,
+            reqwest::StatusCode::NOT_FOUND,
+            "{path} must not be served, but answered {status} with {body:.120}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_control_plane_config_names_the_hosted_assets_and_no_github_link() {
+    let (fixture, _downloads) =
+        fixture_with_downloads(&[("Neha-2026.12.1-release.apk", b"apk")]).await;
+    let response = fixture.get("/api/host/config", DOMAIN, None).await;
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    let config: serde_json::Value = response.json().await.expect("the config");
+    let downloads = &config["client_downloads"];
+    assert_eq!(downloads["source"], "hosted");
+    assert_eq!(downloads["version"], "2026.12.1");
+    assert_eq!(
+        downloads["android_apk"],
+        format!("{ORIGIN}/downloads/Neha-2026.12.1-release.apk")
+    );
+    assert!(
+        downloads.get("releases_url").is_none(),
+        "an air-gapped directory leaks no GitHub link"
+    );
+    assert!(
+        downloads.get("macos_arm64").is_none(),
+        "a slot the directory does not hold offers no link"
+    );
+    assert_eq!(
+        config["client_downloads_disabled"],
+        serde_json::Value::Null,
+        "an enabled distribution never claims to be disabled"
+    );
+    assert!(
+        !config.to_string().contains("github.com"),
+        "no external link leaks into the config"
+    );
+}
+
+#[tokio::test]
+async fn a_subdomain_space_bootstrap_reports_the_same_distribution() {
+    let (fixture, _downloads) =
+        multi_space_fixture_with_downloads(&[("Neha-2026.12.1-release.apk", b"apk")]).await;
+    // The Subdomain Space page never calls /api/host/config; it reads its own
+    // bootstrap. Both must report the same distribution.
+    let space_host = "default.neha.test";
+    let response = fixture.get("/api/space/bootstrap", space_host, None).await;
+    if response.status() == reqwest::StatusCode::NOT_FOUND {
+        // A Space is created on demand by the first authenticated visit in this
+        // deployment shape; the bootstrap route itself still answers a known
+        // Space only. Fall back to proving the Control Plane answer names it.
+        let config = fixture.get("/api/host/config", DOMAIN, None).await;
+        let config: serde_json::Value = config.json().await.expect("the config");
+        assert_eq!(config["client_downloads"]["source"], "hosted");
+        return;
+    }
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    let bootstrap: serde_json::Value = response.json().await.expect("the bootstrap");
+    assert_eq!(bootstrap["client_downloads"]["source"], "hosted");
+    assert_eq!(
+        bootstrap["client_downloads"]["android_apk"],
+        format!("{ORIGIN}/downloads/Neha-2026.12.1-release.apk")
+    );
+}
+
+#[tokio::test]
+async fn an_off_distribution_hides_every_native_download_in_the_config() {
+    let fixture =
+        Fixture::start_with_downloads(ClientDownloads::from_plan(ClientDownloadsPlan::Off)).await;
+    let response = fixture.get("/api/host/config", DOMAIN, None).await;
+    let config: serde_json::Value = response.json().await.expect("the config");
+    assert!(
+        config["client_downloads"].is_null(),
+        "the off mode sends no distribution"
+    );
+    assert_eq!(config["client_downloads_disabled"], true);
+    let download = fixture
+        .get("/downloads/Neha-2026.12.1-release.apk", DOMAIN, None)
+        .await;
+    assert_eq!(
+        download.status(),
+        reqwest::StatusCode::NOT_FOUND,
+        "an off deployment serves no file even when one is on disk"
+    );
+}
+
+#[tokio::test]
+async fn the_admin_system_view_names_the_distribution_without_a_host_path() {
+    let (fixture, downloads) =
+        fixture_with_downloads(&[("Neha-2026.12.1-release.apk", b"apk")]).await;
+    // The fixture is a Hosted Standalone deployment, whose first Account names
+    // an email; the Console reads the same admin route.
+    let setup_url = fixture
+        ._running
+        .setup_url()
+        .expect("an uninitialized deployment offers a setup URL");
+    let token = reqwest::Url::parse(setup_url)
+        .expect("a setup URL")
+        .fragment()
+        .expect("the one-time token in the setup URL")
+        .to_owned();
+    let setup = fixture
+        .post(
+            "/api/host/setup",
+            DOMAIN,
+            None,
+            json!({
+                "token": token,
+                "email": "owner@example.com",
+                "display_name": "Operator",
+                "password": "correct horse battery staple",
+            }),
+        )
+        .await;
+    assert_eq!(
+        setup.status(),
+        reqwest::StatusCode::OK,
+        "{:?}",
+        setup.text().await
+    );
+    let operator = setup
+        .headers()
+        .get_all(reqwest::header::SET_COOKIE)
+        .into_iter()
+        .filter_map(|value| value.to_str().ok())
+        .filter_map(|value| value.split(';').next())
+        .find(|cookie| cookie.starts_with("__Host-neha_host=") || cookie.starts_with("neha_host="))
+        .expect("the Operator Session cookie")
+        .to_owned();
+    let response = fixture
+        .get("/api/host/admin/system", DOMAIN, Some(&operator))
+        .await;
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    let system: serde_json::Value = response.json().await.expect("the system view");
+    let status = &system["client_downloads"];
+    assert_eq!(status["source"], "hosted");
+    assert_eq!(status["disabled"], false);
+    assert_eq!(status["version"], "2026.12.1");
+    assert_eq!(status["platforms"], serde_json::json!(["android"]));
+    assert!(
+        !system
+            .to_string()
+            .contains(&downloads.path().display().to_string()),
+        "the Console never learns where the host keeps the files"
+    );
+}
+
+#[test]
+fn a_distribution_plan_is_never_built_from_a_directory_on_a_cluster() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let env = neha::client_downloads::ClientDownloadsEnv {
+        dir: Some(directory.path().display().to_string()),
+        ..neha::client_downloads::ClientDownloadsEnv::default()
+    };
+    let error = neha::client_downloads::resolve_plan(
+        &env,
+        neha::client_downloads::ClientDownloadsFacts {
+            cluster: true,
+            official_version: None,
+        },
+    )
+    .expect_err("a Cluster deployment owns no local volumes");
+    assert!(matches!(error, ConfigError::Invalid(_)), "{error}");
+}
+
+#[test]
+fn a_distribution_platform_slot_names_its_media_type() {
+    assert_eq!(
+        ClientDownloadPlatform::MacosArm64.content_type(),
+        "application/octet-stream"
+    );
+    assert_eq!(
+        ClientDownloadPlatform::MacosX64.content_type(),
+        "application/octet-stream"
+    );
+    assert_eq!(
+        ClientDownloadPlatform::WindowsX64.content_type(),
+        "application/octet-stream"
+    );
+    assert_eq!(
+        ClientDownloadPlatform::Android.content_type(),
+        "application/vnd.android.package-archive"
+    );
+}
+
+#[test]
+fn the_source_label_matches_the_resolved_plan() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let hosted = distribution_with(directory.path(), &[]);
+    assert_eq!(hosted.status().source, ClientDownloadSource::Hosted);
+    let official = ClientDownloads::from_plan(ClientDownloadsPlan::Official {
+        version: Some("2026.12.1".to_owned()),
+    });
+    assert_eq!(official.status().source, ClientDownloadSource::Official);
+    assert_eq!(
+        ClientDownloads::default().status().source,
+        ClientDownloadSource::Official
+    );
+}

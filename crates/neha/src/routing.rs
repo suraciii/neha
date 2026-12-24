@@ -255,6 +255,20 @@ pub fn is_console_path(path: &str) -> bool {
         || path.starts_with("/admin/")
 }
 
+/// Returns whether `path` belongs to a Deployment's public client-installer
+/// download routes.
+///
+/// The Control Plane owns `/downloads` and `/downloads/*` on every deployment:
+/// a phone that scans an installer QR code carries no Session, so the routes
+/// stay public and must reach the Host plane in SingleOrigin mode too. Matching
+/// is strict about the segment boundary, so `/downloads-other` stays an ordinary
+/// Space path.
+#[must_use]
+pub fn is_client_downloads_path(path: &str) -> bool {
+    let path = path.trim_end_matches('/');
+    path == "/downloads" || path.starts_with("/downloads/")
+}
+
 /// Returns whether a `Host` header authority names an IP literal (IPv4 or
 /// bracketed IPv6) with an optional valid non-zero port.
 #[must_use]
@@ -372,7 +386,7 @@ pub fn classify_single_origin_path<'a>(default_address: &'a str, path: &str) -> 
     if path == "/metrics" {
         return RequestTarget::SingleOriginMetrics;
     }
-    if is_host_api_path(path) || is_console_path(path) {
+    if is_host_api_path(path) || is_console_path(path) || is_client_downloads_path(path) {
         return RequestTarget::HostPlane;
     }
     RequestTarget::SingleOriginSpace {
@@ -453,8 +467,9 @@ mod tests {
     use super::{
         PublicSnapshotKind, PublicSnapshotPath, RequestTarget, RoutingTopology,
         classify_public_snapshot_path, classify_request, classify_single_origin_path,
-        is_console_path, is_host_api_path, is_internal_path, is_ip_authority, is_probe_path,
-        is_space_api_path, is_space_well_known_path, normalize_domain, valid_subdomain_label,
+        is_client_downloads_path, is_console_path, is_host_api_path, is_internal_path,
+        is_ip_authority, is_probe_path, is_space_api_path, is_space_well_known_path,
+        normalize_domain, valid_subdomain_label,
     };
     use crate::id::Id;
 
@@ -479,6 +494,19 @@ mod tests {
         assert!(is_host_api_path("/api/host"));
         assert!(is_host_api_path("/api/host/config"));
         assert!(!is_host_api_path("/api/host-extra"));
+
+        assert!(is_client_downloads_path("/downloads"));
+        assert!(is_client_downloads_path("/downloads/"));
+        assert!(is_client_downloads_path("/downloads/android"));
+        assert!(is_client_downloads_path(
+            "/downloads/Neha-2026.12.1-mac-arm64.dmg"
+        ));
+        assert!(!is_client_downloads_path("/downloads-other"));
+        assert!(!is_client_downloads_path("/download"));
+        assert!(
+            !is_client_downloads_path("/"),
+            "the root stays the Space shell"
+        );
 
         assert!(is_space_api_path("/api"));
         assert!(is_space_api_path("/api/me"));
@@ -793,6 +821,28 @@ mod tests {
                 address: "default",
                 is_api: false,
             }
+        );
+        // An unauthenticated phone scanning an installer QR code must reach the
+        // Control Plane, never the default Space.
+        assert_eq!(
+            classify_request(topology, "neha.example", "/downloads/android"),
+            RequestTarget::HostPlane
+        );
+        assert_eq!(
+            classify_request(
+                topology,
+                "neha.example",
+                "/downloads/Neha-2026.12.1-release.apk"
+            ),
+            RequestTarget::HostPlane
+        );
+        assert_eq!(
+            classify_request(topology, "neha.example", "/downloads-other"),
+            RequestTarget::SingleOriginSpace {
+                address: "default",
+                is_api: false,
+            },
+            "a path that merely starts like the downloads prefix stays a Space path"
         );
         assert_eq!(
             classify_request(

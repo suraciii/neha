@@ -482,7 +482,12 @@ export type AdminSpacesResponse = { spaces: Array<AdminSpaceView>, };
 /**
  * Read-only operational snapshot of the Deployment's effective configuration.
  */
-export type AdminSystemView = { version: string, schema_version: number, deployment_mode: DeploymentMode, address_mode: AddressMode, ux_mode: UxMode, domain: string, origin: string, database_backend: string, storage_backend: string, require_email: boolean, password_login: boolean, passkey_enabled: boolean, external_providers: Array<ExternalProviderView>, mail_configured: boolean, mail_transport: string | null, mail_from: string | null, workers_enabled: boolean, workers_always_on: boolean, allow_private_endpoints: boolean, allow_custom_space_domains: boolean, outbound_proxy_configured: boolean, max_spaces: number | null, };
+export type AdminSystemView = { version: string, schema_version: number, deployment_mode: DeploymentMode, address_mode: AddressMode, ux_mode: UxMode, domain: string, origin: string, database_backend: string, storage_backend: string, require_email: boolean, password_login: boolean, passkey_enabled: boolean, external_providers: Array<ExternalProviderView>, mail_configured: boolean, mail_transport: string | null, mail_from: string | null, workers_enabled: boolean, workers_always_on: boolean, allow_private_endpoints: boolean, allow_custom_space_domains: boolean, outbound_proxy_configured: boolean, max_spaces: number | null,
+/**
+ * The client-installer distribution in effect. It names no host path, so a
+ * Cluster Pod's or a host's directory never reaches the Console.
+ */
+client_downloads?: ClientDownloadsStatus, };
 
 /**
  * Request payload for updating one Deployment hosted Model.
@@ -616,6 +621,86 @@ expires_in: number,
  * How often the phone should poll, in seconds.
  */
 interval: number, };
+
+/**
+ * A platform slot a client installer can fill.
+ *
+ * The variants are the slots the release pipeline builds. A slot with no asset
+ * in the distribution is simply absent from [`ClientDownloadsConfig`], so the
+ * browser client never offers a download that cannot complete.
+ */
+export type ClientDownloadPlatform = "macos_arm64" | "macos_x64" | "windows_x64" | "android";
+
+/**
+ * Where a Deployment's client installers come from.
+ */
+export type ClientDownloadSource = "hosted" | "mirror" | "official" | "unknown";
+
+/**
+ * The client installers one Deployment offers, as the browser client reads them.
+ *
+ * Every field except `source` is optional, so a deployment that distributes one
+ * platform says so, and an N-1 client decodes a newer server without failing.
+ */
+export type ClientDownloadsConfig = {
+/**
+ * Where the files come from.
+ */
+source: ClientDownloadSource,
+/**
+ * The client version the links name, when the deployment knows one.
+ */
+version?: string,
+/**
+ * The releases page a browser opens when no direct link is offered.
+ */
+releases_url?: string,
+/**
+ * The Apple Silicon macOS installer.
+ */
+macos_arm64?: string,
+/**
+ * The Intel macOS installer.
+ */
+macos_x64?: string,
+/**
+ * The x86-64 Windows installer.
+ */
+windows_x64?: string,
+/**
+ * The Android package.
+ */
+android_apk?: string,
+/**
+ * The compact redirect a phone QR code encodes, so the encoded address
+ * never goes stale. Absent when the only reachable origin is loopback.
+ */
+android_qr_url?: string, };
+
+/**
+ * The read-only distribution status the Console shows an Operator.
+ *
+ * It names no host path: the Console renders what is being distributed, never
+ * where a Cluster Pod or a host keeps it.
+ */
+export type ClientDownloadsStatus = {
+/**
+ * Where the files come from, or [`ClientDownloadSource::Unknown`] when the
+ * Operator turned native downloads off.
+ */
+source: ClientDownloadSource,
+/**
+ * Whether the Operator turned native downloads off.
+ */
+disabled: boolean,
+/**
+ * The version the deployment distributes, when it knows one.
+ */
+version?: string,
+/**
+ * The platform slots the deployment can actually serve.
+ */
+platforms: Array<ClientDownloadPlatform>, };
 
 /**
  * The QR link a desktop hands to a phone.
@@ -898,7 +983,18 @@ allow_custom_space_domains?: boolean,
  * signed-in Account. Optional on the wire so an N-1 client still decodes;
  * a server that predates the field sends none.
  */
-console?: ConsoleCapabilities, account: HostAccount | null, };
+console?: ConsoleCapabilities,
+/**
+ * The desktop and Android installers this Deployment offers. Absent when
+ * the Operator turned native downloads off, and absent from a server that
+ * predates the field, which the client reads as the official releases page.
+ */
+client_downloads?: ClientDownloadsConfig,
+/**
+ * Whether the Operator turned every native download off. Absent keeps an
+ * earlier deployment's wording.
+ */
+client_downloads_disabled?: boolean, account: HostAccount | null, };
 
 /**
  * The Account a terminal device code was approved for.

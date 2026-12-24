@@ -1,4 +1,4 @@
-import { createMemo, createSignal, Show } from "solid-js";
+import { createMemo, createSignal, onSettled, Show } from "solid-js";
 import {
   ApiError,
   api,
@@ -6,8 +6,20 @@ import {
   type HostAccount,
   isLocalDeployment,
 } from "@/shared/api";
+import {
+  appDownloadStateFrom,
+  GetAppsDialog,
+  getAppsEntry,
+  resolveAppGuide,
+} from "@/shared/client-apps";
 import { t } from "@/shared/i18n";
-import { getPasskey, passkeySupported } from "@/shared/lib/browser";
+import {
+  currentClientEnvironment,
+  detectMacArchitecture,
+  getPasskey,
+  type MacArchitecture,
+  passkeySupported,
+} from "@/shared/lib/browser";
 import { browserLocation } from "@/shared/lib/navigation";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
@@ -83,6 +95,32 @@ export default function LoginView(props: LoginViewProps) {
   const [nameTakenAccount, setNameTakenAccount] = createSignal<HostAccount | null>(null);
   const cooldown = createResendCooldown(60);
   const browserPasskey = createMemo(passkeySupported);
+  // One quiet line under the form leads to the Get the app dialog. A signed-out
+  // page knows its Deployment only through the config the Control Plane
+  // answered, so that is every fact it hands on.
+  const [appsOpen, setAppsOpen] = createSignal(false);
+  const [macArchitecture, setMacArchitecture] = createSignal<MacArchitecture | null>(null);
+  const clientEnv = currentClientEnvironment();
+  const pageLocation = {
+    origin: window.location.origin,
+    protocol: window.location.protocol,
+    hostname: window.location.hostname,
+  };
+  const downloads = createMemo(() => appDownloadStateFrom(props.config));
+  const appEntry = createMemo(() =>
+    getAppsEntry(
+      clientEnv,
+      resolveAppGuide({
+        env: clientEnv,
+        deployment: props.config ?? { root_origin: window.location.origin },
+        downloads: downloads(),
+        location: pageLocation,
+      }),
+    ),
+  );
+  onSettled(() => {
+    void detectMacArchitecture(clientEnv.userAgentData).then(setMacArchitecture);
+  });
   const needsCode = () => challenge() !== null;
   const canUsePasskey = () =>
     (!passwordLogin() || mode() === "password") &&
@@ -649,12 +687,35 @@ export default function LoginView(props: LoginViewProps) {
                 </Button>
               )}
             </Show>
+            <Show when={appEntry()}>
+              {(entry) => (
+                <Button
+                  variant="link"
+                  type="button"
+                  class="auth__link"
+                  disabled={pending()}
+                  onClick={() => setAppsOpen(true)}
+                >
+                  {t(entry().label)}
+                </Button>
+              )}
+            </Show>
           </>
         }
       >
         {(account) => (
           <AlternateSpaceNameForm token={props.invitationToken ?? ""} account={account()} />
         )}
+      </Show>
+      <Show when={appsOpen()}>
+        <GetAppsDialog
+          deployment={props.config ?? { root_origin: window.location.origin }}
+          downloads={downloads()}
+          location={pageLocation}
+          env={clientEnv}
+          macArchitecture={macArchitecture()}
+          onClose={() => setAppsOpen(false)}
+        />
       </Show>
     </AuthShell>
   );

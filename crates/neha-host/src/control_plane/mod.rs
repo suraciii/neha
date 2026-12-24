@@ -146,6 +146,9 @@ pub struct ControlPlane {
     /// The optional Operator contact link for asking for more Deployment
     /// credit, validated once at startup from `NEHA_BILLING_SUPPORT_URL`.
     pub billing_support_url: Option<String>,
+    /// The client-installer distribution this Deployment offers, resolved once
+    /// at startup from `NEHA_CLIENT_DOWNLOADS_*`.
+    pub client_downloads: crate::client_downloads::ClientDownloads,
     #[cfg(feature = "postgres")]
     /// The Cluster business database pool for owner lookups and control queries.
     pub cluster_pool: Option<sqlx::PgPool>,
@@ -573,6 +576,11 @@ impl ControlPlane {
     /// Returns the pairwise subject one Account has in one Space.
     pub fn subject(&self, space: Id, account: Id) -> String {
         store::pairwise_subject(&self.key, space, account)
+    }
+
+    /// The client-installer distribution this Deployment offers.
+    pub fn client_downloads(&self) -> &crate::client_downloads::ClientDownloads {
+        &self.client_downloads
     }
 
     /// Returns whether this deployment serves one default Space on its root origin.

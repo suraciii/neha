@@ -34,6 +34,7 @@ mod billing;
 mod channel;
 mod custom_domains;
 mod desktop_local;
+mod downloads;
 mod dual_origin;
 mod email_change;
 mod external;
@@ -408,6 +409,36 @@ impl Fixture {
         Self::start_with_options(worker_config, None, Storage::Local).await
     }
 
+    /// Starts a SingleOrigin Hosted deployment distributing explicit installers.
+    async fn start_with_downloads(downloads: neha_host::client_downloads::ClientDownloads) -> Self {
+        Self::start_with_options_and_multi_for_deployment_and_downloads(
+            None,
+            None,
+            Storage::Local,
+            false,
+            neha_space::config::DeploymentMode::Standalone,
+            None,
+            Some(downloads),
+        )
+        .await
+    }
+
+    /// Starts a Multi-Space Hosted deployment distributing explicit installers.
+    async fn start_multi_with_downloads(
+        downloads: neha_host::client_downloads::ClientDownloads,
+    ) -> Self {
+        Self::start_with_options_and_multi_for_deployment_and_downloads(
+            None,
+            None,
+            Storage::Local,
+            true,
+            neha_space::config::DeploymentMode::Standalone,
+            None,
+            Some(downloads),
+        )
+        .await
+    }
+
     async fn start_with_deployment(
         worker_config: Option<neha_supervisor_client::WorkerConfig>,
         deployment: neha_space::config::DeploymentMode,
@@ -492,6 +523,28 @@ impl Fixture {
         deployment: neha_space::config::DeploymentMode,
         auth: Option<neha_space::config::AuthConfig>,
     ) -> Self {
+        Self::start_with_options_and_multi_for_deployment_and_downloads(
+            worker_config,
+            mailer,
+            storage,
+            multi_space,
+            deployment,
+            auth,
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn start_with_options_and_multi_for_deployment_and_downloads(
+        worker_config: Option<neha_supervisor_client::WorkerConfig>,
+        mailer: Option<Mailer>,
+        storage: Storage,
+        multi_space: bool,
+        deployment: neha_space::config::DeploymentMode,
+        auth: Option<neha_space::config::AuthConfig>,
+        client_downloads: Option<neha_host::client_downloads::ClientDownloads>,
+    ) -> Self {
         let directory = tempfile::tempdir().expect("a temporary directory");
         let ui = directory.path().join("ui");
         std::fs::create_dir_all(ui.join("assets")).expect("the client assets directory");
@@ -524,13 +577,23 @@ impl Fixture {
             worker_config,
             mailer,
         };
-        let running = match auth {
-            Some(auth) => Hosting::start_for_test_with_auth(config, listener, deployment, auth)
+        let running = match (auth, client_downloads) {
+            (Some(auth), None) => {
+                Hosting::start_for_test_with_auth(config, listener, deployment, auth)
+                    .await
+                    .expect("the deployment starts")
+            }
+            (None, Some(downloads)) => Hosting::start_for_test_with_client_downloads(
+                config, listener, deployment, downloads,
+            )
+            .await
+            .expect("the deployment starts"),
+            (None, None) => Hosting::start_for_test(config, listener, deployment)
                 .await
                 .expect("the deployment starts"),
-            None => Hosting::start_for_test(config, listener, deployment)
-                .await
-                .expect("the deployment starts"),
+            (Some(_), Some(_)) => {
+                panic!("no fixture starts with both an injected auth and a distribution")
+            }
         };
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
