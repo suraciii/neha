@@ -45,10 +45,9 @@ function writeWithCopyCommand(text: string): boolean {
   field.value = text;
   field.setAttribute("readonly", "");
   // No `aria-hidden` here: the field is focused for the selection, and hiding a
-  // focused element is an `aria-hidden-focus` violation. It is removed in the
-  // same task and never enters the tab order, so it is not exposed as a stop;
-  // each control announces its own result through its live region.
-  field.setAttribute("tabindex", "-1");
+  // focused element is an `aria-hidden-focus` violation. Nothing else hides it
+  // either — it is removed in the same task, before a browser can expose it as
+  // a stop, and each control announces its own result through its live region.
   field.style.position = "fixed";
   field.style.left = "-9999px";
   // A surface that holds the keyboard (every dialog, through `holdFocusIn`)
@@ -57,9 +56,9 @@ function writeWithCopyCommand(text: string): boolean {
   // appended to the body would therefore lose both, and the command would
   // report an accepted copy while copying nothing. Placing the field beside
   // the focused control keeps it inside that surface, so the selection the
-  // command reads is the one this function just made.
-  // A control that disables itself while it awaits its text leaves the document
-  // body focused, so the surface itself is the fallback host there.
+  // command reads is the one this function just made. A control that disables
+  // itself while it awaits its text leaves the document body focused, so the
+  // surface that holds the keyboard is the host there.
   const anchor = focused instanceof HTMLElement && focused !== document.body ? focused : undefined;
   const host = anchor?.parentElement ?? keyboardHolder() ?? document.body;
   // The reader's own selection is not this copy's to consume: it comes back
