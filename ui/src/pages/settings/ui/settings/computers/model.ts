@@ -321,6 +321,12 @@ export function createComputersModel(inputs: ComputersModelInputs) {
   // same id, the Computer's own page owns its status.
   const showThisComputerSetup = () => pairingBridge() !== null && thisComputer() === null;
 
+  // The browser guide answers "how do I get this machine in here at all", so it
+  // belongs only to a reader with no shell that can pair this machine. The
+  // desktop shell is that app: sending it to download and sign in to itself
+  // would be circular.
+  const showDesktopInstallGuide = () => pairingBridge() === null;
+
   const canGrant = (computer: Computer): boolean =>
     (computer.kind === "local" || computer.kind === "ssh") &&
     !grantBlocked(computer) &&
@@ -455,6 +461,7 @@ export function createComputersModel(inputs: ComputersModelInputs) {
     currentSpaceName,
     removeFromLabel,
     showThisComputerSetup,
+    showDesktopInstallGuide,
     canGrant,
     removalOf,
     removalLabel,

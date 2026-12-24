@@ -138,7 +138,11 @@ export default function ComputerAddGuide(props: { ctx: ComputersViewContext }) {
         <p class="computer-guide__subtitle">{t("settings.computers.add.guide.subtitle")}</p>
       </div>
 
-      <Show when={!ctx.model.showThisComputerSetup()} fallback={<ThisComputerSetup ctx={ctx} />}>
+      {/* Only a reader without a shell that can pair this machine is told to
+          download and sign in to Neha Desktop. The desktop shell already is
+          that app, so it gets the real pairing action, and once the Space lists
+          this machine the Computer's own page owns its status. */}
+      <Show when={ctx.model.showDesktopInstallGuide()}>
         <div class="computer-guide__browser">
           <div class="computer-guide__where">
             <div class="computer-guide__app">
@@ -202,6 +206,7 @@ export default function ComputerAddGuide(props: { ctx: ComputersViewContext }) {
           </Disclosure>
         </div>
       </Show>
+      <ThisComputerSetup ctx={ctx} />
 
       <div class="computer-guide__options">
         <button
