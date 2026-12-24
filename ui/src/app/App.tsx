@@ -1084,7 +1084,6 @@ export default function App() {
           <ConnectHintBanner
             deployment={deployment()}
             downloads={appDownloadStateFrom(deployment())}
-            onOpenNotifications={() => openSettingsLink("notifications")}
             onDismiss={() => {
               dismissBrowserConnectHint();
               setHomeConnectHint(false);

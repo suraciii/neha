@@ -24,8 +24,6 @@ export default function ConnectHintBanner(props: {
   deployment?: DeploymentConfig | null;
   // The installers the server offers, or the Operator's off switch.
   downloads?: AppDownloadState;
-  // Open Settings on this device's notification settings from the dialog.
-  onOpenNotifications?: () => void;
 }) {
   const [appsOpen, setAppsOpen] = createSignal(false);
   const clientEnv = currentClientEnvironment();
@@ -99,7 +97,6 @@ export default function ConnectHintBanner(props: {
             location={pageLocation}
             env={clientEnv}
             macArchitecture={null}
-            onOpenNotifications={props.onOpenNotifications}
             onClose={() => setAppsOpen(false)}
           />
         )}

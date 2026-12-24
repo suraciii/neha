@@ -70,6 +70,15 @@ export default function RosterAccountMenu(props: {
   onSettled(() => {
     void detectMacArchitecture(clientEnv.userAgentData).then(setMacArchitecture);
   });
+  // A quick jump leaves the dialog first, so the Settings pane it opens is
+  // never stacked under a still-open Get the app modal.
+  const jump = (action?: () => void) =>
+    action === undefined
+      ? undefined
+      : () => {
+          setAppsOpen(false);
+          action();
+        };
   const label = () => t("roster.accountFor", { name: props.accountName });
   const tip = useTooltip({
     content: label,
@@ -184,9 +193,9 @@ export default function RosterAccountMenu(props: {
             location={pageLocation}
             env={clientEnv}
             macArchitecture={macArchitecture()}
-            onOpenNotifications={props.onOpenNotifications}
-            onOpenConnect={props.onOpenConnect}
-            onOpenRemoteAccess={props.onOpenRemoteAccess}
+            onOpenNotifications={jump(props.onOpenNotifications)}
+            onOpenConnect={jump(props.onOpenConnect)}
+            onOpenRemoteAccess={jump(props.onOpenRemoteAccess)}
             onClose={() => setAppsOpen(false)}
           />
         )}
