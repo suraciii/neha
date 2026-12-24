@@ -11,30 +11,58 @@ use std::path::Path;
 
 use neha::computer::{ComputerUpdateCapability, UpdateUnavailableReason};
 
-/// Path fragments that mark an executable owned by a package manager.
+/// Unix package-manager path fragments (matched case-insensitively on macOS
+/// and Windows).
 ///
 /// Homebrew keeps its cellar under `/opt/homebrew` or `/usr/local/Cellar`,
-/// Nix under `/nix/store`, and system packages under `/usr/bin`; taking over
-/// any of those would fight the manager that installed Neha.
-const PACKAGE_MANAGER_PATH_FRAGMENTS: [&str; 5] = [
+/// MacPorts under `/opt/local/`, Snap under `/snap/`, Nix under `/nix/store`,
+/// and system packages under `/usr/bin`; taking over any of those would fight
+/// the manager that installed Neha.
+const UNIX_PACKAGE_MANAGER_FRAGMENTS: [&str; 7] = [
     "/Cellar/",
     "/opt/homebrew/",
     "/usr/local/Cellar/",
     "/nix/store/",
     "/usr/bin/",
+    "/opt/local/",
+    "/snap/",
+];
+
+/// Windows package-manager path fragments, always matched case-insensitively.
+const WINDOWS_PACKAGE_MANAGER_FRAGMENTS: [&str; 3] = [
+    "/scoop/",
+    "/programdata/chocolatey/",
+    "/appdata/local/microsoft/winget/",
 ];
 
 /// Returns whether `exe` lives under a package manager's directory.
 fn is_package_manager_path(exe: &Path) -> bool {
+    is_package_manager_path_with_case(exe, cfg!(any(target_os = "macos", windows)))
+}
+
+fn is_package_manager_path_with_case(exe: &Path, case_insensitive: bool) -> bool {
     let path = exe.to_string_lossy().replace('\\', "/");
     let path = if path.starts_with('/') {
         path
     } else {
         format!("/{path}")
     };
-    PACKAGE_MANAGER_PATH_FRAGMENTS
+    let lower = path.to_ascii_lowercase();
+    if WINDOWS_PACKAGE_MANAGER_FRAGMENTS
         .iter()
-        .any(|fragment| path.contains(fragment))
+        .any(|fragment| lower.contains(fragment))
+    {
+        return true;
+    }
+    if case_insensitive {
+        UNIX_PACKAGE_MANAGER_FRAGMENTS
+            .iter()
+            .any(|fragment| lower.contains(&fragment.to_ascii_lowercase()))
+    } else {
+        UNIX_PACKAGE_MANAGER_FRAGMENTS
+            .iter()
+            .any(|fragment| path.contains(fragment))
+    }
 }
 
 /// Returns whether the daemon may write into the directory holding its
@@ -115,19 +143,51 @@ pub fn detect_update_capability_for(
     detect_update_capability_for_trust(exe, desktop_managed, channel, dir_writable, false)
 }
 
+/// Returns how this daemon can be updated, checking both the invoked path
+/// (`raw_exe`) and its symlink-resolved target (`canonical_exe`).
+#[must_use]
+fn detect_update_capability_for_paths(
+    raw_exe: &Path,
+    canonical_exe: &Path,
+    desktop_managed: bool,
+    channel: &str,
+    dir_writable: bool,
+    trust_space_builds: bool,
+) -> ComputerUpdateCapability {
+    if desktop_managed {
+        return ComputerUpdateCapability::DesktopApp;
+    }
+    if is_package_manager_path(raw_exe) || is_package_manager_path(canonical_exe) {
+        return ComputerUpdateCapability::ManualOnly {
+            reason: UpdateUnavailableReason::PackageManager,
+        };
+    }
+    detect_update_capability_for_trust(
+        canonical_exe,
+        desktop_managed,
+        channel,
+        dir_writable,
+        trust_space_builds,
+    )
+}
+
 /// Returns how this daemon can be updated on this machine, honoring an
 /// explicit `trust_space_builds` opt-in for writable development builds.
 #[must_use]
 pub fn detect_update_capability_with_trust(trust_space_builds: bool) -> ComputerUpdateCapability {
-    let exe = std::env::current_exe().ok();
+    let raw = std::env::current_exe().ok();
+    let canonical = raw
+        .as_deref()
+        .map(|path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()));
     let desktop_managed = std::env::var("NEHA_DESKTOP_MANAGED").is_ok_and(|value| value == "1");
     let channel = neha::build_info::release_channel();
-    let dir_writable = exe
+    let dir_writable = canonical
         .as_deref()
         .and_then(Path::parent)
         .is_some_and(directory_writable);
-    detect_update_capability_for_trust(
-        exe.as_deref().unwrap_or_else(|| Path::new("")),
+    detect_update_capability_for_paths(
+        raw.as_deref().unwrap_or_else(|| Path::new("")),
+        canonical.as_deref().unwrap_or_else(|| Path::new("")),
         desktop_managed,
         channel,
         dir_writable,
@@ -176,6 +236,11 @@ mod tests {
             "/opt/homebrew/Cellar/neha/1.0.0/bin/neha",
             "/opt/homebrew/bin/neha",
             "/nix/store/abc123-neha/bin/neha",
+            "/opt/local/bin/neha",
+            "/snap/neha/current/bin/neha",
+            r"C:\Users\Ada\scoop\apps\neha\current\neha.exe",
+            r"C:\ProgramData\Chocolatey\bin\neha.exe",
+            r"C:\Users\Ada\AppData\Local\Microsoft\WinGet\Packages\Neha\neha.exe",
         ] {
             assert!(is_package_manager_path(Path::new(exe)), "{exe}");
             assert_eq!(
@@ -184,6 +249,41 @@ mod tests {
                 "{exe}"
             );
         }
+        // Case-insensitive matching catches mixed-case macOS/Windows paths.
+        for exe in [
+            "/OPT/HOMEBREW/bin/neha",
+            "/usr/local/cellar/neha/1.0.0/bin/neha",
+            "/OPT/LOCAL/bin/neha",
+        ] {
+            assert!(
+                super::is_package_manager_path_with_case(Path::new(exe), true),
+                "{exe}"
+            );
+        }
+        // A symlink in `/usr/local/bin/neha` pointing into Homebrew's Cellar
+        // is detected via its canonical path, and vice versa.
+        assert_eq!(
+            super::detect_update_capability_for_paths(
+                Path::new("/usr/local/bin/neha"),
+                Path::new("/usr/local/Cellar/neha/1.0.0/bin/neha"),
+                false,
+                "stable",
+                true,
+                false,
+            ),
+            manual(UpdateUnavailableReason::PackageManager)
+        );
+        assert_eq!(
+            super::detect_update_capability_for_paths(
+                Path::new("/opt/homebrew/bin/neha"),
+                Path::new("/home/ada/custom/neha"),
+                false,
+                "stable",
+                true,
+                false,
+            ),
+            manual(UpdateUnavailableReason::PackageManager)
+        );
         for exe in [
             "/home/ada/.local/bin/neha",
             "/Applications/Neha.app/Contents/MacOS/neha",

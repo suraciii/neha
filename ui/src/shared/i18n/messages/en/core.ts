@@ -528,6 +528,8 @@ const core = {
     "The update installer did not start. Neha is still running; try again.",
   "desktop.update.error.installerMissing":
     "The downloaded installer is missing. Check for updates again.",
+  "desktop.update.error.verificationFailed":
+    "The downloaded update could not be verified. Check for updates again.",
   "desktop.update.failed": "Could not check for updates",
   "desktop.update.installing": "Installing update…",
   "desktop.update.ready": "Neha v{version} is ready",

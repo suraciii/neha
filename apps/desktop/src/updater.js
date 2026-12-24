@@ -127,6 +127,23 @@ async function sha256File(file, filesystem) {
 }
 
 /**
+ * Whether a Space-feed failure is permanent for the current short-lived ticket
+ * (auth/expiry, missing, or bad request), so retrying with the same Space feed
+ * cannot succeed.
+ * @param {unknown} error
+ * @returns {boolean}
+ */
+function isNonRetryableSpaceFeedError(error) {
+  const status = Number(/** @type {{ statusCode?: unknown }} */ (error)?.statusCode);
+  if (status === 400 || status === 401 || status === 403 || status === 404 || status === 410) {
+    return true;
+  }
+  return /\b(?:http(?:error)?[:/ ]+(?:\d\.\d\s+)?|status(?:code)?[ =:]+)(?:400|401|403|404|410)\b/i.test(
+    errorMessage(error),
+  );
+}
+
+/**
  * A Stable app before its first Stable release, or any app before its first
  * release, sees a missing latest feed. That is "no update", not a failure.
  * @param {unknown} error
@@ -688,9 +705,11 @@ function createUpdater(options) {
         });
         if (response.status === 200) break;
         if (response.status !== 202) {
-          throw new Error(
-            `The Space update feed returned HTTP ${response.status} for ${filename}.`,
+          const error = /** @type {Error & { statusCode?: number }} */ (
+            new Error(`The Space update feed returned HTTP ${response.status} for ${filename}.`)
           );
+          error.statusCode = response.status;
+          throw error;
         }
         if (Date.now() >= deadline) {
           throw new Error("Timed out waiting for the Space to cache the Desktop update.");
@@ -817,9 +836,14 @@ function createUpdater(options) {
         log("the desktop update check ended during an install:", message);
         return { ok: false, status: state.status, message };
       }
-      // A 404 from /releases/latest is the expected state before the first
-      // Stable release; a manual check says "up to date" and no dialog appears.
-      if (state.status !== STATUS.DOWNLOADING && isNoPublishedRelease(error)) {
+      // A 404 from GitHub's /releases/latest is the expected state before the
+      // first Stable release; a manual check says "up to date" and no dialog
+      // appears. A Space proxy feed 404 is a real feed failure, never "up to date".
+      if (
+        spaceFeed === null &&
+        state.status !== STATUS.DOWNLOADING &&
+        isNoPublishedRelease(error)
+      ) {
         log("the release feed has no published version yet:", message);
         finishWithoutUpdate(task);
         return { ok: true, status: state.status };
@@ -1365,6 +1389,19 @@ function createUpdater(options) {
           });
           return { ok: false, error: message, reason: "verification-failed" };
         }
+        if (activeSpaceFeed !== null && isNonRetryableSpaceFeedError(error)) {
+          pendingSpaceFeed = null;
+          readyArtifact = null;
+          update({
+            status: STATUS.ERROR,
+            availableVersion: null,
+            progress: 0,
+            error: message,
+            reason: "download-failed",
+            releaseUrl: RELEASES_URL,
+          });
+          return { ok: false, error: message, reason: "download-failed" };
+        }
         update({
           status: STATUS.AVAILABLE,
           availableVersion: version,
@@ -1411,8 +1448,10 @@ function createUpdater(options) {
         ? parsed.desktop_feed_ticket
         : null;
     const expected = parsed.expected_sha256;
-    const url = spaceFeedUrl(parsed.space_url);
-    if (!url) {
+    const bound =
+      ticket !== null && typeof expected === "string" && /^[0-9a-f]{64}$/i.test(expected);
+    const url = bound ? spaceFeedUrl(parsed.space_url) : null;
+    if (bound && !url) {
       return {
         ok: false,
         message: "The Space did not name a usable update origin.",
@@ -1434,12 +1473,10 @@ function createUpdater(options) {
         message: "Another update operation is in progress.",
       };
     }
-    const bound =
-      ticket !== null && typeof expected === "string" && /^[0-9a-f]{64}$/i.test(expected);
     if (bound && typeof autoUpdater?.setFeedURL !== "function") {
       return { ok: false, message: "The update service is unavailable." };
     }
-    spaceFeed = bound ? { url, ticket, sha256: expected.toLowerCase() } : null;
+    spaceFeed = bound && url ? { url, ticket, sha256: expected.toLowerCase() } : null;
     try {
       return await check({ manual: true });
     } finally {

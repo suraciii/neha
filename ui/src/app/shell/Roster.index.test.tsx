@@ -1,7 +1,16 @@
 import { cleanup, render } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Account, AttentionEntry, Bot, Chat, Group, User } from "@/shared/api";
+import type {
+  Account,
+  AttentionEntry,
+  Bot,
+  Chat,
+  ComputerUpdateNotice,
+  Group,
+  User,
+} from "@/shared/api";
+import { setLocale } from "@/shared/i18n";
 import Roster from "./Roster";
 
 const account = { id: "u1", display_name: "Ada", is_admin: true, role: "owner" } as Account;
@@ -101,7 +110,7 @@ const base = {
 
 afterEach(() => {
   cleanup();
-  flush();
+  flush(() => setLocale("en-US"));
   vi.restoreAllMocks();
 });
 
@@ -184,5 +193,44 @@ describe("the roster's indexed props", () => {
     const empty = render(() => <Roster {...base} />);
     flush();
     expect(empty.container.querySelector(".roster__empty")).not.toBeNull();
+  });
+
+  it("distinguishes space_outdated from update_required in the roster attention label", () => {
+    const notice = (id: string, status: ComputerUpdateNotice["status"]): ComputerUpdateNotice => ({
+      computer_id: id,
+      name: `Computer ${id}`,
+      status,
+    });
+
+    const outdated = render(() => (
+      <Roster
+        {...base}
+        computerUpdates={[notice("c1", "space_outdated")]}
+        onOpenAttention={() => {}}
+      />
+    ));
+    flush();
+    expect(
+      outdated.container.querySelector("[data-attention-inbox]")?.getAttribute("aria-label"),
+    ).toBe("Space needs an update");
+
+    flush(() => setLocale("zh-CN"));
+    expect(
+      outdated.container.querySelector("[data-attention-inbox]")?.getAttribute("aria-label"),
+    ).toBe("Space 需要更新");
+
+    cleanup();
+    flush(() => setLocale("en-US"));
+    const mixed = render(() => (
+      <Roster
+        {...base}
+        computerUpdates={[notice("c1", "space_outdated"), notice("c2", "update_required")]}
+        onOpenAttention={() => {}}
+      />
+    ));
+    flush();
+    expect(
+      mixed.container.querySelector("[data-attention-inbox]")?.getAttribute("aria-label"),
+    ).toBe("Updates needed");
   });
 });

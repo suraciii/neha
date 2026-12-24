@@ -513,3 +513,133 @@ test("tray hides desktop companion items while experimental feature is off and r
     false,
   );
 });
+
+test("tray mirrors dynamic desktop updater states (ready, available, downloading)", () => {
+  const actions = { check: 0, download: 0, install: 0 };
+  const { options, instances } = fixture({
+    status: "Online",
+    checkForUpdate: () => actions.check++,
+    downloadUpdate: () => actions.download++,
+    installUpdate: () => actions.install++,
+  });
+  const tray = createTray(options);
+  const native = instances[0];
+
+  // READY offers Restart to Update and invokes installUpdate.
+  tray.update({ updaterState: { status: "ready", availableVersion: "2027.1.1", progress: 100 } });
+  const restart = native.menu.find((item) => item.label === "Restart to Update to v2027.1.1…");
+  assert.ok(restart);
+  assert.notEqual(restart.enabled, false);
+  restart.click();
+  assert.equal(actions.install, 1);
+
+  // AVAILABLE offers Download Update and invokes downloadUpdate.
+  tray.update({
+    updaterState: { status: "available", availableVersion: "2027.1.2-beta.1", progress: 0 },
+  });
+  const download = native.menu.find(
+    (item) => item.label === "Download Update to v2027.1.2-beta.1…",
+  );
+  assert.ok(download);
+  assert.notEqual(download.enabled, false);
+  download.click();
+  assert.equal(actions.download, 1);
+
+  // DOWNLOADING shows disabled progress item.
+  tray.update({
+    updaterState: { status: "downloading", availableVersion: "2027.1.2-beta.1", progress: 42.4 },
+  });
+  const downloading = native.menu.find(
+    (item) => item.label === "Downloading v2027.1.2-beta.1 (42%)…",
+  );
+  assert.ok(downloading);
+  assert.equal(downloading.enabled, false);
+
+  // CHECKING and INSTALLING show disabled status items.
+  tray.update({ updaterState: { status: "checking", availableVersion: null, progress: 0 } });
+  const checking = native.menu.find((item) => item.label === "Checking for Updates…");
+  assert.ok(checking);
+  assert.equal(checking.enabled, false);
+
+  tray.update({
+    updaterState: { status: "installing", availableVersion: "2027.1.1", progress: 100 },
+  });
+  const installing = native.menu.find((item) => item.label === "Installing Update…");
+  assert.ok(installing);
+  assert.equal(installing.enabled, false);
+
+  // Returning to idle hides the update item while Computer is Online.
+  tray.update({ updaterState: { status: "idle", availableVersion: null, progress: 0 } });
+  assert.equal(
+    native.menu.some((item) => /Update|Downloading/.test(item.label ?? "")),
+    false,
+  );
+});
+
+test("checkForUpdateFromMenu prompts to restart when a manual check finishes ready", async () => {
+  const { createTrayShell } = require("../src/tray");
+  const dialogs = [];
+  const installedCalls = [];
+  let dismissed = 0;
+  const ctx = {
+    appIdentity: { productName: "Neha" },
+    effectiveLocale: () => "en-US",
+    quitting: false,
+    log: () => {},
+    desktopUpdater: {
+      check: async () => ({ ok: true, status: "ready", version: "2027.1.1" }),
+      getState: () => ({ status: "ready", availableVersion: "2027.1.1" }),
+      confirmation: () => ({ required: true, remoteSession: false }),
+      install: async (opts) => {
+        installedCalls.push(opts);
+        return { ok: true };
+      },
+      dismiss: () => {
+        dismissed += 1;
+      },
+    },
+    showMessageDialog: async (opts) => {
+      dialogs.push(opts);
+      return { response: dialogs.length === 1 ? 1 : 0 };
+    },
+  };
+  const shell = createTrayShell({
+    ctx,
+    electron: { app: {}, dialog: { showErrorBox: () => {} }, Menu: {}, shell: {}, Tray: () => {} },
+    lib: { path: require("node:path"), process, selection: {}, logs: {}, createTray: () => null },
+  });
+
+  // Choosing Restart installs with confirmed: true.
+  await shell.checkForUpdateFromMenu();
+  assert.equal(dialogs.length, 1);
+  assert.equal(dialogs[0].message, "Restart Neha to install v2027.1.1?");
+  assert.deepEqual(installedCalls, [{ confirmed: true }]);
+  assert.equal(dismissed, 0);
+
+  // Choosing Not now dismisses without installing.
+  await shell.checkForUpdateFromMenu();
+  assert.equal(dialogs.length, 2);
+  assert.equal(installedCalls.length, 1);
+  assert.equal(dismissed, 1);
+
+  // While the ready confirmation dialog is open, a concurrent tray click on
+  // installUpdateFromMenu must not open a second overlapping confirmation.
+  /** @type {(value: { response: number }) => void} */
+  let resolveDialog = () => {};
+  ctx.showMessageDialog = (opts) => {
+    dialogs.push(opts);
+    return new Promise((resolve) => {
+      resolveDialog = resolve;
+    });
+  };
+  const pendingCheck = shell.checkForUpdateFromMenu();
+  await Promise.resolve();
+  assert.equal(ctx.confirmingInstall, true);
+  await shell.installUpdateFromMenu();
+  assert.equal(dialogs.length, 3, "no second dialog while confirmingInstall is true");
+  ctx.quitting = true;
+  resolveDialog({ response: 0 });
+  await pendingCheck;
+  assert.equal(ctx.confirmingInstall, false);
+  assert.equal(dismissed, 1, "quitting does not persist a dismiss");
+});

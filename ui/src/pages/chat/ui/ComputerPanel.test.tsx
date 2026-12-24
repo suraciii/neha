@@ -1140,6 +1140,37 @@ describe("ComputerPanel one-click update", () => {
     expect(within(row).queryByRole("button", { name: "Update" })).toBeNull();
   });
 
+  it("keeps update_required copy truthful after a Desktop handoff and renders updateHint when screen is offered", () => {
+    const handedOffRequired = view({
+      online: false,
+      screen: false,
+      update_status: "update_required",
+      update_capability: { kind: "desktop_app" },
+      update_progress: {
+        stage: "installing",
+        message: "handed off to Desktop",
+      },
+    });
+    const row = machineRow(handedOffRequired.container, "p1");
+    expect(row.querySelector(".computer__machine-note")?.textContent).toBe(
+      "Neha on this computer needs an update before it can connect.",
+    );
+    expect(within(row).getByRole("button", { name: "Update" })).toBeTruthy();
+
+    const withScreen = view({
+      online: true,
+      screen: true,
+      supports_local_viewing: true,
+      update_status: "update_available",
+      update_capability: { kind: "one_click" },
+      missing_capabilities: ["document_engine"],
+    });
+    const screenRow = machineRow(withScreen.container, "p1");
+    expect(screenRow.querySelector(".computer__machine-note")?.textContent).toContain(
+      "document tools",
+    );
+  });
+
   it("shows the Space's reason when it refuses to start the update", async () => {
     const commands = updateSpace({
       apply: new Error("this Space has no update package for this Computer's platform"),

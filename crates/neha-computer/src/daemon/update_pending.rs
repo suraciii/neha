@@ -44,6 +44,10 @@ pub struct PendingUpdate {
     pub target_build_id: Option<String>,
     /// The previous executable, kept until the new one confirms.
     pub backup_path: PathBuf,
+    /// The previous sibling `ui/` directory, kept until the new release
+    /// confirms when a `ui/` bundle was swapped alongside the executable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ui_backup_path: Option<PathBuf>,
     /// When the new executable began its handshake, as Unix milliseconds.
     ///
     /// Absent until the staged executable first starts: the installer cannot
@@ -196,6 +200,16 @@ pub fn clear(computer_home: &Path) {
     let _ = std::fs::remove_file(PendingUpdate::path(computer_home));
 }
 
+/// Removes the record when it belongs to `space_key`. A missing or unrelated
+/// record is left untouched.
+pub fn clear_for_space(computer_home: &Path, space_key: &str) {
+    if let Ok(Some(pending)) = PendingUpdate::read(computer_home)
+        && pending.space_key == space_key
+    {
+        clear(computer_home);
+    }
+}
+
 /// Returns what a starting daemon should do about `pending`.
 #[must_use]
 pub fn classify(pending: Option<PendingUpdate>, now_ms: u64) -> Startup {
@@ -222,7 +236,13 @@ pub fn classify_for_executable(
     let Some(mut pending) = pending else {
         return Startup::None;
     };
+    let distinct_builds = match (pending.from_sha256.as_deref(), pending.to_sha256.as_deref()) {
+        (Some(from), Some(to)) => from != to,
+        (Some(_), None) => true,
+        (None, _) => false,
+    };
     if !pending.rolled_back
+        && distinct_builds
         && pending
             .from_sha256
             .as_deref()
@@ -287,6 +307,7 @@ mod tests {
             to_version: "2027.1.1".to_owned(),
             target_build_id: Some("def456".to_owned()),
             backup_path: PathBuf::from("/opt/neha/neha.prev"),
+            ui_backup_path: None,
             started_at: None,
             rolled_back: false,
             from_sha256: None,
@@ -430,5 +451,30 @@ mod tests {
             classify_for_executable(Some(awaiting.clone()), now_ms(), &new),
             Startup::Awaiting(awaiting)
         );
+        // Re-installing an identical binary (from_sha256 == to_sha256) must
+        // stay Awaiting rather than misclassifying the new binary as rolled back.
+        let mut same = pending();
+        same.from_sha256 = Some(digest(b"old executable"));
+        same.to_sha256 = Some(digest(b"old executable"));
+        assert_eq!(
+            classify_for_executable(Some(same.clone()), now_ms(), &old),
+            Startup::Awaiting(same)
+        );
+    }
+
+    #[test]
+    fn clear_for_space_removes_only_matching_pending_record() {
+        let home = tempfile::tempdir().unwrap();
+        let record = pending();
+        record.write(home.path()).unwrap();
+
+        super::clear_for_space(home.path(), "https://other.example.com");
+        assert_eq!(
+            PendingUpdate::read(home.path()).unwrap(),
+            Some(record.clone())
+        );
+
+        super::clear_for_space(home.path(), &record.space_key);
+        assert_eq!(PendingUpdate::read(home.path()).unwrap(), None);
     }
 }

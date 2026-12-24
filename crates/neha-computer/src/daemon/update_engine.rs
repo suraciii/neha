@@ -451,6 +451,9 @@ pub struct Prepared {
     pub resolved: Resolved,
     /// The verified executable, ready to replace the current one.
     pub new_exe: PathBuf,
+    /// Staged sibling `ui/` directory, when a sibling `ui/` exists beside
+    /// `current_exe` and the release archive contained `ui/` assets.
+    new_ui_dir: Option<PathBuf>,
     /// The downloaded archive, removed on install.
     download: PathBuf,
     keep: bool,
@@ -464,6 +467,9 @@ impl Drop for Prepared {
         if !self.keep {
             let _ = std::fs::remove_file(&self.new_exe);
             let _ = std::fs::remove_file(&self.download);
+            if let Some(ui_dir) = &self.new_ui_dir {
+                let _ = std::fs::remove_dir_all(ui_dir);
+            }
         }
     }
 }
@@ -560,9 +566,10 @@ impl UpdateEngine {
         computer_home: PathBuf,
         trust: TrustPolicy,
     ) -> Result<Self, UpdateError> {
-        let current_exe = std::env::current_exe().map_err(|error| {
+        let raw_exe = std::env::current_exe().map_err(|error| {
             UpdateError::Install(format!("cannot locate the running executable: {error}"))
         })?;
+        let current_exe = std::fs::canonicalize(&raw_exe).unwrap_or(raw_exe);
         Self::with(
             source,
             current_exe,
@@ -902,9 +909,12 @@ impl UpdateEngine {
         }
         let new_exe = new_exe_path(&self.current_exe);
         let download = temporary_download_path(&self.current_exe);
-        let staged = Prepared {
+        let sibling_ui_exists = sibling_ui_dir(&self.current_exe).is_dir();
+        let ui_staging = sibling_ui_exists.then(|| new_ui_dir(&self.current_exe));
+        let mut staged = Prepared {
             resolved,
             new_exe,
+            new_ui_dir: ui_staging.clone(),
             download: download.clone(),
             keep: false,
             _lock: Some(lock),
@@ -918,10 +928,11 @@ impl UpdateEngine {
         let mut extract = tokio::task::spawn_blocking({
             let archive = download.clone();
             let destination = staged.new_exe.clone();
+            let ui_dest = ui_staging.clone();
             let max = self.limits.max_artifact_bytes;
-            move || extract_executable(&archive, &destination, max)
+            move || extract_executable_and_ui(&archive, &destination, ui_dest.as_deref(), max)
         });
-        tokio::select! {
+        let extracted_ui = tokio::select! {
             biased;
             () = &mut cancelled => {
                 // The blocking extraction finishes on its own; the staged
@@ -930,9 +941,13 @@ impl UpdateEngine {
                 return Err(UpdateError::Cancelled("the update was stopped".to_owned()));
             }
             extracted = &mut extract => extracted.map_err(|error| UpdateError::Install(format!("the extraction task failed: {error}")))??,
+        };
+        if !extracted_ui && let Some(dir) = staged.new_ui_dir.take() {
+            let _ = std::fs::remove_dir_all(dir);
         }
         sink.progress(Progress::stage(UpdateStage::Installing));
-        self.prerun(&staged.new_exe).await?;
+        self.prerun(&staged.new_exe, &staged.resolved.manifest.version)
+            .await?;
         Ok(staged)
     }
 
@@ -1035,7 +1050,7 @@ impl UpdateEngine {
         Ok(())
     }
 
-    async fn prerun(&self, new_exe: &Path) -> Result<(), UpdateError> {
+    async fn prerun(&self, new_exe: &Path, expected_version: &str) -> Result<(), UpdateError> {
         let mut command = tokio::process::Command::new(new_exe);
         command
             .arg("--version")
@@ -1047,7 +1062,16 @@ impl UpdateEngine {
             UpdateError::Prerun(format!("the new executable cannot start: {error}"))
         })?;
         match tokio::time::timeout(self.limits.prerun_timeout, child.wait_with_output()).await {
-            Ok(Ok(output)) if output.status.success() => Ok(()),
+            Ok(Ok(output)) if output.status.success() => {
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                if prerun_version_matches(&stdout, expected_version) {
+                    Ok(())
+                } else {
+                    Err(UpdateError::Prerun(format!(
+                        "the new executable did not report version {expected_version} before it was installed"
+                    )))
+                }
+            }
             Ok(Ok(output)) => Err(UpdateError::Prerun(format!(
                 "the new executable exited with {} before it was installed",
                 output.status
@@ -1081,6 +1105,10 @@ impl UpdateEngine {
         let from_sha256 = file_sha256(&self.current_exe)?;
         let to_sha256 = file_sha256(&prepared.new_exe)?;
         let backup = backup_path(&self.current_exe);
+        let ui_backup = prepared
+            .new_ui_dir
+            .is_some()
+            .then(|| backup_ui_dir(&self.current_exe));
         let pending = PendingUpdate {
             request_id: request.request_id.clone(),
             space_key: self.source.space_key.clone(),
@@ -1088,6 +1116,7 @@ impl UpdateEngine {
             to_version: prepared.resolved.manifest.version.clone(),
             target_build_id: Some(prepared.resolved.manifest.build_id.clone()),
             backup_path: backup.clone(),
+            ui_backup_path: ui_backup.clone(),
             started_at: None,
             rolled_back: false,
             from_sha256: Some(from_sha256),
@@ -1099,6 +1128,24 @@ impl UpdateEngine {
         let new_exe = prepared.new_exe.clone();
         if let Err(failure) = swap_executable(&self.current_exe, &new_exe, &backup) {
             return Err(swap_install_error(&self.computer_home, failure));
+        }
+        if let (Some(new_ui), Some(ui_backup_path)) = (&prepared.new_ui_dir, &ui_backup) {
+            let live_ui = sibling_ui_dir(&self.current_exe);
+            if let Err(ui_failure) = swap_ui_directory(&live_ui, new_ui, ui_backup_path) {
+                let exe_restored = restore_executable(&self.current_exe, &backup).is_ok();
+                let failure = if ui_failure.current_restored && exe_restored {
+                    SwapFailure {
+                        message: ui_failure.message,
+                        current_restored: true,
+                    }
+                } else {
+                    SwapFailure::uncertain(format!(
+                        "{}; the previous installation could not be fully restored",
+                        ui_failure.message
+                    ))
+                };
+                return Err(swap_install_error(&self.computer_home, failure));
+            }
         }
         let _ = std::fs::remove_file(&prepared.download);
         prepared.keep = true;
@@ -1128,6 +1175,16 @@ impl UpdateEngine {
                 installed.backup_path.display()
             ))
         })?;
+        if let Some(ui_backup) = &installed.pending.ui_backup_path {
+            restore_ui_directory(&sibling_ui_dir(&self.current_exe), ui_backup).map_err(
+                |error| {
+                    UpdateError::Install(format!(
+                        "the previous ui directory {} could not be restored: {error}",
+                        ui_backup.display()
+                    ))
+                },
+            )?;
+        }
         super::update_pending::clear(&self.computer_home);
         Ok(())
     }
@@ -1281,20 +1338,147 @@ fn swap_install_error(computer_home: &Path, failure: SwapFailure) -> UpdateError
     ))
 }
 
+/// Verifies that `neha --version` stdout names `expected_version` (supporting
+/// clap's `neha <version>` output and bare `<version>`).
+fn prerun_version_matches(stdout: &str, expected_version: &str) -> bool {
+    let reported = stdout.trim();
+    if reported.is_empty() {
+        return false;
+    }
+    let version_token = reported.strip_prefix("neha ").unwrap_or(reported);
+    version_token == expected_version
+        || version_token
+            .strip_prefix(expected_version)
+            .is_some_and(|rest| rest.starts_with(' ') || rest.starts_with('+'))
+}
+
+fn sibling_ui_dir(exe: &Path) -> PathBuf {
+    exe.parent().unwrap_or_else(|| Path::new(".")).join("ui")
+}
+
+fn new_ui_dir(exe: &Path) -> PathBuf {
+    exe.parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("ui.new")
+}
+
+fn backup_ui_dir(exe: &Path) -> PathBuf {
+    exe.parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("ui.prev")
+}
+
+fn swap_ui_directory(live_ui: &Path, new_ui: &Path, backup_ui: &Path) -> Result<(), SwapFailure> {
+    if backup_ui.exists()
+        && let Err(error) = std::fs::remove_dir_all(backup_ui)
+    {
+        return Err(SwapFailure::restored(error));
+    }
+    let moved_live = if live_ui.exists() {
+        std::fs::rename(live_ui, backup_ui).map_err(SwapFailure::restored)?;
+        true
+    } else {
+        false
+    };
+    if let Err(error) = std::fs::rename(new_ui, live_ui) {
+        if moved_live {
+            return match std::fs::rename(backup_ui, live_ui) {
+                Ok(()) => Err(SwapFailure::restored(error)),
+                Err(restore_error) => Err(SwapFailure::uncertain(format!(
+                    "{error}; the previous ui directory could not be restored either: {restore_error}"
+                ))),
+            };
+        }
+        return Err(SwapFailure::restored(error));
+    }
+    Ok(())
+}
+
+fn restore_ui_directory(live_ui: &Path, backup_ui: &Path) -> std::io::Result<()> {
+    if !backup_ui.is_dir() {
+        return Ok(());
+    }
+    let failed_ui = live_ui
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("ui.failed");
+    let _ = std::fs::remove_dir_all(&failed_ui);
+    let moved_live = if live_ui.exists() {
+        std::fs::rename(live_ui, &failed_ui)?;
+        true
+    } else {
+        false
+    };
+    if let Err(error) = std::fs::rename(backup_ui, live_ui) {
+        if moved_live {
+            let _ = std::fs::rename(&failed_ui, live_ui);
+        }
+        return Err(error);
+    }
+    let _ = std::fs::remove_dir_all(&failed_ui);
+    Ok(())
+}
+
+/// Copies `current` to a sibling temporary file (preserving permissions) and
+/// renames it to `backup` when hard-linking is disallowed or unsupported.
+#[cfg(unix)]
+fn copy_to_backup(current: &Path, backup: &Path) -> std::io::Result<()> {
+    let parent = backup.parent().unwrap_or_else(|| Path::new("."));
+    let temp = parent.join(format!(
+        ".neha-backup-{}-{}.tmp",
+        std::process::id(),
+        rand::random::<u64>()
+    ));
+    let copy_result = (|| -> std::io::Result<()> {
+        let permissions = std::fs::metadata(current)?.permissions();
+        std::fs::copy(current, &temp)?;
+        std::fs::set_permissions(&temp, permissions)?;
+        let file = std::fs::File::open(&temp)?;
+        let _ = file.sync_all();
+        drop(file);
+        std::fs::rename(&temp, backup)
+    })();
+    if copy_result.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    copy_result
+}
+
+#[cfg(unix)]
+fn hard_link_needs_copy_fallback(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::PermissionDenied
+            | std::io::ErrorKind::Unsupported
+            | std::io::ErrorKind::CrossesDevices
+    ) || matches!(
+        error.raw_os_error(),
+        Some(libc::EPERM | libc::EOPNOTSUPP | libc::EXDEV)
+    )
+}
+
 /// Moves the current executable aside to `backup` and puts `new` in its
 /// place, restoring the previous one when the second move fails.
 fn swap_executable(current: &Path, new: &Path, backup: &Path) -> Result<(), SwapFailure> {
     #[cfg(unix)]
     {
-        // Keep the old inode reachable through a hard link, then replace the
-        // running path with one atomic rename. The current executable is
-        // never absent, even for the instant between the two operations.
+        // Keep the old inode reachable through a hard link (falling back to a
+        // sibling copy when protected_hardlinks or the filesystem refuses
+        // hard_link), then replace the running path with one atomic rename.
+        // The current executable is never absent, even for the instant between
+        // the two operations.
         match std::fs::remove_file(backup) {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(SwapFailure::restored(error)),
         }
-        std::fs::hard_link(current, backup).map_err(SwapFailure::restored)?;
+        match std::fs::hard_link(current, backup) {
+            Ok(()) => {}
+            Err(error) if hard_link_needs_copy_fallback(&error) => {
+                copy_to_backup(current, backup).map_err(SwapFailure::restored)?;
+            }
+            Err(error) => return Err(SwapFailure::restored(error)),
+        }
         if let Err(error) = std::fs::rename(new, current) {
             let _ = std::fs::remove_file(backup);
             return Err(SwapFailure::restored(error));
@@ -1443,6 +1627,16 @@ pub fn rollback_and_restart(
             pending.backup_path.display()
         ))
     })?;
+    if let Some(ui_backup) = &pending.ui_backup_path
+        && let Err(error) = restore_ui_directory(&sibling_ui_dir(current_exe), ui_backup)
+    {
+        tracing::warn!(
+            target: "neha::computer",
+            event = "computer.update.rollback_ui_failed",
+            error = %error,
+            "the previous sibling ui bundle could not be restored during rollback"
+        );
+    }
     pending
         .mark_rolled_back(computer_home)
         .map_err(|error| UpdateError::Install(format!("cannot record the rollback: {error}")))?;
@@ -1450,32 +1644,137 @@ pub fn rollback_and_restart(
     restart_failed(&failure.to_string())
 }
 
-/// Clears a confirmed update: the record and the backup executable go.
+/// Clears a confirmed update: the record, the backup executable, and any
+/// backup sibling `ui/` directory go.
 pub fn confirm(computer_home: &Path, pending: &PendingUpdate) {
     super::update_pending::clear(computer_home);
     let _ = std::fs::remove_file(&pending.backup_path);
+    if let Some(ui_backup) = &pending.ui_backup_path {
+        let _ = std::fs::remove_dir_all(ui_backup);
+    }
 }
 
-/// Extracts the single `neha` executable an archive holds into `dest`.
+/// Maximum tar entries an update archive may hold before it is rejected as a
+/// tar bomb.
+const MAX_ARCHIVE_ENTRIES: usize = 10_000;
+
+/// Modest headroom above `max` for tar headers, padding, and EOF blocks.
+const MAX_TAR_HEADER_OVERHEAD: u64 = 16 * 1024 * 1024;
+const MIN_TAR_HEADER_OVERHEAD: u64 = 64 * 1024;
+
+/// A bounded `Read` adapter that stops gzip decompression as soon as total
+/// decompressed bytes exceed `remaining`, defeating PAX/LongName/zero-byte tar
+/// bombs before tar header allocation can run away.
+struct BoundedReader<R> {
+    inner: R,
+    remaining: u64,
+    exceeded: bool,
+}
+
+impl<R> BoundedReader<R> {
+    fn new(inner: R, limit: u64) -> Self {
+        Self {
+            inner,
+            remaining: limit,
+            exceeded: false,
+        }
+    }
+}
+
+impl<R: std::io::Read> std::io::Read for BoundedReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.exceeded {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "the archive holds more decompressed bytes than the artifact limit",
+            ));
+        }
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        let cap = usize::try_from(self.remaining.saturating_add(1))
+            .unwrap_or(usize::MAX)
+            .min(buf.len());
+        let read = self.inner.read(&mut buf[..cap])?;
+        if (read as u64) > self.remaining {
+            self.remaining = 0;
+            self.exceeded = true;
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "the archive holds more decompressed bytes than the artifact limit",
+            ));
+        }
+        self.remaining -= read as u64;
+        Ok(read)
+    }
+}
+
+/// Extracts the single `neha` executable an archive holds into `dest`,
+/// ignoring sibling `ui/` assets.
+#[cfg(test)]
+fn extract_executable(archive: &Path, dest: &Path, max: u64) -> Result<(), UpdateError> {
+    extract_executable_and_ui(archive, dest, None, max).map(|_| ())
+}
+
+/// Extracts the single `neha` executable an archive holds into `dest`, and
+/// optionally extracts the sibling `ui/` bundle into `ui_dest` when provided.
 ///
 /// Official CLI release archives wrap `neha` (or `neha.exe`) and a sibling
 /// `ui/` bundle in one top-level directory (`neha-{version}-{target}/`). Safe
-/// relative regular files inside that sibling `ui/` tree are ignored so the
-/// updater only replaces the executable. Every other entry is refused: a
+/// relative regular files inside that sibling `ui/` tree are extracted when
+/// `ui_dest` is `Some` and ignored otherwise. Every other entry is refused: a
 /// second executable, any other regular file outside `ui/`, a symbolic or hard
-/// link, or a path that escapes the archive. The executable is read streaming,
-/// so a decompression bomb is cut off at `max` bytes rather than read whole.
-fn extract_executable(archive: &Path, dest: &Path, max: u64) -> Result<(), UpdateError> {
+/// link, or a path that escapes the archive. The decompressed stream and total
+/// entry count are bounded so tar/gzip bombs fail immediately.
+fn extract_executable_and_ui(
+    archive: &Path,
+    dest: &Path,
+    ui_dest: Option<&Path>,
+    max: u64,
+) -> Result<bool, UpdateError> {
     let artifact = |message: String| UpdateError::Artifact(message);
+    if let Some(ui_dir) = ui_dest
+        && ui_dir.exists()
+    {
+        std::fs::remove_dir_all(ui_dir).map_err(|error| {
+            UpdateError::Install(format!("cannot prepare the ui staging directory: {error}"))
+        })?;
+    }
+    let result = extract_executable_and_ui_inner(archive, dest, ui_dest, max, artifact);
+    if result.is_err()
+        && let Some(ui_dir) = ui_dest
+    {
+        let _ = std::fs::remove_dir_all(ui_dir);
+    }
+    result
+}
+
+fn extract_executable_and_ui_inner(
+    archive: &Path,
+    dest: &Path,
+    ui_dest: Option<&Path>,
+    max: u64,
+    artifact: impl Fn(String) -> UpdateError,
+) -> Result<bool, UpdateError> {
     let file = std::fs::File::open(archive)
         .map_err(|error| artifact(format!("the archive cannot be read: {error}")))?;
-    let mut tar = tar::Archive::new(GzDecoder::new(file));
+    let overhead = max.clamp(MIN_TAR_HEADER_OVERHEAD, MAX_TAR_HEADER_OVERHEAD);
+    let stream_limit = max.saturating_add(overhead);
+    let mut tar = tar::Archive::new(BoundedReader::new(GzDecoder::new(file), stream_limit));
     let mut found = false;
+    let mut extracted_ui = false;
     let mut remaining = max;
+    let mut entry_count = 0_usize;
     let entries = tar
         .entries()
         .map_err(|error| artifact(format!("the archive cannot be read: {error}")))?;
     for entry in entries {
+        entry_count += 1;
+        if entry_count > MAX_ARCHIVE_ENTRIES {
+            return Err(artifact(format!(
+                "the archive holds more than {MAX_ARCHIVE_ENTRIES} entries"
+            )));
+        }
         let mut entry =
             entry.map_err(|error| artifact(format!("the archive cannot be read: {error}")))?;
         let path = entry
@@ -1501,15 +1800,54 @@ fn extract_executable(archive: &Path, dest: &Path, max: u64) -> Result<(), Updat
                 "the archive entry {name} is not a regular file"
             )));
         }
-        if is_bundled_ui_asset(&parts) {
-            // Bound total decompressed bytes even for skipped `ui/` assets so
-            // a compressed zero-filled entry cannot bypass the artifact limit.
-            let Some(left) = remaining.checked_sub(entry.size()) else {
-                return Err(artifact(
-                    "the archive holds more decompressed bytes than the artifact limit".to_owned(),
-                ));
-            };
-            remaining = left;
+        if let Some(relative_ui) = bundled_ui_relative_path(&parts) {
+            if let Some(ui_root) = ui_dest {
+                let target = ui_root.join(relative_ui);
+                if let Some(parent) = target.parent() {
+                    std::fs::create_dir_all(parent).map_err(|error| {
+                        UpdateError::Install(format!(
+                            "cannot create the ui staging directory: {error}"
+                        ))
+                    })?;
+                }
+                let mut output =
+                    std::io::BufWriter::new(std::fs::File::create(&target).map_err(|error| {
+                        UpdateError::Install(format!("cannot stage a ui asset: {error}"))
+                    })?);
+                let mut buffer = [0_u8; 64 * 1024];
+                loop {
+                    let read = entry.read(&mut buffer).map_err(|error| {
+                        artifact(format!("a ui asset cannot be extracted: {error}"))
+                    })?;
+                    if read == 0 {
+                        break;
+                    }
+                    let Some(left) = remaining.checked_sub(read as u64) else {
+                        return Err(artifact(
+                            "the archive holds more decompressed bytes than the artifact limit"
+                                .to_owned(),
+                        ));
+                    };
+                    remaining = left;
+                    output.write_all(&buffer[..read]).map_err(|error| {
+                        UpdateError::Install(format!("cannot stage a ui asset: {error}"))
+                    })?;
+                }
+                output.flush().map_err(|error| {
+                    UpdateError::Install(format!("cannot stage a ui asset: {error}"))
+                })?;
+                extracted_ui = true;
+            } else {
+                // Bound total decompressed bytes even for skipped `ui/` assets so
+                // a compressed zero-filled entry cannot bypass the artifact limit.
+                let Some(left) = remaining.checked_sub(entry.size()) else {
+                    return Err(artifact(
+                        "the archive holds more decompressed bytes than the artifact limit"
+                            .to_owned(),
+                    ));
+                };
+                remaining = left;
+            }
             continue;
         }
         if !is_root_executable(&parts) {
@@ -1562,7 +1900,7 @@ fn extract_executable(archive: &Path, dest: &Path, max: u64) -> Result<(), Updat
         let _ = dest;
     }
     if found {
-        Ok(())
+        Ok(extracted_ui)
     } else {
         Err(artifact("the archive holds no executable".to_owned()))
     }
@@ -1600,10 +1938,22 @@ fn is_root_executable(parts: &[String]) -> bool {
     )
 }
 
-/// Whether `parts` names a regular asset inside the release tarball's sibling
-/// `ui/` bundle (`ui/...` or `<top-dir>/ui/...`).
-fn is_bundled_ui_asset(parts: &[String]) -> bool {
-    (parts.len() >= 2 && parts[0] == "ui") || (parts.len() >= 3 && parts[1] == "ui")
+/// Returns the relative path inside `ui/` when `parts` names a regular asset
+/// inside the release tarball's sibling `ui/` bundle (`ui/...` or
+/// `<top-dir>/ui/...`).
+fn bundled_ui_relative_path(parts: &[String]) -> Option<PathBuf> {
+    let tail = if parts.len() >= 2 && parts[0] == "ui" {
+        &parts[1..]
+    } else if parts.len() >= 3 && parts[1] == "ui" {
+        &parts[2..]
+    } else {
+        return None;
+    };
+    let mut relative = PathBuf::new();
+    for segment in tail {
+        relative.push(segment);
+    }
+    Some(relative)
 }
 
 /// Derives the content-based build identifier (`self-<12 hex>`) for an
@@ -2617,6 +2967,7 @@ mod tests {
             to_version: "2027.1.1".to_owned(),
             target_build_id: None,
             backup_path: home.path().join("bin").join("neha.prev"),
+            ui_backup_path: None,
             started_at: None,
             rolled_back: false,
             from_sha256: None,
@@ -2650,6 +3001,7 @@ mod tests {
             to_version: "2027.1.1".to_owned(),
             target_build_id: None,
             backup_path: home.path().join("neha.prev"),
+            ui_backup_path: None,
             started_at: None,
             rolled_back: false,
             from_sha256: None,
@@ -2899,6 +3251,7 @@ mod tests {
                     to_version: "2027.1.1".to_owned(),
                     target_build_id: None,
                     backup_path: backup.clone(),
+                    ui_backup_path: None,
                     started_at: Some(1_000),
                     rolled_back: false,
                     from_sha256: None,
@@ -2934,6 +3287,7 @@ mod tests {
             to_version: "2027.1.1".to_owned(),
             target_build_id: None,
             backup_path: home.path().join("bin").join("neha.prev"),
+            ui_backup_path: None,
             started_at: Some(1_000),
             rolled_back: false,
             from_sha256: None,
@@ -3118,5 +3472,174 @@ mod tests {
             0,
             "a refused downgrade never downloads the artifact"
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn prerun_refuses_an_executable_whose_version_output_mismatches() {
+        let home = tempfile::tempdir().unwrap();
+        let original = fake_neha(home.path(), "exit 0");
+        let wrong_version =
+            release(UpdateSourceKind::Official, true).with_archive(&tar_gz(&[tar_entry(
+                "neha",
+                REGULAR,
+                "",
+                b"#!/bin/sh\necho neha 2026.1.0\n",
+                0o755,
+            )]));
+        let (space_url, _) = mock_space(Arc::new(wrong_version.clone()), 0, None).await;
+        let engine = test_engine(&source(space_url), home.path(), TrustPolicy::default());
+        let error = engine
+            .prepare(
+                &request(&wrong_version, false),
+                &Recorder::default(),
+                never(),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(error, UpdateError::Prerun(_)), "{error}");
+        assert!(error.to_string().contains("2027.1.1"), "{error}");
+        assert_eq!(std::fs::read(&original).unwrap(), b"#!/bin/sh\nexit 0");
+        assert_eq!(bin_entries(home.path()), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn copy_to_backup_preserves_contents_and_permissions() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let current = dir.path().join("neha");
+        let backup = dir.path().join("neha.prev");
+        std::fs::write(&current, b"#!/bin/sh\necho old\n").unwrap();
+        std::fs::set_permissions(&current, std::fs::Permissions::from_mode(0o750)).unwrap();
+
+        super::copy_to_backup(&current, &backup).unwrap();
+        assert_eq!(std::fs::read(&backup).unwrap(), b"#!/bin/sh\necho old\n");
+        assert_eq!(
+            std::fs::metadata(&backup).unwrap().permissions().mode() & 0o777,
+            0o750
+        );
+        assert!(super::hard_link_needs_copy_fallback(&std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "EPERM"
+        )));
+        assert!(super::hard_link_needs_copy_fallback(&std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "EOPNOTSUPP"
+        )));
+    }
+
+    #[test]
+    fn tar_bombs_exceeding_entry_or_decompressed_header_limits_fail_immediately() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("neha.new");
+
+        // Entry-count bomb: more than MAX_ARCHIVE_ENTRIES empty directory entries.
+        let many_entries = dir.path().join("many-dirs.tar.gz");
+        {
+            let file = std::fs::File::create(&many_entries).unwrap();
+            let gzip = flate2::write::GzEncoder::new(file, flate2::Compression::fast());
+            let mut tar = tar::Builder::new(gzip);
+            for i in 0..=super::MAX_ARCHIVE_ENTRIES {
+                let mut header = tar::Header::new_gnu();
+                header.set_size(0);
+                header.set_mode(0o755);
+                header.set_entry_type(tar::EntryType::Directory);
+                tar.append_data(&mut header, format!("d{i}"), std::io::empty())
+                    .unwrap();
+            }
+            tar.into_inner().unwrap().finish().unwrap();
+        }
+        let err = extract_executable(&many_entries, &dest, 1024 * 1024).unwrap_err();
+        assert!(matches!(err, UpdateError::Artifact(_)), "{err}");
+
+        // Stream decompression bomb: oversized directory headers exceeding
+        // `max + MIN_TAR_HEADER_OVERHEAD` before entry count limit is reached.
+        let big_stream = dir.path().join("big-stream.tar.gz");
+        {
+            let file = std::fs::File::create(&big_stream).unwrap();
+            let gzip = flate2::write::GzEncoder::new(file, flate2::Compression::fast());
+            let mut tar = tar::Builder::new(gzip);
+            for i in 0..300 {
+                let mut header = tar::Header::new_gnu();
+                header.set_size(0);
+                header.set_mode(0o755);
+                header.set_entry_type(tar::EntryType::Directory);
+                tar.append_data(&mut header, format!("dir-{i}"), std::io::empty())
+                    .unwrap();
+            }
+            tar.into_inner().unwrap().finish().unwrap();
+        }
+        // 300 tar entries = ~153 KiB uncompressed, well over 1_000 + 64 KiB.
+        let err = extract_executable(&big_stream, &dest, 1_000).unwrap_err();
+        assert!(matches!(err, UpdateError::Artifact(_)), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn sibling_ui_bundle_is_swapped_alongside_the_binary_and_restored_or_confirmed() {
+        let home = tempfile::tempdir().unwrap();
+        fake_neha(home.path(), "exit 0");
+        let ui_dir = home.path().join("bin").join("ui");
+        std::fs::create_dir_all(&ui_dir).unwrap();
+        std::fs::write(ui_dir.join("index.html"), b"<old/>").unwrap();
+
+        let archive = tar_gz(&[
+            tar_entry("neha-2027.1.1/neha", REGULAR, "", SCRIPT, 0o755),
+            tar_entry("neha-2027.1.1/ui/index.html", REGULAR, "", b"<new/>", 0o644),
+            tar_entry(
+                "neha-2027.1.1/ui/assets/app.js",
+                REGULAR,
+                "",
+                b"console.log(2);",
+                0o644,
+            ),
+        ]);
+        let with_ui = release(UpdateSourceKind::Official, true).with_archive(&archive);
+        let (space_url, _) = mock_space(Arc::new(with_ui.clone()), 0, None).await;
+        let engine = test_engine(&source(space_url), home.path(), TrustPolicy::default());
+
+        let prepared = engine
+            .prepare(&request(&with_ui, false), &Recorder::default(), never())
+            .await
+            .unwrap();
+        let installed = engine.install(prepared, &request(&with_ui, false)).unwrap();
+        assert_eq!(std::fs::read(ui_dir.join("index.html")).unwrap(), b"<new/>");
+        assert_eq!(
+            std::fs::read(ui_dir.join("assets").join("app.js")).unwrap(),
+            b"console.log(2);"
+        );
+        let ui_backup = installed
+            .pending
+            .ui_backup_path
+            .clone()
+            .expect("ui backup recorded");
+        assert_eq!(
+            std::fs::read(ui_backup.join("index.html")).unwrap(),
+            b"<old/>"
+        );
+
+        // Undoing restores both the binary and the previous `ui/` bundle.
+        engine.undo(&installed).unwrap();
+        drop(installed);
+        assert_eq!(std::fs::read(ui_dir.join("index.html")).unwrap(), b"<old/>");
+        assert!(!ui_backup.exists());
+
+        // Re-install and confirm removes both backups.
+        let prepared = engine
+            .prepare(&request(&with_ui, false), &Recorder::default(), never())
+            .await
+            .unwrap();
+        let installed = engine.install(prepared, &request(&with_ui, false)).unwrap();
+        let ui_backup = installed
+            .pending
+            .ui_backup_path
+            .clone()
+            .expect("ui backup recorded");
+        assert!(ui_backup.is_dir());
+        super::confirm(&home.path().join("home"), &installed.pending);
+        assert!(!ui_backup.exists());
+        assert_eq!(std::fs::read(ui_dir.join("index.html")).unwrap(), b"<new/>");
     }
 }

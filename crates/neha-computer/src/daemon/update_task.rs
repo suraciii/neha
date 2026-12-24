@@ -14,7 +14,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use neha::computer::{ComputerUpdateCapability, UpdateStage, UpdateUnavailableReason};
@@ -99,6 +99,56 @@ pub(super) struct UpdateChannel {
     pub(super) space_channel_version: Option<u32>,
     /// One-shot permit for this channel's single in-flight update slot.
     pub(super) permit: UpdatePermit,
+    /// Linearizes channel-teardown abort against disk installation so
+    /// `spawn_reader` / `serve_maintenance` can never abort `serve_update`
+    /// after `engine.install()` starts touching disk.
+    pub(super) commit: UpdateCommitGate,
+    /// Optional MCP host to shut down cleanly right before `exec`.
+    pub(super) mcp: Option<Arc<crate::local::mcp::McpHost>>,
+}
+
+/// Three-state CAS gate synchronizing update commit with channel teardown.
+///
+/// Whichever side transitions `PENDING` first wins:
+/// - `try_abort()` winning (`PENDING -> ABORTED`) lets teardown call
+///   `task.abort()` while guaranteeing `serve_update` will never call
+///   `engine.install()`.
+/// - `try_commit()` winning (`PENDING -> COMMITTED`) guarantees teardown will
+///   not call `task.abort()` and will instead await `install()` ->
+///   `mcp.shutdown()` -> `exec_into_current()`.
+#[derive(Clone, Default)]
+pub(super) struct UpdateCommitGate(Arc<AtomicU8>);
+
+impl UpdateCommitGate {
+    const PENDING: u8 = 0;
+    const COMMITTED: u8 = 1;
+    const ABORTED: u8 = 2;
+
+    /// Transitions `PENDING -> COMMITTED`; returns `false` if teardown already
+    /// won the race to abort.
+    pub(super) fn try_commit(&self) -> bool {
+        self.0
+            .compare_exchange(
+                Self::PENDING,
+                Self::COMMITTED,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            )
+            .is_ok()
+    }
+
+    /// Transitions `PENDING -> ABORTED`; returns `false` if `serve_update`
+    /// already committed to installing.
+    pub(super) fn try_abort(&self) -> bool {
+        self.0
+            .compare_exchange(
+                Self::PENDING,
+                Self::ABORTED,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            )
+            .is_ok()
+    }
 }
 
 /// Tracks the single in-flight update slot owned by one channel.
@@ -240,8 +290,21 @@ pub(super) async fn serve_update(channel: UpdateChannel, frame: HostFrame) {
     // that cannot replace itself says why and stays as it is.
     match super::update::detect_update_capability_with_trust(trust.trust_space_builds) {
         ComputerUpdateCapability::DesktopApp => {
-            let bound = desktop_feed_ticket.is_some() && request.expected_sha256.is_some();
-            forward_to_desktop(&channel, &request, desktop_feed_ticket.as_deref());
+            let direct_unroutable = channel.config.direct.is_some()
+                || is_direct_peer_url(channel.config.display_space_url());
+            let bound = !direct_unroutable
+                && desktop_feed_ticket.is_some()
+                && request.expected_sha256.is_some();
+            forward_to_desktop(
+                &channel,
+                &request,
+                if direct_unroutable {
+                    None
+                } else {
+                    desktop_feed_ticket.as_deref()
+                },
+                direct_unroutable,
+            );
             if bound {
                 sink.send(
                     UpdateStage::Installing,
@@ -250,6 +313,12 @@ pub(super) async fn serve_update(channel: UpdateChannel, frame: HostFrame) {
                         "handed off to the Desktop shell; it verifies the package before offering installation"
                             .to_owned(),
                     ),
+                );
+            } else if direct_unroutable {
+                failed(
+                    &sink,
+                    "this direct-paired Space cannot serve a Desktop feed directly; \
+                     the Desktop shell will check its official update source instead",
                 );
             } else {
                 // The Space feed is usable only when its ticket and the
@@ -275,11 +344,6 @@ pub(super) async fn serve_update(channel: UpdateChannel, frame: HostFrame) {
             "a Hosted Worker is replaced by its Supervisor, never by the Space",
         );
     }
-    let _update_gate = channel.work.update().await;
-    let deadline = Instant::now() + IDLE_TIMEOUT;
-    if !wait_for_idle(&channel, &sink, deadline).await {
-        return;
-    }
     let engine = match UpdateEngine::new(
         SpaceSource::from_config(&channel.config),
         channel.computer_home.clone(),
@@ -289,10 +353,17 @@ pub(super) async fn serve_update(channel: UpdateChannel, frame: HostFrame) {
         Err(error) => return failed(&sink, &error.to_string()),
     };
     let mut channel_stop = channel.stop.clone();
+    if *channel_stop.borrow_and_update() {
+        return;
+    }
     let mut cancelled_stop = channel.stop.clone();
     let cancelled = async move {
-        let _ = cancelled_stop.changed().await;
+        if !*cancelled_stop.borrow_and_update() {
+            let _ = cancelled_stop.changed().await;
+        }
     };
+    // Download, warm up, verify, extract, and pre-run with the work gate OPEN
+    // so active Runs on every Space keep executing during slow transfers.
     let prepared = tokio::select! {
         biased;
         _ = channel_stop.changed() => return,
@@ -313,11 +384,13 @@ pub(super) async fn serve_update(channel: UpdateChannel, frame: HostFrame) {
             }
         },
     };
-    // A Run may have started while the download ran; the swap waits for it
-    // the same way, inside the same deadline.
-    if !wait_for_idle(&channel, &sink, deadline).await {
+    // Wait until every Space in this daemon is idle, then hold `_update_gate`
+    // closed across install, progress flush, and exec so no new work starts in
+    // the swap gap. The idle window begins only after `prepare()` succeeds.
+    let deadline = Instant::now() + IDLE_TIMEOUT;
+    let Some(_update_gate) = wait_for_idle_and_lock(&channel, &sink, deadline).await else {
         return;
-    }
+    };
     sink.send(UpdateStage::Restarting, None, None);
     let flushed = outbound.flush().await;
     tracing::info!(
@@ -331,10 +404,21 @@ pub(super) async fn serve_update(channel: UpdateChannel, frame: HostFrame) {
         progress_flushed = flushed,
         "replacing this process with the new executable"
     );
+    // Linearize disk install against channel teardown: if the channel already
+    // ended or teardown won `try_abort()`, return before touching disk. Once
+    // `try_commit()` succeeds, teardown will never call `task.abort()`, so
+    // `install()` -> `mcp.shutdown()` -> `exec_into_current()` runs to
+    // completion without mid-commit cancellation.
+    if *channel.stop.borrow() || !channel.commit.try_commit() {
+        return;
+    }
     let installed = match engine.install(prepared, &request) {
         Ok(installed) => installed,
         Err(error) => return failed(&sink, &error.to_string()),
     };
+    if let Some(mcp) = &channel.mcp {
+        let _ = tokio::time::timeout(Duration::from_secs(5), mcp.shutdown()).await;
+    }
     let restart = exec_into_current(engine.current_exe());
     // The kernel refused the new image, so this process is still the previous
     // executable: put it back on disk, report the failure, and end, because a
@@ -349,21 +433,52 @@ pub(super) async fn serve_update(channel: UpdateChannel, frame: HostFrame) {
     restart_failed(&message);
 }
 
-/// Waits until no Run is active, up to `deadline`, without ending one.
+/// Waits until no Run is active across any Space, up to `deadline`, without
+/// ending one or blocking in-flight Runs from finishing their next action,
+/// then locks the work gate and re-verifies idle before returning the gate.
 ///
-/// Reports `WaitingForIdle` while it waits and `Failed` when the deadline
-/// passes. Returns `false` when the update must stop (deadline or channel
-/// end) and `true` when the Computer is idle.
-async fn wait_for_idle(channel: &UpdateChannel, sink: &Sink<'_>, deadline: Instant) -> bool {
+/// Reports `WaitingForIdle` once while it waits and `Failed` when the deadline
+/// passes. Returns `None` when the update must stop (deadline or channel end).
+async fn wait_for_idle_and_lock(
+    channel: &UpdateChannel,
+    sink: &Sink<'_>,
+    deadline: Instant,
+) -> Option<super::work::UpdateGate> {
     let mut stop = channel.stop.clone();
     let mut reported = false;
     loop {
         // A channel that already ended hears nothing more.
-        if !matches!(stop.has_changed(), Ok(false)) {
-            return false;
+        if *stop.borrow_and_update() {
+            return None;
         }
         if !(channel.busy)() && channel.work.is_idle() {
-            return true;
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            let gate = tokio::select! {
+                biased;
+                _ = stop.changed() => return None,
+                () = tokio::time::sleep(remaining) => {
+                    if !reported {
+                        sink.send(UpdateStage::WaitingForIdle, None, None);
+                    }
+                    sink.send(
+                        UpdateStage::Failed,
+                        None,
+                        Some(format!(
+                            "an active Run did not finish within {} minutes; nothing was replaced",
+                            IDLE_TIMEOUT.as_secs() / 60
+                        )),
+                    );
+                    return None;
+                }
+                gate = channel.work.update() => gate,
+            };
+            // Re-check process-wide busy with the gate closed. If a Run started
+            // a run-bound process or queued an action in the race gap, drop the
+            // gate so that Run can finish without hitting a closed work gate.
+            if !(channel.busy)() && channel.work.is_idle() {
+                return Some(gate);
+            }
+            drop(gate);
         }
         if !reported {
             reported = true;
@@ -378,40 +493,66 @@ async fn wait_for_idle(channel: &UpdateChannel, sink: &Sink<'_>, deadline: Insta
                     IDLE_TIMEOUT.as_secs() / 60
                 )),
             );
-            return false;
+            return None;
         }
         tokio::select! {
             biased;
-            _ = stop.changed() => return false,
+            _ = stop.changed() => return None,
             () = tokio::time::sleep(IDLE_POLL) => {}
         }
     }
 }
 
-/// Tells the Desktop shell, which reads this daemon's stderr, to update.
-fn forward_to_desktop(
+/// Whether `url` uses the unroutable `.p2p.neha.invalid` direct-peer origin.
+fn is_direct_peer_url(url: &str) -> bool {
+    reqwest::Url::parse(url)
+        .ok()
+        .and_then(|parsed| parsed.host_str().map(str::to_ascii_lowercase))
+        .is_some_and(|host| host.ends_with(".p2p.neha.invalid"))
+}
+
+/// Builds the JSON control record sent to the Desktop shell on stdout.
+fn desktop_handoff_event(
     channel: &UpdateChannel,
     request: &UpdateRequest,
     desktop_feed_ticket: Option<&str>,
-) {
-    // stdout is the Desktop-managed child's private control pipe. The shell
-    // intercepts this line before forwarding stdout, so the short-lived ticket
-    // never enters stderr or the Desktop log. stderr carries only redacted
-    // diagnostics for a person reading logs.
-    let event = serde_json::json!({
+    direct_unroutable: bool,
+) -> serde_json::Value {
+    let space_url: Option<&str> = (!direct_unroutable).then(|| channel.config.display_space_url());
+    let ticket: Option<&str> = if direct_unroutable {
+        None
+    } else {
+        desktop_feed_ticket
+    };
+    serde_json::json!({
         "service": "neha-computer",
         "target": "neha::computer",
         "event": "computer.update.desktop",
         "space_key": channel.config.space_key,
         "computer_id": channel.config.computer,
-        "space_url": channel.config.display_space_url(),
+        "space_url": space_url,
         "request_id": request.request_id,
         "target_version": request.target_version,
         "target_build_id": request.target_build_id,
         "manifest_path": request.manifest_path,
         "expected_sha256": request.expected_sha256,
-        "desktop_feed_ticket": desktop_feed_ticket,
-    });
+        "desktop_feed_ticket": ticket,
+    })
+}
+
+/// Tells the Desktop shell, which reads this daemon's stdout control pipe, to
+/// update.
+fn forward_to_desktop(
+    channel: &UpdateChannel,
+    request: &UpdateRequest,
+    desktop_feed_ticket: Option<&str>,
+    direct_unroutable: bool,
+) {
+    // stdout is the Desktop-managed child's private control pipe. The shell
+    // intercepts this line before forwarding stdout, so the short-lived ticket
+    // never enters stderr or the Desktop log. stderr carries only redacted
+    // diagnostics for a person reading logs.
+    let event = desktop_handoff_event(channel, request, desktop_feed_ticket, direct_unroutable);
     println!("{event}");
     tracing::info!(
         target: "neha::computer",
@@ -461,8 +602,9 @@ mod tests {
     use tokio::sync::mpsc;
 
     use super::{
-        IDLE_POLL, IDLE_TIMEOUT, Outbound, Sink, UpdateChannel, UpdateRequest, UpdateSlot,
-        manual_reason, serve_update, wait_for_idle,
+        IDLE_POLL, IDLE_TIMEOUT, Outbound, Sink, UpdateChannel, UpdateCommitGate, UpdateRequest,
+        UpdateSlot, desktop_handoff_event, is_direct_peer_url, manual_reason, serve_update,
+        wait_for_idle_and_lock,
     };
     use crate::daemon::test_support::config;
     use crate::{DeviceFrame, HostFrame, UpdateStage};
@@ -494,6 +636,8 @@ mod tests {
             permit: UpdateSlot::default()
                 .try_acquire()
                 .expect("a fresh update slot is free"),
+            commit: UpdateCommitGate::default(),
+            mcp: None,
         };
         (channel, stop_tx)
     }
@@ -635,19 +779,37 @@ mod tests {
             permit: &channel.permit,
         };
         // Still busy at the deadline: Failed, and the Run is left alone.
-        assert!(!wait_for_idle(&channel, &sink, Instant::now()).await);
+        assert!(
+            wait_for_idle_and_lock(&channel, &sink, Instant::now())
+                .await
+                .is_none()
+        );
         assert!(busy.load(std::sync::atomic::Ordering::SeqCst));
-        // Busy, then idle inside the deadline: the wait is reported once and
-        // ends when the Run ends.
+        // Busy, then idle inside the deadline: the wait keeps the work gate
+        // OPEN so in-flight Runs can still call try_start(), reports once, and
+        // returns a closed gate once idle.
         tokio::spawn({
             let busy = Arc::clone(&busy);
+            let work = Arc::clone(&channel.work);
             async move {
-                tokio::time::sleep(IDLE_POLL * 3).await;
+                tokio::time::sleep(IDLE_POLL).await;
+                let guard = work
+                    .try_start()
+                    .expect("work gate must stay open while waiting for active Runs to finish");
+                drop(guard);
+                tokio::time::sleep(IDLE_POLL * 2).await;
                 busy.store(false, std::sync::atomic::Ordering::SeqCst);
             }
         });
         let deadline = Instant::now() + Duration::from_secs(10);
-        assert!(wait_for_idle(&channel, &sink, deadline).await);
+        let gate = wait_for_idle_and_lock(&channel, &sink, deadline)
+            .await
+            .expect("returns closed gate once idle");
+        assert!(
+            channel.work.try_start().is_none(),
+            "returned gate blocks new work through install and exec"
+        );
+        drop(gate);
         let drained = drain(&mut frames).await;
         assert_eq!(
             update_stages(&drained),
@@ -668,7 +830,11 @@ mod tests {
         // The channel ending stops the wait without another report.
         busy.store(true, std::sync::atomic::Ordering::SeqCst);
         _stop.send_replace(true);
-        assert!(!wait_for_idle(&channel, &sink, Instant::now() + Duration::from_secs(10)).await);
+        assert!(
+            wait_for_idle_and_lock(&channel, &sink, Instant::now() + Duration::from_secs(10))
+                .await
+                .is_none()
+        );
         assert!(drain(&mut frames).await.is_empty());
     }
 
@@ -685,9 +851,17 @@ mod tests {
             .work
             .try_start()
             .expect("work starts before the update");
-        assert!(!wait_for_idle(&channel, &sink, Instant::now() + Duration::from_millis(20)).await);
+        assert!(
+            wait_for_idle_and_lock(&channel, &sink, Instant::now() + Duration::from_millis(20))
+                .await
+                .is_none()
+        );
         drop(work);
-        assert!(wait_for_idle(&channel, &sink, Instant::now() + Duration::from_secs(1)).await);
+        assert!(
+            wait_for_idle_and_lock(&channel, &sink, Instant::now() + Duration::from_secs(1))
+                .await
+                .is_some()
+        );
     }
 
     #[test]
@@ -745,7 +919,7 @@ mod tests {
                 .with_writer(log.reopen().unwrap()),
         );
         tracing::subscriber::with_default(subscriber, || {
-            super::forward_to_desktop(&channel, &request, Some("secret-feed-ticket"));
+            super::forward_to_desktop(&channel, &request, Some("secret-feed-ticket"), false);
         });
         let written = std::fs::read_to_string(log.path()).unwrap();
         assert!(
@@ -753,6 +927,38 @@ mod tests {
             "{written}"
         );
         assert!(!written.contains("secret-feed-ticket"), "{written}");
+    }
+
+    #[test]
+    fn desktop_handoff_omits_unroutable_direct_peer_url_and_ticket() {
+        let (outbound, _frames) = outbound();
+        let (mut ch, _stop) = channel(outbound, Arc::new(|| false));
+        ch.config.space_url = "https://peer-abc.p2p.neha.invalid".to_owned();
+        ch.config.space_key = ch.config.space_url.clone();
+        let request = UpdateRequest::new(
+            "update-p2p".to_owned(),
+            "2027.1.1".to_owned(),
+            None,
+            "/api/computer/update/manifest".to_owned(),
+            Some("ab".repeat(32)),
+        )
+        .unwrap();
+        assert!(is_direct_peer_url(ch.config.display_space_url()));
+        assert!(!is_direct_peer_url("https://space.example.com"));
+
+        let direct_event = desktop_handoff_event(&ch, &request, Some("ticket-1"), true);
+        assert!(direct_event["space_url"].is_null());
+        assert!(direct_event["desktop_feed_ticket"].is_null());
+
+        let normal_event = desktop_handoff_event(&ch, &request, Some("ticket-1"), false);
+        assert_eq!(
+            normal_event["space_url"].as_str(),
+            Some("https://peer-abc.p2p.neha.invalid")
+        );
+        assert_eq!(
+            normal_event["desktop_feed_ticket"].as_str(),
+            Some("ticket-1")
+        );
     }
 
     #[test]
@@ -796,5 +1002,18 @@ mod tests {
         let (stage, message) = terminal(&received, "update-1");
         assert_eq!(stage, UpdateStage::Failed);
         assert_eq!(message.as_deref(), Some("refused"));
+    }
+
+    #[test]
+    fn commit_gate_is_mutually_exclusive_between_commit_and_abort() {
+        let commit_first = UpdateCommitGate::default();
+        assert!(commit_first.try_commit());
+        assert!(!commit_first.try_abort());
+        assert!(!commit_first.try_commit());
+
+        let abort_first = UpdateCommitGate::default();
+        assert!(abort_first.try_abort());
+        assert!(!abort_first.try_commit());
+        assert!(!abort_first.try_abort());
     }
 }

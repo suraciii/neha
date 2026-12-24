@@ -673,6 +673,56 @@ describe("the installed shell worker", () => {
     );
   });
 
+  it("shows a computer_update push with the Computer name in English and Chinese", async () => {
+    const english = fakeWorker(async () => new Response("ok"));
+    await pushed(english.handlers, {
+      kind: "computer_update",
+      title: "A Computer needs an update",
+      actor: "Desk Mac",
+      url: "/settings/computers",
+      tag: "computer-update:c1:2027.1.1:abc",
+    });
+    expect(english.showNotification).toHaveBeenCalledWith(
+      "Computer update",
+      expect.objectContaining({
+        body: "Desk Mac needs a Neha update.",
+        data: { url: "/settings/computers" },
+        tag: "computer-update:c1:2027.1.1:abc",
+      }),
+    );
+
+    const englishNoActor = fakeWorker(async () => new Response("ok"));
+    await pushed(englishNoActor.handlers, {
+      kind: "computer_update",
+      url: "/settings/computers",
+    });
+    expect(englishNoActor.showNotification).toHaveBeenCalledWith(
+      "Computer update",
+      expect.objectContaining({ body: "A Computer needs an update." }),
+    );
+
+    const chinese = fakeWorker(async () => new Response("ok"), "zh-CN");
+    await pushed(chinese.handlers, {
+      kind: "computer_update",
+      actor: "Desk Mac",
+      url: "/settings/computers",
+    });
+    expect(chinese.showNotification).toHaveBeenCalledWith(
+      "电脑更新",
+      expect.objectContaining({ body: "Desk Mac 需要更新 Neha。" }),
+    );
+
+    const chineseNoActor = fakeWorker(async () => new Response("ok"), "zh-CN");
+    await pushed(chineseNoActor.handlers, {
+      kind: "computer_update",
+      url: "/settings/computers",
+    });
+    expect(chineseNoActor.showNotification).toHaveBeenCalledWith(
+      "电脑更新",
+      expect.objectContaining({ body: "有一台电脑需要更新。" }),
+    );
+  });
+
   it("falls back to the Group name when a mention payload has no actor", async () => {
     const worker = fakeWorker(async () => new Response("ok"));
     await pushed(worker.handlers, {

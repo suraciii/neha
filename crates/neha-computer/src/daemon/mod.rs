@@ -62,7 +62,7 @@ pub use update_engine::{
     SpaceSource, TRUST_SPACE_BUILDS_ENV, TrustPolicy, UPDATE_PUBKEY_ENV, UpdateEngine, UpdateError,
     UpdateRequest, is_same_origin_relative,
 };
-pub use update_pending::HANDSHAKE_WINDOW;
+pub use update_pending::{HANDSHAKE_WINDOW, clear_for_space as clear_pending_update_for_space};
 pub use work::WorkTracker;
 
 /// What a Local Computer daemon needs from the machine's pairing table.
@@ -319,11 +319,18 @@ fn update_handshake(config: &Config) -> Result<channel::UpdateHandshake> {
         );
         return Ok(channel::UpdateHandshake::none());
     };
-    channel::UpdateHandshake::load(
-        computer_home,
-        &config.space_key,
-        &std::env::current_exe().context("cannot locate the running executable")?,
-    )
+    let raw_exe = std::env::current_exe().context("cannot locate the running executable")?;
+    let current_exe = std::fs::canonicalize(&raw_exe).unwrap_or(raw_exe);
+    channel::UpdateHandshake::load(computer_home, &config.space_key, &current_exe)
+}
+
+/// Aborts a spawned background task whenever the owning scope returns.
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 /// Runs this container as one Hosted Computer's worker.
@@ -436,6 +443,10 @@ pub async fn serve_space_with_work(
         "{}-{boot_id}",
         config.computer
     )));
+    let _process_busy = work.register_busy_probe({
+        let processes = Arc::clone(&processes);
+        Arc::new(move || processes.run_bound_active())
+    });
     // A self-update this executable owes a report for is settled by the first
     // greeting the Space acknowledges; a new executable that is not
     // acknowledged inside its window is replaced by the previous one.
@@ -444,10 +455,11 @@ pub async fn serve_space_with_work(
     } else {
         Arc::new(update_handshake(&config)?)
     };
-    if let Some(deadline) = handshake.deadline() {
-        tokio::spawn({
+    let _handshake_timer = handshake.deadline().map(|deadline| {
+        AbortOnDrop(tokio::spawn({
             let handshake = Arc::clone(&handshake);
             let mut stopped = stopped.clone();
+            let work = Arc::clone(&work);
             async move {
                 if *stopped.borrow_and_update() {
                     return;
@@ -457,12 +469,30 @@ pub async fn serve_space_with_work(
                     // A daemon that is stopping on request rolls nothing back.
                     _ = stopped.changed() => {}
                     () = tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)) => {
-                        handshake.expire(&std::env::current_exe().unwrap_or_else(|_| PathBuf::from("neha")));
+                        // Coordinate rollback with active work on other Spaces
+                        // without letting a stuck updater block recovery forever,
+                        // and abort immediately if a stop arrives while waiting.
+                        let _gate = tokio::select! {
+                            biased;
+                            _ = stopped.changed() => return,
+                            gate = tokio::time::timeout(
+                                Duration::from_secs(5),
+                                work.update(),
+                            ) => gate.ok(),
+                        };
+                        if *stopped.borrow_and_update() {
+                            return;
+                        }
+                        let current_exe = std::env::current_exe()
+                            .ok()
+                            .map(|path| std::fs::canonicalize(&path).unwrap_or(path))
+                            .unwrap_or_else(|| PathBuf::from("neha"));
+                        handshake.expire(&current_exe);
                     }
                 }
             }
-        });
-    }
+        }))
+    });
     let mut retry = reconnect_min();
     let mut consecutive_failures = 0_u32;
     let mut proxy_refusals = 0_u32;
@@ -1707,6 +1737,7 @@ mod tests {
             to_version: "2027.1.1".to_owned(),
             target_build_id: None,
             backup_path: backup.clone(),
+            ui_backup_path: None,
             started_at: None,
             rolled_back,
             from_sha256: None,
@@ -1791,6 +1822,7 @@ mod tests {
             to_version: "2027.1.1".to_owned(),
             target_build_id: None,
             backup_path: home.path().join("missing.prev"),
+            ui_backup_path: None,
             started_at: Some(1_000),
             rolled_back: false,
             from_sha256: None,

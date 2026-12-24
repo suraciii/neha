@@ -386,6 +386,51 @@ test("cold start keeps every paired Space online and switching stops none", asyn
   assert.equal(updates.length, 1);
   assert.equal(main.logLines.join("\n").includes("stdout-only-ticket"), false);
 
+  // An already-in-progress Space-triggered update logs quietly without popping
+  // an error dialog over an active download/install.
+  const dialogs = [];
+  main.context.__recordDialog = (opts) => {
+    dialogs.push(opts);
+    return Promise.resolve({ response: 0 });
+  };
+  vm.runInContext("showMessageDialog = __recordDialog", main.context);
+  main.context.__updater.applySpaceUpdate = async () => ({
+    ok: false,
+    status: "downloading",
+    message: "Another update operation is in progress.",
+  });
+  bySpace.get(ACME).child.stdout.write(`${JSON.stringify({ ...handoff, request_id: "u-busy" })}\n`);
+  await until(
+    () => main.logLines.some((line) => line.includes("the Space-triggered update did not finish:")),
+    "logs in-progress refusal without popping an error dialog",
+  );
+  assert.equal(dialogs.length, 0);
+
+  // A Space-triggered update that genuinely fails or throws surfaces a concise
+  // dialog instead of failing silently in logs.
+  main.context.__updater.applySpaceUpdate = async () => ({
+    ok: false,
+    reason: "download-failed",
+    error: "network down",
+  });
+  bySpace.get(ACME).child.stdout.write(`${JSON.stringify({ ...handoff, request_id: "u-fail" })}\n`);
+  await until(
+    () => dialogs.length === 1,
+    "surfaces a dialog when applySpaceUpdate returns a real failure",
+  );
+  assert.equal(dialogs[0].type, "error");
+  assert.equal(dialogs[0].message, "Neha update failed");
+
+  main.context.__updater.applySpaceUpdate = async () => {
+    throw new Error("boom");
+  };
+  bySpace
+    .get(ACME)
+    .child.stdout.write(`${JSON.stringify({ ...handoff, request_id: "u-throw" })}\n`);
+  await until(() => dialogs.length === 2, "surfaces a dialog when applySpaceUpdate throws");
+  assert.equal(dialogs[1].type, "error");
+  assert.equal(dialogs[1].message, "Neha update failed");
+
   // Switching to another Space, or to the Local Space, stops no daemon.
   vm.runInContext(
     "showMainWindow = () => {}; showSpace = async () => {}; openLocalSpace = async () => {};",

@@ -1384,19 +1384,54 @@ test("a Space-triggered update reads the Space's proxy feed with its ticket and 
     "the ticket never reaches a log line",
   );
 
-  // A request without a usable origin or ticket changes nothing.
+  // A bound request without a usable origin changes nothing and never leaks the
+  // ticket over an unapproved origin.
   for (const request of [
     null,
-    { space_url: "http://space.example", desktop_feed_ticket: "t" },
-    { space_url: "https://space.example/path", desktop_feed_ticket: "t" },
-    { space_url: "https://user:pw@space.example", desktop_feed_ticket: "t" },
-    { space_url: "file:///tmp", desktop_feed_ticket: "t" },
+    { space_url: "http://space.example", desktop_feed_ticket: "t", expected_sha256: digest },
+    {
+      space_url: "https://space.example/path",
+      desktop_feed_ticket: "t",
+      expected_sha256: digest,
+    },
+    {
+      space_url: "https://user:pw@space.example",
+      desktop_feed_ticket: "t",
+      expected_sha256: digest,
+    },
+    { space_url: "file:///tmp", desktop_feed_ticket: "t", expected_sha256: digest },
   ]) {
     const refused = await updater.applySpaceUpdate(request);
     assert.equal(refused.ok, false, JSON.stringify(request));
   }
   assert.equal(feeds.length, 2);
   assert.equal(updater.getState().status, STATUS.READY);
+
+  // Unbound requests from LAN http:// or empty/direct URLs fall back cleanly
+  // to the official feed without touching the Space feed.
+  for (const request of [
+    {
+      request_id: "update-lan-unbound",
+      target_version: "2027.1.1",
+      manifest_path: "/api/computer/update/manifest",
+      space_url: "http://192.168.1.50:7337",
+      desktop_feed_ticket: null,
+      expected_sha256: null,
+    },
+    {
+      request_id: "update-p2p-unbound",
+      target_version: "2027.1.1",
+      manifest_path: "/api/computer/update/manifest",
+      space_url: null,
+      desktop_feed_ticket: null,
+      expected_sha256: null,
+    },
+  ]) {
+    const unboundFallback = await updater.applySpaceUpdate(request);
+    assert.equal(unboundFallback.ok, true, JSON.stringify(request));
+    assert.equal(feeds.at(-1).provider, "github");
+  }
+  const feedsBeforeFallback = feeds.length;
 
   // A missing binding never switches electron-updater to the Space feed. It
   // performs the ordinary official check instead.
@@ -1409,8 +1444,8 @@ test("a Space-triggered update reads the Space's proxy feed with its ticket and 
     expected_sha256: null,
   });
   assert.equal(fallback.ok, true);
-  assert.equal(feeds.length, 3);
-  assert.equal(feeds[2].provider, "github");
+  assert.equal(feeds.length, feedsBeforeFallback + 1);
+  assert.equal(feeds.at(-1).provider, "github");
   assert.equal(updater.getState().status, STATUS.READY);
 
   const unboundTicket = await updater.applySpaceUpdate({
@@ -1608,4 +1643,152 @@ test("a Space-proxied Beta update keeps its Space feed, requestHeaders, arch fil
   assert.equal(badResult.ok, false);
   assert.equal(badResult.reason, "verification-failed");
   assert.equal(badUp.getState().status, STATUS.ERROR);
+});
+
+test("a Space feed 404 is never misreported as up-to-date and an expired Space Beta ticket clears pendingSpaceFeed", async (t) => {
+  // Space feed 404 during checkForUpdates must fail, not report UP_TO_DATE.
+  const h404 = harness(t);
+  const fake404 = fakeUpdater("0.2.1");
+  fake404.api.setFeedURL = () => {};
+  fake404.api.checkForUpdates = async () => {
+    const err = Object.assign(new Error("HttpError: 404 Not Found"), { statusCode: 404 });
+    throw err;
+  };
+  const up404 = h404.make("0.2.1", { fake: fake404 }).updater;
+  const res404 = await up404.applySpaceUpdate({
+    request_id: "space-404",
+    target_version: "2027.1.1",
+    space_url: "https://space.example",
+    desktop_feed_ticket: "ticket-404",
+    expected_sha256: "ab".repeat(32),
+  });
+  assert.equal(res404.ok, false);
+  assert.equal(up404.getState().status, STATUS.ERROR);
+
+  // A transient network timeout mentioning an https:// URL and "400 ms" must
+  // NOT be mistaken for HTTP 400; pendingSpaceFeed stays intact and AVAILABLE
+  // remains retryable.
+  const hTransient = harness(t);
+  const transientInstaller = path.join(hTransient.root, "Neha-0.3.0-beta.4-mac-arm64.zip");
+  fs.writeFileSync(transientInstaller, "transient beta bytes");
+  const transientDigest = createHash("sha256")
+    .update(fs.readFileSync(transientInstaller))
+    .digest("hex");
+  const fakeTransient = fakeUpdater("0.3.0-beta.4", { downloadedFile: transientInstaller });
+  /** @type {any[]} */
+  const transientFeeds = [];
+  fakeTransient.api.setFeedURL = (opts) => transientFeeds.push(opts);
+  const origTransientCheck = fakeTransient.api.checkForUpdates;
+  fakeTransient.api.checkForUpdates = async () => {
+    await origTransientCheck();
+    return {
+      isUpdateAvailable: true,
+      updateInfo: {
+        version: "0.3.0-beta.4",
+        files: [{ url: "Neha-0.3.0-beta.4-mac-arm64.zip" }],
+      },
+    };
+  };
+  let transientAttempts = 0;
+  const origTransientDownload = fakeTransient.api.downloadUpdate;
+  fakeTransient.api.downloadUpdate = async () => {
+    transientAttempts += 1;
+    if (transientAttempts === 1) {
+      throw new Error(
+        "GET https://space.example/api/computer/update/desktop/file.zip timed out after 400 ms",
+      );
+    }
+    return origTransientDownload();
+  };
+  const upTransient = hTransient.make("0.3.0-beta.4", {
+    fake: fakeTransient,
+    deps: {
+      fetch: async () => ({ status: 200, headers: { get: () => null } }),
+      sleep: async () => {},
+      platform: "darwin",
+      arch: "arm64",
+    },
+  }).updater;
+  upTransient.setReceiveBeta(true);
+  await upTransient.applySpaceUpdate({
+    request_id: "beta-transient",
+    target_version: "0.3.0-beta.4",
+    space_url: "https://space.example",
+    desktop_feed_ticket: "transient-ticket",
+    expected_sha256: transientDigest,
+  });
+  const firstTry = await upTransient.download();
+  assert.equal(firstTry.ok, false);
+  assert.equal(
+    upTransient.getState().status,
+    STATUS.AVAILABLE,
+    "transient timeout mentioning 400 ms keeps AVAILABLE for retry",
+  );
+  transientFeeds.length = 0;
+  const secondTry = await upTransient.download();
+  assert.equal(secondTry.ok, true);
+  assert.equal(upTransient.getState().status, STATUS.READY);
+  assert.equal(
+    transientFeeds.some((feed) => feed.provider === "generic"),
+    true,
+    "retry still uses the preserved Space feed",
+  );
+
+  // An expired Space Beta ticket (401/403 during download) clears
+  // pendingSpaceFeed and exits AVAILABLE so retry checks the official feed.
+  const hBeta = harness(t);
+  const installer = path.join(hBeta.root, "Neha-0.3.0-beta.3-mac-arm64.zip");
+  fs.writeFileSync(installer, "beta bytes");
+  const digest = createHash("sha256").update(fs.readFileSync(installer)).digest("hex");
+  const fakeBeta = fakeUpdater("0.3.0-beta.3", { downloadedFile: installer });
+  /** @type {any[]} */
+  const feeds = [];
+  fakeBeta.api.setFeedURL = (opts) => feeds.push(opts);
+  const origCheck = fakeBeta.api.checkForUpdates;
+  fakeBeta.api.checkForUpdates = async () => {
+    await origCheck();
+    return {
+      isUpdateAvailable: true,
+      updateInfo: {
+        version: "0.3.0-beta.3",
+        files: [{ url: "Neha-0.3.0-beta.3-mac-arm64.zip" }],
+      },
+    };
+  };
+  const fetch401 = async () => ({ status: 401, headers: { get: () => null } });
+  const upBeta = hBeta.make("0.3.0-beta.3", {
+    fake: fakeBeta,
+    deps: { fetch: fetch401, sleep: async () => {}, platform: "darwin", arch: "arm64" },
+  }).updater;
+  upBeta.setReceiveBeta(true);
+
+  const offered = await upBeta.applySpaceUpdate({
+    request_id: "beta-expired",
+    target_version: "0.3.0-beta.3",
+    space_url: "https://space.example",
+    desktop_feed_ticket: "expired-ticket",
+    expected_sha256: digest,
+  });
+  assert.equal(offered.ok, true);
+  assert.equal(upBeta.getState().status, STATUS.AVAILABLE);
+
+  const failedDownload = await upBeta.download();
+  assert.equal(failedDownload.ok, false);
+  assert.equal(failedDownload.reason, "download-failed");
+  assert.equal(upBeta.getState().status, STATUS.ERROR);
+
+  // Subsequent check + download uses the official feed, never re-sending the
+  // expired Space ticket.
+  feeds.length = 0;
+  const officialCheck = await upBeta.check({ manual: true });
+  assert.equal(officialCheck.ok, true);
+  assert.equal(upBeta.getState().status, STATUS.AVAILABLE);
+  const officialDownload = await upBeta.download();
+  assert.equal(officialDownload.ok, true);
+  assert.equal(upBeta.getState().status, STATUS.READY);
+  assert.equal(
+    feeds.some((feed) => feed.provider === "generic"),
+    false,
+    "expired Space feed must not be reused after clearing pendingSpaceFeed",
+  );
 });

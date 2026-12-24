@@ -661,8 +661,11 @@ export default function ComputerPanel(props: ComputerPanelProps) {
   function localUnavailableReason(computer: Computer): string | null {
     if (computer.kind !== "local") return null;
     const status = computer.update_status;
-    if (status === "update_required" || status === "space_outdated" || status === "updating") {
+    if (status === "updating") {
       return computerUpdateProgressText(computer.update_progress) ?? computerUpdateReason(status);
+    }
+    if (status === "update_required" || status === "space_outdated") {
+      return computerUpdateReason(status);
     }
     if (computer.online !== true) return t("computer.update.reason.offline");
     return null;

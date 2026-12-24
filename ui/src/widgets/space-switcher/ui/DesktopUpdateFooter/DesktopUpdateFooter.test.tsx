@@ -455,4 +455,25 @@ describe("DesktopUpdateFooter", () => {
       expect(view.container.textContent).toContain("Test builds do not update automatically"),
     );
   });
+
+  it("maps verification-failed to localized English and Chinese copy", async () => {
+    const shell = bridge({
+      ...idle,
+      status: "error",
+      manual: true,
+      error: "digest mismatch",
+      reason: "verification-failed",
+    });
+    const view = render(() => <DesktopUpdateFooter />);
+    await waitFor(() =>
+      expect(view.container.querySelector('[role="alert"]')?.textContent).toBe(
+        "The downloaded update could not be verified. Check for updates again.",
+      ),
+    );
+    flush(() => setLocale("zh-CN"));
+    expect(view.container.querySelector('[role="alert"]')?.textContent).toBe(
+      "无法验证下载的更新文件，请重新检查更新。",
+    );
+    expect(shell.api.state).toHaveBeenCalledTimes(1);
+  });
 });
