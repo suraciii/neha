@@ -386,17 +386,18 @@ pub fn computer_mcp_refusal(
             &view.name, status,
         ));
     }
-    // A live link negotiated the current channel version; `None` means the
-    // Computer went offline between the online check and this read.
-    match links.channel_version(source) {
-        Some(version) if version < neha::computer::COMPUTER_MCP_CHANNEL_VERSION => {
-            Some(neha::computer::feature_unavailable_refusal(
-                &view.name,
-                neha::computer::ComputerFeature::ComputerMcp,
-            ))
-        }
-        Some(_) => None,
-        None => Some("the Computer's channel is not ready for local MCP tools".to_owned()),
+    // A live link negotiated the channel capabilities; a missing channel
+    // version means the Computer went offline between the online check and
+    // this read.
+    if links.has_capability(source, neha::computer::COMPUTER_MCP_CAPABILITY) {
+        None
+    } else if links.channel_version(source).is_some() {
+        Some(neha::computer::feature_unavailable_refusal(
+            &view.name,
+            neha::computer::ComputerFeature::ComputerMcp,
+        ))
+    } else {
+        Some("the Computer's channel is not ready for local MCP tools".to_owned())
     }
 }
 

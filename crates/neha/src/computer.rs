@@ -1911,6 +1911,15 @@ impl ChannelCapabilities {
         self.supported.contains(capability)
     }
 
+    /// Returns whether this channel lacks any recognized capability of this
+    /// build, including capabilities not exposed in [`ComputerFeature`].
+    #[must_use]
+    pub fn has_missing_known(&self) -> bool {
+        KNOWN_CHANNEL_CAPABILITIES
+            .iter()
+            .any(|(name, _)| !self.supports(name))
+    }
+
     /// Returns every user-visible feature this channel lacks, in a stable
     /// order.
     #[must_use]

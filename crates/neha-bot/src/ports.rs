@@ -263,11 +263,29 @@ pub trait BotLinksPort: Send + Sync {
     fn hosted_workers(&self) -> bool;
     /// Returns the channel version a Computer last reported.
     fn channel_version(&self, computer: Id) -> Option<u32>;
+    /// Returns whether a live Computer's channel supports one named capability.
+    ///
+    /// Implementations that track negotiated channel capabilities override
+    /// this; the default derives capabilities from `channel_version` so test
+    /// doubles that only set a version stay consistent.
+    fn has_capability(&self, computer: Id, capability: &str) -> bool {
+        self.channel_version(computer).is_some_and(|version| {
+            neha::computer::ChannelCapabilities::from_negotiated(version, &[]).supports(capability)
+        })
+    }
     /// Returns how a Local Computer's update state compares with this Space.
     ///
     /// A live channel, maintenance connection, or recorded rejection answers;
     /// an offline machine with neither answers `None`.
     fn computer_update_status(&self, computer: Id) -> Option<neha::computer::ComputerUpdateStatus> {
+        let _ = computer;
+        None
+    }
+    /// Returns how a Local Computer can receive an update, when known.
+    fn computer_update_capability(
+        &self,
+        computer: Id,
+    ) -> Option<neha::computer::ComputerUpdateCapability> {
         let _ = computer;
         None
     }

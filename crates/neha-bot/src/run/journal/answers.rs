@@ -526,6 +526,11 @@ pub struct ManagementReview<'a> {
     pub external_taint: bool,
     /// The Run's working directory, when it has one.
     pub cwd: Option<&'a str>,
+    /// How the target Local Computer can receive an update, when known.
+    ///
+    /// Only `OneClick` targets may run unasked under `Auto` or offer the
+    /// lasting `ComputerUpdate` policy scope.
+    pub target_update_capability: Option<neha::computer::ComputerUpdateCapability>,
 }
 
 /// Builds the contextual approval facts of one Space management call.
@@ -557,8 +562,11 @@ pub fn management_approval(
         all_named_bots_owned: named_bots_owned(state, acting, call),
         all_named_computers_owned: named_computers_owned(state, acting, call),
         target_executes_without_asking,
-        target_updates_automatically: target
-            .is_some_and(|computer| target_updates_automatically(state, computer)),
+        target_updates_automatically: target.is_some_and(|computer| {
+            review.target_update_capability
+                == Some(neha::computer::ComputerUpdateCapability::OneClick)
+                && target_updates_automatically(state, computer)
+        }),
         new_bot_initial_instructions: new_bot_initial_instructions(
             state,
             acting,
@@ -756,7 +764,11 @@ pub fn management_gate(review: &ManagementReview<'_>) -> ManagementGate {
     // still offers the one standing answer it exists to collect: the owner's
     // "update this Computer automatically", which sets a policy instead of a
     // rule. A shared container answers once.
-    let lasting_policy = space_management_lasting_policy(management) && private_chat;
+    let lasting_policy = space_management_lasting_policy(management)
+        && private_chat
+        && (!matches!(management, SpaceManagementCall::UpdateComputer(_))
+            || review.target_update_capability
+                == Some(neha::computer::ComputerUpdateCapability::OneClick));
     let lasting_scope = if !attended || external_taint || (always_asks && !lasting_policy) {
         None
     } else {

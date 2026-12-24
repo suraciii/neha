@@ -354,7 +354,7 @@ fn update_source_refusal(error: crate::computer_updates::UpdateError) -> ApiErro
 pub(crate) struct AutoUpdateFacts {
     /// Whether the Space's distributor can serve a package for the machine.
     pub source_available: bool,
-    /// Whether any Bot Run is active in this Space.
+    /// Whether any active Run currently touches this Computer.
     pub active_run: bool,
     /// Whether this Computer's last update to the same target failed.
     pub failed_before: bool,
@@ -378,7 +378,7 @@ pub(crate) enum AutoUpdateDecision {
 /// Every condition of the owner's standing choice must hold at once: the
 /// machine is a Local Computer set to Auto, it trails the Space, its daemon
 /// can replace itself, the Space can serve its platform, nothing failed on
-/// this target before, and no Run is active anywhere in the Space. A machine
+/// this target before, and no active Run touches this Computer. A machine
 /// that is updating, current, ahead of the Space, or offline needs nothing.
 pub(crate) fn auto_update_decision(
     view: &ComputerView,

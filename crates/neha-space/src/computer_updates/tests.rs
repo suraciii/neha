@@ -36,7 +36,7 @@ use super::cache::DEFAULT_LIMIT_BYTES;
 use super::source::Upstream as UpstreamClient;
 use super::{
     ARTIFACT_PATH_PREFIX, CLI_ARTIFACT_KIND, ComputerUpdates, ComputerUpdatesConfig,
-    DEFAULT_MANIFEST_TTL, DESKTOP_PATH_PREFIX, MANIFEST_PATH, UpdateError,
+    DEFAULT_MANIFEST_TTL, DESKTOP_ARTIFACT_KIND, DESKTOP_PATH_PREFIX, MANIFEST_PATH, UpdateError,
 };
 use crate::home::Home;
 use crate::server::test_support::TestSessionAuthority;
@@ -496,8 +496,8 @@ async fn an_operator_release_is_served_only_after_its_bytes_match_the_signed_man
     space.server.computer_updates.wait_for_fills().await;
     assert_eq!(
         get(&space, &artifact_path, &headers).await.status(),
-        StatusCode::ACCEPTED,
-        "unverified bytes are never a 200"
+        StatusCode::SERVICE_UNAVAILABLE,
+        "unverified bytes fail fast instead of polling forever"
     );
 
     // A manifest signed with a key this Space does not trust is refused.
@@ -839,8 +839,8 @@ async fn a_redirect_out_of_https_to_a_private_address_is_refused_and_a_loopback_
     space.server.computer_updates.wait_for_fills().await;
     assert_eq!(
         get(&space, &refused, &headers).await.status(),
-        StatusCode::ACCEPTED,
-        "the redirected archive never reaches the cache"
+        StatusCode::SERVICE_UNAVAILABLE,
+        "the redirected archive fails fast instead of polling forever"
     );
 
     // A hop back into the same explicit loopback release host is legitimate
@@ -1000,19 +1000,23 @@ async fn a_desktop_feed_ticket_expires_tampers_and_traverses_nowhere() {
         StatusCode::SERVICE_UNAVAILABLE,
         "a feed document with the wrong digest is never served"
     );
-    assert_eq!(
-        get(&cold, &format!("{installer}?ticket={cold_ticket}"), &[])
-            .await
-            .status(),
-        StatusCode::ACCEPTED
+    let first = get(&cold, &format!("{installer}?ticket={cold_ticket}"), &[])
+        .await
+        .status();
+    assert!(
+        matches!(
+            first,
+            StatusCode::ACCEPTED | StatusCode::SERVICE_UNAVAILABLE
+        ),
+        "a tampered installer either starts filling or already failed fast, got {first}"
     );
     cold.server.computer_updates.wait_for_fills().await;
     assert_eq!(
         get(&cold, &format!("{installer}?ticket={cold_ticket}"), &[])
             .await
             .status(),
-        StatusCode::ACCEPTED,
-        "an installer with the wrong digest never becomes a 200"
+        StatusCode::SERVICE_UNAVAILABLE,
+        "an installer with the wrong digest fails fast instead of polling forever"
     );
 }
 
@@ -1246,6 +1250,57 @@ async fn the_space_build_is_distributed_only_when_allowed_and_only_to_its_own_ar
     assert_eq!(response.status(), StatusCode::OK);
     let envelope: UpdateManifestResponse = serde_json::from_slice(&body(response).await).unwrap();
     assert_eq!(envelope.source_kind, UpdateSourceKind::SelfBinary);
+}
+
+#[tokio::test]
+async fn desktop_artifacts_are_excluded_from_cli_manifest_and_cli_locate() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = key_pair(12);
+    let mut release = manifest(TARGET);
+    let desktop_bytes = b"desktop-installer-payload";
+    let desktop_name = "Neha-2026.12.1-arm64.dmg";
+    release.artifacts.insert(
+        format!("{DESKTOP_ARTIFACT_KIND}/{desktop_name}"),
+        ReleaseArtifact {
+            filename: desktop_name.to_owned(),
+            sha256: sha256(desktop_bytes),
+            size: desktop_bytes.len() as u64,
+        },
+    );
+    let releases = releases_dir(dir.path(), &key, &release);
+    std::fs::write(releases.join(desktop_name), desktop_bytes).unwrap();
+
+    let mut config = base_config(SecurityPolicy::default());
+    config.releases_dir = Some(releases);
+    config.operator_key = Some(key.verifying_key());
+    config.cache_dir = Some(dir.path().join("cache"));
+    let space = space_with(config, &["owner"], None).await;
+    let (owner, _) = space.sessions["owner"].clone();
+    let headers = [paired_local_computer(&space, owner).await];
+
+    let response = until_ready(&space, MANIFEST_PATH, &headers).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let envelope: UpdateManifestResponse = serde_json::from_slice(&body(response).await).unwrap();
+    assert!(
+        envelope
+            .artifacts
+            .keys()
+            .all(|key| !key.starts_with(&format!("{DESKTOP_ARTIFACT_KIND}/"))),
+        "the CLI artifact map omits desktop/* entries: {:?}",
+        envelope.artifacts.keys().collect::<Vec<_>>()
+    );
+
+    let refused = get(
+        &space,
+        &format!("{ARTIFACT_PATH_PREFIX}{DESKTOP_ARTIFACT_KIND}/{desktop_name}"),
+        &headers,
+    )
+    .await;
+    assert_eq!(
+        refused.status(),
+        StatusCode::NOT_FOUND,
+        "desktop files cannot bypass Desktop tickets through the CLI artifact route"
+    );
 }
 
 fn key_pair(seed: u8) -> SigningKey {

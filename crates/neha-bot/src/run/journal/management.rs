@@ -162,6 +162,13 @@ impl RunRecorder<'_, '_> {
             }
             let mut created_bots = self.created_bots.clone();
             created_bots.extend(created_bots_in_run(&run));
+            let target_update_capability = match &management {
+                neha_loop::tools::SpaceManagementCall::UpdateComputer(arguments) => self
+                    .log
+                    .links()
+                    .computer_update_capability(arguments.computer),
+                _ => None,
+            };
             let review = ManagementReview {
                 state: &state,
                 acting: self.log.acting,
@@ -172,6 +179,7 @@ impl RunRecorder<'_, '_> {
                 created_bots: &created_bots,
                 external_taint: self.external_taint,
                 cwd: self.log.cwd.as_deref(),
+                target_update_capability: target_update_capability.clone(),
             };
             let gate = management_gate(&review);
             let ManagementGate::Ask(card) = gate else {
@@ -226,6 +234,15 @@ impl RunRecorder<'_, '_> {
                     // asks when no reviewer resolves or the review fails.
                     if reviewed {
                         let checked = self.log.state().read().map(|state| {
+                            let target_update_capability = match &management {
+                                neha_loop::tools::SpaceManagementCall::UpdateComputer(
+                                    arguments,
+                                ) => self
+                                    .log
+                                    .links()
+                                    .computer_update_capability(arguments.computer),
+                                _ => None,
+                            };
                             let review = ManagementReview {
                                 state: &state,
                                 acting: self.log.acting,
@@ -236,6 +253,7 @@ impl RunRecorder<'_, '_> {
                                 created_bots: &created_bots,
                                 external_taint: self.external_taint,
                                 cwd: self.log.cwd.as_deref(),
+                                target_update_capability,
                             };
                             management_review_fallback(&review, approval_mode, ssh_plan.as_ref())
                         });

@@ -26,20 +26,20 @@ impl SpaceServer {
         name: &str,
         target_version: &str,
         target_build_id: Option<&str>,
-    ) {
+    ) -> bool {
         let allowed = self
             .state
             .read()
             .map(|state| crate::push::computer_update_notice_allowed(&state, owner))
             .unwrap_or(false);
         if !allowed {
-            return;
+            return false;
         }
         let Ok(live) = self.live_session_ids(owner).await else {
-            return;
+            return false;
         };
         if live.is_empty() {
-            return;
+            return false;
         }
         self.push
             .notify_computer_update(
@@ -50,7 +50,7 @@ impl SpaceServer {
                 target_version,
                 target_build_id,
             )
-            .await;
+            .await
     }
 }
 
