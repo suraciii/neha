@@ -7,7 +7,7 @@
 //! baseline is likewise process-local: a User's own watermark is persisted in
 //! the record store beside the record, and only the startup cursor lives here.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 #[cfg(any(test, feature = "test-support"))]
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -98,6 +98,21 @@ struct Sessions {
     time_zones: HashMap<(Id, Id), Option<String>>,
 }
 
+/// The most Runs one process remembers as taken over in a Neha client.
+const MAX_TAKEN_OVER_RUNS: usize = 4096;
+
+/// Runs a User voluntarily took over in a Neha client, in process memory.
+///
+/// Nothing is recorded: a restart forgets the set, and the channel reply then
+/// fails open rather than being lost forever. The bound keeps a Run that
+/// never finishes from growing the set without limit; the oldest entry leaves
+/// first, which can only make a reply reach the phone once more.
+#[derive(Default)]
+struct TakenOverRuns {
+    order: VecDeque<Id>,
+    members: HashSet<Id>,
+}
+
 /// The live session state used to decide whether a desktop already sees a notice.
 #[derive(Default)]
 pub struct Presence {
@@ -110,6 +125,9 @@ pub struct Presence {
     /// changed at or before it predates this process, so it is not an unread
     /// outcome when the User has no watermark yet. It is never recorded.
     digest_baseline: Mutex<Option<Seq>>,
+    /// Runs a User took over in a Neha client, so the phone is not buzzed
+    /// with a result the User just handled. Process-local by design.
+    taken_over: Mutex<TakenOverRuns>,
     /// Pauses a disconnect after membership removal for an interleaving test.
     #[cfg(any(test, feature = "test-support"))]
     disconnect_pause: Mutex<Option<Arc<std::sync::Barrier>>>,
@@ -222,6 +240,58 @@ impl Presence {
         })
     }
 
+    /// Returns whether `user` holds any fresh lease, with or without a
+    /// Conversation.
+    ///
+    /// A desktop that lost focus reports `{ active: true, conversation: null }`
+    /// while the User is still at the client, so the phone stays quiet but a
+    /// waiting card still knows not to escalate at once.
+    #[must_use]
+    pub fn has_active_lease(&self, user: Id) -> bool {
+        let now = self.now();
+        let leases = self.leases.lock().expect("presence leases");
+        leases.iter().any(|((account, _), lease)| {
+            *account == user && now.duration_since(lease.seen) <= LEASE_TTL
+        })
+    }
+
+    /// Remembers that a User took over `run` in a Neha client.
+    pub fn mark_run_ui_interacted(&self, run: Id) {
+        let mut taken = self.taken_over.lock().expect("presence taken over");
+        if taken.members.insert(run) {
+            taken.order.push_back(run);
+            while taken.order.len() > MAX_TAKEN_OVER_RUNS {
+                if let Some(oldest) = taken.order.pop_front() {
+                    taken.members.remove(&oldest);
+                }
+            }
+        }
+    }
+
+    /// Forgets a User's Neha-client takeover of `run`.
+    ///
+    /// Called when the User answers again from the external channel and when
+    /// the Run reaches a terminal state, so neither the set nor a stale
+    /// marker outlives its Run.
+    pub fn clear_run_ui_interacted(&self, run: Id) {
+        let mut taken = self.taken_over.lock().expect("presence taken over");
+        if taken.members.remove(&run)
+            && let Some(index) = taken.order.iter().position(|candidate| *candidate == run)
+        {
+            taken.order.remove(index);
+        }
+    }
+
+    /// Returns whether a User took over `run` in a Neha client.
+    #[must_use]
+    pub fn is_run_ui_interacted(&self, run: Id) -> bool {
+        self.taken_over
+            .lock()
+            .expect("presence taken over")
+            .members
+            .contains(&run)
+    }
+
     /// Returns how many fresh or stale connection leases a User currently holds.
     #[must_use]
     pub fn lease_count(&self, user: Id) -> usize {
@@ -286,6 +356,10 @@ impl Presence {
     /// Drops every live lease and session entry when a Space closes.
     pub fn clear(&self) {
         self.leases.lock().expect("presence leases").clear();
+        let mut taken = self.taken_over.lock().expect("presence taken over");
+        taken.order.clear();
+        taken.members.clear();
+        drop(taken);
         let mut sessions = self.sessions.lock().expect("presence sessions");
         sessions.connections.clear();
         sessions.time_zones.clear();
@@ -344,6 +418,47 @@ mod tests {
         // A lease that names no Conversation is not viewing any Board.
         presence.report(user, connection, true, None);
         assert!(!presence.viewing(user, board));
+    }
+
+    #[test]
+    fn an_unfocused_lease_is_active_without_viewing_a_conversation() {
+        let clock = ManualClock::default();
+        let presence = Presence::with_clock(Box::new(clock.clone()));
+        let user = Id::new();
+        let session = Id::new();
+        let connection = Id::new();
+        let chat = Id::new();
+        presence.connect(user, session, connection, None);
+        presence.report(user, connection, true, None);
+        assert!(presence.has_active_lease(user));
+        assert!(!presence.viewing(user, chat));
+        assert!(!presence.has_active_lease(Id::new()));
+        clock.advance(LEASE_TTL);
+        assert!(presence.has_active_lease(user));
+        clock.advance(Duration::from_nanos(1));
+        assert!(!presence.has_active_lease(user));
+    }
+
+    #[test]
+    fn a_taken_over_run_clears_and_stays_bounded() {
+        let presence = Presence::default();
+        let first = Id::new();
+        presence.mark_run_ui_interacted(first);
+        assert!(presence.is_run_ui_interacted(first));
+        presence.clear_run_ui_interacted(first);
+        assert!(!presence.is_run_ui_interacted(first));
+        presence.clear_run_ui_interacted(first);
+
+        let oldest = Id::new();
+        presence.mark_run_ui_interacted(oldest);
+        for _ in 1..MAX_TAKEN_OVER_RUNS {
+            presence.mark_run_ui_interacted(Id::new());
+        }
+        assert!(presence.is_run_ui_interacted(oldest));
+        let newest = Id::new();
+        presence.mark_run_ui_interacted(newest);
+        assert!(!presence.is_run_ui_interacted(oldest));
+        assert!(presence.is_run_ui_interacted(newest));
     }
 
     #[test]

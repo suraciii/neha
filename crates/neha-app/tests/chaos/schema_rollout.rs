@@ -1,6 +1,6 @@
 use anyhow::{Context as _, Result};
 use neha::id::Id;
-use neha::schema::WEB_SEARCH_SCHEMA_VERSION;
+use neha::schema::{MESSAGE_SOURCE_CHANNEL_SCHEMA_VERSION, WEB_SEARCH_SCHEMA_VERSION};
 use neha_deployment::test_support::postgres::{
     HOST_SCHEMA_VERSION, OLDEST_SUPPORTED_SPACE_VERSION, RETIRED_V39_TABLES, V37_TABLES,
 };
@@ -24,8 +24,8 @@ use super::support::{Process, cli, cli_stdout, process_log};
 use super::{BINARY, cluster_env, database_url};
 
 // The real old binary selected by NEHA_TEST_OLD_REF is the pinned Space schema
-// 70 baseline (eng/chaos-baseline.lock), which writes Host schema 19. It is one
-// Space release behind this build's Space schema 71; Host schema 19 is
+// 71 baseline (eng/chaos-baseline.lock), which writes Host schema 19. It is one
+// Space release behind this build's Space schema 72; Host schema 19 is
 // unchanged in this rollout.
 const OLD_HOST_SCHEMA_VERSION: i64 = HOST_SCHEMA_VERSION;
 const OLD_BINARY_SCHEMA_VERSION: i64 = SCHEMA_VERSION - 1;
@@ -122,8 +122,9 @@ impl Rollout {
         let runtime_url = database_url(&base_url, &schema, "neha_runtime", "neha_runtime");
         let admin_url = database_url(&base_url, &schema, "", "");
 
-        // The fixture starts from the current schema 71 layout and rewinds the
-        // additive objects the requested baseline predates: schema 70 predates
+        // The fixture starts from the current schema 72 layout and rewinds the
+        // additive objects the requested baseline predates: schema 71 predates
+        // the schema 72 message source column, schema 70 predates
         // the schema 71 coding-conversation columns, schema 69 predates the
         // schema 70 `bot_workspace_dir_reservations` table, schema 68 predates
         // the schema 69 usage-total tables and `runs_started_at` index, schema
@@ -182,6 +183,11 @@ impl Rollout {
                 .execute(&admin)
                 .await?;
         }
+        if space_version < MESSAGE_SOURCE_CHANNEL_SCHEMA_VERSION {
+            sqlx::query("ALTER TABLE messages DROP COLUMN IF EXISTS source_channel")
+                .execute(&admin)
+                .await?;
+        }
         if space_version < CODING_CONVERSATION_SCHEMA_VERSION {
             for column in ["agent_tool", "agent_session_id", "conversation_snapshot"] {
                 sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -213,7 +219,7 @@ impl Rollout {
         sqlx::raw_sql(sqlx::AssertSqlSafe(setup_sql))
             .execute(&admin)
             .await?;
-        // The old binary is the pinned Space schema 70 / Host schema 19 baseline;
+        // The old binary is the pinned Space schema 71 / Host schema 19 baseline;
         // Host schema 19 is unchanged by this rollout, so its web-search columns
         // stay in place on the fixture.
         sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
@@ -487,6 +493,11 @@ impl Rollout {
         Ok(neha_record_sql::postgres::v71_schema_present(&mut connection).await?)
     }
 
+    async fn v72_objects_present(&self) -> Result<bool> {
+        let mut connection = self.admin.acquire().await?;
+        Ok(neha_record_sql::postgres::v72_schema_present(&mut connection).await?)
+    }
+
     async fn v69_objects_present(&self) -> Result<bool> {
         let mut conn = self.admin.acquire().await?;
         Ok(
@@ -519,43 +530,47 @@ async fn expand_keeps_physical_n_minus_one_and_real_old_binary_starts() -> Resul
     let rollout = Rollout::start().await?;
     assert!(
         rollout.baseline_objects_present().await?,
-        "the unexpanded old-binary schema 70 fixture must have every baseline object"
+        "the unexpanded old-binary schema 71 fixture must have every baseline object"
     );
     assert!(
         rollout.v62_objects_present().await?,
-        "the unexpanded old-binary schema 70 fixture has every clean lookup index"
+        "the unexpanded old-binary schema 71 fixture has every clean lookup index"
     );
     assert!(
         rollout.v63_objects_present().await?,
-        "the unexpanded old-binary schema 70 fixture must have the schema 63 digest_watermarks table"
+        "the unexpanded old-binary schema 71 fixture must have the schema 63 digest_watermarks table"
     );
     assert!(
         rollout.v64_objects_present().await?,
-        "the unexpanded old-binary schema 70 fixture must have the schema 64 p2p_peers table"
+        "the unexpanded old-binary schema 71 fixture must have the schema 64 p2p_peers table"
     );
     assert!(
         rollout.v65_objects_present().await?,
-        "the unexpanded old-binary schema 70 fixture must have the schema 65 bot_template_links table"
+        "the unexpanded old-binary schema 71 fixture must have the schema 65 bot_template_links table"
     );
     assert!(
         rollout.v66_objects_present().await?,
-        "the unexpanded old-binary schema 70 fixture must have the schema 66 web-search columns"
+        "the unexpanded old-binary schema 71 fixture must have the schema 66 web-search columns"
     );
     assert!(
         rollout.v68_objects_present().await?,
-        "the unexpanded old-binary schema 70 fixture already has the schema 68 update_policy column"
+        "the unexpanded old-binary schema 71 fixture already has the schema 68 update_policy column"
     );
     assert!(
         rollout.v69_objects_present().await?,
-        "the unexpanded old-binary schema 70 fixture already has the schema 69 usage-total objects"
+        "the unexpanded old-binary schema 71 fixture already has the schema 69 usage-total objects"
     );
     assert!(
         rollout.v70_objects_present().await?,
-        "the unexpanded old-binary schema 70 fixture already has the schema 70 reservation table"
+        "the unexpanded old-binary schema 71 fixture already has the schema 70 reservation table"
     );
     assert!(
-        !rollout.v71_objects_present().await?,
-        "the unexpanded old-binary schema 70 fixture must not have the schema 71 conversation columns"
+        rollout.v71_objects_present().await?,
+        "the unexpanded old-binary schema 71 fixture already has the schema 71 conversation columns"
+    );
+    assert!(
+        !rollout.v72_objects_present().await?,
+        "the unexpanded old-binary schema 71 fixture must not have the schema 72 message source column"
     );
     let output = cli_stdout(&rollout.migrate("--expand").await?)?;
     assert!(
@@ -628,7 +643,11 @@ async fn expand_keeps_physical_n_minus_one_and_real_old_binary_starts() -> Resul
     );
     assert!(
         rollout.v71_objects_present().await?,
-        "expand must install the schema 71 conversation columns"
+        "expand must keep the schema 71 conversation columns"
+    );
+    assert!(
+        rollout.v72_objects_present().await?,
+        "expand must install the schema 72 message source column"
     );
     let mut old = rollout
         .start_space(&rollout.old_binary, "old-after-expand")
@@ -724,17 +743,17 @@ async fn expand_accepts_an_expanded_oldest_supported_baseline() -> Result<()> {
     .bind([1_u8; 32].as_slice())
     .execute(&rollout.admin)
     .await?;
-    // The expanded oldest-supported fixture is an authentic schema 69
-    // database: it keeps the complete schema 69 baseline (including the usage
-    // totals) while the schema 70 reservation table and schema 71 conversation
-    // columns are missing before expand.
+    // The expanded oldest-supported fixture is an authentic schema 70
+    // database: it keeps the complete schema 70 baseline (including the
+    // reservation table) while the schema 71 conversation columns and the
+    // schema 72 message source column are missing before expand.
     assert!(
         rollout.baseline_objects_present().await?,
         "the oldest supported baseline must keep every baseline object"
     );
     assert!(
         rollout.old_clean_indexes_present().await?,
-        "the oldest supported schema 69 fixture carries every lookup index before expand"
+        "the oldest supported schema 70 fixture carries every lookup index before expand"
     );
     assert!(
         rollout.v63_objects_present().await?,
@@ -746,7 +765,7 @@ async fn expand_accepts_an_expanded_oldest_supported_baseline() -> Result<()> {
     );
     assert!(
         rollout.v65_objects_present().await?,
-        "the oldest supported schema 69 fixture keeps the bot_template_links table before expand"
+        "the oldest supported schema 70 fixture keeps the bot_template_links table before expand"
     );
     assert!(
         rollout.v66_objects_present().await?,
@@ -761,16 +780,20 @@ async fn expand_accepts_an_expanded_oldest_supported_baseline() -> Result<()> {
         "the oldest supported fixture already has the schema 69 usage-total objects before expand"
     );
     assert!(
-        !rollout.v70_objects_present().await?,
-        "the oldest supported fixture must not have the schema 70 reservation table before expand"
+        rollout.v70_objects_present().await?,
+        "the oldest supported fixture already has the schema 70 reservation table before expand"
     );
     assert!(
         !rollout.v71_objects_present().await?,
         "the oldest supported fixture must not have the schema 71 conversation columns before expand"
     );
-    // The pinned N-1 binary is schema 70, one release ahead of this oldest
-    // supported schema 69 fixture. It must refuse until expand installs the
-    // schema 70 reservation table and schema 71 conversation columns.
+    assert!(
+        !rollout.v72_objects_present().await?,
+        "the oldest supported fixture must not have the schema 72 message source column before expand"
+    );
+    // The pinned N-1 binary is schema 71, one release ahead of this oldest
+    // supported schema 70 fixture. It must refuse until expand installs the
+    // schema 71 conversation columns and the schema 72 message source column.
     let old_before = rollout
         .start_space(&rollout.old_binary, "old-before-baseline-expand")
         .await;
@@ -826,6 +849,10 @@ async fn expand_accepts_an_expanded_oldest_supported_baseline() -> Result<()> {
     assert!(
         rollout.v71_objects_present().await?,
         "expand must install the schema 71 conversation columns on the oldest supported baseline"
+    );
+    assert!(
+        rollout.v72_objects_present().await?,
+        "expand must install the schema 72 message source column on the oldest supported baseline"
     );
     assert_eq!(
         rollout.versions().await?,
@@ -1053,7 +1080,7 @@ async fn new_binary_completes_expand_and_contract_drops_retired_tables_and_block
 #[ignore = "real PostgreSQL N/N-1 rollout; run with just test-chaos"]
 async fn contract_without_expand_refuses() -> Result<()> {
     let rollout = Rollout::start().await?;
-    // The unexpanded schema 70 fixture lacks the schema 71 conversation columns.
+    // The unexpanded schema 71 fixture lacks the schema 72 message source column.
     let refused = rollout.migrate("--contract").await?;
     assert!(
         !refused.status.success(),

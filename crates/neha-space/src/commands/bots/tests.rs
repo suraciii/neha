@@ -2574,6 +2574,7 @@ async fn a_personal_model_bot_joins_solo_containers_and_shared_runs_are_refused(
         created_at: 0,
         last_seen: 0,
         credential_source: None,
+        channel_kind: None,
     };
     let (owner, other, bot) = (fixture.owner.id, fixture.other.id, fixture.bot);
 

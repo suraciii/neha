@@ -307,6 +307,22 @@ export default function ChannelsSection(props: {
     return kind === "telegram" ? telegramConnection() : weixinConnection();
   }
 
+  // Both channels on Smart sync push the same proactive notice to two chats.
+  // Say so in one quiet line, never as an alert, and only while both are
+  // actually connected and following Smart sync.
+  const bothSmart = () => {
+    const weixin = weixinConnection();
+    const telegram = telegramConnection();
+    return (
+      weixin !== null &&
+      telegram !== null &&
+      weixin.status === "active" &&
+      telegram.status === "active" &&
+      syncModeOf(weixin) === "smart" &&
+      syncModeOf(telegram) === "smart"
+    );
+  };
+
   async function load() {
     const generation = ++readGeneration;
     setRead("loading");
@@ -1032,6 +1048,13 @@ export default function ChannelsSection(props: {
                     </Show>
                   </Show>
                 </div>
+              </Show>
+
+              <Show when={bothSmart()}>
+                <p class="channels-section__notice channels-section__notice--quiet" role="note">
+                  <Icon name="info" size="sm" />
+                  <span>{t("settings.channels.bothSmart")}</span>
+                </p>
               </Show>
 
               <Show when={actionError()}>

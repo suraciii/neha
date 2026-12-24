@@ -22,6 +22,7 @@ use neha_record::state::{StateAccess, TakeoverRefusal};
 /// screen, which turns it into a wait for control. Not now records the
 /// answer and resumes the run with the sentence that says the User could not
 /// take over; after an acceptance the same answer withdraws it.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn takeover_decide(
     context: &CommandContext<'_>,
     account: &Account,
@@ -30,6 +31,7 @@ pub(crate) async fn takeover_decide(
     run: Id,
     request: Id,
     take_control: bool,
+    source_channel: Option<neha::record::MessageSourceChannel>,
 ) -> Result<Outcome, ApiError> {
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
@@ -239,6 +241,7 @@ pub(crate) async fn takeover_decide(
         let text = "Not now. Continue without me, and try another way if you can.";
         drafts.push(
             MessageDraft::user_reply(account.id, view.chat, message, text.to_owned(), run)
+                .with_source_channel(source_channel)
                 .into_draft(),
         );
         drafts.push(
@@ -349,6 +352,7 @@ pub(crate) async fn control_release(
     command_id: Id,
     fingerprint: String,
     bot: Id,
+    source_channel: Option<neha::record::MessageSourceChannel>,
 ) -> Result<Outcome, ApiError> {
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
@@ -404,6 +408,7 @@ pub(crate) async fn control_release(
             bot,
             computer,
             ordering,
+            source_channel,
         )
         .await;
     };
@@ -464,6 +469,7 @@ pub(crate) async fn control_release(
 /// run continues without them, and the command reports that instead of a
 /// conflict. A request nobody answered, and a screen nobody controls, are
 /// reported as the state they are.
+#[allow(clippy::too_many_arguments)]
 async fn release_unclaimed_takeover(
     context: &CommandContext<'_>,
     account: &Account,
@@ -472,6 +478,7 @@ async fn release_unclaimed_takeover(
     bot: Id,
     computer: Id,
     _ordering: tokio::sync::OwnedMutexGuard<()>,
+    source_channel: Option<neha::record::MessageSourceChannel>,
 ) -> Result<Outcome, ApiError> {
     let (accepted, unanswered) = {
         let state = context
@@ -528,6 +535,7 @@ async fn release_unclaimed_takeover(
     });
     let drafts = vec![
         MessageDraft::user_reply(account.id, run.chat, message, text.to_owned(), run.id)
+            .with_source_channel(source_channel)
             .into_draft(),
         EventDraft::new(
             EventKind::RunWaiting,
@@ -687,6 +695,7 @@ mod tests {
             run,
             request,
             true,
+            None,
         )
         .await
         else {
@@ -709,6 +718,7 @@ mod tests {
             run,
             request,
             false,
+            None,
         )
         .await
         .unwrap();
@@ -742,6 +752,7 @@ mod tests {
             run,
             request,
             false,
+            None,
         )
         .await
         .unwrap();
@@ -888,6 +899,7 @@ mod tests {
             run,
             request,
             true,
+            None,
         )
         .await
         .expect("a solo Standalone Board accepts Local screen takeover");
@@ -920,6 +932,7 @@ mod tests {
             run,
             request,
             true,
+            None,
         )
         .await
         else {

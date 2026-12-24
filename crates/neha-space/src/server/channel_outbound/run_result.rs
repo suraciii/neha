@@ -100,12 +100,16 @@ pub(super) async fn deliver_run_finished(server: &Arc<SpaceServer>, event: &Even
             "a finished Run's channel origin could not be removed"
         );
     }
+    // The Run is over: a later reply can no longer be suppressed by a
+    // takeover it no longer has.
+    server.presence.clear_run_ui_interacted(data.run);
 }
 
 /// One finished Run's delivery facts, rechecked after any asynchronous wait.
 #[derive(Clone)]
 pub(super) struct ResultDelivery {
     pub(super) origin: Option<Id>,
+    pub(super) run: Id,
     pub(super) acting: Id,
     pub(super) bot: Id,
     pub(super) chat: Id,
@@ -157,6 +161,18 @@ pub(super) async fn result_connection(
         return None;
     };
     if delivery.origin == Some(current.id) {
+        if server.presence.is_run_ui_interacted(delivery.run)
+            && server.presence.viewing(delivery.acting, delivery.chat)
+        {
+            tracing::debug!(
+                target: "neha::channel",
+                event = "channel.delivery_skipped",
+                notice = "result",
+                reason = "ui_taken_over",
+                "a channel-started Run was taken over in Neha"
+            );
+            return None;
+        }
         if current.kind == ChannelKind::Weixin && current.last_context_token.trim().is_empty() {
             tracing::warn!(
                 target: "neha::channel",
@@ -315,6 +331,19 @@ async fn deliver_finished_result(
         if origin.is_none() && target_bot != Some(run.bot) {
             continue;
         }
+        if origin == Some(connection.id)
+            && server.presence.is_run_ui_interacted(data.run)
+            && server.presence.viewing(run.acting, run.chat)
+        {
+            tracing::debug!(
+                target: "neha::channel",
+                event = "channel.delivery_skipped",
+                notice = "result",
+                reason = "ui_taken_over",
+                "a channel-started Run was taken over in Neha"
+            );
+            continue;
+        }
         let window_open = connection.proactive_window_open(now_micros());
         let decision = delivery_decision(DeliveryInput {
             origin: origin == Some(connection.id),
@@ -418,6 +447,7 @@ async fn deliver_finished_result(
         };
         let delivery = ResultDelivery {
             origin,
+            run: data.run,
             acting: run.acting,
             bot: run.bot,
             chat: run.chat,

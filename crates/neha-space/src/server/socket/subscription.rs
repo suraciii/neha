@@ -2186,6 +2186,7 @@ mod tests {
 
             automation: None,
             app_context: Vec::new(),
+            source_channel: None,
         });
         let routing = fixture_routing(&fixture);
         let state = neha_record::state::SharedState::from_state(fixture.state.hot().clone());

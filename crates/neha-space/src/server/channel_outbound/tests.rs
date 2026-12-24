@@ -721,6 +721,7 @@ fn run_card_scan_captures_unattached_app_card_and_intermediate_files() {
         compacted_summary: None,
         run_summary: None,
         automation: None,
+        source_channel: None,
     };
     let app_card_msg = MessageView {
         id: Id::new(),
@@ -755,6 +756,7 @@ fn run_card_scan_captures_unattached_app_card_and_intermediate_files() {
         compacted_summary: None,
         run_summary: None,
         automation: None,
+        source_channel: None,
     };
 
     let mut scan = media::RunCardScan::default();
@@ -2336,6 +2338,7 @@ fn only_a_page_card_yields_a_page_reference() {
         compacted_summary: None,
         run_summary: None,
         automation: None,
+        source_channel: None,
     };
     assert_eq!(
         page_card_reference(&message(
@@ -2453,6 +2456,7 @@ fn an_invitation_link_is_sent_once_and_formats_without_extra_fields() {
     let invitation = Id::new();
     let mut delivery = ResultDelivery {
         origin: None,
+        run: Id::new(),
         acting: Id::new(),
         bot: Id::new(),
         chat: Id::new(),
@@ -2688,6 +2692,7 @@ fn finished_run_cards_collects_view_cards_in_order_for_plain_text_delivery() {
         compacted_summary: None,
         run_summary: None,
         automation: None,
+        source_channel: None,
     };
     let messages = vec![
         msg(1, other_run, make_card("Other Run", "skip")),

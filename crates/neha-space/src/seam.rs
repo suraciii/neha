@@ -64,6 +64,10 @@ pub struct Session {
     pub last_seen: i64,
     /// The credential that admitted this Session.
     pub credential_source: Option<DelegatedCredentialSource>,
+    /// The external chat channel that authenticated this Session, when one
+    /// did. A browser, desktop, CLI, or voice Session leaves it `None`; only
+    /// the channel inbound path sets it, from the connection's kind.
+    pub channel_kind: Option<neha::record::MessageSourceChannel>,
 }
 
 /// A token's Account and the Session it belongs to.

@@ -7186,6 +7186,7 @@ mod read_details {
                 created_at: 0,
                 last_seen: 0,
                 credential_source: None,
+                channel_kind: None,
             };
             super::super::super::execute(
                 &self.space.context(),
@@ -10637,6 +10638,7 @@ async fn non_owner_acting_user_cannot_accept_take_control_but_can_decline_not_no
         created_at: 0,
         last_seen: 0,
         credential_source: None,
+        channel_kind: None,
     };
 
     // Non-owner Acting User cannot accept Take control (cannot view/claim/release the Screen).

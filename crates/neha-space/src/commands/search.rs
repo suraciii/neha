@@ -910,6 +910,7 @@ mod tests {
             compacted_summary: None,
             run_summary: None,
             automation: None,
+            source_channel: None,
         };
         let searchable = neha_record::state::chats::searchable_message_text(&message);
         let snippet = search_snippet(&searchable, "eu-west-1").expect("matches card detail");

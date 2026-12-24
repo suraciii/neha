@@ -27,6 +27,16 @@
     color: var(--ink-3);
   }
 
+  .channels-section__notice--quiet {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    margin: var(--sp-4) 0 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.5;
+  }
+
   /* What leaves Neha for a channel is its own group under the connection rows. */
 
   .channels-section .settings-group {

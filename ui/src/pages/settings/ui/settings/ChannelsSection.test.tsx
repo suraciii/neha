@@ -914,3 +914,50 @@ describe("the WeChat channel section", () => {
     );
   });
 });
+
+describe("the both-Smart quiet notice", () => {
+  const notice =
+    "Smart sync is on for both WeChat and Telegram; proactive notices are sent to both while you are away.";
+
+  it("appears when both connected channels follow Smart sync", async () => {
+    vi.spyOn(api, "channels").mockResolvedValue({
+      enabled: true,
+      enabled_kinds: ["weixin", "telegram"],
+      channels: [
+        connected({ kind: "weixin" }),
+        connected({ kind: "telegram", external_bot_username: "neha_helper_bot" }),
+      ],
+    });
+    const view = renderSection();
+    await waitFor(() => expect(view.getByText(notice)).toBeTruthy());
+  });
+
+  it("stays hidden when only one channel is connected", async () => {
+    vi.spyOn(api, "channels").mockResolvedValue({
+      enabled: true,
+      enabled_kinds: ["weixin", "telegram"],
+      channels: [connected({ kind: "weixin" })],
+    });
+    const view = renderSection();
+    await waitFor(() => expect(view.getByText("WeChat (ClawBot)")).toBeTruthy());
+    expect(view.queryByText(notice)).toBeNull();
+  });
+
+  it("stays hidden when either connected channel is channel-only", async () => {
+    vi.spyOn(api, "channels").mockResolvedValue({
+      enabled: true,
+      enabled_kinds: ["weixin", "telegram"],
+      channels: [
+        connected({ kind: "weixin" }),
+        connected({
+          kind: "telegram",
+          sync_mode: "channel_only",
+          external_bot_username: "neha_helper_bot",
+        }),
+      ],
+    });
+    const view = renderSection();
+    await waitFor(() => expect(view.getByText("Telegram (@neha_helper_bot)")).toBeTruthy());
+    expect(view.queryByText(notice)).toBeNull();
+  });
+});

@@ -64,6 +64,7 @@ pub struct MessageDraft {
     app_context: Vec<neha::record::AppContextEntry>,
     handoff: Option<Handoff>,
     automation: Option<AutomationRef>,
+    source_channel: Option<neha::record::MessageSourceChannel>,
     shape: Shape,
 }
 
@@ -322,6 +323,21 @@ impl MessageDraft {
         self
     }
 
+    /// Names the external chat channel that delivered this User Message.
+    ///
+    /// Only a User Message a channel delivered carries one, and the caller
+    /// reads it from the authenticated connection rather than from input. A
+    /// `None` writes neither the key nor a newer version, so an N-1 reader
+    /// still decodes the event during a mixed-version rollout.
+    pub fn with_source_channel(
+        mut self,
+        source: Option<neha::record::MessageSourceChannel>,
+    ) -> Self {
+        self.source_channel = source;
+
+        self
+    }
+
     /// Records the Message.
     pub fn into_draft(self) -> EventDraft {
         let files = neha::record::canonical_message_files(self.file, &self.files);
@@ -394,6 +410,10 @@ impl MessageDraft {
             // reads it; only a Message carrying several Files needs version 5.
             data["file"] = json!(file);
         }
+        if let Some(source) = self.source_channel {
+            data["source_channel"] = json!(source);
+            version = 6;
+        }
         let draft = EventDraft::new(EventKind::MessageAdded, self.author, data).at_version(version);
         match self.acting {
             Some(acting) => draft.acting(acting),
@@ -426,6 +446,7 @@ impl MessageDraft {
             app_context: Vec::new(),
             handoff: None,
             automation: None,
+            source_channel: None,
             shape,
         }
     }
@@ -491,6 +512,7 @@ mod tests {
                 handoff: None,
                 automation: None,
                 app_context: Vec::new(),
+                source_channel: None,
             }
         );
     }

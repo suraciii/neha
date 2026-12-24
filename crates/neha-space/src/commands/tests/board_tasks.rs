@@ -142,6 +142,7 @@ impl TaskSpace {
             created_at: 0,
             last_seen: 0,
             credential_source: None,
+            channel_kind: None,
         };
         crate::commands::execute(
             &self.space.context(),
@@ -930,6 +931,7 @@ async fn archiving_a_board_schedules_queued_bots_other_ready_boards() {
         created_at: 0,
         last_seen: 0,
         credential_source: None,
+        channel_kind: None,
     };
     let outcome = crate::commands::execute(
         &scope.space.context(),

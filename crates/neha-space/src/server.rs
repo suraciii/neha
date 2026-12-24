@@ -1197,6 +1197,7 @@ pub mod test_support {
             created_at: 0,
             last_seen: 0,
             credential_source: None,
+            channel_kind: None,
         };
         crate::commands::execute(
             &server.command_context(),

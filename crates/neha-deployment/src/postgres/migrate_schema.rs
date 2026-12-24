@@ -16,7 +16,7 @@ use neha_record_sql::postgres::schema::{
     preserve_finalized_event_delete_guard_for, quote_pg_identifier, release_schema_session_lock,
     space_tables_present, table_exists, v63_schema_present, v64_schema_present, v65_schema_present,
     v66_schema_present, v67_schema_present, v68_schema_present, v69_schema_present,
-    v70_schema_present, v71_schema_present, validate_runtime_role,
+    v70_schema_present, v71_schema_present, v72_schema_present, validate_runtime_role,
 };
 use neha_record_sql::schema::{SCHEMA_VERSION, SchemaError, schema_build_label};
 use sqlx::Connection as _;
@@ -737,6 +737,7 @@ async fn verify_contract_objects_present(
         || !v69_schema_present(connection).await?
         || !v70_schema_present(connection).await?
         || !v71_schema_present(connection).await?
+        || !v72_schema_present(connection).await?
         || !clean_space_indexes_valid(connection).await?
         || !host_v15_schema_present(connection).await?
         || !host_v16_schema_present(connection).await?
@@ -745,7 +746,7 @@ async fn verify_contract_objects_present(
         || !host_v19_schema_present(connection).await?
     {
         return Err(PostgresError::Config(
-            "contract requires Space rollout objects (schema 63/64/65/66/67/68/69/70/71 objects and valid clean indexes) and Host schema 15/16/17/18/19 objects; run migrate-schema --expand first"
+            "contract requires Space rollout objects (schema 63/64/65/66/67/68/69/70/71/72 objects and valid clean indexes) and Host schema 15/16/17/18/19 objects; run migrate-schema --expand first"
                 .to_owned(),
         ));
     }

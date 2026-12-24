@@ -2580,6 +2580,7 @@ mod tests {
             created_at: 0,
             last_seen: 0,
             credential_source: Some(crate::identity::DelegatedCredentialSource::HostSession),
+            channel_kind: None,
         };
 
         // The high-frequency pointer path reuses one positive authority answer

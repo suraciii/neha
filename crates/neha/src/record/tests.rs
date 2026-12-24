@@ -877,6 +877,7 @@ fn a_handoff_stops_at_the_hard_ceiling() {
             path,
             command: Id::new(),
         }),
+        source_channel: None,
     };
     assert!(message.validate().is_ok());
     let mut beyond = message;
@@ -910,6 +911,7 @@ fn a_handoff_may_return_to_a_bot_on_its_path() {
             path: vec![source, peer, source],
             command: Id::new(),
         }),
+        source_channel: None,
     };
     assert!(message.validate().is_ok());
 }
@@ -2168,6 +2170,7 @@ fn a_message_file_list_is_bounded_deduplicated_and_names_its_first_file() {
         app_context: Vec::new(),
         handoff: None,
         automation: None,
+        source_channel: None,
     };
     assert!(message(Some(file), vec![file, other]).validate().is_ok());
     assert!(message(None, vec![file, other]).validate().is_ok());

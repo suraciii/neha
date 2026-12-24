@@ -39,6 +39,7 @@ fn message_view(id: Id, chat: Id, thread: Option<Id>, seq: Seq, text: &str) -> M
         compacted_summary: None,
         run_summary: None,
         automation: None,
+        source_channel: None,
     }
 }
 

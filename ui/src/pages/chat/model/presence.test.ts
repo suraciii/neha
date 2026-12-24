@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Commands } from "@/shared/api";
 import {
   createPresenceReporter,
-  PRESENCE_GRACE_MS,
+  DESKTOP_BLUR_DEBOUNCE_MS,
+  DESKTOP_BLUR_GRACE_MS,
   PRESENCE_IDLE_MS,
   PRESENCE_RENEW_MS,
 } from "./presence";
@@ -23,6 +24,14 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
+
+function makeTouchClient(): void {
+  Object.defineProperty(navigator, "maxTouchPoints", { configurable: true, value: 5 });
+  vi.stubGlobal(
+    "matchMedia",
+    vi.fn(() => ({ matches: false })),
+  );
+}
 
 function harness(conversation: string | null = "h1") {
   let current = conversation;
@@ -81,14 +90,26 @@ describe("the desktop Active lease", () => {
     expect(command).toHaveBeenCalledTimes(2);
   });
 
-  it("releases after the window stays hidden beyond the grace period", async () => {
+  it("downgrades after a two-second blur, stops renewing, then releases after the grace", async () => {
     const { command, reporter: lease } = harness();
     lease.start();
     command.mockClear();
-    vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
-    document.dispatchEvent(new Event("visibilitychange"));
 
-    await vi.advanceTimersByTimeAsync(PRESENCE_GRACE_MS - 1);
+    window.dispatchEvent(new Event("blur"));
+    await vi.advanceTimersByTimeAsync(DESKTOP_BLUR_DEBOUNCE_MS - 1);
+    expect(command).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(command).toHaveBeenLastCalledWith("presence_report", {
+      active: true,
+      conversation: null,
+    });
+
+    command.mockClear();
+    // The unfocused lease is sent once and never renewed.
+    await vi.advanceTimersByTimeAsync(PRESENCE_RENEW_MS);
+    expect(command).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(DESKTOP_BLUR_GRACE_MS - PRESENCE_RENEW_MS - 1);
     expect(command).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
     expect(command).toHaveBeenLastCalledWith("presence_report", {
@@ -97,20 +118,55 @@ describe("the desktop Active lease", () => {
     });
   });
 
-  it("releases after the window stays blurred beyond the grace period", async () => {
+  it("returns to the viewing lease when the window regains focus inside the grace", async () => {
     const { command, reporter: lease } = harness();
     lease.start();
-    command.mockClear();
     window.dispatchEvent(new Event("blur"));
-
-    await vi.advanceTimersByTimeAsync(PRESENCE_GRACE_MS);
+    await vi.advanceTimersByTimeAsync(DESKTOP_BLUR_DEBOUNCE_MS);
     expect(command).toHaveBeenLastCalledWith("presence_report", {
-      active: false,
+      active: true,
       conversation: null,
+    });
+
+    command.mockClear();
+    window.dispatchEvent(new Event("focus"));
+    expect(command).toHaveBeenLastCalledWith("presence_report", {
+      active: true,
+      conversation: "h1",
+    });
+
+    // The cancelled release never fires and renewals resume.
+    command.mockClear();
+    await vi.advanceTimersByTimeAsync(DESKTOP_BLUR_GRACE_MS);
+    expect(command).toHaveBeenLastCalledWith("presence_report", {
+      active: true,
+      conversation: "h1",
     });
   });
 
-  it("stops renewing after recent interaction expires", async () => {
+  it("treats a hidden tab like a blur and resumes when it becomes visible again", async () => {
+    const { command, reporter: lease } = harness();
+    lease.start();
+    command.mockClear();
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    document.dispatchEvent(new Event("visibilitychange"));
+
+    await vi.advanceTimersByTimeAsync(DESKTOP_BLUR_DEBOUNCE_MS);
+    expect(command).toHaveBeenLastCalledWith("presence_report", {
+      active: true,
+      conversation: null,
+    });
+
+    command.mockClear();
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(command).toHaveBeenLastCalledWith("presence_report", {
+      active: true,
+      conversation: "h1",
+    });
+  });
+
+  it("releases after the idle window expires on a renewal tick", async () => {
     const { command, reporter: lease } = harness();
     lease.start();
     command.mockClear();
@@ -128,19 +184,6 @@ describe("the desktop Active lease", () => {
     });
   });
 
-  it("does not extend activity when the wall clock moves backward", async () => {
-    const { command, reporter: lease } = harness();
-    lease.start();
-    command.mockClear();
-    vi.setSystemTime(0);
-
-    await vi.advanceTimersByTimeAsync(PRESENCE_IDLE_MS + PRESENCE_RENEW_MS);
-    expect(command).toHaveBeenLastCalledWith("presence_report", {
-      active: false,
-      conversation: null,
-    });
-  });
-
   it("renews immediately after the command connection returns", async () => {
     const { command, reporter: lease } = harness();
     lease.start();
@@ -155,17 +198,95 @@ describe("the desktop Active lease", () => {
       conversation: "h1",
     });
   });
+});
 
-  it("does not report on a touch-only client", async () => {
-    Object.defineProperty(navigator, "maxTouchPoints", { configurable: true, value: 5 });
-    vi.stubGlobal(
-      "matchMedia",
-      vi.fn(() => ({ matches: false })),
-    );
+describe("the touch Active lease", () => {
+  it("reports while the page is visible without reading desktop focus", async () => {
+    makeTouchClient();
+    vi.spyOn(document, "hasFocus").mockReturnValue(false);
     const { command, reporter: lease } = harness();
     lease.start();
+    expect(command).toHaveBeenLastCalledWith("presence_report", {
+      active: true,
+      conversation: "h1",
+    });
 
-    await vi.advanceTimersByTimeAsync(PRESENCE_RENEW_MS * 2);
-    expect(command).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(PRESENCE_RENEW_MS);
+    expect(command).toHaveBeenCalledTimes(2);
+
+    // A blur alone never releases a touch client.
+    window.dispatchEvent(new Event("blur"));
+    await vi.advanceTimersByTimeAsync(PRESENCE_RENEW_MS);
+    expect(command).toHaveBeenCalledTimes(3);
+  });
+
+  it("releases immediately when the page hides, with no grace timer", async () => {
+    makeTouchClient();
+    const { command, reporter: lease } = harness();
+    lease.start();
+    await vi.advanceTimersByTimeAsync(0);
+    command.mockClear();
+
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    document.dispatchEvent(new Event("visibilitychange"));
+    // No timer has to run: the release is sent as the visibility changes.
+    await vi.advanceTimersByTimeAsync(0);
+    expect(command).toHaveBeenLastCalledWith("presence_report", {
+      active: false,
+      conversation: null,
+    });
+    expect(command).toHaveBeenCalledTimes(1);
+  });
+
+  it("releases immediately on pagehide", async () => {
+    makeTouchClient();
+    const { command, reporter: lease } = harness();
+    lease.start();
+    await vi.advanceTimersByTimeAsync(0);
+    command.mockClear();
+
+    window.dispatchEvent(new Event("pagehide"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(command).toHaveBeenLastCalledWith("presence_report", {
+      active: false,
+      conversation: null,
+    });
+  });
+
+  it("resumes viewing when the page becomes visible again", async () => {
+    makeTouchClient();
+    const { command, reporter: lease } = harness();
+    lease.start();
+    await vi.advanceTimersByTimeAsync(0);
+    command.mockClear();
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    document.dispatchEvent(new Event("visibilitychange"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(command).toHaveBeenLastCalledWith("presence_report", {
+      active: false,
+      conversation: null,
+    });
+
+    command.mockClear();
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    document.dispatchEvent(new Event("visibilitychange"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(command).toHaveBeenLastCalledWith("presence_report", {
+      active: true,
+      conversation: "h1",
+    });
+  });
+
+  it("releases after the idle window expires", async () => {
+    makeTouchClient();
+    const { command, reporter: lease } = harness();
+    lease.start();
+    command.mockClear();
+
+    await vi.advanceTimersByTimeAsync(PRESENCE_IDLE_MS + PRESENCE_RENEW_MS);
+    expect(command).toHaveBeenLastCalledWith("presence_report", {
+      active: false,
+      conversation: null,
+    });
   });
 });

@@ -771,3 +771,70 @@ describe("Message timeline queue-exhausted failure", () => {
     ).toBe(failure);
   });
 });
+
+function userMessage(id: string, text: string, extra: Partial<Message> = {}): Message {
+  return {
+    id,
+    chat: "h1",
+    author: { kind: "user", id: "u1" },
+    acting: null,
+    text,
+    at: "2026-01-01T09:00:00.000Z",
+    seq: id,
+    run: null,
+    file: null,
+    ...extra,
+  } as Message;
+}
+
+describe("Message timeline external channel attribution", () => {
+  const markerOf = (container: HTMLElement, id: string) =>
+    container.querySelector<HTMLElement>(`article[data-message="${id}"] .chat__source-channel`);
+
+  it("marks the User's own WeChat text bubble with a quiet channel icon", async () => {
+    const view = renderTimeline({
+      messages: [userMessage("m1", "hello", { source_channel: "weixin" })],
+    });
+    await waitFor(() => expect(markerOf(view.container, "m1")).toBeTruthy());
+    const marker = markerOf(view.container, "m1")!;
+    expect(marker.getAttribute("aria-label")).toBe("Sent from WeChat");
+    expect(marker.getAttribute("title")).toBe("Sent from WeChat");
+    expect(marker.querySelector("use")?.getAttribute("href")).toBe("/sprite.svg#i-channel-weixin");
+    expect(marker.querySelector("svg")?.classList.contains("icon")).toBe(true);
+  });
+
+  it("marks the User's own Telegram attachment-only Message", async () => {
+    const view = renderTimeline({
+      messages: [
+        userMessage("m2", "", {
+          source_channel: "telegram",
+          file: "f1",
+          files: ["f1"],
+        }),
+      ],
+    });
+    await waitFor(() => expect(markerOf(view.container, "m2")).toBeTruthy());
+    const marker = markerOf(view.container, "m2")!;
+    expect(marker.getAttribute("aria-label")).toBe("Sent from Telegram");
+    expect(marker.querySelector("use")?.getAttribute("href")).toBe(
+      "/sprite.svg#i-channel-telegram",
+    );
+  });
+
+  it("leaves native User, Bot, and another Member's Messages unmarked", async () => {
+    const view = renderTimeline({
+      messages: [
+        userMessage("m-native", "typed in Neha"),
+        userMessage("m-other", "from another Member", {
+          author: { kind: "user", id: "u2" },
+          source_channel: "weixin",
+        }),
+        botMessage("m-bot", "Bot reply", "r1"),
+      ],
+    });
+    await waitFor(() =>
+      expect(view.container.querySelectorAll("article[data-message]")).toHaveLength(3),
+    );
+    expect(view.container.querySelectorAll(".chat__source-channel")).toHaveLength(0);
+  });
+});

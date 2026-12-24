@@ -2130,7 +2130,23 @@ handoff?: Handoff | null,
  * The Automation that produced this Message, when one did. It is written
  * once, so the attribution outlives the Automation.
  */
-automation?: AutomationRef | null, };
+automation?: AutomationRef | null,
+/**
+ * The external chat channel that delivered this User Message, when one
+ * did. It is decided by the server from the authenticated channel
+ * connection, never from client input, and Bot Messages never carry it.
+ */
+source_channel?: MessageSourceChannel | null, };
+
+/**
+ * The external chat channel that delivered a User Message into the Space.
+ *
+ * The value names the platform kind only: no external account identifier,
+ * Bot token, connection identifier, or protocol detail is ever recorded, so
+ * the attribution outlives the connection and any later cleanup of the
+ * channel tables.
+ */
+export type MessageSourceChannel = "weixin" | "telegram";
 
 /**
  * One Model a Provider offers.

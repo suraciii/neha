@@ -1813,6 +1813,19 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             );
             const isOwnUser = () =>
               message.author.kind === "user" && message.author.id === props.account.id;
+            // Only the User's own User Message from an external chat channel is
+            // marked: a Bot reply and a native client Message carry no origin.
+            const sourceChannel = () =>
+              isOwnUser() && !isBot() ? message.source_channel : undefined;
+            const sourceChannelLabel = () => {
+              const channel = sourceChannel();
+              if (!channel) return undefined;
+              return channel === "weixin"
+                ? t("chat.message.source.weixin")
+                : t("chat.message.source.telegram");
+            };
+            const sourceChannelIcon = () =>
+              sourceChannel() === "weixin" ? "channel-weixin" : "channel-telegram";
             const source = createMemo(
               () =>
                 singleChat() &&
@@ -2141,6 +2154,16 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                               </span>
                             </div>
                           </Show>
+                          <Show when={hasBubble() && sourceChannel()}>
+                            <span
+                              class="chat__source-channel"
+                              role="img"
+                              title={sourceChannelLabel()}
+                              aria-label={sourceChannelLabel()}
+                            >
+                              <Icon name={sourceChannelIcon()} size="sm" />
+                            </span>
+                          </Show>
                           <Show when={hasBubble()}>
                             {/* biome-ignore lint/a11y/noStaticElementInteractions: the bubble is the right-click target; every action also has a visible button inside the same Message, and the keyboard shortcut only fires when the bubble itself holds focus. */}
                             <div
@@ -2212,16 +2235,31 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                         )}
                       </For>
                       <Show when={messageFiles(message).length > 0}>
-                        <MessageFiles
-                          ids={messageFiles(message)}
-                          files={props.files}
-                          enhanced={!props.group}
-                          messageId={message.id}
-                          chatId={props.conversationId}
-                          fold={foldController()}
-                          documentGroups={documentGroups().byMessage.get(message.id)}
-                          playback={props.playback}
-                        />
+                        <div
+                          class="chat__files-row"
+                          data-source={!hasBubble() && sourceChannel() ? "true" : undefined}
+                        >
+                          <Show when={!hasBubble() && sourceChannel()}>
+                            <span
+                              class="chat__source-channel"
+                              role="img"
+                              title={sourceChannelLabel()}
+                              aria-label={sourceChannelLabel()}
+                            >
+                              <Icon name={sourceChannelIcon()} size="sm" />
+                            </span>
+                          </Show>
+                          <MessageFiles
+                            ids={messageFiles(message)}
+                            files={props.files}
+                            enhanced={!props.group}
+                            messageId={message.id}
+                            chatId={props.conversationId}
+                            fold={foldController()}
+                            documentGroups={documentGroups().byMessage.get(message.id)}
+                            playback={props.playback}
+                          />
+                        </div>
                       </Show>
                       {/* A Message shows its Card beside its text; neither is
                         nested in the other. A Question Card is the exception:

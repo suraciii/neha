@@ -1799,6 +1799,7 @@ async fn execute_test_command(
         created_at: 0,
         last_seen: 0,
         credential_source: None,
+        channel_kind: None,
     };
     neha_space::commands::execute(
         &neha_space::server::test_support::command_context(server),

@@ -19,6 +19,14 @@ use neha::id::Id;
 /// How long a connection collects blocking cards before sending them.
 pub(crate) const WAITING_BATCH_WINDOW_US: i64 = 4 * 1_000_000;
 
+/// How long a waiting card stays in the Neha client before a Smart-sync
+/// channel escalates it to the phone.
+///
+/// While the User has any fresh Active lease elsewhere (another Conversation,
+/// or a desktop that just lost focus) the card waits here first, so a glance
+/// at the UI is enough to handle it without the phone buzzing.
+pub(crate) const WAITING_ESCALATION_WINDOW_US: i64 = 60 * 1_000_000;
+
 /// The blocking-card window for this process.
 ///
 /// Production always uses [`WAITING_BATCH_WINDOW_US`]. A test process may
@@ -59,20 +67,31 @@ struct WaitingWindow<T> {
     entries: Vec<(Id, T)>,
 }
 
-/// Per-connection four-second windows for blocking Approval/Question cards.
+/// Per-connection waiting windows for blocking Approval/Question cards.
+///
+/// The ordinary batch holds the four-second merge window; the outbound loop
+/// keeps a second instance with [`WAITING_ESCALATION_WINDOW_US`] so escalated
+/// cards never slow the ordinary flush.
 pub(crate) struct WaitingBatch<T> {
     windows: BTreeMap<Id, WaitingWindow<T>>,
+    window_us: i64,
 }
 
 impl<T> Default for WaitingBatch<T> {
     fn default() -> Self {
-        Self {
-            windows: BTreeMap::new(),
-        }
+        Self::new(waiting_batch_window_us())
     }
 }
 
 impl<T> WaitingBatch<T> {
+    /// Creates a batch whose windows close after `window_us` microseconds.
+    pub(crate) fn new(window_us: i64) -> Self {
+        Self {
+            windows: BTreeMap::new(),
+            window_us,
+        }
+    }
+
     /// Adds one card to a connection's current window, ignoring a repeat of
     /// the same card key inside that window.
     pub(crate) fn push(&mut self, connection: Id, key: Id, value: T, now: i64) {
@@ -93,7 +112,7 @@ impl<T> WaitingBatch<T> {
     /// The caller flushes each returned connection once; a window with one card
     /// is still returned so a lone card leaves at the end of the window.
     pub(crate) fn due(&mut self, now: i64) -> Vec<(Id, Vec<T>)> {
-        let window_us = waiting_batch_window_us();
+        let window_us = self.window_us;
         let due: Vec<Id> = self
             .windows
             .iter()
@@ -128,6 +147,56 @@ impl<T> WaitingBatch<T> {
                 })
             })
             .collect()
+    }
+
+    /// Drains every open window at shutdown: a window whose deadline has
+    /// passed flushes whole, while a still-open window flushes only the
+    /// entries `keep` names.
+    ///
+    /// The escalation batch uses this so a Space stopping never pushes a card
+    /// the User is still looking at in Neha; the card stays pending in the
+    /// record and the next process can still deliver it if the User leaves.
+    pub(crate) fn drain_due_or(&mut self, now: i64, keep: impl Fn(&T) -> bool) -> Vec<(Id, Vec<T>)>
+    where
+        T: Clone,
+    {
+        let window_us = self.window_us;
+        let mut drained = Vec::new();
+        let connections: Vec<Id> = self.windows.keys().copied().collect();
+        for connection in connections {
+            let Some(window) = self.windows.get_mut(&connection) else {
+                continue;
+            };
+            if now.saturating_sub(window.opened_at) >= window_us {
+                let window = self.windows.remove(&connection).expect("window is present");
+                drained.push((
+                    connection,
+                    window.entries.into_iter().map(|(_, value)| value).collect(),
+                ));
+                continue;
+            }
+            let selected: Vec<T> = window
+                .entries
+                .iter()
+                .filter(|(_, value)| keep(value))
+                .map(|(_, value)| value.clone())
+                .collect();
+            if selected.is_empty() {
+                continue;
+            }
+            let keep_keys: Vec<Id> = window
+                .entries
+                .iter()
+                .filter(|(_, value)| keep(value))
+                .map(|(key, _)| *key)
+                .collect();
+            window.entries.retain(|(key, _)| !keep_keys.contains(key));
+            if window.entries.is_empty() {
+                self.windows.remove(&connection);
+            }
+            drained.push((connection, selected));
+        }
+        drained
     }
 
     /// Returns the number of open windows, for tests.
