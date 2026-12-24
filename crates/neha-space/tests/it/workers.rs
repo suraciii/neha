@@ -6539,8 +6539,12 @@ async fn a_watch_reports_the_queue_then_the_busy_refusal() {
 
     let creates = Arc::new(AtomicUsize::new(0));
     let starts = Arc::new(AtomicUsize::new(0));
+    // Hold the 503 refusal until the viewer observes the "queued" phase so a
+    // fast retry cannot collapse both transitions before the watch polls.
+    let release_refusal = Arc::new(tokio::sync::Notify::new());
     let create_counter = Arc::clone(&creates);
     let start_counter = Arc::clone(&starts);
+    let start_release = Arc::clone(&release_refusal);
     let app = axum::Router::new()
         .route(
             "/v1/workers",
@@ -6559,18 +6563,20 @@ async fn a_watch_reports_the_queue_then_the_busy_refusal() {
             "/v1/workers/{computer}/start",
             axum::routing::post(move |axum::Json(_body): axum::Json<Value>| {
                 let starts = Arc::clone(&start_counter);
+                let release_refusal = Arc::clone(&start_release);
                 async move {
                     if starts.fetch_add(1, Ordering::SeqCst) == 0 {
                         (
                             axum::http::StatusCode::ACCEPTED,
                             axum::Json(json!({
                                 "status": "queued",
-                                "retry_after_ms": 200,
+                                "retry_after_ms": 50,
                                 "pressure": "full",
                                 "reason": "capacity_limit",
                             })),
                         )
                     } else {
+                        release_refusal.notified().await;
                         (
                             axum::http::StatusCode::SERVICE_UNAVAILABLE,
                             axum::Json(json!({
@@ -6636,6 +6642,7 @@ async fn a_watch_reports_the_queue_then_the_busy_refusal() {
             .expect("the watch announces the Supervisor queue stage"),
         "queued"
     );
+    release_refusal.notify_one();
     let told = tokio::time::timeout(Duration::from_secs(5), next_viewer_text(&mut viewer))
         .await
         .expect("the queue refusal ends the watch instead of waiting out the attach limit");
@@ -6658,10 +6665,6 @@ async fn a_watch_reports_the_queue_then_the_busy_refusal() {
 /// captures the refusal generation before it wakes the manager.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_watch_sees_a_queue_refusal_recorded_before_its_wait_begins() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    let starts = Arc::new(AtomicUsize::new(0));
-    let start_counter = Arc::clone(&starts);
     let app = axum::Router::new()
         .route(
             "/v1/workers",
@@ -6674,18 +6677,14 @@ async fn a_watch_sees_a_queue_refusal_recorded_before_its_wait_begins() {
         )
         .route(
             "/v1/workers/{computer}/start",
-            axum::routing::post(move || {
-                let starts = Arc::clone(&start_counter);
-                async move {
-                    starts.fetch_add(1, Ordering::SeqCst);
-                    (
-                        axum::http::StatusCode::SERVICE_UNAVAILABLE,
-                        axum::Json(json!({
-                            "code": "capacity_exhausted",
-                            "error": "hosted compute queue is full",
-                        })),
-                    )
-                }
+            axum::routing::post(|| async {
+                (
+                    axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                    axum::Json(json!({
+                        "code": "capacity_exhausted",
+                        "error": "hosted compute queue is full",
+                    })),
+                )
             }),
         )
         .route(
@@ -6741,9 +6740,7 @@ async fn a_watch_sees_a_queue_refusal_recorded_before_its_wait_begins() {
         .expect("the watch reached its attach wait");
     let worker = worker_manager(&running);
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    while starts.load(Ordering::SeqCst) == 0
-        || worker.phase(computer) != neha_space::workers::WorkerPhase::Asleep
-    {
+    while !worker.has_queue_rejected_for_test(computer) {
         assert!(
             tokio::time::Instant::now() < deadline,
             "the manager never recorded the queue refusal"

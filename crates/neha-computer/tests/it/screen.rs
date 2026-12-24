@@ -25,6 +25,20 @@ fn present(program: &str) -> bool {
         .is_ok_and(|output| output.status.success())
 }
 
+/// One OS-locked display-number reservation file, released on drop.
+struct DisplayReservation {
+    path: std::path::PathBuf,
+    _lock: std::fs::File,
+}
+
+impl Drop for DisplayReservation {
+    fn drop(&mut self) {
+        // Unlink while the flock is still held so a concurrent opener cannot
+        // lock this inode and race against our removal.
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
 /// A block of display numbers the host is not using, reserved for one test.
 ///
 /// A fixed number such as `:40` turns a test red on a machine that already
@@ -32,7 +46,7 @@ fn present(program: &str) -> bool {
 /// and private RFB socket are absent, and reserve them until the guard drops.
 struct TestDisplays {
     range: std::ops::RangeInclusive<u16>,
-    reservations: Vec<std::path::PathBuf>,
+    _reservations: Vec<DisplayReservation>,
 }
 
 impl TestDisplays {
@@ -44,7 +58,7 @@ impl TestDisplays {
             let mut available = true;
             for display in start..=end {
                 match reserve_display(display) {
-                    Some(path) => reservations.push(path),
+                    Some(reservation) => reservations.push(reservation),
                     None => {
                         available = false;
                         break;
@@ -54,12 +68,10 @@ impl TestDisplays {
             if available {
                 return Self {
                     range: start..=end,
-                    reservations,
+                    _reservations: reservations,
                 };
             }
-            for path in reservations {
-                let _ = std::fs::remove_file(path);
-            }
+            drop(reservations);
             let Some(next) = end.checked_add(1) else {
                 break;
             };
@@ -73,17 +85,11 @@ impl TestDisplays {
     }
 }
 
-impl Drop for TestDisplays {
-    fn drop(&mut self) {
-        for path in &self.reservations {
-            let _ = std::fs::remove_file(path);
-        }
-    }
-}
-
 /// Reserves one display number, or returns `None` when the host or another
 /// test already holds it.
-fn reserve_display(display: u16) -> Option<std::path::PathBuf> {
+fn reserve_display(display: u16) -> Option<DisplayReservation> {
+    use std::os::unix::fs::MetadataExt as _;
+
     if host_lock_held(display)
         || std::path::Path::new(&format!("/tmp/.X11-unix/X{display}")).exists()
         || std::path::Path::new(&format!("/tmp/neha-vnc-{display}.sock")).exists()
@@ -91,27 +97,22 @@ fn reserve_display(display: u16) -> Option<std::path::PathBuf> {
         return None;
     }
     let path = std::path::PathBuf::from(format!("/tmp/neha-test-display-{display}.lock"));
-    match std::fs::read_to_string(&path) {
-        Ok(contents) => match contents.trim().parse::<i32>() {
-            Ok(pid) if process_alive(pid) => return None,
-            Ok(_) => {
-                let _ = std::fs::remove_file(&path);
-            }
-            // A reservation file that exists but names no pid is another
-            // test writing it: treat it as held instead of stealing it.
-            Err(_) => return None,
-        },
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(_) => return None,
-    }
-    use std::io::Write as _;
-    let mut file = std::fs::OpenOptions::new()
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
         .write(true)
-        .create_new(true)
         .open(&path)
         .ok()?;
-    let _ = write!(file, "{}", std::process::id());
-    Some(path)
+    if file.try_lock().is_err() {
+        return None;
+    }
+    let file_meta = file.metadata().ok()?;
+    let path_meta = std::fs::metadata(&path).ok()?;
+    if file_meta.dev() != path_meta.dev() || file_meta.ino() != path_meta.ino() {
+        return None;
+    }
+    Some(DisplayReservation { path, _lock: file })
 }
 
 /// Whether a host `/tmp/.X*-lock` names a live server.
@@ -561,6 +562,7 @@ async fn local_control_verifies_the_receiving_x11_application() {
             }],
         )
         .expect("the helper receives a second press");
+    assert_eq!(written_line(&button_events, 3).await, "press");
     driver
         .pointer(Pointer::Move {
             x: u32::from(point.0),
@@ -585,7 +587,6 @@ async fn local_control_verifies_the_receiving_x11_application() {
             }],
         )
         .expect("the release returns to the helper that received the press");
-    assert_eq!(written_line(&button_events, 3).await, "press");
     assert_eq!(written_line(&button_events, 4).await, "release");
 
     // If the receiver disappears while its button is still down, cleanup keeps
@@ -1485,20 +1486,22 @@ fn client_window(connection: &x11rb::rust_connection::RustConnection, root: u32)
     use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _};
 
     let mut queue = vec![root];
-    for _ in 0..3 {
+    for _ in 0..4 {
         let mut next = Vec::new();
         for window in queue {
-            let tree = connection
+            let Some(tree) = connection
                 .query_tree(window)
-                .expect("the window tree is asked for")
-                .reply()
-                .expect("the window tree is read");
+                .ok()
+                .and_then(|cookie| cookie.reply().ok())
+            else {
+                continue;
+            };
             for child in tree.children {
                 let class = connection
                     .get_property(false, child, AtomEnum::WM_CLASS, AtomEnum::STRING, 0, 64)
-                    .expect("the window class is asked for")
-                    .reply();
-                if let Ok(class) = class
+                    .ok()
+                    .and_then(|cookie| cookie.reply().ok());
+                if let Some(class) = class
                     && String::from_utf8_lossy(&class.value).contains("XTerm")
                 {
                     return Some(child);
@@ -1658,11 +1661,11 @@ async fn await_ready(path: &Path) {
     panic!("the receiving client never started");
 }
 
-/// Waits for a client to write `count` lines and returns the last one.
+/// Waits for a client to write `count` newline-terminated lines and returns the last one.
 async fn written_line(path: &Path, count: usize) -> String {
     for _ in 0..400 {
         if let Ok(text) = std::fs::read_to_string(path)
-            && text.lines().count() >= count
+            && text.bytes().filter(|&byte| byte == b'\n').count() >= count
         {
             return text
                 .lines()
@@ -2443,6 +2446,17 @@ async fn chromium_receives_composed_text_and_horizontal_wheel_on_xvnc() {
         title, "Neha Chromium Input",
         "the readiness key is cleared before composed text"
     );
+    // The ASCII probe above travels over XTest, not IBus; wait until GTK's
+    // asynchronous IBus FocusIn reaches the private engine so composed text
+    // does not race and silently fall back to XTest keycode borrowing.
+    let focus_deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !desktops.input_method_focused_for_test("bot-1") {
+        assert!(
+            tokio::time::Instant::now() < focus_deadline,
+            "the private IBus engine did not observe Chromium focus"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
     let driver = ScreenDriver::open(&display).expect("the display opens for the lock key");
     driver.key_sym(0xff7f, true).expect("Num_Lock presses");
     driver.key_sym(0xff7f, false).expect("Num_Lock releases");
@@ -2967,8 +2981,8 @@ fn x11_button_receiver_helper() {
     while let Ok(event) = connection.wait_for_event() {
         match event {
             Event::ButtonPress(_) => {
-                writeln!(output, "press").expect("the helper press is written");
-                output.flush().expect("the helper press is flushed");
+                // Complete the grab before signaling the test so a subsequent
+                // pointer move or window destroy never races grab installation.
                 let status = connection
                     .grab_pointer(
                         false,
@@ -2984,18 +2998,78 @@ fn x11_button_receiver_helper() {
                     .reply()
                     .expect("the helper grab status is read");
                 assert_eq!(status.status, GrabStatus::SUCCESS);
+                writeln!(output, "press").expect("the helper press is written");
+                output.flush().expect("the helper press is flushed");
             }
             Event::ButtonRelease(_) => {
-                writeln!(output, "release").expect("the helper release is written");
-                output.flush().expect("the helper release is flushed");
+                // Confirm the X server processed UngrabPointer before
+                // signaling the test so its next grab probe never sees a
+                // stale grab.
                 connection
                     .ungrab_pointer(x11rb::CURRENT_TIME)
                     .expect("the helper grab is released")
                     .check()
                     .expect("the helper grab release is checked");
+                writeln!(output, "release").expect("the helper release is written");
+                output.flush().expect("the helper release is flushed");
             }
             _ => {}
         }
+    }
+}
+
+/// Waits until a killed child process (including every thread in its thread
+/// group) is waitable by `Child::try_wait`, without reaping it.
+#[cfg(all(target_os = "linux", feature = "daemon"))]
+#[allow(unsafe_code)]
+async fn wait_child_waitable(pid: u32) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        // SAFETY: `info` is a valid zeroed out-parameter; `WNOWAIT | WNOHANG`
+        // checks exit readiness without blocking or reaping the child.
+        let result = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                pid as libc::id_t,
+                &mut info,
+                libc::WEXITED | libc::WNOWAIT | libc::WNOHANG,
+            )
+        };
+        if result == 0 {
+            // SAFETY: `waitid` succeeded and populated `info` when a child is
+            // waitable; `si_pid()` is 0 when `WNOHANG` saw no waitable child.
+            if unsafe { info.si_pid() } != 0 {
+                return;
+            }
+        } else if std::io::Error::last_os_error().raw_os_error() == Some(libc::ECHILD) {
+            // If a wrapper launched Chromium as a grandchild instead of
+            // exec'ing it, wait until /proc shows it gone or a single-thread
+            // zombie.
+            let exited = match std::fs::read_to_string(format!("/proc/{pid}/status")) {
+                Ok(status) => {
+                    let zombie = status
+                        .lines()
+                        .find_map(|line| line.strip_prefix("State:\t"))
+                        .is_some_and(|state| state.starts_with('Z') || state.starts_with('X'));
+                    let threads = status
+                        .lines()
+                        .find_map(|line| line.strip_prefix("Threads:\t"))
+                        .and_then(|count| count.trim().parse::<u32>().ok());
+                    zombie && threads == Some(1)
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+                Err(_) => false,
+            };
+            if exited {
+                return;
+            }
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "killed browser {pid} never became waitable"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
 
@@ -3093,15 +3167,16 @@ async fn the_hosted_browser_uses_a_devtools_pipe_and_answers_browser_tools() {
     let browser = |command: ScreenCommand| {
         let desktops = &desktops;
         async move {
-            // Under heavy parallel test load Chromium's cold start can miss
-            // the product's 8s pipe-readiness budget once. Retry only that
-            // timeout once so this evidence test measures the browser path
-            // rather than scheduler starvation; every other error fails now.
-            for attempt in 0..2 {
+            // Under heavy parallel test load Chromium's cold start or repair
+            // can miss the product's 8s pipe-readiness budget several times.
+            // Retry only that timeout up to the Chromium startup budget so
+            // this evidence test measures the browser path rather than
+            // scheduler starvation; every other error fails now.
+            for attempt in 0..8 {
                 match ScreenBackend::perform(desktops, "bot-1", &command).await {
                     Ok(ScreenOutput::Text(text)) => return text,
                     Ok(other) => panic!("unexpected browser output: {other:?}"),
-                    Err(error) if attempt == 0 && error.contains("did not answer (timed out)") => {
+                    Err(error) if attempt < 7 && error.contains("did not answer (timed out)") => {
                         tokio::time::sleep(Duration::from_millis(250)).await;
                     }
                     Err(error) => panic!("browser command failed ({command:?}): {error}"),
@@ -3339,10 +3414,11 @@ async fn the_hosted_browser_uses_a_devtools_pipe_and_answers_browser_tools() {
         .status()
         .expect("kill runs");
     assert!(killed.success(), "the browser process was killed");
-    // The desktop owns the Child handle, so the exited browser may remain a
-    // zombie until repair reaps it with try_wait; give SIGKILL a moment to
-    // land instead of waiting for /proc to disappear.
-    tokio::time::sleep(Duration::from_millis(250)).await;
+    // The desktop owns the Child handle, so the killed multithreaded browser
+    // becomes waitable only once every thread in its thread group exits. Poll
+    // `waitid(WNOWAIT | WNOHANG)` so `try_wait` in `repair_programs` is
+    // guaranteed to reap it without leaving the child reaped early.
+    wait_child_waitable(cold_pid).await;
     let repaired = browser(ScreenCommand::BrowserNavigate { url: url.clone() }).await;
     assert!(
         repaired.contains("Status: loaded"),

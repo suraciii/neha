@@ -2359,7 +2359,11 @@ async fn a_pty_process_reads_input_and_stops_on_interrupt() {
                     bot_folder: None,
                     ensure_shared: false,
                     run: "run-1".to_owned(),
-                    command: "read line; echo got:$line; sleep 30".to_owned(),
+                    // Block inside a shell builtin `read` instead of spawning
+                    // `sleep 30`: on `dash`, Ctrl-C arriving in the fork-before-exec
+                    // window for `sleep` is caught by dash's WCE handler and wiped
+                    // by execve, leaving `sleep 30` alive until the test times out.
+                    command: "read line; echo got:$line; read hold".to_owned(),
                     pty: true,
                     working_dir: None,
                     cwd: None,

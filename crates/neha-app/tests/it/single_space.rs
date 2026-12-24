@@ -1072,7 +1072,10 @@ async fn deployment_doctor_and_setup_url_guide_lifecycle_and_reuse_token_across_
         .expect("second setup URL")
         .authority()
         .to_owned();
-    let client = reqwest::Client::new();
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .expect("loopback HTTP client builds");
     let setup_resp = client
         .post(format!("{second_address}/api/host/setup"))
         .header("host", &second_host)

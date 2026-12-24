@@ -2176,7 +2176,11 @@ async fn a_terminal_session_reads_input_and_stops_on_interrupt() {
             StartRequest {
                 bot: owner.bot,
                 run: owner.run,
-                command: "read line; echo got:$line; sleep 30",
+                // Block inside a shell builtin `read` instead of spawning
+                // `sleep 30`: on `dash`, Ctrl-C arriving in the fork-before-exec
+                // window for `sleep` is caught by dash's WCE handler and wiped
+                // by execve, leaving `sleep 30` alive.
+                command: "read line; echo got:$line; read hold",
                 cwd: None,
                 pty: true,
                 wait: Duration::from_millis(50),
@@ -2227,8 +2231,6 @@ async fn a_terminal_session_reads_input_and_stops_on_interrupt() {
         text.contains("got:hello"),
         "the terminal echoes the input: {text:?}"
     );
-    // Let the shell reach the command the interrupt is meant to stop.
-    tokio::time::sleep(Duration::from_millis(200)).await;
     manager
         .write(
             owner,

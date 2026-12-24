@@ -751,7 +751,9 @@ impl Desktops {
         if browser_exited.is_some() {
             // `try_wait` reaped the browser itself; its renderers and helpers
             // are still in its process group, which the group id still names.
-            kill_group(browser_pid);
+            // Wait briefly for the killed group to tear down before removing
+            // SingletonLock and launching the replacement on the same profile.
+            kill_group_and_wait(browser_pid, Duration::from_millis(500));
             let folder = self.root.join(bot);
             #[cfg(target_os = "linux")]
             let ibus_address = desktop
@@ -1160,6 +1162,25 @@ impl Desktops {
         }
     }
 
+    /// Whether this desktop's private input-method engine currently has focus.
+    ///
+    /// Integration tests wait for this after focusing Chromium so composed text
+    /// does not race GTK's asynchronous IBus `FocusIn` round-trip and silently
+    /// fall back to XTest keycode borrowing.
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn input_method_focused_for_test(&self, bot: &str) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            self.input_method(bot).is_some_and(|input| input.focused())
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = bot;
+            false
+        }
+    }
+
     /// Returns the X server's, the manager's, and the browser's process ids,
     /// for a test.
     #[cfg(test)]
@@ -1365,9 +1386,11 @@ impl Desktops {
                 guard.watch(&child);
                 // Do not let the browser map before the manager owns the
                 // display: such a window can stay unmapped forever.
-                let _ =
-                    crate::screen_driver::wait_for_window_manager(&display, Duration::from_secs(3))
-                        .await;
+                let _ = crate::screen_driver::wait_for_window_manager(
+                    &display,
+                    Duration::from_secs(10),
+                )
+                .await;
                 child
             }
             Err(error) => {
@@ -2264,6 +2287,32 @@ fn kill_group(pid: Option<u32>) {
     let _ = pid;
 }
 
+/// Kills a process group and waits briefly until every member exits so a
+/// replacement browser does not race dying helper processes on the same profile.
+#[allow(unsafe_code)]
+fn kill_group_and_wait(pid: Option<u32>, limit: Duration) {
+    kill_group(pid);
+    #[cfg(unix)]
+    if let Some(pgid) = pid
+        .and_then(|pid| i32::try_from(pid).ok())
+        .filter(|&pid| pid > 0)
+    {
+        let deadline = std::time::Instant::now() + limit;
+        loop {
+            // SAFETY: signal 0 only probes whether any process remains in the
+            // killed process group; it delivers no signal.
+            let gone = unsafe { libc::kill(-pgid, 0) != 0 }
+                && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
+            if gone || std::time::Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = limit;
+}
+
 #[allow(unsafe_code)]
 async fn end(mut children: Vec<Child>) {
     for child in &mut children {
@@ -2355,15 +2404,41 @@ pub(crate) mod tests {
     #[cfg(unix)]
     use neha::record::ScreenGeometry;
 
+    /// One OS-locked display-number reservation file, released on drop.
+    pub(crate) struct DisplayReservation {
+        path: std::path::PathBuf,
+        #[cfg(unix)]
+        _lock: std::fs::File,
+        #[cfg(not(unix))]
+        lock: Option<std::fs::File>,
+    }
+
+    #[cfg(unix)]
+    impl Drop for DisplayReservation {
+        fn drop(&mut self) {
+            // Unlink while holding the flock so a concurrent opener cannot
+            // lock this inode and race against our removal.
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+
+    #[cfg(not(unix))]
+    impl Drop for DisplayReservation {
+        fn drop(&mut self) {
+            drop(self.lock.take());
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+
     /// A block of display numbers the host is not using, reserved for one
     /// test until the guard is dropped.
     ///
     /// Two tests in parallel cannot pick the same number: each number is
-    /// reserved with a small file naming this process, which the next scan
-    /// treats as held. A number a live X server already owns is skipped.
+    /// reserved with an OS-locked file that the kernel releases automatically
+    /// if a process crashes. A number a live X server already owns is skipped.
     pub(crate) struct TestDisplays {
         range: std::ops::RangeInclusive<u16>,
-        reservations: Vec<std::path::PathBuf>,
+        _reservations: Vec<DisplayReservation>,
     }
 
     impl TestDisplays {
@@ -2375,7 +2450,7 @@ pub(crate) mod tests {
                 let mut available = true;
                 for display in start..=end {
                     match reserve_display(display) {
-                        Some(path) => reservations.push(path),
+                        Some(reservation) => reservations.push(reservation),
                         None => {
                             available = false;
                             break;
@@ -2385,12 +2460,10 @@ pub(crate) mod tests {
                 if available {
                     return Self {
                         range: start..=end,
-                        reservations,
+                        _reservations: reservations,
                     };
                 }
-                for path in reservations {
-                    let _ = std::fs::remove_file(path);
-                }
+                drop(reservations);
                 let Some(next) = end.checked_add(1) else {
                     break;
                 };
@@ -2404,17 +2477,9 @@ pub(crate) mod tests {
         }
     }
 
-    impl Drop for TestDisplays {
-        fn drop(&mut self) {
-            for path in &self.reservations {
-                let _ = std::fs::remove_file(path);
-            }
-        }
-    }
-
     /// Reserves one display number, or returns `None` when the host or another
     /// test already holds it.
-    fn reserve_display(display: u16) -> Option<std::path::PathBuf> {
+    fn reserve_display(display: u16) -> Option<DisplayReservation> {
         let files = super::display_files(display);
         if super::lock_is_held(&files.lock) || files.x11.exists() || files.vnc.exists() {
             return None;
@@ -2427,29 +2492,36 @@ pub(crate) mod tests {
     /// This is separate from the socket checks so a test that binds the RFB
     /// socket itself can claim the number before binding it; otherwise a
     /// concurrent `TestDisplays` block could pick the same display.
-    fn reserve_display_name(display: u16) -> Option<std::path::PathBuf> {
+    fn reserve_display_name(display: u16) -> Option<DisplayReservation> {
         let path = std::path::PathBuf::from(format!("/tmp/neha-test-display-{display}.lock"));
-        match std::fs::read_to_string(&path) {
-            Ok(contents) => match contents.trim().parse::<i32>() {
-                Ok(pid) if super::process_is_alive(pid) => return None,
-                Ok(_) => {
-                    let _ = std::fs::remove_file(&path);
-                }
-                // A reservation file that exists but names no pid is another
-                // test writing it: treat it as held instead of stealing it.
-                Err(_) => return None,
-            },
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(_) => return None,
-        }
-        use std::io::Write as _;
-        let mut file = std::fs::OpenOptions::new()
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
             .write(true)
-            .create_new(true)
             .open(&path)
             .ok()?;
-        let _ = write!(file, "{}", std::process::id());
-        Some(path)
+        if file.try_lock().is_err() {
+            return None;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+
+            let file_meta = file.metadata().ok()?;
+            let path_meta = std::fs::metadata(&path).ok()?;
+            if file_meta.dev() != path_meta.dev() || file_meta.ino() != path_meta.ino() {
+                return None;
+            }
+            Some(DisplayReservation { path, _lock: file })
+        }
+        #[cfg(not(unix))]
+        {
+            Some(DisplayReservation {
+                path,
+                lock: Some(file),
+            })
+        }
     }
 
     /// Pure `DesktopSettings` constructor with no filesystem side effects.
@@ -3006,12 +3078,11 @@ pub(crate) mod tests {
                     return ListeningDisplay {
                         address,
                         listener: Some(listener),
-                        reservation,
+                        _reservation: reservation,
                     };
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
                     if std::os::unix::net::UnixStream::connect(&address.vnc_socket).is_ok() {
-                        let _ = std::fs::remove_file(&reservation);
                         continue;
                     }
                     let _ = std::fs::remove_file(&address.vnc_socket);
@@ -3019,13 +3090,12 @@ pub(crate) mod tests {
                         return ListeningDisplay {
                             address,
                             listener: Some(listener),
-                            reservation,
+                            _reservation: reservation,
                         };
                     }
                 }
                 Err(_) => {}
             }
-            let _ = std::fs::remove_file(&reservation);
         }
         panic!("the host has no free display number to listen on");
     }
@@ -3036,7 +3106,7 @@ pub(crate) mod tests {
     struct ListeningDisplay {
         address: ScreenAddress,
         listener: Option<tokio::net::UnixListener>,
-        reservation: std::path::PathBuf,
+        _reservation: DisplayReservation,
     }
 
     #[cfg(unix)]
@@ -3044,7 +3114,6 @@ pub(crate) mod tests {
         fn drop(&mut self) {
             drop(self.listener.take());
             let _ = std::fs::remove_file(&self.address.vnc_socket);
-            let _ = std::fs::remove_file(&self.reservation);
         }
     }
 

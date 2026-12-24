@@ -4047,7 +4047,7 @@ async fn an_unattended_queued_bind_keeps_watcher_demand_kind() {
 }
 
 /// Leaving the queue gives the bind a fresh attach window from that moment.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn leaving_the_queue_gives_the_bind_a_full_attach_window() {
     let (worker, runs, state, links, computer, run) = hosted_bind_fixture();
     worker.set_link_table(Arc::downgrade(&links));
@@ -4079,20 +4079,24 @@ async fn leaving_the_queue_gives_the_bind_a_full_attach_window() {
                 .await
         }
     });
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
-    while !worker.has_run_demand(computer) {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "the bind never acquired demand"
-        );
-        tokio::time::sleep(Duration::from_millis(2)).await;
+    for _ in 0..32 {
+        if worker.has_run_demand(computer) {
+            break;
+        }
+        tokio::task::yield_now().await;
     }
+    assert!(
+        worker.has_run_demand(computer),
+        "the bind never acquired demand"
+    );
     // Past the ordinary attach window while still queued.
-    tokio::time::sleep(Duration::from_millis(150)).await;
+    tokio::time::advance(Duration::from_millis(150)).await;
+    tokio::task::yield_now().await;
     assert!(!call.is_finished());
     // The Supervisor admits the Worker: the attach window restarts here.
     worker.set_phase(computer, crate::workers::WorkerPhase::Starting);
-    tokio::time::sleep(Duration::from_millis(60)).await;
+    tokio::time::advance(Duration::from_millis(60)).await;
+    tokio::task::yield_now().await;
     assert!(
         !call.is_finished(),
         "the old attach deadline still ended the admitted bind"

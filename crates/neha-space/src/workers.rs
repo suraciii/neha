@@ -2089,6 +2089,15 @@ impl WorkerRuntime {
             .is_some_and(|at| now.saturating_duration_since(at) < QUEUE_REJECTED_PROMPT_TTL)
     }
 
+    /// Whether a Hosted Worker queue refusal is currently recorded for this
+    /// Computer.
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    #[must_use]
+    pub fn has_queue_rejected_for_test(&self, computer: Id) -> bool {
+        self.queue_rejected(computer).is_some()
+    }
+
     /// Returns a receiver that ticks whenever a Computer's queue refusal is
     /// recorded or cleared.
     pub(crate) fn queue_rejected_changes(&self) -> tokio::sync::watch::Receiver<u64> {

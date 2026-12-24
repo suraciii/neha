@@ -4637,7 +4637,10 @@ async fn a_queued_worker_renews_with_start_only_and_records_awake_at_started() {
                         let call = starts.fetch_add(1, Ordering::SeqCst);
                         start_bodies.lock().unwrap().push(body);
                         if call == 0 {
-                            queued_reply(20, "full", "capacity_limit")
+                            // Keep the retry window comfortably in the future while
+                            // asserting no premature poll; the test rewrites
+                            // `next_queue_poll` directly below to advance past it.
+                            queued_reply(5_000, "full", "capacity_limit")
                         } else {
                             let _ = computer;
                             started_reply(Some("normal"))
