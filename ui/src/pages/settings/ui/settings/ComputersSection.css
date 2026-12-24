@@ -31,27 +31,36 @@
     font-weight: 500;
   }
 
+  /* The device is the subject of its own page: a neutral machine drawing,
+     the name, then one meta line that answers "which machine, and can I use
+     it". The device menu sits in the corner the dialog's Close leaves alone. */
   .computer-device__head {
+    position: relative;
     display: grid;
-    grid-template-columns: auto minmax(0, 1fr) auto;
-    align-items: start;
-    gap: var(--sp-3);
+    justify-items: center;
+    gap: var(--sp-2);
     min-width: 0;
+    padding: var(--sp-4) 0 var(--sp-1);
+    text-align: center;
   }
 
   .computer-device__icon {
     display: grid;
     place-items: center;
-    width: 44px;
-    height: 44px;
-    border: 1px solid var(--line-soft);
-    border-radius: var(--r-lg);
-    background: var(--accent-wash);
+    width: 80px;
+    height: 64px;
     color: var(--ink-2);
+  }
+
+  .computer-device__icon .icon {
+    width: 56px;
+    height: 56px;
+    stroke-width: 1.4;
   }
 
   .computer-device__id {
     display: grid;
+    justify-items: center;
     gap: var(--sp-1);
     min-width: 0;
   }
@@ -60,6 +69,7 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
+    justify-content: center;
     column-gap: var(--sp-2);
     row-gap: 2px;
     min-width: 0;
@@ -116,7 +126,11 @@
   }
 
   .computer-device__meta {
-    display: block;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
     margin: 0;
     line-height: 1.45;
     overflow-wrap: anywhere;
@@ -127,8 +141,11 @@
   }
 
   .computer-device__actions {
+    position: absolute;
+    inset-block-start: 0;
+    inset-inline-end: 0;
     display: flex;
-    align-items: flex-start;
+    align-items: center;
     justify-content: flex-end;
   }
 
@@ -143,21 +160,6 @@
   .computer-bots {
     display: grid;
     min-width: 0;
-  }
-
-  .computer-bots__head {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    align-items: baseline;
-    gap: var(--sp-4);
-    padding-bottom: var(--sp-2);
-    border-bottom: 1px solid var(--line-soft);
-    color: var(--ink-3);
-    font-size: var(--text-sm);
-  }
-
-  .computer-bots__head--sub {
-    margin-top: var(--sp-4);
   }
 
   .computer-bots__empty {
@@ -243,11 +245,6 @@
     padding-top: var(--sp-1);
   }
 
-  .computer-bots__grant {
-    justify-self: start;
-    margin-top: var(--sp-3);
-  }
-
   .computer-grant {
     display: grid;
     gap: var(--sp-2);
@@ -271,7 +268,7 @@
   }
 
   .computer-device__permission-block {
-    border-top: 1px solid var(--line);
+    min-width: 0;
   }
 
   /* The Local Computer's execution policy: one choice per row, with the
@@ -301,21 +298,12 @@
     line-height: 1.45;
   }
 
-  /* A Local Computer's working directory: the same quiet section shape as the
-     execution policy above it. The path stays one readable line, and its edit
-     form reuses the shared folder field. */
+  /* A Local Computer's working directory lives inside the Advanced fold: the
+     path stays readable there, and its edit form reuses the shared folder
+     field with its own Cancel and Save. */
   .computer-working-dir {
     display: grid;
     gap: var(--sp-2);
-    min-width: 0;
-    padding-top: var(--sp-3);
-    border-top: 1px solid var(--line);
-  }
-
-  .computer-working-dir__row {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-3);
     min-width: 0;
   }
 
@@ -329,7 +317,7 @@
     white-space: nowrap;
   }
 
-  .computer-working-dir__row .btn {
+  .computer-working-dir .btn {
     flex: none;
   }
 
@@ -374,10 +362,6 @@
 
   .computer-device__permission-chevron {
     color: var(--ink-4);
-  }
-
-  .computer-device__details {
-    border-top: 1px solid var(--line);
   }
 
   /* Computer MCP servers belong to the machine's owner: the section lists what
@@ -543,34 +527,10 @@
     min-width: 0;
   }
 
-  /* The Advanced fold keeps an unconfigured machine's MCP section off the
-     first screen while its owner can still find and edit it. Its trigger wears
-     the shared details row so both folds open the same way. */
-  .computer-advanced > .disclosure__content {
-    padding: var(--sp-2) 0 var(--sp-3);
-  }
-
+  /* An MCP table that stays inside the Advanced fold needs no second border. */
   .computer-advanced .computer-mcp {
     padding-top: 0;
     border-top: 0;
-  }
-
-  .computer-device__details > .disclosure__trigger {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-2);
-    min-height: 48px;
-    padding: var(--sp-2) 0;
-    color: var(--ink-2);
-    font-size: var(--text-md);
-  }
-
-  .computer-device__details > .disclosure__content {
-    padding: 0;
-  }
-
-  .computer-device__details > .disclosure__trigger > .disclosure__summary > .icon:first-child {
-    color: var(--ink-3);
   }
 
   .computer-device__permission-detail {
@@ -748,13 +708,17 @@
 
   @media (max-width: 560px) {
     .computer-device__head {
-      grid-template-columns: auto minmax(0, 1fr) auto;
-      gap: var(--sp-3);
+      padding-top: var(--sp-2);
     }
 
     .computer-device__icon {
-      width: 40px;
-      height: 40px;
+      width: 64px;
+      height: 52px;
+    }
+
+    .computer-device__icon .icon {
+      width: 44px;
+      height: 44px;
     }
 
     .computer-device__permission {
@@ -789,38 +753,35 @@
       margin-inline-start: 0;
     }
 
-    .computer-bots__head {
-      grid-template-columns: minmax(0, 1fr);
-    }
-
-    .computer-bots__head > :last-child {
-      display: none;
-    }
-
+    /* A phone puts the Bot's name beside its picture and wraps the relation
+       and the access under it, so a long name and a long granted path never
+       squeeze the chevron or clip the words. */
     .computer-bot__row {
       grid-template-columns: auto minmax(0, 1fr) auto;
+      grid-template-areas:
+        "avatar text chevron"
+        ". access access";
       align-items: start;
       row-gap: var(--sp-1);
     }
 
     .computer-bot__row .bav {
-      grid-row: 1 / span 2;
+      grid-area: avatar;
       margin-top: 2px;
     }
 
-    .computer-bot__name {
-      grid-column: 2;
+    .computer-bot__text {
+      grid-area: text;
     }
 
     .computer-bot__access {
-      grid-column: 2;
+      grid-area: access;
       max-width: none;
       text-align: left;
     }
 
     .computer-bot__chevron {
-      grid-row: 1 / span 2;
-      grid-column: 3;
+      grid-area: chevron;
       align-self: center;
     }
 
@@ -976,6 +937,171 @@
     flex: none;
   }
 
+  .computer-bots__note,
+  .computer-bots__error {
+    margin: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+  }
+
+  .computer-bots__error {
+    color: var(--danger);
+  }
+
+  .computer-bot__text {
+    display: grid;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .computer-bot__relation {
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    line-height: 1.35;
+  }
+
+  /* A group on the Computer's page: a quiet heading, then its rows. Groups are
+     separated by the page's own 16px rhythm, never by nested cards. */
+  .computer-group {
+    display: grid;
+    gap: var(--sp-2);
+    min-width: 0;
+    padding-top: var(--sp-3);
+    border-top: 1px solid var(--line);
+  }
+
+  .computer-group__body {
+    display: grid;
+    min-width: 0;
+  }
+
+  .computer-section__title {
+    margin: 0;
+    color: var(--ink);
+    font-size: var(--text-md);
+    font-weight: 500;
+    line-height: 1.35;
+  }
+
+  .computer-group__body > * + * {
+    border-top: 1px solid var(--line-soft);
+  }
+
+  /* The page's two folds (execution policy, Advanced) share one trigger shape:
+     a quiet icon, its label beside it, the confirmed value pushed to the far
+     end, and the shared chevron. The row never spreads the icon and label
+     apart the way the Preferences fold's space-between row does. */
+  .computer-fold__icon {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    color: var(--ink-3);
+  }
+
+  .computer-fold > .disclosure__trigger {
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    gap: var(--sp-2);
+    min-height: var(--h-ctl-lg);
+    padding: var(--sp-2) 0;
+    color: var(--ink);
+    font-size: var(--text-md);
+    font-weight: 500;
+  }
+
+  .computer-fold > .disclosure__trigger > .disclosure__summary {
+    display: flex;
+    flex: 1 1 auto;
+    align-items: center;
+    gap: var(--sp-2);
+    min-width: 0;
+  }
+
+  .computer-fold__label {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  /* The chosen value sits at the far end and gives way first: a phone wraps it
+     under the label instead of clipping it or pushing the chevron out. */
+  .computer-fold__value {
+    flex: 0 1 auto;
+    min-width: 0;
+    margin-inline-start: auto;
+    color: var(--ink-2);
+    font-weight: 400;
+    text-align: end;
+    overflow-wrap: anywhere;
+  }
+
+  .computer-fold > .disclosure__content {
+    padding: 0 0 var(--sp-2);
+  }
+
+  .computer-policy__body,
+  .computer-advanced__body {
+    display: grid;
+    gap: var(--sp-2);
+    min-width: 0;
+    padding-top: var(--sp-1);
+  }
+
+  .computer-policy__error {
+    margin: 0;
+    color: var(--danger);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+  }
+
+  /* One row of the Advanced fold: a label, its value, and at most two quiet
+     actions, wrapping on a phone rather than squeezing the controls. */
+  .computer-advanced__row {
+    display: grid;
+    gap: var(--sp-1);
+    min-width: 0;
+    padding: var(--sp-2) 0;
+  }
+
+  .computer-advanced__row + .computer-advanced__row {
+    border-top: 1px solid var(--line-soft);
+  }
+
+  .computer-advanced__line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-2);
+    min-width: 0;
+  }
+
+  .computer-advanced__label {
+    flex: none;
+    color: var(--ink-2);
+    font-size: var(--text-md);
+    line-height: 1.4;
+  }
+
+  .computer-advanced .computer-working-dir {
+    padding-top: 0;
+    border-top: 0;
+  }
+
+  .computer-advanced .computer-working-dir__path {
+    flex: 1 1 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-overflow: clip;
+  }
+
+  .computer-screen {
+    display: grid;
+    gap: var(--sp-2);
+    min-width: 0;
+  }
+
   .computer-device__rename {
     display: grid;
     gap: var(--sp-3);
@@ -1044,6 +1170,26 @@
     .computers-detail__remove-trigger {
       width: 100%;
       justify-content: flex-start;
+    }
+
+    /* A phone keeps the whole chosen value: it wraps onto the row's second
+       line rather than clipping the words or squeezing the chevron. */
+    .computer-fold > .disclosure__trigger {
+      align-items: flex-start;
+      min-height: var(--h-ctl-lg);
+    }
+
+    .computer-fold > .disclosure__trigger > .disclosure__summary {
+      flex-wrap: wrap;
+      align-items: flex-start;
+      row-gap: 2px;
+    }
+
+    .computer-fold__value {
+      flex-basis: 100%;
+      margin-inline-start: 0;
+      padding-inline-start: var(--sp-6);
+      text-align: start;
     }
   }
 }

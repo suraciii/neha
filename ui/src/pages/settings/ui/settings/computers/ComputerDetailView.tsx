@@ -1,9 +1,9 @@
 // One Computer's detail page: its identity and state, rename editor, Bots,
-// runtime, workspace, permissions, details, and the confirmations that stop,
-// reset, or remove it. The section owns which Computer is open and the page
+// permissions, the one Advanced fold, and the confirmations that stop, reset,
+// or remove it. The section owns which Computer is open and the page
 // navigation; this view owns the page's drafts, menu, and focus handbacks.
 import { createSignal, For, Show } from "solid-js";
-import type { Computer } from "@/shared/api";
+import { type Computer, computerOffersScreen } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import {
   canEditComputerUpdatePolicy,
@@ -25,7 +25,7 @@ import ComputerBotsSection from "./ComputerBotsSection";
 import ComputerInfoSection from "./ComputerInfoSection";
 import ComputerPermissionSection from "./ComputerPermissionSection";
 import ComputerRecoverySection from "./ComputerRecoverySection";
-import ComputerRuntimeSection from "./ComputerRuntimeSection";
+import { ComputerPolicySection, ComputerScreenSection } from "./ComputerRuntimeSection";
 import ComputerWorkspaceSection from "./ComputerWorkspaceSection";
 import { kindOf, rowActionLabel, sharingOf, sshAddress, testSshConnection } from "./presentation";
 import SshUpgradeSection from "./SshUpgradeSection";
@@ -86,6 +86,7 @@ export default function ComputerDetailView(props: {
   const [permissionBusy, setPermissionBusy] = createSignal<string | null>(null);
   const [permissionFeedback, setPermissionFeedback] = createSignal<string | null>(null);
   const [policyDraft, setPolicyDraft] = createSignal<PolicyDraft | null>(null);
+  const [policyError, setPolicyError] = createSignal<string | null>(null);
   const [screenGeometryDraft, setScreenGeometryDraft] = createSignal<ScreenGeometryDraft | null>(
     null,
   );
@@ -115,6 +116,8 @@ export default function ComputerDetailView(props: {
     runtime: {
       policyDraft,
       setPolicyDraft,
+      policyError,
+      setPolicyError,
       screenGeometryDraft,
       setScreenGeometryDraft,
     },
@@ -606,7 +609,7 @@ export default function ComputerDetailView(props: {
     return (
       <Show when={updateSectionVisible()}>
         <section class="computer-policy computer-update" aria-labelledby="computer-update-title">
-          <h3 class="computer-bots__title" id="computer-update-title">
+          <h3 class="computer-section__title" id="computer-update-title">
             {t("computer.update.section.title")}
           </h3>
           <Show when={updateReason()}>
@@ -659,6 +662,13 @@ export default function ComputerDetailView(props: {
     );
   }
 
+  // The Permissions group holds the controls that decide what a Bot may do on
+  // this machine: the execution policy and the device's own permissions.
+  const showsPermissions = () => computer().kind === "local" || computer().kind === "ssh";
+  // A Hosted Computer's resolution only exists where it offers a Screen; a
+  // process-local Hosted Computer keeps the group out of the page entirely.
+  const showsScreen = () => computerOffersScreen(computer());
+
   return (
     <div class="computers-detail" data-computer={computer().id}>
       <Show when={!sectionProps.onHead}>
@@ -671,6 +681,18 @@ export default function ComputerDetailView(props: {
       </Show>
 
       <div class="computer-device__head">
+        {/* The device owns its own menu; the dialog's Close stays where it
+            always is, so a reader never trades one exit for the other. */}
+        <Show when={menuItems(computer()).length > 0}>
+          <div class="computer-device__actions">
+            <ActionMenu
+              label={t("notify.rowMenu", { name: displayName(computer()) })}
+              disabled={sectionProps.busy || renaming() === computer().id}
+              onTrigger={(element) => ctx.menuTriggers.set(computer().id, element)}
+              items={menuItems(computer())}
+            />
+          </div>
+        </Show>
         <span class="computer-device__icon" aria-hidden="true">
           <Icon name={computer().kind === "ssh" ? "server" : "monitor"} size="lg" />
         </span>
@@ -683,16 +705,16 @@ export default function ComputerDetailView(props: {
             >
               {displayName(computer())}
             </h2>
-            <span class={`computer-state is-${statusTone(shownComputer())}`}>
-              <span class="computer-state__dot" aria-hidden="true" />
-              {statusText(shownComputer())}
-            </span>
             <Show when={isThisComputer(computer())}>
               <Badge>{t("settings.computers.thisComputer")}</Badge>
             </Show>
           </div>
           <p class="row__meta computer-device__meta">
-            {kindOf(computer())} · {sharingOf(computer())}
+            {kindOf(computer())} · {sharingOf(computer())} ·{" "}
+            <span class={`computer-state is-${statusTone(shownComputer())}`}>
+              <span class="computer-state__dot" aria-hidden="true" />
+              {statusText(shownComputer())}
+            </span>
           </p>
           <Show
             when={
@@ -735,16 +757,6 @@ export default function ComputerDetailView(props: {
             </div>
           </Show>
         </div>
-        <Show when={menuItems(computer()).length > 0}>
-          <div class="computer-device__actions">
-            <ActionMenu
-              label={t("notify.rowMenu", { name: displayName(computer()) })}
-              disabled={sectionProps.busy || renaming() === computer().id}
-              onTrigger={(element) => ctx.menuTriggers.set(computer().id, element)}
-              items={menuItems(computer())}
-            />
-          </div>
-        </Show>
       </div>
 
       {renderRenameEditor(computer)}
@@ -772,42 +784,70 @@ export default function ComputerDetailView(props: {
 
       <ComputerBotsSection ctx={ctx} computer={computer} />
 
-      <ComputerRuntimeSection
-        computer={computer()}
-        busy={sectionProps.busy}
-        runtime={detailState.runtime}
-        onSetScreenGeometry={sectionProps.onSetScreenGeometry}
-        onSetExecutionPolicy={sectionProps.onSetExecutionPolicy}
-        onNote={sectionProps.onNote}
-      />
+      <Show when={showsPermissions()}>
+        <section class="computer-group" aria-labelledby="computer-permissions-title">
+          <h3 class="computer-section__title" id="computer-permissions-title">
+            {t("settings.computers.permissions.title")}
+          </h3>
+          <div class="computer-group__body">
+            <ComputerPolicySection
+              computer={computer()}
+              computerName={displayName(computer())}
+              busy={sectionProps.busy}
+              runtime={detailState.runtime}
+              onSetExecutionPolicy={sectionProps.onSetExecutionPolicy}
+              onNote={sectionProps.onNote}
+            />
+            <Show when={computer().kind === "local"}>
+              <ComputerPermissionSection
+                computer={computer()}
+                openDevice={openDevice}
+                onToggleDevice={toggleDevice}
+                selectedId={selectedComputer}
+                permission={detailState.permission}
+                localAppControlEnabled={sectionProps.localAppControlEnabled}
+                onRequestPermission={sectionProps.onRequestPermission}
+              />
+            </Show>
+          </div>
+        </section>
+      </Show>
 
-      <ComputerWorkspaceSection
-        computer={computer()}
-        busy={sectionProps.busy}
-        accountId={sectionProps.account.id}
-        computers={sectionProps.computers}
-        canOpenWorkspace={canOpenWorkspace(computer())}
-        selectedId={selectedComputer}
-        workspace={detailState.workspace}
-        onSetWorkspace={sectionProps.onSetWorkspace}
-        onNote={sectionProps.onNote}
-      />
-
-      <ComputerPermissionSection
-        computer={computer()}
-        openDevice={openDevice}
-        onToggleDevice={toggleDevice}
-        selectedId={selectedComputer}
-        permission={detailState.permission}
-        localAppControlEnabled={sectionProps.localAppControlEnabled}
-        onRequestPermission={sectionProps.onRequestPermission}
-      />
+      <Show when={showsScreen()}>
+        <section class="computer-group" aria-labelledby="computer-screen-title">
+          <div class="computer-group__body">
+            <ComputerScreenSection
+              computer={computer()}
+              busy={sectionProps.busy}
+              runtime={detailState.runtime}
+              onSetScreenGeometry={sectionProps.onSetScreenGeometry}
+              onNote={sectionProps.onNote}
+            />
+          </div>
+        </section>
+      </Show>
 
       <ComputerInfoSection
         computer={computer()}
         accountId={sectionProps.account.id}
         busy={sectionProps.busy}
-        computeSupported={ctx.model.computeSupported()}
+        computeSupported={computeSupported()}
+        hasWorkspace={computer().kind === "local" && computer().owner === sectionProps.account.id}
+        workspace={
+          computer().kind === "local" && computer().owner === sectionProps.account.id ? (
+            <ComputerWorkspaceSection
+              computer={computer()}
+              busy={sectionProps.busy}
+              accountId={sectionProps.account.id}
+              computers={sectionProps.computers}
+              canOpenWorkspace={canOpenWorkspace(computer())}
+              selectedId={selectedComputer}
+              workspace={detailState.workspace}
+              onSetWorkspace={sectionProps.onSetWorkspace}
+              onNote={sectionProps.onNote}
+            />
+          ) : undefined
+        }
         onGetMcpConfig={sectionProps.onGetMcpConfig}
         onSetMcpConfig={sectionProps.onSetMcpConfig}
       />

@@ -315,7 +315,11 @@ describe("App computer management", () => {
     const view = await openSettings("Computers", "computers");
     await openComputer(view, "p1");
 
-    expect(detailText(view)).toContain("Shell runs as the machine user");
+    // An unfenced machine states its one execution identity once, in Device
+    // permissions; each Bot row then names only its relation to the Computer.
+    expect(detailText(view)).toContain("Runs as your user");
+    expect(detailText(view)).toContain("Runs here");
+    expect(detailText(view)).not.toContain("Shell runs as the machine user");
     // The Bot's own details panel names the folder it works in and the policy
     // that decides what asks, not the retired grant and full-access panels.
     flush(() => fireEvent.click(element(view, ".dialog__close")));
@@ -362,7 +366,9 @@ describe("App computer management", () => {
   it("changes a Local Computer's working directory and says where new files go", async () => {
     const view = await openSettings("Computers", "computers");
     await openComputer(view, "p1");
-    // The detail page shows the Computer's path with one change control.
+    // The path lives in the one Advanced fold, with a single change control.
+    expect(detailText(view)).not.toContain("/w");
+    flush(() => fireEvent.click(element<HTMLElement>(view, ".computer-advanced > summary")));
     expect(detailText(view)).toContain("/w");
     press(view, "Change");
     type(view, "computer_workspace", "/projects/tickets");
@@ -456,7 +462,7 @@ describe("App computer management", () => {
     );
     const detail = await waitFor(() => element<HTMLElement>(view, ".computers-detail"));
     expect(detail.querySelector(".computers-detail__name")?.textContent).toBe("Paired Computer");
-    expect(detail.textContent).toContain("Bring Paired Computer online");
+    expect(detail.textContent).toContain("Reconnect Paired Computer");
     expect(detail.querySelector(".computer-bot__row")).toBeNull();
     expect(element(view, ".dialog__note").textContent).toBe("Computer added");
   });
@@ -1247,10 +1253,15 @@ describe("terminal sign-in", () => {
     await waitFor(() =>
       expect(view.baseElement.querySelector('.computers-detail[data-computer="p1"]')).toBeTruthy(),
     );
-    const group = within(element(view, '.computers-detail[data-computer="p1"]')).getByRole(
-      "radiogroup",
-      { name: "Execution policy" },
+    const detail = element<HTMLElement>(view, '.computers-detail[data-computer="p1"]');
+    // The policy states its confirmed value first; the choices open on demand.
+    expect(within(detail).getByText("Execution policy")).toBeTruthy();
+    flush(() =>
+      fireEvent.click(
+        detail.querySelector<HTMLElement>("details.computer-policy > summary") as HTMLElement,
+      ),
     );
+    const group = within(detail).getByRole("radiogroup", { name: "Execution policy" });
     const current = group.querySelector<HTMLInputElement>('input[type="radio"]:checked');
     expect(current?.value).toBe("ask_first");
 

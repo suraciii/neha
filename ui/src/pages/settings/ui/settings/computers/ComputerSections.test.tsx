@@ -79,10 +79,18 @@ function createWorkspaceState(): WorkspaceDetailState {
 
 function createRuntimeState(): RuntimeDetailState {
   const [policyDraft, setPolicyDraft] = createSignal<PolicyDraft | null>(null);
+  const [policyError, setPolicyError] = createSignal<string | null>(null);
   const [screenGeometryDraft, setScreenGeometryDraft] = createSignal<ScreenGeometryDraft | null>(
     null,
   );
-  return { policyDraft, setPolicyDraft, screenGeometryDraft, setScreenGeometryDraft };
+  return {
+    policyDraft,
+    setPolicyDraft,
+    policyError,
+    setPolicyError,
+    screenGeometryDraft,
+    setScreenGeometryDraft,
+  };
 }
 
 // The Computer detail sections receive one Computer object from the section's
@@ -235,6 +243,7 @@ describe("Computer detail sections", () => {
       />
     ));
 
+    openPolicy(view.container);
     const chosenPolicies = () =>
       Array.from(
         view.container.querySelectorAll<HTMLInputElement>(
@@ -264,6 +273,59 @@ describe("Computer detail sections", () => {
     expect(pressedScreens()).toEqual(["hd"]);
   });
 
+  // Both folds on a Computer's page wear one row: a quiet icon, its label
+  // beside it, then the value at the far end. The Preferences fold row spreads
+  // its blocks apart, so a page fold that borrowed it would push the icon and
+  // label to opposite ends of a 700px line.
+  it("keeps the icon and label together on both of the page's folds", () => {
+    const runtime = createRuntimeState();
+    const view = render(() => (
+      <>
+        <ComputerRuntimeSection
+          computer={makeComputer({ kind: "local", execution_policy: "ask_first" })}
+          busy={false}
+          runtime={runtime}
+          onSetScreenGeometry={async () => true}
+          onSetExecutionPolicy={async () => true}
+          onNote={() => {}}
+        />
+        <ComputerInfoSection
+          computer={makeComputer({
+            kind: "local",
+            workspace: "/workspace/work",
+            mcp_servers: [],
+          })}
+          accountId="u1"
+          busy={false}
+          hasWorkspace={true}
+          workspace={<span>Directory</span>}
+        />
+      </>
+    ));
+    const rowOf = (selector: string) => {
+      const fold = view.container.querySelector<HTMLElement>(selector);
+      const trigger = fold?.querySelector<HTMLElement>(".disclosure__trigger");
+      if (!trigger) throw new Error(`no ${selector} trigger`);
+      return trigger;
+    };
+    for (const selector of ["details.computer-policy", "details.computer-advanced"]) {
+      const trigger = rowOf(selector);
+      const summary = trigger.querySelector<HTMLElement>(".disclosure__summary");
+      if (!summary) throw new Error("no fold summary");
+      const children = [...summary.children];
+      // Icon first, its label immediately after it: nothing may sit between.
+      expect(children[0]?.classList.contains("computer-fold__icon")).toBe(true);
+      expect(children[1]?.classList.contains("computer-fold__label")).toBe(true);
+      // The value, where a fold has one, is the last block before the chevron.
+      const value = summary.querySelector(".computer-fold__value");
+      if (value) expect(children.at(-1)).toBe(value);
+      // The Preferences row would have spread these blocks apart.
+      expect(summary.classList.contains("settings-fold__summary")).toBe(false);
+    }
+    // The closed policy row still states the confirmed value.
+    expect(rowOf("details.computer-policy").textContent).toContain("Ask once");
+  });
+
   it("offers an SSH Computer only Run directly and Ask every time", () => {
     const [computer, setComputer] = createSignal(
       makeComputer({ kind: "ssh", execution_policy: "allow" }),
@@ -279,6 +341,7 @@ describe("Computer detail sections", () => {
         onNote={() => {}}
       />
     ));
+    openPolicy(view.container);
     const policyInputs = () =>
       Array.from(
         view.container.querySelectorAll<HTMLInputElement>(
@@ -367,6 +430,13 @@ function openAdvanced(container: HTMLElement) {
   flush();
 }
 
+function openPolicy(container: HTMLElement) {
+  const summary = container.querySelector<HTMLElement>("details.computer-policy > summary");
+  if (!summary) throw new Error("no execution-policy fold");
+  fireEvent.click(summary);
+  flush();
+}
+
 function enter(element: Element | null, value: string) {
   if (!element) throw new Error("no field to type in");
   fireEvent.input(element, { target: { value } });
@@ -374,11 +444,16 @@ function enter(element: Element | null, value: string) {
 }
 
 describe("Computer MCP section", () => {
-  it("keeps an unconfigured Computer's MCP servers folded behind Advanced", () => {
-    const unknown = renderInfo(makeComputer({ kind: "local", name: "Studio" }));
+  it("keeps an unconfigured Computer's MCP servers folded behind Advanced", async () => {
+    const onGetMcpConfig = vi.fn(async () => ({ servers: [] }));
+    const unknown = renderInfo(makeComputer({ kind: "local", name: "Studio" }), { onGetMcpConfig });
     expect(unknown.view.container.querySelector(".computer-mcp")).toBeNull();
+    // A closed fold must not read the machine's configuration at all: the
+    // read belongs to the owner opening the editor, not to rendering a page.
+    expect(onGetMcpConfig).not.toHaveBeenCalled();
     openAdvanced(unknown.view.container);
     expect(unknown.view.container.querySelector(".computer-mcp")).toBeTruthy();
+    expect(onGetMcpConfig).not.toHaveBeenCalled();
     expect(unknown.view.container.querySelector(".computer-mcp__unknown")?.textContent).toContain(
       "Not reported",
     );
@@ -432,16 +507,22 @@ describe("Computer MCP section", () => {
     ).toBeTruthy();
   });
 
-  it("shows no MCP section or Advanced fold for an SSH Computer", () => {
+  it("keeps an SSH Computer's facts behind Advanced and never offers it MCP", () => {
     const ssh = renderInfo(
       makeComputer({
         kind: "ssh",
         name: "Build",
+        workspace: "/srv/app",
         mcp_servers: [{ name: "alpha", state: "idle" }],
       }),
     );
     expect(ssh.view.container.querySelector(".computer-mcp")).toBeNull();
-    expect(ssh.view.container.querySelector(".computer-advanced")).toBeNull();
+    const summary = ssh.view.container.querySelector<HTMLElement>(".computer-advanced > summary");
+    if (!summary) throw new Error("no Advanced fold");
+    fireEvent.click(summary);
+    flush();
+    expect(ssh.view.container.textContent).toContain("/srv/app");
+    expect(ssh.view.container.textContent).toContain("Read-write");
   });
 
   it("cleans a bracketed configuration path and timeout file name from a refusal", () => {

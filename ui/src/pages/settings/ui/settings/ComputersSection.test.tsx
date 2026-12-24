@@ -208,6 +208,14 @@ function openAdvanced(detail: HTMLElement) {
   press(summary);
 }
 
+// The execution policy states its confirmed value on one row and shows the
+// choice list only when the reader opens it.
+function openPolicy(detail: HTMLElement) {
+  const summary = detail.querySelector<HTMLElement>("details.computer-policy > summary");
+  if (!summary) throw new Error("no execution-policy fold");
+  press(summary);
+}
+
 function openDetail(view: { container: HTMLElement }, name: string) {
   if (document.querySelector(".action-menu")) closeShortcutLayer();
   const open = view.container.querySelector<HTMLElement>(".computers-detail");
@@ -908,7 +916,12 @@ describe("ComputersSection confirmations", () => {
     expect(within(section).getByRole("button", { name: "Edit chrome-devtools" })).toBeTruthy();
     expect(within(section).getByRole("button", { name: "Remove notes" })).toBeTruthy();
     expect(within(section).getByRole("button", { name: "Add server" })).toBeTruthy();
-    expect(detail.querySelector(".computer-advanced")).toBeNull();
+    // The Advanced fold stays for the working directory, but the promoted
+    // MCP table is never rendered a second time inside it.
+    openAdvanced(detail);
+    expect(detail.querySelector(".computer-advanced .computer-mcp")).toBeNull();
+    expect(detail.querySelector('input[name="computer_workspace"]')).toBeNull();
+    expect(detail.textContent).toContain("/workspace/work");
   });
 
   it("distinguishes an unknown MCP list from one known to be empty", () => {
@@ -935,7 +948,10 @@ describe("ComputersSection confirmations", () => {
     const ssh = renderSection({ computers: [sshComputer()] });
     const sshDetail = openDetail(ssh, "Build");
     expect(sshDetail.querySelector(".computer-mcp")).toBeNull();
-    expect(sshDetail.querySelector(".computer-advanced")).toBeNull();
+    // An SSH Computer keeps its remote directory and access behind Advanced.
+    openAdvanced(sshDetail);
+    expect(sshDetail.textContent).toContain("/srv/app");
+    expect(sshDetail.textContent).toContain("Read-write");
   });
 
   it("shows why an unusable MCP configuration was refused without internal paths", () => {
@@ -961,7 +977,8 @@ describe("ComputersSection confirmations", () => {
       detail.querySelector(".computer-mcp__empty"),
       "an error hides the misleading 'no servers configured' message",
     ).toBeNull();
-    expect(detail.querySelector(".computer-advanced")).toBeNull();
+    openAdvanced(detail);
+    expect(detail.querySelector(".computer-advanced .computer-mcp")).toBeNull();
     expect(within(detail).getByRole("button", { name: "Edit configuration" })).toBeTruthy();
   });
 
@@ -1009,6 +1026,38 @@ describe("ComputersSection confirmations", () => {
     await waitFor(() => expect(detail.querySelector(".computer-mcp")).toBeTruthy());
     expect(detail.querySelector(".computer-mcp__row")?.textContent).toContain("tools");
     expect(detail.querySelector(".computer-mcp__empty")).toBeNull();
+  });
+
+  it("keeps the working directory editable while a folded MCP table starts reporting", async () => {
+    const studio = () => makeComputer({ id: "c1", kind: "local", name: "Studio", mcp_servers: [] });
+    const [computers, setComputers] = createSignal<Computer[]>([studio()]);
+    const props = defaults();
+    const view = render(() => <ComputersSection {...props} computers={computers()} />);
+    const detail = openDetail(view, "Studio");
+    openAdvanced(detail);
+    press(within(detail).getByRole("button", { name: "Change" }));
+    const input = detail.querySelector<HTMLInputElement>('input[name="computer_workspace"]');
+    if (!input) throw new Error("no working directory field");
+    flush(() => fireEvent.input(input, { target: { value: "/projects/new" } }));
+
+    // The daemon reports its first server while the folder is being edited.
+    // The MCP table earns the first screen, yet the same editor keeps the
+    // reader's draft instead of being unmounted by the move.
+    flush(() =>
+      setComputers([
+        makeComputer({
+          id: "c1",
+          kind: "local",
+          name: "Studio",
+          mcp_servers: [{ name: "alpha", state: "running", tool_count: 1 }],
+        }),
+      ]),
+    );
+    expect(detail.querySelector(".computer-mcp")?.textContent).toContain("alpha");
+    expect(detail.querySelector('input[name="computer_workspace"]')).toBe(input);
+    expect(input.value).toBe("/projects/new");
+    // The promoted table is never rendered a second time inside the fold.
+    expect(detail.querySelectorAll(".computer-mcp")).toHaveLength(1);
   });
 
   it("opens the Computer a navigation request names", async () => {
@@ -1358,7 +1407,7 @@ describe("ComputersSection confirmations", () => {
     const added = view.getByRole("button", { name: /Open newly added computer/ });
     expect(added.textContent).toContain("Studio");
     press(added);
-    expect(view.getByText("Bring Studio online")).toBeTruthy();
+    expect(view.getByText("Reconnect Studio")).toBeTruthy();
   });
 
   it("uses the native pairing action instead of a desktop download on the Add page", () => {
@@ -2153,23 +2202,24 @@ describe("ComputersSection confirmations", () => {
     expect(row.textContent).not.toContain("A granted Local Computer lets each Bot");
   });
 
-  it("shows a Local Workspace once and keeps Details for Hosted Workspaces", () => {
-    // A Local Computer's path is its own working-directory row, so Details
-    // does not repeat it.
+  it("shows a Local Workspace once inside Advanced and keeps Hosted facts there", () => {
+    // A Local Computer's path lives in the one Advanced fold, so the page
+    // shows it once and the fold never repeats it as a fact row.
     const local = renderSection({ computers: [makeComputer({ kind: "local", workspace: "/w" })] });
     const localDetail = openDetail(local, "Work");
-    expect(within(localDetail).queryByText("Details")).toBeNull();
+    expect(within(localDetail).queryByText("/w")).toBeNull();
+    openAdvanced(localDetail);
     expect(within(localDetail).getAllByText("/w")).toHaveLength(1);
     cleanup();
 
     const named = renderSection({ computers: [makeComputer({ workspace: "/w" })] });
     const namedDetail = openDetail(named, "Work");
-    expect(within(namedDetail).getByText("Details")).toBeTruthy();
+    openAdvanced(namedDetail);
     expect(within(namedDetail).getByText("/w")).toBeTruthy();
     cleanup();
 
     const quiet = renderSection({ computers: [makeComputer({ workspace: "" })] });
-    expect(within(openDetail(quiet, "Work")).queryByText("Details")).toBeNull();
+    expect(within(openDetail(quiet, "Work")).queryByText("/w")).toBeNull();
   });
 
   it("reports a declined or failed Local Computer pairing and stays retryable", async () => {
@@ -2404,6 +2454,7 @@ describe("Computer update state details", () => {
     expect(mcp?.querySelector(".computer-mcp__actions")).toBeNull();
     // The working-directory block explains its own missing capability and
     // withholds editing.
+    openAdvanced(detail);
     const workspace = detail.querySelector<HTMLElement>(".computer-working-dir");
     expect(workspace?.textContent).toContain(
       "This computer's Neha cannot change its working directory yet. Update Neha on this computer to change it.",
@@ -2597,22 +2648,28 @@ describe("ComputersSection Computer Grants", () => {
     const view = render(() => <ComputersSection {...props} computers={computers()} />);
     const row = openDetail(view, "Studio");
 
-    expect(row.textContent).toContain("Bots running here");
+    // Each row states its own relation; no second header column repeats it.
     expect(row.textContent).toContain("Scout");
-    expect(row.textContent).toContain("Also allowed here");
     expect(row.textContent).toContain("Nova");
+    expect(row.textContent).toContain("Runs here");
+    expect(row.textContent).toContain("Also allowed here");
+    expect(row.textContent).not.toContain("Bots running here");
+    expect(row.textContent).not.toContain("File access");
 
     expandBot(view, "Nova");
     press(within(row).getByRole("button", { name: "Revoke Nova's access to Studio" }));
     expect(onRevokeBotGrant).not.toHaveBeenCalled();
+    expect(row.textContent).toContain(
+      "Nova will no longer be able to use Studio. Any background processes it started there also stop.",
+    );
     press(within(row).getByRole("button", { name: "Revoke access" }));
     await waitFor(() => expect(onRevokeBotGrant).toHaveBeenCalledWith("c1", "b2"));
     await waitFor(() => expect(onNote).toHaveBeenCalledWith("settingsGrants.revoke.done"));
     await waitFor(() => {
       const fresh = view.container.querySelector<HTMLElement>(".computers-detail");
-      expect(fresh?.textContent).not.toContain("Also allowed here");
       expect(fresh?.textContent).not.toContain("Nova");
       expect(fresh?.textContent).toContain("Scout");
+      expect(fresh?.textContent).toContain("Only its working directory");
     });
   });
 
@@ -2644,6 +2701,34 @@ describe("ComputersSection Computer Grants", () => {
     expect(view.getByRole("button", { name: /Choose a Bot/ })).toBeTruthy();
   });
 
+  it("keeps a granted Bot and its confirmation when the Space refuses the revoke", async () => {
+    const onRevokeBotGrant = vi.fn(async () => false);
+    const view = renderSection({
+      computers: [studio({ sharing: "shared", home_bots: [], granted_bots: ["b2"] })],
+      bots: [nova],
+      onRevokeBotGrant,
+    });
+    const row = openDetail(view, "Studio");
+    expandBot(view, "Nova");
+    press(within(row).getByRole("button", { name: "Revoke Nova's access to Studio" }));
+    press(within(row).getByRole("button", { name: "Revoke access" }));
+    await waitFor(() =>
+      expect(within(row).getByRole("alert").textContent).toBe(
+        "Access could not be revoked. Try again.",
+      ),
+    );
+    // The access is still there and the confirmation stays open, so the same
+    // press can be retried; cancelling returns the row to its resting state.
+    expect(row.textContent).toContain("Also allowed here");
+    expect(within(row).getByRole("button", { name: "Revoke access" })).toBeTruthy();
+    press(within(row).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(within(row).queryByRole("alert")).toBeNull());
+    expect(
+      within(row).getByRole("button", { name: "Revoke Nova's access to Studio" }),
+    ).toBeTruthy();
+    expect(onRevokeBotGrant).toHaveBeenCalledWith("c1", "b2");
+  });
+
   it("shows no grant action when no Bot can be added", () => {
     const shared = renderSection({
       computers: [studio({ sharing: "shared", home_bots: ["b1"] })],
@@ -2661,12 +2746,25 @@ describe("ComputersSection Computer Grants", () => {
     // An exclusive Computer cannot take a second Bot; the menu's "Share with my
     // Bots" is the one path that opens it, so no disabled Grant button stands
     // here with a reason instead.
-    expect(
-      within(openDetail(exclusive, "Studio")).queryByRole("button", {
-        name: /Choose a Bot/,
-      }),
-    ).toBeNull();
-    expect(exclusive.queryByText(/exclusive, so only/)).toBeNull();
+    const exclusiveDetail = openDetail(exclusive, "Studio");
+    expect(within(exclusiveDetail).queryByRole("button", { name: /Choose a Bot/ })).toBeNull();
+    // An exclusive Computer with a Bot says why no third Bot can be added.
+    expect(exclusiveDetail.textContent).toContain("This computer takes one Bot only.");
+  });
+
+  it("puts the relation at the row's end on a machine with one execution identity", () => {
+    // A daemon with no fence runs every Bot as the machine user, so the row's
+    // end states the relation and Device permissions states the identity once.
+    const view = renderSection({
+      computers: [studio({ sharing: "shared", sandboxed: false, home_bots: ["b1"] })],
+      bots: [scout, nova],
+    });
+    const row = openDetail(view, "Studio");
+    expect(row.querySelector(".computer-bot__relation")).toBeNull();
+    expect(row.querySelector(".computer-bot__access")?.textContent).toBe("Runs here");
+    press(within(row).getByRole("button", { name: /Device permissions/ }));
+    expect(row.textContent).toContain("Runs as your user");
+    expect(row.querySelector(".computer-bot__access")?.textContent).not.toContain("Shell runs");
   });
 
   it("reads a granted Bot's access for this Computer, never its home grants", () => {
@@ -2881,29 +2979,33 @@ describe("ComputersSection SSH Computers", () => {
     expect(downRow?.querySelector(".computer-state")?.textContent?.trim()).toBe("Unreachable");
     expect(downRow?.textContent).not.toContain("connection refused");
     const open = (name: string) => openDetail(view, name);
-    const meta = (computer: HTMLElement) => computer.querySelector(".row__meta")?.textContent;
+    const meta = (computer: HTMLElement) =>
+      computer.querySelector(".computer-device__meta")?.textContent;
     const state = (computer: HTMLElement) =>
       computer.querySelector(".computer-state")?.textContent?.trim();
     const build = open("Build");
-    expect(meta(build)).toBe("SSH Computer · One Bot only");
+    expect(meta(build)).toBe("SSH Computer · One Bot only · Ready");
     expect(state(build)).toBe("Ready");
     expect(build.textContent).toContain("deploy@build.example.com:2222");
+    // The default directory and the remote account's read-write state are
+    // facts behind Advanced, not first-screen lines.
+    openAdvanced(build);
+    expect(build.textContent).toContain("/srv/app");
     expect(build.textContent).toContain("Read-write");
     backToList(view);
     const live = open("Live");
-    expect(meta(live)).toBe("SSH Computer · One Bot only");
+    expect(meta(live)).toBe("SSH Computer · One Bot only · Connected");
     expect(state(live)).toBe("Connected");
     backToList(view);
     const down = open("Down");
-    expect(meta(down)).toBe("SSH Computer · One Bot only");
+    expect(meta(down)).toBe("SSH Computer · One Bot only · Unreachable · connection refused");
     expect(state(down)).toBe("Unreachable · connection refused");
     backToList(view);
     const quiet = open("Quiet");
-    expect(meta(quiet)).toBe("SSH Computer · One Bot only");
+    expect(meta(quiet)).toBe("SSH Computer · One Bot only · State unknown");
     expect(state(quiet)).toBe("State unknown");
-    // The default directory is a detail, not a first-screen line, and a
-    // Computer without one shows no blank Workspace row.
-    expect(build.textContent).toContain("/srv/app");
+    // A Computer without a default directory shows no blank row.
+    openAdvanced(quiet);
     expect(quiet.textContent).not.toContain("Working directory");
     expect(view.queryByRole("button", { name: "Reset working directory Quiet" })).toBeNull();
   });
@@ -3629,7 +3731,7 @@ describe("ComputersSection pages", () => {
     );
     const detail = view.container.querySelector<HTMLElement>(".computers-detail");
     expect(detail?.querySelector(".computers-detail__name")?.textContent).toBe("Studio");
-    expect(detail?.textContent).toContain("Bring Studio online");
+    expect(detail?.textContent).toContain("Reconnect Studio");
     expect(detail?.textContent).toContain("neha computer service install");
     expect(detail?.textContent).toContain("neha computer run");
     expect(detail?.textContent).toContain("Scout");
@@ -3991,6 +4093,9 @@ describe("ComputersSection execution policy", () => {
     makeComputer({ kind: "local", name: "Work", screen: false, sandboxed: false, ...overrides });
 
   function policyGroup(detail: HTMLElement): HTMLElement {
+    const group = within(detail).queryByRole("radiogroup", { name: "Execution policy" });
+    if (group) return group;
+    openPolicy(detail);
     return within(detail).getByRole("radiogroup", { name: "Execution policy" });
   }
 
@@ -4049,6 +4154,28 @@ describe("ComputersSection execution policy", () => {
     expect(onNote).toHaveBeenCalledWith("settings.computers.policy.saved");
   });
 
+  it("keeps the policy editable while the Computer is offline", async () => {
+    // The policy is a stored preference, not an action on the running machine:
+    // an offline Computer must not read as if its policy were disabled.
+    const onSetExecutionPolicy = vi.fn(async () => true);
+    const view = renderSection({
+      computers: [localComputer({ online: false, execution_policy: "ask_first" })],
+      onSetExecutionPolicy,
+    });
+    const detail = openDetail(view, "Work");
+    const group = policyGroup(detail);
+    const choices = [...group.querySelectorAll<HTMLInputElement>('input[type="radio"]')];
+    expect(choices.length).toBe(3);
+    expect(choices.some((choice) => choice.disabled)).toBe(false);
+    press(within(group).getByRole("radio", { name: /Ask every time/ }));
+    await waitFor(() =>
+      expect(onSetExecutionPolicy).toHaveBeenCalledWith(
+        expect.objectContaining({ id: "c1" }),
+        "ask_every",
+      ),
+    );
+  });
+
   it("puts the control back when the Space refuses the write", async () => {
     const onSetExecutionPolicy = vi.fn(async () => false);
     const onNote = vi.fn();
@@ -4063,6 +4190,29 @@ describe("ComputersSection execution policy", () => {
     await waitFor(() => expect(onSetExecutionPolicy).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(checkedPolicy(detail)).toBe("ask_first"));
     expect(onNote).not.toHaveBeenCalledWith("settings.computers.policy.saved");
+  });
+
+  it("shows the Space's reason in place and keeps the confirmed choice", async () => {
+    const onSetExecutionPolicy = vi.fn(async () => false);
+    const view = renderSection({
+      computers: [localComputer({ execution_policy: "ask_first" })],
+      onSetExecutionPolicy,
+    });
+    const detail = openDetail(view, "Work");
+    press(within(policyGroup(detail)).getByRole("radio", { name: /Run directly/ }));
+    const policyFold = () => {
+      const fold = detail.querySelector<HTMLElement>("details.computer-policy");
+      if (!fold) throw new Error("no execution-policy fold");
+      return fold;
+    };
+    await waitFor(() =>
+      expect(within(policyFold()).getByRole("alert").textContent).toBe(
+        "The execution policy was not saved. Try again.",
+      ),
+    );
+    // A refusal never leaves the row claiming a choice the Space did not take.
+    expect(checkedPolicy(detail)).toBe("ask_first");
+    expect(within(policyGroup(detail)).getByRole("radio", { name: /Run directly/ })).toBeTruthy();
   });
 
   it("keeps the control out of Hosted Computers", () => {
@@ -4138,8 +4288,10 @@ describe("ComputersSection working directory", () => {
       if (!found) throw new Error("no Computer detail");
       return found;
     };
-    // The row shows the current path with one change control and the calm
-    // explanation below it; no clear-fallback button remains.
+    // The path waits inside the Advanced fold: a reader who never changes the
+    // folder never meets a filesystem path on the first screen.
+    expect(detailNow().textContent).not.toContain("/workspace/work");
+    openAdvanced(detailNow());
     expect(within(detailNow()).getByText("Working directory")).toBeTruthy();
     expect(detailNow().textContent).toContain("/workspace/work");
     expect(within(detailNow()).getByRole("button", { name: "Change" })).toBeTruthy();
@@ -4186,6 +4338,7 @@ describe("ComputersSection working directory", () => {
     const onNote = vi.fn();
     const view = renderSection({ computers: [computer], onSetWorkspace, onNote });
     const detail = openDetail(view, "Work");
+    openAdvanced(detail);
     press(within(detail).getByRole("button", { name: "Change" }));
     const input = detail.querySelector<HTMLInputElement>('input[name="computer_workspace"]');
     if (!input) throw new Error("no working directory field");
@@ -4203,6 +4356,7 @@ describe("ComputersSection working directory", () => {
     const onSetWorkspace = vi.fn(async () => ({ ok: true as const }));
     const view = renderSection({ computers: [localComputer()], onSetWorkspace });
     const detail = openDetail(view, "Work");
+    openAdvanced(detail);
     press(within(detail).getByRole("button", { name: "Change" }));
     const input = detail.querySelector<HTMLInputElement>('input[name="computer_workspace"]');
     if (!input) throw new Error("no working directory field");
@@ -4225,6 +4379,7 @@ describe("ComputersSection working directory", () => {
     });
     const view = renderSection({ computers: [localComputer()] });
     const detail = openDetail(view, "Work");
+    openAdvanced(detail);
     press(within(detail).getByRole("button", { name: "Change" }));
     const choose = await waitFor(() =>
       within(detail).getByRole<HTMLButtonElement>("button", { name: "Choose folder…" }),
@@ -4241,6 +4396,7 @@ describe("ComputersSection working directory", () => {
   it("disables editing and says so while the Computer is offline", () => {
     const view = renderSection({ computers: [localComputer({ online: false })] });
     const detail = openDetail(view, "Work");
+    openAdvanced(detail);
     const change = within(detail).getByRole<HTMLButtonElement>("button", { name: "Change" });
     expect(change.disabled).toBe(true);
     expect(
@@ -4259,6 +4415,7 @@ describe("ComputersSection working directory", () => {
     const onNote = vi.fn();
     const view = renderSection({ computers: [localComputer()], onSetWorkspace, onNote });
     const detail = openDetail(view, "Work");
+    openAdvanced(detail);
     mountChange(detail);
     const input = detail.querySelector<HTMLInputElement>('input[name="computer_workspace"]');
     if (!input) throw new Error("no working directory field");
@@ -4284,6 +4441,7 @@ describe("ComputersSection working directory", () => {
     }));
     const view = renderSection({ computers: [localComputer()], onSetWorkspace });
     const detail = openDetail(view, "Work");
+    openAdvanced(detail);
     mountChange(detail);
     const input = detail.querySelector<HTMLInputElement>('input[name="computer_workspace"]');
     if (!input) throw new Error("no working directory field");
@@ -4310,6 +4468,7 @@ describe("ComputersSection working directory", () => {
     });
     const view = renderSection({ computers: [localComputer()] });
     const detail = openDetail(view, "Work");
+    openAdvanced(detail);
     const open = await waitFor(() =>
       within(detail).getByRole<HTMLButtonElement>("button", { name: "Open" }),
     );
@@ -4343,7 +4502,9 @@ describe("ComputersSection working directory", () => {
   it("shows Open only when the desktop shell can open this machine's folder", async () => {
     // No desktop shell: a browser tab shows Change only.
     const browser = renderSection({ computers: [localComputer()] });
-    expect(within(openDetail(browser, "Work")).queryByRole("button", { name: "Open" })).toBeNull();
+    const browserDetail = openDetail(browser, "Work");
+    openAdvanced(browserDetail);
+    expect(within(browserDetail).queryByRole("button", { name: "Open" })).toBeNull();
     cleanup();
 
     // Another paired Computer is not this machine.
@@ -4357,6 +4518,7 @@ describe("ComputersSection working directory", () => {
     });
     const other = renderSection({ computers: [localComputer()] });
     const otherDetail = openDetail(other, "Work");
+    openAdvanced(otherDetail);
     await waitFor(() => expect(otherId).toHaveBeenCalled());
     expect(within(otherDetail).queryByRole("button", { name: "Open" })).toBeNull();
     cleanup();
@@ -4369,6 +4531,7 @@ describe("ComputersSection working directory", () => {
     });
     const old = renderSection({ computers: [localComputer()] });
     const oldDetail = openDetail(old, "Work");
+    openAdvanced(oldDetail);
     await waitFor(() => expect(oldId).toHaveBeenCalled());
     expect(within(oldDetail).queryByRole("button", { name: "Open" })).toBeNull();
   });
@@ -4384,17 +4547,22 @@ describe("ComputersSection working directory", () => {
 
     const hosted = renderSection({ computers: [makeComputer()] });
     const hostedDetail = openDetail(hosted, "Work");
+    openAdvanced(hostedDetail);
     expect(hostedDetail.querySelector('input[name="computer_workspace"]')).toBeNull();
     expect(within(hostedDetail).queryByRole("heading", { name: "Working directory" })).toBeNull();
     cleanup();
 
     const ssh = renderSection({ computers: [sshComputer()] });
     const sshDetail = openDetail(ssh, "Build");
+    openAdvanced(sshDetail);
     expect(sshDetail.querySelector('input[name="computer_workspace"]')).toBeNull();
     expect(within(sshDetail).queryByRole("heading", { name: "Working directory" })).toBeNull();
   });
 
   function mountChange(detail: HTMLElement) {
+    if (!detail.querySelector(".computer-advanced")) return;
+    const open = detail.querySelector<HTMLDetailsElement>(".computer-advanced");
+    if (open && !open.open) openAdvanced(detail);
     press(within(detail).getByRole("button", { name: "Change" }));
   }
 });
@@ -4585,6 +4753,7 @@ describe("ComputersSection transient detail state", () => {
     );
     await waitFor(() => expect(detailNow().textContent).toContain("opened the permission guide"));
 
+    openAdvanced(detailNow());
     press(within(detailNow()).getByRole("button", { name: "Change" }));
     const input = detailNow().querySelector<HTMLInputElement>('input[name="computer_workspace"]');
     if (!input) throw new Error("no working directory field");
@@ -4634,6 +4803,7 @@ describe("ComputersSection transient detail state", () => {
       ].find((input) => input.checked)?.value;
 
     openDetail(view, "Work");
+    openPolicy(detailNow());
     press(within(detailNow()).getByRole("radio", { name: /Run directly/ }));
     expect(onSetExecutionPolicy).toHaveBeenCalledTimes(1);
     expect(checkedPolicy()).toBe("allow");
@@ -4712,6 +4882,7 @@ describe("ComputersSection transient detail state", () => {
       })[0] as HTMLButtonElement,
     );
     await waitFor(() => expect(detailNow().textContent).toContain("opened the permission guide"));
+    openAdvanced(detailNow());
     press(within(detailNow()).getByRole("button", { name: "Change" }));
     const input = detailNow().querySelector<HTMLInputElement>('input[name="computer_workspace"]');
     if (!input) throw new Error("no working directory field");
@@ -4742,10 +4913,10 @@ describe("ComputersSection detail identity", () => {
     const props = defaults({});
     const view = render(() => <ComputersSection {...props} computers={computers()} />);
     const detail = openDetail(view, "Work");
-    const summary = detail.querySelector<HTMLElement>(".computer-device__details summary");
-    if (!summary) throw new Error("no Details fold");
+    const summary = detail.querySelector<HTMLElement>(".computer-advanced > summary");
+    if (!summary) throw new Error("no Advanced fold");
     press(summary);
-    const disclosure = detail.querySelector<HTMLDetailsElement>(".computer-device__details");
+    const disclosure = detail.querySelector<HTMLDetailsElement>(".computer-advanced");
     if (!disclosure) throw new Error("no Details disclosure");
     expect(disclosure.open).toBe(true);
     expect(detail.textContent).toContain("/srv/one");
@@ -4783,6 +4954,7 @@ describe("ComputersSection detail identity", () => {
     const props = defaults({});
     const view = render(() => <ComputersSection {...props} computers={computers()} />);
     const detail = openDetail(view, "Work");
+    openAdvanced(detail);
     press(within(detail).getByRole("button", { name: "Change" }));
     const input = detail.querySelector<HTMLInputElement>('input[name="computer_workspace"]');
     if (!input) throw new Error("no working directory field");

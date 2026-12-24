@@ -1,15 +1,18 @@
-// One Computer's details at the foot of its page: the facts the page does not
-// already show, and its Computer MCP servers. A machine with no reported MCP
-// servers stays quiet until its owner opens Advanced; a configured machine or
-// one with a refused configuration shows the section on the first screen.
-import { createSignal, Show } from "solid-js";
+// The one Advanced fold at the foot of a Computer's page, plus the MCP table
+// when that table has something a reader must not have to hunt for. Whether
+// the fold has content and whether the MCP table moves to the first screen are
+// separate decisions: a configured or refused MCP table leaves the fold in
+// place for the working directory, while an empty one stays folded.
+
+import type { JSX } from "@solidjs/web";
+import { createEffect, createMemo, createSignal, Show } from "solid-js";
 import type { Computer, ComputerMcpConfigResult, ComputerMcpServerConfig } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import DetailRow from "@/shared/ui/DetailRow";
 import Disclosure from "@/shared/ui/Disclosure";
 import Icon from "@/shared/ui/Icon";
 import ComputerMcpSection from "./ComputerMcpSection";
-import { sshAccess, workspaceOf } from "./presentation";
+import { mcpOnFirstScreen, sshAccess, workspaceOf } from "./presentation";
 
 interface ComputerInfoSectionProps {
   computer: Computer;
@@ -17,6 +20,10 @@ interface ComputerInfoSectionProps {
   busy?: boolean;
   /** Whether this Space runs worker-backed Hosted Computers with a daemon. */
   computeSupported?: boolean;
+  /** Whether the local owner's working-directory block belongs in the fold. */
+  hasWorkspace?: boolean;
+  /** The working-directory block; it mounts only while the fold is open. */
+  workspace?: JSX.Element;
   onGetMcpConfig?: (computer: Computer) => Promise<ComputerMcpConfigResult>;
   onSetMcpConfig?: (
     computer: Computer,
@@ -28,52 +35,64 @@ export default function ComputerInfoSection(props: ComputerInfoSectionProps) {
   // Read the parent's Computer through an accessor so the detail follows a
   // refreshed record instead of pinning the first object it was rendered with.
   const computer = () => props.computer;
-  // The closed Advanced fold mounts nothing, so an unconfigured machine keeps
-  // no MCP section in the page until its owner asks for it.
-  const [advancedOpen, setAdvancedOpen] = createSignal(false);
+  const [open, setOpen] = createSignal(false);
+  // An MCP editor must not jump between the fold and the first screen while
+  // the reader is typing. Promotion is held until that editor closes; an
+  // already-promoted table stays promoted.
+  const [mcpEditing, setMcpEditing] = createSignal(false);
+  // A table that earned the first screen keeps it. The rendered state is
+  // derived so a configured table shows at once, while a table that starts
+  // reporting during an edit waits for that editor to close.
+  const firstScreen = createMemo(() => mcpOnFirstScreen(computer()));
+  const [earned, setEarned] = createSignal(false);
+  createEffect(
+    () => ({ first: firstScreen(), editing: mcpEditing() }),
+    ({ first, editing }) => {
+      if (first && !editing) setEarned(true);
+    },
+  );
+  const promoted = () => earned() || (!mcpEditing() && firstScreen());
 
-  function renderFacts() {
-    // A Local Computer's working directory is its own row above; Details keeps
-    // the workspace only for Hosted and SSH Computers so the path appears once.
-    const showsWorkspace = () => computer().kind !== "local" && computer().workspace.trim() !== "";
-    return (
-      <Show when={computer().kind === "ssh" || showsWorkspace()}>
+  const ssh = () => computer().kind === "ssh";
+  const owner = () => props.accountId === undefined || computer().owner === props.accountId;
+  // A reported or refused MCP table is readable by anyone who can read the
+  // Computer; only its owner may add one while the table is still empty. SSH
+  // Computers run no local daemon, so they never carry one.
+  const mcpInside = () => !ssh() && owner() && !promoted();
+  const factsVisible = () =>
+    ssh() || (computer().kind !== "local" && computer().workspace.trim() !== "");
+  const hasAdvanced = () => props.hasWorkspace === true || factsVisible() || mcpInside();
+
+  return (
+    <>
+      <Show when={promoted() && !ssh()}>{renderMcp()}</Show>
+      <Show when={hasAdvanced()}>
         <Disclosure
-          class="computer-device__details"
+          class="computer-fold computer-advanced"
+          open={open()}
+          onToggle={setOpen}
           summary={
             <>
-              <Icon name="info" size="sm" />
-              <span>{t("settings.computers.details")}</span>
+              <span class="computer-fold__icon">
+                <Icon name="wrench" size="sm" />
+              </span>
+              <span class="computer-fold__label">{t("settings.computers.advanced")}</span>
             </>
           }
         >
-          <div class="computer-device__facts">
-            <Show when={showsWorkspace()}>
-              <DetailRow label={t("bot.computer.workspace")}>
-                <span class="mono">{workspaceOf(computer())}</span>
-              </DetailRow>
-            </Show>
-            <Show when={computer().kind === "ssh"}>
-              <DetailRow label={t("computer.appControl.access")}>{sshAccess(computer())}</DetailRow>
-            </Show>
-          </div>
+          <Show when={open()}>
+            <div class="computer-advanced__body">
+              <Show when={props.hasWorkspace === true}>{props.workspace}</Show>
+              <Show when={factsVisible()}>{renderFacts()}</Show>
+              <Show when={mcpInside()}>{renderMcp()}</Show>
+            </div>
+          </Show>
         </Disclosure>
       </Show>
-    );
-  }
+    </>
+  );
 
-  const ssh = () => computer().kind === "ssh";
-  // A configuration error or any reported server earns the first screen. An
-  // empty or unreported list is not a User's everyday concern: its section
-  // waits folded behind Advanced so the page stays calm and a first-time owner
-  // can still find it.
-  const missingMcp = () => (computer().missing_capabilities ?? []).includes("computer_mcp");
-  const hasMcpServers = () => {
-    const current = computer();
-    return missingMcp() || Boolean(current.mcp_error) || (current.mcp_servers?.length ?? 0) > 0;
-  };
-
-  function renderMcpServers() {
+  function renderMcp() {
     return (
       <ComputerMcpSection
         computer={computer}
@@ -82,24 +101,26 @@ export default function ComputerInfoSection(props: ComputerInfoSectionProps) {
         computeSupported={props.computeSupported}
         onGetMcpConfig={props.onGetMcpConfig}
         onSetMcpConfig={props.onSetMcpConfig}
+        onEditingChange={(editing) => setMcpEditing(editing)}
       />
     );
   }
 
-  return (
-    <>
-      <Show when={!ssh() && hasMcpServers()}>{renderMcpServers()}</Show>
-      {renderFacts()}
-      <Show when={!ssh() && !hasMcpServers()}>
-        <Disclosure
-          class="computer-device__details computer-advanced"
-          title={t("settings.computers.advanced")}
-          open={advancedOpen()}
-          onToggle={setAdvancedOpen}
-        >
-          <Show when={advancedOpen()}>{renderMcpServers()}</Show>
-        </Disclosure>
-      </Show>
-    </>
-  );
+  // A Hosted or SSH Computer's remote directory and the SSH account's
+  // read-write state are facts, never an edit: only a Local Computer's owner
+  // changes a working directory.
+  function renderFacts() {
+    return (
+      <div class="computer-device__facts computer-advanced__row">
+        <Show when={computer().kind !== "local" && computer().workspace.trim() !== ""}>
+          <DetailRow label={t("bot.computer.workspace")}>
+            <span class="mono">{workspaceOf(computer())}</span>
+          </DetailRow>
+        </Show>
+        <Show when={ssh()}>
+          <DetailRow label={t("computer.appControl.access")}>{sshAccess(computer())}</DetailRow>
+        </Show>
+      </div>
+    );
+  }
 }

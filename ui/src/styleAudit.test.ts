@@ -127,6 +127,23 @@ describe("the static style audit", () => {
     }
   });
 
+  it("keeps a Computer page's fold rows left-aligned with the value at the far end", () => {
+    // Both folds on a Computer's page wear the same row: the icon and its label
+    // stay together at the start, and the confirmed value takes the space that
+    // is left. A shared `space-between` row would push them to opposite ends.
+    const sheet = "pages/settings/ui/settings/ComputersSection.css";
+    const declarationsOf = (selector: string, prop: string) =>
+      findRules(selector, { path: sheet }, all).flatMap((rule) =>
+        (rule.nodes ?? [])
+          .filter((node) => node.type === "decl" && node.prop === prop)
+          .map((node) => (node.type === "decl" ? node.value.trim() : "")),
+      );
+    expect(declarationsOf(".computer-fold > .disclosure__trigger", "justify-content")).toContain(
+      "flex-start",
+    );
+    expect(declarationsOf(".computer-fold__value", "margin-inline-start")).toContain("auto");
+  });
+
   it("resolves Chinese typography in the layer no page can reopen", () => {
     const rules = findRules(/^html\[lang="zh-CN"\]/, {
       path: "shared/styles/overrides.css",
