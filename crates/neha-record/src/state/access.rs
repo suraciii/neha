@@ -1023,8 +1023,9 @@ macro_rules! define_state_access {
         ///
         /// Process-local runtime fields are deliberately not in
         /// this surface: they are runtime ephemeral state, not reducer output,
-        /// and must never enter entities or projections. The source guard in
-        /// `state/tests/delta.rs` fails when this exclusion list changes.
+        /// and must never enter entities or projections. A compile-time
+        /// exhaustive destructuring guard below fails to compile if a field is
+        /// added to `State` without updating `define_state_access!`.
         ///
         /// Positional duplicate IDs are retained. `duplicate_ids` diagnoses
         /// them without rejecting the batch; the entity and projection
@@ -1055,6 +1056,28 @@ macro_rules! define_state_access {
                 /// The final value of `State::$cfield` when touched.
                 pub $cfield: super::overlay::ScalarDelta<$ctype>,
             )*
+        }
+
+        // Compile-time guard: every field of `State` has a matching field on
+        // `StateDelta` (and vice versa), without parsing source files.
+        #[allow(dead_code)]
+        const fn _assert_state_delta_covers_every_state_field(state: &State, delta: &StateDelta) {
+            let State {
+                $($field: _,)*
+                $($bfield: _,)*
+                $($vfield: _,)*
+                $($sfield: _,)*
+                $($ofield: _,)*
+                $($cfield: _,)*
+            } = state;
+            let StateDelta {
+                $($field: _,)*
+                $($bfield: _,)*
+                $($vfield: _,)*
+                $($sfield: _,)*
+                $($ofield: _,)*
+                $($cfield: _,)*
+            } = delta;
         }
 
         impl StateDelta {

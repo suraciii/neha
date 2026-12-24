@@ -109,6 +109,7 @@ pub const TELEGRAM_TYPING_INTERVAL: std::time::Duration = std::time::Duration::f
 pub const AUTH_TTL_US: i64 = 5 * 60 * 1_000_000;
 /// The same lifetime in seconds, which is the unit the API reports.
 pub const AUTH_TTL_SECONDS: i64 = AUTH_TTL_US / 1_000_000;
+const _: () = assert!(AUTH_TTL_SECONDS * 1_000_000 == AUTH_TTL_US);
 /// The most pending auth sessions one User may hold at once; a new session
 /// replaces the oldest beyond this bound.
 pub const MAX_PENDING_AUTH_PER_USER: usize = 3;

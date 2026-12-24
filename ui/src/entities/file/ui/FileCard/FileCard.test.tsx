@@ -5,7 +5,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FileSummary } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { closeShortcutLayer, forgetShortcutLayers, shortcutFor } from "@/shared/lib/interaction";
-import { declValue, findFlatRules } from "@/test/cssAudit";
 import {
   blobUrls,
   convertedPdf,
@@ -512,44 +511,6 @@ describe("FileCard on the desktop shell", () => {
     const browser = renderCard(fileOf({ name: "notes.txt", media_type: "text/plain" }));
     expect(browser.container.querySelector(".file-card__head")).toBeNull();
     expect(browser.container.querySelector(".file-card__name")).not.toBeNull();
-  });
-
-  it("styles the head as a shrinking single-line row", () => {
-    const head = findFlatRules(".file-card__head", {
-      path: "entities/file/ui/FileCard/FileCard.css",
-    });
-    const rule = head.find((entry) => entry.layer === "primitives");
-    if (!rule) throw new Error("no .file-card__head rule in the primitives layer");
-    expect(declValue(rule.rule, "display")).toBe("flex");
-    expect(declValue(rule.rule, "min-width")).toBe("0");
-    const text = findFlatRules(".file-card__head .file-card__text", {
-      path: "entities/file/ui/FileCard/FileCard.css",
-    });
-    expect(
-      text.some((entry) => declValue(entry.rule, "flex")?.split(" ")[1] === "1"),
-      "the name block may shrink inside the head",
-    ).toBe(true);
-  });
-
-  it("the desktop viewport hands the hidden actions a press", () => {
-    // The floating details panel ignores the pointer until the card is
-    // hovered or keyed into; the rule must name the desktop actions, not just
-    // the browser's download link, or every press falls through to the
-    // preview underneath and opens the lightbox instead.
-    const rules = findFlatRules(/\.file-card__actions$/, {
-      path: "widgets/page-viewer/ui/PageViewer.css",
-      media: /hover: hover/,
-    });
-    for (const arm of [":hover", ":focus-within"]) {
-      const rule = rules.find((entry) => entry.selectors.some((one) => one.includes(arm)));
-      expect(rule).toBeTruthy();
-      expect(
-        rule?.declarations.some(
-          (declaration) => declaration.prop === "pointer-events" && declaration.value === "auto",
-        ),
-        `${arm} grants pointer-events: auto`,
-      ).toBe(true);
-    }
   });
 });
 

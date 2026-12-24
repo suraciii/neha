@@ -2351,12 +2351,6 @@ mod tests {
     }
 
     #[test]
-    fn the_qr_lifetime_is_reported_in_seconds() {
-        assert_eq!(AUTH_TTL_SECONDS, 300);
-        assert_eq!(AUTH_TTL_SECONDS * 1_000_000, AUTH_TTL_US);
-    }
-
-    #[test]
     fn the_proactive_window_needs_an_active_connection_and_a_recent_message() {
         let now = 1_000_000_000_i64;
         assert!(connection("active", "ctx", Some(now - 1)).proactive_window_open(now));

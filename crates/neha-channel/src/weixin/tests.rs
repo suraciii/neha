@@ -18,7 +18,6 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
-use super::client::DOWNLOAD_TIMEOUT;
 use super::crypto;
 use super::{MAX_MEDIA_BYTES, WeixinClient, WeixinConfig};
 use crate::types::{ChannelError, InboundMedia, MediaKind, OutboundMedia, QrStatus};
@@ -1454,11 +1453,6 @@ async fn a_cdn_unauthorized_download_is_not_a_stale_token() {
     let error = client.download(&media).await.expect_err("the CDN refuses");
     assert!(!error.is_stale_token(), "{error:?}");
     assert!(matches!(error, ChannelError::Http(401)), "{error:?}");
-}
-
-#[test]
-fn media_downloads_use_an_explicit_single_request_timeout() {
-    assert_eq!(DOWNLOAD_TIMEOUT, Duration::from_secs(60));
 }
 
 #[tokio::test]

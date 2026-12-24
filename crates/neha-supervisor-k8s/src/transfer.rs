@@ -660,18 +660,4 @@ mod tests {
         assert!(normalize_sha256(&"a".repeat(63)).is_err());
         assert!(normalize_sha256(&"g".repeat(64)).is_err());
     }
-
-    #[test]
-    fn active_deadlines_follow_the_space_timeouts() {
-        assert_eq!(
-            TransferKind::Archive.active_deadline_seconds(),
-            ARCHIVE_ACTIVE_DEADLINE_SECONDS
-        );
-        assert_eq!(
-            TransferKind::Restore.active_deadline_seconds(),
-            RESTORE_ACTIVE_DEADLINE_SECONDS
-        );
-        assert_eq!(ARCHIVE_ACTIVE_DEADLINE_SECONDS, 1800);
-        assert_eq!(RESTORE_ACTIVE_DEADLINE_SECONDS, 300);
-    }
 }

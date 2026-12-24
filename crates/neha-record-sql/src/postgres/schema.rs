@@ -68,8 +68,10 @@ pub use security::{
     MIGRATE_READER_TABLES, OWNER_CROSS_SPACE_SCAN_POLICY, PENDING_WORKER_CLEANUPS_FUNCTION,
     configured_gateway_role_if_exists, configured_runtime_role, cross_space_function_available,
     enable_space_security, ensure_cross_space_scan, ensure_event_delete_guard,
-    ensure_migrate_reader, event_guard_finalized, finalize_event_delete_guard, grant_runtime_role,
-    is_cross_space_fallback_error, preserve_finalized_event_delete_guard, quote_pg_identifier,
+    ensure_migrate_reader, event_guard_finalized, finalize_event_delete_guard,
+    finalize_event_delete_guard_for, grant_runtime_role, grant_runtime_role_for,
+    is_cross_space_fallback_error, preserve_finalized_event_delete_guard,
+    preserve_finalized_event_delete_guard_for, quote_pg_identifier, validate_runtime_role,
 };
 #[cfg(test)]
 pub(super) use security::{
@@ -77,12 +79,12 @@ pub(super) use security::{
 };
 
 pub use upgrades::{
-    converge_space_tables_in_tx, ensure_cluster_schema, expand_space_in_tx,
-    finalize_fresh_space_in_tx, initialize, install_fresh_space_tables_in_tx, schema_is_empty,
-    upgrade_space_tables_in_tx, v63_schema_present, v64_schema_present, v65_schema_present,
-    v66_schema_present, v67_schema_present, v68_schema_present, v69_schema_present,
-    v70_schema_present, v71_schema_present, verify_existing_space_objects_in_tx,
-    verify_space_baseline_objects_in_tx,
+    converge_space_tables_in_tx, ensure_cluster_schema, expand_space_in_tx, expand_space_in_tx_for,
+    finalize_fresh_space_in_tx, finalize_fresh_space_in_tx_for, initialize,
+    install_fresh_space_tables_in_tx, schema_is_empty, upgrade_space_tables_in_tx,
+    v63_schema_present, v64_schema_present, v65_schema_present, v66_schema_present,
+    v67_schema_present, v68_schema_present, v69_schema_present, v70_schema_present,
+    v71_schema_present, verify_existing_space_objects_in_tx, verify_space_baseline_objects_in_tx,
 };
 
 // `postgres/mod.rs` reaches `initialize_connection` through this preserved

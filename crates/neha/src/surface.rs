@@ -83,6 +83,7 @@ pub const PROTOCOL_VERSION: u16 = 48;
 /// a field, changes one's meaning, or adds a closed-enum value an earlier
 /// reader cannot decode.
 pub const MIN_PROTOCOL_VERSION: u16 = PROTOCOL_VERSION;
+const _: () = assert!(MIN_PROTOCOL_VERSION <= PROTOCOL_VERSION);
 
 /// Whether `version` falls inside the inclusive protocol window `min..=max`.
 ///

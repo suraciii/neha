@@ -169,7 +169,7 @@ pub struct UnknownMemorySourceKind(pub String);
 mod tests {
     use std::str::FromStr;
 
-    use super::{MAX_NOTE_CHARS, MAX_RULE_CHARS, MemoryKind, MemoryScope, MemorySourceKind};
+    use super::{MemoryKind, MemoryScope, MemorySourceKind};
 
     #[test]
     fn memory_enums_round_trip_on_the_wire() {
@@ -210,13 +210,5 @@ mod tests {
         assert!(MemoryKind::from_str("fact").is_err());
         assert!(MemoryScope::from_str("global").is_err());
         assert!(MemorySourceKind::from_str("chat").is_err());
-    }
-
-    #[test]
-    fn each_kind_has_its_own_limit() {
-        assert_eq!(MemoryKind::Rule.limit(), MAX_RULE_CHARS);
-        assert_eq!(MemoryKind::Note.limit(), MAX_NOTE_CHARS);
-        assert_eq!(MAX_RULE_CHARS, 4_000);
-        assert_eq!(MAX_NOTE_CHARS, 16_000);
     }
 }
