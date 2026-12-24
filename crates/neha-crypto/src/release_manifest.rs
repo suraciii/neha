@@ -427,6 +427,76 @@ mod tests {
         ));
     }
 
+    /// The release pipeline also publishes the installers a browser or a phone
+    /// downloads directly. A `.dmg` carries no other checksum, so the signed
+    /// manifest is the one place its bytes are verifiable.
+    #[test]
+    fn installer_artifacts_are_named_and_validated_like_every_other_artifact() {
+        let mut manifest = manifest();
+        for (key, filename) in [
+            ("client/macos-arm64", "Neha-2026.12.1-mac-arm64.dmg"),
+            ("client/macos-x64", "Neha-2026.12.1-mac-x64.dmg"),
+            ("client/android", "Neha-2026.12.1-release.apk"),
+        ] {
+            manifest.artifacts.insert(
+                key.to_owned(),
+                ReleaseArtifact {
+                    filename: filename.to_owned(),
+                    sha256: sha256_hex(3),
+                    size: 41_943_040,
+                },
+            );
+        }
+        let key = signing_key_from_text(&TEST_SEED.map(|byte| format!("{byte:02x}")).concat())
+            .expect("a signing key");
+        let signature = sign_manifest(&manifest, &key).expect("a signature");
+        let parsed = parse_manifest(&canonical_manifest_bytes(&manifest).expect("bytes"))
+            .expect("the manifest round trips");
+        verify_manifest(&parsed, &signature, &key.verifying_key()).expect("the signature holds");
+        for slot in ["client/macos-arm64", "client/macos-x64", "client/android"] {
+            assert!(
+                parsed.artifacts.contains_key(slot),
+                "the manifest must name {slot}"
+            );
+        }
+
+        // An installer entry is held to the same rules as any other: no path
+        // separator in its filename, a lowercase digest, a non-zero size.
+        let mut bad = manifest;
+        bad.artifacts
+            .get_mut("client/macos-arm64")
+            .expect("the installer")
+            .filename = "../escape.dmg".to_owned();
+        assert!(matches!(
+            canonical_manifest_bytes(&bad),
+            Err(ManifestError::InvalidArtifactFilename { .. })
+        ));
+        bad.artifacts
+            .get_mut("client/macos-arm64")
+            .expect("the installer")
+            .filename = "Neha-2026.12.1-mac-arm64.dmg".to_owned();
+        bad.artifacts
+            .get_mut("client/macos-arm64")
+            .expect("the installer")
+            .sha256 = "AB".repeat(32);
+        assert!(matches!(
+            canonical_manifest_bytes(&bad),
+            Err(ManifestError::InvalidSha256 { .. })
+        ));
+        bad.artifacts
+            .get_mut("client/macos-arm64")
+            .expect("the installer")
+            .sha256 = sha256_hex(3);
+        bad.artifacts
+            .get_mut("client/macos-arm64")
+            .expect("the installer")
+            .size = 0;
+        assert!(matches!(
+            canonical_manifest_bytes(&bad),
+            Err(ManifestError::EmptyArtifact { .. })
+        ));
+    }
+
     #[test]
     fn the_canonical_bytes_and_domain_prefix_are_stable() {
         let manifest = manifest();

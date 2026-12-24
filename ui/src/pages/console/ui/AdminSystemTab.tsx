@@ -31,6 +31,21 @@ function deploymentModeLabel(mode: AdminSystemView["deployment_mode"]): string {
   }
 }
 
+type ClientPlatform = NonNullable<AdminSystemView["client_downloads"]>["platforms"][number];
+
+function platformLabel(slot: ClientPlatform): string {
+  switch (slot) {
+    case "macos_arm64":
+      return "macOS (Apple)";
+    case "macos_x64":
+      return "macOS (Intel)";
+    case "windows_x64":
+      return "Windows";
+    default:
+      return "Android";
+  }
+}
+
 function addressModeLabel(mode: AdminSystemView["address_mode"]): string {
   return mode === "subdomain"
     ? t("console.admin.system.topology.subdomain")
@@ -76,6 +91,30 @@ export default function AdminSystemTab(props: AdminSystemTabProps) {
     return sys.workers_always_on
       ? t("console.admin.system.workers.alwaysOn")
       : t("console.admin.system.enabled");
+  };
+
+  // What the Deployment distributes to browsers and phones. It names the
+  // source and the ready platforms only: where the files live is the host's
+  // business, and the Console never learns a path.
+  const clientAppsSummary = (sys: AdminSystemView) => {
+    const status = sys.client_downloads;
+    if (status === undefined || status.disabled || status.source === "unknown") {
+      return t("console.admin.system.clientApps.disabled");
+    }
+    const source =
+      status.source === "hosted"
+        ? t("console.admin.system.clientApps.hosted")
+        : status.source === "mirror"
+          ? t("console.admin.system.clientApps.mirror")
+          : t("console.admin.system.clientApps.official");
+    const parts = [source];
+    if (status.version) parts.push(`v${status.version}`);
+    if (status.platforms.length > 0 && status.platforms.length < 4) {
+      parts.push(status.platforms.map((slot) => platformLabel(slot)).join(" · "));
+    } else if (status.platforms.length === 0) {
+      parts.push(t("console.admin.system.clientApps.none"));
+    }
+    return parts.join(" · ");
   };
 
   const authSummary = (sys: AdminSystemView) => {
@@ -166,6 +205,10 @@ export default function AdminSystemTab(props: AdminSystemTabProps) {
               <div class="host__system-item">
                 <dt>{t("console.admin.system.storage")}</dt>
                 <dd>{storageLabel(sys().storage_backend)}</dd>
+              </div>
+              <div class="host__system-item">
+                <dt>{t("console.admin.system.clientApps")}</dt>
+                <dd>{clientAppsSummary(sys())}</dd>
               </div>
               <div class="host__system-item">
                 <dt>{t("console.admin.system.auth")}</dt>

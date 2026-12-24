@@ -224,6 +224,26 @@ Downloads are public: a phone that scans an install QR code carries no Session, 
 
 Startup refuses a directory and a base URL together, a directory on a Cluster deployment, a directory that does not exist, a base URL that is not HTTPS without userinfo, query, or fragment, an unknown platform name, and an unknown mode. It never falls back from one source to another, so an air-gapped Deployment cannot leak an external link.
 
+#### Fill a hosting directory from a release
+
+`neha downloads sync` fills that directory from a published release, verifying every byte against the release's signed manifest before moving it into place:
+
+```bash
+neha downloads sync --dir /data/downloads --channel stable
+```
+
+| Flag | What it does |
+| --- | --- |
+| `--dir` | The hosting directory to fill. It must already exist. |
+| `--version` / `--channel` | Which release to fetch. The default is this binary's version; `stable` follows the newest Stable release, and `beta` the newest Beta or Stable, whichever is newer. |
+| `--platforms` | Limits the fetch to the slots you distribute. |
+| `--upstream` | The releases host to fetch from. The default is the official one. |
+| `--keep-old` | Keeps every earlier version. Without it, an older build of the same slot is removed once the new one is verified. |
+
+Each file downloads to a temporary name inside the directory, is checked for its exact SHA-256 and size, and only then replaces the old one. A failed check leaves the previous file in place and removes the partial download. Every redirect is checked against the Deployment's outbound policy, and one file is capped at 512 MiB.
+
+Point `NEHA_CLIENT_DOWNLOADS_DIR` at the same directory to serve what the command fetched. The same directory also serves `NEHA_COMPUTER_RELEASES_DIR` once the signed manifest covers the installers, so an Operator maintains one directory for both.
+
 ## Work limits
 
 `$NEHA_HOME/spaces/<space_id>/config.toml` configures one Space's work limits in its `[limits]` section. All keys are optional, and an absent file or section uses the defaults.

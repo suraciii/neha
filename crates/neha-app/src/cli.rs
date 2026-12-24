@@ -28,6 +28,7 @@ mod connect;
 mod db;
 mod deployment;
 mod deployment_doctor;
+mod downloads;
 mod feature;
 mod guide;
 mod mcp;
@@ -187,6 +188,11 @@ enum Top {
     Deployment {
         #[command(subcommand)]
         command: deployment::DeploymentCommand,
+    },
+    /// Download or refresh the client installers a Deployment serves.
+    Downloads {
+        #[command(subcommand)]
+        command: downloads::DownloadsCommand,
     },
     /// Inspect and verify Space database integrity offline.
     Db {
@@ -508,6 +514,7 @@ async fn run_command_inner(cli: Cli) -> Result<()> {
         Top::Invitation { command } => account::invitation(command).await,
         Top::Operator { command } => operator::run(command).await,
         Top::Deployment { command } => deployment::run(command).await,
+        Top::Downloads { command } => downloads::run(command).await,
         Top::Db { command } => db::run(command).await,
         #[cfg(feature = "postgres")]
         Top::MigrateDb(command) => migrate_db::run(command).await,
