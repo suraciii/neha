@@ -43,6 +43,7 @@ pub(crate) use self::recovery::{
 };
 #[cfg(feature = "test-support")]
 pub(crate) use self::runtime::pause_process_dispatch_for_test;
+pub(crate) use self::runtime::self_containers;
 #[cfg(test)]
 pub(crate) use self::runtime::{RedactingRuntime, VaultReasoningRedactor};
 #[cfg(test)]

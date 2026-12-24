@@ -529,6 +529,7 @@ const core: Record<CoreKey, string> = {
   "desktop.spaces.title": "你的 Space",
   "desktop.starting": "正在启动…",
   "desktop.thisComputer.text": "在这里启动一个私有 Space。",
+  "settings.computers.thisComputer": "这台电脑",
   "desktop.unavailable": "请从桌面应用打开 Neha 来选择 Space。",
   "desktop.welcome.die": "点一下骰子",
   "desktop.welcome.title": "有 Neha 在",

@@ -44,6 +44,7 @@ mod mcp;
 mod process;
 mod redaction;
 mod screen;
+pub(crate) mod self_containers;
 pub(crate) mod skill_save;
 #[cfg(test)]
 mod tests;

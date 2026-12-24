@@ -1447,7 +1447,9 @@ pub(crate) async fn offered_tools(
         super::runtime::skill_save::skill_save_tools_open(state, bot, acting, chat, run);
     let template_open =
         super::runtime::bot_template::bot_template_tools_open(state, bot, acting, chat, run);
-    attach_authoring_groups(&mut offered, skill_open, template_open);
+    let containers_open =
+        super::runtime::self_containers::self_containers_tools_open(state, bot, acting, chat, run);
+    attach_authoring_groups(&mut offered, skill_open, template_open, containers_open);
     offered
 }
 
@@ -1456,12 +1458,20 @@ pub(crate) async fn offered_tools(
 /// The caller decides each group's gate. The loader schema is added when the
 /// catalog needs a loader and no other group already offered it, so a Run can
 /// never see a group line without `load_tools` to load it.
-fn attach_authoring_groups(offered: &mut OfferedTools, skill_open: bool, template_open: bool) {
+fn attach_authoring_groups(
+    offered: &mut OfferedTools,
+    skill_open: bool,
+    template_open: bool,
+    containers_open: bool,
+) {
     if skill_open {
         offered.mcp = offered.mcp.clone().with_skill_group();
     }
     if template_open {
         offered.mcp = offered.mcp.clone().with_template_group();
+    }
+    if containers_open {
+        offered.mcp = offered.mcp.clone().with_containers_group();
     }
     if offered.mcp.needs_loader()
         && !offered
@@ -1512,6 +1522,7 @@ pub(crate) fn offer_subagent_tools(
         offered.mcp.remove_automation_group();
         offered.mcp.remove_skill_group();
         offered.mcp.remove_template_group();
+        offered.mcp.remove_containers_group();
         offered.screens = neha_bot::run::ScreenOffer::None;
         offered.tools.retain(|tool| match tool.name.as_str() {
             neha_loop::tools::ASK_USER
@@ -1526,6 +1537,7 @@ pub(crate) fn offer_subagent_tools(
                 !neha_loop::tools::is_screen(name)
                     && !neha_loop::tools::is_automation(name)
                     && !neha_loop::tools::is_space_management(name)
+                    && !neha_loop::tools::is_self_container(name)
                     && !neha_loop::tools::is_task(name)
             }
         });
@@ -2130,10 +2142,11 @@ mod tests {
     #[test]
     fn an_owner_chat_mounts_the_skill_and_template_groups_and_loads_them_in_one_call() {
         let mut tools = offered();
-        attach_authoring_groups(&mut tools, true, true);
+        attach_authoring_groups(&mut tools, true, true, true);
 
         assert!(tools.mcp.has_skill_group());
         assert!(tools.mcp.has_template_group());
+        assert!(tools.mcp.has_containers_group());
         assert!(
             names(&tools).contains(&neha_loop::tools::LOAD_TOOLS),
             "a group never mounts without the loader"
@@ -2142,6 +2155,8 @@ mod tests {
             neha_loop::tools::SKILL_SAVE,
             neha_loop::tools::BOT_TEMPLATE_INSPECT,
             neha_loop::tools::BOT_TEMPLATE_STAGE,
+            neha_loop::tools::CREATE_BOARD,
+            neha_loop::tools::CREATE_GROUP,
         ] {
             assert!(
                 !names(&tools).contains(&name),
@@ -2155,6 +2170,9 @@ mod tests {
                 neha_loop::tools::SKILL_SAVE.to_owned(),
                 neha_loop::tools::BOT_TEMPLATE_INSPECT.to_owned(),
                 neha_loop::tools::BOT_TEMPLATE_STAGE.to_owned(),
+                neha_loop::tools::CREATE_BOARD.to_owned(),
+                neha_loop::tools::CREATE_GROUP.to_owned(),
+                neha_loop::tools::PRESENT_ACTION.to_owned(),
             ],
             query: None,
         });
@@ -2164,10 +2182,13 @@ mod tests {
             json!([
                 neha_loop::tools::SKILL_SAVE,
                 neha_loop::tools::BOT_TEMPLATE_INSPECT,
-                neha_loop::tools::BOT_TEMPLATE_STAGE
+                neha_loop::tools::BOT_TEMPLATE_STAGE,
+                neha_loop::tools::CREATE_BOARD,
+                neha_loop::tools::CREATE_GROUP,
+                neha_loop::tools::PRESENT_ACTION
             ])
         );
-        assert_eq!(loaded.specs.len(), 3);
+        assert_eq!(loaded.specs.len(), 6);
     }
 
     #[test]
@@ -2175,7 +2196,7 @@ mod tests {
         // A scene the gates refuse mounts neither group, so it pays no
         // authoring line and no loader.
         let mut closed = offered();
-        attach_authoring_groups(&mut closed, false, false);
+        attach_authoring_groups(&mut closed, false, false, false);
         assert!(!closed.mcp.has_builtin());
         assert!(
             !names(&closed).contains(&neha_loop::tools::LOAD_TOOLS),
@@ -2185,15 +2206,16 @@ mod tests {
         // A skill group that is the only on-demand group still brings the
         // loader, so the Model can load `skill_save`.
         let mut skill_only = offered();
-        attach_authoring_groups(&mut skill_only, true, false);
+        attach_authoring_groups(&mut skill_only, true, false, false);
         assert!(skill_only.mcp.has_skill_group());
         assert!(!skill_only.mcp.has_template_group());
+        assert!(!skill_only.mcp.has_containers_group());
         assert!(names(&skill_only).contains(&neha_loop::tools::LOAD_TOOLS));
 
         // A loader another group already offered is not duplicated.
         let mut with_loader = offered();
         with_loader.tools.push(neha_loop::tools::load_tools_spec());
-        attach_authoring_groups(&mut with_loader, true, true);
+        attach_authoring_groups(&mut with_loader, true, true, true);
         let loader_count = names(&with_loader)
             .into_iter()
             .filter(|name| *name == neha_loop::tools::LOAD_TOOLS)
@@ -2207,7 +2229,8 @@ mod tests {
         tools.mcp = McpCatalog::default()
             .with_automation_group()
             .with_skill_group()
-            .with_template_group();
+            .with_template_group()
+            .with_containers_group();
         tools.tools.push(neha_loop::tools::load_tools_spec());
         offer_subagent_tools(
             &mut tools,
@@ -2216,6 +2239,7 @@ mod tests {
         );
 
         assert!(!tools.mcp.has_skill_group());
+        assert!(!tools.mcp.has_containers_group());
         assert!(!tools.mcp.has_template_group());
         assert!(!tools.mcp.has_automation_group());
         for name in [

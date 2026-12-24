@@ -2923,7 +2923,6 @@ const app: Record<AppKey, string> = {
   "settings.computers.sharing.exclusive": "单个 Bot 独占",
   "settings.computers.sharing.shared": "我的 Bot 共用",
   "settings.computers.status.notPaired": "未配对",
-  "settings.computers.thisComputer": "这台电脑",
   "settings.computers.workbench.personal": "我的电脑",
   "settings.computers.workbench.scope": "电脑范围",
   "settings.computers.workbench.space": "Space 电脑",

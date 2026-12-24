@@ -120,6 +120,28 @@ fn managed_reply(result: Result<neha_computer::ProcessReply, String>) -> ActionR
     }
 }
 
+/// Returns whether a failed `process_read`/`process_stop` answer reports that
+/// no such session exists on the Computer.
+///
+/// When no session existed, no process ran and no stdout/stderr could be read,
+/// so there is no unredacted Vault output to withhold. Returning a clear
+/// unknown-session error prevents misleading the Bot with a Vault-withheld
+/// placeholder. Any other failure (or any succeeded read/stop of a post-restart
+/// orphaned session whose launch secrets were lost) still fails closed to
+/// [`withheld_vault_result`].
+pub(super) fn is_unknown_process_session_failure(result: &ActionResult) -> bool {
+    if result.status == neha_computer::ActionStatus::Succeeded || result.output.shell.is_some() {
+        return false;
+    }
+    let message = result
+        .error
+        .as_deref()
+        .unwrap_or(result.output.text.as_str())
+        .trim();
+    message == "this Computer has no such session"
+        || message.starts_with("this Computer has no session ")
+}
+
 /// Returns why one background process may not arm another silence watch.
 ///
 /// An automatic wake is a provider call the User pays for, so one process may
@@ -334,6 +356,17 @@ impl RedactingRuntime<'_> {
         {
             if let Some(reason) = self.background_session_refusal(&row) {
                 return ActionResult::failed(reason);
+            }
+            // If a background process has already ended, a `process_read` that
+            // asked for a silence watch does not need to fail and force another
+            // round trip: disarm the watch so the call immediately returns the
+            // remaining buffered output and exit status.
+            if row.status != neha_record_sql::store::background::BackgroundProcessStatus::Running
+                && let neha_computer::ProcessCall::Read {
+                    watch_idle_secs, ..
+                } = &mut call
+            {
+                *watch_idle_secs = None;
             }
             if let Some(reason) = watch_budget_refusal(&row, process_call_watch(&call)) {
                 // The Computer-side watch is spent after it fires, so refusing
@@ -954,6 +987,12 @@ impl RedactingRuntime<'_> {
                 | neha_computer::ProcessCall::Stop { session } => {
                     match self.process_sessions().launch_secrets(computer, session) {
                         Some(launch) => Some(launch),
+                        None if is_unknown_process_session_failure(&result) => {
+                            return ActionResult::failed(
+                                "this Computer has no such session; check process_list for active sessions"
+                                    .to_owned(),
+                            );
+                        }
                         None => return withheld_vault_result(result),
                     }
                 }

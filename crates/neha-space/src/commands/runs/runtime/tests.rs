@@ -739,6 +739,25 @@ fn the_automatic_wake_budget_refuses_only_a_new_watch() {
     );
 }
 
+#[test]
+fn unknown_process_session_failure_detection_fails_closed() {
+    use super::process::is_unknown_process_session_failure;
+    use neha_computer::{ActionResult, ToolOutput};
+
+    assert!(is_unknown_process_session_failure(&ActionResult::failed(
+        "this Computer has no such session"
+    )));
+    assert!(is_unknown_process_session_failure(&ActionResult::failed(
+        "this Computer has no session \"abc\"; it may have ended or the Computer reconnected"
+    )));
+    assert!(!is_unknown_process_session_failure(
+        &ActionResult::succeeded(ToolOutput::full("this Computer has no such session"))
+    ));
+    assert!(!is_unknown_process_session_failure(&ActionResult::failed(
+        "permission denied"
+    )));
+}
+
 /// One Run waiting to dispatch a started action on a granted SSH Computer.
 struct Pending {
     space: TestSpace,

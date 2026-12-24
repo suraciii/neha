@@ -31,6 +31,7 @@ mod present_action;
 mod present_card;
 mod process;
 mod screen;
+mod self_containers;
 mod skill_save;
 mod space_management;
 mod subagent;
@@ -104,6 +105,11 @@ pub use process::{
     MIN_PROCESS_WATCH_MAX_SECS, PROCESS_NAMES,
 };
 pub use screen::{ScreenBatch, ScreenStep, screen_specs};
+pub use self_containers::{
+    CREATE_BOARD, CREATE_GROUP, SELF_CONTAINER_NAMES, SelfContainerCall, SelfCreateBoardArguments,
+    SelfCreateGroupArguments, create_board_spec, create_group_spec, is_self_container,
+    parse_self_container, self_container_specs,
+};
 pub use skill_save::{
     SKILL_SAVE, SkillSaveCall, SkillSaveScript, parse_skill_save, skill_save_spec,
 };
@@ -184,7 +190,7 @@ pub fn browser_specs() -> Vec<ToolSpec> {
 /// `load_tools`. The retired application tool names live in
 /// [`LEGACY_APP_NAMES`] and are included by [`is_builtin`] for historical
 /// replay without taking slots in this current vocabulary.
-pub const NAMES: [&str; 89] = [
+pub const NAMES: [&str; 91] = [
     SHELL,
     READ_FILE,
     WRITE_FILE,
@@ -271,6 +277,8 @@ pub const NAMES: [&str; 89] = [
     BOT_TEMPLATE_INSPECT,
     BOT_TEMPLATE_STAGE,
     SKILL_SAVE,
+    CREATE_BOARD,
+    CREATE_GROUP,
     DOCUMENT_NAMES[0],
     DOCUMENT_NAMES[1],
     DOCUMENT_NAMES[2],
@@ -1035,6 +1043,8 @@ pub enum SpaceCall {
     },
     /// Saves or updates one reusable Skill for this Bot or the Space.
     SkillSave(SkillSaveCall),
+    /// Creates a private Board or private Group for work with this Bot.
+    SelfContainer(SelfContainerCall),
 }
 
 /// One `transfer_file` call.
@@ -1229,6 +1239,8 @@ pub fn parse(name: &str, arguments: &str) -> Result<Call, String> {
         SKILL_SAVE => {
             parse_skill_save(arguments).map(|call| Call::Space(SpaceCall::SkillSave(call)))
         }
+        CREATE_BOARD | CREATE_GROUP => parse_self_container(name, arguments)
+            .map(|call| Call::Space(SpaceCall::SelfContainer(call))),
         TRANSFER_FILE => {
             let arguments: TransferFileArguments =
                 serde_json::from_str(arguments).map_err(|error| error.to_string())?;

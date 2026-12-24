@@ -381,3 +381,266 @@ async fn concurrent_present_action_calls_in_one_run_still_cap_at_two_cards() {
         "no third Card is staged"
     );
 }
+
+#[tokio::test]
+async fn non_primary_bot_in_owner_chat_creates_solo_board_group_and_presents_action() {
+    let space = TestSpace::open().await;
+    let (owner, primary, primary_chat, primary_run, members) =
+        primary_bot_fixture(&space, Id::new(), "Ada", true, &[("Grace", false)]).await;
+    let other = members[0];
+
+    // Seed a non-Primary specialist Bot owned by Ada and its 1:1 Chat.
+    let specialist_computer = Id::new();
+    let specialist = Id::new();
+    let specialist_chat = Id::new();
+    space
+        .record(
+            Id::new(),
+            "seed-specialist-bot",
+            vec![
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({
+                        "computer": specialist_computer,
+                        "owner": owner,
+                        "name": "pluto",
+                        "kind": "hosted",
+                        "workspace": "/tmp/specialist",
+                        "sharing": "exclusive",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({
+                        "bot": specialist,
+                        "owner": owner,
+                        "name": "Neha Dev",
+                        "computer": specialist_computer,
+                        "chat": specialist_chat,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(owner),
+                    json!({
+                        "chat": specialist_chat,
+                        "owner": owner,
+                        "bot": specialist,
+                    }),
+                ),
+            ],
+            json!({}),
+        )
+        .await;
+    let specialist_run = seed_run(&space, owner, specialist, specialist_chat).await;
+    let log = run_log_for(&space, (owner, specialist, specialist_chat, specialist_run));
+
+    // Unattended run (`origin_attended == false`) is refused by the gate.
+    assert!(
+        crate::commands::runs::self_containers::execute(
+            &space.plane,
+            &log,
+            Id::new(),
+            neha_loop::tools::SelfContainerCall::CreateGroup(
+                neha_loop::tools::SelfCreateGroupArguments {
+                    name: "unattended".to_owned(),
+                    description: None,
+                },
+            ),
+        )
+        .await
+        .is_err(),
+        "unattended Run cannot create containers"
+    );
+
+    // Mark the 1:1 owner Run attended (matching a live user-sent message).
+    space
+        .plane
+        .state
+        .write()
+        .unwrap()
+        .runs
+        .get_mut(&specialist_run)
+        .unwrap()
+        .origin_attended = true;
+
+    // 1. Eligible non-Primary Bot creates a private solo Board with Canvas.
+    let board_result = crate::commands::runs::self_containers::execute(
+        &space.plane,
+        &log,
+        Id::new(),
+        neha_loop::tools::SelfContainerCall::CreateBoard(
+            neha_loop::tools::SelfCreateBoardArguments {
+                name: "Neha Roadmap".to_owned(),
+                description: Some("Track delivery".to_owned()),
+                canvas: Some("# Goals\nShip cleanly".to_owned()),
+                tags: vec!["rust".to_owned()],
+            },
+        ),
+    )
+    .await
+    .expect("eligible non-Primary Bot creates solo Board");
+    let board_id: Id = board_result["board"].as_str().unwrap().parse().unwrap();
+    assert_eq!(board_result["canvas_saved"], json!(true));
+    {
+        let state = space.plane.state.read().unwrap();
+        let board = &state.boards[&board_id];
+        assert_eq!(board.owner, owner);
+        assert_eq!(board.claimants, vec![specialist]);
+        assert!(board.everyone.is_none(), "solo Board stays private");
+    }
+
+    // 2. Eligible non-Primary Bot creates a private solo Group containing owner + self.
+    let group_result = crate::commands::runs::self_containers::execute(
+        &space.plane,
+        &log,
+        Id::new(),
+        neha_loop::tools::SelfContainerCall::CreateGroup(
+            neha_loop::tools::SelfCreateGroupArguments {
+                name: "neha-dev".to_owned(),
+                description: Some("Dev threads".to_owned()),
+            },
+        ),
+    )
+    .await
+    .expect("eligible non-Primary Bot creates solo Group");
+    let group_id: Id = group_result["group"].as_str().unwrap().parse().unwrap();
+    {
+        let state = space.plane.state.read().unwrap();
+        let group = &state.groups[&group_id];
+        assert_eq!(group.owner, owner);
+        assert!(group.everyone.is_none(), "solo Group stays private");
+        let bot_members: Vec<_> = group
+            .members
+            .iter()
+            .filter_map(|entry| match entry.member {
+                neha::record::GroupMemberRef::Bot { id } => Some(id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(bot_members, vec![specialist]);
+    }
+
+    // 3. Eligible non-Primary Bot can follow up with `present_action` opening the new Group/Board.
+    present(
+        &space,
+        &log,
+        json!({"kind": "group", "group_id": group_id, "open": "members"}),
+    )
+    .await
+    .expect("eligible non-Primary Bot presents action Card");
+
+    // 4. Gate refuses Primary Bot (uses space_*), shared Group runs, and non-owner runs.
+    let primary_log = run_log_for(&space, (owner, primary, primary_chat, primary_run));
+    let err = crate::commands::runs::self_containers::execute(
+        &space.plane,
+        &primary_log,
+        Id::new(),
+        neha_loop::tools::SelfContainerCall::CreateGroup(
+            neha_loop::tools::SelfCreateGroupArguments {
+                name: "nope".to_owned(),
+                description: None,
+            },
+        ),
+    )
+    .await
+    .expect_err("Primary Bot uses space_* rather than self-container tools");
+    assert_eq!(err.code(), neha::error::ErrorCode::Forbidden);
+
+    let group_run = seed_run(&space, owner, specialist, group_id).await;
+    space
+        .plane
+        .state
+        .write()
+        .unwrap()
+        .runs
+        .get_mut(&group_run)
+        .unwrap()
+        .origin_attended = true;
+    let mut group_log = run_log_for(&space, (owner, specialist, specialist_chat, specialist_run));
+    group_log.chat = group_id;
+    group_log.run = group_run;
+    assert!(
+        crate::commands::runs::self_containers::execute(
+            &space.plane,
+            &group_log,
+            Id::new(),
+            neha_loop::tools::SelfContainerCall::CreateGroup(
+                neha_loop::tools::SelfCreateGroupArguments {
+                    name: "from-group".to_owned(),
+                    description: None,
+                },
+            ),
+        )
+        .await
+        .is_err(),
+        "Group runs cannot create containers"
+    );
+    assert!(
+        present(
+            &space,
+            &group_log,
+            json!({"kind": "group", "group_id": group_id}),
+        )
+        .await
+        .is_err(),
+        "non-Primary Bot cannot present_action from a Group"
+    );
+
+    let other_chat = Id::new();
+    space
+        .record(
+            Id::new(),
+            "seed-other-chat",
+            vec![
+                EventDraft::new(
+                    EventKind::BotAccessChanged,
+                    Author::User(owner),
+                    json!({
+                        "bot": specialist,
+                        "access": {"kind": "everyone"},
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(other),
+                    json!({
+                        "chat": other_chat,
+                        "owner": other,
+                        "bot": specialist,
+                    }),
+                ),
+            ],
+            json!({}),
+        )
+        .await;
+    let non_owner_run = seed_run(&space, other, specialist, other_chat).await;
+    space
+        .plane
+        .state
+        .write()
+        .unwrap()
+        .runs
+        .get_mut(&non_owner_run)
+        .unwrap()
+        .origin_attended = true;
+    let non_owner_log = run_log_for(&space, (other, specialist, other_chat, non_owner_run));
+    assert!(
+        crate::commands::runs::self_containers::execute(
+            &space.plane,
+            &non_owner_log,
+            Id::new(),
+            neha_loop::tools::SelfContainerCall::CreateGroup(
+                neha_loop::tools::SelfCreateGroupArguments {
+                    name: "from-other".to_owned(),
+                    description: None,
+                },
+            ),
+        )
+        .await
+        .is_err(),
+        "non-owner cannot create containers"
+    );
+}

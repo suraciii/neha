@@ -227,7 +227,7 @@ struct ProcessStartArguments {
     #[serde(default)]
     wait_ms: Option<u64>,
     #[serde(default)]
-    background: bool,
+    background: Option<bool>,
     #[serde(default)]
     label: Option<String>,
     #[serde(default)]
@@ -315,21 +315,23 @@ pub(super) fn process_call(
                 None => None,
             };
             let label = clean_process_label(arguments.label);
-            // A watch or an exit notice belongs to a background session: a
-            // Run-bound start ends with its Run and has no Conversation to
-            // wake. Refusing the combination keeps a typo from being silently
-            // swallowed, or from turning into an owner-checked `Some(0)` the
-            // daemon would read as "disarm".
-            if !arguments.background
-                && (arguments.watch_idle_secs.is_some()
-                    || arguments.watch_max_secs.is_some()
-                    || arguments.notify_on_exit == Some(true))
-            {
-                return Err(
-                    "a silence watch or notify_on_exit belongs to a background process_start; set background to true or drop them"
-                        .to_owned(),
-                );
-            }
+            let wants_background_hook = arguments.watch_idle_secs.is_some()
+                || arguments.watch_max_secs.is_some()
+                || arguments.notify_on_exit == Some(true);
+            // A watch or an exit notice belongs to a background session. When
+            // the caller omitted `background`, infer `true` instead of forcing
+            // a retry; an explicit `background: false` contradiction still
+            // fails clearly.
+            let background = match arguments.background {
+                Some(false) if wants_background_hook => {
+                    return Err(
+                        "a silence watch or notify_on_exit belongs to a background process_start; set background to true or drop them"
+                            .to_owned(),
+                    );
+                }
+                Some(explicit) => explicit,
+                None => wants_background_hook,
+            };
             // Zero disarms an armed watch on a read or a write; a start has
             // none, so the schema's lower bound is enforced rather than
             // clamped into a watch the caller did not ask for.
@@ -356,9 +358,9 @@ pub(super) fn process_call(
                     .wait_ms
                     .unwrap_or(1_000)
                     .min(MAX_PROCESS_START_WAIT_MS),
-                background: arguments.background,
+                background,
                 label,
-                notify_on_exit: arguments.background && arguments.notify_on_exit.unwrap_or(true),
+                notify_on_exit: background && arguments.notify_on_exit.unwrap_or(true),
                 watch_idle_secs: watch,
                 watch_max_secs: watch_max,
             })

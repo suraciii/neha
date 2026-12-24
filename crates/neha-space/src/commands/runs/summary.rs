@@ -89,6 +89,7 @@ pub(crate) fn visible_tool(tool: &str, server: Option<Id>) -> bool {
         || tools::is_computer(tool)
         || tools::is_automation(tool)
         || tools::is_space_management(tool)
+        || tools::is_self_container(tool)
         || tools::is_task(tool)
         || tools::is_takeover(tool)
         || matches!(

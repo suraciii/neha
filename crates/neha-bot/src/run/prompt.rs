@@ -4975,6 +4975,8 @@ mod tests {
             "scripts",
             "bot",
             "space",
+            // Built-in `containers` group name used by the collaboration guide.
+            "containers",
         ];
         let mut texts = Vec::new();
         for guide in neha::guides::GUIDES {
