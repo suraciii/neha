@@ -1515,7 +1515,10 @@ jobs:
             "Neha-${VERSION}-mac-arm64.zip" \
             "Neha-${VERSION}-mac-arm64.zip.blockmap" \
             "Neha-${VERSION}-mac-x64.zip" \
-            "Neha-${VERSION}-mac-x64.zip.blockmap"; do
+            "Neha-${VERSION}-mac-x64.zip.blockmap" \
+            "Neha-${VERSION}-mac-arm64.dmg" \
+            "Neha-${VERSION}-mac-x64.dmg" \
+            "Neha-${VERSION}-release.apk"; do
             gh release download "$TAG" --repo "$GH_REPO" --pattern "$name" --dir "$assets"
           done
           target/release/neha-release-manifest make \
@@ -1536,7 +1539,10 @@ jobs:
             --artifact "desktop/Neha-${VERSION}-mac-arm64.zip=$assets/Neha-${VERSION}-mac-arm64.zip" \
             --artifact "desktop/Neha-${VERSION}-mac-arm64.zip.blockmap=$assets/Neha-${VERSION}-mac-arm64.zip.blockmap" \
             --artifact "desktop/Neha-${VERSION}-mac-x64.zip=$assets/Neha-${VERSION}-mac-x64.zip" \
-            --artifact "desktop/Neha-${VERSION}-mac-x64.zip.blockmap=$assets/Neha-${VERSION}-mac-x64.zip.blockmap"
+            --artifact "desktop/Neha-${VERSION}-mac-x64.zip.blockmap=$assets/Neha-${VERSION}-mac-x64.zip.blockmap" \
+            --artifact "client/macos-arm64=$assets/Neha-${VERSION}-mac-arm64.dmg" \
+            --artifact "client/macos-x64=$assets/Neha-${VERSION}-mac-x64.dmg" \
+            --artifact "client/android=$assets/Neha-${VERSION}-release.apk"
           test -s "$RUNNER_TEMP/manifest.json"
 
       - name: Sign and upload the release manifest
@@ -1639,6 +1645,12 @@ jobs:
               f"desktop/Neha-{version}-mac-arm64.zip.blockmap",
               f"desktop/Neha-{version}-mac-x64.zip",
               f"desktop/Neha-{version}-mac-x64.zip.blockmap",
+              # The installers a browser or a phone downloads directly. The
+              # `.dmg` files carry no other checksum, so the signed manifest is
+              # the one place an Operator or `neha downloads sync` verifies them.
+              "client/macos-arm64",
+              "client/macos-x64",
+              "client/android",
           ):
               if key not in manifest.get("artifacts", {}):
                   raise SystemExit(f"manifest.json is missing the {key} artifact")

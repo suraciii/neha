@@ -185,6 +185,12 @@ function mockHostApi(options: {
   deploymentMode?: "local" | "standalone" | "cluster";
   workersEnabled?: boolean;
   mailConfigured?: boolean;
+  clientDownloads?: {
+    source: "hosted" | "mirror" | "official" | "unknown";
+    disabled: boolean;
+    version?: string;
+    platforms: ("macos_arm64" | "macos_x64" | "windows_x64" | "android")[];
+  };
   hostedComputeRate?: number;
   hostedComputePaused?: boolean;
   consoleCapabilities?: Record<string, unknown>;
@@ -731,6 +737,11 @@ function mockHostApi(options: {
         allow_private_endpoints: false,
         outbound_proxy_configured: false,
         max_spaces: 50,
+        client_downloads: options.clientDownloads ?? {
+          source: "official",
+          disabled: false,
+          platforms: ["macos_arm64", "macos_x64", "windows_x64", "android"],
+        },
       });
     }
     if (path === "/api/host/admin/mail/test" && method === "POST") {
@@ -3022,6 +3033,51 @@ describe("ConsoleApp administration", () => {
     await waitFor(() =>
       expect(view.baseElement.textContent).toContain("Test email sent to ops@example.test."),
     );
+  });
+
+  it("names the client distribution on System without revealing where it is kept", async () => {
+    window.history.replaceState(null, "", "/admin");
+    mockHostApi({
+      account: operator,
+      quota: 1,
+      clientDownloads: {
+        source: "hosted",
+        disabled: false,
+        version: "2026.12.1",
+        // Only two slots are ready, so the row names them rather than the
+        // whole platform set.
+        platforms: ["macos_arm64", "android"],
+      },
+    });
+    const view = render(() => <ConsoleApp />);
+
+    await waitFor(() => expect(view.getByRole("tab", { name: "System" })).toBeTruthy());
+    flush(() => fireEvent.click(view.getByRole("tab", { name: "System" })));
+    await waitFor(() => expect(view.baseElement.textContent).toContain("Client downloads"));
+
+    const text = view.baseElement.textContent ?? "";
+    expect(text).toContain("Hosted on this deployment");
+    expect(text).toContain("v2026.12.1");
+    expect(text).toContain("macOS (Apple)");
+    expect(text).toContain("Android");
+    // The row says what is distributed, never where the host keeps it.
+    expect(text).not.toContain("/downloads");
+    expect(text).not.toContain("/data");
+  });
+
+  it("shows the client distribution as off when the Operator turned it off", async () => {
+    window.history.replaceState(null, "", "/admin");
+    mockHostApi({
+      account: operator,
+      quota: 1,
+      clientDownloads: { source: "unknown", disabled: true, platforms: [] },
+    });
+    const view = render(() => <ConsoleApp />);
+
+    await waitFor(() => expect(view.getByRole("tab", { name: "System" })).toBeTruthy());
+    flush(() => fireEvent.click(view.getByRole("tab", { name: "System" })));
+    await waitFor(() => expect(view.baseElement.textContent).toContain("Client downloads"));
+    expect(view.baseElement.textContent).toContain("Off");
   });
 
   it("renders a tailored 3-tab Administration for Standalone single-Space Operators", async () => {
