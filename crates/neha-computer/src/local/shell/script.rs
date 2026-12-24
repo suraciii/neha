@@ -1041,6 +1041,54 @@ mod script_tests {
         );
     }
 
+    /// The shipped observer is the script every Unix Bot calls, so the real
+    /// bytes go through the same private-copy path the Bot uses.
+    #[tokio::test]
+    async fn the_shipped_observer_runs_through_the_private_script_copy() {
+        if node_program().is_none() {
+            eprintln!("node is not installed, so the shipped observer test is skipped");
+            return;
+        }
+        let package = neha::builtin_plugins::find("coding").expect("the coding package");
+        let files = neha::builtin_plugins::files(package);
+        let content = String::from_utf8(files["skills/coding/scripts/coding-observe.mjs"].clone())
+            .expect("the observer is UTF-8");
+        let directory = tempfile::tempdir().unwrap();
+        let runtime =
+            LocalRuntime::machine(directory.path().join("bot")).expect("a machine runtime");
+
+        // A missing session id answers `not_found` on every home, so the
+        // assertion does not depend on this machine's own agent sessions.
+        let result = runtime
+            .run_script(
+                "coding-observe.mjs",
+                &content,
+                &[
+                    "status".to_owned(),
+                    "--agent".to_owned(),
+                    "claude".to_owned(),
+                    "--id".to_owned(),
+                    "missing-session".to_owned(),
+                ],
+            )
+            .await;
+
+        assert_eq!(result.status, ActionStatus::Succeeded, "{result:?}");
+        let stdout = &result.output.shell.as_ref().expect("a shell result").stdout;
+        let answer: serde_json::Value =
+            serde_json::from_str(stdout.trim()).unwrap_or_else(|error| {
+                panic!("the observer answers one JSON object, not {stdout:?}: {error}")
+            });
+        assert!(
+            answer["status"].is_string(),
+            "the answer names its status: {answer}"
+        );
+        assert!(
+            !stdout.contains("ERR_UNKNOWN_FILE_EXTENSION"),
+            "the private copy kept its extension: {stdout}"
+        );
+    }
+
     #[test]
     fn a_container_script_runs_through_the_interpreter_its_shebang_names() {
         for (line, start) in [
