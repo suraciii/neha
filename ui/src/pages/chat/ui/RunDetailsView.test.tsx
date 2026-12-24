@@ -1948,7 +1948,8 @@ describe("RunDetailsView conversation entry", () => {
     const ordinary = setup(initial, (name) => {
       if (name === "run_trace") return initial;
       if (name === "process_session_list")
-        return { sessions: [session({ agent_tool: undefined })] };
+        // No coding agent is named by the record or its command line.
+        return { sessions: [session({ agent_tool: undefined, command: "bun dev" })] };
       throw new Error(`unexpected ${name}`);
     });
     await waitFor(() =>
@@ -1961,6 +1962,30 @@ describe("RunDetailsView conversation entry", () => {
       expect(ordinary.calls.some((call) => call.name === "process_session_list")).toBe(true),
     );
     expect(ordinary.view.baseElement.querySelector(".run-details__action-head")).toBeNull();
+  });
+
+  it("offers the conversation for a legacy session that records only its command", async () => {
+    // An older Space answered no `agent_tool` key: the command line still
+    // names the agent, so the row must offer its conversation.
+    const initial = trace({ steps: [step({ step: 1, actions: [processStart()] })] });
+    const h = setup(initial, (name) => {
+      if (name === "run_trace") return initial;
+      if (name === "process_session_list")
+        return { sessions: [session({ agent_tool: undefined })] };
+      if (name === "process_session_inspect") return conversationSnapshot;
+      throw new Error(`unexpected ${name}`);
+    });
+    await waitFor(() =>
+      expect(h.view.baseElement.querySelector('[data-action="p1"]')).toBeTruthy(),
+    );
+    fireEvent.click(element<HTMLButtonElement>(h.view.baseElement, '[data-action="p1"] button'));
+    const entry = await waitFor(() =>
+      element<HTMLButtonElement>(
+        h.view.baseElement,
+        ".run-details__action-head .coding-conv-entry",
+      ),
+    );
+    expect(entry.textContent).toBe("View conversation");
   });
 
   it("reads no session from an output that is not a whole JSON object", async () => {

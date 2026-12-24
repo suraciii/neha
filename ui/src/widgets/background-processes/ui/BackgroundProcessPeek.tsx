@@ -36,6 +36,7 @@ import {
   ProcessSessionRef,
   type ProcessStopHandle,
 } from "./BackgroundProcesses";
+import CodingConversationView from "./CodingConversationView";
 import "./BackgroundProcessPeek.css";
 
 // The mark before an ended row: an alert for the exit code a reader looks
@@ -56,6 +57,7 @@ function PeekRow(props: {
   expanded: boolean;
   onToggle: () => void;
   onHandle: (handle: ProcessStopHandle) => void;
+  onOpenConversation?: (item: ProcessSessionItem, opener?: HTMLButtonElement) => void;
 }) {
   const detailId = createUniqueId();
   const running = () => props.item.status === "running";
@@ -132,6 +134,7 @@ function PeekRow(props: {
             commands={props.commands}
             onChanged={props.onChanged}
             onHandle={props.onHandle}
+            onOpenConversation={props.onOpenConversation}
           />
         </div>
       </Show>
@@ -153,7 +156,14 @@ export function BackgroundProcessPeek(props: {
   // list takes the choice with it, since no row answers to it any more.
   const [expanded, setExpanded] = createSignal<string | null>(null);
   const [historyOpen, setHistoryOpen] = createSignal(false);
+  const [conversation, setConversation] = createSignal<ProcessSessionItem | null>(null);
   let trigger: HTMLButtonElement | undefined;
+  // The card's own panel: while the card is open the page beneath it is inert,
+  // so a focus restore that cannot reach its row returns here instead.
+  let panel: HTMLElement | undefined;
+  // The row control that opened the conversation, so stepping back puts the
+  // keyboard on the button the reader pressed.
+  let opener: HTMLButtonElement | undefined;
   // The Stop confirmation on screen, if any. Escape and a phone's Back undo it
   // before they close the card; a handle whose row closed reports nothing.
   let armed: ProcessStopHandle | undefined;
@@ -167,11 +177,20 @@ export function BackgroundProcessPeek(props: {
     return true;
   }
 
+  // A Back that would leave the card first gives up the conversation opened
+  // over it: the card and its rows stay, and its step goes back.
+  function holdForConversation(): boolean {
+    if (conversation() === null) return holdForStop();
+    setConversation(null);
+    return true;
+  }
+
   const dialog = createHistoryDialog({
     isMobile: narrow,
     key: "ProcessPeek",
-    // A Back that stopped at the confirmation is consumed: the step goes back.
-    onBack: holdForStop,
+    // A Back that stopped at the conversation or the confirmation is
+    // consumed: the card's step is put back and the card stays open.
+    onBack: holdForConversation,
   });
   const open = dialog.open;
   const rows = createMemo(() =>
@@ -196,12 +215,24 @@ export function BackgroundProcessPeek(props: {
       untrack(() => dialog.leave());
       setExpanded(null);
       setHistoryOpen(false);
+      setConversation(null);
+      opener = undefined;
     },
   );
   createEffect(
     () => open() && rows().length === 0,
     (empty) => {
       if (empty) untrack(() => dialog.close());
+    },
+  );
+  // A closed card owns nothing: the conversation it was showing goes with it,
+  // whichever path closed the card, so opening it again never resurrects it.
+  createEffect(
+    () => open(),
+    (isOpen) => {
+      if (isOpen) return;
+      setConversation(null);
+      opener = undefined;
     },
   );
   // With nothing running, the ended rows are the card's whole content: they
@@ -214,9 +245,13 @@ export function BackgroundProcessPeek(props: {
   );
 
   function show() {
-    // A fresh opening starts from the overview, not the row left open before.
+    // A fresh opening starts from the overview, not the row or the
+    // conversation left open before: a card closed under an open conversation
+    // must not bring that conversation back with it.
     setExpanded(null);
     setHistoryOpen(running().length === 0);
+    setConversation(null);
+    opener = undefined;
     dialog.show();
   }
 
@@ -236,6 +271,10 @@ export function BackgroundProcessPeek(props: {
       onToggle={() => setExpanded(openId() === item.session_id ? null : item.session_id)}
       onHandle={(handle) => {
         armed = handle;
+      }}
+      onOpenConversation={(item, button) => {
+        opener = button;
+        setConversation(item);
       }}
     />
   );
@@ -267,7 +306,13 @@ export function BackgroundProcessPeek(props: {
           onClose={() => dialog.close()}
           restoreFocus={() => trigger}
         >
-          <div class="process-peek__machine">
+          <div
+            class="process-peek__machine"
+            ref={(element) => {
+              panel = element;
+            }}
+            tabindex="-1"
+          >
             <span class="process-peek__machine-name">
               <Icon name="monitor" size="sm" />
               {props.computerName}
@@ -296,6 +341,26 @@ export function BackgroundProcessPeek(props: {
             </Show>
           </Show>
         </DialogShell>
+        <Show when={conversation()} keyed>
+          {(item) => (
+            <CodingConversationView
+              commands={props.commands}
+              computer={item.computer}
+              sessionId={item.session_id}
+              seed={item}
+              hasParent
+              onChanged={props.onChanged}
+              onBack={() => setConversation(null)}
+              onClose={() => {
+                setConversation(null);
+                dialog.close();
+              }}
+              restoreFocus={() =>
+                opener?.isConnected ? opener : panel?.isConnected ? panel : trigger
+              }
+            />
+          )}
+        </Show>
       </Show>
     </Show>
   );

@@ -28,7 +28,12 @@ import type {
   WebActivityRecord,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { computerNameOf, type ProcessSessionItem, sessionsOf } from "@/shared/lib/computers";
+import {
+  codingAgentKind,
+  computerNameOf,
+  type ProcessSessionItem,
+  sessionsOf,
+} from "@/shared/lib/computers";
 import { failureLooksLikeModel, failureLooksLikeQueueExhausted } from "@/shared/lib/errors";
 import { dateTimeLabel, durationLabel, escapeControls, tokenCount } from "@/shared/lib/format";
 import {
@@ -516,8 +521,7 @@ function ActionRow(props: ActionRowProps) {
           if (gen !== conversationGeneration) return;
           const match =
             sessionsOf(answer).find(
-              (item) =>
-                item.session_id === sessionId && item.can_inspect && item.agent_tool !== undefined,
+              (item) => item.session_id === sessionId && codingAgentKind(item) !== null,
             ) ?? null;
           setConversationItem(match);
         })

@@ -987,4 +987,30 @@ describe("conversation entries", () => {
     // The keyboard comes back to the control that opened the quick list.
     await waitFor(() => expect(document.activeElement).toBe(trigger));
   });
+
+  it("closes an open conversation when the quick list moves to another Chat", async () => {
+    const commands = commandOf((name) => {
+      if (name === "process_session_inspect") return snapshot("agent-dsh");
+      throw new Error(`unexpected command ${name}`);
+    });
+    const [resetKey, setResetKey] = createSignal("chat-1");
+    const view = render(() => (
+      <BackgroundProcessPill
+        items={[item({ session_id: "agent-dsh", command: "dsh --profile headless" })]}
+        commands={commands}
+        onOpen={vi.fn()}
+        onChanged={vi.fn()}
+        resetKey={resetKey()}
+      />
+    ));
+    fireEvent.click(element<HTMLButtonElement>(view.container, ".chat__processes"));
+    const panel = await waitFor(() => element<HTMLElement>(document, ".chat__processes-panel"));
+    fireEvent.click(element<HTMLButtonElement>(panel, ".coding-conv-entry"));
+    await waitFor(() => expect(document.querySelector(".coding-conv")).toBeTruthy());
+
+    // The next Chat's pill must not show the conversation of the list it
+    // replaced.
+    setResetKey("chat-2");
+    await waitFor(() => expect(document.querySelector(".coding-conv")).toBeNull());
+  });
 });

@@ -86,13 +86,19 @@ export interface CodingConversationViewProps {
 
 // The one entry control shared by a background process row and a Run's
 // process_start detail: an icon and words, never a bare symbol.
-export function ViewConversationButton(props: { onClick: () => void; class?: string }) {
+export function ViewConversationButton(props: {
+  onClick: () => void;
+  class?: string;
+  /** The button itself, for a host that returns focus to it after a child view. */
+  ref?: (element: HTMLButtonElement) => void;
+}) {
   return (
     <Button
       variant="link"
       size="sm"
       icon="message"
       class={["coding-conv-entry", props.class ?? ""].filter(Boolean).join(" ")}
+      ref={props.ref}
       onClick={props.onClick}
     >
       {t("chat.processes.conversation.open")}
@@ -335,7 +341,7 @@ function ConversationTurn(props: {
     if (props.turn.status !== "failed") return null;
     const code = props.turn.exit_code;
     if (code === undefined || code === 0) return null;
-    return t("chat.processes.exitCode", { code });
+    return t("chat.processes.conversation.failure.exitCode", { code });
   };
 
   return (
@@ -435,9 +441,14 @@ export default function CodingConversationView(props: CodingConversationViewProp
   const unstructured = () => {
     if (snapshot() === null) return false;
     if (conversation() === undefined) return !running();
-    // A failed turn without a reply still says why it failed: only a session
-    // with neither a reply nor a failure is a plain unstructured run.
-    const failed = turns().some((turn) => (turn.error?.trim() ?? "") !== "");
+    // A failed turn without a reply still says why it failed, even when the
+    // record carries only a non-zero exit code: only a session with neither a
+    // reply nor a failure is a plain unstructured run.
+    const failed = turns().some(
+      (turn) =>
+        (turn.error?.trim() ?? "") !== "" ||
+        (turn.status === "failed" && turn.exit_code !== undefined && turn.exit_code !== 0),
+    );
     return !running() && !hasAnyReply() && !failed;
   };
 
@@ -565,7 +576,15 @@ export default function CodingConversationView(props: CodingConversationViewProp
     ].join("\u0003");
   });
 
-  async function read(initial: boolean) {
+  // The first read hands the target it was opened for, so the effect that
+  // opens the surface never reads props outside its own tracking scope.
+  async function read(
+    initial: boolean,
+    target?: { commands: Commands; computer: string; sessionId: string },
+  ) {
+    const commands = target?.commands ?? props.commands;
+    const computer = target?.computer ?? props.computer;
+    const sessionId = target?.sessionId ?? props.sessionId;
     const gen = ++generation;
     if (initial) {
       setLoading(true);
@@ -575,9 +594,9 @@ export default function CodingConversationView(props: CodingConversationViewProp
       setRefreshing(true);
     }
     try {
-      const answer = await props.commands.command("process_session_inspect", {
-        computer: props.computer,
-        session_id: props.sessionId,
+      const answer = await commands.command("process_session_inspect", {
+        computer,
+        session_id: sessionId,
         view: "conversation",
       });
       if (!mounted || gen !== generation) return;
@@ -605,15 +624,19 @@ export default function CodingConversationView(props: CodingConversationViewProp
     read: () => void;
   }) {
     createEffect(
-      () => scope.running(),
-      (active) => {
+      () => [scope.running(), scope.commands(), scope.computer()] as const,
+      ([active, commands, computer]) => {
         if (!active) return;
         let stopped = false;
         let timer: ReturnType<typeof setInterval> | undefined;
         const startTimer = () => {
           if (stopped || timer !== undefined) return;
+          // One read at a time: a beat that fires while the Space is still
+          // answering would start a second read and discard the answer the
+          // first one is about to deliver. The next beat reads again instead.
           timer = setInterval(() => {
             if (document.visibilityState === "hidden") return;
+            if (refreshing() || loading()) return;
             scope.read();
           }, CONVERSATION_POLL_MS);
         };
@@ -633,9 +656,9 @@ export default function CodingConversationView(props: CodingConversationViewProp
         };
         if (document.visibilityState !== "hidden") startTimer();
         document.addEventListener("visibilitychange", onVisibility);
-        const stopWatching = watchProcessChanges(scope.commands(), (computer) => {
+        const stopWatching = watchProcessChanges(commands, (changed) => {
           if (stopped) return;
-          if (computer !== "" && computer !== scope.computer()) return;
+          if (changed !== "" && changed !== computer) return;
           scope.read();
         });
         return () => {
@@ -649,8 +672,12 @@ export default function CodingConversationView(props: CodingConversationViewProp
   }
 
   createEffect(
-    () => `${props.computer}\u0000${props.sessionId}`,
-    () => {
+    () => ({
+      commands: props.commands,
+      computer: props.computer,
+      sessionId: props.sessionId,
+    }),
+    ({ commands, computer, sessionId }) => {
       generation += 1;
       positioned = false;
       setSnapshot(null);
@@ -661,7 +688,7 @@ export default function CodingConversationView(props: CodingConversationViewProp
       setConfirmingStop(false);
       setStoppingStop(false);
       setStopFailed(false);
-      void read(true);
+      void read(true, { commands, computer, sessionId });
     },
   );
 
@@ -691,6 +718,19 @@ export default function CodingConversationView(props: CodingConversationViewProp
             if (stopTrigger?.isConnected && !stopTrigger.disabled) stopTrigger.focus();
           });
         }
+      }
+    },
+  );
+
+  // A process that ends on its own takes an armed Stop with it: the header's
+  // control is gone, so the confirmation under it must not stay behind. A stop
+  // already in flight keeps its confirmation until it answers, then disarms.
+  createEffect(
+    () => [canStop(), stoppingStop()] as const,
+    ([allowed, stopping]) => {
+      if (!allowed && !stopping) {
+        setConfirmingStop(false);
+        setStopFailed(false);
       }
     },
   );
@@ -849,6 +889,7 @@ export default function CodingConversationView(props: CodingConversationViewProp
       rawBody
       size="lg"
       expandable
+      inertSiblings
       labelledBy={titleId}
       closeLabel={t("common.close")}
       data-coding-conversation={props.sessionId}

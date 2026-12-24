@@ -56,6 +56,7 @@ function snapshot(overrides: Partial<Snapshot> = {}): Snapshot {
 interface Harness {
   view: ReturnType<typeof render>;
   command: ReturnType<typeof vi.fn>;
+  commands: Commands;
   calls: Array<{ name: string; args: Record<string, unknown> | undefined }>;
   onClose: ReturnType<typeof vi.fn>;
   onBack: ReturnType<typeof vi.fn>;
@@ -93,7 +94,7 @@ function setup(
       {...props}
     />
   ));
-  return { view, command, calls, onClose, onBack, onChanged };
+  return { view, command, commands, calls, onClose, onBack, onChanged };
 }
 
 const keyListeners = new Set<(event: KeyboardEvent) => void>();
@@ -270,6 +271,72 @@ describe("CodingConversationView", () => {
       const calls = command.mock.calls.length;
       await vi.advanceTimersByTimeAsync(10_000);
       expect(command).toHaveBeenCalledTimes(calls);
+    } finally {
+      view.unmount();
+      vi.useRealTimers();
+    }
+  });
+
+  it("waits for a slow answer instead of piling reads on top of it", async () => {
+    vi.useFakeTimers();
+    let slow = false;
+    let release: (() => void) | undefined;
+    const polling = snapshot({
+      status: "running",
+      can_stop: true,
+      exit_code: undefined,
+      conversation: conversation({
+        status: "running",
+        turns: [turn({ status: "running", replies: ["Working."] })],
+      }),
+    });
+    const delivered = snapshot({
+      status: "running",
+      can_stop: true,
+      exit_code: undefined,
+      conversation: conversation({
+        status: "running",
+        turns: [turn({ status: "running", replies: ["Slow answer."] })],
+      }),
+    });
+    const command = vi.fn(async (name: string) => {
+      if (name !== "process_session_inspect") throw new Error(`unexpected ${name}`);
+      if (!slow) return polling;
+      await new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      return delivered;
+    });
+    const commands = { command } as unknown as Commands;
+    const view = render(() => (
+      <CodingConversationView
+        computer="p1"
+        sessionId="session-1"
+        commands={commands}
+        onClose={vi.fn()}
+      />
+    ));
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(view.baseElement.textContent).toContain("Working.");
+
+      // One slow read owns the window: the beats that would replace its
+      // answer with a newer request all wait instead.
+      slow = true;
+      await vi.advanceTimersByTimeAsync(2_500);
+      expect(command).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(command).toHaveBeenCalledTimes(2);
+
+      // The answer still lands once it arrives, rather than being discarded
+      // for a read that started after it.
+      release?.();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(view.baseElement.textContent).toContain("Slow answer.");
+
+      // With the window free again, the next beat reads exactly once more.
+      await vi.advanceTimersByTimeAsync(2_500);
+      expect(command).toHaveBeenCalledTimes(3);
     } finally {
       view.unmount();
       vi.useRealTimers();
@@ -504,6 +571,41 @@ describe("CodingConversationView", () => {
     );
   });
 
+  it("states a failed turn that carries only a non-zero exit code", async () => {
+    const h = setup(() =>
+      snapshot({
+        conversation: conversation({
+          status: "failed",
+          turns: [turn({ status: "failed", replies: [], exit_code: 2 })],
+        }),
+      }),
+    );
+    await waitFor(() =>
+      expect(element(h.view.baseElement, ".coding-conv__turn-error").textContent).toBe(
+        "The process exited with code 2.",
+      ),
+    );
+    // The failure sentence is the explanation, not the quiet empty note.
+    expect(h.view.baseElement.querySelector(".coding-conv__quiet")).toBeNull();
+  });
+
+  it("keeps the quiet note for an ended turn with no failure and no exit code", async () => {
+    const h = setup(() =>
+      snapshot({
+        conversation: conversation({
+          status: "failed",
+          turns: [turn({ status: "failed", replies: [] })],
+        }),
+      }),
+    );
+    await waitFor(() =>
+      expect(element(h.view.baseElement, ".coding-conv__quiet").textContent).toContain(
+        "No structured conversation was recorded",
+      ),
+    );
+    expect(h.view.baseElement.querySelector(".coding-conv__turn-error")).toBeNull();
+  });
+
   it("answers a known failure sentence in the reader's language", async () => {
     setLocale("zh-CN");
     const h = setup(() =>
@@ -672,6 +774,32 @@ describe("CodingConversationView stop", () => {
     await waitFor(() => expect(inspectCalls(h.calls).length).toBeGreaterThanOrEqual(2));
   });
 
+  it("takes an armed Stop away when the process ends on its own", async () => {
+    let current = running();
+    const h = setup(() => current);
+    fireEvent.click(
+      await waitFor(() => element<HTMLButtonElement>(h.view.baseElement, ".coding-conv__stop")),
+    );
+    await waitFor(() =>
+      expect(h.view.baseElement.querySelector(".coding-conv__stop-confirm")).not.toBeNull(),
+    );
+
+    // The agent finished between refreshes: the header loses its Stop, so the
+    // confirmation that described it goes with it and no stop is ever sent.
+    current = snapshot();
+    await waitFor(() => expect(h.commands.onBackgroundProcessesChanged).toBeTruthy());
+    h.commands.onBackgroundProcessesChanged?.("p1");
+    await waitFor(() =>
+      expect(h.view.baseElement.querySelector(".coding-conv__stop-confirm")).toBeNull(),
+    );
+    expect(h.view.baseElement.querySelector(".coding-conv__stop")).toBeNull();
+    expect(h.view.baseElement.querySelector(".coding-conv__stop-error")).toBeNull();
+    expect(element(h.view.baseElement, ".coding-conv__status-word").textContent).toContain(
+      "Completed",
+    );
+    expect(h.command).not.toHaveBeenCalledWith("process_session_stop", expect.anything());
+  });
+
   it("keeps a failed stop retryable and states it as an alert", async () => {
     const h = setup((name) => {
       if (name === "process_session_stop") throw new ProtocolError("unavailable", "offline");
@@ -712,6 +840,20 @@ describe("CodingConversationView navigation", () => {
     await waitFor(() => expect(h.view.baseElement.querySelector(".dialog__close")).toBeTruthy());
     fireEvent.click(element<HTMLButtonElement>(h.view.baseElement, ".dialog__close"));
     expect(h.onClose).toHaveBeenCalledOnce();
+  });
+
+  it("covers the page beneath it while the dialog is open", async () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    try {
+      const h = setup(() => snapshot());
+      await waitFor(() => expect(h.view.baseElement.querySelector(".coding-conv")).toBeTruthy());
+      expect(host.inert).toBe(true);
+      h.view.unmount();
+      await waitFor(() => expect(host.inert).toBe(false));
+    } finally {
+      host.remove();
+    }
   });
 
   it("gives the entry control a message glyph and plain words", () => {
