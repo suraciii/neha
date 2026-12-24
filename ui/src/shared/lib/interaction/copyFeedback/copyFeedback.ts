@@ -1,5 +1,7 @@
 import { type Accessor, createSignal, onCleanup } from "solid-js";
 
+import { keyboardHolder } from "../focusTrap";
+
 export type CopyState = "idle" | "working" | "copied" | "failed";
 
 export const COPY_FEEDBACK_RESET_MS = 1800;
@@ -42,7 +44,10 @@ function writeWithCopyCommand(text: string): boolean {
   const field = document.createElement("textarea");
   field.value = text;
   field.setAttribute("readonly", "");
-  field.setAttribute("aria-hidden", "true");
+  // No `aria-hidden` here: the field is focused for the selection, and hiding a
+  // focused element is an `aria-hidden-focus` violation. Nothing else hides it
+  // either — it is removed in the same task, before a browser can expose it as
+  // a stop, and each control announces its own result through its live region.
   field.style.position = "fixed";
   field.style.left = "-9999px";
   // A surface that holds the keyboard (every dialog, through `holdFocusIn`)
@@ -51,11 +56,11 @@ function writeWithCopyCommand(text: string): boolean {
   // appended to the body would therefore lose both, and the command would
   // report an accepted copy while copying nothing. Placing the field beside
   // the focused control keeps it inside that surface, so the selection the
-  // command reads is the one this function just made.
-  const host =
-    focused instanceof HTMLElement && focused !== document.body
-      ? (focused.parentElement ?? document.body)
-      : document.body;
+  // command reads is the one this function just made. A control that disables
+  // itself while it awaits its text leaves the document body focused, so the
+  // surface that holds the keyboard is the host there.
+  const anchor = focused instanceof HTMLElement && focused !== document.body ? focused : undefined;
+  const host = anchor?.parentElement ?? keyboardHolder() ?? document.body;
   // The reader's own selection is not this copy's to consume: it comes back
   // untouched whether the command runs or the write fails.
   const selection = window.getSelection();
