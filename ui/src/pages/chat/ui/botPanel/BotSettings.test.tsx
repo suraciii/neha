@@ -2296,3 +2296,23 @@ describe("the identity editor and the profile's one-time request", () => {
     );
   });
 });
+
+describe("the Bot settings home in Chinese", () => {
+  it("names the Bot inside the notification row instead of a fixed word", async () => {
+    flush(() => setLocale("zh-CN"));
+    try {
+      const view = renderPanel({ bot: { ...space.bot, name: "小明" } });
+      const row = view.container
+        .querySelector<HTMLElement>('[name="bot_notifications"]')
+        ?.closest(".bot-settings__row");
+      expect(row?.textContent).toContain(t("bot.settings.notifications", { name: "小明" }));
+      expect(row?.textContent).toContain("小明");
+      // The voice row keeps the one label and no visible note.
+      const voice = view.container.querySelector<HTMLElement>('[data-bot-row="voice"]');
+      expect(voice?.textContent).toContain("语音");
+      expect(voice?.querySelector("[data-bot-voice-note]")).toBeNull();
+    } finally {
+      flush(() => setLocale("en-US"));
+    }
+  });
+});
