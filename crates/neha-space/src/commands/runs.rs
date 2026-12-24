@@ -238,7 +238,15 @@ pub(crate) async fn run_stop(
     let result = json!({"run": run, "status": RunStatus::Cancelled});
     match status {
         // A retried or repeated stop answers the same way: the run is stopped.
+        // If a queued Run was already yielded to the background just before the
+        // User clicked Stop, still drop that Conversation's deferred wake so
+        // the Computer leaves the queue instead of waking later.
         RunStatus::Cancelled => {
+            if target.subagent.is_none()
+                && let Some(worker) = context.worker
+            {
+                worker.clear_deferred_wake_for_conversation(target.chat, target.bot, target.thread);
+            }
             context
                 .store
                 .record_command_result(command_id, fingerprint, result.clone())
@@ -326,11 +334,14 @@ pub(crate) async fn run_stop(
                 return crate::commands::recorded_outcome(context.store, command_id).await;
             }
             release_ended_executions(context, &appended.events);
-            // The User ended this Chat's work, so a Wake the Computer still
-            // holds for it must go too: a Desktop that comes online later must
-            // not resume work the User cancelled. Only this Conversation's
-            // Wake goes; another Chat's place in the same queue stays.
-            if let Some(worker) = context.worker {
+            // The User ended this Chat's main work, so a Wake the Computer
+            // still holds for it must go too: a Desktop that comes online later
+            // must not resume work the User cancelled. Stopping a single
+            // Subagent leaves the parent Conversation's background queue seat
+            // intact.
+            if active.subagent.is_none()
+                && let Some(worker) = context.worker
+            {
                 let thread = {
                     let state = context
                         .state
@@ -553,6 +564,9 @@ pub(crate) fn hot_is_newer(sql_seq: Seq, sql_status: RunStatus, hot: &RunView) -
 
 struct StopTarget {
     bot: Id,
+    chat: Id,
+    thread: Option<Id>,
+    subagent: Option<Id>,
     origin: neha::record::RunOrigin,
     /// The Run works a live Board Task Thread, so Board stop authority applies.
     board: bool,
@@ -604,6 +618,9 @@ async fn stop_target(
         return Ok((
             StopTarget {
                 bot: target.bot,
+                chat: target.chat,
+                thread: state.run_thread_id(target),
+                subagent: target.subagent,
                 origin: target.origin,
                 board,
                 active: (load_active_body && target.status.is_active()).then(|| target.clone()),
@@ -639,6 +656,9 @@ async fn stop_target(
         return Ok((
             StopTarget {
                 bot: projected.bot,
+                chat: projected.chat,
+                thread: projected.thread,
+                subagent: projected.subagent,
                 origin: projected.origin,
                 board,
                 active: None,
@@ -1484,6 +1504,7 @@ mod tests {
             origin_message_id: message,
             thread_id: None,
             locale: Some("en-US".to_owned()),
+            session_time_zone: None,
             yielded_run_id: Id::new(),
             created_at: std::time::Instant::now(),
         });
@@ -1511,6 +1532,175 @@ mod tests {
         assert!(
             !worker.has_background_wake(computer),
             "and the seat goes with the last Wake"
+        );
+    }
+
+    /// Stopping a Subagent must leave the parent Conversation's background
+    /// wake intact, whereas an idempotent Stop on an already-cancelled main
+    /// Run still clears that Conversation's deferred wake.
+    #[tokio::test]
+    async fn stopping_subagent_keeps_parent_wake_and_cancelled_main_stop_clears_it() {
+        use neha::record::{Author, EventDraft, EventKind};
+
+        let space = crate::commands::fixtures::TestSpace::open().await;
+        let owner = Id::new();
+        let computer = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let main_run = Id::new();
+        let sub_run = Id::new();
+        let sub_id = Id::new();
+        let message = Id::new();
+        space
+            .record(
+                Id::new(),
+                "stop-subagent-and-cancelled-wake",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner),
+                        json!({"display_name": "Ada", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner),
+                        json!({
+                            "computer": computer,
+                            "owner": owner,
+                            "kind": "hosted",
+                            "workspace": "/tmp/workspace",
+                            "sharing": "shared",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner),
+                        json!({
+                            "bot": bot,
+                            "owner": owner,
+                            "name": "Neha",
+                            "computer": computer,
+                            "chat": chat,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        Author::User(owner),
+                        json!({"chat": chat, "owner": owner, "bot": bot}),
+                    ),
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::User(owner),
+                        json!({"message": message, "chat": chat, "text": "open the report"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::RunQueued,
+                        Author::Bot(bot),
+                        json!({
+                            "run": main_run,
+                            "chat": chat,
+                            "bot": bot,
+                            "command": Id::new(),
+                            "message": message,
+                            "settles_command": false,
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunStarted,
+                        Author::Bot(bot),
+                        json!({
+                            "run": main_run,
+                            "chat": chat,
+                            "bot": bot,
+                            "command": Id::new(),
+                            "message": message,
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunFinished,
+                        Author::Bot(bot),
+                        json!({"run": main_run, "status": "cancelled"}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunQueued,
+                        Author::Bot(bot),
+                        json!({
+                            "run": sub_run,
+                            "chat": chat,
+                            "bot": bot,
+                            "command": Id::new(),
+                            "message": message,
+                            "settles_command": false,
+                            "origin": "subagent",
+                            "subagent": sub_id,
+                            "subagent_parent": main_run,
+                        }),
+                    )
+                    .acting(owner),
+                ],
+                json!({}),
+            )
+            .await;
+        let worker = crate::workers::WorkerRuntime::new(crate::workers::WorkerConfig::for_test(
+            "http://127.0.0.1:9",
+            "secret",
+            false,
+            std::time::Duration::from_secs(1),
+        ))
+        .unwrap();
+        worker.set_background_wake_for_test(
+            computer,
+            std::time::Instant::now() + std::time::Duration::from_secs(60),
+        );
+        worker.set_deferred_wake_for_test(crate::workers::DeferredComputerWake {
+            computer,
+            chat_id: chat,
+            bot_id: bot,
+            acting_user_id: owner,
+            origin_message_id: message,
+            thread_id: None,
+            locale: Some("en-US".to_owned()),
+            session_time_zone: None,
+            yielded_run_id: main_run,
+            created_at: std::time::Instant::now(),
+        });
+
+        let account = crate::identity::Account {
+            id: owner,
+            ..crate::commands::fixtures::account(true)
+        };
+        // Stopping the Subagent must not clear the parent Chat's wake.
+        run_stop(
+            &space.context_with_worker(&worker),
+            &account,
+            Id::new(),
+            format!("stop:{sub_run}"),
+            sub_run,
+        )
+        .await
+        .expect("stopping the subagent succeeds");
+        assert!(
+            worker.has_deferred_wakes(computer) && worker.has_background_wake(computer),
+            "stopping a Subagent must leave the parent Chat's background wake intact"
+        );
+
+        // An idempotent Stop on the already-cancelled main Run still clears the wake.
+        let outcome = run_stop(
+            &space.context_with_worker(&worker),
+            &account,
+            Id::new(),
+            format!("stop:{main_run}"),
+            main_run,
+        )
+        .await
+        .expect("stopping the already-cancelled main run succeeds");
+        assert_eq!(outcome.result["status"], json!("cancelled"));
+        assert!(
+            !worker.has_deferred_wakes(computer) && !worker.has_background_wake(computer),
+            "idempotent Stop on a cancelled main Run must clear its background wake"
         );
     }
 }

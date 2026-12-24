@@ -1306,4 +1306,63 @@ describe("the runtime's resumed waits", () => {
       Date.parse("2026-01-01T00:00:00.000Z"),
     );
   });
+
+  it("retires a yielded queued Hosted Computer Run quietly without flashing Stopped on send", async () => {
+    const bot = { id: "b1", owner: "u1", name: "Beta", computer: "c1", chat: "ch1" } as never;
+    const hosted = {
+      id: "c1",
+      name: "Default Computer",
+      kind: "hosted",
+      owner: "u1",
+      online: false,
+      queued: true,
+    } as never;
+    const activeChat: Chat = {
+      id: "ch1",
+      owner: "u1",
+      bot: "b1",
+      status: "working",
+      active_run: "r1",
+      plan: null,
+    };
+    const fixture = runtime({
+      state: {
+        activeChat,
+        activeBot: bot,
+        bots: [bot],
+        computers: [hosted],
+        runs: { ch1: { active: { r1: "running" }, last: null } },
+      },
+    });
+    fixture.command.mockImplementation(async (name: string) => {
+      if (name === "message_send") {
+        // Simulate the Space committing R1's cancelled yield in the same batch
+        // before the send receipt resolves on the client.
+        fixture
+          .record()
+          .handleRecordEvent(
+            event(
+              "neha.run.finished",
+              { run: "r1", status: "cancelled", error: null, reply: null },
+              "10",
+            ),
+          );
+        return {
+          message: "m2",
+          targets: [{ kind: "queued", bot: "b1", run: "r2", position: 1 }],
+        };
+      }
+      if (name === "chat_read" || name === "conversation_read") {
+        return { messages: [], has_more: false };
+      }
+      if (name === "file_list" || name === "question_list") return [];
+      if (name === "vault_list") return { entries: [], requests: [] };
+      if (name === "bot_show") return { bot, computer: hosted };
+      return {};
+    });
+
+    await fixture.value.sendMessage("hello without computer", []);
+    flush();
+    expect(fixture.value.stoppedActivity()).toBeNull();
+  });
 });

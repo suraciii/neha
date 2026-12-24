@@ -978,6 +978,7 @@ const app = {
   "chat.activity.queuedHint.useLocal.after": ".",
   "chat.activity.queuedHint.useLocal.before": "You can also ",
   "chat.activity.queuedHint.useLocal.link": "switch to {computer} in the Bot's settings",
+  "chat.activity.queuedHint.wait": "This task will continue once the Computer is ready.",
   "chat.activity.reason": "Why it failed: {reason}",
   "chat.activity.sources": "Sources",
   "chat.activity.sources.more": "{count} more sources",

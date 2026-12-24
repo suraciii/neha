@@ -34,7 +34,7 @@ use crate::commit::store_error;
 use crate::dispatch::locks::LockPlan;
 use crate::error::ApiError;
 use crate::identity::Account;
-use crate::workers::DeferredComputerWake;
+use crate::workers::{ClaimedQueuedBind, DeferredComputerWake, HandOffReceipt};
 use neha_bot::run::RunQueue;
 use neha_bot::run::admission::{self, NewRun};
 use neha_bot::runtime::SharedRuntime;
@@ -288,34 +288,70 @@ pub(crate) async fn message_send(
         question_candidates,
     )
     .await?;
+    // Atomically fence every Run this Message intends to yield before staging
+    // its queue seat in the background and committing its end. If a Worker
+    // connected between `plan_send` and here, `try_claim_queued_bind` returns
+    // `None` and this Message simply queues behind the now-executing Run
+    // instead of cancelling live work or duplicating Computer actions.
+    // Otherwise, the seat reserves demand immediately while the wake stays
+    // uncommitted until `append_confirming` lands (both guards auto-rollback
+    // on error, duplicate delivery, or future cancellation).
+    let planned_yields = std::mem::take(&mut recorded.yields);
+    let mut active_yields: Vec<DeferredComputerWake> = Vec::new();
+    let mut claimed_binds: Vec<ClaimedQueuedBind<'_>> = Vec::new();
+    let mut receipts: Vec<HandOffReceipt<'_>> = Vec::new();
+    let mut unclaimed_bots: HashSet<Id> = HashSet::new();
+    if !planned_yields.is_empty()
+        && let Some(worker) = context.worker
+    {
+        for wake in planned_yields {
+            let Some(claim) = worker.try_claim_queued_bind(wake.yielded_run_id, wake.computer)
+            else {
+                unclaimed_bots.insert(wake.bot_id);
+                continue;
+            };
+            let Some(receipt) =
+                worker.hand_off_queued_run_to_background(wake.computer, wake.clone())
+            else {
+                unclaimed_bots.insert(wake.bot_id);
+                drop(claim);
+                continue;
+            };
+            active_yields.push(wake);
+            claimed_binds.push(claim);
+            receipts.push(receipt);
+        }
+        if !unclaimed_bots.is_empty() {
+            for target in &mut recorded.targets {
+                if let DispatchTarget::Queued {
+                    bot,
+                    run,
+                    position,
+                    busy_elsewhere,
+                    ..
+                } = target
+                    && unclaimed_bots.contains(bot)
+                {
+                    *position = position.saturating_add(1);
+                    *busy_elsewhere = (*position == 1
+                        && context.runs.executing_main_count(*bot, Some(*run))
+                            >= context.config.limits.max_concurrent_runs_per_bot as usize)
+                        .then_some(true);
+                }
+            }
+        }
+        if !active_yields.is_empty() {
+            let ends = yielded_end_drafts(context, &active_yields).await?;
+            recorded.drafts.splice(0..0, ends);
+        }
+    }
     let result = serde_json::to_value(MessageSendResult {
         message: recorded.message,
         sender: account.id,
         targets: recorded.targets,
     })
     .map_err(json_error)?;
-    // The queue seat of every Run this Message takes over moves to the
-    // background *before* the batch that ends those Runs is written. The seat
-    // is demand on the Computer: a moment with no demand between the two gives
-    // the Supervisor place away, so this order is not interchangeable. Both
-    // land together, because the ends are part of the same append.
-    let yields = std::mem::take(&mut recorded.yields);
-    if !yields.is_empty() {
-        if let Some(worker) = context.worker {
-            for wake in &yields {
-                worker.hand_off_queued_run_to_background(wake.computer, wake.clone());
-            }
-        }
-        let ends = match yielded_end_drafts(context, &yields).await {
-            Ok(ends) => ends,
-            Err(error) => {
-                give_back_yields(context, &yields);
-                return Err(error);
-            }
-        };
-        recorded.drafts.splice(0..0, ends);
-    }
-    let appended = match append_confirming(
+    let appended = append_confirming(
         context.store,
         command_id,
         fingerprint,
@@ -323,31 +359,28 @@ pub(crate) async fn message_send(
         Some(result.clone()),
         Vec::new(),
     )
-    .await
-    {
-        Ok(appended) => appended,
-        Err(error) => {
-            // The batch that would have ended the yielded Runs never landed,
-            // so those Runs still wait: the seats must not hold a place for a
-            // Chat that did not continue.
-            give_back_yields(context, &yields);
-            return Err(error);
-        }
-    };
+    .await?;
     if appended.existing {
-        // A duplicate delivery recorded this command first: its own batch
-        // ended the Runs it yielded, and the Wake it left is the one the Chat
-        // needs. Only a Run still waiting means this delivery's seat has
-        // nothing behind it.
-        give_back_waiting_yields(context, &yields);
+        // A duplicate delivery recorded this command first: dropping our
+        // uncommitted `receipts` and `claimed_binds` retracts only this
+        // delivery's staged entries without touching the first delivery's
+        // committed wake.
+        drop(receipts);
+        drop(claimed_binds);
         plan.release();
         return recorded_outcome(context.store, command_id).await;
     }
-    // The yielded Runs ended in this batch: tell their executions, so the
-    // waiting bind leaves the Computer and the Bot's lane is free for the Run
-    // this Message queued. A batch that records no Run end has nothing to
-    // release.
-    if !yields.is_empty() {
+    // The yielded Runs ended in this batch: commit the bind claims so a
+    // connecting Worker can never hand out a live channel for them, promote
+    // the staged wakes now that `[RunFinished(R1), MessageAdded(M2), RunQueued(R2)]`
+    // has committed, and tell the ended executions to exit.
+    for claim in claimed_binds {
+        claim.commit();
+    }
+    for receipt in receipts {
+        receipt.commit();
+    }
+    if !active_yields.is_empty() {
         crate::commands::runs::release_ended_executions(context, &appended.events);
     }
     // A human Message is the answer a process loop waits for, so it resets
@@ -1730,8 +1763,12 @@ async fn plan_send(
                 run: *run,
             });
         } else if let Some((run, position)) = queued.get(bot) {
+            let yielded_for_bot = usize::from(yields.iter().any(|wake| wake.bot_id == *bot));
             let busy_elsewhere = (*position == 1
-                && context.runs.executing_main_count(*bot, Some(*run))
+                && context
+                    .runs
+                    .executing_main_count(*bot, Some(*run))
+                    .saturating_sub(yielded_for_bot)
                     >= context.config.limits.max_concurrent_runs_per_bot as usize)
                 .then_some(true);
             targets.push(DispatchTarget::Queued {
@@ -1830,15 +1867,14 @@ fn queued_computer_wait(
         .runs
         .values()
         .filter(|run| {
-            // A Board Task's binding ends with its Task when a User stops it,
-            // and a background process wake is not the Chat's own work. This
-            // Message only ends the Run it waits behind, so neither may yield.
+            // Only a User Chat Run may yield to a foreground Chat message:
+            // Board Tasks, ProcessEvents, StandingWork automations, and
+            // Subagent/SubagentDelivery Runs carry their own bindings,
+            // instructions, or delivery contracts and must never be replaced
+            // by a synthetic User wake.
             run.bot == bot
                 && run.subagent.is_none()
-                && !matches!(
-                    run.origin,
-                    neha::record::RunOrigin::BoardTask | neha::record::RunOrigin::ProcessEvent
-                )
+                && run.origin == neha::record::RunOrigin::User
                 && !owned.contains(&run.id)
                 && same_conversation_run(
                     &state,
@@ -1874,6 +1910,7 @@ fn queued_computer_wait(
             // The Message's locale wins: the Wake answers in the language the
             // User is reading now.
             locale: locale.map(str::to_owned).or_else(|| run.locale.clone()),
+            session_time_zone: run.session_time_zone.clone(),
             yielded_run_id: run.id,
             created_at: Instant::now(),
         });
@@ -1897,7 +1934,13 @@ async fn yielded_end_drafts(
             .map_err(|_| ApiError::internal("state lock"))?;
         wakes
             .iter()
-            .filter_map(|wake| state.runs.get(&wake.yielded_run_id).cloned())
+            .filter_map(|wake| {
+                state
+                    .runs
+                    .get(&wake.yielded_run_id)
+                    .filter(|run| run.status.is_active())
+                    .cloned()
+            })
             .collect()
     };
     if runs.is_empty() {
@@ -1924,42 +1967,6 @@ async fn yielded_end_drafts(
         ));
     }
     Ok(drafts)
-}
-
-/// Gives back the queue seats a Message did not record.
-///
-/// The batch that would have ended the yielded Runs was not written, so those
-/// Runs still wait: the seats must leave with it instead of holding a place for
-/// a Chat that never continued.
-fn give_back_yields(context: &CommandContext<'_>, wakes: &[DeferredComputerWake]) {
-    let Some(worker) = context.worker else {
-        return;
-    };
-    for wake in wakes {
-        worker.clear_deferred_wake_for_conversation(wake.chat_id, wake.bot_id, wake.thread_id);
-    }
-}
-
-/// Gives back only the seats whose yielded Run is still waiting.
-///
-/// A duplicate delivery reports the command as already recorded; its own batch
-/// ended the Runs it yielded, so its Wake must stay. This delivery's hand-off
-/// only needs undoing where the Run it named still waits.
-fn give_back_waiting_yields(context: &CommandContext<'_>, wakes: &[DeferredComputerWake]) {
-    let Some(worker) = context.worker else {
-        return;
-    };
-    for wake in wakes {
-        let waiting = context.state.read().is_ok_and(|state| {
-            state
-                .runs
-                .get(&wake.yielded_run_id)
-                .is_some_and(|run| run.status == RunStatus::Running)
-        });
-        if waiting {
-            worker.clear_deferred_wake_for_conversation(wake.chat_id, wake.bot_id, wake.thread_id);
-        }
-    }
 }
 
 async fn pending_question_candidates(
@@ -3686,5 +3693,107 @@ mod tests {
             elsewhere.is_none(),
             "a Message in another Thread never takes this Run over"
         );
+    }
+
+    #[tokio::test]
+    async fn standing_work_and_subagent_delivery_runs_never_yield_to_chat() {
+        for origin in [
+            neha::record::RunOrigin::StandingWork,
+            neha::record::RunOrigin::SubagentDelivery,
+        ] {
+            let space = TestSpace::open().await;
+            let owner = Id::new();
+            let computer = Id::new();
+            let bot = Id::new();
+            let chat = Id::new();
+            let run = Id::new();
+            let msg = Id::new();
+            space
+                .record(
+                    Id::new(),
+                    &format!("no-yield-{origin:?}"),
+                    vec![
+                        EventDraft::new(
+                            EventKind::UserJoined,
+                            Author::User(owner),
+                            json!({"display_name": "Ada", "is_admin": true}),
+                        ),
+                        EventDraft::new(
+                            EventKind::ComputerCreated,
+                            Author::User(owner),
+                            json!({"computer": computer, "owner": owner, "kind": "hosted", "workspace": "/tmp"}),
+                        ),
+                        EventDraft::new(
+                            EventKind::BotCreated,
+                            Author::User(owner),
+                            json!({"bot": bot, "owner": owner, "name": "Beta", "computer": computer, "chat": chat}),
+                        ),
+                        EventDraft::new(
+                            EventKind::ChatCreated,
+                            Author::User(owner),
+                            json!({"chat": chat, "owner": owner, "bot": bot}),
+                        ),
+                        EventDraft::new(
+                            EventKind::MessageAdded,
+                            Author::User(owner),
+                            json!({"message": msg, "chat": chat, "text": "trigger"}),
+                        ),
+                        EventDraft::new(
+                            EventKind::RunQueued,
+                            Author::Bot(bot),
+                            json!({
+                                "run": run,
+                                "chat": chat,
+                                "bot": bot,
+                                "command": Id::new(),
+                                "message": msg,
+                                "settles_command": false,
+                                "origin": origin,
+                            }),
+                        )
+                        .acting(owner),
+                        EventDraft::new(
+                            EventKind::RunStarted,
+                            Author::Bot(bot),
+                            json!({
+                                "run": run,
+                                "chat": chat,
+                                "bot": bot,
+                                "command": Id::new(),
+                                "message": msg,
+                            }),
+                        )
+                        .acting(owner),
+                    ],
+                    json!({}),
+                )
+                .await;
+            let worker = WorkerRuntime::new(WorkerConfig::for_test(
+                "http://127.0.0.1:9",
+                "secret",
+                false,
+                std::time::Duration::from_secs(1),
+            ))
+            .unwrap();
+            worker.set_phase(computer, WorkerPhase::Queued);
+            worker.track_queued_bind_for_test(run, computer);
+            let arguments = send_arguments(chat, Vec::new(), "hi there");
+            let files: Vec<neha_record::state::FileView> = Vec::new();
+            let context = space.context_with_worker(&worker);
+            let input = super::SendInput {
+                context: &context,
+                arguments: &arguments,
+                account: owner,
+                command_id: Id::new(),
+                session: Id::new(),
+                is_group: false,
+                intended_thread: None,
+                files: &files,
+            };
+            assert!(
+                super::queued_computer_wait(&input, bot, false, None, None).is_none(),
+                "{origin:?} Run must never yield to a foreground Chat message"
+            );
+        }
     }
 }

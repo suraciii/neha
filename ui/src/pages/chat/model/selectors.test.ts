@@ -497,6 +497,25 @@ describe("chat selectors", () => {
     expect(historyRun(messages, true, accountId, ungrouped)).toBe("r1");
     expect(newestRequestRun(messages, accountId, grouped)).toBe("r3");
     expect(historyRun(messages, false, accountId, grouped)).toBe("r3");
+    // A yielded or stopped earlier Run that was followed by later Bot replies
+    // (for example a queued Hosted Computer Run that yielded to foreground
+    // chat and later resumed) must not be resurrected as a ghost "Stopped" row.
+    const yieldedThenAnswered = [
+      message("y1", { kind: "user", id: "u1" }, "r-yielded"),
+      message("y2", { kind: "user", id: "u1" }, "r-chat"),
+      message("y3", { kind: "bot", id: "b1" }, "r-chat"),
+      message("y4", { kind: "bot", id: "b1" }, "r-ready"),
+    ];
+    expect(historyRun(yieldedThenAnswered, false, accountId, ungrouped)).toBe("r-chat");
+    // An unanswered request at the tail (with no later Bot reply) still restores.
+    expect(
+      historyRun(
+        [message("s1", { kind: "user", id: "u1" }, "r-stopped")],
+        false,
+        accountId,
+        ungrouped,
+      ),
+    ).toBe("r-stopped");
     expect(
       newestRequestRun(
         [message("m6", { kind: "user", id: "u1" }, null, ["r5"])],

@@ -80,6 +80,11 @@ pub(crate) const READY_GRACE: Duration = Duration::from_secs(3 * 60);
 /// comes online. Older wakes are dropped instead of waking a Chat much later.
 pub(crate) const DEFERRED_WAKE_TTL: Duration = Duration::from_secs(15 * 60);
 
+/// How long a recorded Supervisor queue refusal still shapes a new Chat Run's
+/// prompt as [`HostedComputerAvailability::Busy`]. After this window, a quiet
+/// prompt returns to normal rather than warning forever after capacity clears.
+pub(crate) const QUEUE_REJECTED_PROMPT_TTL: Duration = Duration::from_secs(5 * 60);
+
 /// The input one ready-Computer wake gives its Run.
 ///
 /// It is presented as the Run's last User turn, so the Model reads the work it
@@ -317,7 +322,7 @@ pub struct WorkerRuntime {
     /// Runs currently blocked inside a Hosted Computer bind while its Worker
     /// waits in the Supervisor queue: `run -> computer`.
     ///
-    /// Only a Run with an entry here and a Computer in
+    /// Only a Run with a `Waiting` entry here and a Computer in
     /// [`WorkerPhase::Queued`] may yield its place to a newer Chat message; a
     /// Run that already holds a channel and is executing actions is never in
     /// this table, so it can never be interrupted by one.
@@ -325,16 +330,15 @@ pub struct WorkerRuntime {
     /// Monotonic generation for [`Self::queued_binds`], never reset, so a bind
     /// that ends does not delete a newer bind of the same Run.
     queued_bind_generation: AtomicU64,
-    /// The background queue seats: `computer -> when the seat expires`.
-    ///
-    /// A seat keeps a Computer's demand (and its Supervisor queue place) alive
-    /// while the Chat it belongs to has no Run on it.
-    background_wakes: Mutex<HashMap<Id, Instant>>,
-    /// The wakes a ready Computer must hand back to their Chats, per Computer.
-    deferred_wakes: Mutex<HashMap<Id, Vec<DeferredComputerWake>>>,
-    /// Computers that came online for a background wake: `computer -> until`,
-    /// so pressure reclamation leaves them alone while the wake is answered.
-    ready_grace: Mutex<HashMap<Id, Instant>>,
+    /// Bumped whenever a claimed queued bind is released or committed so a
+    /// waiting bind wakes immediately instead of polling.
+    queued_bind_changes: tokio::sync::watch::Sender<u64>,
+    /// Unified per-Computer background queue state: the queue seat deadline,
+    /// the deferred Chat wakes waiting for the Computer to come online, and
+    /// the ready grace window protecting a newly online Worker from pressure
+    /// reclamation. Kept under one mutex so seat/wake/grace transitions are
+    /// atomic and concurrent yields/clears cannot clobber each other.
+    background_wakes: Mutex<HashMap<Id, BackgroundWakeState>>,
     /// When the Supervisor asked this Computer's next create to wait until.
     create_after: Mutex<HashMap<Id, Instant>>,
     /// Bumped on every image-pull state transition, so waiting viewers wake
@@ -472,10 +476,12 @@ struct StartFailure {
     generation: u64,
 }
 
-/// One recorded Hosted Worker queue refusal and its monotonic generation.
+/// One recorded Hosted Worker queue refusal, its generation, and when it was
+/// recorded so prompt guidance expires after capacity clears.
 struct QueueRejected {
     message: String,
     generation: u64,
+    at: Instant,
 }
 
 /// Keeps one Run's demand for one Computer until the turn ends.
@@ -503,6 +509,29 @@ pub(crate) struct QueuedBindGuard {
     generation: u64,
 }
 
+impl QueuedBindGuard {
+    /// Atomically claims victory for the bind over any concurrent yield.
+    ///
+    /// Returns `true` and removes the entry when the bind was still `Waiting`,
+    /// meaning no send can yield this Run anymore and the caller may dispatch
+    /// Computer actions safely. Returns `false` while a send holds a
+    /// [`ClaimedQueuedBind`] (or already committed one): the bind must not
+    /// return a live link and must wait for either stop or rollback.
+    pub(crate) fn try_complete(&self) -> bool {
+        let Ok(mut binds) = self.runtime.queued_binds.lock() else {
+            return false;
+        };
+        let Some(entry) = binds.get(&self.run) else {
+            return false;
+        };
+        if entry.generation != self.generation || entry.state != QueuedBindState::Waiting {
+            return false;
+        }
+        binds.remove(&self.run);
+        true
+    }
+}
+
 impl Drop for QueuedBindGuard {
     fn drop(&mut self) {
         if let Ok(mut binds) = self.runtime.queued_binds.lock()
@@ -511,6 +540,161 @@ impl Drop for QueuedBindGuard {
                 .is_some_and(|known| known.generation == self.generation)
         {
             binds.remove(&self.run);
+        }
+    }
+}
+
+/// Exclusive claim on a Run's queued Hosted bind while `message_send` commits
+/// the batch that yields it.
+///
+/// While this guard is alive, [`QueuedBindGuard::try_complete`] returns `false`
+/// so the bind cannot hand out a live channel and execute real Computer actions
+/// behind the yield's back. Call [`Self::commit`] once the yield batch lands;
+/// dropping without committing restores the bind to `Waiting` and wakes it.
+pub(crate) struct ClaimedQueuedBind<'a> {
+    runtime: &'a WorkerRuntime,
+    run: Id,
+    generation: u64,
+    committed: bool,
+}
+
+impl ClaimedQueuedBind<'_> {
+    /// Finalizes the yield after the batch ending the Run has committed.
+    pub(crate) fn commit(mut self) {
+        self.committed = true;
+        if let Ok(mut binds) = self.runtime.queued_binds.lock()
+            && binds
+                .get(&self.run)
+                .is_some_and(|known| known.generation == self.generation)
+        {
+            binds.remove(&self.run);
+        }
+        self.runtime.notify_queued_bind_change();
+    }
+}
+
+impl Drop for ClaimedQueuedBind<'_> {
+    fn drop(&mut self) {
+        if self.committed {
+            return;
+        }
+        if let Ok(mut binds) = self.runtime.queued_binds.lock()
+            && let Some(known) = binds.get_mut(&self.run)
+            && known.generation == self.generation
+            && known.state == QueuedBindState::Yielding
+        {
+            known.state = QueuedBindState::Waiting;
+        }
+        self.runtime.notify_queued_bind_change();
+    }
+}
+
+/// Unified per-Computer background queue seat, staged (uncommitted) wakes,
+/// committed deferred wakes, and ready grace.
+#[derive(Default)]
+struct BackgroundWakeState {
+    seat_until: Option<Instant>,
+    /// Wakes staged before `append_confirming` commits: invisible to
+    /// `observe_ready_background` and `yielded_run_for_conversation` until
+    /// [`HandOffReceipt::commit`] promotes them into `wakes`.
+    pending: Vec<DeferredComputerWake>,
+    wakes: Vec<DeferredComputerWake>,
+    ready_grace_until: Option<Instant>,
+}
+
+impl BackgroundWakeState {
+    fn is_empty(&self) -> bool {
+        self.seat_until.is_none()
+            && self.pending.is_empty()
+            && self.wakes.is_empty()
+            && self.ready_grace_until.is_none()
+    }
+}
+
+/// RAII guard for a staged background queue hand-off while `message_send`
+/// commits the batch ending the yielded Run.
+///
+/// The queue seat (`seat_until`) is held immediately so demand never drops to
+/// zero across the hand-off, while the wake itself stays in `pending` until
+/// [`Self::commit`] promotes it to `wakes` and wakes the Worker manager.
+/// Dropping without committing (on error, duplicate delivery, or future
+/// cancellation) automatically retracts the staged wake without disturbing any
+/// committed wake or active `ready_grace_until`.
+pub(crate) struct HandOffReceipt<'a> {
+    runtime: &'a WorkerRuntime,
+    computer: Id,
+    yielded_run_id: Id,
+    previous_seat: Option<Instant>,
+    committed: bool,
+}
+
+impl HandOffReceipt<'_> {
+    /// Promotes the staged wake to committed `wakes` after the yield batch has
+    /// landed in the record, then notifies the manager so a Worker that came
+    /// online during the commit dispatches the wake immediately.
+    pub(crate) fn commit(mut self) {
+        self.committed = true;
+        let now = Instant::now();
+        let promoted = if let Ok(mut states) = self.runtime.background_wakes.lock()
+            && let Some(entry) = states.get_mut(&self.computer)
+            && let Some(pos) = entry
+                .pending
+                .iter()
+                .position(|known| known.yielded_run_id == self.yielded_run_id)
+        {
+            let wake = entry.pending.remove(pos);
+            entry
+                .wakes
+                .retain(|known| known.created_at + DEFERRED_WAKE_TTL > now);
+            entry.wakes.retain(|known| {
+                !(known.chat_id == wake.chat_id
+                    && known.bot_id == wake.bot_id
+                    && known.thread_id == wake.thread_id)
+            });
+            entry.wakes.push(wake);
+            true
+        } else {
+            false
+        };
+        if promoted {
+            self.runtime.notify_demand_for(self.computer);
+        }
+    }
+}
+
+impl Drop for HandOffReceipt<'_> {
+    fn drop(&mut self) {
+        if self.committed {
+            return;
+        }
+        let mut released = false;
+        if let Ok(mut states) = self.runtime.background_wakes.lock()
+            && let Some(entry) = states.get_mut(&self.computer)
+        {
+            let before = entry.pending.len();
+            entry
+                .pending
+                .retain(|known| known.yielded_run_id != self.yielded_run_id);
+            let removed = entry.pending.len() != before;
+            // Only restore the prior seat when this rollback actually removed
+            // its own staged wake, no other wakes remain, and no ready grace
+            // is protecting an already-taken committed wake.
+            if removed
+                && entry.pending.is_empty()
+                && entry.wakes.is_empty()
+                && entry.ready_grace_until.is_none()
+            {
+                entry.seat_until = self.previous_seat;
+                if entry.seat_until.is_none() {
+                    released = true;
+                }
+            }
+            if entry.is_empty() {
+                states.remove(&self.computer);
+            }
+        }
+        if released {
+            self.runtime.notify_demand_released();
         }
     }
 }
@@ -567,15 +751,24 @@ struct Hold {
     until: Instant,
 }
 
+/// Lifecycle state of one Run's tracked queued bind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum QueuedBindState {
+    /// Blocked in the Supervisor queue; may either complete on connect or be
+    /// claimed by a foreground Chat message.
+    Waiting,
+    /// Claimed by a foreground Chat message whose yield batch is committing;
+    /// the bind must not return a live channel while in this state.
+    Yielding,
+}
+
 /// The Computer one Run is blocked on inside a Hosted bind, with the
 /// generation that bind recorded.
-///
-/// The generation lets a bind that ends delete only its own entry, so a Run
-/// that binds a second Computer cannot lose the newer registration.
 #[derive(Clone, Copy, Debug)]
 struct QueuedBind {
     computer: Id,
     generation: u64,
+    state: QueuedBindState,
 }
 
 /// The Queued Run one User message yielded so the Chat can answer without the
@@ -601,6 +794,9 @@ pub(crate) struct DeferredComputerWake {
     pub(crate) thread_id: Option<Id>,
     /// The UI locale the yielded Run recorded.
     pub(crate) locale: Option<String>,
+    /// The User's session IANA timezone from the yielded Run, preserved so the
+    /// ready wake does not fall back to UTC.
+    pub(crate) session_time_zone: Option<String>,
     /// The Run that yielded its queue seat to the background.
     pub(crate) yielded_run_id: Id,
     /// When the User's Message yielded the Run.
@@ -693,9 +889,8 @@ impl WorkerRuntime {
             capacity_pressure: AtomicU8::new(0),
             queued_binds: Mutex::new(HashMap::new()),
             queued_bind_generation: AtomicU64::new(0),
+            queued_bind_changes: tokio::sync::watch::channel(0).0,
             background_wakes: Mutex::new(HashMap::new()),
-            deferred_wakes: Mutex::new(HashMap::new()),
-            ready_grace: Mutex::new(HashMap::new()),
             create_after: Mutex::new(HashMap::new()),
             pull_changes: tokio::sync::watch::channel(0).0,
             start_failure_changes: tokio::sync::watch::channel(0).0,
@@ -1698,6 +1893,27 @@ impl WorkerRuntime {
         self.record_queue_rejected(computer, message);
     }
 
+    /// Records a Hosted Worker queue refusal at an explicit timestamp for a
+    /// prompt-TTL expiry test.
+    #[cfg(test)]
+    pub(crate) fn set_queue_rejected_at_for_test(&self, computer: Id, message: &str, at: Instant) {
+        let generation = self
+            .queue_rejected_generation
+            .fetch_add(1, Ordering::SeqCst)
+            .wrapping_add(1);
+        if let Ok(mut rejected) = self.queue_rejected.lock() {
+            rejected.insert(
+                computer,
+                QueueRejected {
+                    message: scrub_error(message),
+                    generation,
+                    at,
+                },
+            );
+        }
+        self.notify_queue_rejected_change();
+    }
+
     /// The Supervisor's latest Hosted Worker capacity pressure for this Space.
     #[must_use]
     pub fn capacity_pressure(&self) -> CapacityPressure {
@@ -1861,6 +2077,18 @@ impl WorkerRuntime {
         })
     }
 
+    /// Whether this Computer recorded a Supervisor queue refusal within
+    /// [`QUEUE_REJECTED_PROMPT_TTL`], so a new Chat Run's prompt can warn the
+    /// Model without staying sticky forever after capacity recovers.
+    #[must_use]
+    pub(crate) fn recent_queue_rejected(&self, computer: Id, now: Instant) -> bool {
+        self.queue_rejected
+            .lock()
+            .ok()
+            .and_then(|rejected| rejected.get(&computer).map(|entry| entry.at))
+            .is_some_and(|at| now.saturating_duration_since(at) < QUEUE_REJECTED_PROMPT_TTL)
+    }
+
     /// Returns a receiver that ticks whenever a Computer's queue refusal is
     /// recorded or cleared.
     pub(crate) fn queue_rejected_changes(&self) -> tokio::sync::watch::Receiver<u64> {
@@ -1886,6 +2114,7 @@ impl WorkerRuntime {
                 QueueRejected {
                     message: scrub_error(message),
                     generation,
+                    at: Instant::now(),
                 },
             );
         }
@@ -1905,7 +2134,19 @@ impl WorkerRuntime {
         }
     }
 
-    /// Records that one Run is blocked inside a Hosted bind for this Computer.
+    /// Returns a receiver that ticks when a claimed queued bind commits or
+    /// rolls back.
+    pub(crate) fn queued_bind_changes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.queued_bind_changes.subscribe()
+    }
+
+    fn notify_queued_bind_change(&self) {
+        self.queued_bind_changes
+            .send_modify(|version| *version = version.wrapping_add(1));
+    }
+
+    /// Records that one Run is blocked inside a Hosted bind for its Home
+    /// Computer.
     ///
     /// The returned guard removes the entry when the bind ends, whether it
     /// connected, was refused, timed out, or was cancelled.
@@ -1920,6 +2161,7 @@ impl WorkerRuntime {
                 QueuedBind {
                     computer,
                     generation,
+                    state: QueuedBindState::Waiting,
                 },
             );
         }
@@ -1931,46 +2173,114 @@ impl WorkerRuntime {
     }
 
     /// Returns the Computer this Run is blocked on inside a Hosted bind, but
-    /// only while its Worker is actually waiting in the Supervisor queue.
-    ///
-    /// A Run that already holds a channel and is executing actions is never
-    /// tracked here, and a drain or a started Worker makes the answer `None`,
-    /// so a caller can never mistake executing work for a queue wait.
+    /// only while the bind is still `Waiting` and its Worker is in the
+    /// Supervisor queue.
     #[must_use]
     pub(crate) fn queued_bind_computer(&self, run: Id) -> Option<Id> {
-        let computer = self.queued_binds.lock().ok()?.get(&run)?.computer;
+        let computer = self
+            .queued_binds
+            .lock()
+            .ok()?
+            .get(&run)
+            .filter(|entry| entry.state == QueuedBindState::Waiting)?
+            .computer;
         (self.phase(computer) == WorkerPhase::Queued && !self.is_draining(computer))
             .then_some(computer)
     }
 
-    /// Moves one Chat's queue seat into the background for this Computer.
+    /// Atomically claims a Run's queued bind before committing a yield batch.
     ///
-    /// This takes over the Computer's demand without touching its phase, so
-    /// the Supervisor keeps the queue position and the original queue time.
-    /// The newest wake for one `(chat, bot, thread)` replaces the older one.
+    /// Returns `None` if the bind already connected (or was claimed by another
+    /// send), or if the Computer left `Queued` / started draining.
+    pub(crate) fn try_claim_queued_bind(
+        &self,
+        run: Id,
+        computer: Id,
+    ) -> Option<ClaimedQueuedBind<'_>> {
+        if self.phase(computer) != WorkerPhase::Queued || self.is_draining(computer) {
+            return None;
+        }
+        let generation = {
+            let mut binds = self.queued_binds.lock().ok()?;
+            let entry = binds.get_mut(&run)?;
+            if entry.computer != computer || entry.state != QueuedBindState::Waiting {
+                return None;
+            }
+            entry.state = QueuedBindState::Yielding;
+            entry.generation
+        };
+        Some(ClaimedQueuedBind {
+            runtime: self,
+            run,
+            generation,
+            committed: false,
+        })
+    }
+
+    /// Stages one Chat's queue seat into the background for this Computer.
+    ///
+    /// Reserves demand immediately (`seat_until`) so the Supervisor queue place
+    /// never drops to zero, while keeping the wake uncommitted (`pending`)
+    /// until [`HandOffReceipt::commit`] runs after `append_confirming` lands.
+    /// Refuses a draining Computer so a background seat can never resurrect a
+    /// Worker that is stopping.
     pub(crate) fn hand_off_queued_run_to_background(
         &self,
         computer: Id,
         wake: DeferredComputerWake,
-    ) {
+    ) -> Option<HandOffReceipt<'_>> {
+        if self.is_draining(computer) {
+            return None;
+        }
         let now = Instant::now();
-        if let Ok(mut wakes) = self.deferred_wakes.lock() {
-            let entries = wakes.entry(computer).or_default();
-            entries.retain(|known| known.created_at + DEFERRED_WAKE_TTL > now);
-            entries.retain(|known| {
-                !(known.chat_id == wake.chat_id
-                    && known.bot_id == wake.bot_id
-                    && known.thread_id == wake.thread_id)
-            });
-            entries.push(wake);
-            if entries.is_empty() {
-                wakes.remove(&computer);
+        let yielded_run_id = wake.yielded_run_id;
+        let receipt = {
+            let mut states = self.background_wakes.lock().ok()?;
+            // Re-check draining inside the sequence before mutating so a
+            // concurrent `mark_draining_with_code` + `clear_background_wakes`
+            // cannot leave an orphaned seat behind.
+            if self.is_draining(computer) {
+                return None;
             }
-        }
-        if let Ok(mut seats) = self.background_wakes.lock() {
-            seats.insert(computer, now + BACKGROUND_WAKE_TTL);
-        }
+            let entry = states.entry(computer).or_default();
+            entry
+                .pending
+                .retain(|known| known.created_at + DEFERRED_WAKE_TTL > now);
+            entry.pending.push(wake);
+            let previous_seat = entry.seat_until.replace(now + BACKGROUND_WAKE_TTL);
+            HandOffReceipt {
+                runtime: self,
+                computer,
+                yielded_run_id,
+                previous_seat,
+                committed: false,
+            }
+        };
         self.notify_demand_for(computer);
+        Some(receipt)
+    }
+
+    /// Returns the yielded Run id currently awaiting a ready Computer for this
+    /// Conversation, if any.
+    #[must_use]
+    pub(crate) fn yielded_run_for_conversation(
+        &self,
+        chat_id: Id,
+        bot_id: Id,
+        thread_id: Option<Id>,
+    ) -> Option<Id> {
+        let states = self.background_wakes.lock().ok()?;
+        states.values().find_map(|entry| {
+            entry
+                .wakes
+                .iter()
+                .find(|known| {
+                    known.chat_id == chat_id
+                        && known.bot_id == bot_id
+                        && known.thread_id == thread_id
+                })
+                .map(|known| known.yielded_run_id)
+        })
     }
 
     /// Whether this Computer still holds a background queue seat.
@@ -1980,20 +2290,22 @@ impl WorkerRuntime {
     }
 
     /// Whether this Computer has a wake waiting for it to come online.
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn has_deferred_wakes(&self, computer: Id) -> bool {
-        self.deferred_wakes
-            .lock()
-            .ok()
-            .and_then(|wakes| wakes.get(&computer).map(|entries| !entries.is_empty()))
-            .unwrap_or(false)
-    }
-
-    fn has_background_wake_at(&self, computer: Id, now: Instant) -> bool {
         self.background_wakes
             .lock()
             .ok()
-            .and_then(|seats| seats.get(&computer).copied())
+            .and_then(|states| states.get(&computer).map(|entry| !entry.wakes.is_empty()))
+            .unwrap_or(false)
+    }
+
+    #[must_use]
+    pub(crate) fn has_background_wake_at(&self, computer: Id, now: Instant) -> bool {
+        self.background_wakes
+            .lock()
+            .ok()
+            .and_then(|states| states.get(&computer).and_then(|entry| entry.seat_until))
             .is_some_and(|until| now < until)
     }
 
@@ -2002,27 +2314,19 @@ impl WorkerRuntime {
     /// Returns whether a seat was removed, so the manager can settle the
     /// Computer to sleep in the same pass.
     pub(crate) fn take_expired_background_wake(&self, computer: Id, now: Instant) -> bool {
-        {
-            let Ok(mut seats) = self.background_wakes.lock() else {
-                return false;
-            };
-            if !seats
-                .get(&computer)
-                .copied()
-                .is_some_and(|until| now >= until)
-            {
-                return false;
-            }
-            seats.remove(&computer);
+        let Ok(mut states) = self.background_wakes.lock() else {
+            return false;
+        };
+        let expired = states
+            .get(&computer)
+            .and_then(|entry| entry.seat_until)
+            .is_some_and(|until| now >= until);
+        if !expired {
+            return false;
         }
         // A seat that ran out never wakes its Chat: the User waited long
         // enough that the Run they left behind is no longer current.
-        if let Ok(mut wakes) = self.deferred_wakes.lock() {
-            wakes.remove(&computer);
-        }
-        if let Ok(mut grace) = self.ready_grace.lock() {
-            grace.remove(&computer);
-        }
+        states.remove(&computer);
         true
     }
 
@@ -2032,22 +2336,54 @@ impl WorkerRuntime {
     /// cannot honour a deferred wake, so the seats and their Chats go away
     /// rather than waking a Chat against a Computer that is not coming.
     pub(crate) fn clear_background_wakes(&self, computer: Id) {
-        let had_seat = self
+        let removed = self
             .background_wakes
             .lock()
-            .map(|mut seats| seats.remove(&computer).is_some())
+            .map(|mut states| states.remove(&computer).is_some())
             .unwrap_or(false);
-        let had_wakes = self
-            .deferred_wakes
-            .lock()
-            .map(|mut wakes| wakes.remove(&computer).is_some())
-            .unwrap_or(false);
-        if let Ok(mut grace) = self.ready_grace.lock() {
-            grace.remove(&computer);
-        }
-        if had_seat || had_wakes {
+        if removed {
             self.notify_demand_released();
         }
+    }
+
+    /// Retains only deferred wakes matching `keep`, releasing any Computer's
+    /// background seat and ready grace whose wake list became empty.
+    ///
+    /// Returns whether at least one Computer released its last wake.
+    pub(crate) fn retain_deferred_wakes(
+        &self,
+        mut keep: impl FnMut(&DeferredComputerWake) -> bool,
+    ) -> bool {
+        let emptied = {
+            let Ok(mut states) = self.background_wakes.lock() else {
+                return false;
+            };
+            let mut emptied = Vec::new();
+            for (&computer, entry) in states.iter_mut() {
+                if entry.wakes.is_empty() {
+                    continue;
+                }
+                entry.wakes.retain(&mut keep);
+                if entry.wakes.is_empty() && entry.pending.is_empty() {
+                    entry.seat_until = None;
+                    entry.ready_grace_until = None;
+                    emptied.push(computer);
+                }
+            }
+            for computer in &emptied {
+                if states
+                    .get(computer)
+                    .is_some_and(BackgroundWakeState::is_empty)
+                {
+                    states.remove(computer);
+                }
+            }
+            emptied
+        };
+        if !emptied.is_empty() {
+            self.notify_demand_released();
+        }
+        !emptied.is_empty()
     }
 
     /// Drops the background wake one Conversation left behind when the User
@@ -2061,79 +2397,87 @@ impl WorkerRuntime {
         bot_id: Id,
         thread_id: Option<Id>,
     ) -> bool {
-        let mut emptied = Vec::new();
-        if let Ok(mut wakes) = self.deferred_wakes.lock() {
-            for (computer, entries) in wakes.iter_mut() {
-                entries.retain(|known| {
-                    !(known.chat_id == chat_id
-                        && known.bot_id == bot_id
-                        && known.thread_id == thread_id)
-                });
-                if entries.is_empty() {
-                    emptied.push(*computer);
-                }
-            }
-            for computer in &emptied {
-                wakes.remove(computer);
-            }
-        }
-        for computer in &emptied {
-            if let Ok(mut seats) = self.background_wakes.lock() {
-                seats.remove(computer);
-            }
-            if let Ok(mut grace) = self.ready_grace.lock() {
-                grace.remove(computer);
-            }
-            self.notify_demand_released();
-        }
-        !emptied.is_empty()
+        self.retain_deferred_wakes(|known| {
+            !(known.chat_id == chat_id && known.bot_id == bot_id && known.thread_id == thread_id)
+        })
     }
 
     /// Drops every wake one moved or deleted Bot left behind.
-    ///
-    /// The wake names a Chat and a Computer, not the Bot's current home, so a
-    /// move must clear them all instead of waking a Chat on a Computer the Bot
-    /// no longer uses.
     pub(crate) fn clear_deferred_wakes_for_bot(&self, bot_id: Id) {
-        let mut emptied = Vec::new();
-        if let Ok(mut wakes) = self.deferred_wakes.lock() {
-            for (computer, entries) in wakes.iter_mut() {
-                entries.retain(|known| known.bot_id != bot_id);
-                if entries.is_empty() {
-                    emptied.push(*computer);
-                }
-            }
-            for computer in &emptied {
-                wakes.remove(computer);
+        self.retain_deferred_wakes(|known| known.bot_id != bot_id);
+    }
+
+    /// Drops every wake left behind by a removed Space Member.
+    pub(crate) fn clear_deferred_wakes_for_user(&self, user_id: Id) {
+        self.retain_deferred_wakes(|known| known.acting_user_id != user_id);
+    }
+
+    /// Drops every wake targeting a deleted Group or archived/deleted Board.
+    pub(crate) fn clear_deferred_wakes_for_chat(&self, chat_id: Id) {
+        self.retain_deferred_wakes(|known| known.chat_id != chat_id);
+    }
+
+    /// Drops every wake targeting a cancelled or completed Board Task Thread.
+    pub(crate) fn clear_deferred_wakes_for_thread(&self, chat_id: Id, thread_id: Id) {
+        self.retain_deferred_wakes(|known| {
+            !(known.chat_id == chat_id && known.thread_id == Some(thread_id))
+        });
+    }
+
+    /// Atomically enters the ready grace window and takes waiting wakes once a
+    /// Computer is online, all under the single background-wake lock.
+    pub(crate) fn observe_ready_background(
+        &self,
+        computer: Id,
+        now: Instant,
+    ) -> Vec<DeferredComputerWake> {
+        let Ok(mut states) = self.background_wakes.lock() else {
+            return Vec::new();
+        };
+        let Some(entry) = states.get_mut(&computer) else {
+            return Vec::new();
+        };
+        let seat_live = entry.seat_until.is_some_and(|until| now < until);
+        let waiting = !entry.wakes.is_empty();
+        if !seat_live && !waiting {
+            return Vec::new();
+        }
+        let in_grace = entry.ready_grace_until.is_some_and(|until| now < until);
+        if !in_grace {
+            let until = now + READY_GRACE;
+            entry.ready_grace_until = Some(until);
+            if entry.seat_until.is_some() {
+                entry.seat_until = Some(until);
             }
         }
-        for computer in &emptied {
-            if let Ok(mut seats) = self.background_wakes.lock() {
-                seats.remove(computer);
-            }
-            if let Ok(mut grace) = self.ready_grace.lock() {
-                grace.remove(computer);
-            }
-            self.notify_demand_released();
+        if !waiting {
+            return Vec::new();
         }
+        std::mem::take(&mut entry.wakes)
+            .into_iter()
+            .filter(|wake| wake.created_at + DEFERRED_WAKE_TTL > now)
+            .collect()
     }
 
     /// Removes and returns this Computer's wakes once it is awake and online.
-    ///
-    /// Stale wakes are dropped; the caller re-checks authority per wake before
-    /// it records anything. The background seat is deliberately left in place:
-    /// [`Self::activate_ready_grace`] already folded it into the ready window,
-    /// so the Worker stays up until the wake's Run takes over instead of
-    /// sleeping in the gap between handing the wakes back and the Run starting.
+    #[cfg(test)]
     pub(crate) fn take_deferred_wakes(
         &self,
         computer: Id,
         now: Instant,
     ) -> Vec<DeferredComputerWake> {
         let taken = self
-            .deferred_wakes
+            .background_wakes
             .lock()
-            .map(|mut wakes| wakes.remove(&computer).unwrap_or_default())
+            .ok()
+            .and_then(|mut states| {
+                let entry = states.get_mut(&computer)?;
+                let wakes = std::mem::take(&mut entry.wakes);
+                if entry.is_empty() {
+                    states.remove(&computer);
+                }
+                Some(wakes)
+            })
             .unwrap_or_default();
         taken
             .into_iter()
@@ -2146,15 +2490,15 @@ impl WorkerRuntime {
     ///
     /// The seat is folded into the same window, so a Worker nobody uses sleeps
     /// after the grace instead of staying up for the full background TTL.
+    #[cfg(test)]
     pub(crate) fn activate_ready_grace(&self, computer: Id, now: Instant) {
         let until = now + READY_GRACE;
-        if let Ok(mut grace) = self.ready_grace.lock() {
-            grace.insert(computer, until);
-        }
-        if let Ok(mut seats) = self.background_wakes.lock()
-            && seats.contains_key(&computer)
-        {
-            seats.insert(computer, until);
+        if let Ok(mut states) = self.background_wakes.lock() {
+            let entry = states.entry(computer).or_default();
+            entry.ready_grace_until = Some(until);
+            if entry.seat_until.is_some() {
+                entry.seat_until = Some(until);
+            }
         }
     }
 
@@ -2164,14 +2508,18 @@ impl WorkerRuntime {
     /// one Model call runs; it never extends the idle policy by itself.
     #[must_use]
     pub(crate) fn in_ready_grace(&self, computer: Id, now: Instant) -> bool {
-        let live = self
-            .ready_grace
-            .lock()
-            .ok()
-            .and_then(|grace| grace.get(&computer).copied())
-            .is_some_and(|until| now < until);
-        if !live && let Ok(mut grace) = self.ready_grace.lock() {
-            grace.remove(&computer);
+        let Ok(mut states) = self.background_wakes.lock() else {
+            return false;
+        };
+        let Some(entry) = states.get_mut(&computer) else {
+            return false;
+        };
+        let live = entry.ready_grace_until.is_some_and(|until| now < until);
+        if !live {
+            entry.ready_grace_until = None;
+            if entry.is_empty() {
+                states.remove(&computer);
+            }
         }
         live
     }
@@ -2467,8 +2815,8 @@ impl WorkerRuntime {
     /// simulates its natural expiry without sleeping.
     #[cfg(test)]
     pub(crate) fn set_background_wake_for_test(&self, computer: Id, until: Instant) {
-        if let Ok(mut seats) = self.background_wakes.lock() {
-            seats.insert(computer, until);
+        if let Ok(mut states) = self.background_wakes.lock() {
+            states.entry(computer).or_default().seat_until = Some(until);
         }
     }
 
@@ -2476,8 +2824,8 @@ impl WorkerRuntime {
     /// real Chat Message.
     #[cfg(test)]
     pub(crate) fn set_deferred_wake_for_test(&self, wake: DeferredComputerWake) {
-        if let Ok(mut wakes) = self.deferred_wakes.lock() {
-            wakes.entry(wake.computer).or_default().push(wake);
+        if let Ok(mut states) = self.background_wakes.lock() {
+            states.entry(wake.computer).or_default().wakes.push(wake);
         }
     }
 
@@ -2491,6 +2839,7 @@ impl WorkerRuntime {
                 QueuedBind {
                     computer,
                     generation: 0,
+                    state: QueuedBindState::Waiting,
                 },
             );
         }

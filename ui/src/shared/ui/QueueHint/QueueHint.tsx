@@ -7,8 +7,11 @@ import "./QueueHint.css";
 export interface QueueHintProps {
   // Which next step the surface offers; the kind is decided by queueHintKind.
   kind: QueueHintKind;
-  // A live queued wake says that chatting can continue; a failed Run never does.
+  // A live queued wake shows its continuation note; a failed Run never does.
   live: boolean;
+  // Whether sending a Chat message can yield this Run's queue seat and reply
+  // immediately. Board Tasks cannot yield, so they show a plain wait sentence.
+  canContinueChat?: boolean;
   // The Local Computer the switch sentence names, when it is offered.
   localComputer?: string | null;
   // Opens the Bot's Computer settings without stopping the Run or its queue.
@@ -24,11 +27,15 @@ export interface QueueHintProps {
 // button. Its wording and four situations live in one place for every surface.
 export default function QueueHint(props: QueueHintProps) {
   const next = () => props.kind !== "leave";
+  const liveKey = () =>
+    props.canContinueChat === false
+      ? "chat.activity.queuedHint.wait"
+      : "chat.activity.queuedHint.leave";
   return (
     <Show when={props.live || next()}>
       <p {...dataAttrs(props)} class={["queue-hint", props.class ?? ""].filter(Boolean).join(" ")}>
         <Show when={props.live}>
-          <span>{t("chat.activity.queuedHint.leave")}</span>
+          <span>{t(liveKey())}</span>
           <Show when={next()}>{t("chat.activity.queuedHint.separator")}</Show>
         </Show>
         <Show when={props.kind === "useLocal"}>

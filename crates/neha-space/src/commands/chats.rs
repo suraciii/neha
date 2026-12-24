@@ -716,6 +716,9 @@ pub(crate) async fn group_delete(
     if let Some(cleanup) = crate::commands::bots::background_cleanup(context) {
         cleanup.chat(group).await;
     }
+    if let Some(worker) = context.worker {
+        worker.clear_deferred_wakes_for_chat(group);
+    }
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
         result,

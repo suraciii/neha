@@ -2339,21 +2339,36 @@ pub fn history_messages_from_snapshot(
             trigger_index = Some(index);
         }
     }
+    // A Run re-opened by a synthetic background input (a ready Hosted Computer)
+    // appends its instruction as the final User turn instead of modifying the
+    // historical anchor Message in the middle of the cached prefix.
+    let synthetic_input = !process_event
+        && snapshot
+            .runs
+            .get(&snapshot.run)
+            .is_some_and(|run| run.input.is_some());
     // Attach the deterministic date/timezone reference onto the trigger User
     // turn so the Model can judge memory dates and relative time words without
-    // changing the frozen system prompt prefix across days.
+    // changing the frozen system prompt prefix across days. For a synthetic
+    // background input, attach it to the appended final User turn below instead
+    // of mutating the historical anchor Message mid-prefix.
+    let mut deferred_date_note = None;
     if let Some(run_msg_id) = run_message
         && !process_event
         && let Some(trigger_msg) = snapshot.message(run_msg_id)
         && let Some(date_note) = trigger_date_note(snapshot, state, snapshot.run, trigger_msg)
-        && let Some(message) = trigger_index.map(|index| &mut history[index])
-        && message.role == LoopRole::User
     {
-        let content = message.content.get_or_insert_default();
-        if !content.is_empty() {
-            content.push_str("\n\n");
+        if synthetic_input {
+            deferred_date_note = Some(date_note);
+        } else if let Some(message) = trigger_index.map(|index| &mut history[index])
+            && message.role == LoopRole::User
+        {
+            let content = message.content.get_or_insert_default();
+            if !content.is_empty() {
+                content.push_str("\n\n");
+            }
+            content.push_str(&date_note);
         }
-        content.push_str(&date_note);
     }
     // The Run's trigger input rides its first User Message: the system prompt
     // stays byte-identical across consecutive Runs in one Conversation. A Run
@@ -2396,11 +2411,17 @@ pub fn history_messages_from_snapshot(
     // and a Subagent input is read by `subagent_history_from_snapshot`, so no
     // existing Run gains a turn here.
     if !process_event
-        && let Some(input) = snapshot
+        && let Some(mut input) = snapshot
             .runs
             .get(&snapshot.run)
             .and_then(|run| run.input.clone())
     {
+        if let Some(date_note) = deferred_date_note {
+            if !input.is_empty() {
+                input.push_str("\n\n");
+            }
+            input.push_str(&date_note);
+        }
         history.push(LoopMessage::user(input));
     }
 
@@ -2935,6 +2956,7 @@ pub async fn load_interrupted_handoff(
     store: &dyn neha_record::store::RecordBackend,
     pending: &PendingRun,
     snapshot: &HistorySnapshot,
+    ignore_run: Option<Id>,
 ) -> Option<String> {
     if pending.subagent.is_some() || pending.origin != RunOrigin::User {
         return None;
@@ -2980,7 +3002,10 @@ pub async fn load_interrupted_handoff(
                 && item.run.status.is_terminal()
         })
         .max_by_key(|item| item.run.started.unwrap_or(item.run.seq))?;
-    if previous.run.status == RunStatus::Succeeded || previous.run.seq <= compaction_cutoff {
+    if previous.run.status == RunStatus::Succeeded
+        || previous.run.seq <= compaction_cutoff
+        || ignore_run == Some(previous.run.id)
+    {
         return None;
     }
     // `run_page` loads `action_tools` but omits `plan`, while `run_snapshot`
@@ -6064,6 +6089,7 @@ mod tests {
             let run = fixture.state.runs.get_mut(&fixture.run).unwrap();
             run.origin = neha::record::RunOrigin::User;
             run.message = anchor;
+            run.session_time_zone = Some("Asia/Tokyo".to_owned());
             run.input = Some("[Hosted Computer ready] It is online now.".to_owned());
         }
         let request = HistoryRequest {
@@ -6090,17 +6116,28 @@ mod tests {
         );
         let last = history.last().expect("the wake turn");
         assert_eq!(last.role, LoopRole::User);
-        assert_eq!(
-            last.content.as_deref(),
-            Some("[Hosted Computer ready] It is online now."),
-            "a User-origin background wake reads as its own latest turn"
+        let last_text = last.content.as_deref().unwrap_or("");
+        assert!(
+            last_text.starts_with("[Hosted Computer ready] It is online now."),
+            "a User-origin background wake reads as its own latest turn: {last_text}"
         );
         assert!(
-            history.iter().any(|message| message
-                .content
-                .as_deref()
-                .is_some_and(|content| content.contains("Build the report"))),
-            "the paused request still precedes the wake"
+            last_text.contains("timezone: Asia/Tokyo"),
+            "the ready wake carries the yielded Run's session timezone: {last_text}"
+        );
+        let anchor_turn = history
+            .iter()
+            .find(|message| {
+                message
+                    .content
+                    .as_deref()
+                    .is_some_and(|content| content.contains("Build the report"))
+            })
+            .expect("the paused request still precedes the wake");
+        assert_eq!(
+            anchor_turn.content.as_deref(),
+            Some("Build the report, the Computer is still starting."),
+            "the historical anchor Message must stay untouched so the prompt prefix cache is preserved"
         );
     }
 

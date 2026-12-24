@@ -101,6 +101,22 @@ pub(crate) async fn bot_sharing(
     if appended.existing {
         return recorded_outcome(context.store, command_id).await;
     }
+    // A narrowed sharing answer can take away the access a deferred wake
+    // depends on: drop any wake whose acting User can no longer read or drive
+    // this Bot in that Conversation so its queue seat releases immediately.
+    if let Some(worker) = context.worker
+        && let Ok(state) = context.state.read()
+    {
+        worker.retain_deferred_wakes(|wake| {
+            wake.bot_id != arguments.bot
+                || (state.reads_conversation(wake.chat_id, wake.acting_user_id)
+                    && state.can_act_in_conversation(
+                        wake.chat_id,
+                        wake.bot_id,
+                        wake.acting_user_id,
+                    ))
+        });
+    }
     // A narrowed sharing answer can take away the access one owner's
     // background process depends on. Processes whose owner can no longer act
     // in their Conversation end now; a still-shared owner keeps theirs.

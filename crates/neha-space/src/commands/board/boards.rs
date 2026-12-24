@@ -579,6 +579,9 @@ async fn stop_board_and_append(
     if let Some(cleanup) = crate::commands::bots::background_cleanup(context) {
         cleanup.chat(board).await;
     }
+    if let Some(worker) = context.worker {
+        worker.clear_deferred_wakes_for_chat(board);
+    }
     // Cancelling Queued Main Runs frees concurrency slots for those Bots on
     // other Boards. Running Runs wake via their pump's `Finished::Cancelled`
     // settlement, while Queued Runs have no live pump settlement.

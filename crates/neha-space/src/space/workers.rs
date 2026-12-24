@@ -695,9 +695,12 @@ impl ManagerState {
                 || self.queue_active(computer)
                 || runtime.is_draining(computer)
                 // A Computer that just came online for a background wake keeps
-                // its ready window: pressure must not reclaim it before the
-                // wake's one Chat turn had its chance.
+                // its ready window (and a live background seat bridges the
+                // tick between `POST /start` publishing `Awake` and
+                // `observe_ready` opening `ready_grace`): pressure must not
+                // reclaim it before the wake's one Chat turn had its chance.
                 || runtime.in_ready_grace(computer, now)
+                || runtime.has_background_wake_at(computer, now)
                 || !server.links.online(computer)
                 || runtime.phase(computer) != WorkerPhase::Awake
                 || runtime.pulling(computer)
@@ -1705,10 +1708,18 @@ async fn run_computer_tick(
     let demand = always_on || active || held || background_seat;
     // A Computer that came online for a background wake enters its ready
     // window, so High/Full pressure cannot reclaim it before the wake's one
-    // Chat turn runs. The wakes go to their Chats off this task: the record
-    // append must not run while the Computer's lifecycle lock is held.
-    if let Some(wakes) =
-        super::computer_ready::observe_ready(&runtime, computer, now, server.links.online(computer))
+    // Chat turn runs. Skip when the Worker is draining or marked for reconcile
+    // (stopping externally while its channel is still closing). The wakes go
+    // to their Chats off this task: the record append must not run while the
+    // Computer's lifecycle lock is held.
+    if !reconcile_pending
+        && !runtime.is_draining(computer)
+        && let Some(wakes) = super::computer_ready::observe_ready(
+            &runtime,
+            computer,
+            now,
+            server.links.online(computer),
+        )
     {
         let server = Arc::clone(&server);
         tokio::spawn(async move {

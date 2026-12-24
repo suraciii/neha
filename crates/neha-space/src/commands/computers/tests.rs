@@ -1234,6 +1234,7 @@ fn seed_background_seat(worker: &crate::workers::WorkerRuntime, computer: Id) {
         origin_message_id: Id::new(),
         thread_id: None,
         locale: None,
+        session_time_zone: None,
         yielded_run_id: Id::new(),
         created_at: std::time::Instant::now(),
     });

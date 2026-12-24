@@ -938,6 +938,7 @@ const app: Record<AppKey, string> = {
   "chat.activity.queuedHint.useLocal.after": "。",
   "chat.activity.queuedHint.useLocal.before": "也可以在 Bot 设置中",
   "chat.activity.queuedHint.useLocal.link": "改用「{computer}」",
+  "chat.activity.queuedHint.wait": "电脑就绪后任务会自动继续。",
   "chat.activity.reason": "失败原因：{reason}",
   "chat.activity.sources": "来源",
   "chat.activity.sources.more": "另有 {count} 个来源",

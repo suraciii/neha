@@ -995,5 +995,201 @@ mod tests {
             !state.run_may_end_silently(run_id),
             "a User steer after present_card must require prose or a new Card"
         );
+
+        // An allow_silent synthetic wake (such as a ready Hosted Computer wake
+        // carrying `input: Some(...)`) may still end silently with NO_REPLY
+        // even after calling shell/web tools so literal `NO_REPLY` never leaks.
+        let mut wake_view = state.runs[&run_id].clone();
+        wake_view.id = Id::new();
+        wake_view.allow_silent = true;
+        wake_view.input = Some("[Hosted Computer ready] It is online now.".to_owned());
+        wake_view.actions.clear();
+        wake_view.actions.push(ActionView {
+            id: Id::new(),
+            step: 1,
+            tool: neha::tool::SHELL.to_owned(),
+            arguments: json!({"command": "ls"}),
+            server: None,
+            computer: None,
+            skill: None,
+            script: None,
+            script_sha256: None,
+            finished: true,
+            status: ActionStatus::Succeeded,
+            output: "ok".to_owned(),
+            shell: None,
+            truncated: false,
+            omitted_bytes: 0,
+            error: None,
+            image: None,
+        });
+        assert!(
+            state.view_may_end_silently(&wake_view),
+            "allow_silent synthetic wake must never leak literal NO_REPLY after a tool call"
+        );
+    }
+
+    #[test]
+    fn apply_queued_accepts_ready_wake_for_handoff_target_and_rejects_mismatch() {
+        use crate::state::{State, apply_event};
+        use neha::record::{Event, EventKind, KIND_VERSION};
+
+        let mut state = State::default();
+        let mut cold = ColdStore::complete();
+        let owner = Id::new();
+        let make_event =
+            |seq: i64, kind: EventKind, author: Author, data: serde_json::Value| Event {
+                seq: Seq::from_i64(seq).unwrap(),
+                kind,
+                version: KIND_VERSION,
+                at: Timestamp::from_microseconds(seq).unwrap(),
+                author,
+                acting: matches!(author, Author::Bot(_)).then_some(owner),
+                command: Some(Id::new()),
+                data,
+            };
+        let computer = Id::new();
+        let bot_a = Id::new();
+        let bot_b = Id::new();
+        let group = Id::new();
+        let root_msg = Id::new();
+        let source_run = Id::new();
+        let handoff_msg = Id::new();
+        let handoff_cmd = Id::new();
+        let handoff_run = Id::new();
+        for (seq, kind, author, data) in [
+            (
+                1,
+                EventKind::UserJoined,
+                Author::User(owner),
+                json!({"display_name": "Ada", "is_admin": true}),
+            ),
+            (
+                2,
+                EventKind::ComputerCreated,
+                Author::User(owner),
+                json!({"computer": computer, "owner": owner, "kind": "hosted", "workspace": "/tmp", "sharing": "shared"}),
+            ),
+            (
+                3,
+                EventKind::BotCreated,
+                Author::User(owner),
+                json!({"bot": bot_a, "owner": owner, "name": "Alpha", "computer": computer, "chat": Id::new()}),
+            ),
+            (
+                4,
+                EventKind::BotCreated,
+                Author::User(owner),
+                json!({"bot": bot_b, "owner": owner, "name": "Beta", "computer": computer, "chat": Id::new()}),
+            ),
+            (
+                5,
+                EventKind::GroupCreated,
+                Author::User(owner),
+                json!({"group": group, "owner": owner, "name": "Desk"}),
+            ),
+            (
+                6,
+                EventKind::GroupGrantSet,
+                Author::User(owner),
+                json!({"group": group, "principal": {"kind": "bot", "id": bot_a}, "role": "post"}),
+            ),
+            (
+                7,
+                EventKind::GroupGrantSet,
+                Author::User(owner),
+                json!({"group": group, "principal": {"kind": "bot", "id": bot_b}, "role": "post"}),
+            ),
+            (
+                8,
+                EventKind::MessageAdded,
+                Author::User(owner),
+                json!({"message": root_msg, "chat": group, "text": "please handle"}),
+            ),
+            (
+                9,
+                EventKind::RunQueued,
+                Author::Bot(bot_a),
+                json!({
+                    "run": source_run,
+                    "chat": group,
+                    "bot": bot_a,
+                    "command": Id::new(),
+                    "message": root_msg,
+                    "settles_command": false,
+                }),
+            ),
+            (
+                10,
+                EventKind::MessageAdded,
+                Author::Bot(bot_a),
+                json!({
+                    "message": handoff_msg,
+                    "chat": group,
+                    "reply_to": root_msg,
+                    "text": "over to Beta",
+                    "mentions": [bot_b],
+                    "run": source_run,
+                    "runs": [handoff_run],
+                    "handoff": {
+                        "root": root_msg,
+                        "hop": 1,
+                        "path": [bot_a, bot_b],
+                        "command": handoff_cmd,
+                    },
+                }),
+            ),
+        ] {
+            let mut ev = make_event(seq, kind, author, data);
+            if matches!(seq, 9 | 10) {
+                ev.acting = Some(owner);
+            }
+            apply_event(&mut state, &mut cold, &ev).unwrap();
+        }
+
+        // Ready-Computer wake anchored to the handoff Message with its own
+        // deterministic command succeeds for the exact handoff target Bot.
+        let mut ok_ev = make_event(
+            11,
+            EventKind::RunQueued,
+            Author::Bot(bot_b),
+            json!({
+                "run": Id::new(),
+                "chat": group,
+                "bot": bot_b,
+                "command": Id::new(),
+                "message": handoff_msg,
+                "settles_command": false,
+                "allow_silent": true,
+                "origin": "user",
+                "input": "[Hosted Computer ready] continue",
+            }),
+        );
+        ok_ev.acting = Some(owner);
+        apply_event(&mut state, &mut cold, &ok_ev)
+            .expect("ready wake for handoff target Bot must be accepted");
+
+        // Wrong target Bot is still rejected even with ready-wake flags.
+        let mut wrong_bot_ev = make_event(
+            12,
+            EventKind::RunQueued,
+            Author::Bot(bot_a),
+            json!({
+                "run": Id::new(),
+                "chat": group,
+                "bot": bot_a,
+                "command": Id::new(),
+                "message": handoff_msg,
+                "settles_command": false,
+                "allow_silent": true,
+                "origin": "user",
+                "input": "[Hosted Computer ready] continue",
+            }),
+        );
+        wrong_bot_ev.acting = Some(owner);
+        assert!(
+            apply_event(&mut state, &mut cold, &wrong_bot_ev).is_err(),
+            "ready wake for non-target Bot must still be rejected"
+        );
     }
 }

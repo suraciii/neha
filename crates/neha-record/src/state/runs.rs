@@ -40,18 +40,26 @@ where
         && let Some(handoff) = &message.handoff
         // A child Run and a delivery Run anchor to the Handoff Message for
         // their Thread, but they are not the Handoff's target: they carry
-        // their own command and never join the Handoff chain.
+        // their own command and never join the Handoff chain. A ready-Computer
+        // wake for a yielded Handoff Run also carries its own deterministic
+        // command (`settles_command == false`, `allow_silent == true`,
+        // `input.is_some()`), while still staying bound to the exact same
+        // Handoff target Bot, Chat, and acting User.
         && !matches!(
             data.origin,
             neha::record::RunOrigin::Subagent
                 | neha::record::RunOrigin::SubagentDelivery
                 | neha::record::RunOrigin::ProcessEvent
         )
-        && (data.command != handoff.command
-            || !message.runs.contains(&data.run)
-            || message.acting != event.acting
-            || message.chat != data.chat
-            || handoff.path.last() != Some(&data.bot))
+        && {
+            let ready_wake = !data.settles_command && data.allow_silent && data.input.is_some();
+            let command_or_run_mismatch =
+                !ready_wake && (data.command != handoff.command || !message.runs.contains(&data.run));
+            command_or_run_mismatch
+                || message.acting != event.acting
+                || message.chat != data.chat
+                || handoff.path.last() != Some(&data.bot)
+        }
     {
         return Err("a handoff Run keeps its Message, target, and command".to_owned());
     }
@@ -1507,7 +1515,8 @@ impl State {
             && (matches!(
                 view.origin,
                 neha::record::RunOrigin::StandingWork | neha::record::RunOrigin::ProcessEvent
-            ) || !self.run_has_visible_side_effect(view.id))
+            ) || view.input.is_some()
+                || !self.run_has_visible_side_effect(view.id))
     }
 
     /// Whether one Action leaves nothing for a silent reply to hide.

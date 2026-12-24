@@ -4121,3 +4121,284 @@ async fn leaving_the_queue_gives_the_bind_a_full_attach_window() {
     assert_eq!(call.await.unwrap().status, ActionStatus::Succeeded);
     drop(runtime);
 }
+
+#[tokio::test]
+async fn claimed_yield_prevents_connecting_worker_from_executing_action() {
+    let links = Arc::new(ComputerLinks::new());
+    let computer = Id::new();
+    let run = Id::new();
+    let worker = crate::workers::WorkerRuntime::new(crate::workers::WorkerConfig::for_test(
+        "http://127.0.0.1:9",
+        "secret",
+        false,
+        Duration::from_secs(1),
+    ))
+    .unwrap();
+    worker.set_phase(computer, crate::workers::WorkerPhase::Queued);
+    let runs = Arc::new(neha_bot::run::RunQueue::new());
+    let state =
+        neha_record::state::SharedState::from_state(neha_record::state::HotControlState::default());
+
+    // A non-yieldable connector (granted Computer / unattended Run) never
+    // registers as yieldable even while blocked in `Queued`.
+    let granted_run = Id::new();
+    let granted_connector = hosted_connector(
+        computer,
+        granted_run,
+        Arc::clone(&worker),
+        &runs,
+        state.clone(),
+        &links,
+    )
+    .with_wait_timeouts(Duration::from_secs(2), Duration::from_secs(3))
+    .with_queue_timeout(Duration::from_secs(2));
+    let granted_runtime = Arc::new(RemoteRuntime::lazy(
+        Arc::new(granted_connector),
+        Id::new(),
+        links.ids(),
+        Duration::from_millis(50),
+    ));
+    let granted_call = tokio::spawn({
+        let runtime = Arc::clone(&granted_runtime);
+        async move {
+            runtime
+                .execute(Action::Shell {
+                    command: "echo granted".to_owned(),
+                })
+                .await
+        }
+    });
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+    while !worker.has_run_demand(computer) {
+        assert!(tokio::time::Instant::now() < deadline);
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    assert_eq!(
+        worker.queued_bind_computer(granted_run),
+        None,
+        "non-yieldable (granted/unattended) bind must never expose a yield target"
+    );
+    granted_call.abort();
+    let _ = granted_call.await;
+
+    // A yieldable Home Hosted Computer bind registers while queued; once
+    // `try_claim_queued_bind` claims it, a connecting Worker cannot execute
+    // the Shell action behind the yield's back.
+    let connector = hosted_connector(
+        computer,
+        run,
+        Arc::clone(&worker),
+        &runs,
+        state.clone(),
+        &links,
+    )
+    .with_yieldable(true)
+    .with_wait_timeouts(Duration::from_secs(2), Duration::from_secs(3))
+    .with_queue_timeout(Duration::from_secs(2));
+    let runtime = Arc::new(RemoteRuntime::lazy(
+        Arc::new(connector),
+        Id::new(),
+        links.ids(),
+        Duration::from_millis(50),
+    ));
+    let call = tokio::spawn({
+        let runtime = Arc::clone(&runtime);
+        async move {
+            runtime
+                .execute(Action::Shell {
+                    command: "rm -rf /important".to_owned(),
+                })
+                .await
+        }
+    });
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+    while worker.queued_bind_computer(run).is_none() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "yieldable bind never registered"
+        );
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    let claim = worker
+        .try_claim_queued_bind(run, computer)
+        .expect("message_send claims the queued bind");
+
+    // Simulate the Worker coming online while `message_send` is committing its
+    // yield batch: no Action frame may be dispatched over the link!
+    let (frames, mut outgoing) = mpsc::channel(crate::computer_link::FRAME_QUEUE);
+    let _link = links.connect(
+        computer,
+        frames,
+        crate::computer_link::AccessCapabilities::SUPPORTED,
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), outgoing.recv())
+            .await
+            .is_err(),
+        "a claimed queued bind must NOT dispatch an Action frame when the Worker connects"
+    );
+
+    // Record the Run as cancelled (matching `append_confirming`) and commit
+    // the yield claim; `bind()` wakes immediately and exits without ever
+    // dispatching an action frame.
+    {
+        let mut guard = state.write().unwrap();
+        let mut view = crate::commands::fixtures::run_view(None);
+        view.id = run;
+        view.status = neha_record::state::RunStatus::Cancelled;
+        guard.runs.insert(run, view);
+    }
+    claim.commit();
+    let result = tokio::time::timeout(Duration::from_secs(1), call)
+        .await
+        .expect("yielded bind exits promptly")
+        .unwrap();
+    assert_eq!(result.status, ActionStatus::Failed);
+    assert!(
+        outgoing.try_recv().is_err(),
+        "no Computer action frame may ever be sent for a yielded Run"
+    );
+}
+
+#[tokio::test]
+async fn first_run_queue_exhausted_keeps_exact_error_and_adds_fallback_output() {
+    let links = Arc::new(ComputerLinks::new());
+    let computer = Id::new();
+    let run = Id::new();
+    let worker = crate::workers::WorkerRuntime::new(crate::workers::WorkerConfig::for_test(
+        "http://127.0.0.1:9",
+        "secret",
+        false,
+        Duration::from_secs(1),
+    ))
+    .unwrap();
+    let runs = Arc::new(neha_bot::run::RunQueue::new());
+    let state =
+        neha_record::state::SharedState::from_state(neha_record::state::HotControlState::default());
+    let connector = hosted_connector(computer, run, Arc::clone(&worker), &runs, state, &links)
+        .with_yieldable(true)
+        .with_wait_timeouts(Duration::from_secs(2), Duration::from_secs(3))
+        .with_queue_timeout(Duration::from_secs(2));
+    let runtime = Arc::new(RemoteRuntime::lazy(
+        Arc::new(connector),
+        Id::new(),
+        links.ids(),
+        Duration::from_millis(50),
+    ));
+    let call = tokio::spawn({
+        let runtime = Arc::clone(&runtime);
+        async move {
+            runtime
+                .execute(Action::Shell {
+                    command: "echo hi".to_owned(),
+                })
+                .await
+        }
+    });
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+    while !worker.has_run_demand(computer) {
+        assert!(tokio::time::Instant::now() < deadline);
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    worker.set_queue_rejected_for_test(computer, "hosted compute queue is full");
+    let result = tokio::time::timeout(Duration::from_secs(1), call)
+        .await
+        .expect("queue rejection ends the bind")
+        .unwrap();
+    assert_eq!(result.status, ActionStatus::Failed);
+    assert_eq!(
+        result.error.as_deref(),
+        Some(neha::computer::HOSTED_COMPUTER_BUSY_REFUSAL),
+        "result.error must keep the exact refusal contract string"
+    );
+    assert!(
+        result.output.text.contains("without the Computer"),
+        "the very first Run hitting a full queue must receive non-Computer fallback guidance: {}",
+        result.output.text
+    );
+}
+
+#[tokio::test]
+async fn mid_run_rebind_after_first_action_never_registers_as_yieldable() {
+    let links = Arc::new(ComputerLinks::new());
+    let computer = Id::new();
+    let run = Id::new();
+    let worker = crate::workers::WorkerRuntime::new(crate::workers::WorkerConfig::for_test(
+        "http://127.0.0.1:9",
+        "secret",
+        false,
+        Duration::from_secs(1),
+    ))
+    .unwrap();
+    let runs = Arc::new(neha_bot::run::RunQueue::new());
+    let state =
+        neha_record::state::SharedState::from_state(neha_record::state::HotControlState::default());
+    let connector = hosted_connector(computer, run, Arc::clone(&worker), &runs, state, &links)
+        .with_yieldable(true)
+        .with_wait_timeouts(Duration::from_secs(2), Duration::from_secs(3))
+        .with_queue_timeout(Duration::from_secs(2));
+    let runtime = Arc::new(RemoteRuntime::lazy(
+        Arc::new(connector),
+        Id::new(),
+        links.ids(),
+        Duration::from_millis(50),
+    ));
+
+    // First action binds and succeeds over a live link.
+    let (frames1, mut outgoing1) = mpsc::channel(crate::computer_link::FRAME_QUEUE);
+    let link1 = links.connect(
+        computer,
+        frames1,
+        crate::computer_link::AccessCapabilities::SUPPORTED,
+    );
+    let first = tokio::spawn({
+        let runtime = Arc::clone(&runtime);
+        async move {
+            runtime
+                .execute(Action::Shell {
+                    command: "echo step1".to_owned(),
+                })
+                .await
+        }
+    });
+    let HostFrame::Action { id, .. } =
+        tokio::time::timeout(Duration::from_secs(1), outgoing1.recv())
+            .await
+            .expect("first action reaches the Worker")
+            .unwrap()
+    else {
+        panic!("expected action frame");
+    };
+    link1.deliver(
+        id,
+        Answer::ActionResult {
+            result: neha_computer::ActionResult::succeeded(ToolOutput::full("step1")),
+            picture: None,
+        },
+    );
+    assert_eq!(first.await.unwrap().status, ActionStatus::Succeeded);
+
+    // Simulate transient disconnect and re-entry into `Queued`: the second
+    // bind must NOT register in `queued_binds` because `has_bound_once` is set.
+    links.disconnect(&link1);
+    drop(outgoing1);
+    worker.set_phase(computer, crate::workers::WorkerPhase::Queued);
+    let second = tokio::spawn({
+        let runtime = Arc::clone(&runtime);
+        async move {
+            runtime
+                .execute(Action::Shell {
+                    command: "echo step2".to_owned(),
+                })
+                .await
+        }
+    });
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert_eq!(
+        worker.queued_bind_computer(run),
+        None,
+        "a mid-Run reconnect after actions have executed must never yield to a Chat message"
+    );
+    second.abort();
+    let _ = second.await;
+}

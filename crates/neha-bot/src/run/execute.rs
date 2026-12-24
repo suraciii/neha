@@ -640,7 +640,7 @@ fn settle_completion(
         matches!(
             view.origin,
             neha::record::RunOrigin::StandingWork | neha::record::RunOrigin::ProcessEvent
-        )
+        ) || view.input.is_some()
     });
     let may_end_silently = presented_card
         || (allow_silent
