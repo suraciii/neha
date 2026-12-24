@@ -4,7 +4,7 @@ import { runInNewContext } from "node:vm";
 
 import { describe, expect, it, vi } from "vitest";
 
-const SHELL = "neha-shell-v11";
+const SHELL = "neha-shell-v12";
 const SHELL_HTML =
   '<!doctype html><meta name="neha-client" content="space"><div id="root"></div><script src="/assets/app.js"></script>';
 const LAST_GOOD = "<!doctype html><p>last good shell</p>";
@@ -104,6 +104,8 @@ function fakeWorker(
     location: { origin: "https://space.example.com" },
     navigator: { language },
     console,
+    setTimeout,
+    clearTimeout,
   });
 
   return {
@@ -254,14 +256,30 @@ describe("the installed shell worker", () => {
     expect(await response.text()).toBe(LAST_GOOD);
   });
 
-  it("answers a cached shell before a slow network settles", async () => {
-    const worker = fakeWorker(() => new Promise<Response>(() => undefined));
+  it("serves the fresh shell on navigation when the network answers promptly", async () => {
+    const worker = fakeWorker(goodFetch);
     await seed(worker);
 
     const response = await navigate(worker.handlers, "/chats");
-    expect(await response.text()).toBe(LAST_GOOD);
-    // The navigation must not wait for an entry asset to complete the refresh.
+    expect(await response.text()).toContain('id="root"');
+    expect(await (await worker.cacheFor(SHELL).match("/"))!.text()).toContain('id="root"');
     expect(worker.fetchMock).toHaveBeenCalled();
+  });
+
+  it("answers a cached shell when a slow network exceeds the navigation timeout", async () => {
+    vi.useFakeTimers();
+    try {
+      const worker = fakeWorker(() => new Promise<Response>(() => undefined));
+      await seed(worker);
+
+      const pending = navigate(worker.handlers, "/chats");
+      await vi.advanceTimersByTimeAsync(2500);
+      const response = await pending;
+      expect(await response.text()).toBe(LAST_GOOD);
+      expect(worker.fetchMock).toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("reads the network first when sign-in lands on the shell", async () => {

@@ -6,7 +6,11 @@
  * served from the cache first, and a stable name revalidates.
  */
 
-const SHELL = "neha-shell-v11";
+const SHELL = "neha-shell-v12";
+// Network-first navigations fall back to a complete cached shell when a Space
+// does not answer promptly (for example on a stalled link or captive portal),
+// while healthy networks always open the Space's current build immediately.
+const NAVIGATION_TIMEOUT_MS = 2500;
 let retiredForHostRoot = false;
 
 // Web Push payloads carry what happened, not a sentence: the device picks the
@@ -152,27 +156,6 @@ async function networkFirst(request) {
     return response.ok ? response : ((await cache.match(request)) ?? response);
   } catch {
     return (await cache.match(request)) ?? new Response("", { status: 504 });
-  }
-}
-
-async function refreshShell(request) {
-  try {
-    const response = await fetch(request);
-    if (new URL(request.url, location.origin).pathname === "/" && (await isHostRoot(response))) {
-      await clearShellCaches();
-      await self.registration.unregister?.();
-      return;
-    }
-    if (await isShell(response)) {
-      try {
-        await publishShell(response);
-      } catch {
-        // The last complete shell stays usable until a complete replacement
-        // arrives. A failed background refresh must not affect this navigation.
-      }
-    }
-  } catch {
-    // Offline or a slow Space: the cached shell is still the answer.
   }
 }
 
@@ -324,38 +307,61 @@ self.addEventListener("fetch", (event) => {
       );
       return;
     }
-    // Keep the worker alive for a background refresh without making the
-    // navigation wait for it. waitUntil is called while the event is still
-    // being dispatched.
-    event.waitUntil(
-      caches
-        .match("/")
-        .then((cached) => (cached ? refreshShell(request) : undefined))
-        .catch(() => undefined),
-    );
+    // Network-first with bounded timeout fallback: an online navigation always
+    // opens the Space's current shell on the first visit, while offline or
+    // stalled networks fall back cleanly to the last complete cached shell.
+    const networkOutcome = (async () => {
+      try {
+        const response = await fetch(request);
+        if (url.pathname === "/" && (await isHostRoot(response))) {
+          await clearShellCaches();
+          await self.registration.unregister?.();
+          return { kind: "host-root", response };
+        }
+        if (await isShell(response)) {
+          try {
+            await publishShell(response);
+            return { kind: "shell", response };
+          } catch {
+            // The candidate is incomplete; keep the last complete shell.
+            return { kind: "fallback", response };
+          }
+        }
+        return { kind: "fallback", response };
+      } catch {
+        return { kind: "offline", response: null };
+      }
+    })();
+    event.waitUntil(networkOutcome.catch(() => undefined));
     event.respondWith(
       (async () => {
         const cached = await caches.match("/");
-        // A complete cached shell is already usable; refresh it behind this
-        // navigation instead of making the reader wait for every entry asset.
-        if (cached) {
+        if (!cached) {
+          const outcome = await networkOutcome;
+          return outcome.response ?? unreachableSpace();
+        }
+        let timer = null;
+        const raced =
+          typeof setTimeout === "function"
+            ? await Promise.race([
+                networkOutcome.then((outcome) => {
+                  if (timer !== null && typeof clearTimeout === "function") clearTimeout(timer);
+                  return outcome;
+                }),
+                new Promise((resolve) => {
+                  timer = setTimeout(() => {
+                    resolve({ kind: "timeout", response: null });
+                  }, NAVIGATION_TIMEOUT_MS);
+                }),
+              ])
+            : await networkOutcome;
+        if (raced.kind === "timeout") {
           return cached;
         }
-        try {
-          const response = await fetch(request);
-          if (await isShell(response)) {
-            try {
-              await publishShell(response);
-              return response;
-            } catch {
-              // The candidate is incomplete; the last complete shell is safer.
-              return cached ?? response;
-            }
-          }
-          return cached ?? response;
-        } catch {
-          return cached ?? unreachableSpace();
+        if (raced.kind === "host-root" || raced.kind === "shell") {
+          return raced.response;
         }
+        return cached;
       })(),
     );
     return;

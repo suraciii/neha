@@ -272,6 +272,12 @@ async fn handle_socket(
         Ok(frame) => frame,
         Err(frame) => {
             let _ = send_raw(&mut socket, frame).await;
+            let _ = socket
+                .send(Message::Close(Some(CloseFrame {
+                    code: axum::extract::ws::close_code::POLICY,
+                    reason: "unsupported protocol version".into(),
+                })))
+                .await;
             tracing::warn!(
                 target: "neha::ws",
                 event = "hello.rejected",

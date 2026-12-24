@@ -270,6 +270,7 @@ export interface ShellContext {
   pushAttention: () => void;
   refreshPicker: () => void;
   refreshSpaceLists: () => void;
+  reloadActiveView?: (options?: { clearCache?: boolean }) => Promise<boolean>;
   removeView: (view: WebContentsView | null | undefined) => void;
   returnToRootSpace: () => Promise<void>;
   returnToRootSpaceAt: (url: unknown) => Promise<void>;

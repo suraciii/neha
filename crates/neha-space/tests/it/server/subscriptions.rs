@@ -405,6 +405,20 @@ async fn the_socket_checks_the_protocol_window() {
             }
             other => panic!("unexpected protocol response for {unsupported}: {other:?}"),
         }
+        let close = tokio::time::timeout(Duration::from_secs(5), socket.next())
+            .await
+            .expect("close frame after hello rejection")
+            .expect("socket should emit a clean close frame")
+            .expect("close frame should decode cleanly");
+        assert!(
+            matches!(
+                close,
+                Message::Close(Some(ref frame))
+                    if frame.code
+                        == tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode::Policy
+            ),
+            "expected graceful Close(1008 POLICY) frame after ProtocolError, got {close:?}"
+        );
     }
 
     // The shipped version is accepted, and the reply echoes it.

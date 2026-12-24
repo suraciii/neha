@@ -17,6 +17,7 @@ import {
   refusedSession,
   resetPwaShellAfterSignedOut,
   syncPwaSpaceName,
+  tryAutoReloadOutdatedShell,
 } from "@/shared/lib/browser";
 import { forgetShortcutLayers } from "@/shared/lib/interaction";
 
@@ -161,10 +162,11 @@ export function createSession(deps: SessionDeps) {
   // the connection stops reconnecting once it hears it.
   commands.onUnauthorized = () => leave();
 
-  // The Space refused this build's protocol: settle the page once, and let the
-  // reload the only way forward.
+  // The Space refused this build's protocol: show the recovery state and
+  // silently reload once when `/api/shell` serves the matching newer build.
   commands.onOutdated = (release) => {
     setOutdated({ release });
+    void tryAutoReloadOutdatedShell(release);
   };
 
   // A command or subscription error that says the session is gone lands the

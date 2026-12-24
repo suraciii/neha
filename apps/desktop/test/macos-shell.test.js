@@ -496,6 +496,50 @@ test("buildMenuTemplate localizes labels for zh-CN", () => {
   assertNoRemovedActions(linuxMenu, FORBIDDEN_ZH);
 });
 
+test("buildMenuTemplate includes localized Reload and Clear Cache and Reload items", () => {
+  let reloaded = 0;
+  let cleared = 0;
+  const enMac = buildMenuTemplate(
+    menuState({
+      platform: "darwin",
+      locale: "en-US",
+      onReload: () => {
+        reloaded += 1;
+      },
+      onClearCacheAndReload: () => {
+        cleared += 1;
+      },
+    }),
+  );
+  const macSpaces = enMac[1].submenu;
+  const reloadItem = macSpaces.find((item) => item.label === "Reload");
+  const clearItem = macSpaces.find((item) => item.label === "Clear Cache and Reload");
+  assert.equal(reloadItem.accelerator, "CommandOrControl+R");
+  assert.equal(clearItem.accelerator, "CommandOrControl+Shift+R");
+  reloadItem.click();
+  clearItem.click();
+  assert.equal(reloaded, 1);
+  assert.equal(cleared, 1);
+
+  const zhWin = buildMenuTemplate(
+    menuState({
+      platform: "win32",
+      locale: "zh-CN",
+      driverLabels: null,
+      onReload: noop,
+      onClearCacheAndReload: noop,
+    }),
+  );
+  assert.equal(
+    zhWin[0].submenu.find((item) => item.label === "重新加载").accelerator,
+    "CommandOrControl+R",
+  );
+  assert.equal(
+    zhWin[0].submenu.find((item) => item.label === "清除缓存并重新加载").accelerator,
+    "CommandOrControl+Shift+R",
+  );
+});
+
 test("window close and all-windows-closed rules cover their truth tables", () => {
   const trayPlatform = (platform) => platform === "darwin" || platform === "win32";
   for (const platform of ["darwin", "linux", "win32"]) {
