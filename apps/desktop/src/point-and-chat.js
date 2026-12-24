@@ -419,6 +419,7 @@ function createPickerClient({
  *   electron: import("./shell-context").ShellElectron,
  *   lib: import("./shell-context").ShellLib,
  *   isSupported: () => boolean,
+ *   isEnabled?: () => boolean,
  *   companionPageUrl: (fileName: string, extraParams?: Record<string, string>) => string,
  *   lockCompanionNavigation: (win: import("electron").BrowserWindow, fileName: string) => void,
  *   onStateChange: () => void,
@@ -431,6 +432,7 @@ function createPointAndChatController({
   electron,
   lib,
   isSupported,
+  isEnabled = isSupported,
   companionPageUrl,
   lockCompanionNavigation,
   onStateChange,
@@ -507,7 +509,7 @@ function createPointAndChatController({
   }
 
   function ensureOverlayWindows() {
-    if (!isSupported() || typeof BrowserWindow !== "function") return;
+    if (!isEnabled() || typeof BrowserWindow !== "function") return;
     const displays = allDisplays();
     const keepIds = new Set(displays.map((d) => d.id));
     for (const [id, entry] of overlayWindows) {
@@ -639,7 +641,7 @@ function createPointAndChatController({
   }
 
   async function refreshPermissions() {
-    if (!isSupported()) return permissions;
+    if (!isEnabled()) return permissions;
     try {
       const res = await client.permissions();
       if (res && typeof res === "object") {
@@ -708,7 +710,7 @@ function createPointAndChatController({
   }
 
   function start() {
-    if (!isSupported()) return;
+    if (!isEnabled()) return;
     if (active) {
       ensureOverlayWindows();
       return;

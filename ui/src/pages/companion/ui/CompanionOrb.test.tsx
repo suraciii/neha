@@ -34,6 +34,7 @@ function sampleState(overrides: Partial<CompanionState> = {}): CompanionState {
     },
     settings: {
       supported: true,
+      enabled: true,
       orbVisible: true,
       shortcut: null,
       defaultShortcut: "Alt+Space",

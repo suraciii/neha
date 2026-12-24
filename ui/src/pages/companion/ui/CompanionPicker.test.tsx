@@ -37,6 +37,7 @@ function pickerState(overrides: Partial<CompanionState> = {}): CompanionState {
     contexts: [],
     settings: {
       supported: true,
+      enabled: true,
       orbVisible: true,
       shortcut: null,
       defaultShortcut: "Alt+Space",

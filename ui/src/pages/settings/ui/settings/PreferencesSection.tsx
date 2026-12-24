@@ -166,15 +166,21 @@ export default function PreferencesSection(props: PreferencesSectionProps) {
   );
 
   async function saveCompanion(patch: {
+    enabled?: boolean;
     orbVisible?: boolean;
     shortcut?: string | null;
     resetShortcut?: boolean;
-  }) {
+  }): Promise<boolean> {
     const bridge = spacePageBridge();
-    if (!bridge || typeof bridge.setCompanionSettings !== "function" || companionBusy()) return;
+    if (!bridge || typeof bridge.setCompanionSettings !== "function" || companionBusy()) {
+      return false;
+    }
     const previous = companion();
-    if (typeof patch.orbVisible === "boolean" && previous) {
-      setCompanion({ ...previous, orbVisible: patch.orbVisible });
+    if (previous) {
+      const optimistic = { ...previous };
+      if (typeof patch.enabled === "boolean") optimistic.enabled = patch.enabled;
+      if (typeof patch.orbVisible === "boolean") optimistic.orbVisible = patch.orbVisible;
+      setCompanion(optimistic);
     }
     setCompanionBusy(true);
     setShortcutFeedback(null);
@@ -188,12 +194,24 @@ export default function PreferencesSection(props: PreferencesSectionProps) {
       if (!res?.ok && res?.code === "invalid_shortcut") {
         setShortcutFeedback("settings.companion.shortcut.invalid");
       }
+      return res?.ok === true;
     } catch {
       if (previous) setCompanion(previous);
+      return false;
     } finally {
       setCompanionBusy(false);
     }
   }
+
+  createEffect(
+    () => companion()?.enabled === true,
+    (enabled) => {
+      if (!enabled) {
+        setRecordingShortcut(false);
+        setShortcutFeedback(null);
+      }
+    },
+  );
 
   createEffect(
     () => recordingShortcut(),
@@ -484,11 +502,32 @@ export default function PreferencesSection(props: PreferencesSectionProps) {
     );
   }
 
+  const companionSupported = createMemo(() => desktop() && companion()?.supported === true);
+  const companionEnabled = createMemo(() => companionSupported() && companion()?.enabled === true);
+
+  const desktopCompanionLab = createMemo((): LabFlagView | null => {
+    if (!companionSupported()) return null;
+    const enabled = companionEnabled();
+    return {
+      key: "desktop_companion",
+      scope: "user",
+      enabled,
+      base_enabled: false,
+      override_enabled: enabled ? true : undefined,
+      can_edit: true,
+      locked_off: false,
+      reason: enabled ? "labs_opt_in" : "default",
+    };
+  });
+
   // In solo_local posture, Space-scoped Labs fold into Preferences alongside
   // User-scoped Labs; everywhere else Preferences shows only User-scoped Labs.
+  // On supported desktop shells, append the device-local Desktop Companion lab.
   const preferenceLabs = () => {
     const all = props.labs ?? [];
-    return props.soloLocal ? all : all.filter((lab) => lab.scope === "user");
+    const scoped = props.soloLocal ? all : all.filter((lab) => lab.scope === "user");
+    const localLab = desktopCompanionLab();
+    return localLab ? [...scoped, localLab] : scoped;
   };
 
   // Outside a solo Local Space, Space-scoped Labs keep their own explicitly
@@ -521,7 +560,16 @@ export default function PreferencesSection(props: PreferencesSectionProps) {
     };
   };
 
+  function handleSetPreferenceLab(key: string, enabled: boolean | null): Promise<boolean> {
+    if (key === "desktop_companion") {
+      return saveCompanion({ enabled: enabled === true });
+    }
+    return props.onSetLab ? props.onSetLab(key, enabled) : Promise.resolve(false);
+  }
+
   function labsGroup() {
+    // Keep all companion reactive reads inside JSX props so `groups` never
+    // tracks `companion()` and never remounts `appGroups()` on companion edits.
     return (
       <LabsGroup
         title={t("settings.labs.title")}
@@ -534,7 +582,9 @@ export default function PreferencesSection(props: PreferencesSectionProps) {
         copyMap={props.labCopy}
         armedDisable={personalArmedDisable()}
         setArmedDisable={props.setArmedDisable}
-        onSetLab={props.onSetLab}
+        onSetLab={
+          Boolean(props.onSetLab) || companionSupported() ? handleSetPreferenceLab : undefined
+        }
         onRetry={props.onRetryFlags}
       />
     );
@@ -645,7 +695,7 @@ export default function PreferencesSection(props: PreferencesSectionProps) {
           <p class="settings-group__note">{t("settings.preferences.display.note")}</p>
           <div class="rows">{appearanceRow()}</div>
         </div>
-        <Show when={companion()?.supported ? companion() : null}>
+        <Show when={companion()?.supported && companion()?.enabled ? companion() : null}>
           {(settings) => (
             <div class="settings-group" data-preferences-anchor="companion">
               <h3 class="settings-group__title">{t("settings.companion.title")}</h3>
@@ -763,6 +813,7 @@ export default function PreferencesSection(props: PreferencesSectionProps) {
 
   const anchorReady = (): boolean => {
     const anchor = props.focusAnchor ?? null;
+    if (anchor === "companion") return companionEnabled();
     if (anchor === "space-labs") return !props.soloLocal && visibleSpaceLabs().length > 0;
     if (anchor === "labs") {
       return visiblePreferenceLabs().length > 0 || (props.flagsStatus ?? "ready") === "error";

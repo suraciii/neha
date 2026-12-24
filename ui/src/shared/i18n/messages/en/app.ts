@@ -3448,6 +3448,9 @@ const app = {
     "Applies to this Space. Experimental features may change or be removed.",
   "settings.labs.space.title": "Space experimental features",
   "settings.labs.title": "Experimental features",
+  "settings.labs.desktopCompanion.title": "Desktop companion & Point and Chat",
+  "settings.labs.desktopCompanion.description":
+    "Show a floating Bot on this computer with a global Quick Ask shortcut and screen block selection.",
   "settings.labs.localAppControl.title": "Local app control",
   "settings.labs.localAppControl.description":
     "Let Bots inspect and control native desktop apps on your paired Local Computer.",

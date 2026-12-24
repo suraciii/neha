@@ -45,6 +45,7 @@ export interface CompanionVoice {
 
 export interface CompanionSettings {
   supported: boolean;
+  enabled: boolean;
   orbVisible: boolean;
   shortcut: string | null;
   defaultShortcut: string;
@@ -194,6 +195,7 @@ export type CompanionCommand =
   | { type: "openSettings" };
 
 export interface CompanionSettingsPatch {
+  enabled?: boolean;
   orbVisible?: boolean;
   shortcut?: string | null;
   resetShortcut?: boolean;

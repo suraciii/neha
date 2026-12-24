@@ -473,3 +473,43 @@ test("a Local Computer update state offers the shell's existing update check", (
   tray.update({ status: "Update available" });
   assert.equal(native.menu[2].label, "本地电脑：有可用更新");
 });
+
+test("tray hides desktop companion items while experimental feature is off and reveals them dynamically", () => {
+  let asked = 0;
+  const toggled = [];
+  const { options, instances } = fixture({
+    companionEnabled: false,
+    companionOrbVisible: true,
+    onQuickAsk: () => {
+      asked += 1;
+    },
+    onToggleCompanionOrb: (visible) => toggled.push(visible),
+  });
+  const tray = createTray(options);
+  const native = instances[0];
+  assert.equal(
+    native.menu.some((item) => item.label === "Quick Ask…"),
+    false,
+  );
+  assert.equal(
+    native.menu.some((item) => item.label === "Show on Desktop"),
+    false,
+  );
+
+  tray.update({ companionEnabled: true, companionOrbVisible: true });
+  const quickAsk = native.menu.find((item) => item.label === "Quick Ask…");
+  const orbItem = native.menu.find((item) => item.label === "Show on Desktop");
+  assert.ok(quickAsk);
+  assert.ok(orbItem);
+  assert.equal(orbItem.checked, true);
+  quickAsk.click();
+  orbItem.click({ checked: false });
+  assert.equal(asked, 1);
+  assert.deepEqual(toggled, [false]);
+
+  tray.update({ companionEnabled: false });
+  assert.equal(
+    native.menu.some((item) => item.label === "Quick Ask…"),
+    false,
+  );
+});

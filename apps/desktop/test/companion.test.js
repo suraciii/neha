@@ -29,13 +29,15 @@ test("companion shortcut normalization enforces modifiers and preserves explicit
   assert.equal(selection.normalizeCompanionShortcut("Control+Nope"), null);
 });
 
-test("companion settings default orbVisible to true and round-trip cleanly", () => {
+test("companion settings default enabled to false, orbVisible to true, and round-trip cleanly", () => {
   const empty = selection.emptyModel();
+  assert.equal(empty.companion.enabled, false);
   assert.equal(empty.companion.orbVisible, true);
   assert.equal(empty.companion.shortcut, null);
   assert.equal(selection.serialize(empty).companion, undefined);
 
   let updated = selection.setCompanion(empty, {
+    enabled: true,
     orbVisible: false,
     shortcut: "Option+Shift+Q",
     orbPosition: { x: 120.4, y: 340.6 },
@@ -43,6 +45,7 @@ test("companion settings default orbVisible to true and round-trip cleanly", () 
   updated = selection.setCompanionLastBot(updated, selection.LOCAL_KEY, "bot-primary");
 
   const reloaded = selection.readModel(selection.serialize(updated));
+  assert.equal(reloaded.companion.enabled, true);
   assert.equal(reloaded.companion.orbVisible, false);
   assert.equal(reloaded.companion.shortcut, "Alt+Shift+Q");
   assert.deepEqual(reloaded.companion.orbPosition, { x: 120, y: 341 });
@@ -237,7 +240,16 @@ test("companion shell registers configurable shortcut, detects conflicts, and di
     },
   });
 
+  // Starts disabled as an experimental feature: no shortcut registered until opted in.
   shell.syncCompanion();
+  assert.equal(registered.size, 0);
+  assert.equal(shell.companionSettingsView().enabled, false);
+  assert.equal(shell.companionSettingsView().shortcutRegistered, false);
+
+  // Opting into the experimental feature registers the shortcut immediately.
+  const enabledRes = shell.setCompanionSettings({ enabled: true });
+  assert.equal(enabledRes.ok, true);
+  assert.equal(enabledRes.settings.enabled, true);
   assert.equal(registered.has("Alt+Space"), true);
   assert.equal(shell.companionSettingsView().shortcutRegistered, true);
 
@@ -252,10 +264,11 @@ test("companion shell registers configurable shortcut, detects conflicts, and di
     requestId: "req-1",
   });
   assert.equal(sendRes.ok, true);
-  assert.equal(sentToSpace.length, 1);
-  assert.equal(sentToSpace[0].payload.type, "send");
-  assert.equal(sentToSpace[0].payload.botId, "b1");
-  assert.equal(sentToSpace[0].payload.text, "Check my build");
+  const commands = sentToSpace.filter((msg) => msg.channel === "desktop:companion-command");
+  assert.equal(commands.length, 1);
+  assert.equal(commands[0].payload.type, "send");
+  assert.equal(commands[0].payload.botId, "b1");
+  assert.equal(commands[0].payload.text, "Check my build");
 
   // Reconfiguring to a conflicting shortcut surfaces shortcutError cleanly.
   failNext = true;
@@ -263,6 +276,14 @@ test("companion shell registers configurable shortcut, detects conflicts, and di
   assert.equal(conflictRes.ok, true);
   assert.equal(conflictRes.settings.shortcutRegistered, false);
   assert.equal(conflictRes.settings.shortcutError, "conflict");
+
+  // Turning the experimental feature back off clears conflicts and unregisters shortcuts.
+  failNext = false;
+  const disabledRes = shell.setCompanionSettings({ enabled: false });
+  assert.equal(disabledRes.ok, true);
+  assert.equal(disabledRes.settings.enabled, false);
+  assert.equal(disabledRes.settings.shortcutError, null);
+  assert.equal(registered.size, 0);
 
   // Destroying releases shortcut and windows cleanly.
   shell.destroyCompanion();
@@ -365,10 +386,34 @@ test("companion locks window navigation/popups and refuses switching to unsaved 
     },
   });
 
+  // While disabled, neither orb nor bar/picker windows are created, and gated
+  // actions are refused without starting the picker.
   shell.syncCompanion();
   shell.openCompanionBar();
-  // Orb + Quick Ask bar + Point-and-Chat highlight overlay.
+  assert.deepEqual(shell.handleCompanionAction({ type: "openBar" }), { ok: false });
+  assert.deepEqual(shell.handleCompanionAction({ type: "pickerStart" }), { ok: false });
+  assert.deepEqual(shell.handleCompanionAction({ type: "pickerToggle" }), { ok: false });
+  assert.equal(createdWindows.length, 0);
+
+  // If disabled mid-load before orbWindow fires did-finish-load, the orb stays hidden.
+  shell.setCompanionSettings({ enabled: true });
+  assert.equal(createdWindows.length, 1);
+  const orbWin = createdWindows[0];
+  shell.setCompanionSettings({ enabled: false });
+  orbWin.wcEvents.get("did-finish-load")?.();
+  assert.equal(orbWin.visible, false);
+
+  // Once re-enabled, orb + Quick Ask bar + Point-and-Chat overlay are created and locked.
+  shell.setCompanionSettings({ enabled: true });
+  shell.openCompanionBar();
   assert.equal(createdWindows.length, 3);
+  assert.equal(createdWindows[1].visible, true);
+
+  // Disabling while bar and picker are open hides them immediately.
+  shell.setCompanionSettings({ enabled: false });
+  assert.equal(createdWindows[1].visible, false);
+  assert.equal(shell.companionStateView().picker.active, false);
+  shell.setCompanionSettings({ enabled: true });
 
   for (const win of createdWindows) {
     assert.deepEqual(win.windowOpenHandler({ url: "https://evil.example" }), { action: "deny" });

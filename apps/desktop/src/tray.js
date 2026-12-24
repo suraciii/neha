@@ -24,6 +24,7 @@ const { buildMenuTemplate, connectPhoneItem } = require("./menu");
  *   turnOffRemoteAccess?: () => void,
  *   checkForUpdate?: () => void,
  *   onQuitOnClose?: (checked: boolean | undefined) => void,
+ *   companionEnabled?: boolean,
  *   companionOrbVisible?: boolean,
  *   onQuickAsk?: () => void,
  *   onToggleCompanionOrb?: (visible: boolean) => void,
@@ -53,6 +54,7 @@ function createTray({
   turnOffRemoteAccess,
   checkForUpdate,
   onQuitOnClose,
+  companionEnabled,
   companionOrbVisible,
   onQuickAsk,
   onToggleCompanionOrb,
@@ -70,6 +72,10 @@ function createTray({
   let currentStatus = status;
   let currentQuitOnClose = quitOnClose === true;
   let currentRemoteAccess = remoteAccess;
+  let currentCompanionEnabled =
+    companionEnabled !== undefined
+      ? companionEnabled === true
+      : typeof onQuickAsk === "function" || typeof onToggleCompanionOrb === "function";
   let currentCompanionOrbVisible = companionOrbVisible;
   // A Windows status item opens the window on a left click; macOS keeps the
   // menu on click and leaves activation to the Dock.
@@ -77,13 +83,16 @@ function createTray({
     tray.on("click", () => show?.());
   }
 
-  /** @param {{ locale?: unknown, status?: string, quitOnClose?: boolean, remoteAccess?: { enabled?: boolean, mode?: string, port: number, hasLocalSpace?: boolean, relayStatus?: string | null }, companionOrbVisible?: boolean }} [next] */
+  /** @param {{ locale?: unknown, status?: string, quitOnClose?: boolean, remoteAccess?: { enabled?: boolean, mode?: string, port: number, hasLocalSpace?: boolean, relayStatus?: string | null }, companionEnabled?: boolean, companionOrbVisible?: boolean }} [next] */
   function update(next = {}) {
     if (destroyed) return;
     if (next.locale !== undefined) currentLocale = normalizeLocale(next.locale);
     if (next.status !== undefined) currentStatus = next.status;
     if (next.quitOnClose !== undefined) currentQuitOnClose = next.quitOnClose === true;
     if (next.remoteAccess !== undefined) currentRemoteAccess = next.remoteAccess;
+    if (next.companionEnabled !== undefined) {
+      currentCompanionEnabled = next.companionEnabled === true;
+    }
     if (next.companionOrbVisible !== undefined) {
       currentCompanionOrbVisible = next.companionOrbVisible === true;
     }
@@ -135,7 +144,8 @@ function createTray({
       : [];
 
     const companionItems =
-      typeof onQuickAsk === "function" || typeof onToggleCompanionOrb === "function"
+      currentCompanionEnabled &&
+      (typeof onQuickAsk === "function" || typeof onToggleCompanionOrb === "function")
         ? [
             ...(typeof onQuickAsk === "function"
               ? [{ label: copy.companionQuickAsk, click: onQuickAsk }]
@@ -502,12 +512,14 @@ function createTrayShell({ ctx, electron, lib }) {
       onRetryDriver: ctx.retryDriverInstallation,
       onQuitOnClose: setQuitOnClose,
       companionOrbVisible: ctx.companionSettingsView?.()?.orbVisible,
-      onQuickAsk: ctx.companionSettingsView?.()?.supported
-        ? () => ctx.openCompanionBar?.()
-        : undefined,
-      onToggleCompanionOrb: ctx.companionSettingsView?.()?.supported
-        ? (visible) => void ctx.setCompanionSettings?.({ orbVisible: visible })
-        : undefined,
+      onQuickAsk:
+        ctx.companionSettingsView?.()?.supported && ctx.companionSettingsView?.()?.enabled
+          ? () => ctx.openCompanionBar?.()
+          : undefined,
+      onToggleCompanionOrb:
+        ctx.companionSettingsView?.()?.supported && ctx.companionSettingsView?.()?.enabled
+          ? (visible) => void ctx.setCompanionSettings?.({ orbVisible: visible })
+          : undefined,
     });
     Menu.setApplicationMenu(Menu.buildFromTemplate(template));
     ctx.tray?.update({
@@ -515,6 +527,9 @@ function createTrayShell({ ctx, electron, lib }) {
       status: computerStatus,
       quitOnClose: ctx.model.quitOnClose === true,
       remoteAccess: ctx.remoteAccessStatus(),
+      companionEnabled:
+        ctx.companionSettingsView?.()?.supported === true &&
+        ctx.companionSettingsView?.()?.enabled === true,
       companionOrbVisible: ctx.companionSettingsView?.()?.orbVisible,
     });
   }
@@ -583,6 +598,9 @@ function createTrayShell({ ctx, electron, lib }) {
       turnOffRemoteAccess: () => void ctx.turnOffRemoteAccess(),
       checkForUpdate: () => void ctx.checkForUpdateFromMenu(),
       onQuitOnClose: setQuitOnClose,
+      companionEnabled:
+        ctx.companionSettingsView?.()?.supported === true &&
+        ctx.companionSettingsView?.()?.enabled === true,
       companionOrbVisible: ctx.companionSettingsView?.()?.orbVisible,
       onQuickAsk: ctx.companionSettingsView?.()?.supported
         ? () => ctx.openCompanionBar?.()
