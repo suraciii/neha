@@ -259,6 +259,11 @@ async fn remove_account_inner(
     if let Some(cleanup) = crate::commands::bots::background_cleanup(&context) {
         cleanup.acting_user(account.id).await;
     }
+    // A departing Member cannot be woken later when a queued Hosted Computer
+    // comes online: release every background wake they left behind now.
+    if let Some(worker) = context.worker {
+        worker.clear_deferred_wakes_for_user(account.id);
+    }
     #[cfg(feature = "test-support")]
     pause_member_leave(account.id).await;
 

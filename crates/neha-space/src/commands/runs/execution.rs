@@ -80,7 +80,12 @@ fn lazy_connector(
     )
     // A Schedule Standing Work Run is unattended even when it is not a quiet
     // check: it queues and idles at Watcher priority, not the User's.
-    .with_unattended(is_unattended_origin(pending.origin));
+    // Only a foreground User Chat Run's Home Hosted Computer may yield its
+    // initial queued bind to a newer Chat message.
+    .with_unattended(is_unattended_origin(pending.origin))
+    .with_yieldable(
+        hosted && pending.origin == neha::record::RunOrigin::User && pending.subagent.is_none(),
+    );
     Arc::new(connector)
 }
 
@@ -132,7 +137,7 @@ fn worker_computer_availability(
     if worker.phase(computer) == WorkerPhase::Queued {
         return HostedComputerAvailability::Queued;
     }
-    if worker.queue_rejected(computer).is_some() {
+    if worker.recent_queue_rejected(computer, std::time::Instant::now()) {
         return HostedComputerAvailability::Busy;
     }
     HostedComputerAvailability::Available
@@ -826,8 +831,15 @@ pub(crate) async fn finish_run(
             build_history_from_snapshot(&snapshot, &state_guard, &pending, &prerequisite_evidence);
         (snapshot, history)
     };
+    let yielded_run = plane.worker_runtime.as_deref().and_then(|worker| {
+        let thread = history_snapshot
+            .message(pending.message)
+            .and_then(|message| message.thread_id);
+        worker.yielded_run_for_conversation(pending.chat.id(), pending.bot.id, thread)
+    });
     let interrupted_handoff =
-        neha_bot::run::load_interrupted_handoff(store, &pending, &history_snapshot).await;
+        neha_bot::run::load_interrupted_handoff(store, &pending, &history_snapshot, yielded_run)
+            .await;
     neha_bot::run::append_interrupted_handoff(&mut history, interrupted_handoff.as_deref());
     let history_cursors =
         neha_bot::run::history_cursors_from_snapshot(&history_snapshot, Some(pending.message));
@@ -1650,11 +1662,27 @@ mod tests {
         );
 
         // A refused queue start is a warning that Computer tools will fail,
-        // and it outranks an Idle phase.
+        // and it outranks an Idle phase while it is recent.
         worker.set_queue_rejected_for_test(computer, neha::computer::HOSTED_COMPUTER_BUSY_REFUSAL);
         assert_eq!(
             worker_computer_availability(&worker, computer),
             HostedComputerAvailability::Busy
+        );
+
+        // Once the refusal ages past QUEUE_REJECTED_PROMPT_TTL, the prompt
+        // returns to Available instead of warning forever.
+        worker.set_queue_rejected_at_for_test(
+            computer,
+            neha::computer::HOSTED_COMPUTER_BUSY_REFUSAL,
+            std::time::Instant::now()
+                .checked_sub(
+                    crate::workers::QUEUE_REJECTED_PROMPT_TTL + std::time::Duration::from_secs(1),
+                )
+                .unwrap_or_else(std::time::Instant::now),
+        );
+        assert_eq!(
+            worker_computer_availability(&worker, computer),
+            HostedComputerAvailability::Available
         );
 
         // While the Worker is queued, the queue wait is the state that

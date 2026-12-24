@@ -273,6 +273,7 @@ describe("TaskThread message copy", () => {
 });
 
 describe("TaskThread queued Hosted Computer", () => {
+  const wait = () => t("chat.activity.queuedHint.wait");
   const leave = () => t("chat.activity.queuedHint.leave");
   const separator = () => t("chat.activity.queuedHint.separator");
   const useLocalLink = (computer: string) =>
@@ -316,7 +317,8 @@ describe("TaskThread queued Hosted Computer", () => {
     expect(queueState(view)).toBe("Waiting to wake Default Computer…");
     const hint = view.container.querySelector<HTMLElement>(".task-dialog__queue-hint");
     expect(hint?.dataset.queueHint).toBe("useLocal");
-    expect(hint?.textContent).toBe(`${leave()}${separator()}${useLocal("Studio Laptop")}`);
+    expect(hint?.textContent).toBe(`${wait()}${separator()}${useLocal("Studio Laptop")}`);
+    expect(hint?.textContent).not.toContain(leave());
     const link = view.container.querySelector<HTMLButtonElement>(".queue-hint__link");
     expect(link).not.toBeNull();
     fireEvent.click(link as HTMLButtonElement);
@@ -342,7 +344,8 @@ describe("TaskThread queued Hosted Computer", () => {
     flush();
     const hint = view.container.querySelector<HTMLElement>(".task-dialog__queue-hint");
     expect(hint?.dataset.queueHint).toBe("addLocal");
-    expect(hint?.textContent).toBe(`${leave()}${separator()}${addLocal()}`);
+    expect(hint?.textContent).toBe(`${wait()}${separator()}${addLocal()}`);
+    expect(hint?.textContent).not.toContain(leave());
     fireEvent.click(view.container.querySelector(".queue-hint__link") as HTMLButtonElement);
     expect(onOpenComputers).toHaveBeenCalledTimes(1);
     expect(command.mock.calls.map(([name]) => name)).not.toContain("run_stop");
@@ -366,7 +369,8 @@ describe("TaskThread queued Hosted Computer", () => {
     flush();
     const hint = narrow.view.container.querySelector<HTMLElement>(".task-dialog__queue-hint");
     expect(hint?.dataset.queueHint).toBe("leave");
-    expect(hint?.textContent).toBe(leave());
+    expect(hint?.textContent).toBe(wait());
+    expect(hint?.textContent).not.toContain(leave());
     expect(narrow.view.container.querySelector(".queue-hint__link")).toBeNull();
     narrow.view.unmount();
 
@@ -389,7 +393,8 @@ describe("TaskThread queued Hosted Computer", () => {
     flush();
     const otherHint = other.view.container.querySelector<HTMLElement>(".task-dialog__queue-hint");
     expect(otherHint?.dataset.queueHint).toBe("leave");
-    expect(otherHint?.textContent).toBe(leave());
+    expect(otherHint?.textContent).toBe(wait());
+    expect(otherHint?.textContent).not.toContain(leave());
     expect(other.view.container.querySelector(".queue-hint__link")).toBeNull();
   });
 

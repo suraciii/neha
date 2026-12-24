@@ -56,18 +56,7 @@ pub(crate) fn observe_ready(
     if !online {
         return None;
     }
-    let seat = runtime.has_background_wake(computer);
-    let waiting = runtime.has_deferred_wakes(computer);
-    if !seat && !waiting {
-        return None;
-    }
-    if !runtime.in_ready_grace(computer, now) {
-        runtime.activate_ready_grace(computer, now);
-    }
-    if !waiting {
-        return None;
-    }
-    let wakes = runtime.take_deferred_wakes(computer, now);
+    let wakes = runtime.observe_ready_background(computer, now);
     (!wakes.is_empty()).then_some(wakes)
 }
 
@@ -82,7 +71,7 @@ pub(crate) async fn enqueue_wakes(server: &SpaceServer, wakes: Vec<DeferredCompu
         if server.is_closed() {
             return;
         }
-        if !wake_still_authorized(server, &wake) {
+        if !wake_still_authorized(server, &wake).await {
             continue;
         }
         let (command, fingerprint) = wake_command(wake.computer, wake.yielded_run_id);
@@ -113,11 +102,32 @@ pub(crate) async fn enqueue_wakes(server: &SpaceServer, wakes: Vec<DeferredCompu
 }
 
 /// Whether the wake still names work its Chat may resume right now.
-fn wake_still_authorized(server: &SpaceServer, wake: &DeferredComputerWake) -> bool {
-    let Ok(state) = server.state.read() else {
-        return false;
+async fn wake_still_authorized(server: &SpaceServer, wake: &DeferredComputerWake) -> bool {
+    let authorized = {
+        let Ok(state) = server.state.read() else {
+            return false;
+        };
+        wake_authorized(&state, wake)
     };
-    wake_authorized(&state, wake)
+    if !authorized {
+        return false;
+    }
+    // If this wake targets a Board Task Thread, do not wake a Task that was
+    // completed or cancelled while the Computer queued.
+    if let Some(thread) = wake.thread_id
+        && let Ok(Some(task)) = server
+            .store
+            .reader()
+            .task_for_thread(wake.chat_id, thread)
+            .await
+        && matches!(
+            task.state,
+            neha::record::TaskState::Completed | neha::record::TaskState::Canceled
+        )
+    {
+        return false;
+    }
+    true
 }
 
 /// Applies the project's admission rules to one taken wake.
@@ -125,10 +135,15 @@ fn wake_still_authorized(server: &SpaceServer, wake: &DeferredComputerWake) -> b
 /// The wake is in-memory only, so everything the yielding pass relied on may
 /// have changed while the Computer queued. The Bot must still live on this
 /// exact Hosted Computer (a move to a Local Computer must never wake it), the
-/// acting User must still read and drive the Conversation, the Board must not
-/// be archived, and no earlier ready wake for the same Thread may still be
-/// waiting or running.
+/// acting User must still be an active Space member who can read and drive the
+/// Conversation, the Board must not be archived, and no earlier ready wake for
+/// the same Thread may still be waiting or running.
 fn wake_authorized(state: &State, wake: &DeferredComputerWake) -> bool {
+    // A removed Space Member must never be woken even in a public Group or
+    // Board whose `everyone` grant would otherwise pass `can_act_in_conversation`.
+    if !state.users.contains_key(&wake.acting_user_id) {
+        return false;
+    }
     let Some(bot) = state.bots.get(&wake.bot_id) else {
         return false;
     };
@@ -145,6 +160,15 @@ fn wake_authorized(state: &State, wake: &DeferredComputerWake) -> bool {
         return false;
     }
     if state.container_archived(wake.chat_id) {
+        return false;
+    }
+    // Defense in depth: never wake a Chat for a Run that is still active
+    // (for example if its yield did not commit).
+    if state
+        .runs
+        .get(&wake.yielded_run_id)
+        .is_some_and(|run| run.status.is_active())
+    {
         return false;
     }
     // A foreground reply may still be running when the Computer comes online.
@@ -191,7 +215,7 @@ fn ready_wake_draft(wake: &DeferredComputerWake, command: Id) -> Option<EventDra
         standing_scheduled_at: None,
         standing_manual: false,
         standing_instruction: None,
-        session_time_zone: None,
+        session_time_zone: wake.session_time_zone.clone(),
         subagent: None,
         subagent_title: None,
         subagent_parent: None,

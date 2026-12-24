@@ -676,8 +676,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // A send the composer refuses before anything leaves (no Chat, nothing to
   // send, no Bot to answer, or one already in flight) leaves the row alone.
   const sendMessage: typeof composer.sendMessage = (...args) => {
-    const [text, file] = args;
+    const [text, file, route] = args;
     const chat = activeConversation();
+    const yielding: string[] = [];
     if (
       chat !== null &&
       !chatState.submitting &&
@@ -685,9 +686,63 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       (isGroup(chat) || chatState.activeBot)
     ) {
       setStoppedActivity(null);
+      // Mark any active Run whose Bot is currently waiting in the Hosted
+      // Computer queue so the cancelled end committed alongside this send
+      // retires quietly instead of flashing a "Stopped" row. In a Group,
+      // scope to the target Thread (and explicit mentions, if any) so sibling
+      // Threads are never suppressed.
+      const queuedComputers = new Set(
+        chatState.computers
+          .filter((computer) => computer.kind === "hosted" && computer.queued)
+          .map((computer) => computer.id),
+      );
+      if (queuedComputers.size > 0) {
+        const replyTo = route?.replyTo ?? null;
+        const replied = replyTo
+          ? chatState.messages.find((message) => message.id === replyTo)
+          : null;
+        const targetThread = isGroup(chat)
+          ? (route?.thread ?? replied?.thread_id ?? replied?.id ?? replyTo)
+          : null;
+        const mentionedBots =
+          isGroup(chat) && !route?.allBots && (route?.mentions?.length ?? 0) > 0
+            ? new Set(route?.mentions)
+            : null;
+        const candidates = new Set<string>(Object.keys(chatState.runs[chat.id]?.active ?? {}));
+        const current = runRuntime.followed()?.run;
+        if (current) candidates.add(current);
+        for (const run of candidates) {
+          if (isGroup(chat)) {
+            if (!targetThread) continue;
+            const runThread = registry.threadOf(run);
+            if (runThread !== targetThread) continue;
+          }
+          const botId =
+            registry.botOf(run) ?? (isGroup(chat) ? null : (chatState.activeBot?.id ?? null));
+          if (mentionedBots && (!botId || !mentionedBots.has(botId))) continue;
+          const bot = botId ? chatState.bots.find((entry) => entry.id === botId) : null;
+          if (bot?.computer && queuedComputers.has(bot.computer)) {
+            runRuntime.noteYieldingRun(run);
+            yielding.push(run);
+          }
+        }
+      }
     }
     if (chat !== null && text.trim() !== "") digestRuntime?.noteUserMessage(text);
-    return composer.sendMessage(...args);
+    const pending = composer.sendMessage(...args);
+    if (yielding.length === 0) return pending;
+    return pending.then(
+      (outcome) => {
+        if (outcome !== "sent") {
+          for (const run of yielding) runRuntime.clearYieldingRun(run);
+        }
+        return outcome;
+      },
+      (error) => {
+        for (const run of yielding) runRuntime.clearYieldingRun(run);
+        throw error;
+      },
+    );
   };
 
   // Reads the open Conversation's record again for a caller that keeps no

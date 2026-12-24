@@ -105,7 +105,17 @@ export function historyRun(
   for (const message of messages) {
     if (message.author.kind === "bot") for (const run of message.runs ?? []) answered.add(run);
   }
-  const waiting = [...messages]
+  const lastBotIndex = (() => {
+    for (let index = messages.length - 1; index >= 0; index -= 1) {
+      if (messages[index]?.author.kind === "bot") return index;
+    }
+    return -1;
+  })();
+  // Only look for an unanswered User request *after* the last Bot reply: an
+  // earlier cancelled or yielded Run whose work was followed by later replies
+  // (such as a queued Hosted Computer Run that yielded to foreground chat and
+  // later resumed) must not resurrect a trailing "Stopped" row on reload.
+  const waiting = [...messages.slice(lastBotIndex + 1)]
     .reverse()
     .find(
       (message) =>

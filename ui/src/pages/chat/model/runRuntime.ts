@@ -135,6 +135,9 @@ export function createRunRuntime(deps: RunDeps) {
   // Quiet Watcher checks named by RunQueued or RunView. Their later started,
   // Message, and finished events stay out of Chat state and unread marks.
   const quietRuns = new Set<string>();
+  // Queued Hosted Computer Runs being quietly yielded by a foreground Chat
+  // send: their record end (`cancelled`) must not flash a "Stopped" row.
+  const yieldedRuns = new Set<string>();
 
   function readRun(key: string, run: string, owner: "restore" | "reconcile") {
     const existing = runReads.get(key);
@@ -449,9 +452,12 @@ export function createRunRuntime(deps: RunDeps) {
         ),
       );
     } else if (outcome.stopped) {
-      deps.setStoppedActivity(attachState(stopActivity(current, run, plan, usage)));
+      if (!yieldedRuns.delete(run)) {
+        deps.setStoppedActivity(attachState(stopActivity(current, run, plan, usage)));
+      }
       deps.setActivity(null);
     } else {
+      yieldedRuns.delete(run);
       deps.setActivity(null);
     }
   }
@@ -666,6 +672,7 @@ export function createRunRuntime(deps: RunDeps) {
     // answer, and the end is the only trace of the work.
     if (deps.activeId() !== chat) return;
     if (outcome.stopped) {
+      if (yieldedRuns.delete(run)) return;
       const source =
         deps.activity()?.run === run
           ? deps.activity()
@@ -674,6 +681,7 @@ export function createRunRuntime(deps: RunDeps) {
       deps.setStoppedActivity(attachState(stopActivity(source, run, deps.planOf(run), usage)));
       return;
     }
+    yieldedRuns.delete(run);
     // A failure stays in the header and as one line in the stream, but only
     // once nothing else holds the Chat: a sibling Run that still works
     // outranks the one that ended.
@@ -724,6 +732,9 @@ export function createRunRuntime(deps: RunDeps) {
   async function stopRun() {
     const run = stopTarget();
     if (!run || deps.chat.stopping) return;
+    // An explicit User Stop always shows its quiet "Stopped" row even if an
+    // earlier send marked this Run as yielding.
+    yieldedRuns.delete(run);
     const generation = deps.epochs.run();
     // Snapshot the Subagents the record also ends with this stop before the
     // command lands, so their waiting Cards clear with the answer instead of
@@ -1077,14 +1088,22 @@ export function createRunRuntime(deps: RunDeps) {
     unquiet: (run: string) => {
       quietRuns.delete(run);
     },
+    noteYieldingRun: (run: string) => {
+      yieldedRuns.add(run);
+    },
+    clearYieldingRun: (run: string) => {
+      yieldedRuns.delete(run);
+    },
     resetSession: () => {
       followed = null;
       expectedRun = null;
       followVersion = 0;
+      yieldedRuns.clear();
       runReads.clear();
       runChangeListeners.clear();
     },
     dispose: () => {
+      yieldedRuns.clear();
       runReads.clear();
       runChangeListeners.clear();
     },

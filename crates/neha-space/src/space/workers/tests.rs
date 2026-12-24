@@ -6504,6 +6504,7 @@ fn deferred_wake(
         origin_message_id: Id::new(),
         thread_id,
         locale: Some("zh-CN".to_owned()),
+        session_time_zone: None,
         yielded_run_id: Id::new(),
         created_at: Instant::now(),
     }
@@ -7016,5 +7017,323 @@ async fn a_full_supervisor_queue_clears_the_background_seat() {
         "a full queue left a wake for a Computer that is not coming"
     );
 
+    close_space(&server).await;
+}
+
+#[test]
+fn queued_bind_claim_fences_completion_and_rollback_restores_prior_wake() {
+    let runtime = crate::workers::WorkerRuntime::new(crate::workers::WorkerConfig::for_test(
+        "http://127.0.0.1:9",
+        "secret",
+        false,
+        Duration::from_secs(1),
+    ))
+    .unwrap();
+    let computer = Id::new();
+    let run1 = Id::new();
+    let run2 = Id::new();
+    runtime.set_phase(computer, WorkerPhase::Queued);
+
+    // 1. A claimed bind prevents bind completion; dropping without commit
+    // restores `Waiting` so bind completion succeeds.
+    let guard1 = runtime.track_queued_bind(run1, computer);
+    let claim1 = runtime
+        .try_claim_queued_bind(run1, computer)
+        .expect("queued bind can be claimed while Waiting");
+    assert!(
+        !guard1.try_complete(),
+        "bind must not complete while message_send holds the yield claim"
+    );
+    drop(claim1);
+    assert!(
+        guard1.try_complete(),
+        "dropping an uncommitted claim must let the waiting bind complete"
+    );
+    assert!(
+        runtime.try_claim_queued_bind(run1, computer).is_none(),
+        "once bind won, a later send cannot claim it"
+    );
+
+    // 2. Committing a claim prevents bind completion permanently.
+    let guard2 = runtime.track_queued_bind(run2, computer);
+    let claim2 = runtime
+        .try_claim_queued_bind(run2, computer)
+        .expect("second bind can be claimed");
+    claim2.commit();
+    assert!(
+        !guard2.try_complete(),
+        "a committed yield must prevent bind completion"
+    );
+
+    // 3. Staged hand-offs are invisible to `observe_ready_background` and
+    // `yielded_run_for_conversation` until `commit()`, auto-rollback on Drop
+    // without clobbering committed wakes or ready grace, and draining refuses
+    // new hand-offs cleanly.
+    let chat = Id::new();
+    let bot = Id::new();
+    let user = Id::new();
+    let now = Instant::now();
+    let w1 = deferred_wake(computer, chat, bot, user, None);
+    let w1_run = w1.yielded_run_id;
+    let r1 = runtime
+        .hand_off_queued_run_to_background(computer, w1)
+        .expect("first hand-off stages");
+    assert!(
+        runtime.has_background_wake(computer),
+        "staging immediately reserves the background queue seat"
+    );
+    assert!(
+        runtime
+            .yielded_run_for_conversation(chat, bot, None)
+            .is_none(),
+        "uncommitted wake must not be visible before commit"
+    );
+    assert!(
+        runtime.observe_ready_background(computer, now).is_empty(),
+        "observe_ready_background must never take an uncommitted staged wake"
+    );
+    r1.commit();
+    assert_eq!(
+        runtime.yielded_run_for_conversation(chat, bot, None),
+        Some(w1_run),
+        "committed wake becomes visible immediately"
+    );
+
+    // Dropping an uncommitted second hand-off leaves the committed first wake
+    // and active ready grace intact.
+    let w2 = deferred_wake(computer, chat, bot, user, None);
+    let r2 = runtime
+        .hand_off_queued_run_to_background(computer, w2)
+        .expect("second hand-off stages");
+    drop(r2);
+    assert_eq!(
+        runtime.yielded_run_for_conversation(chat, bot, None),
+        Some(w1_run),
+        "dropping an uncommitted second hand-off must preserve the committed wake"
+    );
+    assert!(
+        runtime.in_ready_grace(computer, now),
+        "dropping an uncommitted hand-off must not clear active ready grace"
+    );
+    let taken = runtime.observe_ready_background(computer, now);
+    assert_eq!(taken.len(), 1);
+    assert_eq!(taken[0].yielded_run_id, w1_run);
+
+    runtime.mark_draining(computer, "stopping");
+    assert!(
+        runtime
+            .hand_off_queued_run_to_background(
+                computer,
+                deferred_wake(computer, chat, bot, user, None)
+            )
+            .is_none(),
+        "a draining Computer must refuse background hand-offs"
+    );
+    assert!(
+        !runtime.has_background_wake(computer),
+        "draining must leave no orphaned background seat"
+    );
+}
+
+#[tokio::test]
+async fn removed_member_in_public_group_is_not_woken_when_computer_is_ready() {
+    use neha::record::{Author, EventDraft, EventKind};
+
+    let app = Router::new();
+    let (supervisor, supervisor_task) = serve_supervisor(app).await;
+    let (_directory, server, _runtime, _config, computer) = manager_space(supervisor).await;
+    let owner = Id::new();
+    let member = Id::new();
+    let bot = Id::new();
+    let group = Id::new();
+    let root = Id::new();
+    crate::commit::append(
+        &server.store,
+        Id::new(),
+        "removed-member-public-group".to_owned(),
+        vec![
+            EventDraft::new(
+                EventKind::UserJoined,
+                Author::User(owner),
+                json!({"display_name": "Ada", "is_admin": true}),
+            ),
+            EventDraft::new(
+                EventKind::UserJoined,
+                Author::User(member),
+                json!({"display_name": "Bob", "is_admin": false}),
+            ),
+            EventDraft::new(
+                EventKind::ComputerCreated,
+                Author::User(owner),
+                json!({
+                    "computer": computer,
+                    "owner": owner,
+                    "kind": "hosted",
+                    "workspace": "/tmp/workspace",
+                }),
+            ),
+            EventDraft::new(
+                EventKind::BotCreated,
+                Author::User(owner),
+                json!({
+                    "bot": bot,
+                    "owner": owner,
+                    "name": "Scout",
+                    "computer": computer,
+                    "chat": Id::new(),
+                }),
+            ),
+            EventDraft::new(
+                EventKind::GroupCreated,
+                Author::User(owner),
+                json!({"group": group, "owner": owner, "name": "Public Desk"}),
+            ),
+            EventDraft::new(
+                EventKind::GroupGrantSet,
+                Author::User(owner),
+                json!({"group": group, "principal": {"kind": "everyone"}, "role": "post"}),
+            ),
+            EventDraft::new(
+                EventKind::GroupGrantSet,
+                Author::User(owner),
+                json!({"group": group, "principal": {"kind": "bot", "id": bot}, "role": "post"}),
+            ),
+            EventDraft::new(
+                EventKind::MessageAdded,
+                Author::User(member),
+                json!({"message": root, "chat": group, "text": "run report"}),
+            ),
+            EventDraft::new(
+                EventKind::UserRemoved,
+                Author::User(member),
+                json!({"user": member, "owner": owner}),
+            ),
+        ],
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+
+    let mut wake = deferred_wake(computer, group, bot, member, Some(root));
+    wake.origin_message_id = root;
+    crate::space::computer_ready::enqueue_wakes(&server, vec![wake]).await;
+    assert!(
+        ready_runs(&server).is_empty(),
+        "a removed Space Member must never be woken even in a public Group"
+    );
+
+    supervisor_task.abort();
+    close_space(&server).await;
+}
+
+#[tokio::test]
+async fn canceled_board_task_thread_is_not_woken_when_computer_is_ready() {
+    use neha::record::{Author, EventDraft, EventKind};
+
+    let app = Router::new();
+    let (supervisor, supervisor_task) = serve_supervisor(app).await;
+    let (_directory, server, _runtime, _config, computer) = manager_space(supervisor).await;
+    let owner = Id::new();
+    let bot = Id::new();
+    let board = Id::new();
+    let task_id = Id::new();
+    let thread = Id::new();
+    crate::commit::append(
+        &server.store,
+        Id::new(),
+        "canceled-board-task-wake".to_owned(),
+        vec![
+            EventDraft::new(
+                EventKind::UserJoined,
+                Author::User(owner),
+                json!({"display_name": "Ada", "is_admin": true}),
+            ),
+            EventDraft::new(
+                EventKind::ComputerCreated,
+                Author::User(owner),
+                json!({
+                    "computer": computer,
+                    "owner": owner,
+                    "kind": "hosted",
+                    "workspace": "/tmp/workspace",
+                }),
+            ),
+            EventDraft::new(
+                EventKind::BotCreated,
+                Author::User(owner),
+                json!({
+                    "bot": bot,
+                    "owner": owner,
+                    "name": "Scout",
+                    "computer": computer,
+                    "chat": Id::new(),
+                }),
+            ),
+            EventDraft::new(
+                EventKind::BoardCreated,
+                Author::User(owner),
+                json!({
+                    "board": board,
+                    "owner": owner,
+                    "name": "Ops",
+                    "claimants": [bot],
+                    "tags": [],
+                    "standalone": true,
+                }),
+            ),
+            EventDraft::new(
+                EventKind::MessageAdded,
+                Author::User(owner),
+                json!({"message": thread, "chat": board, "text": "task root"}),
+            ),
+            EventDraft::new(
+                EventKind::TaskCreated,
+                Author::User(owner),
+                json!({
+                    "task": task_id,
+                    "group": board,
+                    "root_message": thread,
+                    "owner": owner,
+                    "assignee": bot,
+                    "tags": [],
+                    "needs": [],
+                    "state": "ready",
+                }),
+            ),
+        ],
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    crate::commit::append(
+        &server.store,
+        Id::new(),
+        "cancel-board-task".to_owned(),
+        vec![EventDraft::new(
+            EventKind::TaskStateChanged,
+            Author::User(owner),
+            json!({
+                "task": task_id,
+                "state": "canceled",
+                "by": owner,
+            }),
+        )],
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+
+    let mut wake = deferred_wake(computer, board, bot, owner, Some(thread));
+    wake.origin_message_id = thread;
+    crate::space::computer_ready::enqueue_wakes(&server, vec![wake]).await;
+    assert!(
+        ready_runs(&server).is_empty(),
+        "a canceled Board Task Thread must not be woken when the Computer comes online"
+    );
+
+    supervisor_task.abort();
     close_space(&server).await;
 }

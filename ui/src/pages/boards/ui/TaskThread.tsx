@@ -1144,6 +1144,7 @@ export default function TaskThread(props: TaskThreadProps) {
                       class="task-dialog__queue-hint"
                       data-queue-hint={kind()}
                       live
+                      canContinueChat={false}
                       kind={kind()}
                       localComputer={localComputerName()}
                       onUseLocal={openBotComputer}

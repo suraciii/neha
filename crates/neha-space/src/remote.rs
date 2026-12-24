@@ -90,6 +90,11 @@ pub struct RemoteConnector {
     /// check). Its demand is `Watcher`-kind, so it queues at unattended
     /// priority and waits with the Watcher queue budget.
     unattended: bool,
+    /// Whether this connector binds the Bot's own Home Hosted Computer for a
+    /// foreground User Chat Run. Only its initial bind may yield its queue
+    /// place to a newer Chat message; granted Computers and unattended/child
+    /// Runs never yield.
+    yieldable: bool,
 }
 
 /// Returns whether one Run origin is unattended Standing Work.
@@ -139,7 +144,16 @@ impl RemoteConnector {
             pull_timeout: PULL_TIMEOUT,
             queue_timeout: None,
             unattended: false,
+            yieldable: false,
         }
+    }
+
+    /// Marks this connector as binding a User Chat Run's Home Hosted Computer,
+    /// allowing its initial queued bind to yield to a newer Chat message.
+    #[must_use]
+    pub(crate) fn with_yieldable(mut self, yieldable: bool) -> Self {
+        self.yieldable = yieldable;
+        self
     }
 
     /// Marks this demand as unattended Standing Work.
@@ -195,7 +209,10 @@ impl RemoteConnector {
     }
 
     /// Binds the first live channel or explains why this turn cannot.
-    async fn bind(&self) -> Result<(Arc<ComputerLink>, Option<RunDemandGuard>), String> {
+    async fn bind(
+        &self,
+        allow_yield: bool,
+    ) -> Result<(Arc<ComputerLink>, Option<RunDemandGuard>), String> {
         if !self.hosted {
             let link = self
                 .links
@@ -427,11 +444,13 @@ impl RemoteConnector {
         let mut queue_rejected = worker.queue_rejected_changes();
         let queue_rejected_generation = worker.queue_rejected_generation(self.computer);
         let guard = self.acquire_demand(worker);
-        // Register the wait itself: only a Run blocked here, before it ever
-        // holds a channel, may yield its queue place to a newer Chat message.
-        // The guard drops the registration on every exit path below, including
-        // success, so executing work is never mistaken for a queue wait.
-        let _queued_bind = worker.track_queued_bind(self.run, self.computer);
+        // Register the wait itself, only on a yieldable Home Hosted Computer's
+        // first bind (before this Run has ever held a channel or executed an
+        // action). The guard drops the registration on every exit path below,
+        // and `try_complete()` fences completion against a concurrent yield.
+        let queued_bind = (self.yieldable && allow_yield)
+            .then(|| worker.track_queued_bind(self.run, self.computer));
+        let mut yield_changes = worker.queued_bind_changes();
         let mut links = self.links.changes();
         let mut pull = worker.pull_changes();
         let mut drain = worker.drain_changes();
@@ -479,8 +498,16 @@ impl RemoteConnector {
                 && !link.is_closed()
                 && worker.draining_reason(self.computer).is_none()
             {
-                self.record(kind, "ready", started.elapsed().as_millis() as u64);
-                return Ok((link, Some(guard)));
+                // Atomically fence against a concurrent yield in `message_send`:
+                // if a send has claimed this bind, do not hand out a live link;
+                // wait below for either the stop signal or a rollback notice.
+                if queued_bind
+                    .as_ref()
+                    .is_none_or(crate::workers::QueuedBindGuard::try_complete)
+                {
+                    self.record(kind, "ready", started.elapsed().as_millis() as u64);
+                    return Ok((link, Some(guard)));
+                }
             }
             if let Some(reason) = worker.draining_reason(self.computer) {
                 self.record(kind, "draining", started.elapsed().as_millis() as u64);
@@ -526,6 +553,7 @@ impl RemoteConnector {
                     }
                 }
                 _ = links.recv() => {}
+                _ = yield_changes.changed() => {}
                 _ = drain.changed() => {}
                 _ = pull.changed() => {}
                 _ = start_failure.changed() => {}
@@ -722,6 +750,10 @@ pub struct RemoteRuntime {
     /// frame, so the Worker enforces the same two-hour cap locally even while
     /// the Space cannot see it.
     hosted: bool,
+    /// Set once this runtime has bound a live channel at least once, so a
+    /// mid-Run reconnect after actions have started can never register as an
+    /// initial queued bind and yield to a Chat message.
+    has_bound_once: std::sync::atomic::AtomicBool,
 }
 
 impl RemoteRuntime {
@@ -748,6 +780,7 @@ impl RemoteRuntime {
             secret_files: Arc::new(std::sync::Mutex::new(Vec::new())),
             picture: std::sync::Mutex::new(Vec::new()),
             hosted: false,
+            has_bound_once: std::sync::atomic::AtomicBool::new(true),
         }
     }
 
@@ -789,7 +822,36 @@ impl RemoteRuntime {
             secret_files: Arc::new(std::sync::Mutex::new(Vec::new())),
             picture: std::sync::Mutex::new(Vec::new()),
             hosted: false,
+            has_bound_once: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    /// Returns whether this runtime may yield its initial queued bind (true
+    /// only for a User Chat Run's Home Hosted Computer).
+    fn is_yieldable_home_hosted(&self) -> bool {
+        self.connector
+            .as_ref()
+            .is_some_and(|connector| connector.yieldable)
+    }
+
+    /// Formats a lazy bind refusal as an [`ActionResult`].
+    ///
+    /// Preserves the exact [`QUEUE_EXHAUSTED_MESSAGE`] in `result.error` for
+    /// UI / StandingWork / Push matching, while attaching the non-Computer
+    /// fallback hint to `result.output` on the very first User Chat Run that
+    /// hits a full Hosted Worker queue.
+    fn bind_failure_result(&self, reason: String) -> ActionResult {
+        if reason == QUEUE_EXHAUSTED_MESSAGE && self.is_yieldable_home_hosted() {
+            return ActionResult {
+                status: neha::computer::ActionStatus::Failed,
+                output: neha::computer::ToolOutput::full(
+                    "Tell the User plainly that the Hosted Computer is temporarily busy, and still deliver whatever you can without the Computer (text, outline, web search, or a Page) instead of stopping at a bare error.",
+                ),
+                error: Some(reason),
+                usage: Box::new(neha::usage::Usage::default()),
+            };
+        }
+        ActionResult::failed(reason)
     }
 
     /// Returns the bound channel, whether or not it can still take frames.
@@ -878,8 +940,10 @@ impl RemoteRuntime {
             .connector
             .as_ref()
             .ok_or_else(|| "this runtime has no Computer".to_owned())?;
-        match connector.bind().await {
+        let allow_yield = !self.has_bound_once.load(Ordering::Acquire);
+        match connector.bind(allow_yield).await {
             Ok((link, demand)) => {
+                self.has_bound_once.store(true, Ordering::Release);
                 // The new demand exists before the old one drops, so the
                 // Worker never sees this Run's demand fall to zero between two
                 // actions.
@@ -1177,7 +1241,7 @@ impl RemoteRuntime {
                     Ok(link) => link,
                     Err(reason) => {
                         zeroize_action_secret(&mut action);
-                        return ActionResult::failed(reason);
+                        return self.bind_failure_result(reason);
                     }
                 };
                 if matches!(&action, Action::AppendFile { .. })
@@ -1398,7 +1462,7 @@ impl RemoteRuntime {
         let answer = loop {
             let link = match self.ensure_link().await {
                 Ok(link) => link,
-                Err(message) => return ActionResult::failed(message),
+                Err(message) => return self.bind_failure_result(message),
             };
             let bot = self.bot.to_string();
             let run = run.to_string();

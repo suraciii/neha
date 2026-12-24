@@ -758,11 +758,12 @@ pub(crate) async fn computer_admin_stop(
     // it runs before the Computer's lifecycle lock is held: the two lock
     // families must never be nested the other way round.
     let queued = stop_computer_runs(context, computer).await?;
-    // A forced stop ends the work that kept the Desktop up, including the
-    // background seat of a Run that yielded to its Chat: the seat is demand,
-    // and it would start the Worker again right after this stop.
-    worker.clear_background_wakes(computer);
     let _lifecycle = worker.lock_lifecycle(computer).await;
+    // A forced stop ends the work that kept the Desktop up, including the
+    // background seat of a Run that yielded to its Chat: clearing under the
+    // lifecycle lock prevents a racing send from re-inserting a seat before
+    // `worker.stop()` runs.
+    worker.clear_background_wakes(computer);
     // A viewer or a reconnect grace still holding this Computer's screen is
     // demand the manager would read as work; the desktop is going away, so the
     // screen goes with it. No Run waits on it: they ended above.
@@ -989,10 +990,6 @@ async fn computer_delete_with_space(
     let _lifecycle = if kind == "hosted"
         && let Some(worker) = context.worker
     {
-        // The deletion ends this Computer's place in every queue: a Wake that
-        // still waited for it cannot be honoured, and its seat would keep the
-        // Worker the deletion is about to remove.
-        worker.clear_background_wakes(computer);
         let lifecycle = worker.lock_lifecycle(computer).await;
         let current = context
             .store
@@ -1001,6 +998,9 @@ async fn computer_delete_with_space(
             .map_err(store_error)?;
         match current {
             Some(row) if row.state == WorkspaceArchiveState::Archived => {
+                // The deletion ends this Computer's place in every queue: clear
+                // under `_lifecycle` once archive preflight has passed.
+                worker.clear_background_wakes(computer);
                 // An archived Computer's PVC is already gone (or residual);
                 // the Supervisor delete is idempotent and clears a residual
                 // volume. It is best effort: the record and archive object
@@ -1029,6 +1029,7 @@ async fn computer_delete_with_space(
                 ));
             }
             _ => {
+                worker.clear_background_wakes(computer);
                 worker
                     .delete(computer, context.runtime)
                     .await

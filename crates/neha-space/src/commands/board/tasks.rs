@@ -970,7 +970,7 @@ async fn task_state(
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
-    {
+    let (group, thread) = {
         let view = load_managed_task(context.store, context.state, task_id, account).await?;
         if state == TaskState::Canceled
             && matches!(view.state, TaskState::Completed | TaskState::Canceled)
@@ -986,7 +986,8 @@ async fn task_state(
                 "only a completed or failed Task can be reopened",
             ));
         }
-    }
+        (view.group, view.thread)
+    };
     let result = json!({"task": task_id, "state": state});
     let appended = append(
         context.store,
@@ -1011,6 +1012,11 @@ async fn task_state(
     .await?;
     if appended.existing {
         return recorded_outcome(context.store, command_id).await;
+    }
+    if matches!(state, TaskState::Canceled | TaskState::Completed)
+        && let Some(worker) = context.worker
+    {
+        worker.clear_deferred_wakes_for_thread(group, thread);
     }
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
@@ -1169,6 +1175,9 @@ pub(in crate::commands) async fn task_cancel(
             return recorded_outcome(context.store, command_id).await;
         }
         crate::commands::runs::release_ended_executions(context, &appended.events);
+        if let Some(worker) = context.worker {
+            worker.clear_deferred_wakes_for_thread(binding_task.group, binding_task.thread);
+        }
         return Ok(Outcome {
             committed: appended.events.last().map(|event| event.seq),
             result,
