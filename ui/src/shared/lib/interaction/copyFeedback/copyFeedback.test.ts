@@ -1,5 +1,6 @@
 import { createRoot, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { holdFocusIn } from "../focusTrap";
 import { COPY_FEEDBACK_RESET_MS, createCopyFeedback } from "./copyFeedback";
 
 afterEach(() => {
@@ -244,15 +245,8 @@ describe("the copy command fallback", () => {
   });
 
   it("returns focus to the control and leaves no field behind", async () => {
-    // jsdom never moves focus from `select()`, so mirror Chromium: selecting a
-    // text control focuses it first. Without this the assertion below holds
-    // even when the restore is deleted.
-    vi.spyOn(HTMLTextAreaElement.prototype, "select").mockImplementation(function (
-      this: HTMLTextAreaElement,
-    ) {
-      this.focus();
-      this.setSelectionRange(0, this.value.length);
-    });
+    // The suite's `select()` mock moves focus first, as Chromium does, so this
+    // assertion fails when the focus restore is deleted.
     const button = document.createElement("button");
     document.body.append(button);
     button.focus();
@@ -275,41 +269,33 @@ describe("the copy command fallback", () => {
     }
   });
 
-  it("keeps the copy inside a surface that holds the keyboard", async () => {
-    // Every dialog holds focus through `holdFocusIn`: a control that lands
-    // outside its panel is pulled back. Chromium applies `execCommand("copy")`
-    // only while the transient field holds focus, so a field appended to the
-    // body would report an accepted copy and copy nothing.
+  /** A dialog surface with the shell's real keyboard hold, plus a copy control. */
+  function heldSurface() {
     const panel = document.createElement("div");
     const button = document.createElement("button");
-    panel.append(button);
+    const cancel = document.createElement("button");
+    panel.append(button, cancel);
     document.body.append(panel);
-    document.addEventListener(
-      "focusin",
-      (event) => {
-        if (panel.contains(event.target as Node)) return;
-        button.focus();
-      },
-      true,
-    );
-    button.focus();
-
+    const release = holdFocusIn({ panel: () => panel, fallback: () => cancel });
     // The command reads the field that currently holds focus, as Chromium does.
     const copied: string[] = [];
     setCopyCommand(
       vi.fn(() => {
         const field = document.activeElement;
-        if (!(field instanceof HTMLTextAreaElement)) return true;
-        copied.push(field.value);
+        if (field instanceof HTMLTextAreaElement) copied.push(field.value);
         return true;
       }),
     );
-    vi.spyOn(HTMLTextAreaElement.prototype, "select").mockImplementation(function (
-      this: HTMLTextAreaElement,
-    ) {
-      this.focus();
-      this.setSelectionRange(0, this.value.length);
-    });
+    return { panel, button, cancel, release, copied };
+  }
+
+  it("keeps the copy inside a surface that holds the keyboard", async () => {
+    // Every dialog holds focus through `holdFocusIn`: a control that lands
+    // outside its panel is pulled back. Chromium applies `execCommand("copy")`
+    // only while the transient field holds focus, so a field appended to the
+    // body would report an accepted copy and copy nothing.
+    const surface = heldSurface();
+    surface.button.focus();
 
     let dispose!: () => void;
     let feedback!: ReturnType<typeof createCopyFeedback>;
@@ -319,21 +305,47 @@ describe("the copy command fallback", () => {
     });
 
     try {
-      // A surface that pulls the field out of its own panel leaves nothing to
-      // copy, and the control says so instead of claiming a copy.
       expect(await feedback.copy("NEHA-PAIR-CODE-123")).toBe("copied");
-      expect(copied).toEqual(["NEHA-PAIR-CODE-123"]);
+      expect(surface.copied).toEqual(["NEHA-PAIR-CODE-123"]);
     } finally {
       dispose();
-      panel.remove();
+      surface.release();
+      surface.panel.remove();
+    }
+  });
+
+  it("copies inside a held surface when the control disabled itself first", async () => {
+    // Creating an invitation disables its button while the request is in
+    // flight, and the browser fixes the focused element up to the document
+    // body. The surface still holds the keyboard, so the copy must land there
+    // rather than report a failure on an insecure origin.
+    const surface = heldSurface();
+    surface.button.focus();
+    surface.button.disabled = true;
+    // Chromium drops the focus to the body once the focused control disables.
+    (document.activeElement as HTMLElement | null)?.blur();
+
+    let dispose!: () => void;
+    let feedback!: ReturnType<typeof createCopyFeedback>;
+    createRoot((d) => {
+      dispose = d;
+      feedback = createCopyFeedback({ resetOnFail: false });
+    });
+
+    try {
+      expect(await feedback.copy("INVITE-URL-ABC")).toBe("copied");
+      expect(surface.copied).toEqual(["INVITE-URL-ABC"]);
+    } finally {
+      dispose();
+      surface.release();
+      surface.panel.remove();
     }
   });
 
   it("never claims a copy when the field could not keep focus", async () => {
-    // A browser that leaves the page body focused on click (Safari) hosts the
-    // field on the body, where a focus-holding surface pulls the focus away.
-    // The command then answers true with nothing selected, so the write must
-    // report a failure instead of a copy that did not happen.
+    // No surface holds the keyboard, yet the browser refuses to move focus to
+    // the field. The command then answers true with nothing selected, so the
+    // write must report a failure instead of a copy that did not happen.
     document.body.focus();
     setCopyCommand(vi.fn(() => true));
     vi.spyOn(HTMLTextAreaElement.prototype, "select").mockImplementation(function (
@@ -377,13 +389,6 @@ describe("the copy command fallback", () => {
         return true;
       }),
     );
-    vi.spyOn(HTMLTextAreaElement.prototype, "select").mockImplementation(function (
-      this: HTMLTextAreaElement,
-    ) {
-      this.focus();
-      this.setSelectionRange(0, this.value.length);
-    });
-
     let dispose!: () => void;
     let feedback!: ReturnType<typeof createCopyFeedback>;
     createRoot((d) => {

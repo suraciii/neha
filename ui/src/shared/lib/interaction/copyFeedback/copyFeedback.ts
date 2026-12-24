@@ -1,5 +1,7 @@
 import { type Accessor, createSignal, onCleanup } from "solid-js";
 
+import { keyboardHolder } from "../focusTrap";
+
 export type CopyState = "idle" | "working" | "copied" | "failed";
 
 export const COPY_FEEDBACK_RESET_MS = 1800;
@@ -42,7 +44,11 @@ function writeWithCopyCommand(text: string): boolean {
   const field = document.createElement("textarea");
   field.value = text;
   field.setAttribute("readonly", "");
-  field.setAttribute("aria-hidden", "true");
+  // No `aria-hidden` here: the field is focused for the selection, and hiding a
+  // focused element is an `aria-hidden-focus` violation. It is removed in the
+  // same task and never enters the tab order, so it is not exposed as a stop;
+  // each control announces its own result through its live region.
+  field.setAttribute("tabindex", "-1");
   field.style.position = "fixed";
   field.style.left = "-9999px";
   // A surface that holds the keyboard (every dialog, through `holdFocusIn`)
@@ -52,10 +58,10 @@ function writeWithCopyCommand(text: string): boolean {
   // report an accepted copy while copying nothing. Placing the field beside
   // the focused control keeps it inside that surface, so the selection the
   // command reads is the one this function just made.
-  const host =
-    focused instanceof HTMLElement && focused !== document.body
-      ? (focused.parentElement ?? document.body)
-      : document.body;
+  // A control that disables itself while it awaits its text leaves the document
+  // body focused, so the surface itself is the fallback host there.
+  const anchor = focused instanceof HTMLElement && focused !== document.body ? focused : undefined;
+  const host = anchor?.parentElement ?? keyboardHolder() ?? document.body;
   // The reader's own selection is not this copy's to consume: it comes back
   // untouched whether the command runs or the write fails.
   const selection = window.getSelection();

@@ -49,6 +49,21 @@ function holdsKeyboard(trap: FocusTrap): boolean {
   return true;
 }
 
+/**
+ * The panel of the surface that currently holds the keyboard, or undefined when
+ * no surface holds it. A control that needs a temporary focus outside its own
+ * subtree (the clipboard copy's transient field) mounts there instead of on the
+ * document body, so the surface's focus hold accepts it rather than pulling the
+ * focus back and leaving nothing selected.
+ */
+export function keyboardHolder(): HTMLElement | undefined {
+  for (let at = activeTraps.length - 1; at >= 0; at -= 1) {
+    const panel = activeTraps[at]?.panel();
+    if (panel?.isConnected) return panel;
+  }
+  return undefined;
+}
+
 // An open portaled popover renders above the modal that opened it, so its
 // controls are part of that surface's keyboard, not a stray focus outside it.
 function inOwnedPopover(node: Node | null, panel: HTMLElement | undefined): boolean {
