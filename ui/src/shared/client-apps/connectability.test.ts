@@ -101,7 +101,7 @@ describe("Hosted Deployments", () => {
 });
 
 describe("Local Spaces", () => {
-  it("pairs over Direct access on a LAN address and hands the Desktop nothing remote", () => {
+  it("pairs over Direct access on a LAN address and says why the Desktop cannot take it", () => {
     const answer = resolveAppConnectability({
       deployment: {
         deployment_mode: "local",
@@ -114,7 +114,9 @@ describe("Local Spaces", () => {
       standalone: false,
     });
     expect(answer.desktopTargetOrigin).toBeNull();
-    expect(answer.desktopBlocker).toBe("local-loopback");
+    // The reader is on another computer, so "this computer only" would be a
+    // lie; the plain-HTTP address is the honest reason.
+    expect(answer.desktopBlocker).toBe("plain-http-lan");
     expect(answer.androidQrTarget).toBe(OFFICIAL.android_apk);
     expect(answer.androidPairing).toBe("direct-access");
     expect(answer.browserInstall).toBe("needs-https");

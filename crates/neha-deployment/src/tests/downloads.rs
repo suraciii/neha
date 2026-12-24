@@ -158,6 +158,40 @@ async fn a_phone_downloads_the_apk_without_a_session_and_can_resume_it() {
     );
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn a_file_swapped_for_a_symlink_after_the_snapshot_is_not_served() {
+    let (fixture, downloads) =
+        fixture_with_downloads(&[("Neha-2026.12.1-release.apk", b"inside-the-directory")]).await;
+    // The snapshot is warm: this first read is what would be served later.
+    let first = fixture
+        .get("/downloads/Neha-2026.12.1-release.apk", DOMAIN, None)
+        .await;
+    assert_eq!(first.status(), reqwest::StatusCode::OK);
+    assert_eq!(
+        first.bytes().await.expect("the body").as_ref(),
+        b"inside-the-directory"
+    );
+
+    // Replace the file with a symlink pointing outside the directory. The
+    // snapshot still names it, so only the open itself can refuse.
+    let outside = tempfile::tempdir().expect("an outside directory");
+    let secret = outside.path().join("secret.txt");
+    std::fs::write(&secret, b"outside-the-directory").expect("the outside file");
+    let asset = downloads.path().join("Neha-2026.12.1-release.apk");
+    std::fs::remove_file(&asset).expect("remove the served file");
+    std::os::unix::fs::symlink(&secret, &asset).expect("swap in a symlink");
+
+    let response = fixture
+        .get("/downloads/Neha-2026.12.1-release.apk", DOMAIN, None)
+        .await;
+    assert_eq!(
+        response.status(),
+        reqwest::StatusCode::NOT_FOUND,
+        "a file replaced by a symlink must not be followed"
+    );
+}
+
 #[tokio::test]
 async fn a_head_request_answers_the_headers_without_a_body() {
     let (fixture, _downloads) = fixture_with_downloads(&[(
@@ -296,26 +330,51 @@ async fn the_control_plane_config_names_the_hosted_assets_and_no_github_link() {
 async fn a_subdomain_space_bootstrap_reports_the_same_distribution() {
     let (fixture, _downloads) =
         multi_space_fixture_with_downloads(&[("Neha-2026.12.1-release.apk", b"apk")]).await;
-    // The Subdomain Space page never calls /api/host/config; it reads its own
-    // bootstrap. Both must report the same distribution.
-    let space_host = "default.neha.test";
-    let response = fixture.get("/api/space/bootstrap", space_host, None).await;
-    if response.status() == reqwest::StatusCode::NOT_FOUND {
-        // A Space is created on demand by the first authenticated visit in this
-        // deployment shape; the bootstrap route itself still answers a known
-        // Space only. Fall back to proving the Control Plane answer names it.
-        let config = fixture.get("/api/host/config", DOMAIN, None).await;
-        let config: serde_json::Value = config.json().await.expect("the config");
-        assert_eq!(config["client_downloads"]["source"], "hosted");
-        return;
-    }
+    let root_cookie = fixture.set_up().await;
+    let space = fixture.create_space(&root_cookie, "Team").await;
+    let space_host = format!(
+        "{}.{DOMAIN}",
+        space["address"].as_str().expect("a Space address")
+    );
+    // The Subdomain Space page reads this route and never /api/host/config, so
+    // it must carry the whole distribution on its own.
+    let response = fixture.get("/api/space/bootstrap", &space_host, None).await;
     assert_eq!(response.status(), reqwest::StatusCode::OK);
     let bootstrap: serde_json::Value = response.json().await.expect("the bootstrap");
-    assert_eq!(bootstrap["client_downloads"]["source"], "hosted");
     assert_eq!(
         bootstrap["client_downloads"]["android_apk"],
         format!("{ORIGIN}/downloads/Neha-2026.12.1-release.apk")
     );
+    assert_eq!(bootstrap["client_downloads"]["version"], "2026.12.1");
+    assert!(
+        bootstrap["client_downloads"]["releases_url"].is_null(),
+        "an air-gapped Space page leaks no GitHub link"
+    );
+    assert!(
+        bootstrap["client_downloads_disabled"].is_null(),
+        "an enabled distribution never claims to be disabled"
+    );
+}
+
+#[tokio::test]
+async fn a_subdomain_space_bootstrap_obeys_the_off_switch() {
+    let fixture =
+        Fixture::start_multi_with_downloads(ClientDownloads::from_plan(ClientDownloadsPlan::Off))
+            .await;
+    let root_cookie = fixture.set_up().await;
+    let space = fixture.create_space(&root_cookie, "Team").await;
+    let space_host = format!(
+        "{}.{DOMAIN}",
+        space["address"].as_str().expect("a Space address")
+    );
+    let response = fixture.get("/api/space/bootstrap", &space_host, None).await;
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    let bootstrap: serde_json::Value = response.json().await.expect("the bootstrap");
+    assert!(
+        bootstrap["client_downloads"].is_null(),
+        "the off switch reaches a Subdomain Space page too"
+    );
+    assert_eq!(bootstrap["client_downloads_disabled"], true);
 }
 
 #[tokio::test]

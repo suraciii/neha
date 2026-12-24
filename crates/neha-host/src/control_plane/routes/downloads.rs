@@ -123,6 +123,22 @@ fn no_such_file() -> Response {
     HostApiError::not_found("no such download").into_response()
 }
 
+/// Opens one asset without following a symbolic link at its final component.
+///
+/// The directory scan already refuses a symlink, but a file replaced after the
+/// snapshot was taken would otherwise be followed. `O_NOFOLLOW` makes the open
+/// itself fail on Unix; elsewhere the descriptor check above still refuses a
+/// non-regular file.
+async fn open_asset(path: &std::path::Path) -> Option<tokio::fs::File> {
+    let mut options = tokio::fs::OpenOptions::new();
+    options.read(true);
+    // Tokio's own Unix extension carries `custom_flags`, so no `std` import
+    // is needed here.
+    #[cfg(unix)]
+    options.custom_flags(libc::O_NOFOLLOW);
+    options.open(path).await.ok()
+}
+
 /// Builds one asset response with `Range`, `ETag`, and the download headers.
 ///
 /// Returns `None` when the file is no longer where the snapshot found it, so a
@@ -142,7 +158,9 @@ async fn asset_response(
         response.headers_mut().remove(CONTENT_LENGTH);
         return Some(response);
     }
-    let mut file = tokio::fs::File::open(&asset.path).await.ok()?;
+    let mut file = open_asset(&asset.path).await?;
+    // A descriptor's own metadata describes the file it was opened on, so a
+    // name swapped between the scan and this open cannot redirect the bytes.
     let metadata = file.metadata().await.ok()?;
     if !metadata.is_file() {
         return None;

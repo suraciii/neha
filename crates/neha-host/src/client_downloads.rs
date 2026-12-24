@@ -446,14 +446,17 @@ fn is_loopback_origin(origin: &str) -> bool {
     let Ok(parsed) = reqwest::Url::parse(origin) else {
         return true;
     };
-    let Some(host) = parsed.host_str() else {
-        return true;
-    };
-    if host.eq_ignore_ascii_case("localhost") || host.ends_with(".localhost") {
-        return true;
+    // `host_str` keeps an IPv6 literal's brackets, so the parsed host decides.
+    // The unspecified address is the wildcard bind form, which no phone reaches
+    // and which the browser client already reads as this computer.
+    match parsed.host() {
+        Some(url::Host::Domain(domain)) => {
+            domain.eq_ignore_ascii_case("localhost") || domain.ends_with(".localhost")
+        }
+        Some(url::Host::Ipv4(address)) => address.is_loopback() || address.is_unspecified(),
+        Some(url::Host::Ipv6(address)) => address.is_loopback() || address.is_unspecified(),
+        None => true,
     }
-    host.parse::<std::net::IpAddr>()
-        .is_ok_and(|address| address.is_loopback())
 }
 
 #[cfg(test)]
@@ -584,6 +587,14 @@ mod tests {
         assert_eq!(
             external.android_qr_url.as_deref(),
             Some("https://home.example.com/downloads/android")
+        );
+
+        let ipv6 = distribution
+            .config_for("http://[::1]:7337", None)
+            .expect("a hosted config");
+        assert_eq!(
+            ipv6.android_qr_url, None,
+            "an IPv6 loopback literal is loopback too"
         );
 
         let public = distribution

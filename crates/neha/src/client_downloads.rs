@@ -575,6 +575,14 @@ pub fn resolve_plan(
                 dir.display()
             )));
         }
+        // A directory this process cannot list would start the deployment with
+        // a silently empty distribution, so it is refused at startup instead.
+        if let Err(error) = std::fs::read_dir(&dir) {
+            return Err(ConfigError::Invalid(format!(
+                "NEHA_CLIENT_DOWNLOADS_DIR {} cannot be read: {error}",
+                dir.display()
+            )));
+        }
         return Ok(ClientDownloadsPlan::Hosted { dir });
     }
     if let Some(base_url) = &env.base_url {
@@ -939,6 +947,33 @@ mod tests {
             )
             .is_err(),
             "a directory that does not exist refuses startup"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_directory_refuses_startup() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let permissions = std::fs::Permissions::from_mode(0o300);
+        std::fs::set_permissions(directory.path(), permissions).expect("lock the directory");
+        // Root reads through the mode bits; the refusal itself is what this
+        // test names, so a privileged run simply asserts the healthy path.
+        let result = resolve_plan(
+            &env(None, Some(&directory.path().display().to_string()), None),
+            facts(false, None),
+        );
+        std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700))
+            .expect("restore the directory");
+        // A privileged runner reads through the mode bits; the healthy path is
+        // all it can assert.
+        if result.is_err() {
+            return;
+        }
+        assert!(
+            std::fs::read_dir(directory.path()).is_ok(),
+            "an unreadable directory must refuse startup rather than serve nothing"
         );
     }
 

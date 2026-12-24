@@ -21,6 +21,8 @@ For multi-node Kubernetes deployments, see [Operate a Neha Cluster](cluster.md).
 
 ## Release channels
 
+The browser client also offers the installers: open **Get the app** in a Space's account menu, or **Add to Home Screen** on an iPhone, to install the desktop app, the Android app, or the web app itself. A self-hosted Deployment can serve its own copies; [Serve a Space on a domain](deploying.md#client-app-downloads) covers those settings.
+
 [GitHub Releases](https://github.com/suraciii/neha/releases) publishes two release channels:
 
 - **Stable** (`YYYY.M.N`, such as `2026.12.0`): standard releases tagged `:latest` on container images.

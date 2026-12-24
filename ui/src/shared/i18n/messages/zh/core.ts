@@ -309,7 +309,6 @@ const core: Record<CoreKey, string> = {
   "common.save": "保存",
   "common.showSecret": "显示内容",
   "common.working": "处理中…",
-  "clientApps.android.add": "添加到主屏幕",
   "clientApps.android.addHint": "在浏览器菜单中选择「添加到主屏幕」。",
   "clientApps.android.apk": "下载 Android 应用",
   "clientApps.android.apkHint": "独立安装包。首次安装需要允许浏览器安装应用。",
@@ -325,10 +324,7 @@ const core: Record<CoreKey, string> = {
   "clientApps.connect.directAfterInstall":
     "安装后在「设置 → 账号 → 连接手机」中扫同一网络下的直连码即可接入。",
   "clientApps.connect.switchSpaces": "安装后扫描此部署地址，即可一次填入并同步全部 Space。",
-  "clientApps.copyAddress": "复制此地址",
-  "clientApps.desktop.connect": "安装后在桌面端打开",
   "clientApps.desktop.connectHint": "安装后经浏览器登录，并把该 Space 留在菜单栏。",
-  "clientApps.desktop.copyOrigin": "Space 地址",
   "clientApps.desktop.localLoopback":
     "该 Space 只运行在这台电脑上。桌面应用可以直接运行本地 Space；要从其他设备访问，需要先开启远程访问或局域网直连。",
   "clientApps.desktop.openInstalled": "在桌面端打开",

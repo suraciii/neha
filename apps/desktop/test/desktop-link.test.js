@@ -153,21 +153,17 @@ test("a cold-start queue drains both join and open links", async () => {
   assert.equal(windows.length, 2, "each accepted link shows the main window");
 });
 
-test("join keeps its existing acceptance of legacy path and userinfo link forms", async () => {
+test("join still refuses a path or credentials, exactly as it always did", async () => {
   for (const value of [
     `neha://join/legacy?code=${"f".repeat(43)}&origin=https%3A%2F%2Facme.example`,
     `neha://user@join?code=${"g".repeat(43)}&origin=https%3A%2F%2Facme.example`,
   ]) {
-    const { link, opened, requests } = shell(() => ({
-      ok: true,
-      status: 200,
-      json: async () => ({ url: "https://legacy.example/" }),
-    }));
+    const { link, opened, requests } = shell(noRequest);
     link.markDesktopLinkReady();
     await link.handleDesktopLink(value);
     await flush();
-    assert.equal(requests.length, 1, value);
-    assert.deepEqual(opened, ["https://legacy.example/"]);
+    assert.equal(requests.length, 0, value);
+    assert.deepEqual(opened, [], value);
   }
 });
 

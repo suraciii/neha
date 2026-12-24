@@ -12,8 +12,12 @@ record stay the Space's. The app holds no copy of the record.
 
 ## Install
 
-The app is an APK, not a Play Store listing. Install the signed APK from a
-release in the repository's [GitHub Releases](https://github.com/suraciii/neha/releases)
+The app is an APK, not a Play Store listing. In a browser, open **Get the app**
+in a Space's account menu and choose the Android app; on a computer, the same
+dialog shows a QR code to scan with the phone. The Deployment serves the
+installer itself when an Operator configured one, and the official release
+otherwise. You can also install the signed APK directly from a release in the
+repository's [GitHub Releases](https://github.com/suraciii/neha/releases)
 (`Neha-<version>-release.apk`). The same release publishes `android-latest.json`,
 the manifest the in-app updater reads: the version, the Android `versionCode`,
 the minimum SDK, the APK name, its size, and its SHA-256 digest. Alternatively,

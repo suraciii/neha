@@ -3704,6 +3704,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "subtle",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "ts-rs",
@@ -3968,6 +3969,7 @@ dependencies = [
  "hmac",
  "jsonwebtoken",
  "lettre",
+ "libc",
  "neha",
  "neha-crypto",
  "neha-host-api",
@@ -3993,6 +3995,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+ "url",
  "webauthn-authenticator-rs",
  "webauthn-rs",
 ]

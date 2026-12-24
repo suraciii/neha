@@ -250,7 +250,11 @@ function DesktopHandoff(props: { guide: AppGuide }) {
 function AndroidGuide(props: { guide: AppGuide; location: { origin: string } }) {
   const inApp = () => props.guide.branch === "android-inapp";
   const apk = createMemo(() => androidDownloadLink(props.guide.downloads));
-  const qrTarget = () => props.guide.connectability.androidQrTarget;
+  // A phone cannot scan a code drawn on its own screen: the primary block for
+  // the reader's own Android device offers the installer and the browser app,
+  // never the code. The code belongs to the other-devices block, where a
+  // computer reads it for the phone.
+  const qrTarget = () => null;
   return (
     <section class="get-apps__primary" aria-labelledby="get-apps-primary-title">
       <Show when={inApp()}>

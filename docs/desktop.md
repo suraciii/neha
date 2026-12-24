@@ -6,7 +6,10 @@ Neha Desktop brings Neha to macOS and Windows as a local-first app. It can run a
 
 ## Install
 
-Download the installer for your platform from [GitHub Releases](https://github.com/suraciii/neha/releases):
+In a browser, open **Get the app** in a Space's account menu and choose the
+installer for this computer. After it is installed, the same dialog opens the
+Space in the app. You can also download the installer for your platform from
+[GitHub Releases](https://github.com/suraciii/neha/releases):
 
 - **macOS**: `Neha-<version>-mac-arm64.dmg` (Apple Silicon) or `Neha-<version>-mac-x64.dmg` (Intel). Requires macOS 13 or later. Open the disk image and drag **Neha** to **Applications**.
 - **Windows**: `Neha-Setup-<version>.exe`. Run the installer to install Neha for your user account.

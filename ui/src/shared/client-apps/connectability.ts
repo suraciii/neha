@@ -115,7 +115,12 @@ export function resolveAppConnectability(input: AppConnectabilityInput): AppConn
   let desktopBlocker: DesktopBlocker | null = null;
   if (reachable) {
     desktopTargetOrigin = secureOrigin;
-  } else if (local && (loopback || direct)) {
+  } else if (local && !loopback) {
+    // A Local Space read from another computer on the network: the client would
+    // have to be handed this plain-HTTP address, which it refuses. Saying "this
+    // computer only" here would be wrong, because the reader is not on it.
+    desktopBlocker = "plain-http-lan";
+  } else if (local) {
     // The desktop app runs a Local Space itself; there is nothing remote to
     // hand it on this computer, and Direct access is the phone's way in.
     desktopBlocker = "local-loopback";

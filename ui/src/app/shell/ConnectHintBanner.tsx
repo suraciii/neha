@@ -64,7 +64,9 @@ export default function ConnectHintBanner(props: {
       <p class="connect-hint__text">{t("connect.homeScreen.text")}</p>
       <p class="connect-hint__hint">
         {hint()}
-        <Show when={androidHref()}>
+        {/* An iPhone has no use for the Android installer, so it is not offered
+            there; the iOS button below carries that reader's next step. */}
+        <Show when={!ios() && androidHref()}>
           {(href) => (
             <>
               {" "}

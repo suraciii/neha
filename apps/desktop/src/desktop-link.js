@@ -64,9 +64,11 @@ module.exports = function createDesktopLink({ ctx, electron, lib }) {
       const origin = openOrigin(link.searchParams.get("origin"));
       return origin === null ? null : { kind: "open", origin };
     }
-    // Keep the invitation parser's existing acceptance rules unchanged: the
-    // stricter bare-origin checks above belong only to the new open link.
     if (link.hostname !== "join") return null;
+    // The invitation parser keeps the rules it always had: a bare `join` host
+    // with no path and no credentials.
+    if (link.pathname !== "" && link.pathname !== "/") return null;
+    if (link.username !== "" || link.password !== "") return null;
     const code = link.searchParams.get("code") ?? "";
     const origin = link.searchParams.get("origin") ?? "";
     if (!CODE.test(code) || origin === "") return null;

@@ -325,7 +325,6 @@ const core = {
   "common.save": "Save",
   "common.showSecret": "Show value",
   "common.working": "Working…",
-  "clientApps.android.add": "Add to Home Screen",
   "clientApps.android.addHint": "In the browser menu, choose Add to Home Screen.",
   "clientApps.android.apk": "Download the Android app",
   "clientApps.android.apkHint":
@@ -345,11 +344,8 @@ const core = {
     "After installing, pair in Settings, then Account, then Connect a phone, and scan the direct code on the same network.",
   "clientApps.connect.switchSpaces":
     "After installing, scan this deployment address to add every Space at once.",
-  "clientApps.copyAddress": "Copy this address",
-  "clientApps.desktop.connect": "Open Neha after installing",
   "clientApps.desktop.connectHint":
     "It signs in through your browser and keeps the Space in the menu bar.",
-  "clientApps.desktop.copyOrigin": "Space address",
   "clientApps.desktop.localLoopback":
     "This Space runs on this computer only. The desktop app can run a Local Space itself; to reach this one from another device, turn on remote access or LAN direct access first.",
   "clientApps.desktop.openInstalled": "Open in the desktop app",

@@ -40,11 +40,15 @@ impl SessionAuthority for DeploymentRuntime {
         Result<Option<neha::client_downloads::ClientDownloadsConfig>, String>,
     > {
         Box::pin(async move {
-            let root_origin = self.cp.public_origin();
+            // A Space page is reached from wherever the reader is. The download
+            // links must name an origin a browser other than this machine can
+            // use, so a Dual-Origin Local Deployment hands out its external
+            // HTTPS origin rather than its loopback listener.
+            let origin = self.cp.sharing_origin();
             Ok(self
                 .cp
                 .client_downloads()
-                .config_for(&root_origin, self.cp.external_origin()))
+                .config_for(&origin, self.cp.external_origin()))
         })
     }
 
