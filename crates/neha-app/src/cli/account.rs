@@ -311,6 +311,7 @@ fn invitation_link(link: &str) -> Result<(String, InvitationKind, String)> {
 
 /// Joins a Deployment from a setup, Space invitation, or Account invitation.
 pub(super) async fn join(link: &str, name: Option<&str>, email: Option<&str>) -> Result<()> {
+    host::refuse_bot_shell_sign_in()?;
     let (url, kind, token) = invitation_link(link)?;
     let config = host::config(&url).await?;
     let saved = HostCredential::load().ok();
@@ -578,6 +579,7 @@ pub(super) async fn login(
     email_code: bool,
     code: Option<String>,
 ) -> Result<()> {
+    host::refuse_bot_shell_sign_in()?;
     let _ = password;
     if device_code && name.is_some() {
         bail!("--name signs in with a password or email code; leave it out with --device-code");
@@ -699,6 +701,7 @@ fn local_password_hint(
 
 /// Signs in by pairing this machine with a self-hosted direct connect code.
 pub(super) async fn login_with_connect(connect_stdin: bool) -> Result<()> {
+    host::refuse_bot_shell_sign_in()?;
     let raw = if connect_stdin {
         let mut line = String::new();
         std::io::stdin()
@@ -1007,6 +1010,7 @@ pub(super) async fn signup(
     name: Option<String>,
     code: Option<String>,
 ) -> Result<()> {
+    host::refuse_bot_shell_sign_in()?;
     let server = computer_runtime::normalized_any_space_url(&url)?;
     let config = host::config(&server).await?;
     let (email, username) = if config.require_email {
@@ -1339,6 +1343,7 @@ pub(super) async fn logout(all: bool) -> Result<()> {
 }
 
 pub(super) async fn password(command: Option<PasswordSubcommand>) -> Result<()> {
+    host::refuse_bot_shell_account_command()?;
     if let Some(PasswordSubcommand::Reset {
         email,
         server,

@@ -3078,7 +3078,6 @@ const app = {
   "settings.computers.sharing.exclusive": "One Bot only",
   "settings.computers.sharing.shared": "My Bots share it",
   "settings.computers.status.notPaired": "Not paired",
-  "settings.computers.thisComputer": "This computer",
   "settings.computers.workbench.personal": "My computers",
   "settings.computers.workbench.scope": "Computers shown",
   "settings.computers.workbench.space": "Space computers",

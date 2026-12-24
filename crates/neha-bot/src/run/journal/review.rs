@@ -129,6 +129,67 @@ impl RunRecorder<'_, '_> {
         }
     }
 
+    /// Reviews a tainted solo Board or Group creation and waits when review asks.
+    ///
+    /// In an untainted owner 1:1 Chat, creating a private Board or Group with
+    /// this Bot runs directly. Once the Run read external content, Auto review
+    /// (failing closed to the User when unavailable or on error) ensures
+    /// untrusted input cannot silently create containers.
+    pub(super) async fn tainted_self_container_wait(
+        &mut self,
+        step: u32,
+        call: &LoopCall,
+        action: Id,
+        skipped: &[neha::record::SkippedCall],
+        handoff: bool,
+    ) -> Result<Option<neha_loop::Authorization>, LoopError> {
+        let denied = self.log.state().read().is_ok_and(|state| {
+            state.was_denied_in_run(self.log.run, &call.tool, None, &call.arguments)
+        });
+        if denied {
+            return Ok(Some(neha_loop::Authorization::Refuse(
+                "The user denied this action. Do not retry it; continue without it.".to_owned(),
+            )));
+        }
+        if !self.external_taint {
+            return Ok(None);
+        }
+        match run_auto_review(
+            &self.log,
+            self.reasoning_redactor,
+            self.meter.as_deref(),
+            &call.tool,
+            None,
+            &call.arguments,
+            AutoReviewPolicy {
+                allow_without_target: false,
+                allow_on_error: false,
+            },
+        )
+        .await?
+        {
+            AutoReviewOutcome::Allow { .. } => Ok(None),
+            AutoReviewOutcome::Ask {
+                reason,
+                review_unavailable,
+            } => {
+                self.write_review_card(
+                    step,
+                    call,
+                    action,
+                    skipped,
+                    handoff,
+                    reason.as_deref(),
+                    review_unavailable,
+                )
+                .await?;
+                Ok(Some(neha_loop::Authorization::Wait(
+                    neha_loop::Dispatched::default(),
+                )))
+            }
+        }
+    }
+
     /// Writes one Auto review card for a call the reviewer wants the User to
     /// answer, so a durable memory write can still run after an explicit yes.
     #[allow(clippy::too_many_arguments)]

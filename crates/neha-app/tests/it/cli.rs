@@ -4323,6 +4323,38 @@ async fn a_bot_shell_prints_an_accurate_thread_notice_and_pages_before_a_cursor(
     assert!(text.contains("raise --tail"), "{text}");
     assert!(text.contains("--before-seq"), "{text}");
 
+    // Inside a Bot shell (NEHA_BOT_TOKEN active), human-Account CLI commands
+    // and sign-in commands fail fast and never fall back to a saved credential
+    // file on disk.
+    std::fs::create_dir_all(credential.parent().unwrap()).unwrap();
+    std::fs::write(
+        &credential,
+        r#"{"version":1,"kind":"host","url":"http://127.0.0.1:9","token":"human-secret","account":{"id":"01a2a83d-abdb-73b7-9ae7-bd9c927aa36e","display_name":"Ada"},"space_id":"01a2a83d-ab20-73bf-b4fe-9aa8bdbec0ca","spaces":[{"id":"01a2a83d-ab20-73bf-b4fe-9aa8bdbec0ca","address":"default","name":"pluto","url":"http://127.0.0.1:9"}]}"#,
+    )
+    .unwrap();
+    for args in [
+        &["group", "list"][..],
+        &["group", "create", "dev"][..],
+        &["board", "create", "dev"][..],
+        &["bot", "list"][..],
+        &["space", "list"][..],
+        &["whoami"][..],
+        &["login", "--url", "https://example.test", "--device-code"][..],
+    ] {
+        let refused = cli_with_env(&home, &credential, args, &environment);
+        assert!(
+            !refused.status.success(),
+            "Bot shell must refuse `{}`",
+            args.join(" ")
+        );
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(
+            stderr.contains("NEHA_BOT_TOKEN"),
+            "`{}` must report the Bot shell identity lock, got: {stderr}",
+            args.join(" ")
+        );
+    }
+
     // A byte-capped answer holds fewer Messages; raising --tail cannot get
     // past the bound, so the notice must not suggest it.
     let byte = cli_with_env(

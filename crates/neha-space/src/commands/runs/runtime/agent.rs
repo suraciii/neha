@@ -472,6 +472,24 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                     };
                     Ok(self.skill_save(log, action, call).await)
                 }
+                SpaceCall::SelfContainer(call) => {
+                    let Some(log) = self.log.as_ref() else {
+                        return Ok(ActionResult::failed(
+                            "the Space container run is gone".to_owned(),
+                        ));
+                    };
+                    let Some(plane) = &self.plane else {
+                        return Ok(ActionResult::failed(
+                            "the Space container command plane is gone".to_owned(),
+                        ));
+                    };
+                    match super::self_containers::execute(plane, log, action, call).await {
+                        Ok(value) => Ok(ActionResult::succeeded(ToolOutput::full(
+                            serde_json::to_string(&value).unwrap_or_else(|_| "{}".to_owned()),
+                        ))),
+                        Err(error) => Ok(ActionResult::failed(error.to_string())),
+                    }
+                }
                 // Asking the User to take control records nothing here: the
                 // run ends standing aside and the wait is recorded once, with
                 // the step's other results, by the loop's end.

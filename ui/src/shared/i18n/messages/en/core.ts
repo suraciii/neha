@@ -574,6 +574,7 @@ const core = {
   "desktop.spaces.title": "Your Spaces",
   "desktop.starting": "Starting…",
   "desktop.thisComputer.text": "Start a private Space here.",
+  "settings.computers.thisComputer": "This computer",
   "desktop.unavailable": "Open Neha from the desktop app to choose a Space.",
   "desktop.welcome.die": "Tap the die",
   "desktop.welcome.title": "Neha is here",

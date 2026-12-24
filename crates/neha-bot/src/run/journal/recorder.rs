@@ -1125,6 +1125,20 @@ impl Recorder for RunRecorder<'_, '_> {
                 .approve_space_management(step, call, action, skipped, handoff)
                 .await;
         }
+        // Creating a private Board or private Group with this Bot is gated at
+        // its Space entry point to an owner's 1:1 attended Chat; when the Run
+        // read external content, Auto review / the User confirms it first.
+        if call.server.is_none() && neha_loop::tools::is_self_container(&call.tool) {
+            if let Some(wait) = self
+                .tainted_self_container_wait(step, call, action, skipped, handoff)
+                .await?
+            {
+                return Ok(wait);
+            }
+            return Ok(neha_loop::Authorization::Allow(
+                neha_loop::Dispatched::default(),
+            ));
+        }
         // Presenting a navigation-only action bar or declarative view Card
         // changes nothing and asks nobody; the Space still validates and
         // redacts its input when the call runs. The Bot template tools and
@@ -1501,11 +1515,14 @@ impl Recorder for RunRecorder<'_, '_> {
         // management tool: a Primary Bot has to be able to claim another
         // Computer or move itself off its Home.
         let space_management = approval.reason == ApprovalReason::SpaceManagement;
-        // A web page read runs in the Space, never on a Computer, so its
-        // one-time answer asks no Computer Grant and names no Computer to act
-        // on even when the Bot's Home Computer changed while the card waited.
+        // A web page read or self-container creation runs in the Space, never
+        // on a Computer, so its one-time answer asks no Computer Grant and
+        // names no Computer to act on even when the Bot's Home Computer
+        // changed while the card waited.
         if approval.server.is_none()
-            && (call.tool == neha::tool::WEB_FETCH || approval.tool == neha::tool::WEB_FETCH)
+            && (call.tool == neha::tool::WEB_FETCH
+                || approval.tool == neha::tool::WEB_FETCH
+                || neha_loop::tools::is_self_container(&call.tool))
         {
             return allow_for_approval(&approval, call, neha_loop::Dispatched::default());
         }

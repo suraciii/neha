@@ -1793,6 +1793,36 @@ pub(crate) mod management_pause {
     pub(crate) async fn after_record(_bot: Id) {}
 }
 
+/// Fails unless the Run may present a navigation-only action Card.
+///
+/// Primary Bots hold `present_action` through Space management; a non-Primary
+/// Bot in its owner's 1:1 attended Chat holds it through the `containers`
+/// group so it can open a solo Board or Group it created or hand the User a
+/// direct button when an action belongs to the UI or Primary Bot.
+fn check_present_action_authority(log: &RunLog<'_>) -> Result<(), ApiError> {
+    let state = log
+        .state()
+        .read()
+        .map_err(|_| ApiError::internal("state lock"))?;
+    if check_authority_state(&state, log).is_ok() {
+        return Ok(());
+    }
+    if super::runs::self_containers::self_containers_gate_refusal(
+        &state,
+        log.bot,
+        log.acting,
+        log.chat,
+        Some(log.run),
+    )
+    .is_none()
+    {
+        return Ok(());
+    }
+    Err(ApiError::forbidden(
+        "this Run cannot present an action Card",
+    ))
+}
+
 /// Fails unless the Run still manages the acting User's Space.
 fn check_authority(log: &RunLog<'_>) -> Result<(), ApiError> {
     let state = log
@@ -2014,7 +2044,7 @@ pub(crate) async fn present_action(
     action: Id,
     arguments: ActionCardInput,
 ) -> Result<Value, ApiError> {
-    check_authority(log)?;
+    check_present_action_authority(log)?;
     let input = arguments.normalized();
     input
         .validate()

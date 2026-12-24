@@ -16,24 +16,25 @@ use neha::vault::{VaultFieldSpec, VaultKind, VaultSchema, VaultTemplate, VaultVa
 use super::{
     APP_NAMES, ASK_USER, AUTOMATION_CREATE, AUTOMATION_DELETE, AUTOMATION_LIST, AUTOMATION_PAUSE,
     AUTOMATION_RUN, AUTOMATION_UPDATE, BOT_TEMPLATE_INSPECT, BOT_TEMPLATE_STAGE, BROWSER_NAMES,
-    CANVAS_EDIT, CANVAS_READ, CREDENTIAL_NAMES, Call, CanvasEditCall, DEFAULT_GROUP_MESSAGES,
-    DEFAULT_GROUP_THREADS, DELETE_CREDENTIAL, GROUP_READ, GROUP_SEARCH, GroupReadCall,
-    GroupSearchCall, HANDOFF_TO_BOT, HistoryAuthor, LIST_COMPUTERS, LIST_CREDENTIALS, LIST_FILES,
-    LOAD_TOOLS, ListedCredential, LoadToolsCall, MAX_BROWSER_ACTIONS, MAX_GROUP_CANVAS_BYTES,
-    MAX_GROUP_MATCHES, MAX_GROUP_MESSAGES, MAX_GROUP_THREADS, MAX_PROCESS_INPUT_BYTES,
-    MAX_PROCESS_LABEL_CHARS, MAX_PROCESS_WAIT_MS, MAX_PROCESS_WATCH_IDLE_SECS, MAX_WAIT_MS,
-    MIN_PROCESS_WATCH_IDLE_SECS, MemoryCall, NAMES, PROCESS_LIST, PROCESS_NAMES, PROCESS_READ,
-    PROCESS_START, PROCESS_STOP, PROCESS_WRITE, PlanCall, PlanEntry, PlanState, READ_FILE,
-    READ_HISTORY, RECORD_NAMES, REQUEST_CREDENTIAL, REQUEST_TAKEOVER, RUN_SKILL_SCRIPT,
-    ReadHistoryCall, SCREEN_ACT, SCREEN_NAMES, SCREENSHOT, SEARCH_HISTORY, SHELL, SKILL,
-    SKILL_SAVE, ScreenBatch, SearchHistoryCall, SkillSaveCall, SkillSaveScript, SpaceCall,
-    StandingWorkCall, TASK_CREATE, TASK_FAIL, TASK_LIST, TASK_PLAN, TASK_RELEASE, TRANSFER_FILE,
-    VaultCall, WRITE_FILE, action, automation_specs, bot_template_specs, granted_output,
-    is_automation, is_bot_template, is_builtin, is_computer, is_credential, is_load_tools,
-    is_memory, is_plan, is_present_action, is_present_card, is_question, is_screen, is_skill_save,
-    is_space_management, is_takeover, is_web, list_output, load_tools_spec, multi_computer_specs,
-    observes_screen, observes_screen_result, parse, parse_skill_save, plan_output,
-    present_action_spec, request_output, screen_specs, skill_save_spec, space_management_specs,
+    CANVAS_EDIT, CANVAS_READ, CREATE_BOARD, CREATE_GROUP, CREDENTIAL_NAMES, Call, CanvasEditCall,
+    DEFAULT_GROUP_MESSAGES, DEFAULT_GROUP_THREADS, DELETE_CREDENTIAL, GROUP_READ, GROUP_SEARCH,
+    GroupReadCall, GroupSearchCall, HANDOFF_TO_BOT, HistoryAuthor, LIST_COMPUTERS,
+    LIST_CREDENTIALS, LIST_FILES, LOAD_TOOLS, ListedCredential, LoadToolsCall, MAX_BROWSER_ACTIONS,
+    MAX_GROUP_CANVAS_BYTES, MAX_GROUP_MATCHES, MAX_GROUP_MESSAGES, MAX_GROUP_THREADS,
+    MAX_PROCESS_INPUT_BYTES, MAX_PROCESS_LABEL_CHARS, MAX_PROCESS_WAIT_MS,
+    MAX_PROCESS_WATCH_IDLE_SECS, MAX_WAIT_MS, MIN_PROCESS_WATCH_IDLE_SECS, MemoryCall, NAMES,
+    PROCESS_LIST, PROCESS_NAMES, PROCESS_READ, PROCESS_START, PROCESS_STOP, PROCESS_WRITE,
+    PlanCall, PlanEntry, PlanState, READ_FILE, READ_HISTORY, RECORD_NAMES, REQUEST_CREDENTIAL,
+    REQUEST_TAKEOVER, RUN_SKILL_SCRIPT, ReadHistoryCall, SCREEN_ACT, SCREEN_NAMES, SCREENSHOT,
+    SEARCH_HISTORY, SHELL, SKILL, SKILL_SAVE, ScreenBatch, SearchHistoryCall, SkillSaveCall,
+    SkillSaveScript, SpaceCall, StandingWorkCall, TASK_CREATE, TASK_FAIL, TASK_LIST, TASK_PLAN,
+    TASK_RELEASE, TRANSFER_FILE, VaultCall, WRITE_FILE, action, automation_specs,
+    bot_template_specs, granted_output, is_automation, is_bot_template, is_builtin, is_computer,
+    is_credential, is_load_tools, is_memory, is_plan, is_present_action, is_present_card,
+    is_question, is_screen, is_self_container, is_skill_save, is_space_management, is_takeover,
+    is_web, list_output, load_tools_spec, multi_computer_specs, observes_screen,
+    observes_screen_result, parse, parse_skill_save, plan_output, present_action_spec,
+    request_output, screen_specs, self_container_specs, skill_save_spec, space_management_specs,
     specs, takeover_spec, vault,
 };
 
@@ -50,6 +51,7 @@ fn every_builtin_name_is_a_declared_tool() {
     declared.extend(std::iter::once(present_action_spec()).map(|spec| spec.name));
     declared.extend(bot_template_specs().into_iter().map(|spec| spec.name));
     declared.extend(std::iter::once(skill_save_spec()).map(|spec| spec.name));
+    declared.extend(self_container_specs().into_iter().map(|spec| spec.name));
     declared.extend(super::document_specs().into_iter().map(|spec| spec.name));
     assert_eq!(declared, NAMES, "every built-in tool has a schema");
     // The Bot template tools are offered only to an eligible Run, never
@@ -127,6 +129,7 @@ fn only_computer_tools_take_a_lasting_rule() {
             is_present_card(name),
             is_bot_template(name),
             is_skill_save(name),
+            is_self_container(name),
             is_web(name),
             is_load_tools(name),
             matches!(
@@ -685,6 +688,53 @@ fn the_credential_tools_are_their_own_kind() {
     assert!(is_skill_save(SKILL_SAVE));
     assert!(!is_skill_save(SKILL));
     assert!(!is_skill_save(BOT_TEMPLATE_INSPECT));
+    assert!(is_self_container(CREATE_BOARD));
+    assert!(is_self_container(CREATE_GROUP));
+    assert!(!is_self_container("space_create_board"));
+
+    let board = parse(
+        CREATE_BOARD,
+        r##"{"name":" Neha Dev ","description":"Track tasks","canvas":"# Plan","tags":["rust","rust","ui"]}"##,
+    )
+    .expect("create_board parses");
+    assert_eq!(
+        board,
+        Call::Space(SpaceCall::SelfContainer(
+            super::SelfContainerCall::CreateBoard(super::SelfCreateBoardArguments {
+                name: "Neha Dev".to_owned(),
+                description: Some("Track tasks".to_owned()),
+                canvas: Some("# Plan".to_owned()),
+                tags: vec!["rust".to_owned(), "ui".to_owned()],
+            })
+        ))
+    );
+    let group = parse(
+        CREATE_GROUP,
+        r#"{"name":"neha-dev","description":"Dev threads"}"#,
+    )
+    .expect("create_group parses");
+    assert_eq!(
+        group,
+        Call::Space(SpaceCall::SelfContainer(
+            super::SelfContainerCall::CreateGroup(super::SelfCreateGroupArguments {
+                name: "neha-dev".to_owned(),
+                description: Some("Dev threads".to_owned()),
+            })
+        ))
+    );
+    for (tool, bad) in [
+        (CREATE_BOARD, r#"{"name":"  "}"#),
+        (CREATE_BOARD, r#"{"name":"X","public":true}"#),
+        (CREATE_BOARD, r#"{"name":"X","bots":[]}"#),
+        (CREATE_GROUP, r#"{"name":""}"#),
+        (CREATE_GROUP, r#"{"name":"X","users":[]}"#),
+        (CREATE_GROUP, r#"{"name":"X","public":true}"#),
+    ] {
+        assert!(
+            parse(tool, bad).is_err(),
+            "{tool} must reject invalid/cross-Space input: {bad}"
+        );
+    }
 }
 
 #[test]
@@ -1701,12 +1751,21 @@ fn task_plan_parses_whole_or_not_at_all_and_binds_its_call() {
 fn the_renamed_tools_have_no_old_aliases() {
     assert_eq!(
         NAMES.len(),
-        89,
+        91,
         "the built-in vocabulary plus space_list_members, space_create_invite, \
          present_action, present_card, library_search, task_plan, bot_template_inspect, \
-         space_update_computer, bot_template_stage, skill_save, and the three on-demand \
-         document tools leaves 89 built-in slots after delete_credential is retired"
+         space_update_computer, bot_template_stage, skill_save, create_board, create_group, \
+         and the three on-demand document tools leaves 91 built-in slots after \
+         delete_credential is retired"
     );
+    for name in super::SELF_CONTAINER_NAMES {
+        assert!(is_builtin(name), "{name} is a built-in tool");
+        assert!(is_self_container(name), "{name} is a self-container tool");
+        assert!(
+            !specs().iter().any(|spec| spec.name == name),
+            "{name} is loaded on demand through the containers group"
+        );
+    }
     let declared: Vec<_> = specs().into_iter().chain(automation_specs()).collect();
     for name in super::DOCUMENT_NAMES {
         assert!(is_builtin(name), "{name} is a built-in tool");
@@ -3300,16 +3359,31 @@ fn a_background_start_carries_its_ownership_hints_and_watch() {
     assert_eq!(watch_idle_secs, Some(30));
     assert_eq!(watch_max_secs, Some(900));
 
-    // A Run-bound start never notifies on exit and never carries a watch:
-    // both belong to a background session that outlives its Run.
+    // Omitting `background` while passing a background-only hook promotes the
+    // start to background rather than forcing a wasted retry.
     for arguments in [
         r#"{"command":"make","notify_on_exit":true}"#,
         r#"{"command":"make","watch_idle_secs":10}"#,
+    ] {
+        let Call::Process(neha::computer::ProcessCall::Start { background, .. }) =
+            parse(PROCESS_START, arguments).expect("background hook infers background=true")
+        else {
+            panic!("expected process_start");
+        };
+        assert!(background, "inferred background for {arguments}");
+    }
+
+    // Explicit `background: false` with background-only hooks, or
+    // `watch_max_secs` without `watch_idle_secs`, is still refused.
+    for arguments in [
+        r#"{"command":"make","background":false,"notify_on_exit":true}"#,
+        r#"{"command":"make","background":false,"watch_idle_secs":10}"#,
+        r#"{"command":"make","background":false,"watch_max_secs":600}"#,
         r#"{"command":"make","watch_max_secs":600}"#,
     ] {
         assert!(
             parse(PROCESS_START, arguments).is_err(),
-            "a Run-bound start refuses background-only arguments: {arguments}"
+            "a contradictory or incomplete start refuses background-only arguments: {arguments}"
         );
     }
 

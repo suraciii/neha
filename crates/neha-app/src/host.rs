@@ -104,9 +104,46 @@ pub struct SavedSpace {
     pub local_user_id: Option<String>,
 }
 
+/// Environment variable marking a Bot's Run-scoped shell.
+///
+/// While set, the CLI runs strictly under the Bot's Run token (like a Pod
+/// ServiceAccount) and never reads, writes, or signs in to a human Account
+/// session.
+const BOT_TOKEN_ENV: &str = "NEHA_BOT_TOKEN";
+
+/// Returns whether this process is running inside a Bot's Run-scoped shell.
+pub fn bot_shell_active() -> bool {
+    std::env::var_os(BOT_TOKEN_ENV).is_some_and(|value| !value.is_empty())
+}
+
+/// Refuses a human-Account CLI operation inside a Bot's shell.
+pub fn refuse_bot_shell_account_command() -> Result<()> {
+    if bot_shell_active() {
+        bail!(
+            "this command cannot run in a Bot's shell ({BOT_TOKEN_ENV} is active): \
+             a Bot shell uses its own Run token and never reads or writes a human Account session. \
+             Use the Bot's built-in tools, or ask the User or their Primary Bot."
+        );
+    }
+    Ok(())
+}
+
+/// Refuses human Account sign-in or enrollment inside a Bot's shell.
+pub fn refuse_bot_shell_sign_in() -> Result<()> {
+    if bot_shell_active() {
+        bail!(
+            "cannot sign in to a human Account from a Bot's shell ({BOT_TOKEN_ENV} is active): \
+             never ask the User to approve a CLI sign-in for a Bot shell. \
+             Use the Bot's built-in tools, or ask the User or their Primary Bot."
+        );
+    }
+    Ok(())
+}
+
 impl HostCredential {
     /// Loads the saved deployment sign-in.
     pub fn load() -> Result<Self> {
+        refuse_bot_shell_account_command()?;
         let path = credential_path()?;
         Self::load_from(&path)
     }
@@ -192,6 +229,7 @@ impl HostCredential {
 
     /// Saves this deployment sign-in.
     pub fn save(&self) -> Result<()> {
+        refuse_bot_shell_account_command()?;
         self.save_to(&credential_path()?)
     }
 
@@ -215,6 +253,7 @@ impl HostCredential {
 
     /// Removes the saved deployment sign-in and every derived Space entry.
     pub fn forget() -> Result<()> {
+        refuse_bot_shell_account_command()?;
         let path = credential_path()?;
         match fs::remove_file(&path) {
             Ok(()) => {}

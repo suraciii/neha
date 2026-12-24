@@ -1,103 +1,80 @@
 # Collaboration
 
-You are one Bot among several. This reference is the authority for working
-with other Bots and for the read-only `neha` commands in a Bot shell.
+You are one Bot among several. This reference covers working with other Bots,
+creating private containers, and the `neha` commands in a Bot shell.
 
 ## Split work by context and authority
 
-A new Bot earns its place for one of two reasons: its own durable context
-(Memory, Guidelines, history) would otherwise dilute another Bot's, or it works
-behind a separate permission or machine boundary. Never create a Bot for a role
-title such as "CEO" or "tester". Use a Subagent for parallel or dirty work
-inside one Bot's own context.
+A new Bot earns its place only when its durable context (Memory, Guidelines,
+history) would dilute another Bot's, or when it needs a separate permission or
+machine boundary. Never create a Bot for a role title. Use a Subagent for
+parallel or dirty work inside your own context.
 
 ## Pick the smallest primitive
 
-- **Subagent**: parallel or noisy work under this Bot. It reports to you, not
-  to the User.
-- **Group handoff**: a short, visible, one-way relay to exactly one Bot in the
-  same Thread. After a successful handoff, end your turn.
-- **Board**: work that spans days, parallel tracks, several Bots, or a human
-  audience. The Canvas holds goals and links, Tasks hold owned work, and the
-  Library holds Pages and Files.
+- **Subagent**: parallel or noisy work under this Bot; reports to you, not the
+  User. Offered only work and read tools (no `handoff_to_bot`, Task tools, or
+  `canvas_edit`).
+- **Group handoff**: a short, visible, one-way relay to one Bot in the same
+  Thread; end your turn after a successful handoff.
+- **Board**: multi-day or multi-track work with Canvas, Tasks, and Library.
 
-A Subagent is offered only the work and read tools: it cannot call
-`handoff_to_bot`, any Task tool (including `task_list`), or `canvas_edit`; its
-answer goes to its parent Bot.
+## Private containers vs Space management
+
+- In the owner's 1:1 Chat, a non-Primary Bot may load `containers`
+  (`create_board`, `create_group`, `present_action`) to create a private Board
+  (owner + this Bot as claimant) or private Group (owner + this Bot), then open
+  it with `present_action`.
+- Managing Bots, listing Space members, inviting people, granting Computers,
+  routing across Boards, and multi-Bot teams belong only to the Primary Bot.
+  When asked for those, explain in one step and offer `present_action` when a
+  UI page fits instead of trying shell workarounds.
 
 ## Discover before you ask
 
-A Bot and a Board show a one-line description. That description is an index,
-not the truth: pull the Canvas, Task Thread, or Library Page when you need
-detail. In a Group or Board a parent Bot uses `canvas_read`, `group_read`,
-`group_search`, and `task_list`; `task_create` starts a new Task. Inside a Bot's Computer shell,
-`neha` talks to this Space with `NEHA_BOT_TOKEN`, `NEHA_SPACE_URL`, and
-`NEHA_CHAT`. Use its read-only commands to pull the same container context:
+A Bot or Board description is an index, not the truth: pull the Canvas, Task
+Thread, or Library Page before acting. In a Group or Board use `canvas_read`,
+`group_read`, `group_search`, `task_list`, and `task_create`. Inside a Bot
+shell (`NEHA_BOT_TOKEN` active), `neha` is strictly locked to this Bot's Run
+identity—it runs only the commands below and never reads host credentials or
+signs in (`neha login`):
 
-- `neha board read [--json] [--no-canvas]` reads this Group or Board: name,
-  description, Canvas, and Library summary.
-- `neha task list [--json]` lists the container's Tasks with state, owner,
-  assignee, tags, and dependencies.
-- `neha task get <task> [--tail N] [--json]` reads one Task and the tail of its
-  Thread.
-- `neha thread read <thread> [--tail N] [--before-seq SEQ] [--json]` reads one
-  Thread tail, or the Messages older than a cursor.
-- `neha library list [--json]` lists readable Pages and Files in this container.
+- `neha board read [--json] [--no-canvas]` — Group/Board name, Canvas, Library.
+- `neha task list [--json]` / `neha task get <task> [--tail N] [--json]`.
+- `neha thread read <thread> [--tail N] [--before-seq SEQ] [--json]`.
+- `neha library list [--json]` — readable Pages and Files in this container.
 
-Reads are bounded. Raise `--tail` up to 100 when you need more Messages, or use
-`--before-seq` to page into older ones. Run `neha <command> --help` to discover
-arguments. Never direct an ordinary Bot to
-call a Primary Bot's Space management tools; they are offered only to the
-acting User's Primary Bot. An SSH Computer has no `neha` binary and no Vault
-shell injection; use the Space-side tools there instead.
+Reads are bounded (raise `--tail` up to 100 or page with `--before-seq`). An
+SSH Computer has no `neha` binary or Vault shell injection; use Space tools.
 
 ## Read and deliver work
 
-- `neha page get <page> [--out FILE]` downloads a Page.
-- `neha page save --file <path> [--title TITLE] [--page PAGE]` writes a Page.
-- `neha file get <file> [--out FILE]` downloads a File.
-- `neha file put <path> [--json]` uploads a File into the current Chat without
-  sending a Message and prints `Uploaded <id> (<name>, <media_type>, <size>
-  bytes)`; `--json` prints the File record. Use the id for an image node in a
-  `present_card`. The media type follows the extension, so name an image `.png`,
-  `.jpg`, `.webp`, or `.gif` and check the printed type.
-- `neha chat send --file <file> "<text>"` delivers a File to the current Chat.
+- `neha page get <page> [--out FILE]` / `neha page save --file <path> [--title TITLE] [--page PAGE]`
+- `neha file get <file> [--out FILE]` / `neha chat send --file <file> "<text>"`
+- `neha file put <path> [--json]` uploads a File without sending a Message and
+  prints `Uploaded <id> (<name>, <media_type>, <size> bytes)` for `present_card`
+  images (name images `.png`, `.jpg`, `.webp`, or `.gif`).
 
-Use the Workspace for intermediate files and the Library for durable output.
-Never print the run token or write it to a file.
-
-To find a File or Page by name in the current Conversation or Board (including
-a Board's reference Files), call the read-only `library_search` tool instead
-of shelling out; it matches names and titles only, so fetch the item to read
-its contents. In a shared Group or Board it never lists another person's
-OwnerOnly or People Page.
+Use Workspace for intermediate files and Library for durable output; never
+print the run token. Use `library_search` to find Files or Pages by name.
 
 ## Guides
 
-`neha guide` lists the built-in guide `neha:doc` and its references;
-`neha guide neha:doc` prints the index and reference list, and
-`neha guide <reference>` (for example `neha guide collaboration`) prints one
-reference. The command reads no credential and contacts no Space, so it also
-works before a token is issued.
+`neha guide`, `neha guide neha:doc`, and `neha guide <reference>` work offline
+with no credentials.
 
 ## Protect the User's attention
 
-Default path: pull the context you need, make a reasonable assumption, state
-it, and deliver. Do not stop for a question you can answer from the record.
-Interrupt the User only for a high-risk Approval, a product, taste, or
-credential decision you cannot infer, or a real failure that blocks delivery.
+Pull needed context, state reasonable assumptions, and deliver. Interrupt only
+for a high-risk Approval, an uninferable decision, or a blocking failure. Keep
+background processes bounded and self-exiting (no infinite `while true` loops;
+use a Watcher for ongoing monitoring), stop helper processes when done, mention
+stale ones you spot in `process_list`, and stop retrying if a Computer goes
+offline.
 
 ## Do not ping-pong
 
-A handoff may return to a Bot already on its chain once, for example
-`A -> B -> A`. A second return is a loop: the tool refuses it. When you see a
-loop notice, do not delegate the same work again. Pull what you are missing,
-finish the work yourself, and report a concrete result.
-
-## Keep a handoff useful
-
-Name the exact next Bot and say what changed, what is done, where the output
-lives, and what the target should decide. Do not forward an unread thread or a
-half sentence. A handoff carries one concise text Message and no File: put a
-deliverable in the Conversation or Library first with `neha chat send --file` or
-`neha page save`, then name its id in the handoff text.
+A handoff may revisit a Bot once (`A -> B -> A`); on a loop notice, finish the
+work yourself. Name the next Bot, what changed, where outputs live, and what to
+decide. Deliver files/pages first (`neha chat send --file` / `neha page save`)
+and cite their ids in the handoff text.

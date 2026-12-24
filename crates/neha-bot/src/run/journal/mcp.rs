@@ -75,6 +75,15 @@ pub const TEMPLATE_GROUP: &str = "template";
 /// `load_tools` call.
 const TEMPLATE_GROUP_SUMMARY: &str = "Read a Bot's shareable setup and stage a template draft (`bot_template_inspect`, `bot_template_stage`)";
 
+/// The name of the built-in solo container creation group for non-Primary Bots.
+pub const CONTAINERS_GROUP: &str = "containers";
+
+/// The single summary line that stands for the built-in `containers` group.
+///
+/// All three tools are named so a non-Primary Bot in an owner's 1:1 Chat loads
+/// exactly the schema it needs in one `load_tools` call.
+const CONTAINERS_GROUP_SUMMARY: &str = "Create a private Board or private Group with this Bot and open it with an action Card (`create_board`, `create_group`, `present_action`)";
+
 /// The most tools one `load_tools` call loads.
 pub const LOAD_MAX_PER_CALL: usize = 16;
 
@@ -623,6 +632,23 @@ impl McpCatalog {
         self
     }
 
+    /// Adds the built-in `containers` group to the catalog.
+    ///
+    /// The caller decides whether the Run is an eligible owner 1:1 Chat with a
+    /// non-Primary Bot on an attended Run; a Primary Bot already holds the
+    /// full `neha` group, and a Subagent, an unattended Run, a Group or Board,
+    /// and a non-owner never get this group.
+    pub fn with_containers_group(mut self) -> Self {
+        let mut specs = neha_loop::tools::self_container_specs();
+        specs.push(neha_loop::tools::present_action_spec());
+        self.set_group(BuiltinGroup {
+            name: CONTAINERS_GROUP,
+            summary: CONTAINERS_GROUP_SUMMARY,
+            specs,
+        });
+        self
+    }
+
     /// Replaces one built-in group in place, keeping the group order stable.
     fn set_group(&mut self, group: BuiltinGroup) {
         self.groups.retain(|known| known.name != group.name);
@@ -687,6 +713,14 @@ impl McpCatalog {
         self.groups.retain(|group| group.name != TEMPLATE_GROUP);
     }
 
+    /// Removes the built-in `containers` group from the catalog.
+    ///
+    /// A Subagent, an unattended Run, a Group or Board, and a non-owner never
+    /// create Boards or Groups or present action Cards.
+    pub fn remove_containers_group(&mut self) {
+        self.groups.retain(|group| group.name != CONTAINERS_GROUP);
+    }
+
     /// Whether the catalog carries any built-in group.
     pub fn has_builtin(&self) -> bool {
         !self.groups.is_empty()
@@ -712,6 +746,13 @@ impl McpCatalog {
     /// Whether the catalog carries the built-in `template` group.
     pub fn has_template_group(&self) -> bool {
         self.groups.iter().any(|group| group.name == TEMPLATE_GROUP)
+    }
+
+    /// Whether the catalog carries the built-in `containers` group.
+    pub fn has_containers_group(&self) -> bool {
+        self.groups
+            .iter()
+            .any(|group| group.name == CONTAINERS_GROUP)
     }
 
     /// Whether the Run needs the `load_tools` loader for this catalog.
@@ -1224,6 +1265,9 @@ impl McpCatalog {
             groups.push(
                 "for the built-in `template` group: \"template\", \"shareable\", or \"stage\"",
             );
+        }
+        if self.has_containers_group() {
+            groups.push("for the built-in `containers` group: \"board\", \"group\", or \"action\"");
         }
         let narrowing = if groups.is_empty() {
             "more specific terms".to_owned()
