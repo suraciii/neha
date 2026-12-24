@@ -116,25 +116,43 @@ function pairingServer() {
 /** A private configuration directory with named Workspaces beside it. */
 function home(t, prefix, workspaces = []) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const cleanups = [];
+  // node:test runs t.after callbacks in FIFO order, so collect child/server
+  // teardowns and run them in LIFO order before removing `root`.
+  t.after(async () => {
+    try {
+      for (let index = cleanups.length - 1; index >= 0; index -= 1) {
+        await cleanups[index]();
+      }
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    }
+  });
   const config = path.join(root, "config");
   fs.mkdirSync(config, { recursive: true });
   const workspace = Object.fromEntries(workspaces.map((name) => [name, path.join(root, name)]));
   for (const directory of Object.values(workspace)) fs.mkdirSync(directory, { recursive: true });
-  return { config, file: path.join(config, "computer.json"), workspace };
+  return {
+    config,
+    file: path.join(config, "computer.json"),
+    workspace,
+    onCleanup(fn) {
+      cleanups.push(fn);
+    },
+  };
 }
 
 test("a desktop write and a concurrent Rust pair keep both records", {
   skip: !AVAILABLE,
 }, async (t) => {
-  const { config, workspace } = home(t, "neha-pairing-cli-", ["a", "b", "c"]);
+  const { config, workspace, onCleanup } = home(t, "neha-pairing-cli-", ["a", "b", "c"]);
   await applyPairing(BINARY, config, record(ACME, workspace.a));
 
   const space = pairingServer();
   await new Promise((resolve) => space.server.listen(0, "127.0.0.1", resolve));
-  t.after(() => {
+  onCleanup(async () => {
     space.server.closeAllConnections?.();
-    space.server.close();
+    await new Promise((resolve) => space.server.close(() => resolve()));
   });
   const port = space.server.address().port;
   const pair = spawn(
@@ -158,8 +176,9 @@ test("a desktop write and a concurrent Rust pair keep both records", {
   pair.stdout.resume();
   pair.stderr.resume();
   const pairClosed = new Promise((resolve) => pair.once("close", resolve));
-  t.after(() => {
+  onCleanup(async () => {
     if (pair.exitCode === null && pair.signalCode === null) pair.kill("SIGKILL");
+    await pairClosed;
   });
   await Promise.race([
     space.started,
@@ -220,12 +239,12 @@ test("a rollback keeps the sibling a drifted origin would have named", {
 test("a CLI pair that replaced A's record survives A's rollback", {
   skip: !AVAILABLE,
 }, async (t) => {
-  const { config, file, workspace } = home(t, "neha-pairing-concurrent-", ["a", "b"]);
+  const { config, file, workspace, onCleanup } = home(t, "neha-pairing-concurrent-", ["a", "b"]);
   const space = pairingServer();
   await new Promise((resolve) => space.server.listen(0, "127.0.0.1", resolve));
-  t.after(() => {
+  onCleanup(async () => {
     space.server.closeAllConnections?.();
-    space.server.close();
+    await new Promise((resolve) => space.server.close(() => resolve()));
   });
   const port = space.server.address().port;
   const key = `http://127.0.0.1:${port}`;
@@ -246,8 +265,9 @@ test("a CLI pair that replaced A's record survives A's rollback", {
   pair.stdout.resume();
   pair.stderr.resume();
   const pairClosed = new Promise((resolve) => pair.once("close", resolve));
-  t.after(() => {
+  onCleanup(async () => {
     if (pair.exitCode === null && pair.signalCode === null) pair.kill("SIGKILL");
+    await pairClosed;
   });
   await space.started;
   space.approve();

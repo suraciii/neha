@@ -86,9 +86,6 @@ const STOP_SOCKET_CLOSE_GRACE: Duration = Duration::from_secs(10);
 /// A fenced Pod has no graceful `1012` handshake to finish and must clear a
 /// multi-Space deployment inside its fatal unload budget; the short bound keeps
 /// several wedged peers from consuming that budget.
-#[cfg(any(test, feature = "test-support"))]
-const FENCED_SOCKET_CLOSE_GRACE: Duration = Duration::from_millis(250);
-#[cfg(not(any(test, feature = "test-support")))]
 const FENCED_SOCKET_CLOSE_GRACE: Duration = Duration::from_secs(2);
 
 #[cfg(any(test, feature = "test-support"))]

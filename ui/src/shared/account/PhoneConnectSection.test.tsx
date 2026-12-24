@@ -599,7 +599,9 @@ describe("PhoneConnectSection", () => {
     flush(() =>
       fireEvent.click(screen.getByRole("button", { name: "Open Remote Access settings" })),
     );
-    await waitFor(() => expect(openRemoteAccess).toHaveBeenCalledOnce());
+    await vi.advanceTimersByTimeAsync(0);
+    flush();
+    expect(openRemoteAccess).toHaveBeenCalledOnce();
     cleanup();
 
     // A browser or an older shell gets the same note without a dead button.

@@ -324,11 +324,10 @@ describe("the WeChat channel section", () => {
       // The new code takes the old one's place in the same dialog.
       refreshed.resolve({ auth_id: "a2", qrcode_content: "weixin://qr/a2", expires_in: 300 });
       await vi.advanceTimersByTimeAsync(0);
-      await waitFor(() =>
-        expect(
-          within(document.body).getByRole("button", { name: "Save QR code image" }),
-        ).toBeTruthy(),
-      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(
+        within(document.body).getByRole("button", { name: "Save QR code image" }),
+      ).toBeTruthy();
       expect(document.body.textContent).not.toContain(
         "The QR code expired. Refresh it to try again.",
       );

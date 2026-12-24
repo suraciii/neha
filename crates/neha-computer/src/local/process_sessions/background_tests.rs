@@ -390,34 +390,83 @@ async fn a_watch_waits_for_activity_before_it_can_fire_idle() {
 
 #[tokio::test]
 async fn a_watch_extends_while_output_continues_and_fires_once() {
-    let (_directory, runtime) = workspace();
+    let (directory, runtime) = workspace();
+    let gate = directory.path().join("go");
+    let command = format!(
+        "printf 'one\\n'; while [ ! -f '{}' ]; do sleep 0.01; done; printf 'two\\n'; sleep 30",
+        gate.display()
+    );
     let manager = ProcessManager::new();
     let started = manager
-        .start_now(
-            &runtime,
-            background(
-                "bot-1",
-                "run-1",
-                "owner-1",
-                "printf 'one\\n'; sleep 0.15; printf 'two\\n'; sleep 30",
-            ),
-        )
+        .start_now(&runtime, background("bot-1", "run-1", "owner-1", &command))
         .await
         .expect("the session starts");
-    let session = internals(
-        &manager,
-        SessionOwner::Background {
-            bot: "bot-1",
-            owner_key: "owner-1",
-        },
-        &started.session,
-    );
+    let owner = SessionOwner::Background {
+        bot: "bot-1",
+        owner_key: "owner-1",
+    };
+    // Wait until the initial baseline output is recorded before arming, so the
+    // watch's baseline marker includes "one" and only the gated "two" counts as
+    // post-arm activity.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let reply = manager
+            .read(
+                owner,
+                &started.session,
+                Cursors::default(),
+                Duration::ZERO,
+                false,
+                View::Stream,
+                None,
+            )
+            .await
+            .expect("the session is readable");
+        if reply.stdout.text.contains("one") {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the session never emitted its initial output: {:?}",
+            reply.stdout.text
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let session = internals(&manager, owner, &started.session);
     session
         .arm_watch(Duration::from_secs(5), Duration::from_secs(60))
         .expect("the watch arms");
-    // Wait for the session's later output, so the next check sees a change.
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    let changed = tokio::time::Instant::now();
+    // Release the session's later output only after the watch is armed, and
+    // wait until the output is actually recorded before starting the idle clock.
+    std::fs::write(&gate, b"go").expect("the output gate file");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let reply = manager
+            .read(
+                owner,
+                &started.session,
+                Cursors::default(),
+                Duration::ZERO,
+                false,
+                View::Stream,
+                None,
+            )
+            .await
+            .expect("the session is readable");
+        if reply.stdout.text.contains("two") {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the session never emitted its post-arm output: {:?}",
+            reply.stdout.text
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // Advance past the marker-debounce window so `service_watch` samples the
+    // new output even if the supervisor checked immediately after `arm_watch`.
+    let changed =
+        tokio::time::Instant::now() + super::WATCH_MARKER_INTERVAL + Duration::from_millis(50);
     assert!(
         session.service_watch(changed).is_none(),
         "the change only starts the idle clock"
@@ -551,20 +600,23 @@ async fn a_quick_exit_inside_the_start_answer_is_not_sent_again() {
 
 #[tokio::test]
 async fn a_natural_exit_publishes_one_event_with_its_code() {
-    let (_directory, runtime) = workspace();
+    let (directory, runtime) = workspace();
+    let gate = directory.path().join("go");
+    let command = format!(
+        "while [ ! -f '{}' ]; do sleep 0.01; done; exit 3",
+        gate.display()
+    );
     let manager = ProcessManager::new();
     let mut events = manager.attach_events();
     let started = manager
-        .start_now(
-            &runtime,
-            background("bot-1", "run-1", "owner-1", "sleep 0.2; exit 3"),
-        )
+        .start_now(&runtime, background("bot-1", "run-1", "owner-1", &command))
         .await
         .expect("the session starts");
     assert!(
         !started.exited,
         "the session is still running when the start answers"
     );
+    std::fs::write(&gate, b"go").expect("the exit gate file");
     let ended = loop {
         let event = tokio::time::timeout(Duration::from_secs(10), events.recv())
             .await
@@ -1205,7 +1257,12 @@ async fn a_quick_exit_start_keeps_its_watch_out_of_the_answer() {
 /// Space cannot act on a session id it has not been told.
 #[tokio::test]
 async fn no_event_overtakes_the_start_answer() {
-    let (_directory, runtime) = workspace();
+    let (directory, runtime) = workspace();
+    let gate = directory.path().join("go");
+    let command = format!(
+        "printf 'bye\\n'; while [ ! -f '{}' ]; do sleep 0.01; done; exit 4",
+        gate.display()
+    );
     let manager = ProcessManager::new();
     let mut events = manager.attach_events();
     let mut ticket = manager
@@ -1215,16 +1272,12 @@ async fn no_event_overtakes_the_start_answer() {
         .start(
             &mut ticket,
             &runtime,
-            background(
-                "bot-1",
-                "run-1",
-                "owner-1",
-                "printf 'bye\\n'; sleep 0.05; exit 4",
-            ),
+            background("bot-1", "run-1", "owner-1", &command),
         )
         .await
         .expect("the start commits");
     assert!(!reply.exited, "the process is still running as it answers");
+    std::fs::write(&gate, b"go").expect("the exit gate file");
     // The process ends while the start still owes its answer.
     wait_for_background_exit(&manager, &reply.session).await;
     assert!(

@@ -105,7 +105,7 @@ pub async fn insert_background_process(
     row: &BackgroundProcessRow,
 ) -> Result<(), StoreError> {
     #[cfg(any(test, feature = "test-support"))]
-    if super::take_refuse_background_insert_for_test() {
+    if super::take_refuse_background_insert_for_test(row.computer_id, &row.session_id) {
         return Err(StoreError::Corrupt(
             "a test refused this background row".to_owned(),
         ));

@@ -2175,8 +2175,10 @@ pub mod test_support {
     }
 
     /// Shortens how long a voice conversation's tool must run before the
-    /// listener hears the Bot is working; `Duration::ZERO` restores it.
-    pub fn set_voice_working_delay_for_test(delay: std::time::Duration) {
+    /// listener hears the Bot is working; dropping the returned guard restores it.
+    pub fn set_voice_working_delay_for_test(
+        delay: std::time::Duration,
+    ) -> super::voice_session::WorkingDelayGuard {
         super::voice_session::set_working_delay_for_test(delay)
     }
 
@@ -2187,9 +2189,11 @@ pub mod test_support {
     }
 
     /// Holds one Chat's voice Run events before local application so a test
-    /// can put projected state ahead of the event queue; `None` releases.
-    pub fn hold_voice_record_events_for_test(chat: Option<neha::id::Id>) {
-        super::voice_session::set_record_events_hold_for_test(chat)
+    /// can put projected state ahead of the event queue; dropping the guard releases it.
+    pub fn hold_voice_record_events_for_test(
+        chat: neha::id::Id,
+    ) -> super::voice_session::RecordEventsHoldGuard {
+        super::voice_session::hold_record_events_for_test(chat)
     }
 
     /// The number of voice Run events currently held by the test hook.

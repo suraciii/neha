@@ -1602,7 +1602,8 @@ async fn an_unrecordable_background_start_is_stopped_and_fails() {
         note: None,
         conversation: None,
     };
-    neha_record_sql::store::refuse_next_background_insert_for_test();
+    let _refuse_insert =
+        neha_record_sql::store::refuse_next_background_insert_for_test(computer, &reply.session);
     let failed = runtime
         .record_background_start(RecordBackgroundStart {
             computer,

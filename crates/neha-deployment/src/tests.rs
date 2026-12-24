@@ -2996,8 +2996,11 @@ async fn a_shutdown_finishes_an_in_flight_http_request() {
         .strip_prefix("http://")
         .expect("the fixture serves HTTP")
         .to_owned();
-    // A request whose body is still on its way holds the handler: the JSON
-    // extractor waits for the whole body before the handler runs.
+    // A request whose body is still on its way holds the handler: with
+    // `Expect: 100-continue`, Hyper writes `100 Continue` only after the
+    // listener accepted the connection and the JSON extractor began polling
+    // the request body, proving the request is genuinely in flight before
+    // shutdown starts.
     let body = r#"{"email":"owner@example.com","password":"wrong horse"}"#;
     let mut stream = tokio::net::TcpStream::connect(&address)
         .await
@@ -3005,6 +3008,7 @@ async fn a_shutdown_finishes_an_in_flight_http_request() {
     let headers = format!(
         "POST /api/host/login HTTP/1.1\r\nHost: {DOMAIN}\r\n\
          Content-Type: application/json\r\nContent-Length: {}\r\n\
+         Expect: 100-continue\r\n\
          Connection: close\r\n\r\n",
         body.len()
     );
@@ -3012,7 +3016,22 @@ async fn a_shutdown_finishes_an_in_flight_http_request() {
         .write_all(headers.as_bytes())
         .await
         .expect("the request headers");
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    let mut interim = Vec::new();
+    let mut byte = [0_u8; 1];
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !interim.ends_with(b"\r\n\r\n") {
+            let n = stream.read(&mut byte).await.expect("100 Continue read");
+            assert!(n > 0, "the server closed before sending 100 Continue");
+            interim.push(byte[0]);
+        }
+    })
+    .await
+    .expect("100 Continue proves the handler accepted the request");
+    assert!(
+        interim.starts_with(b"HTTP/1.1 100"),
+        "expected HTTP/1.1 100 Continue, got: {}",
+        String::from_utf8_lossy(&interim)
+    );
 
     let shutdown = tokio::spawn(async move { _running.shutdown().await });
     tokio::time::sleep(Duration::from_millis(200)).await;

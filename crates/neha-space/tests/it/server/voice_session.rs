@@ -1557,7 +1557,8 @@ async fn a_queued_approval_event_does_not_race_the_transcript() {
     )
     .await;
     let (mut voice, _) = open_voice(&running, &local.token, local.chat).await;
-    neha_space::test_support::server::hold_voice_record_events_for_test(Some(local.chat));
+    let hold_record_events =
+        neha_space::test_support::server::hold_voice_record_events_for_test(local.chat);
 
     // A second real Run asks for an Approval while its record events are
     // still held out of the voice loop.
@@ -1594,7 +1595,7 @@ async fn a_queued_approval_event_does_not_race_the_transcript() {
     assert_eq!(user_messages(&messages).len(), 1, "{messages:?}");
     assert_eq!(approvals_in(&mut local.socket, None).await.len(), 1);
 
-    neha_space::test_support::server::hold_voice_record_events_for_test(None);
+    drop(hold_record_events);
     let deadline = wait_deadline();
     while neha_space::test_support::server::held_voice_record_events_for_test() > 0 {
         assert!(
@@ -1828,7 +1829,9 @@ async fn a_tool_that_runs_long_is_announced_as_working() {
         ],
     )
     .await;
-    neha_space::test_support::server::set_voice_working_delay_for_test(Duration::from_millis(50));
+    let _working_delay = neha_space::test_support::server::set_voice_working_delay_for_test(
+        Duration::from_millis(50),
+    );
     let (mut voice, _) = open_voice(&running, &local.token, local.chat).await;
 
     voice.say(600).await;
@@ -1863,7 +1866,7 @@ async fn a_tool_that_runs_long_is_announced_as_working() {
     let (speaking, _) = voice.until("speaking").await;
     assert_eq!(speaking["text"], json!("Finished the shell work."));
     voice.until("done").await;
-    neha_space::test_support::server::set_voice_working_delay_for_test(Duration::ZERO);
+    drop(_working_delay);
 
     voice.close().await;
     shutdown_local(running, local).await;

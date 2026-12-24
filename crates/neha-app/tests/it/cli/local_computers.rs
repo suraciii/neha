@@ -2,6 +2,28 @@
 
 use super::*;
 
+/// Rewrites every saved Space URL in a pairing file to `new_url` so a test can
+/// restart a Space or substitute a local WebSocket fixture on an ephemeral port
+/// without racing to rebind an old port.
+fn repoint_computer_space_url(config_path: &Path, new_url: &str) {
+    let mut saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(config_path).expect("the saved pairing"))
+            .expect("the pairing JSON");
+    if let Some(spaces) = saved
+        .get_mut("spaces")
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        for space in spaces {
+            space["space_url"] = serde_json::json!(new_url);
+        }
+    }
+    std::fs::write(
+        config_path,
+        serde_json::to_vec_pretty(&saved).expect("the pairing JSON"),
+    )
+    .expect("write repointed pairing");
+}
+
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn local_capture_reads_the_virtual_display_and_stops_when_it_goes_dark() {
@@ -919,24 +941,28 @@ async fn a_bot_moves_to_another_local_computer() {
     assert!(read.contains("Bot: I am on B."), "{read}");
 
     // Restarting the Space replays the move: the Bot is still on B, and the
-    // next Message still runs there.
-    let port = space_port(&url);
+    // next Message still runs there. Use a fresh ephemeral port and repoint the
+    // saved pairing URLs so parallel tests never race to rebind the old port.
+    let mut a = a;
+    let mut b = b;
+    a.daemon.kill();
+    b.daemon.kill();
     drop(server);
-    let (server, new_url, _) = serve_on(&home, port);
-    assert_eq!(
-        super::space_port(&new_url),
-        super::space_port(&url),
-        "the Space restarts on the port its Computers saved"
-    );
+    let (server, new_url, _) = serve(&home);
     std::fs::remove_file(&credential).unwrap();
     // The loopback listener redirects the sign-in to the canonical Local
     // origin; sign in there so the POST never meets that redirect.
     let restart_url = super::canonical_local_origin(&home, &new_url);
+    repoint_computer_space_url(&a.machine.config_path(), &restart_url);
+    repoint_computer_space_url(&b.machine.config_path(), &restart_url);
+    a.daemon = ComputerDaemon::spawn(&a.machine, &credential, &["computer", "run"]);
+    b.daemon = ComputerDaemon::spawn(&b.machine, &credential, &["computer", "run"]);
     run(
         &home,
         &credential,
         &["login", "--name", "Ada", "--server", &restart_url],
     );
+    wait_for_computer_online(&home, &credential, &a.computer);
     wait_for_computer_online(&home, &credential, &b.computer);
     let shown = run(&home, &credential, &["bot", "show", &bot]);
     assert!(
@@ -1168,9 +1194,13 @@ printf '{"version":"2.7","ok":true,"command":"%s","data":%s}\n' "$command" "$dat
                 "Paired Computer ",
             ));
             let driver = SlowDriver::install(&machine.computer_home);
-            let port = space_port(&url);
             drop(server);
-            let listener = TcpListener::bind(("127.0.0.1", port)).await.unwrap();
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let listener_port = listener.local_addr().unwrap().port();
+            repoint_computer_space_url(
+                &machine.config_path(),
+                &canonical_local_origin(&home, &format!("http://127.0.0.1:{listener_port}")),
+            );
             let daemon = ComputerDaemon::spawn(&machine, &credential, &["computer", "run"]);
             let mut socket = tokio::time::timeout(Duration::from_secs(10), async {
                 let (stream, _) = listener.accept().await.unwrap();

@@ -27,6 +27,7 @@ afterEach(() => {
   resetTooltipModality();
   cleanup();
   setTheme("light");
+  Reflect.deleteProperty(navigator, "clipboard");
 });
 
 function view(text: string) {
@@ -386,8 +387,10 @@ echo hi
     const screen = view(
       "```mermaid\ngantt\n  title Roadmap\n  section A\n  Task :a1, 2026-01-01, 5d\n```",
     );
-    // Give the lazy renderer a tick to settle and confirm fallback stays a code block.
-    await new Promise((resolve) => setTimeout(resolve, 60));
+    // Drain reactive effects and microtasks to confirm fallback stays a code block.
+    flush();
+    await Promise.resolve();
+    await Promise.resolve();
     expect(screen.container.querySelector(".md-visual")).toBeNull();
     expect(screen.container.querySelector(".md-code")?.textContent).toContain("title Roadmap");
   });

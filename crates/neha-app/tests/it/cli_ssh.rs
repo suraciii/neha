@@ -243,16 +243,16 @@ fn an_added_ssh_computer_signs_in_with_its_key_and_lists_ready() {
 fn an_ssh_computer_survives_a_space_restart() {
     let mut fixture = Fixture::open();
     let id = fixture.add("Build Box");
-    let port: u16 = fixture
-        .url
-        .rsplit(':')
-        .next()
-        .and_then(|port| port.parse().ok())
-        .expect("the Space URL names its port");
-    // Restart the Space on the same origin so the CLI's saved credential still
-    // reaches it; `SpaceProcess::drop` kills and reaps the child synchronously.
+    // Restart the Space on a freshly bound ephemeral port and repoint the
+    // saved credential so parallel tests never race to rebind the old port.
     drop(fixture._space.take());
-    fixture._space = Some(cli::serve_on(&fixture.home, port).0);
+    let (space, restarted_url, _) = cli::serve(&fixture.home);
+    fixture.url = restarted_url.clone();
+    cli::repoint_credential_origin(
+        &fixture.credential,
+        &cli::canonical_local_origin(&fixture.home, &restarted_url),
+    );
+    fixture._space = Some(space);
     let probe = fixture.run(&["computer", "ssh", "probe", "--computer", &id]);
     assert!(probe.contains("Authentication: ok"), "{probe}");
     assert!(
