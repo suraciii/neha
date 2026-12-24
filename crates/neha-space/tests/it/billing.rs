@@ -467,6 +467,7 @@ mod tests {
             model_name: "hosted-pro",
             model_priced: true,
             acting_user: user_id,
+            skip_when_low_budget: false,
             now,
         })
         .await
@@ -491,6 +492,7 @@ mod tests {
             model_name: "hosted-pro",
             model_priced: true,
             acting_user: user_id,
+            skip_when_low_budget: false,
             now,
         })
         .await
@@ -605,6 +607,7 @@ mod tests {
             model_name: "hosted-pro",
             model_priced: true,
             acting_user: owner,
+            skip_when_low_budget: false,
             now,
         })
         .await
@@ -723,6 +726,7 @@ mod tests {
             model_name: "priced-model",
             model_priced: true,
             acting_user: user_id,
+            skip_when_low_budget: false,
             now,
         };
 
@@ -778,6 +782,7 @@ mod tests {
             model_name: "hosted-pro",
             model_priced: true,
             acting_user: uid,
+            skip_when_low_budget: false,
             now,
         };
         let dep_guard1 = check_and_reserve_quota(dep_ctx(Id::new()), 200_000)
@@ -794,6 +799,213 @@ mod tests {
         ));
         drop(dep_guard1);
         assert_eq!(reservations.deployment_snapshot(), (0, 0));
+    }
+
+    #[tokio::test]
+    async fn a_skippable_call_yields_only_inside_the_last_fifth_of_its_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::open(dir.path()).unwrap();
+        let store = Arc::new(neha_record_sql::store::Store::open(&home).await.unwrap());
+        let user_id = Id::new();
+        let now = Timestamp::now();
+        const LIMIT: u64 = 20_000_000;
+
+        let month = now.utc_month_key();
+        let spend_row = |cost_micro_usd| UsageRecordRow {
+            id: Id::new(),
+            idempotency_key: format!("seed:{}", Id::new()),
+            created_at: now.as_microseconds(),
+            month_key: month.clone(),
+            day_key: now.date(),
+            acting_user_id: user_id,
+            bot_id: None,
+            bot_name: None,
+            run_id: None,
+            call_kind: UsageCallKind::Chat,
+            provider_scope: ProviderScope::Space,
+            provider_id: Id::new(),
+            provider_name: "Space".to_owned(),
+            model_name: "custom-llm".to_owned(),
+            usage: Usage::default(),
+            cost_micro_usd,
+            cache_savings_micro_usd: 0,
+            pricing_status: PricingStatus::Priced,
+            deployment_synced: true,
+        };
+        let check = |skip_when_low_budget| {
+            let store = Arc::clone(&store);
+            async move {
+                check_quota_allowed(QuotaCheckContext {
+                    store: store.as_ref(),
+                    delegated_models: None,
+                    space_id: None,
+                    reservations: None,
+                    worker_runtime: None,
+                    scope: ProviderScope::Space,
+                    model_name: "custom-llm",
+                    model_priced: true,
+                    acting_user: user_id,
+                    skip_when_low_budget,
+                    now,
+                })
+                .await
+            }
+        };
+
+        // No limit at all: a skippable call runs, because there is no budget to
+        // fall below.
+        assert!(check(true).await.is_ok(), "an unlimited month never skips");
+
+        store
+            .set_quota_policy(&StoredQuotaPolicy {
+                default_monthly_limit_micro_usd: Some(LIMIT),
+                ..StoredQuotaPolicy::default()
+            })
+            .await
+            .unwrap();
+        store.record_usage(&spend_row(LIMIT / 5 + 1)).await.unwrap();
+        // Four fifths and change remaining: a full-budget answer.
+        assert!(
+            check(true).await.is_ok(),
+            "a call well above the last fifth must run"
+        );
+
+        // Spend down to exactly a fifth remaining. The line is "less than a
+        // fifth", so this call still runs and the next micro-USD crosses it.
+        store
+            .record_usage(&spend_row(LIMIT - LIMIT / 5 - (LIMIT / 5 + 1)))
+            .await
+            .unwrap();
+        assert_eq!(
+            store
+                .member_month_space_spend(user_id, &month)
+                .await
+                .unwrap(),
+            LIMIT - LIMIT / 5,
+            "the fixture landed exactly a fifth below the limit"
+        );
+        assert!(
+            check(true).await.is_ok(),
+            "exactly a fifth remaining is not yet low"
+        );
+        store.record_usage(&spend_row(1)).await.unwrap();
+        assert_eq!(
+            check(true).await.unwrap_err(),
+            QuotaRefusal::LowBudgetSkipped,
+            "a skippable call yields below a fifth"
+        );
+        // A User-visible call keeps spending the last fifth: only the calls
+        // that opted in yield.
+        assert!(
+            check(false).await.is_ok(),
+            "a User-visible call still runs on the last fifth"
+        );
+
+        // Fully spent: the skippable call still yields quietly, while the loud
+        // refusal stays available to every other call.
+        store.record_usage(&spend_row(LIMIT / 5)).await.unwrap();
+        assert_eq!(
+            check(true).await.unwrap_err(),
+            QuotaRefusal::LowBudgetSkipped
+        );
+        assert!(matches!(
+            check(false).await.unwrap_err(),
+            QuotaRefusal::MemberLimitExceeded { .. }
+        ));
+
+        // An Unlimited override has no limit to fall below.
+        store
+            .set_member_quota(&StoredMemberQuota {
+                user_id,
+                mode: MemberQuotaMode::Unlimited,
+                monthly_limit_micro_usd: None,
+                updated_at: now.as_microseconds(),
+                updated_by: user_id,
+            })
+            .await
+            .unwrap();
+        assert!(
+            check(true).await.is_ok(),
+            "an Unlimited Member never skips a call"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_skippable_call_yields_below_a_fifth_of_deployment_credit_but_never_a_personal_model()
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::open(dir.path()).unwrap();
+        let store = Arc::new(neha_record_sql::store::Store::open(&home).await.unwrap());
+        let space_id = Id::new();
+        let user_id = Id::new();
+        let now = Timestamp::now();
+        const GRANTED: u64 = 10_000_000;
+
+        let stub = Arc::new(StubDelegatedModels {
+            credit: Mutex::new(Ok(Some(app_credit(GRANTED, GRANTED - 1_999_999)))),
+            credit_after_compute_debit: Mutex::new(None),
+            compute_policy: Mutex::new(ComputePolicy::free()),
+            debit_ok: Mutex::new(true),
+            catalog: Mutex::new(neha_space::seam::DeploymentModelCatalog::default()),
+            recorded_debits: Mutex::new(Vec::new()),
+            recorded_compute_debits: Mutex::new(Vec::new()),
+        });
+        let delegated: Arc<dyn DelegatedModels> = stub.clone();
+        let check = |scope, skip_when_low_budget| {
+            let delegated = Arc::clone(&delegated);
+            let store = Arc::clone(&store);
+            async move {
+                check_quota_allowed(QuotaCheckContext {
+                    store: store.as_ref(),
+                    delegated_models: Some(&delegated),
+                    space_id: Some(space_id),
+                    reservations: None,
+                    worker_runtime: None,
+                    scope,
+                    model_name: "hosted-pro",
+                    model_priced: true,
+                    acting_user: user_id,
+                    skip_when_low_budget,
+                    now,
+                })
+                .await
+            }
+        };
+
+        // 19.99999% of the Deployment credit remains: a skippable call yields,
+        // and a User-visible call is still admitted on that same balance.
+        assert_eq!(
+            check(ProviderScope::Deployment, true).await.unwrap_err(),
+            QuotaRefusal::LowBudgetSkipped
+        );
+        assert!(check(ProviderScope::Deployment, false).await.is_ok());
+
+        // Exactly a fifth remaining is not yet low.
+        *stub.credit.lock().unwrap() = Ok(Some(app_credit(GRANTED, GRANTED - GRANTED / 5)));
+        assert!(
+            check(ProviderScope::Deployment, true).await.is_ok(),
+            "exactly a fifth of the credit left still admits a skippable call"
+        );
+
+        // A zero grant is an exhausted balance handled by its own rule, never
+        // reported as a quiet skip.
+        *stub.credit.lock().unwrap() = Ok(Some(app_credit(0, 0)));
+        assert_eq!(
+            check(ProviderScope::Deployment, true).await.unwrap_err(),
+            QuotaRefusal::SpaceCreditExhausted {
+                granted_micro_usd: 0,
+                spent_micro_usd: 0,
+            },
+            "an ungoverned Deployment reports exhaustion, not a skip"
+        );
+
+        // A Personal Model is never admitted through Space quota at all, so the
+        // skip cannot apply to it either: the call runs on the User's own key.
+        *stub.credit.lock().unwrap() = Ok(Some(app_credit(GRANTED, GRANTED - 1)));
+        assert!(
+            check(ProviderScope::Personal, true).await.is_ok(),
+            "a Personal Model never consults Space quota"
+        );
     }
 
     #[tokio::test]
@@ -815,6 +1027,7 @@ mod tests {
                 model_name: "custom-llm",
                 model_priced,
                 acting_user: user_id,
+                skip_when_low_budget: false,
                 now,
             })
         };

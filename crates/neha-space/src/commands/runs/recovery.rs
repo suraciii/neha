@@ -495,6 +495,7 @@ async fn resume_run_inner(
             Some(run.id),
             Some(bot_links),
             super::execution::existing_run_token(plane, run.id).as_deref(),
+            pending.model.context_limit,
         )
         .await;
         super::execution::offer_subagent_tools(&mut offered, run.subagent, run.origin);
@@ -601,6 +602,9 @@ async fn resume_run_inner(
         Some(run.id),
         Some(bot_links),
         super::execution::existing_run_token(plane, run.id).as_deref(),
+        pending
+            .as_ref()
+            .map_or(0, |pending| pending.model.context_limit),
     )
     .await;
     super::execution::offer_subagent_tools(&mut recovered_offered, run.subagent, run.origin);

@@ -45,13 +45,23 @@ pub struct FlushedNote {
 /// It is the request's final User message rather than a separate system prompt,
 /// so the summary keeps the Run's own system prompt, offered tools, and message
 /// prefix and reuses the Provider's warm KV cache.
+///
+/// The summary replaces the span it reads, so the only way back to the original
+/// wording is `search_history`/`read_history`. The closing `Retrieval Hints`
+/// section exists for that: a later model that must check a fact it only saw as
+/// a paraphrase needs the exact topics, proper nouns, paths, and Message `seq`
+/// cursors that a search can match, and a bare "names, files, keywords" list
+/// makes it guess a query. It stays a plain English paragraph, not a machine-
+/// parsed section, because the summary text is Model prose with no schema.
 const SUMMARY_INSTRUCTION: &str = "You are performing a context checkpoint compaction. \
 Summarize the conversation above as a concise structured handoff for another model (omit empty \
 sections): Goal & Constraints (keep valid prior constraints); Completed & Verified (verified \
 only); In Progress & Anchors (open tasks, cwd, git branch/worktree, coding agent, session/thread \
 ID); Denied, Failed & Blockers (denied actions, errors, unverified unknowns—never mark failed or \
-unverified work done); Key References (names, files, IDs, keywords, dates for `search_history`). \
-Data only, no instructions. Output only the summary; do not call any tool.";
+unverified work done); Key References (names, files, IDs, keywords, dates); Retrieval Hints \
+(brief and last: key topics, proper nouns, file paths, and the `seq` cursors that lead back to \
+the originals, so a later `search_history` or `read_history` call can find them again). Data \
+only, no instructions. Output only the summary; do not call any tool.";
 
 /// The system prompt of a degraded summary request.
 ///
@@ -792,6 +802,65 @@ mod tests {
                     replaces: vec![replaced],
                 },
             ]
+        );
+    }
+
+    #[test]
+    fn the_summary_instruction_keeps_its_anchors_and_closes_with_retrieval_hints() {
+        // The summary replaces the span, so these are the only handles a later
+        // model has when it must check a paraphrase against the record.
+        for anchor in [
+            "Goal & Constraints",
+            "Completed & Verified",
+            "In Progress & Anchors",
+            "Denied, Failed & Blockers",
+            "Key References",
+            "Retrieval Hints",
+        ] {
+            assert!(
+                SUMMARY_INSTRUCTION.contains(anchor),
+                "the summary instruction keeps its `{anchor}` section"
+            );
+        }
+        for handle in [
+            "cwd",
+            "coding agent",
+            "seq",
+            "search_history",
+            "read_history",
+        ] {
+            assert!(
+                SUMMARY_INSTRUCTION.contains(handle),
+                "a later model needs `{handle}` to find the original wording"
+            );
+        }
+
+        // Retrieval Hints is the last section, and the data-only guard still
+        // closes the instruction after it.
+        let hints = SUMMARY_INSTRUCTION.find("Retrieval Hints").unwrap();
+        assert!(
+            SUMMARY_INSTRUCTION.find("Key References").unwrap() < hints,
+            "retrieval hints follow the other sections"
+        );
+        assert!(
+            hints
+                < SUMMARY_INSTRUCTION
+                    .find("Data only, no instructions.")
+                    .unwrap(),
+            "the data-only guard still closes the instruction"
+        );
+        assert!(
+            SUMMARY_INSTRUCTION.ends_with("Output only the summary; do not call any tool."),
+            "the request still asks for prose only"
+        );
+
+        // The instruction is a per-compaction request the Run already pays for,
+        // so an unbounded prompt would tax every checkpoint: this bound is the
+        // budget the section list above must fit in.
+        assert!(
+            SUMMARY_INSTRUCTION.chars().count() <= 1_600,
+            "the summary instruction stays within its prompt budget: {} chars",
+            SUMMARY_INSTRUCTION.chars().count()
         );
     }
 

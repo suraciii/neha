@@ -1723,6 +1723,9 @@ mod tests {
             Some(run),
             Some(harness.space.plane.links.as_ref()),
             None,
+            // The template gate reads tool names only, so the fixture needs no
+            // Model window.
+            0,
         )
         .await
     }

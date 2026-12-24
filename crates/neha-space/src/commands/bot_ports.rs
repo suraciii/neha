@@ -1234,6 +1234,7 @@ impl QuotaSeams<'_> {
                 model_name,
                 model_priced,
                 acting_user: acting,
+                skip_when_low_budget: false,
                 now,
             })
             .await
@@ -1347,6 +1348,7 @@ impl QuotaSeams<'_> {
                 model_name: &model_name,
                 model_priced,
                 acting_user: work.creator,
+                skip_when_low_budget: false,
                 now,
             })
             .await

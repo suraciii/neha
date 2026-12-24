@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 
+use neha::computer::Picture;
 use neha::usage::Usage;
 
 use crate::model::{Message, Role, ToolSpec};
@@ -134,12 +135,13 @@ fn text_token_units(text: &str) -> u64 {
 
 /// Token-estimation units for one Message.
 ///
-/// A picture carries no text, yet the Model reads it as a grid of image
-/// patches that costs about a thousand tokens at the size a screen or a
-/// rendered page arrives. Each picture counts at that conservative figure, so
-/// the estimate sees the weight a few rounds of rendered pages add before the
-/// Provider refuses the request; a pruned result drops its pictures with its
-/// text.
+/// A picture carries no text, yet a vision Model tiles it into 28-pixel
+/// patches and reads roughly one token per patch, so a 1080p screen costs about
+/// 2,700 tokens rather than one flat figure for every picture: the old
+/// thousand-token figure under-charged a large screenshot by two thirds, so a
+/// few rounds of rendered pages could reach the window without the estimate
+/// noticing. [`picture_tokens`] bounds each picture at the floor and ceiling a
+/// Provider actually bills. A pruned result drops its pictures with its text.
 fn message_token_units(message: &Message) -> u64 {
     #[cfg(test)]
     MESSAGE_UNIT_COUNTS.with(|counts| counts.set(counts.get() + 1));
@@ -152,18 +154,61 @@ fn message_token_units(message: &Message) -> u64 {
             .saturating_add(text_token_units(&call.name))
             .saturating_add(text_token_units(&call.arguments));
     }
-    units = units.saturating_add(
-        u64::try_from(message.pictures.len())
-            .unwrap_or(u64::MAX)
-            .saturating_mul(PICTURE_TOKEN_UNITS),
-    );
+    for picture in &message.pictures {
+        units = units.saturating_add(
+            u64::from(picture_tokens(picture.width, picture.height)).saturating_mul(4),
+        );
+    }
 
     units
 }
 
-/// The token-estimation units one picture costs: four units per token, so
-/// a picture reads as about a thousand tokens.
-const PICTURE_TOKEN_UNITS: u64 = 1_000 * 4;
+/// The pixel edge of one vision patch a Model tiles a picture into.
+///
+/// The vision encoders behind the Providers here cut an image into 28-pixel
+/// squares and spend about one token per patch on the patches they read, so the
+/// patch grid, not the compressed byte size, sets a picture's cost.
+const PICTURE_PATCH_EDGE: u32 = 28;
+
+/// The fewest tokens a Provider bills for one picture.
+///
+/// A thumbnail covers a single patch, yet every Provider here charges a minimum
+/// image budget of about 85 tokens; reporting less would let a chat full of
+/// avatars look nearly free.
+const PICTURE_TOKEN_FLOOR: u32 = 85;
+
+/// The most tokens a Provider reads from one picture.
+///
+/// A Provider downsamples a large image into its own tile budget (about 4,096
+/// tokens), so charging the raw patch count would estimate a 4K screen at ten
+/// times what the Provider bills and compact far too early.
+const PICTURE_TOKEN_CEILING: u32 = 4_096;
+
+/// The tokens one picture of unknown size costs.
+///
+/// A picture whose header reported no dimensions still reaches the Model, and
+/// the flat thousand-token figure the estimate used before is the honest answer
+/// when the patch grid cannot be computed.
+const PICTURE_TOKEN_FALLBACK: u32 = 1_024;
+
+/// The tokens one picture costs a vision Model, estimated from its patch grid.
+///
+/// The pixels are rounded up per axis to whole [`PICTURE_PATCH_EDGE`] patches,
+/// then the product is clamped into the range a Provider bills: at least
+/// [`PICTURE_TOKEN_FLOOR`], at most [`PICTURE_TOKEN_CEILING`]. A picture whose
+/// header reported no size falls back to [`PICTURE_TOKEN_FALLBACK`]. The
+/// intermediate product is a `u64`, so two huge reported dimensions saturate
+/// into the ceiling instead of wrapping into a tiny number.
+pub(super) fn picture_tokens(width: u32, height: u32) -> u32 {
+    if width == 0 || height == 0 {
+        return PICTURE_TOKEN_FALLBACK;
+    }
+    let patches = u64::from(width.div_ceil(PICTURE_PATCH_EDGE))
+        .saturating_mul(u64::from(height.div_ceil(PICTURE_PATCH_EDGE)));
+    let tokens = u32::try_from(patches).unwrap_or(u32::MAX);
+
+    tokens.clamp(PICTURE_TOKEN_FLOOR, PICTURE_TOKEN_CEILING)
+}
 
 /// Token-estimation units for a slice of Messages.
 fn token_units_of(messages: &[Message]) -> u64 {
@@ -233,7 +278,7 @@ fn tokens_of(units: u64) -> u32 {
 
 /// Estimates the tokens a request costs, weighting wide CJK characters at one
 /// token each, other characters at four characters per token, and each
-/// picture a Message carries at about a thousand tokens.
+/// picture a Message carries by its patch grid (see [`picture_tokens`]).
 #[must_use]
 pub fn estimate_tokens(messages: &[Message], tools: &[ToolSpec]) -> u32 {
     tokens_of(token_units_of(messages).saturating_add(tool_token_units(tools)))
@@ -330,21 +375,32 @@ pub(super) struct Fingerprint {
 ///
 /// A tool result is identified by its call identifier as well as its text, so
 /// an original result and the placeholder that replaces it never look alike.
+/// Its pictures are part of that identity too: a request that dropped them
+/// sends different bytes to the Model even though its text is unchanged, so it
+/// must not reuse a count the Provider reported beside them.
 pub(super) fn fingerprinted(message: &Message) -> Fingerprint {
     fingerprint_of(
         message.role,
         message.content.as_deref(),
         message.tool_call_id.as_deref(),
         &message.tool_calls,
+        &message.pictures,
     )
 }
 
 /// Returns the identity one Message's fields would carry as a prefix entry.
+///
+/// Each picture mixes in its dimensions and its byte length under the same
+/// hash: a screen and a page of the same text differ by what the Model reads,
+/// and a picture replaced by one of another size or payload changes the
+/// fingerprint. Characters stay the text's own, because a picture is not
+/// character input to anything that compares `Fingerprint::chars`.
 fn fingerprint_of(
     role: Role,
     content: Option<&str>,
     tool_call_id: Option<&str>,
     tool_calls: &[crate::model::ToolCall],
+    pictures: &[Picture],
 ) -> Fingerprint {
     use std::hash::{Hash as _, Hasher as _};
 
@@ -361,6 +417,11 @@ fn fingerprint_of(
         call.id.hash(&mut hasher);
         call.name.hash(&mut hasher);
         call.arguments.hash(&mut hasher);
+    }
+    for picture in pictures {
+        picture.width.hash(&mut hasher);
+        picture.height.hash(&mut hasher);
+        picture.bytes.len().hash(&mut hasher);
     }
 
     Fingerprint {
@@ -589,6 +650,32 @@ impl Projection {
     }
 }
 
+/// The characters and the picture bytes of one candidate projection.
+///
+/// A recovery from `context_too_large` compares two projections to decide
+/// whether a smaller candidate is worth retrying, and neither the character
+/// count nor the estimate answers that alone: dropping pictures shortens what
+/// the Model reads while the characters of the text stay identical, so an
+/// estimate that counts pictures can rise while the request gets cheaper. The
+/// pair keeps both figures in one place, measured exactly as the projection
+/// itself counts text (see [`chars_of`]) and as the wire spends picture bytes,
+/// so the retry rule in `request` never re-derives a second convention.
+///
+/// The `context_too_large` recovery in `request` is the caller this serves; the
+/// allowance keeps a build without a test module warning-free until then.
+pub(super) fn projection_chars_and_picture_bytes(projection: &Projection) -> (u64, u64) {
+    let chars = chars_of(&projection.messages);
+    let picture_bytes = projection
+        .messages
+        .iter()
+        .flat_map(|message| &message.pictures)
+        .fold(0u64, |bytes, picture| {
+            bytes.saturating_add(u64::try_from(picture.bytes.len()).unwrap_or(u64::MAX))
+        });
+
+    (chars, picture_bytes)
+}
+
 /// The largest number of tool results a projection keeps raw.
 pub const KEPT_TOOL_RESULTS: usize = 3;
 
@@ -616,10 +703,14 @@ const TOOL_RESULT_MIDDLE_PRUNED: &str = "\n\n[... tool result middle pruned ...]
 /// right at the pressure line.
 const PRUNE_HYSTERESIS_PERCENT: u64 = 85;
 
-/// Returns the indices of the tool results older than the newest kept ones,
+/// Returns the indices of the tool results older than the newest `kept` ones,
 /// always preserving the most recent `plan` tool result so the Model never
 /// loses sight of its own active checklist during a long Run.
-fn old_tool_result_indices(messages: &[Message]) -> Vec<usize> {
+///
+/// `kept` is a parameter rather than [`KEPT_TOOL_RESULTS`] alone because the
+/// last-resort overflow slim (see [`slim_for_overflow`]) keeps fewer results
+/// than a normal pressure prune; both share this one definition of "old".
+fn old_tool_result_indices(messages: &[Message], kept: usize) -> Vec<usize> {
     let plan_call_ids: std::collections::HashSet<&str> = messages
         .iter()
         .filter(|message| message.role == Role::Assistant)
@@ -645,7 +736,7 @@ fn old_tool_result_indices(messages: &[Message]) -> Vec<usize> {
         .filter(|(_, message)| message.role == Role::Tool)
         .map(|(index, _)| index)
         .collect();
-    let removable = results.len().saturating_sub(KEPT_TOOL_RESULTS);
+    let removable = results.len().saturating_sub(kept);
 
     results[..removable]
         .iter()
@@ -717,7 +808,7 @@ fn restore_anchored_pruning(
     anchor: &Anchor,
     pruned: &mut HashMap<usize, PruneKind>,
 ) {
-    for index in old_tool_result_indices(messages) {
+    for index in old_tool_result_indices(messages, KEPT_TOOL_RESULTS) {
         let Some(kind) = anchor.pruned_state.get(&index).copied() else {
             continue;
         };
@@ -734,6 +825,7 @@ fn restore_anchored_pruning(
                     Some(&placeholder),
                     message.tool_call_id.as_deref(),
                     &message.tool_calls,
+                    &[],
                 ) == *sent
                 {
                     message.content = Some(placeholder);
@@ -750,6 +842,7 @@ fn restore_anchored_pruning(
                     Some(&clipped),
                     message.tool_call_id.as_deref(),
                     &message.tool_calls,
+                    &[],
                 ) == *sent
                 {
                     message.content = Some(clipped);
@@ -787,7 +880,7 @@ fn trim_for_budget(mut projection: Projection, budget: u32, tools: &[ToolSpec]) 
     if projection.estimate < budget {
         return projection;
     }
-    for index in old_tool_result_indices(&projection.messages) {
+    for index in old_tool_result_indices(&projection.messages, KEPT_TOOL_RESULTS) {
         projection.replace_tool_result(index, tools);
         if projection.estimate < budget {
             break;
@@ -817,7 +910,7 @@ fn prune_tool_results_until(
     if projection.estimate < threshold {
         return projection;
     }
-    let old = old_tool_result_indices(&projection.messages);
+    let old = old_tool_result_indices(&projection.messages, KEPT_TOOL_RESULTS);
     if old.is_empty() {
         return projection;
     }
@@ -842,6 +935,57 @@ fn prune_tool_results_until(
     projection
 }
 
+/// The tool results a last-resort overflow slim keeps raw.
+///
+/// One, not [`KEPT_TOOL_RESULTS`]: this runs only after a Provider refused the
+/// request as too large and a Model-driven compaction produced nothing, so the
+/// choice is a much smaller retry or no retry at all. The newest result stays
+/// because it is the answer the Model is reasoning about; the `plan` result is
+/// protected separately, so the active checklist survives either way.
+pub(super) const OVERFLOW_KEPT_TOOL_RESULTS: usize = 1;
+
+/// Shrinks a request whose Provider refused it as too large, without a Model
+/// call: drops every picture, keeps only the newest tool result raw, and
+/// replaces the older ones with their placeholders when that is strictly
+/// shorter.
+///
+/// This is the last resort behind [`CompactionMode::Overflow`]: it exists so a
+/// Run refused once still gets a request that is cheaper in the three ways a
+/// request can be - characters, picture bytes, and the Provider-native
+/// continuation - instead of ending on the refusal. Two rules keep it from
+/// making things worse: a result whose placeholder is not strictly shorter in
+/// characters keeps its text (a tiny result would otherwise grow into a longer
+/// placeholder, and characters are the unit [`chars_of`] and the retry
+/// judgement count), and the newest `plan` result is protected like every other
+/// prune protects it. The projection is recounted from zero because its estimate
+/// described the pictures and results this just removed.
+pub(super) fn slim_for_overflow(projection: &mut Projection, tools: &[ToolSpec]) -> bool {
+    let mut messages = std::mem::take(&mut projection.messages);
+    let mut changed = false;
+    for message in &mut messages {
+        if !message.pictures.is_empty() {
+            message.pictures.clear();
+            changed = true;
+        }
+    }
+    for index in old_tool_result_indices(&messages, OVERFLOW_KEPT_TOOL_RESULTS) {
+        let message = &mut messages[index];
+        let placeholder = placeholder_content(message.tool_call_id.as_deref().unwrap_or_default());
+        let current_chars = message
+            .content
+            .as_deref()
+            .map_or(0, |content| content.chars().count());
+        if placeholder.chars().count() < current_chars {
+            message.content = Some(placeholder);
+            message.pictures.clear();
+            changed = true;
+        }
+    }
+    projection.replace_messages(messages, tools);
+
+    changed
+}
+
 /// Projects one request: old tool results become placeholders until the input
 /// fits, and the estimate says what the projection costs.
 ///
@@ -862,6 +1006,40 @@ pub(super) fn project(
     };
 
     trim_for_budget(projection, budget, tools)
+}
+
+/// Projects one request for a Model whose image support `reads_images` states.
+///
+/// The single entry a request uses, so every path that rebuilds a projection -
+/// the first request, a compaction, an overflow candidate, a truncation retry -
+/// applies the same rule. A Run whose Model reads no images still renders
+/// screenshots: the record keeps them beside the action's result and the handoff
+/// observation still counts them, but the pixels are not sent, so the User is
+/// not billed image tokens for bytes this Model cannot read.
+///
+/// The pictures are dropped from a copy of the history *before* projecting, not
+/// from the finished projection: the anchor holds the fingerprints of the
+/// Messages a previous request sent, and a fingerprint includes a Message's
+/// pictures. Stripping afterwards would leave every later request's prefix
+/// looking changed, losing the warm count on every step of a picture-heavy Run.
+/// The loop's own history keeps its pictures either way.
+pub(super) fn project_for_model(
+    messages: &[Message],
+    tools: &[ToolSpec],
+    anchor: Option<&Anchor>,
+    context_window: u32,
+    max_output: u32,
+    reads_images: bool,
+) -> Projection {
+    if reads_images || messages.iter().all(|message| message.pictures.is_empty()) {
+        return project_for_request(messages, tools, anchor, context_window, max_output);
+    }
+    let mut text_only = messages.to_vec();
+    for message in &mut text_only {
+        message.pictures.clear();
+    }
+
+    project_for_request(&text_only, tools, anchor, context_window, max_output)
 }
 
 /// Projects one request at its pressure point and its hard input budget.
@@ -932,6 +1110,8 @@ pub(super) fn with_system(messages: &[Message], compaction: Compaction) -> Vec<M
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use serde_json::json;
 
     use super::{
@@ -1102,41 +1282,61 @@ mod tests {
     }
 
     #[test]
-    fn a_picture_costs_about_a_thousand_tokens_and_drops_with_its_pruned_result() {
+    fn a_picture_costs_by_its_patch_grid_and_drops_with_its_pruned_result() {
         use neha::computer::Picture;
 
-        fn picture() -> Picture {
+        fn picture(width: u32, height: u32) -> Picture {
             Picture {
                 media_type: "image/jpeg",
                 bytes: Vec::new(),
-                width: 2,
-                height: 2,
-                display_width: 2,
-                display_height: 2,
+                width,
+                height,
+                display_width: width,
+                display_height: height,
             }
         }
-        // A picture is not text: its units are the fixed visual figure, so a
-        // result's own text (here the call id's six units) adds to it, and
-        // eight rendered pages weigh eight thousand tokens before any text.
-        let one = Message::tool_result_with_pictures("call-a", "", vec![picture()]);
-        assert_eq!(estimate_tokens(&[one], &[]), 1_001);
-        let eight = Message::tool_result_with_pictures("call-a", "", vec![picture(); 8]);
-        assert_eq!(estimate_tokens(&[eight], &[]), 8_001);
-        // Text and pictures add: "hello" and the call id are 11 units.
-        let both = Message::tool_result_with_pictures("call-a", "hello", vec![picture()]);
-        assert_eq!(estimate_tokens(&[both], &[]), 1_002);
-        // A picture on a User turn counts the same way.
-        let user = Message::user("look").with_pictures(vec![picture(); 3]);
-        assert_eq!(estimate_tokens(&[user], &[]), 3_001);
 
-        // Three rounds of eight rendered pages outrun a small window, and
-        // pruning the oldest result drops its pictures with its text: the
-        // projection's estimate is a full recount of what it will send.
+        // A 1080p screen tiles into 69 by 39 patches: 2,691 tokens, nearly
+        // three times the flat figure the estimate used before, so a few
+        // rounds of screens reach the window while a text-only count said
+        // they would fit.
+        assert_eq!(super::picture_tokens(1_920, 1_080), 2_691);
+        let one = Message::tool_result_with_pictures("call-a", "", vec![picture(1_920, 1_080)]);
+        // The call id's six units ride beside the picture's quarter-token
+        // units, and the estimate divides the sum once.
+        assert_eq!(estimate_tokens(&[one], &[]), 2_692);
+        let eight =
+            Message::tool_result_with_pictures("call-a", "", vec![picture(1_920, 1_080); 8]);
+        assert_eq!(estimate_tokens(&[eight], &[]), 21_529);
+        // A 4x4 thumbnail is one patch and clamps to the 85-token floor the
+        // Provider bills for every image.
+        assert_eq!(super::picture_tokens(4, 4), 85);
+        let thumb = Message::tool_result_with_pictures("call-a", "", vec![picture(4, 4); 3]);
+        assert_eq!(
+            estimate_tokens(&[thumb], &[]),
+            256,
+            "three thumbnails cost three floors, not one apiece in a flat count"
+        );
+        // Text and pictures add: "hello" and the call id are 11 units.
+        let both =
+            Message::tool_result_with_pictures("call-a", "hello", vec![picture(1_920, 1_080)]);
+        assert_eq!(estimate_tokens(&[both], &[]), 2_693);
+        // A picture on a User turn counts the same way.
+        let user = Message::user("look").with_pictures(vec![picture(1_920, 1_080); 2]);
+        assert_eq!(estimate_tokens(&[user], &[]), 5_383);
+
+        // Rendered pages outrun a small window, and pruning the oldest result
+        // drops its pictures with its text: the projection's estimate is a
+        // full recount of what it will send.
         let tools = probe_tools();
         let messages = vec![
             Message::system("system"),
             Message::user("go"),
-            Message::tool_result_with_pictures("call-a", "rendered 8 pages", vec![picture(); 8]),
+            Message::tool_result_with_pictures(
+                "call-a",
+                "rendered 8 pages",
+                vec![picture(1_920, 1_080); 8],
+            ),
             Message::tool_result("call-b", "B".repeat(10)),
             Message::tool_result("call-c", "C".repeat(10)),
             Message::tool_result("call-d", "D".repeat(10)),
@@ -1148,7 +1348,7 @@ mod tests {
                 .content
                 .as_deref()
                 .is_some_and(|text| text.starts_with("[tool result removed from context")),
-            "eight pictures alone outrun the input budget: {:?}",
+            "eight rendered pages alone outrun the input budget: {:?}",
             projection.messages[2].content
         );
         assert!(
@@ -1169,6 +1369,303 @@ mod tests {
             super::prune_for_budget(&bare, &tools, window, max_output),
             bare,
             "the same text without pictures stays byte-identical"
+        );
+    }
+
+    #[test]
+    fn picture_tokens_bounds_the_patch_grid_at_both_ends() {
+        // A header that reported no dimensions still bills the flat figure
+        // the estimate used before: the patch grid cannot be computed.
+        assert_eq!(super::picture_tokens(0, 0), 1_024);
+        assert_eq!(super::picture_tokens(0, 1_080), 1_024);
+        assert_eq!(super::picture_tokens(1_920, 0), 1_024);
+        // A thumbnail is a single patch and bills the 85-token floor.
+        assert_eq!(super::picture_tokens(1, 1), 85);
+        assert_eq!(super::picture_tokens(28, 28), 85);
+        // A patch grid at the floor still clamps: 29 px rounds up to two
+        // patches on that axis, and one patch on the other, for two patches.
+        assert_eq!(super::picture_tokens(29, 28), 85);
+        // Just past the floor the patch count is billed: 2 by 72 patches.
+        assert_eq!(super::picture_tokens(29, 2_000), 144);
+        // A 1080p screen reads 69 by 39 patches.
+        assert_eq!(super::picture_tokens(1_920, 1_080), 2_691);
+        // 4K and beyond clamp to the Server's tile budget instead of charging
+        // the raw patch count.
+        assert_eq!(super::picture_tokens(3_840, 2_160), 4_096);
+        assert_eq!(super::picture_tokens(8_192, 8_192), 4_096);
+        // Two absurd reported dimensions saturate into the ceiling rather than
+        // wrapping into a few tokens.
+        assert_eq!(super::picture_tokens(u32::MAX, u32::MAX), 4_096);
+    }
+
+    #[test]
+    fn a_picture_sets_a_message_fingerprint_without_changing_its_characters() {
+        use neha::computer::Picture;
+
+        fn picture(width: u32, height: u32, bytes: &[u8]) -> Picture {
+            Picture {
+                media_type: "image/jpeg",
+                bytes: bytes.to_vec(),
+                width,
+                height,
+                display_width: width,
+                display_height: height,
+            }
+        }
+
+        let text = "the same result text";
+        let bare = Message::tool_result("call-a", text);
+        let screen =
+            Message::tool_result_with_pictures("call-a", text, vec![picture(1_920, 1_080, b"a")]);
+        let smaller =
+            Message::tool_result_with_pictures("call-a", text, vec![picture(1_024, 768, b"a")]);
+        let larger_bytes =
+            Message::tool_result_with_pictures("call-a", text, vec![picture(1_920, 1_080, b"ab")]);
+
+        // Characters stay the text's own: pictures are not character input.
+        let chars = fingerprinted(&bare).chars;
+        for pictured in [&screen, &smaller, &larger_bytes] {
+            assert_eq!(fingerprinted(pictured).chars, chars);
+        }
+        // But the identity a request prefix records does include them, so a
+        // request that dropped or swapped a picture is not mistaken for the
+        // one the Provider counted.
+        assert_ne!(fingerprinted(&bare), fingerprinted(&screen));
+        assert_ne!(fingerprinted(&screen), fingerprinted(&smaller));
+        assert_ne!(fingerprinted(&screen), fingerprinted(&larger_bytes));
+        // The same fields always fingerprint the same way, so a retry of one
+        // request still matches its anchor.
+        assert_eq!(
+            fingerprinted(&bare),
+            fingerprinted(&Message::tool_result("call-a", text))
+        );
+        // The same pictures at the same size are the same identity, so an
+        // unchanged step keeps its anchor.
+        assert_eq!(
+            fingerprinted(&screen),
+            fingerprinted(&Message::tool_result_with_pictures(
+                "call-a",
+                text,
+                vec![picture(1_920, 1_080, b"a")],
+            ))
+        );
+        // The prefix check is the caller that matters: an anchor over the
+        // pictured result does not match once the pictures are stripped.
+        assert!(!super::prefix_matches(
+            &[fingerprinted(&screen)],
+            std::slice::from_ref(&bare)
+        ));
+        assert!(super::prefix_matches(
+            &[fingerprinted(&screen)],
+            std::slice::from_ref(&screen)
+        ));
+    }
+
+    #[test]
+    fn projection_figures_count_text_characters_and_picture_bytes_apart() {
+        use neha::computer::Picture;
+
+        fn picture(bytes: &[u8]) -> Picture {
+            Picture {
+                media_type: "image/jpeg",
+                bytes: bytes.to_vec(),
+                width: 1_920,
+                height: 1_080,
+                display_width: 1_920,
+                display_height: 1_080,
+            }
+        }
+
+        let messages = vec![
+            Message::user("look").with_pictures(vec![picture(&[1; 12]), picture(&[2; 30])]),
+            Message::tool_result("call-a", "ok"),
+        ];
+        let projection = super::Projection::new(messages, &[], None, HashMap::new());
+        assert_eq!(
+            super::projection_chars_and_picture_bytes(&projection),
+            (12, 42),
+            "four characters of User text, six of call id and two of result, beside 42 picture bytes"
+        );
+
+        // A text-only projection reports no picture bytes, so a recovery can
+        // tell "shorter because the text shrank" from "shorter because the
+        // pictures left".
+        let text_only = super::Projection::new(
+            vec![Message::user("look"), Message::tool_result("call-a", "ok")],
+            &[],
+            None,
+            HashMap::new(),
+        );
+        assert_eq!(
+            super::projection_chars_and_picture_bytes(&text_only),
+            (12, 0)
+        );
+
+        // Dropping the pictures leaves the character count untouched and the
+        // picture bytes empty: the pair, not either figure alone, describes the
+        // smaller request.
+        let mut stripped = projection;
+        for message in &mut stripped.messages {
+            message.pictures.clear();
+        }
+        assert_eq!(
+            super::projection_chars_and_picture_bytes(&stripped),
+            (12, 0)
+        );
+    }
+
+    #[test]
+    fn the_overflow_slim_drops_pictures_and_short_results_keep_their_text() {
+        use neha::computer::Picture;
+
+        fn picture(bytes: usize) -> Picture {
+            Picture {
+                media_type: "image/jpeg",
+                bytes: vec![7; bytes],
+                width: 1_920,
+                height: 1_080,
+                display_width: 1_920,
+                display_height: 1_080,
+            }
+        }
+
+        let messages = vec![
+            Message::system("system"),
+            Message::user("render the page").with_pictures(vec![picture(64)]),
+            Message::tool_result_with_pictures("call-a", "A".repeat(12_000), vec![picture(32)]),
+            Message::tool_result("call-b", "B".repeat(40)),
+            Message::tool_result_with_pictures("call-c", "C".repeat(9_000), vec![picture(16)]),
+        ];
+        let mut projection = super::Projection::new(messages, &[], None, HashMap::new());
+
+        assert!(super::slim_for_overflow(&mut projection, &[]));
+
+        assert!(
+            projection
+                .messages
+                .iter()
+                .all(|message| message.pictures.is_empty()),
+            "every picture leaves the candidate: {:?}",
+            projection.messages
+        );
+        assert_eq!(
+            projection.messages[2].content.as_deref(),
+            Some(
+                "[tool result removed from context; call call-a — use read_history(call_id=\"call-a\") if you need it again]"
+            ),
+            "an old long result becomes the placeholder naming it"
+        );
+        assert_eq!(
+            projection.messages[3].content.as_deref(),
+            Some("B".repeat(40).as_str()),
+            "a result shorter than its placeholder keeps its text: the placeholder would grow it"
+        );
+        assert_eq!(
+            projection.messages[4].content.as_deref(),
+            Some("C".repeat(9_000).as_str()),
+            "the newest result stays raw"
+        );
+
+        // Nothing left to shed: a second pass changes nothing and says so, so
+        // the caller does not retry a request that will be refused again.
+        assert!(
+            !super::slim_for_overflow(&mut projection, &[]),
+            "a slim projection stays as it is"
+        );
+    }
+
+    #[test]
+    fn the_overflow_slim_protects_the_newest_plan_result() {
+        let messages = vec![
+            Message::system("system"),
+            Message::user("finish three items"),
+            Message::assistant_with_calls(
+                None,
+                vec![call(
+                    "call-plan",
+                    neha::tool::PLAN,
+                    json!({"entries": [{"title": "step 1", "state": "done"}]}),
+                )],
+            ),
+            Message::tool_result("call-plan", "plan recorded: 1/3 done"),
+            Message::tool_result("call-1", "A".repeat(12_000)),
+            Message::tool_result("call-2", "B".repeat(40)),
+        ];
+        let mut projection = super::Projection::new(messages, &[], None, HashMap::new());
+
+        super::slim_for_overflow(&mut projection, &[]);
+
+        assert_eq!(
+            projection.messages[3].content.as_deref(),
+            Some("plan recorded: 1/3 done"),
+            "the active checklist survives the last-resort slim even though it \
+             is older than the newest result"
+        );
+        assert!(
+            projection.messages[4]
+                .content
+                .as_deref()
+                .is_some_and(|text| text.starts_with("[tool result removed")),
+            "the ordinary old result beside it is still slimmed: {:?}",
+            projection.messages[4].content
+        );
+        assert_eq!(
+            projection.messages[5].content.as_deref(),
+            Some("B".repeat(40).as_str()),
+            "the newest result stays raw"
+        );
+    }
+
+    #[test]
+    fn a_model_that_reads_no_images_receives_no_pictures_from_the_projection() {
+        use neha::computer::Picture;
+
+        fn picture() -> Picture {
+            Picture {
+                media_type: "image/jpeg",
+                bytes: vec![1, 2, 3],
+                width: 1_280,
+                height: 800,
+                display_width: 1_280,
+                display_height: 800,
+            }
+        }
+
+        let messages = vec![
+            Message::system("system"),
+            Message::user("look").with_pictures(vec![picture()]),
+            Message::tool_result_with_pictures("call-a", "42", vec![picture()]),
+        ];
+        let reading = super::project_for_model(&messages, &[], None, 0, 0, true);
+        assert_eq!(
+            reading.messages[1].pictures.len(),
+            1,
+            "a vision Model still reads the User's picture"
+        );
+        assert_eq!(
+            reading.messages[2].pictures.len(),
+            1,
+            "and the picture beside the tool result"
+        );
+
+        let blind = super::project_for_model(&messages, &[], None, 0, 0, false);
+        assert!(
+            blind
+                .messages
+                .iter()
+                .all(|message| message.pictures.is_empty()),
+            "a Model that reads no images receives no pixels: {:?}",
+            blind.messages
+        );
+        assert_eq!(
+            blind.messages[2].content.as_deref(),
+            Some("42"),
+            "the text beside the dropped picture still reaches it"
+        );
+        assert_eq!(
+            messages[2].pictures.len(),
+            1,
+            "the raw Messages keep their pictures for the record"
         );
     }
 
@@ -2040,7 +2537,7 @@ mod tests {
         if let Some(threshold) = context_threshold(context_window, max_output)
             && estimate >= threshold
         {
-            let old = super::old_tool_result_indices(&projection);
+            let old = super::old_tool_result_indices(&projection, super::KEPT_TOOL_RESULTS);
             if !old.is_empty() {
                 let mut clipped = false;
                 for &index in &old {
@@ -2068,7 +2565,7 @@ mod tests {
         if let Some(budget) = super::input_budget(context_window, max_output)
             && estimate >= budget
         {
-            for index in super::old_tool_result_indices(&projection) {
+            for index in super::old_tool_result_indices(&projection, super::KEPT_TOOL_RESULTS) {
                 super::replace_tool_result(&mut projection[index]);
                 estimate = reference_estimate_projection(&projection, tools, anchor);
                 if estimate < budget {
@@ -2088,7 +2585,7 @@ mod tests {
     ) -> (Vec<Message>, u32) {
         let mut projection = messages.to_vec();
         if anchor.is_some() {
-            for index in super::old_tool_result_indices(&projection) {
+            for index in super::old_tool_result_indices(&projection, super::KEPT_TOOL_RESULTS) {
                 let placeholder = anchor.is_some_and(|anchor| {
                     anchor.prefix.get(index).is_some_and(|sent| {
                         let mut candidate = projection[index].clone();
