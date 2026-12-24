@@ -1283,7 +1283,7 @@ async fn a_steered_continuation_keeps_a_dynamically_loaded_computer_mcp_tool() {
     let counts = Arc::new(McpDeviceCounts::default());
     let responder = spawn_mcp_device(
         device,
-        std::time::Duration::from_millis(3_300),
+        std::time::Duration::from_millis(450),
         None,
         Arc::clone(&counts),
     )
@@ -1360,7 +1360,7 @@ async fn a_cold_computer_mcp_tool_resumes_after_a_reconnect_and_dispatches() {
     let counts = Arc::new(McpDeviceCounts::default());
     let first_device = spawn_mcp_device(
         device,
-        std::time::Duration::from_millis(3_300),
+        std::time::Duration::from_millis(450),
         None,
         Arc::clone(&counts),
     )
@@ -1396,7 +1396,7 @@ async fn a_cold_computer_mcp_tool_resumes_after_a_reconnect_and_dispatches() {
     let device = connect_local_computer_with_mcp(&running, &machine, computer, servers()).await;
     let second_device = spawn_mcp_device(
         device,
-        std::time::Duration::from_millis(3_300),
+        std::time::Duration::from_millis(450),
         Some(ready_tx),
         Arc::clone(&counts),
     )
@@ -1511,7 +1511,7 @@ async fn a_cold_approval_only_computer_mcp_resume_keeps_its_tool_in_the_next_req
     let device = connect_local_computer_with_mcp(&running, &machine, computer, servers()).await;
     let second_device = spawn_mcp_device(
         device,
-        std::time::Duration::from_millis(3_300),
+        std::time::Duration::from_millis(450),
         Some(ready_tx),
         Arc::clone(&counts),
     )
@@ -1582,7 +1582,7 @@ async fn a_large_computer_mcp_server_resume_keeps_only_the_loaded_tool_schemas()
     let counts = Arc::new(McpDeviceCounts::default());
     let first_device = spawn_mcp_device_with_tools(
         device,
-        std::time::Duration::from_millis(3_300),
+        std::time::Duration::from_millis(450),
         None,
         Arc::clone(&counts),
         tool_infos.clone(),
@@ -1617,7 +1617,7 @@ async fn a_large_computer_mcp_server_resume_keeps_only_the_loaded_tool_schemas()
     let device = connect_local_computer_with_mcp(&running, &machine, computer, servers()).await;
     let second_device = spawn_mcp_device_with_tools(
         device,
-        std::time::Duration::from_millis(3_300),
+        std::time::Duration::from_millis(450),
         Some(ready_tx),
         Arc::clone(&counts),
         tool_infos,

@@ -18,6 +18,34 @@ use neha::id::Id;
 
 /// How long a connection collects blocking cards before sending them.
 pub(crate) const WAITING_BATCH_WINDOW_US: i64 = 4 * 1_000_000;
+
+/// The blocking-card window for this process.
+///
+/// Production always uses [`WAITING_BATCH_WINDOW_US`]. A test process may
+/// shorten it so channel integration tests do not wait four real seconds for
+/// every Question or Approval card flush.
+fn waiting_batch_window_us() -> i64 {
+    #[cfg(any(test, feature = "test-support"))]
+    {
+        let micros = TEST_WAITING_BATCH_WINDOW_US.load(std::sync::atomic::Ordering::Relaxed);
+        if micros > 0 {
+            return micros;
+        }
+    }
+    WAITING_BATCH_WINDOW_US
+}
+
+#[cfg(any(test, feature = "test-support"))]
+static TEST_WAITING_BATCH_WINDOW_US: std::sync::atomic::AtomicI64 =
+    std::sync::atomic::AtomicI64::new(0);
+
+/// Shortens the waiting-card batch window for tests in this process;
+/// `Duration::ZERO` restores [`WAITING_BATCH_WINDOW_US`].
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn set_waiting_batch_window_for_test(interval: std::time::Duration) {
+    let micros = i64::try_from(interval.as_micros()).unwrap_or(i64::MAX);
+    TEST_WAITING_BATCH_WINDOW_US.store(micros, std::sync::atomic::Ordering::Relaxed);
+}
 /// How long a Board Task result waits after the latest entry.
 pub(crate) const TERMINAL_BATCH_QUIET_US: i64 = 60 * 1_000_000;
 /// The longest a Board Task result may wait after the first entry.
@@ -65,10 +93,11 @@ impl<T> WaitingBatch<T> {
     /// The caller flushes each returned connection once; a window with one card
     /// is still returned so a lone card leaves at the end of the window.
     pub(crate) fn due(&mut self, now: i64) -> Vec<(Id, Vec<T>)> {
+        let window_us = waiting_batch_window_us();
         let due: Vec<Id> = self
             .windows
             .iter()
-            .filter(|(_, window)| now.saturating_sub(window.opened_at) >= WAITING_BATCH_WINDOW_US)
+            .filter(|(_, window)| now.saturating_sub(window.opened_at) >= window_us)
             .map(|(connection, _)| *connection)
             .collect();
         due.into_iter()

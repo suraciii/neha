@@ -97,7 +97,7 @@ Chromium. It needs the locked `ui/` and `scripts/e2e/` dependencies plus
 `pnpm --dir scripts/e2e exec playwright install chromium` (or
 `--with-deps chromium` on a fresh Linux host); a missing browser fails with
 that install command rather than skipping. The command is separate
-from `just ui-check` / `just ci` locally and runs in the CI **UI checks** job.
+from `just ui-check` / `just ci` locally and runs in the parallel CI **UI browser gate** job.
 Evidence defaults to an OS temporary directory; set `NEHA_BROWSER_GATE_OUT` to
 an outside-repository path to keep `proof.json` and screenshots.
 

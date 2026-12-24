@@ -1148,10 +1148,8 @@ enum BaseRequest {
 /// - For a `BoardTask` Run in a solo owner container, delegates binding and
 ///   origin verification to [`BotHost::verify_run_origin_message`]:
 ///   - [`RunOriginMessage::Unverifiable`] or host failure fails closed (`None`).
-///   - [`RunOriginMessage::Override`] loads the external origin Message by ID
-///     and verifies the acting User authored it.
-///   - [`RunOriginMessage::Direct`] verifies the returned Message ID inside
-///     the Run's own Conversation.
+///   - [`RunOriginMessage::Override`] loads the external origin Message by ID and verifies the acting User authored it.
+///   - [`RunOriginMessage::Direct`] verifies the returned Message ID inside the Run's own Conversation.
 /// - For a `BoardTask` Run in a shared container (`!solo`), always fails
 ///   closed (`None`).
 /// - For a `ProcessEvent` wake in a solo owner container, delegates to

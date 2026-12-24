@@ -9,7 +9,7 @@
 
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
@@ -233,6 +233,8 @@ pub(crate) enum UpstreamError {
     Redirect(&'static str),
     #[error("the update upstream request failed: {0}")]
     Http(#[from] reqwest::Error),
+    #[error("{0}")]
+    Client(String),
     #[error("the update upstream answered {0}")]
     Status(reqwest::StatusCode),
     #[error("the update upstream body is too large")]
@@ -258,8 +260,12 @@ fn request_error(error: reqwest::Error) -> UpstreamError {
 }
 
 /// The credential-free client every upstream request goes through.
+///
+/// The `reqwest::Client` initializes lazily on the first upstream request so a
+/// Space that never fetches updates does not load native TLS roots at startup.
+/// Proxy configuration is still validated eagerly in [`Upstream::build`].
 pub(crate) struct Upstream {
-    http: reqwest::Client,
+    http: OnceLock<Result<reqwest::Client, String>>,
     security: SecurityPolicy,
     /// Test fixtures may use plain HTTP on loopback; production never sets it.
     allow_loopback_http: bool,
@@ -318,23 +324,39 @@ impl Upstream {
         if total_timeout.is_zero() || artifact_timeout.is_zero() {
             return Err("the update upstream timeouts must be positive".to_owned());
         }
-        let builder = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(Duration::from_secs(10).min(total_timeout))
-            .read_timeout(Duration::from_secs(30).min(artifact_timeout))
-            .user_agent(concat!("neha-space/", env!("CARGO_PKG_VERSION")));
-        let builder = apply_outbound_policy(builder, &security, false)
-            .map_err(|error| format!("NEHA_OUTBOUND_PROXY is not a valid proxy URL: {error}"))?;
-        let http = builder.build().map_err(|error| {
-            format!("the update upstream HTTP pool could not be built: {error}")
-        })?;
+        // Validate the outbound proxy eagerly so invalid configs still fail at
+        // Space startup even though the TLS/HTTP pool initializes lazily.
+        if let Some(proxy_url) = security.outbound_proxy.as_deref() {
+            reqwest::Proxy::all(proxy_url).map_err(|error| {
+                format!("NEHA_OUTBOUND_PROXY is not a valid proxy URL: {error}")
+            })?;
+        }
         Ok(Self {
-            http,
+            http: OnceLock::new(),
             security,
             allow_loopback_http,
             total_timeout,
             artifact_timeout,
         })
+    }
+
+    fn client(&self) -> Result<&reqwest::Client, UpstreamError> {
+        let cell = self.http.get_or_init(|| {
+            let builder = reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(Duration::from_secs(10).min(self.total_timeout))
+                .read_timeout(Duration::from_secs(30).min(self.artifact_timeout))
+                .user_agent(concat!("neha-space/", env!("CARGO_PKG_VERSION")));
+            let builder =
+                apply_outbound_policy(builder, &self.security, false).map_err(|error| {
+                    format!("NEHA_OUTBOUND_PROXY is not a valid proxy URL: {error}")
+                })?;
+            builder.build().map_err(|error| {
+                format!("the update upstream HTTP pool could not be built: {error}")
+            })
+        });
+        cell.as_ref()
+            .map_err(|detail| UpstreamError::Client(detail.clone()))
     }
 
     pub(crate) fn total_timeout(&self) -> Duration {
@@ -369,7 +391,7 @@ impl Upstream {
             for _ in 0..=MAX_REDIRECTS {
                 self.validate_url(&current)?;
                 let response = self
-                    .http
+                    .client()?
                     .get(current.clone())
                     .send()
                     .await

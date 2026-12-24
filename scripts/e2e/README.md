@@ -154,8 +154,8 @@ a failure).
 
 The release smoke still runs only in the release workflow: pull-request CI
 does not build the release binary for it. The Board lanes gate is different:
-the **UI checks** job installs Playwright Chromium and runs
-`just ui-browser-check`, preserving its `proof.json` and screenshots in the
-`verification-ui` artifact. The release workflow's `linux` job packages the
+the **UI browser gate** job caches Playwright Chromium and runs the Board lanes
+gate in parallel with **UI checks**, preserving its `proof.json` and
+screenshots in the `verification-ui-browser` artifact. The release workflow's `linux` job packages the
 Linux tarball, unpacks that artifact, and runs the release smoke against the
 unpacked `neha` and `ui/` before `publish`.

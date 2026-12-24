@@ -42,6 +42,7 @@ impl Drop for ChannelGlobals {
         neha_space::channel::set_reconcile_interval_for_test(
             neha_space::channel::RECONCILE_INTERVAL,
         );
+        neha_space::channel::set_waiting_batch_window_for_test(Duration::ZERO);
         neha_space::channel::service::set_test_api_base(None);
         neha_space::channel::service::set_test_telegram_api_base(None);
     }
@@ -198,6 +199,7 @@ async fn start_mock_ilink() -> (Arc<MockIlink>, tokio::task::JoinHandle<()>) {
     // shape behavior: the fixture observes the first pass, so it does not pay
     // the five-second floor.
     neha_space::channel::set_reconcile_interval_for_test(Duration::from_millis(100));
+    neha_space::channel::set_waiting_batch_window_for_test(Duration::from_millis(50));
     (ilink, server)
 }
 

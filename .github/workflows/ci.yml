@@ -308,21 +308,106 @@ jobs:
       - name: Run UI checks with evidence
         run: just verify "$RUNNER_TEMP/verification" ui-check
 
-      - name: Install Chromium for the Board lanes gate
-        run: |
-          pnpm --dir scripts/e2e install --frozen-lockfile
-          pnpm --dir scripts/e2e exec playwright install --with-deps chromium
-
-      - name: Run Board lanes browser gate with evidence
-        env:
-          NEHA_BROWSER_GATE_OUT: ${{ runner.temp }}/verification/board-lanes
-        run: just ui-browser-check
-
       - name: Preserve verification evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: verification-ui
+          path: ${{ runner.temp }}/verification
+          retention-days: 7
+          if-no-files-found: error
+
+  ui-browser-check:
+    name: UI browser gate
+    needs: preflight
+    if: needs.preflight.outputs.ui == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install just
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: just
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 11.21.0
+
+      - name: Install Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Locate pnpm store
+        id: pnpm-store
+        run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore pnpm store cache
+        if: github.ref != 'refs/heads/main'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: pnpm-ui-browser-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ui/pnpm-lock.yaml', 'scripts/e2e/pnpm-lock.yaml') }}
+          restore-keys: |
+            pnpm-ui-browser-${{ runner.os }}-${{ runner.arch }}-
+            pnpm-ui-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Restore and save pnpm store cache
+        if: github.ref == 'refs/heads/main'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: pnpm-ui-browser-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ui/pnpm-lock.yaml', 'scripts/e2e/pnpm-lock.yaml') }}
+          restore-keys: |
+            pnpm-ui-browser-${{ runner.os }}-${{ runner.arch }}-
+            pnpm-ui-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Restore Playwright Chromium cache
+        id: playwright-cache-restore
+        if: github.ref != 'refs/heads/main'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/e2e/pnpm-lock.yaml') }}
+
+      - name: Restore and save Playwright Chromium cache
+        id: playwright-cache-save
+        if: github.ref == 'refs/heads/main'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/e2e/pnpm-lock.yaml') }}
+
+      - name: Install dependencies and Playwright Chromium
+        env:
+          PLAYWRIGHT_CACHE_HIT: ${{ steps.playwright-cache-restore.outputs.cache-hit == 'true' || steps.playwright-cache-save.outputs.cache-hit == 'true' }}
+        run: |
+          set -euo pipefail
+          just ui-browser-deps
+          if [ "$PLAYWRIGHT_CACHE_HIT" = "true" ]; then
+            pnpm --dir scripts/e2e exec playwright install-deps chromium
+          else
+            pnpm --dir scripts/e2e exec playwright install --with-deps chromium
+          fi
+
+      - name: Run Board lanes browser gate with evidence
+        id: gate
+        env:
+          NEHA_BROWSER_GATE_OUT: ${{ runner.temp }}/verification/board-lanes
+          NEHA_BROWSER_GATE_WORKERS: '4'
+        run: node scripts/e2e/board-lanes.mjs
+
+      - name: Preserve verification evidence
+        if: always() && (steps.gate.outcome == 'success' || steps.gate.outcome == 'failure')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verification-ui-browser
           path: ${{ runner.temp }}/verification
           retention-days: 7
           if-no-files-found: error
@@ -500,7 +585,7 @@ jobs:
   # stable while allowing individual domains to skip cleanly.
   checks:
     name: Checks
-    needs: [preflight, rust-lint, rust-build, ui-checks, shells-deploy, android-gradle]
+    needs: [preflight, rust-lint, rust-build, ui-checks, ui-browser-check, shells-deploy, android-gradle]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -511,6 +596,7 @@ jobs:
           RUST_LINT_RESULT: ${{ needs.rust-lint.result }}
           RUST_BUILD_RESULT: ${{ needs.rust-build.result }}
           UI_RESULT: ${{ needs.ui-checks.result }}
+          UI_BROWSER_RESULT: ${{ needs.ui-browser-check.result }}
           SHELLS_DEPLOY_RESULT: ${{ needs.shells-deploy.result }}
           ANDROID_GRADLE_RESULT: ${{ needs.android-gradle.result }}
         run: |
@@ -524,6 +610,7 @@ jobs:
             "Rust lint:$RUST_LINT_RESULT" \
             "Rust build & docs:$RUST_BUILD_RESULT" \
             "UI checks:$UI_RESULT" \
+            "UI browser gate:$UI_BROWSER_RESULT" \
             "Shells & deploy:$SHELLS_DEPLOY_RESULT" \
             "Android Gradle:$ANDROID_GRADLE_RESULT"; do
             name="${pair%%:*}"

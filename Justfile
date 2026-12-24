@@ -100,18 +100,56 @@ ui-deps:
     pnpm --dir ui install --frozen-lockfile
 
 # Check and build the browser client.
+# Biome, TypeScript, Steiger, and the production Vite build read `ui/src`
+# independently (`dist` is ignored by all three linters), so they overlap
+# cleanly before Vitest saturates all cores.
 [group('check')]
 ui-check: ui-deps
-    pnpm --dir ui run check
-    pnpm --dir ui run fsd
-    pnpm --dir ui run build
+    #!/usr/bin/env bash
+    set -euo pipefail
+    tmp="$(mktemp -d)"
+    pids=()
+    cleanup() {
+        local pid
+        for pid in ${pids[@]+"${pids[@]}"}; do
+            kill "$pid" 2>/dev/null || true
+        done
+        rm -rf "$tmp"
+    }
+    trap cleanup EXIT INT TERM
+    names=(biome tsc fsd build)
+    pnpm --dir ui exec biome check . >"$tmp/biome.log" 2>&1 &
+    pids+=($!)
+    pnpm --dir ui exec tsc --noEmit >"$tmp/tsc.log" 2>&1 &
+    pids+=($!)
+    pnpm --dir ui run fsd >"$tmp/fsd.log" 2>&1 &
+    pids+=($!)
+    pnpm --dir ui run build >"$tmp/build.log" 2>&1 &
+    pids+=($!)
+    failed=0
+    for i in "${!names[@]}"; do
+        name="${names[$i]}"
+        if ! wait "${pids[$i]}"; then
+            printf 'ui-check: %s failed:\n' "$name" >&2
+            cat "$tmp/$name.log" >&2
+            failed=1
+        fi
+    done
+    if [ "$failed" -ne 0 ]; then
+        exit 1
+    fi
+    pnpm --dir ui exec vitest run
+
+# Install the browser gate's locked dependencies alongside the UI dependencies.
+[group('check')]
+ui-browser-deps: ui-deps
+    pnpm --dir scripts/e2e install --frozen-lockfile
 
 # Install the browser gate's locked dependencies and run its deterministic
 # real-Chromium Board lanes matrix. Kept out of `ui-check` / `ci` so a local
 # default gate does not require a Playwright browser download.
 [group('check')]
-ui-browser-check: ui-deps
-    pnpm --dir scripts/e2e install --frozen-lockfile
+ui-browser-check: ui-browser-deps
     node scripts/e2e/board-lanes.mjs
 
 # Install the desktop shell's locked dependencies.
@@ -264,8 +302,10 @@ check-chaos-baseline:
 checks-docs: check-python-cache check-windows-paths check-python check-arch check-specs check-ci-changes check-local-dx check-chaos-baseline
 
 # Fast Rust formatting, architecture boundaries, dependency policy, and clippy lint checks.
+# `check-arch-metadata` runs every `check-arch` rule plus `--with-metadata`; `Preflight`
+# already runs `check-arch-tests` + `check-arch`.
 [group('check')]
-checks-rust-lint: fmt check-arch check-arch-metadata deny clippy
+checks-rust-lint: fmt check-arch-metadata deny clippy
 
 # Rust feature-matrix build check, wire type drift check, and rustdoc check.
 [group('check')]
@@ -300,7 +340,8 @@ checks: checks-docs checks-rust ui-check desktop-check checks-android test-deplo
 # 2 MiB a test thread gets by default, and the gate must not fail on that.
 # Running inside a per-run TMPDIR keeps stray files off the host `/tmp` on
 # interruption and fails the gate when any test leaks temporary paths (other
-# than the shared SQLite schema template cache). A separate per-run
+# than the shared SQLite schema template cache and PostgreSQL verification
+# stamps). A separate per-run
 # XDG_CONFIG_HOME and NEHA_CREDENTIAL keep tests from ever touching the
 # developer's `~/.config/neha/credential.json` or `~/.config/neha/spaces/`.
 [group('test')]
@@ -344,7 +385,7 @@ test:
     sys.exit(1)'; then
         cargo test --locked --workspace --all-features --doc
     fi
-    leaked="$(find "$tmp" -mindepth 1 -maxdepth 1 ! -name 'neha-test-sqlite-template-*.sqlite3' -print)"
+    leaked="$(find "$tmp" -mindepth 1 -maxdepth 1 ! -name 'neha-test-sqlite-template-*.sqlite3' ! -name 'neha-test-pg-verified-*.stamp' -print)"
     if [ -n "$leaked" ]; then
         printf 'workspace tests leaked temporary paths:\n%s\n' "$leaked" >&2
         find "$tmp" -mindepth 2 -maxdepth 3 -print >&2
@@ -389,11 +430,13 @@ test-pg:
     #!/usr/bin/env bash
     set -euo pipefail
     base="${TMPDIR:-/tmp}"
+    tmp="$(mktemp -d "${base%/}/neha-test-pg-tmp.XXXXXX")"
     xdg="$(mktemp -d "${base%/}/neha-test-xdg.XXXXXX")"
     name="neha-test-pg-$$"
     port="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')"
-    cleanup() { docker rm -f "$name" >/dev/null 2>&1 || true; rm -rf "$xdg"; }
-    trap cleanup EXIT
+    cleanup() { docker rm -f "$name" >/dev/null 2>&1 || true; rm -rf "$tmp" "$xdg"; }
+    trap cleanup EXIT INT TERM
+    export TMPDIR="$tmp"
     export XDG_CONFIG_HOME="$xdg"
     export NEHA_CREDENTIAL="$xdg/neha/credential.json"
     docker run -d --name "$name" \

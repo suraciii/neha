@@ -133,6 +133,8 @@ pub(crate) fn set_working_delay_for_test(delay: Duration) {
 static HOLD_RECORD_EVENTS_FOR_TEST: StdMutex<Option<Id>> = StdMutex::new(None);
 #[cfg(any(test, feature = "test-support"))]
 static HELD_RECORD_EVENTS_FOR_TEST: StdMutex<usize> = StdMutex::new(0);
+#[cfg(any(test, feature = "test-support"))]
+static HOLD_RECORD_EVENTS_NOTIFY: tokio::sync::Notify = tokio::sync::Notify::const_new();
 
 /// Holds the Run record events of one Chat's conversation before they are
 /// applied locally, so a test can put projected state ahead of the event
@@ -147,6 +149,7 @@ pub(crate) fn set_record_events_hold_for_test(chat: Option<Id>) {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = 0;
     }
+    HOLD_RECORD_EVENTS_NOTIFY.notify_waiters();
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -624,15 +627,24 @@ async fn run_loop(conversation: &mut Conversation, channels: LoopChannels<'_>) {
             break;
         }
         #[cfg(any(test, feature = "test-support"))]
-        if !held_record_events.is_empty()
-            && !record_events_held_for_test(conversation.chat)
-            && let Some(event) = held_record_events.pop_front()
-        {
-            *HELD_RECORD_EVENTS_FOR_TEST
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = held_record_events.len();
-            conversation.on_record_event(event).await;
-            continue;
+        let hold_released = HOLD_RECORD_EVENTS_NOTIFY.notified();
+        #[cfg(any(test, feature = "test-support"))]
+        tokio::pin!(hold_released);
+        #[cfg(any(test, feature = "test-support"))]
+        if !held_record_events.is_empty() {
+            // Register the waiter before checking the hold flag so a release
+            // racing between this check and `select!` wakes the loop right away
+            // instead of waiting for the 30-second liveness tick.
+            hold_released.as_mut().enable();
+            if !record_events_held_for_test(conversation.chat)
+                && let Some(event) = held_record_events.pop_front()
+            {
+                *HELD_RECORD_EVENTS_FOR_TEST
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = held_record_events.len();
+                conversation.on_record_event(event).await;
+                continue;
+            }
         }
         sync_timer(
             &mut working,
@@ -727,6 +739,8 @@ async fn run_loop(conversation: &mut Conversation, channels: LoopChannels<'_>) {
             () = &mut finalize, if conversation.finalizing => {
                 conversation.on_finalize_deadline().await;
             }
+            #[cfg(any(test, feature = "test-support"))]
+            () = &mut hold_released, if !held_record_events.is_empty() => {}
         }
     }
 }
