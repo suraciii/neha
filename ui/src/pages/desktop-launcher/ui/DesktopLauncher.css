@@ -59,6 +59,17 @@
     padding-block: 28px calc(124px + var(--safe-bottom));
   }
 
+  /* A shorter window reclaims the welcome's tall bottom inset before it gives
+     up the die: the gate holds the band to the tap's 193 px reach past the
+     die's centre (the roll alone needs 90 px), and the 124 px foot inset would
+     otherwise push the whole stage up until the die could no longer be
+     pressed without the tap clipping the page header. */
+  @media (max-height: 739px) {
+    .launcher__body:has(.launcher__stage) {
+      padding-block: var(--sp-6) calc(var(--sp-4) + var(--safe-bottom));
+    }
+  }
+
   .launcher__stage {
     width: min(100%, 440px);
     text-align: center;

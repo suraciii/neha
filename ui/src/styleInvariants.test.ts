@@ -6,10 +6,15 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { AtRule, Declaration, Node as PostcssNode } from "postcss";
 import { describe, expect, it } from "vitest";
-
+import {
+  WELCOME_DIE_SPRITE_PX,
+  WELCOME_DIE_TOP_REACH,
+} from "@/pages/desktop-launcher/ui/welcomeMotion";
 import {
   customProps,
+  declValue,
   type FlatRule,
+  findFlatRules,
   findRules,
   flatten,
   parseSheet,
@@ -4190,5 +4195,156 @@ describe("the stylesheet invariants", () => {
     expect(() => queryAppliesAt("(width: 600px)", 600)).toThrow(/Unparsed width feature/);
     expect(() => queryAppliesAt("(400px < width > 800px)", 560)).toThrow(/chained width range/);
     expect(() => queryAppliesAt("(max-width: 900px), ", 900)).toThrow(/empty media query/);
+  });
+
+  it("keeps a shorter desktop window's welcome stage inside the die's entrance band", () => {
+    // WelcomeDie plays the calibrated entrance only while the band between the
+    // page header and the welcome title holds the motion's reach; otherwise it
+    // renders a still, disabled die. The reach is the tap's, measured from the
+    // die's centre, so at the reference size the band above the die's own top
+    // edge must cover it. A tall window balances the group with a deep foot
+    // inset, and that same inset in a shorter window lifts the stage until the
+    // tap would clip the page header. This guard re-derives the whole ladder
+    // from the stylesheets and the token table — the stage's composition, the
+    // header's worst case, and each range's own bound — and checks the tightest
+    // height of every range, so a range that opens too early fails here.
+    const stage = ".launcher__body:has(.launcher__stage)";
+    const sheet = "pages/desktop-launcher/ui/DesktopLauncher.css";
+    // The desktop shell allows the window down to 720px wide, which lands in the
+    // phone token table: every measurement that grows there uses that table.
+    const narrowTokens = tokenTableAt(720);
+    // The device safe area is an env() no guard can read; a zero inset is the
+    // case every desktop window hits, and both insets grow by it equally.
+    const tokens = { ...customProps(":root"), "--safe-bottom": "0px", "--safe-top": "0px" };
+    // Every measurement below is the desktop base value, so it picks the rule
+    // no media query scopes rather than whichever rule came last in the file.
+    // A selector may own several unscoped rules — a transition list before the
+    // box itself — so the caller names the declaration it needs and gets the
+    // rule that carries it.
+    const baseRuleIn = (selector: string, path: string, property: string): FlatRule => {
+      const rule = findFlatRules(selector, { path }).find(
+        (one) =>
+          one.media.length === 0 &&
+          one.declarations.some((declaration) => declaration.prop === property),
+      );
+      if (!rule) throw new Error(`no unscoped ${selector} rule with ${property} in ${path}`);
+      return rule;
+    };
+    const baseRule = (selector: string, property = "width"): FlatRule =>
+      baseRuleIn(selector, sheet, property);
+    const declaredValue = (rule: FlatRule, property: string): string => {
+      const found = rule.declarations.filter((one) => one.prop === property).at(-1)?.value;
+      if (found === undefined) throw new Error(`no ${property} on ${rule.selectors.join(", ")}`);
+      return found;
+    };
+    const length = (value: string): number => {
+      const resolved = resolveLength(value, tokens);
+      if (resolved === null) throw new Error(`not a px length: ${value}`);
+      return resolved;
+    };
+    // A shorthand falls back to the edge the caller asks for, so a rule that
+    // writes `margin: 34px auto 0` still answers for its top edge.
+    const edge = (rule: FlatRule, box: string, side: string, index: number): number => {
+      const longhand = rule.declarations.filter((one) => one.prop === `${box}-${side}`).at(-1);
+      if (longhand) return length(longhand.value);
+      const parts = cssValueParts(declaredValue(rule, box));
+      const picked = parts.length === 1 ? parts[0] : parts[index];
+      if (picked === undefined)
+        throw new Error(`no ${side} ${box} on ${rule.selectors.join(", ")}`);
+      return length(picked);
+    };
+
+    const die = baseRule(".launcher__die", "width");
+    const title = baseRule(".launcher__welcome-title", "font-size");
+    const choices = baseRule(".launcher__choices", "margin");
+    const dieWidth = length(declaredValue(die, "width"));
+    // The reach table is calibrated for the reference sprite; a resize changes
+    // the scale, so the band has to be measured at the size the die draws at.
+    expect(dieWidth, "the welcome die draws at its reference size").toBe(WELCOME_DIE_SPRITE_PX);
+    const stageHeight =
+      dieWidth +
+      edge(die, "margin", "bottom", 2) +
+      length(declaredValue(title, "font-size")) * Number(declaredValue(title, "line-height")) +
+      edge(choices, "margin", "top", 0) +
+      length(declaredValue(choices, "gap")) +
+      ["--h-ctl-lg", "--h-ctl-md"].reduce((total, name) => {
+        // The shell's narrowest window takes the phone token table, where both
+        // controls grow to the touch floor; measure that case, not the roomy
+        // desktop one.
+        const value = narrowTokens[name];
+        if (value === undefined) throw new Error(`${name} does not resolve`);
+        return total + length(value);
+      }, 0);
+    expect(Number.isFinite(stageHeight), "the welcome stage's height resolves").toBe(true);
+
+    // The page header is a minimum height plus its padding and border, and its
+    // tallest child is the language switch, which the narrow token table raises
+    // to the touch floor. Take the taller of the two: the shell's narrowest
+    // window is the case that must still fit.
+    const headRule = baseRuleIn(".page__head", "shared/ui/PageHeader/PageHeader.css", "padding");
+    const headPad = length(cssValueParts(declaredValue(headRule, "padding"))[0] ?? "");
+    const headBorder = length(cssValueParts(declaredValue(headRule, "border-bottom"))[0] ?? "");
+    const switchRule = baseRuleIn(
+      ".locale-switch",
+      "shared/ui/LocaleSwitch/LocaleSwitch.css",
+      "height",
+    );
+    const switchHeight =
+      narrowTokens[/^var\(\s*(--[\w-]+)/.exec(declaredValue(switchRule, "height"))?.[1] ?? ""];
+    if (switchHeight === undefined)
+      throw new Error("the language switch's height does not resolve");
+    const headToken = narrowTokens["--h-head-page"];
+    if (headToken === undefined) throw new Error("--h-head-page does not resolve");
+    const headerBottom = Math.max(
+      length(headToken),
+      headPad * 2 + length(switchHeight) + headBorder,
+    );
+    const needed = WELCOME_DIE_TOP_REACH - dieWidth / 2;
+
+    // Every height-scoped rule owns the range up to its own bound, and the base
+    // rule owns whatever is taller than the highest of them. The band grows
+    // with the window, so each range's tightest point is its lower edge.
+    const insetsOf = (rule: FlatRule) => {
+      const parts = cssValueParts(declaredValue(rule, "padding-block"));
+      if (parts.length !== 2) throw new Error(`padding-block is not a pair: "${parts.join(" ")}"`);
+      return { head: length(parts[0] ?? ""), foot: length(parts[1] ?? "") };
+    };
+    const heightBound = (rule: FlatRule): number | null => {
+      const heights = rule.media.filter((query) =>
+        /(?:^|\()\s*(?:max-|min-)?height\s*[:<>=]/.test(query),
+      );
+      const limits = heights.flatMap((query) => [...query.matchAll(/(\d+(?:\.\d+)?)px/g)]);
+      return limits.length === 0 ? null : Math.max(...limits.map((match) => Number(match[1])));
+    };
+    const scoped = findFlatRules(stage, { path: sheet })
+      .map((rule) => ({ rule, bound: heightBound(rule) }))
+      .filter((entry): entry is { rule: FlatRule; bound: number } => entry.bound !== null)
+      .map((entry) => ({ bound: entry.bound, insets: insetsOf(entry.rule) }))
+      .sort((left, right) => left.bound - right.bound);
+    if (scoped.length === 0) throw new Error(`no height-scoped ${stage} rule`);
+    const base = {
+      insets: insetsOf(baseRule(stage, "padding-block")),
+      bound: Number.POSITIVE_INFINITY,
+    };
+    const ladder = [...scoped, base];
+    // Below some height the stylesheet also hands the die its smaller size, and
+    // the composition above is the reference one: that hand-off is the floor.
+    const dieFloor = findFlatRules(/launcher__die/, { path: sheet })
+      .flatMap((rule) =>
+        rule.declarations.some((one) => one.prop === "width") ? [heightBound(rule) ?? 0] : [],
+      )
+      .reduce((high, one) => Math.max(high, one), 0);
+    for (const [index, entry] of ladder.entries()) {
+      const from = index === 0 ? 0 : (ladder[index - 1]?.bound ?? 0) + 1;
+      const height = Math.max(from, dieFloor + 1);
+      if (height > entry.bound) continue;
+      const band =
+        entry.insets.head +
+        (height - headerBottom - entry.insets.head - entry.insets.foot - stageHeight) / 2;
+      expect(
+        band,
+        `the die's entrance band from ${height}px to ${entry.bound === Number.POSITIVE_INFINITY ? "∞" : `${entry.bound}px`}`,
+      ).toBeGreaterThanOrEqual(needed);
+    }
   });
 });
