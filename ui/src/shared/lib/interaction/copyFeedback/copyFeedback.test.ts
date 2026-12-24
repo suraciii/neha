@@ -1,5 +1,5 @@
 import { createRoot, flush } from "solid-js";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { COPY_FEEDBACK_RESET_MS, createCopyFeedback } from "./copyFeedback";
 
 afterEach(() => {
@@ -138,6 +138,18 @@ describe("createCopyFeedback", () => {
 });
 
 describe("the copy command fallback", () => {
+  beforeEach(() => {
+    // jsdom's `select()` only sets the selection; Chromium focuses the control
+    // first, and the command copies only while that control holds focus. Mirror
+    // the browser so these cases exercise the real contract.
+    vi.spyOn(HTMLTextAreaElement.prototype, "select").mockImplementation(function (
+      this: HTMLTextAreaElement,
+    ) {
+      this.focus();
+      this.setSelectionRange(0, this.value.length);
+    });
+  });
+
   afterEach(() => {
     vi.unstubAllGlobals();
   });
@@ -232,6 +244,15 @@ describe("the copy command fallback", () => {
   });
 
   it("returns focus to the control and leaves no field behind", async () => {
+    // jsdom never moves focus from `select()`, so mirror Chromium: selecting a
+    // text control focuses it first. Without this the assertion below holds
+    // even when the restore is deleted.
+    vi.spyOn(HTMLTextAreaElement.prototype, "select").mockImplementation(function (
+      this: HTMLTextAreaElement,
+    ) {
+      this.focus();
+      this.setSelectionRange(0, this.value.length);
+    });
     const button = document.createElement("button");
     document.body.append(button);
     button.focus();
@@ -251,6 +272,134 @@ describe("the copy command fallback", () => {
     } finally {
       dispose();
       button.remove();
+    }
+  });
+
+  it("keeps the copy inside a surface that holds the keyboard", async () => {
+    // Every dialog holds focus through `holdFocusIn`: a control that lands
+    // outside its panel is pulled back. Chromium applies `execCommand("copy")`
+    // only while the transient field holds focus, so a field appended to the
+    // body would report an accepted copy and copy nothing.
+    const panel = document.createElement("div");
+    const button = document.createElement("button");
+    panel.append(button);
+    document.body.append(panel);
+    document.addEventListener(
+      "focusin",
+      (event) => {
+        if (panel.contains(event.target as Node)) return;
+        button.focus();
+      },
+      true,
+    );
+    button.focus();
+
+    // The command reads the field that currently holds focus, as Chromium does.
+    const copied: string[] = [];
+    setCopyCommand(
+      vi.fn(() => {
+        const field = document.activeElement;
+        if (!(field instanceof HTMLTextAreaElement)) return true;
+        copied.push(field.value);
+        return true;
+      }),
+    );
+    vi.spyOn(HTMLTextAreaElement.prototype, "select").mockImplementation(function (
+      this: HTMLTextAreaElement,
+    ) {
+      this.focus();
+      this.setSelectionRange(0, this.value.length);
+    });
+
+    let dispose!: () => void;
+    let feedback!: ReturnType<typeof createCopyFeedback>;
+    createRoot((d) => {
+      dispose = d;
+      feedback = createCopyFeedback({ resetOnFail: false });
+    });
+
+    try {
+      // A surface that pulls the field out of its own panel leaves nothing to
+      // copy, and the control says so instead of claiming a copy.
+      expect(await feedback.copy("NEHA-PAIR-CODE-123")).toBe("copied");
+      expect(copied).toEqual(["NEHA-PAIR-CODE-123"]);
+    } finally {
+      dispose();
+      panel.remove();
+    }
+  });
+
+  it("never claims a copy when the field could not keep focus", async () => {
+    // A browser that leaves the page body focused on click (Safari) hosts the
+    // field on the body, where a focus-holding surface pulls the focus away.
+    // The command then answers true with nothing selected, so the write must
+    // report a failure instead of a copy that did not happen.
+    document.body.focus();
+    setCopyCommand(vi.fn(() => true));
+    vi.spyOn(HTMLTextAreaElement.prototype, "select").mockImplementation(function (
+      this: HTMLTextAreaElement,
+    ) {
+      // Selecting does not reach the field: focus stays where it was.
+      this.setSelectionRange(0, this.value.length);
+    });
+
+    let dispose!: () => void;
+    let feedback!: ReturnType<typeof createCopyFeedback>;
+    createRoot((d) => {
+      dispose = d;
+      feedback = createCopyFeedback({ resetOnFail: false });
+    });
+
+    try {
+      expect(await feedback.copy("hello")).toBe("failed");
+      flush();
+      expect(feedback.state()).toBe("failed");
+    } finally {
+      dispose();
+    }
+  });
+
+  it("keeps the reader's own selection when the command runs", async () => {
+    const other = document.createElement("p");
+    other.textContent = "the reader selected this";
+    document.body.append(other);
+    const range = document.createRange();
+    range.selectNodeContents(other);
+    const selection = window.getSelection();
+    selection?.removeAllRanges();
+    selection?.addRange(range);
+
+    const copied: string[] = [];
+    setCopyCommand(
+      vi.fn(() => {
+        const field = document.activeElement;
+        if (field instanceof HTMLTextAreaElement) copied.push(field.value);
+        return true;
+      }),
+    );
+    vi.spyOn(HTMLTextAreaElement.prototype, "select").mockImplementation(function (
+      this: HTMLTextAreaElement,
+    ) {
+      this.focus();
+      this.setSelectionRange(0, this.value.length);
+    });
+
+    let dispose!: () => void;
+    let feedback!: ReturnType<typeof createCopyFeedback>;
+    createRoot((d) => {
+      dispose = d;
+      feedback = createCopyFeedback();
+    });
+
+    try {
+      expect(await feedback.copy("copied text")).toBe("copied");
+      expect(copied).toEqual(["copied text"]);
+      // The reader's selection comes back untouched.
+      expect(window.getSelection()?.toString()).toBe("the reader selected this");
+    } finally {
+      dispose();
+      other.remove();
+      selection?.removeAllRanges();
     }
   });
 });

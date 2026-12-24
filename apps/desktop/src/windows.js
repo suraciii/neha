@@ -190,6 +190,14 @@ function mediaCheckAllowed({ permission, pageKind, origin, mediaType, allowedOri
  * deployment Console at the root the shell opened, and the shell's own trusted
  * page, which is matched by scheme and host so a cross-origin frame inside it
  * cannot borrow the grant.
+ *
+ * The requester is resolved from whichever of `securityOrigin`,
+ * `requestingOrigin`, or `requestingUrl` the Electron version supplies. In
+ * Electron 45 a request carries only `requestingUrl`, so a sandboxed frame is
+ * matched by its address rather than refused as opaque; the browser's
+ * Permissions Policy still withholds the async clipboard from an opaque frame
+ * unless the host granted it through `allow="clipboard-write"`, and this grant
+ * never extends to reading.
  * @param {ClipboardWriteDecision} input
  * @returns {boolean}
  */

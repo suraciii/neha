@@ -38,22 +38,53 @@ function writeWithCopyCommand(text: string): boolean {
   const exec =
     typeof document.execCommand === "function" ? document.execCommand.bind(document) : undefined;
   if (exec === undefined) return false;
-  // Selecting the transient field moves focus; it returns to where it was so a
-  // keyboard user stays on the copy control.
   const focused = document.activeElement;
   const field = document.createElement("textarea");
   field.value = text;
   field.setAttribute("readonly", "");
+  field.setAttribute("aria-hidden", "true");
   field.style.position = "fixed";
   field.style.left = "-9999px";
+  // A surface that holds the keyboard (every dialog, through `holdFocusIn`)
+  // pulls focus back the moment it leaves its panel, and Chromium applies a
+  // text control's selection only while that control holds focus. A field
+  // appended to the body would therefore lose both, and the command would
+  // report an accepted copy while copying nothing. Placing the field beside
+  // the focused control keeps it inside that surface, so the selection the
+  // command reads is the one this function just made.
+  const host =
+    focused instanceof HTMLElement && focused !== document.body
+      ? (focused.parentElement ?? document.body)
+      : document.body;
+  // The reader's own selection is not this copy's to consume: it comes back
+  // untouched whether the command runs or the write fails.
+  const selection = window.getSelection();
+  const kept: Range[] = [];
+  if (selection !== null) {
+    for (let index = 0; index < selection.rangeCount; index += 1) {
+      kept.push(selection.getRangeAt(index));
+    }
+  }
   try {
-    document.body.appendChild(field);
+    host.appendChild(field);
     field.select();
+    // A handler that still moved focus away leaves no selection to copy while
+    // the command keeps answering true. Report that as a failure so the control
+    // never claims a copy that did not happen.
+    if (document.activeElement !== field) return false;
     return exec("copy");
   } catch {
     return false;
   } finally {
     field.remove();
+    try {
+      if (selection !== null) {
+        selection.removeAllRanges();
+        for (const range of kept) selection.addRange(range);
+      }
+    } catch {
+      // A selection whose nodes were removed cannot be restored; the copy stands.
+    }
     if (focused instanceof HTMLElement) focused.focus({ preventScroll: true });
   }
 }
