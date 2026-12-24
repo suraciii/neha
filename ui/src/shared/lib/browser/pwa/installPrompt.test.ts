@@ -2,7 +2,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   canInstallFromPrompt,
-  heldInstallPrompt,
   installPromptCapture,
   promptInstall,
   resetInstallPrompt,
@@ -50,7 +49,6 @@ describe("the browser's install offer", () => {
 
     expect(event.preventDefault).toHaveBeenCalledTimes(1);
     expect(canInstallFromPrompt()).toBe(true);
-    expect(heldInstallPrompt()).not.toBeNull();
   });
 
   it("spends the held prompt on the first click and reports that it was shown", async () => {

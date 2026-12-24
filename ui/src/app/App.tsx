@@ -1085,12 +1085,6 @@ export default function App() {
             deployment={deployment()}
             downloads={appDownloadStateFrom(deployment())}
             onOpenNotifications={() => openSettingsLink("notifications")}
-            onOpenConnect={() => setPhoneConnectRequested(true)}
-            onOpenRemoteAccess={
-              typeof spacePageBridge()?.spaceOpenRemoteAccess === "function"
-                ? () => void navigation.openRemoteAccess()
-                : undefined
-            }
             onDismiss={() => {
               dismissBrowserConnectHint();
               setHomeConnectHint(false);
