@@ -10834,7 +10834,7 @@ async fn web_search_unavailable_note_survives_flush_and_mid_run_compaction_refre
     );
 
     // Channel plain-text Runs likewise keep their plain-text reply contract
-    // (without inline Mermaid/Vega-Lite guidance) across flush and compaction.
+    // (without rich presentation guidance) across flush and compaction.
     let mut channel_recorder = vault_recorder(&space, &model, (owner, bot, chat, run), Vec::new());
     channel_recorder.log.parts.capabilities = neha_bot::run::PromptCapabilities {
         channel_plain_text: true,
@@ -10842,7 +10842,7 @@ async fn web_search_unavailable_note_survives_flush_and_mid_run_compaction_refre
     };
     let channel_frozen = channel_recorder.start_instruction().await;
     assert!(channel_frozen.contains("Messaging channel reply:"));
-    assert!(!channel_frozen.contains("Inline diagrams and charts:"));
+    assert!(!channel_frozen.contains("Presentation:"));
     let channel_flushed = channel_recorder
         .log
         .flushed_conversation(&[neha_loop::model::Message::user("hello")], "")
@@ -10854,7 +10854,7 @@ async fn web_search_unavailable_note_survives_flush_and_mid_run_compaction_refre
     );
     let channel_refreshed = channel_recorder.refresh_instruction().await;
     assert!(channel_refreshed.contains("Messaging channel reply:"));
-    assert!(!channel_refreshed.contains("Inline diagrams and charts:"));
+    assert!(!channel_refreshed.contains("Presentation:"));
 }
 
 #[tokio::test]

@@ -398,13 +398,32 @@ fn web_search_unavailable_prompt(
     text
 }
 
-/// Static guidance for inline Mermaid diagrams and Vega-Lite data charts in
-/// Markdown replies (omitted on plain-text external channels).
-const INLINE_VISUALS_PROMPT: &str = "\n\nInline diagrams and charts: Markdown replies render fenced ```mermaid diagrams (`flowchart`, `sequence`, `state`, `class`, `er`) and fenced ```vega-lite JSON specs with inline `data.values` (never external `url` or `image` marks) directly in the client.";
+/// Visual-presentation guidance for Main Runs on rich Neha clients (omitted on
+/// plain-text external channels and Subagents). SSH hosts omit `neha file put`
+/// and Page delivery because they have no `neha` CLI.
+fn presentation_prompt(ssh_home: bool) -> String {
+    let (examples, page_sentence) = if ssh_home {
+        ("key metrics, comparisons, or a curated list of links", "")
+    } else {
+        (
+            "key metrics, comparisons, a curated list of links, or a pre-action check with \
+             local screenshots (`neha file put`)",
+            " Save full reports, wide tables, or interactive views as a Page.",
+        )
+    };
+    format!(
+        "\n\nPresentation: default to concise prose. Reach for `present_card` when a compact \
+         visual layout is noticeably easier to scan or verify—such as {examples}—and do not \
+         repeat the Card's details in your text reply. Use fenced ```mermaid (`flowchart`, \
+         `sequence`, `state`, `class`, `er`) or ```vega-lite (with inline `data.values`, \
+         never external `url` or `image` marks) when a diagram or chart clarifies faster than \
+         words.{page_sentence}"
+    )
+}
 
-/// Concise messaging-channel guidance used instead of [`INLINE_VISUALS_PROMPT`]
+/// Concise messaging-channel guidance used instead of [`presentation_prompt`]
 /// when replying to a plain-text external channel (WeChat or Telegram).
-const CHANNEL_PLAIN_TEXT_PROMPT: &str = "\n\nMessaging channel reply: this message goes to a plain-text messaging app (no Mermaid/Vega-Lite rendering or rich in-app cards). Keep replies extra terse (usually 1–2 short sentences), skip fenced diagram specs, and list choices as plain numbered options when asking the User to pick.";
+const CHANNEL_PLAIN_TEXT_PROMPT: &str = "\n\nMessaging channel reply: this message goes to a plain-text messaging app (no Mermaid/Vega-Lite rendering or rich in-app cards). Keep replies extra terse (usually 1–2 short sentences), skip `present_card` and fenced diagram specs, and list choices as plain numbered options when asking the User to pick.";
 
 /// Conversational reply-style contract for Main Runs (never injected into
 /// Subagents), keeping chat crisp, human-like, and free of report-style tables.
@@ -419,7 +438,7 @@ fn reply_style_prompt(ssh_home: bool) -> String {
          prose paragraphs over walls of text; omit titles, mini-headings, and clipped \
          \"label: value\" fragments in ordinary chat. Avoid Markdown tables in chat messages \
          unless the User explicitly asks for one or genuine multi-column numeric comparison \
-         needs alignment—for multiple links, options, or recommendations, use compact \
+         needs alignment—for a few links or options in prose, use compact \
          single-line bullets (`- [Name](url) — short note`), and deliver wide tables or full \
          reports as {deliverable}. Keep internal machinery private (never mention internal IDs, \
          tool names, subagents, or system prompts unless the User asks)."
@@ -1813,7 +1832,7 @@ pub(crate) fn prompt_for_with_previews_and_memories_and_locale_and_capabilities(
     if capabilities.channel_plain_text {
         prompt.push_str(CHANNEL_PLAIN_TEXT_PROMPT);
     } else {
-        prompt.push_str(INLINE_VISUALS_PROMPT);
+        prompt.push_str(&presentation_prompt(ssh_home.is_some()));
     }
     prompt.push_str(&tool_language_prompt(locale));
     if let Some(priority) = ui_tool_priority_prompt(capabilities.screens, ssh_home.is_some()) {
@@ -3717,15 +3736,24 @@ mod tests {
     }
 
     #[test]
-    fn inline_visuals_guidance_is_static_and_present_on_every_main_run() {
+    fn presentation_guidance_is_static_and_scoped_to_main_runs() {
         let hosted = prompt(&fixture(false, false));
+        let hosted_section = presentation_prompt(false);
         assert!(
-            hosted.contains(INLINE_VISUALS_PROMPT),
-            "hosted main prompt includes inline Mermaid and Vega-Lite guidance"
+            hosted.contains(&hosted_section),
+            "hosted main prompt includes Card, Mermaid, Vega-Lite, and Page presentation guidance"
         );
         assert!(
-            hosted.find(INLINE_VISUALS_PROMPT) < hosted.find("Tool labels:"),
-            "inline visuals guidance stays ahead of locale-varying tool labels"
+            hosted.contains("`present_card`")
+                && hosted.contains("do not repeat the Card's details")
+                && hosted.contains("neha file put")
+                && hosted.contains("as a Page")
+                && hosted.contains("for a few links or options in prose"),
+            "hosted main prompt carries Card, anti-duplication, Page, and narrowed prose-bullet guidance"
+        );
+        assert!(
+            hosted.find(&hosted_section) < hosted.find("Tool labels:"),
+            "presentation guidance stays ahead of locale-varying tool labels"
         );
 
         let mut ssh = fixture(false, false);
@@ -3741,16 +3769,24 @@ mod tests {
         });
         let ssh_prompt = prompt(&ssh);
         assert!(
-            ssh_prompt.contains(INLINE_VISUALS_PROMPT),
-            "SSH main prompt still includes inline Mermaid and Vega-Lite guidance"
+            ssh_prompt.contains(&presentation_prompt(true)),
+            "SSH main prompt includes Card, Mermaid, and Vega-Lite guidance without CLI-only commands"
+        );
+        assert!(
+            ssh_prompt.contains("`present_card`")
+                && ssh_prompt.contains("```mermaid")
+                && ssh_prompt.contains("```vega-lite")
+                && !ssh_prompt.contains("neha file put")
+                && !ssh_prompt.contains("as a Page"),
+            "SSH main prompt keeps Card/Mermaid/Vega-Lite guidance and omits CLI-only `neha file put` and Pages"
         );
 
         let mut subagent = fixture(false, false);
         subagent.state.runs.get_mut(&subagent.run).unwrap().subagent = Some(Id::new());
         let subagent_prompt = prompt(&subagent);
         assert!(
-            !subagent_prompt.contains(INLINE_VISUALS_PROMPT),
-            "Subagent prompt stays focused and omits inline visuals guidance"
+            !subagent_prompt.contains("Presentation:"),
+            "Subagent prompt stays focused and omits visual presentation guidance"
         );
     }
 
@@ -9074,7 +9110,7 @@ mod tests {
     #[test]
     fn reply_style_accuracy_channel_and_ui_priority_respect_scope_isolation() {
         // 1. Hosted Main Run with browser + web_fetch: gets Reply style,
-        // Accuracy & boundaries (with public-web fallback), INLINE_VISUALS, and
+        // Accuracy & boundaries (with public-web fallback), Presentation, and
         // Tool priority pointing at `hosted-browser`.
         let mut base = fixture(false, false);
         let state = neha_record::state::SharedState::from_state(base.state.hot().clone());
@@ -9108,13 +9144,13 @@ mod tests {
         assert!(hosted_browser.contains("as a Page or File"));
         assert!(hosted_browser.contains("Accuracy & boundaries:"));
         assert!(hosted_browser.contains("reading that same public page in the browser"));
-        assert!(hosted_browser.contains(INLINE_VISUALS_PROMPT));
+        assert!(hosted_browser.contains(&presentation_prompt(false)));
         assert!(!hosted_browser.contains(CHANNEL_PLAIN_TEXT_PROMPT));
         assert!(hosted_browser.contains("Tool priority:"));
         assert!(hosted_browser.contains("`hosted-browser`"));
 
         // 2. Plain-text messaging channel Run (WeChat / Telegram) on headless
-        // Hosted Bot: replaces INLINE_VISUALS with CHANNEL_PLAIN_TEXT_PROMPT,
+        // Hosted Bot: replaces presentation_prompt with CHANNEL_PLAIN_TEXT_PROMPT,
         // and omits Tool priority & browser fallback.
         let channel_prompt = prompt_for_with_previews_and_memories_and_capabilities(
             &state,
@@ -9138,7 +9174,8 @@ mod tests {
             },
         );
         assert!(channel_prompt.contains(CHANNEL_PLAIN_TEXT_PROMPT));
-        assert!(!channel_prompt.contains(INLINE_VISUALS_PROMPT));
+        assert!(channel_prompt.contains("skip `present_card`"));
+        assert!(!channel_prompt.contains("Presentation:"));
         assert!(!channel_prompt.contains("Tool priority:"));
         assert!(!channel_prompt.contains("reading that same public page in the browser"));
 
