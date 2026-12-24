@@ -41,12 +41,23 @@ function tabStops(panel: HTMLElement | undefined): HTMLElement[] {
 // one is the topmost.
 const activeTraps: FocusTrap[] = [];
 
-function holdsKeyboard(trap: FocusTrap): boolean {
+/**
+ * The panel of the most recently opened surface whose panel is still in the
+ * document, or undefined when no surface holds the keyboard. A surface whose
+ * panel left the document no longer takes the keyboard, so it is skipped.
+ * @returns the topmost live panel.
+ */
+function topmostPanel(): HTMLElement | undefined {
   for (let at = activeTraps.length - 1; at >= 0; at -= 1) {
     const panel = activeTraps[at]?.panel();
-    if (panel?.isConnected) return panel === trap.panel();
+    if (panel?.isConnected) return panel;
   }
-  return true;
+  return undefined;
+}
+
+function holdsKeyboard(trap: FocusTrap): boolean {
+  const panel = topmostPanel();
+  return panel === undefined ? true : panel === trap.panel();
 }
 
 /**
@@ -57,11 +68,7 @@ function holdsKeyboard(trap: FocusTrap): boolean {
  * focus back and leaving nothing selected.
  */
 export function keyboardHolder(): HTMLElement | undefined {
-  for (let at = activeTraps.length - 1; at >= 0; at -= 1) {
-    const panel = activeTraps[at]?.panel();
-    if (panel?.isConnected) return panel;
-  }
-  return undefined;
+  return topmostPanel();
 }
 
 // An open portaled popover renders above the modal that opened it, so its

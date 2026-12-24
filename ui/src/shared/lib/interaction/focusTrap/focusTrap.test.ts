@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { firstFocusable, holdFocusIn, moveFocusFrom } from "./focusTrap";
+import { firstFocusable, holdFocusIn, keyboardHolder, moveFocusFrom } from "./focusTrap";
 
 afterEach(() => {
   document.body.innerHTML = "";
@@ -134,6 +134,32 @@ describe("holdFocusIn", () => {
     } finally {
       releaseSurface();
     }
+  });
+
+  it("names the surface that holds the keyboard", () => {
+    // No surface open: nothing holds the keyboard.
+    expect(keyboardHolder()).toBeUndefined();
+
+    const surface = (id: string): HTMLDivElement => {
+      const element = document.createElement("div");
+      element.id = id;
+      document.body.append(element);
+      return element;
+    };
+    const lower = surface("lower");
+    const upper = surface("upper");
+    const releaseLower = holdFocusIn({ panel: () => lower, fallback: () => lower });
+    expect(keyboardHolder()).toBe(lower);
+    const releaseUpper = holdFocusIn({ panel: () => upper, fallback: () => upper });
+    // The surface opened last holds it.
+    expect(keyboardHolder()).toBe(upper);
+    releaseUpper();
+    expect(keyboardHolder()).toBe(lower);
+
+    // A surface whose panel left the document no longer holds the keyboard.
+    lower.remove();
+    expect(keyboardHolder()).toBeUndefined();
+    releaseLower();
   });
 });
 

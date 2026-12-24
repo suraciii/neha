@@ -324,6 +324,10 @@ describe("the copy command fallback", () => {
     surface.button.disabled = true;
     // Chromium drops the focus to the body once the focused control disables.
     (document.activeElement as HTMLElement | null)?.blur();
+    // Pin the condition this case exists for: jsdom keeps the disabled button
+    // focused, so without the blur above the copy would take the anchor path and
+    // this test would stop protecting the keyboard-holder fallback.
+    expect(document.activeElement).toBe(document.body);
 
     let dispose!: () => void;
     let feedback!: ReturnType<typeof createCopyFeedback>;
