@@ -815,13 +815,16 @@ impl UpdateEngine {
             .then(|| self_binary_build_id(&self.current_exe))
             .flatten()
         });
-        let update_needed = resolved.manifest.channel_version > neha::computer::CHANNEL_VERSION
-            || neha::computer::build_differs_from_target(
-                Some(neha::build_info::APP_VERSION),
-                current_build_id.as_deref(),
-                &resolved.manifest.version,
-                Some(&resolved.manifest.build_id),
-            );
+        let update_needed = neha::computer::classify_computer_build(
+            neha::computer::CHANNEL_VERSION,
+            Some(neha::build_info::APP_VERSION),
+            current_build_id.as_deref(),
+            resolved.manifest.channel_version,
+            &resolved.manifest.version,
+            Some(&resolved.manifest.build_id),
+            false,
+        )
+        .needs_update();
         Ok(CheckReport {
             current_version: neha::build_info::APP_VERSION.to_owned(),
             current_build_id,
@@ -885,6 +888,16 @@ impl UpdateEngine {
         {
             return Err(UpdateError::Refused(
                 "the release manifest build differs from the requested update".to_owned(),
+            ));
+        }
+        if neha::computer::target_is_downgrade(
+            Some(resolved.manifest.channel_version),
+            &resolved.manifest.version,
+            neha::computer::CHANNEL_VERSION,
+            neha::build_info::APP_VERSION,
+        ) {
+            return Err(UpdateError::Refused(
+                neha::computer::UPDATE_DOWNGRADE_REFUSAL.to_owned(),
             ));
         }
         let new_exe = new_exe_path(&self.current_exe);
@@ -1742,8 +1755,8 @@ mod tests {
         let manifest = ReleaseManifest {
             version: "2027.1.1".to_owned(),
             build_id: "def456".to_owned(),
-            channel_version: 29,
-            min_channel_version: 27,
+            channel_version: neha::computer::CHANNEL_VERSION,
+            min_channel_version: neha::computer::MIN_CHANNEL_VERSION,
             published_at: "2026-12-22T09:00:00Z".to_owned(),
             artifacts,
         };
@@ -2697,12 +2710,7 @@ mod tests {
                 artifact_key: format!("{TARGET}/cli"),
                 artifact_sha256: sha256(&good_archive()),
                 artifact_size: good_archive().len() as u64,
-                update_needed: neha::computer::build_differs_from_target(
-                    Some(neha::build_info::APP_VERSION),
-                    neha::build_info::build_id(),
-                    "2027.1.1",
-                    Some("def456"),
-                ),
+                update_needed: true,
             }
         );
         assert_eq!(seen.manifest_requests.load(Ordering::SeqCst), 1);
@@ -3063,5 +3071,52 @@ mod tests {
         let debug = format!("{:?}", source("http://127.0.0.1:1".to_owned()));
         assert!(!debug.contains("machine-token"), "{debug}");
         assert!(debug.contains("[redacted]"));
+    }
+
+    #[tokio::test]
+    async fn check_and_prepare_refuse_a_manifest_older_than_this_computer() {
+        let home = tempfile::tempdir().unwrap();
+        let mut older = release(UpdateSourceKind::Official, true);
+        older.manifest.version = neha::build_info::APP_VERSION.to_owned();
+        older.manifest.channel_version = neha::computer::CHANNEL_VERSION - 1;
+        older.envelope.manifest = older.manifest.clone();
+        older.envelope.signature = Some(
+            sign_manifest(
+                &older.manifest,
+                &signing_key_from_text(&hex_seed()).unwrap(),
+            )
+            .unwrap(),
+        );
+        let expected_sha256 = sha256(&good_archive());
+        let (space_url, seen) = mock_space(Arc::new(older), 0, None).await;
+        let engine = test_engine(&source(space_url), home.path(), TrustPolicy::default());
+
+        let report = engine.check("/api/computer/update/manifest").await.unwrap();
+        assert!(
+            !report.update_needed,
+            "a lower-channel manifest must not be advertised as an available update"
+        );
+
+        let request = UpdateRequest::new(
+            "downgrade-1".to_owned(),
+            neha::build_info::APP_VERSION.to_owned(),
+            Some("def456".to_owned()),
+            "/api/computer/update/manifest".to_owned(),
+            Some(expected_sha256),
+        )
+        .unwrap();
+        let error = engine
+            .prepare(&request, &Recorder::default(), std::future::pending())
+            .await
+            .expect_err("prepare must refuse a downgrade manifest");
+        assert!(
+            matches!(error, UpdateError::Refused(ref message) if message == neha::computer::UPDATE_DOWNGRADE_REFUSAL),
+            "{error:?}"
+        );
+        assert_eq!(
+            seen.artifact_requests.load(Ordering::SeqCst),
+            0,
+            "a refused downgrade never downloads the artifact"
+        );
     }
 }

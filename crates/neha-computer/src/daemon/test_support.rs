@@ -248,6 +248,7 @@ pub async fn serve_channel(
         workspace_history: Arc::new(Mutex::new(std::collections::HashSet::new())),
         workspace_store: None,
         work: Arc::new(super::work::WorkTracker::default()),
+        space_channel_version: Some(crate::CHANNEL_VERSION),
     })
     .await
 }

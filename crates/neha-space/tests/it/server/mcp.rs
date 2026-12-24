@@ -1119,6 +1119,7 @@ async fn connect_local_computer_with_mcp(
     let frame = neha_computer::channel::DeviceFrame::Hello {
         app_control_driver: Default::default(),
         version: neha_computer::channel::CHANNEL_VERSION,
+        min_version: None,
         computer: computer.to_string(),
         workspace: MACHINE_WORKSPACE.to_owned(),
         sandbox: true,
@@ -1145,6 +1146,7 @@ async fn connect_local_computer_with_mcp(
         build_id: None,
         target_triple: None,
         update_capability: None,
+        capabilities: Vec::new(),
     };
     socket
         .send(Message::Text(serde_json::to_string(&frame).unwrap().into()))

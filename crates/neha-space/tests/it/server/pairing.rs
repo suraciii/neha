@@ -1673,3 +1673,132 @@ async fn a_previous_version_computer_is_refused_at_handshake() {
     socket.close(None).await.unwrap();
     running.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_newer_local_computer_negotiates_symmetrically_in_one_round_trip() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _account_token) = admin(&running, &invite).await;
+    let (computer, machine) = paired_computer(&mut socket, &running).await;
+
+    // 1. A newer Local Computer whose `min_version..=version` overlaps this
+    // Space connects in one round trip, ignores unknown future capabilities,
+    // and reports `up_to_date` (never prompting a downgrade).
+    let mut newer = raw_computer(&running, &machine).await;
+    let hello = json!({
+        "type": "hello",
+        "version": CHANNEL_VERSION + 1,
+        "min_version": neha_computer::channel::MIN_SPACE_CHANNEL_VERSION,
+        "computer": computer,
+        "workspace": MACHINE_WORKSPACE,
+        "sandbox": false,
+        "supports_grants": false,
+        "supports_full_access": true,
+        "supports_cwd": true,
+        "app_version": "2099.1.1",
+        "build_id": "future-build",
+        "update_capability": { "kind": "one_click" },
+        "capabilities": [
+            neha_computer::channel::REMOTE_UPDATE_CAPABILITY,
+            neha_computer::channel::DOCUMENT_ENGINE_CAPABILITY,
+            neha_computer::channel::CODING_CONVERSATION_CAPABILITY,
+            "future_capability",
+        ],
+    });
+    newer
+        .send(Message::Text(hello.to_string().into()))
+        .await
+        .unwrap();
+    let welcome_msg = tokio::time::timeout(Duration::from_secs(2), newer.next())
+        .await
+        .expect("Welcome arrives promptly")
+        .expect("socket stays open")
+        .expect("Welcome frame");
+    let Message::Text(welcome_text) = welcome_msg else {
+        panic!("expected Welcome text frame, got {welcome_msg:?}");
+    };
+    let HostFrame::Welcome {
+        mode,
+        space_channel_version,
+        negotiated_channel_version,
+        capabilities,
+        ..
+    } = serde_json::from_str::<HostFrame>(&welcome_text).unwrap()
+    else {
+        panic!("expected Welcome, got {welcome_text}");
+    };
+    assert_eq!(mode, Some(neha_computer::channel::ChannelMode::Full));
+    assert_eq!(space_channel_version, Some(CHANNEL_VERSION));
+    assert_eq!(negotiated_channel_version, Some(CHANNEL_VERSION));
+    assert!(
+        capabilities.contains(&neha_computer::channel::REMOTE_UPDATE_CAPABILITY.to_owned()),
+        "{capabilities:?}"
+    );
+    wait_online(&mut socket, computer).await;
+    let listed = command(&mut socket, Id::new(), CommandCall::ComputerList).await;
+    let row = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["id"] == computer.to_string())
+        .expect("paired Computer in list");
+    assert_eq!(
+        row["update_status"], "up_to_date",
+        "a newer Local Computer inside the shared window must not be flagged as update_available: {row}"
+    );
+    newer.close(None).await.unwrap();
+    wait_offline(&mut socket, computer).await;
+
+    // 2. A Local Computer whose `min_version` is already past this Space is
+    // refused fail-closed with `SpaceOutdated`.
+    let mut too_new = raw_computer(&running, &machine).await;
+    let too_new_hello = json!({
+        "type": "hello",
+        "version": CHANNEL_VERSION + 2,
+        "min_version": CHANNEL_VERSION + 1,
+        "computer": computer,
+        "workspace": MACHINE_WORKSPACE,
+        "sandbox": false,
+    });
+    too_new
+        .send(Message::Text(too_new_hello.to_string().into()))
+        .await
+        .unwrap();
+    let rejected = tokio::time::timeout(Duration::from_secs(2), too_new.next())
+        .await
+        .expect("refusal arrives promptly")
+        .expect("socket stays open for refusal")
+        .expect("refusal frame");
+    let Message::Text(text) = rejected else {
+        panic!("expected HelloRejected, got {rejected:?}");
+    };
+    assert!(
+        matches!(
+            serde_json::from_str::<HostFrame>(&text).unwrap(),
+            HostFrame::HelloRejected {
+                reason: HelloRejectReason::SpaceOutdated,
+                ..
+            }
+        ),
+        "{text}"
+    );
+    assert!(closed(&mut too_new).await);
+
+    // 3. An inverted version range (`min_version > version`) is rejected.
+    let mut invalid = raw_computer(&running, &machine).await;
+    let invalid_hello = json!({
+        "type": "hello",
+        "version": CHANNEL_VERSION,
+        "min_version": CHANNEL_VERSION + 1,
+        "computer": computer,
+        "workspace": MACHINE_WORKSPACE,
+        "sandbox": false,
+    });
+    invalid
+        .send(Message::Text(invalid_hello.to_string().into()))
+        .await
+        .unwrap();
+    assert!(closed(&mut invalid).await);
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}

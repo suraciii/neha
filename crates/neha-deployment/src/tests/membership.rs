@@ -2222,6 +2222,7 @@ async fn a_left_members_existing_computer_channel_stops_on_its_next_frame() {
     let hello = neha_computer::channel::DeviceFrame::Hello {
         app_control_driver: Default::default(),
         version: neha_computer::channel::CHANNEL_VERSION,
+        min_version: None,
         computer: computer.to_string(),
         workspace: "/tmp/channel-leave".to_owned(),
         sandbox: true,
@@ -2250,6 +2251,7 @@ async fn a_left_members_existing_computer_channel_stops_on_its_next_frame() {
         build_id: None,
         target_triple: None,
         update_capability: None,
+        capabilities: Vec::new(),
     };
     device
         .send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
@@ -2388,6 +2390,7 @@ async fn a_queued_run_ends_instead_of_spinning_after_its_member_leaves() {
         let hello = neha_computer::channel::DeviceFrame::Hello {
             app_control_driver: Default::default(),
             version: neha_computer::channel::CHANNEL_VERSION,
+            min_version: None,
             computer: computer.to_string(),
             workspace: "/tmp/queue-leave".to_owned(),
             sandbox: true,
@@ -2418,6 +2421,7 @@ async fn a_queued_run_ends_instead_of_spinning_after_its_member_leaves() {
             build_id: None,
             target_triple: None,
             update_capability: None,
+            capabilities: Vec::new(),
         };
         device
             .send(Message::Text(serde_json::to_string(&hello).unwrap().into()))

@@ -1632,6 +1632,13 @@ pub const CHANNEL_VERSION: u32 = 31;
 /// speaks the maintenance protocol) or refused with an upgrade message.
 pub const MIN_CHANNEL_VERSION: u32 = 27;
 
+/// The oldest Space channel version a Local Computer can negotiate down to.
+///
+/// Matches the metadata handshake baseline (version 28), so a newer Local
+/// Computer stays working with an older Space inside the shared window instead
+/// of failing closed on every incremental release.
+pub const MIN_SPACE_CHANNEL_VERSION: u32 = 28;
+
 /// The oldest channel version that speaks the permanent `update_only`
 /// maintenance protocol.
 ///
@@ -1656,6 +1663,53 @@ pub const DOCUMENT_ENGINE_CHANNEL_VERSION: u32 = 30;
 /// The channel version that introduced the coding conversation read
 /// (`ProcessReadView::Conversation` and the reduced turn on `ProcessReply`).
 pub const CODING_CONVERSATION_CHANNEL_VERSION: u32 = 31;
+
+/// Capability name for Computer-local MCP tools.
+pub const COMPUTER_MCP_CAPABILITY: &str = "computer_mcp";
+/// Capability name for working-directory management (`SetWorkspace` and the
+/// workspace field).
+pub const WORKSPACE_MANAGEMENT_CAPABILITY: &str = "workspace_management";
+/// Capability name for `WireAction::AppendFile`.
+pub const APPEND_FILE_CAPABILITY: &str = "append_file";
+/// Capability name for remote updates (`ApplyUpdate` / `UpdateProgress`).
+pub const REMOTE_UPDATE_CAPABILITY: &str = "remote_update";
+/// Capability name for document tools (`WireAction::Document` /
+/// `DeviceFrame::DocumentResult`).
+pub const DOCUMENT_ENGINE_CAPABILITY: &str = "document_engine";
+/// Capability name for reading coding-agent conversations
+/// (`ProcessReadView::Conversation` / `ProcessReply::conversation`).
+pub const CODING_CONVERSATION_CAPABILITY: &str = "coding_conversation";
+
+/// Every optional channel capability this build recognizes and its legacy
+/// channel-version floor, when one existed before capability advertisement.
+///
+/// Future additive capabilities leave their legacy floor as `None` so they are
+/// gated solely by explicit advertisement without bumping [`CHANNEL_VERSION`].
+const KNOWN_CHANNEL_CAPABILITIES: [(&str, Option<u32>); 6] = [
+    (COMPUTER_MCP_CAPABILITY, Some(COMPUTER_MCP_CHANNEL_VERSION)),
+    (
+        WORKSPACE_MANAGEMENT_CAPABILITY,
+        Some(WORKSPACE_MANAGEMENT_CHANNEL_VERSION),
+    ),
+    (APPEND_FILE_CAPABILITY, Some(APPEND_FILE_CHANNEL_VERSION)),
+    (
+        REMOTE_UPDATE_CAPABILITY,
+        Some(REMOTE_UPDATE_CHANNEL_VERSION),
+    ),
+    (
+        DOCUMENT_ENGINE_CAPABILITY,
+        Some(DOCUMENT_ENGINE_CHANNEL_VERSION),
+    ),
+    (
+        CODING_CONVERSATION_CAPABILITY,
+        Some(CODING_CONVERSATION_CHANNEL_VERSION),
+    ),
+];
+
+/// Human-facing refusal when a Space asks a Local Computer to install an older
+/// build than it already runs.
+pub const UPDATE_DOWNGRADE_REFUSAL: &str =
+    "Neha on this computer is already newer than the version this Space offered.";
 
 /// How a Local Computer's Neha compares with the connected Space's version.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -1792,6 +1846,18 @@ impl ComputerFeature {
         }
     }
 
+    /// The channel capability name corresponding to this feature.
+    #[must_use]
+    pub const fn capability(self) -> &'static str {
+        match self {
+            Self::ComputerMcp => COMPUTER_MCP_CAPABILITY,
+            Self::WorkspaceManagement => WORKSPACE_MANAGEMENT_CAPABILITY,
+            Self::AppendFile => APPEND_FILE_CAPABILITY,
+            Self::RemoteUpdate => REMOTE_UPDATE_CAPABILITY,
+            Self::DocumentEngine => DOCUMENT_ENGINE_CAPABILITY,
+        }
+    }
+
     /// The human-readable feature name used in refusals and notices.
     #[must_use]
     pub const fn label(self) -> &'static str {
@@ -1805,37 +1871,266 @@ impl ComputerFeature {
     }
 }
 
+/// Recognized optional capabilities negotiated for one Computer channel.
+///
+/// On the wire, `Hello` and `Welcome` carry open `Vec<String>` lists so either
+/// side ignores capability names introduced by a newer build without failing
+/// to decode. Storing only recognized static names here keeps memory bounded
+/// while uniting legacy version-implied features and capability-only features
+/// behind one check.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ChannelCapabilities {
+    supported: std::collections::BTreeSet<&'static str>,
+}
+
+impl ChannelCapabilities {
+    /// Resolves the effective capabilities for a peer from its negotiated
+    /// channel version and any explicit capability names it advertised.
+    #[must_use]
+    pub fn from_negotiated(negotiated_version: u32, declared: &[String]) -> Self {
+        let mut supported = std::collections::BTreeSet::new();
+        for (name, min_version) in KNOWN_CHANNEL_CAPABILITIES {
+            if min_version.is_some_and(|floor| negotiated_version >= floor) {
+                supported.insert(name);
+            }
+        }
+        for name in declared {
+            if let Some((known, _)) = KNOWN_CHANNEL_CAPABILITIES
+                .iter()
+                .find(|(known, _)| *known == name.as_str())
+            {
+                supported.insert(*known);
+            }
+        }
+        Self { supported }
+    }
+
+    /// Returns whether this channel supports `capability`.
+    #[must_use]
+    pub fn supports(&self, capability: &str) -> bool {
+        self.supported.contains(capability)
+    }
+
+    /// Returns every user-visible feature this channel lacks, in a stable
+    /// order.
+    #[must_use]
+    pub fn missing_features(&self) -> Vec<ComputerFeature> {
+        [
+            ComputerFeature::ComputerMcp,
+            ComputerFeature::WorkspaceManagement,
+            ComputerFeature::AppendFile,
+            ComputerFeature::RemoteUpdate,
+            ComputerFeature::DocumentEngine,
+        ]
+        .into_iter()
+        .filter(|feature| !self.supports(feature.capability()))
+        .collect()
+    }
+
+    /// Returns the capability names this Computer build advertises in `Hello`.
+    #[must_use]
+    pub fn advertised() -> Vec<String> {
+        KNOWN_CHANNEL_CAPABILITIES
+            .iter()
+            .map(|(name, _)| (*name).to_owned())
+            .collect()
+    }
+
+    /// Returns the capability names this Space build advertises in `Welcome`.
+    #[must_use]
+    pub fn space_advertised() -> Vec<String> {
+        Self::advertised()
+    }
+}
+
 /// Returns every capability a Computer speaking `version` lacks.
 ///
 /// The order is stable, so views and summaries stay deterministic.
 #[must_use]
 pub fn missing_features_for_version(version: u32) -> Vec<ComputerFeature> {
-    [
-        ComputerFeature::ComputerMcp,
-        ComputerFeature::WorkspaceManagement,
-        ComputerFeature::AppendFile,
-        ComputerFeature::RemoteUpdate,
-        ComputerFeature::DocumentEngine,
-    ]
-    .into_iter()
-    .filter(|feature| version < feature.min_channel_version())
-    .collect()
+    ChannelCapabilities::from_negotiated(version, &[]).missing_features()
 }
 
-/// Whether a Computer's greeting names a build different from a Space target.
+/// Compares two Neha application version strings (`MAJOR.MINOR.PATCH[-PRE][+BUILD]`).
 ///
-/// A missing version or build identifier means "unknown", never "different":
-/// an older daemon that omitted them is still caught by the channel window,
-/// and a Space without a build identifier does not flag every daemon.
+/// Returns `None` when either string does not parse as a three-part numeric
+/// release version, so callers never guess ordering from unparseable values.
 #[must_use]
-pub fn build_differs_from_target(
-    app_version: Option<&str>,
-    build_id: Option<&str>,
-    target_version: &str,
-    target_build_id: Option<&str>,
+pub fn compare_app_versions(left: &str, right: &str) -> Option<std::cmp::Ordering> {
+    let left = ParsedAppVersion::parse(left)?;
+    let right = ParsedAppVersion::parse(right)?;
+    Some(left.cmp(&right))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ParsedAppVersion<'a> {
+    major: u64,
+    minor: u64,
+    patch: u64,
+    prerelease: Option<&'a str>,
+}
+
+impl<'a> ParsedAppVersion<'a> {
+    fn parse(raw: &'a str) -> Option<Self> {
+        let trimmed = raw.trim();
+        let without_build = trimmed.split('+').next()?;
+        let (core, prerelease) = match without_build.split_once('-') {
+            Some((core, pre)) if !pre.is_empty() => (core, Some(pre)),
+            Some(_) => return None,
+            None => (without_build, None),
+        };
+        let mut parts = core.split('.');
+        let major = parse_numeric_part(parts.next()?)?;
+        let minor = parse_numeric_part(parts.next()?)?;
+        let patch = parse_numeric_part(parts.next()?)?;
+        if parts.next().is_some() {
+            return None;
+        }
+        Some(Self {
+            major,
+            minor,
+            patch,
+            prerelease,
+        })
+    }
+}
+
+fn parse_numeric_part(part: &str) -> Option<u64> {
+    if part.is_empty() || !part.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    part.parse().ok()
+}
+
+impl Ord for ParsedAppVersion<'_> {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        (self.major, self.minor, self.patch)
+            .cmp(&(other.major, other.minor, other.patch))
+            .then_with(|| match (self.prerelease, other.prerelease) {
+                (None, None) => std::cmp::Ordering::Equal,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (Some(left), Some(right)) => compare_prerelease(left, right),
+            })
+    }
+}
+
+impl PartialOrd for ParsedAppVersion<'_> {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+fn compare_prerelease(left: &str, right: &str) -> std::cmp::Ordering {
+    let mut left_parts = left.split('.');
+    let mut right_parts = right.split('.');
+    loop {
+        match (left_parts.next(), right_parts.next()) {
+            (None, None) => return std::cmp::Ordering::Equal,
+            (None, Some(_)) => return std::cmp::Ordering::Less,
+            (Some(_), None) => return std::cmp::Ordering::Greater,
+            (Some(a), Some(b)) => {
+                let ord = match (parse_numeric_part(a), parse_numeric_part(b)) {
+                    (Some(an), Some(bn)) => an.cmp(&bn),
+                    (Some(_), None) => std::cmp::Ordering::Less,
+                    (None, Some(_)) => std::cmp::Ordering::Greater,
+                    (None, None) => a.cmp(b),
+                };
+                if ord != std::cmp::Ordering::Equal {
+                    return ord;
+                }
+            }
+        }
+    }
+}
+
+/// How a connected Local Computer's build compares with a Space's build.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ComputerBuildRelation {
+    /// The Computer is older than the Space or lacks features the Space uses.
+    Behind,
+    /// The Computer matches the Space's channel and version.
+    Current,
+    /// The Computer shares the channel and version but carries a different build id.
+    DifferentBuild,
+    /// The Computer runs a newer channel or application version than the Space.
+    Newer,
+}
+
+impl ComputerBuildRelation {
+    /// Whether this relation means the Space has an update for the Computer.
+    #[must_use]
+    pub const fn needs_update(self) -> bool {
+        matches!(self, Self::Behind | Self::DifferentBuild)
+    }
+}
+
+/// Classifies a connected Computer's build relative to a Space's target build.
+///
+/// Comparing channel versions first handles pre-release builds that share an
+/// application version number while advancing the channel; application version
+/// ordering then distinguishes newer builds on the same channel so a Space
+/// never flags a newer Local Computer as needing an update.
+#[must_use]
+pub fn classify_computer_build(
+    computer_channel: u32,
+    computer_app_version: Option<&str>,
+    computer_build_id: Option<&str>,
+    space_channel: u32,
+    space_app_version: &str,
+    space_build_id: Option<&str>,
+    has_missing_features: bool,
+) -> ComputerBuildRelation {
+    if computer_channel > space_channel {
+        return ComputerBuildRelation::Newer;
+    }
+    if computer_channel < space_channel || has_missing_features {
+        return ComputerBuildRelation::Behind;
+    }
+    if let Some(computer_version) = computer_app_version {
+        if let Some(ordering) = compare_app_versions(computer_version, space_app_version) {
+            match ordering {
+                std::cmp::Ordering::Greater => return ComputerBuildRelation::Newer,
+                std::cmp::Ordering::Less => return ComputerBuildRelation::Behind,
+                std::cmp::Ordering::Equal => {}
+            }
+        } else if computer_version != space_app_version {
+            return ComputerBuildRelation::DifferentBuild;
+        }
+    }
+    if computer_build_id.is_some()
+        && space_build_id.is_some()
+        && computer_build_id != space_build_id
+    {
+        ComputerBuildRelation::DifferentBuild
+    } else {
+        ComputerBuildRelation::Current
+    }
+}
+
+/// Returns whether applying a target release would downgrade this Computer.
+///
+/// Uses the same `(channel, app_version)` ordering as
+/// [`classify_computer_build`]: a strictly lower channel is a downgrade, a
+/// strictly higher channel is an upgrade, and on the same channel (or when the
+/// target channel is unknown) a strictly older application version is a
+/// downgrade. Same-version builds on the same channel remain eligible so
+/// repaired builds can replace one another.
+#[must_use]
+pub fn target_is_downgrade(
+    target_channel: Option<u32>,
+    target_app_version: &str,
+    current_channel: u32,
+    current_app_version: &str,
 ) -> bool {
-    app_version.is_some_and(|version| version != target_version)
-        || (build_id.is_some() && target_build_id.is_some() && build_id != target_build_id)
+    if let Some(channel) = target_channel {
+        match channel.cmp(&current_channel) {
+            std::cmp::Ordering::Less => return true,
+            std::cmp::Ordering::Greater => return false,
+            std::cmp::Ordering::Equal => {}
+        }
+    }
+    compare_app_versions(target_app_version, current_app_version) == Some(std::cmp::Ordering::Less)
 }
 
 /// One Local Computer whose update state needs the owner's attention.
@@ -3444,42 +3739,148 @@ mod tests {
     }
 
     #[test]
-    fn a_build_differs_only_from_a_known_target() {
-        assert!(!super::build_differs_from_target(
-            None,
-            None,
+    fn channel_capabilities_combine_legacy_versions_and_explicit_names_while_ignoring_unknowns() {
+        let v28 = super::ChannelCapabilities::from_negotiated(28, &[]);
+        assert!(v28.supports(super::COMPUTER_MCP_CAPABILITY));
+        assert!(v28.supports(super::WORKSPACE_MANAGEMENT_CAPABILITY));
+        assert!(v28.supports(super::APPEND_FILE_CAPABILITY));
+        assert!(!v28.supports(super::REMOTE_UPDATE_CAPABILITY));
+        assert!(!v28.supports(super::DOCUMENT_ENGINE_CAPABILITY));
+        assert!(!v28.supports(super::CODING_CONVERSATION_CAPABILITY));
+        assert_eq!(
+            v28.missing_features(),
+            vec![
+                super::ComputerFeature::RemoteUpdate,
+                super::ComputerFeature::DocumentEngine,
+            ]
+        );
+
+        let with_future = super::ChannelCapabilities::from_negotiated(
+            super::CHANNEL_VERSION,
+            &[
+                super::CODING_CONVERSATION_CAPABILITY.to_owned(),
+                "future_experimental_capability".to_owned(),
+            ],
+        );
+        assert!(with_future.supports(super::CODING_CONVERSATION_CAPABILITY));
+        assert!(!with_future.supports("future_experimental_capability"));
+        assert!(with_future.missing_features().is_empty());
+
+        let advertised = super::ChannelCapabilities::advertised();
+        assert!(advertised.contains(&super::CODING_CONVERSATION_CAPABILITY.to_owned()));
+        assert!(advertised.contains(&super::DOCUMENT_ENGINE_CAPABILITY.to_owned()));
+        assert!(advertised.contains(&super::REMOTE_UPDATE_CAPABILITY.to_owned()));
+    }
+
+    #[test]
+    fn app_version_ordering_and_downgrade_classification_handle_releases_and_channels() {
+        use std::cmp::Ordering;
+
+        assert_eq!(
+            super::compare_app_versions("2026.12.1", "2026.12.1"),
+            Some(Ordering::Equal)
+        );
+        assert_eq!(
+            super::compare_app_versions("2026.12.10", "2026.12.2"),
+            Some(Ordering::Greater)
+        );
+        assert_eq!(
+            super::compare_app_versions("2026.12.1", "2026.12.1-beta.2"),
+            Some(Ordering::Greater)
+        );
+        assert_eq!(
+            super::compare_app_versions("2026.12.1-beta.10", "2026.12.1-beta.2"),
+            Some(Ordering::Greater)
+        );
+        assert_eq!(
+            super::compare_app_versions("2026.12.1+build1", "2026.12.1+build2"),
+            Some(Ordering::Equal)
+        );
+        assert_eq!(super::compare_app_versions("dev", "2026.12.1"), None);
+
+        // Same app_version, newer channel (e.g. ch 31 Computer vs ch 30 Space).
+        assert_eq!(
+            super::classify_computer_build(
+                31,
+                Some("2026.12.1"),
+                Some("new"),
+                30,
+                "2026.12.1",
+                Some("old"),
+                false,
+            ),
+            super::ComputerBuildRelation::Newer
+        );
+        // Same channel, newer app_version.
+        assert_eq!(
+            super::classify_computer_build(
+                31,
+                Some("2027.1.1"),
+                Some("new"),
+                31,
+                "2026.12.1",
+                Some("old"),
+                false,
+            ),
+            super::ComputerBuildRelation::Newer
+        );
+        // Same channel and app_version, different build id remains eligible.
+        assert_eq!(
+            super::classify_computer_build(
+                31,
+                Some("2026.12.1"),
+                Some("a"),
+                31,
+                "2026.12.1",
+                Some("b"),
+                false,
+            ),
+            super::ComputerBuildRelation::DifferentBuild
+        );
+        // Missing capabilities mark the Computer behind even on the same version.
+        assert_eq!(
+            super::classify_computer_build(
+                31,
+                Some("2026.12.1"),
+                None,
+                31,
+                "2026.12.1",
+                None,
+                true,
+            ),
+            super::ComputerBuildRelation::Behind
+        );
+
+        assert!(super::target_is_downgrade(
+            Some(30),
             "2026.12.1",
-            None
+            31,
+            "2026.12.1"
         ));
-        assert!(!super::build_differs_from_target(
-            Some("2026.12.1"),
-            None,
-            "2026.12.1",
-            None
+        assert!(super::target_is_downgrade(
+            Some(31),
+            "2026.12.0",
+            31,
+            "2026.12.1"
         ));
-        assert!(super::build_differs_from_target(
-            Some("2025.1.1"),
-            None,
+        assert!(!super::target_is_downgrade(
+            Some(31),
             "2026.12.1",
-            None
+            31,
+            "2026.12.1"
         ));
-        assert!(!super::build_differs_from_target(
-            Some("2026.12.1"),
-            Some("abc"),
-            "2026.12.1",
-            Some("abc")
+        assert!(!super::target_is_downgrade(
+            Some(31),
+            "2026.12.2",
+            31,
+            "2026.12.1"
         ));
-        assert!(super::build_differs_from_target(
-            Some("2026.12.1"),
-            Some("abc"),
+        // Higher channel outranks app_version, matching classify_computer_build.
+        assert!(!super::target_is_downgrade(
+            Some(32),
             "2026.12.1",
-            Some("def")
-        ));
-        assert!(!super::build_differs_from_target(
-            Some("2026.12.1"),
-            Some("abc"),
-            "2026.12.1",
-            None
+            31,
+            "2026.12.2"
         ));
     }
 }

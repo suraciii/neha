@@ -27,7 +27,7 @@ use neha::id::Id;
 use crate::computer_link::{self as computer_link, AccessCapabilities};
 use crate::screens::control::screen_generation;
 use neha_computer::channel::{
-    CHANNEL_VERSION, ChannelMode, DeviceFrame, HelloRejectReason, HostFrame,
+    CHANNEL_VERSION, ChannelCapabilities, ChannelMode, DeviceFrame, HelloRejectReason, HostFrame,
     MAINTENANCE_PROTOCOL_MIN_VERSION, MAX_CHANNEL_FRAME_BYTES, MAX_SCREEN_FRAME_BYTES,
     MIN_CHANNEL_VERSION,
 };
@@ -278,42 +278,56 @@ fn unauthorized_computer() -> ApiError {
     )
 }
 
-/// How the Space should treat a Computer whose Hello named `version`.
+/// How the Space should treat a Computer whose Hello declared a channel
+/// version range.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum HandshakeRoute {
-    /// The version is inside the working window [`MIN_CHANNEL_VERSION`]
-    /// `..=` [`CHANNEL_VERSION`].
-    Full,
-    /// The version is below the working window but speaks the permanent
+    /// Both ends share a working channel version (the highest version in the
+    /// overlap).
+    Full { negotiated: u32 },
+    /// The Computer is below the working window but speaks the permanent
     /// `update_only` maintenance protocol.
-    UpdateOnly,
-    /// The version is too old even for maintenance.
+    UpdateOnly { negotiated: u32 },
+    /// The Computer is too old even for maintenance.
     TooOld,
-    /// The version is newer than this Space understands.
+    /// Even the Computer's oldest supported version is newer than this Space.
     SpaceOutdated,
 }
 
-/// Picks the handshake route for one Computer channel version.
-fn handshake_route(version: u32, min_channel_version: u32) -> HandshakeRoute {
-    if version > CHANNEL_VERSION {
+/// Picks the handshake route for one Computer channel version range.
+///
+/// A Computer without `min_version` passes `client_min == client_max`. When
+/// the Computer's `client_min..=client_max` overlaps `min_channel_version..=CHANNEL_VERSION`,
+/// both ends negotiate the highest version in that overlap in one round trip.
+fn handshake_route(client_min: u32, client_max: u32, min_channel_version: u32) -> HandshakeRoute {
+    if client_min > CHANNEL_VERSION {
         HandshakeRoute::SpaceOutdated
-    } else if version >= min_channel_version {
-        HandshakeRoute::Full
-    } else if version >= MAINTENANCE_PROTOCOL_MIN_VERSION {
-        HandshakeRoute::UpdateOnly
+    } else if client_max >= min_channel_version {
+        HandshakeRoute::Full {
+            negotiated: client_max.min(CHANNEL_VERSION),
+        }
+    } else if client_max >= MAINTENANCE_PROTOCOL_MIN_VERSION {
+        HandshakeRoute::UpdateOnly {
+            negotiated: client_max,
+        }
     } else {
         HandshakeRoute::TooOld
     }
 }
 
-/// Applies the Hosted Worker exclusion to a route.
+/// Applies the Hosted Worker rules to a handshake route.
 ///
-/// A Hosted Worker never enters `update_only`: its Supervisor alone replaces
-/// its container, so a maintenance version is refused like an unsupported
-/// version.
-fn handshake_route_for(version: u32, min_channel_version: u32, hosted: bool) -> HandshakeRoute {
-    let route = handshake_route(version, min_channel_version);
-    if hosted && route == HandshakeRoute::UpdateOnly {
+/// A Hosted Worker never enters `update_only` and does not negotiate down from
+/// a newer channel: its Supervisor replaces its container to match the Space.
+fn handshake_route_for(
+    client_min: u32,
+    client_max: u32,
+    min_channel_version: u32,
+    hosted: bool,
+) -> HandshakeRoute {
+    let effective_min = if hosted { client_max } else { client_min };
+    let route = handshake_route(effective_min, client_max, min_channel_version);
+    if hosted && matches!(route, HandshakeRoute::UpdateOnly { .. }) {
         HandshakeRoute::TooOld
     } else {
         route
@@ -324,16 +338,18 @@ fn handshake_route_for(version: u32, min_channel_version: u32, hosted: bool) -> 
 ///
 /// A Computer speaking a channel older than
 /// [`METADATA_HANDSHAKE_MIN_VERSION`] gets the bare `{"type":"welcome"}` those
-/// daemons already expect; every newer Computer gets the Space metadata and
-/// the channel mode.
-fn welcome_frame(version: u32, mode: ChannelMode) -> HostFrame {
-    if version < METADATA_HANDSHAKE_MIN_VERSION {
+/// daemons already expect; every newer Computer gets the Space metadata, the
+/// negotiated channel version, the channel mode, and the Space's capabilities.
+fn welcome_frame(negotiated_version: u32, mode: ChannelMode) -> HostFrame {
+    if negotiated_version < METADATA_HANDSHAKE_MIN_VERSION {
         HostFrame::Welcome {
             mode: None,
             space_version: None,
             space_build_id: None,
             space_channel_version: None,
             min_channel_version: None,
+            negotiated_channel_version: None,
+            capabilities: Vec::new(),
         }
     } else {
         HostFrame::Welcome {
@@ -342,6 +358,8 @@ fn welcome_frame(version: u32, mode: ChannelMode) -> HostFrame {
             space_build_id: build_info::build_id().map(str::to_owned),
             space_channel_version: Some(CHANNEL_VERSION),
             min_channel_version: Some(MIN_CHANNEL_VERSION),
+            negotiated_channel_version: Some(negotiated_version),
+            capabilities: ChannelCapabilities::space_advertised(),
         }
     }
 }
@@ -632,6 +650,7 @@ fn writer_teardown(cancelled_mid_send: bool, stopping: bool, restart: bool) -> W
 /// One Computer's decoded Hello with its derived access and screen facts.
 struct Greeting {
     version: u32,
+    min_version: Option<u32>,
     named: String,
     sandbox: bool,
     access: AccessCapabilities,
@@ -647,6 +666,7 @@ struct Greeting {
     build_id: Option<String>,
     target_triple: Option<String>,
     update_capability: Option<ComputerUpdateCapability>,
+    capabilities: Vec<String>,
 }
 
 /// Verifies under the revocation gate that a token still authorizes one
@@ -823,6 +843,7 @@ async fn handle_computer_socket(
                     match serde_json::from_str::<DeviceFrame>(text.as_str()) {
                         Ok(DeviceFrame::Hello {
                             version,
+                            min_version,
                             computer: named,
                             workspace,
                             sandbox,
@@ -850,8 +871,10 @@ async fn handle_computer_socket(
                             build_id,
                             target_triple,
                             update_capability,
+                            capabilities,
                         }) => Some(Greeting {
                             version,
+                            min_version,
                             named,
                             sandbox,
                             access: hello_access(
@@ -884,6 +907,7 @@ async fn handle_computer_socket(
                             build_id,
                             target_triple,
                             update_capability,
+                            capabilities,
                         }),
                         _ => None,
                     }
@@ -900,6 +924,7 @@ async fn handle_computer_socket(
     };
     let Greeting {
         version,
+        min_version,
         named,
         sandbox,
         access,
@@ -915,6 +940,7 @@ async fn handle_computer_socket(
         build_id,
         target_triple,
         update_capability,
+        capabilities,
     } = hello;
     // A Hosted Computer must still declare its container fence: it is what
     // keeps an untrusted repository away from the machine. A Local Computer
@@ -928,9 +954,12 @@ async fn handle_computer_socket(
         .and_then(|state| state.computers.get(&computer).map(|view| view.kind.clone()));
     let hosted = kind.as_deref().is_none_or(|kind| kind == "hosted");
     let local = kind.as_deref() == Some("local");
-    if named != computer.to_string() || (hosted && !sandbox) {
+    let invalid_range = min_version.is_some_and(|min| min > version);
+    if named != computer.to_string() || (hosted && !sandbox) || invalid_range {
         let reason = if named != computer.to_string() {
             "name_mismatch"
+        } else if invalid_range {
+            "invalid_version_range"
         } else {
             "sandbox_not_allowed"
         };
@@ -945,6 +974,7 @@ async fn handle_computer_socket(
         );
         return;
     }
+    let client_min = min_version.unwrap_or(version);
     let metadata = computer_link::HelloMetadata {
         app_version,
         build_id,
@@ -953,29 +983,33 @@ async fn handle_computer_socket(
             .flatten()
             .filter(|triple| !triple.trim().is_empty()),
         update_capability: if local { update_capability } else { None },
+        reported_channel_version: Some(version),
+        capabilities,
     };
-    let mut route = handshake_route_for(version, MIN_CHANNEL_VERSION, hosted);
-    if !local && route == HandshakeRoute::UpdateOnly {
+    let mut route = handshake_route_for(client_min, version, MIN_CHANNEL_VERSION, hosted);
+    if !local && matches!(route, HandshakeRoute::UpdateOnly { .. }) {
         // Only a Local Computer may use the maintenance channel.
         route = HandshakeRoute::TooOld;
     }
-    if matches!(
-        route,
-        HandshakeRoute::TooOld | HandshakeRoute::SpaceOutdated
-    ) {
-        reject_computer_version(
-            &mut socket,
-            &server,
-            computer,
-            &token,
-            local,
-            route,
-            version,
-            &metadata,
-        )
-        .await;
-        return;
-    }
+    let negotiated = match route {
+        HandshakeRoute::Full { negotiated } | HandshakeRoute::UpdateOnly { negotiated } => {
+            negotiated
+        }
+        HandshakeRoute::TooOld | HandshakeRoute::SpaceOutdated => {
+            reject_computer_version(
+                &mut socket,
+                &server,
+                computer,
+                &token,
+                local,
+                route,
+                version,
+                &metadata,
+            )
+            .await;
+            return;
+        }
+    };
     // The origin reaches a Bot's shell environment; a malformed one would put
     // a different host in front of the run token, so the handshake is refused.
     let origin = match origin {
@@ -1005,12 +1039,12 @@ async fn handle_computer_socket(
         // connection's sessions, windows, and startup rules as they are.
         return;
     }
-    if route == HandshakeRoute::UpdateOnly {
+    if matches!(route, HandshakeRoute::UpdateOnly { .. }) {
         let (frames, outgoing) = mpsc::channel::<HostFrame>(computer_link::FRAME_QUEUE);
         let Some(link) =
             server
                 .links
-                .register_maintenance(computer, version, metadata, frames.clone())
+                .register_maintenance(computer, negotiated, metadata, frames.clone())
         else {
             // A maintenance connection must never evict an active working
             // channel for the same Computer.
@@ -1020,7 +1054,7 @@ async fn handle_computer_socket(
                 .await;
             return;
         };
-        let welcome = welcome_frame(version, ChannelMode::UpdateOnly);
+        let welcome = welcome_frame(negotiated, ChannelMode::UpdateOnly);
         if frames.try_send(welcome).is_err() {
             server.links.remove_maintenance(&link);
             return;
@@ -1066,7 +1100,7 @@ async fn handle_computer_socket(
     // published, so a request that obtains the link cannot put an Action ahead
     // of the greeting answer.
     frames
-        .send(welcome_frame(version, ChannelMode::Full))
+        .send(welcome_frame(negotiated, ChannelMode::Full))
         .await
         .expect("the fresh channel queue accepts its first frame");
     if let Some(geometry) = recorded_geometry {
@@ -1094,7 +1128,7 @@ async fn handle_computer_socket(
         origin,
         read_isolation.map(|report| *report),
         screen,
-        version,
+        negotiated,
         Some(generation.clone()),
         metadata,
     );
@@ -2236,6 +2270,8 @@ mod tests {
                     build_id: None,
                     target_triple: None,
                     update_capability: Some(neha_computer::ComputerUpdateCapability::OneClick),
+                    reported_channel_version: None,
+                    capabilities: Vec::new(),
                 },
                 frames.clone(),
             ) else {
@@ -2413,17 +2449,45 @@ mod wire_tests {
         assert_eq!(MAINTENANCE_PROTOCOL_MIN_VERSION, 29);
         for version in MIN_CHANNEL_VERSION..=CHANNEL_VERSION {
             assert_eq!(
-                handshake_route(version, MIN_CHANNEL_VERSION),
-                HandshakeRoute::Full,
+                handshake_route(version, version, MIN_CHANNEL_VERSION),
+                HandshakeRoute::Full {
+                    negotiated: version
+                },
                 "version {version} is inside the working window"
             );
         }
         assert_eq!(
-            handshake_route(MIN_CHANNEL_VERSION - 1, MIN_CHANNEL_VERSION),
+            handshake_route(
+                MIN_CHANNEL_VERSION - 1,
+                MIN_CHANNEL_VERSION - 1,
+                MIN_CHANNEL_VERSION
+            ),
             HandshakeRoute::TooOld
         );
         assert_eq!(
-            handshake_route(CHANNEL_VERSION + 1, MIN_CHANNEL_VERSION),
+            handshake_route(
+                CHANNEL_VERSION + 1,
+                CHANNEL_VERSION + 1,
+                MIN_CHANNEL_VERSION
+            ),
+            HandshakeRoute::SpaceOutdated
+        );
+        // A newer Local Computer whose range overlaps this Space negotiates
+        // down to this Space's newest channel in one round trip.
+        assert_eq!(
+            handshake_route(28, CHANNEL_VERSION + 1, MIN_CHANNEL_VERSION),
+            HandshakeRoute::Full {
+                negotiated: CHANNEL_VERSION
+            }
+        );
+        // A newer Local Computer whose floor is already past this Space is
+        // still refused fail-closed.
+        assert_eq!(
+            handshake_route(
+                CHANNEL_VERSION + 1,
+                CHANNEL_VERSION + 3,
+                MIN_CHANNEL_VERSION
+            ),
             HandshakeRoute::SpaceOutdated
         );
     }
@@ -2431,30 +2495,55 @@ mod wire_tests {
     #[test]
     fn the_four_local_handshake_routes_are_decided_by_synthetic_windows() {
         // Path 1: inside the working window.
-        assert_eq!(handshake_route(29, 29), HandshakeRoute::Full);
-        assert_eq!(handshake_route(28, 28), HandshakeRoute::Full);
-        assert_eq!(handshake_route(27, 27), HandshakeRoute::Full);
+        assert_eq!(
+            handshake_route(29, 29, 29),
+            HandshakeRoute::Full { negotiated: 29 }
+        );
+        assert_eq!(
+            handshake_route(28, 28, 28),
+            HandshakeRoute::Full { negotiated: 28 }
+        );
+        assert_eq!(
+            handshake_route(27, 27, 27),
+            HandshakeRoute::Full { negotiated: 27 }
+        );
         // Path 2: below the working window but on the maintenance protocol.
-        assert_eq!(handshake_route(29, 30), HandshakeRoute::UpdateOnly);
+        assert_eq!(
+            handshake_route(29, 29, 30),
+            HandshakeRoute::UpdateOnly { negotiated: 29 }
+        );
         // Path 3: too old even for maintenance.
-        assert_eq!(handshake_route(28, 30), HandshakeRoute::TooOld);
-        // Path 4: newer than this Space.
-        assert_eq!(handshake_route(32, 29), HandshakeRoute::SpaceOutdated);
+        assert_eq!(handshake_route(28, 28, 30), HandshakeRoute::TooOld);
+        // Path 4: newer than this Space with no overlap.
+        assert_eq!(handshake_route(32, 32, 29), HandshakeRoute::SpaceOutdated);
         // With today's constants the maintenance path is unreachable.
         assert!(
             (0..=64).all(|version| {
-                handshake_route(version, MIN_CHANNEL_VERSION) != HandshakeRoute::UpdateOnly
+                !matches!(
+                    handshake_route(version, version, MIN_CHANNEL_VERSION),
+                    HandshakeRoute::UpdateOnly { .. }
+                )
             }),
             "MIN_CHANNEL_VERSION <= MAINTENANCE_PROTOCOL_MIN_VERSION leaves no maintenance version"
         );
-        // A Hosted Worker is excluded from the maintenance route.
+        // A Hosted Worker is excluded from both the maintenance route and
+        // downward negotiation from a newer channel.
         assert_eq!(
-            handshake_route_for(29, 30, false),
-            HandshakeRoute::UpdateOnly
+            handshake_route_for(29, 29, 30, false),
+            HandshakeRoute::UpdateOnly { negotiated: 29 }
         );
-        assert_eq!(handshake_route_for(29, 30, true), HandshakeRoute::TooOld);
         assert_eq!(
-            handshake_route_for(32, 29, true),
+            handshake_route_for(29, 29, 30, true),
+            HandshakeRoute::TooOld
+        );
+        assert_eq!(
+            handshake_route_for(28, CHANNEL_VERSION + 1, 29, false),
+            HandshakeRoute::Full {
+                negotiated: CHANNEL_VERSION
+            }
+        );
+        assert_eq!(
+            handshake_route_for(28, CHANNEL_VERSION + 1, 29, true),
             HandshakeRoute::SpaceOutdated
         );
     }

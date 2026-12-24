@@ -1176,7 +1176,7 @@ impl RemoteRuntime {
                     }
                 };
                 if matches!(&action, Action::AppendFile { .. })
-                    && link.channel_version() < neha::computer::APPEND_FILE_CHANNEL_VERSION
+                    && !link.has_capability(neha::computer::APPEND_FILE_CAPABILITY)
                 {
                     let name = self
                         .computer_name()
@@ -1188,7 +1188,7 @@ impl RemoteRuntime {
                     ));
                 }
                 if matches!(&action, Action::Document { .. })
-                    && link.channel_version() < neha::computer::DOCUMENT_ENGINE_CHANNEL_VERSION
+                    && !link.has_capability(neha::computer::DOCUMENT_ENGINE_CAPABILITY)
                 {
                     let name = self
                         .computer_name()

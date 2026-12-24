@@ -1210,6 +1210,8 @@ printf '{"version":"2.7","ok":true,"command":"%s","data":%s}\n' "$command" "$dat
                         space_build_id: None,
                         space_channel_version: None,
                         min_channel_version: None,
+                        negotiated_channel_version: None,
+                        capabilities: Vec::new(),
                     })
                     .unwrap()
                     .into(),
