@@ -283,9 +283,18 @@
     letter-spacing: var(--tracking-tight);
     line-height: 1.35;
     text-align: start;
+  }
+
+  /* The field stays one line while it is edited; the quiet reading form wraps,
+     so a long name is fully readable without opening the editor. */
+  .bot-settings__name {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .bot-settings__name-text {
+    overflow-wrap: anywhere;
   }
 
   .bot-settings__name {

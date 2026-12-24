@@ -2021,7 +2021,13 @@ export default function BotPanel(props: BotPanelProps) {
                       )}
                     </Show>
                     <div
-                      class="bot-settings__row bot-settings__row--response"
+                      class={[
+                        "bot-settings__row",
+                        {
+                          "bot-settings__row--stack": isOwner(),
+                          "bot-settings__row--response": isOwner(),
+                        },
+                      ]}
                       data-bot-row="response"
                     >
                       <Icon name="users" size="lg" />
@@ -2036,7 +2042,10 @@ export default function BotPanel(props: BotPanelProps) {
                           </>
                         }
                       >
-                        <span class="bot-settings__row-label">{t("bot.response.group")}</span>
+                        <div class="bot-settings__stack">
+                          <span class="bot-settings__row-label">{t("bot.response.group")}</span>
+                          <p class="bot-settings__row-help">{t("bot.response.note")}</p>
+                        </div>
                         {responseModeControl()}
                       </Show>
                     </div>
