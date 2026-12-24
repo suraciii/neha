@@ -1240,11 +1240,19 @@ rolling upgrades without breaking active Spaces.
 
 Operational rules to keep in mind:
 
-- Both expand and contract Jobs require the schema owner connection
+- Expand, contract, and offline Jobs all require the schema owner connection
   (`NEHA_PG_INIT_DATABASE_URL`) and `NEHA_PG_RUNTIME_ROLE` so runtime grants
   are applied accurately.
-- Skipping intermediate incompatible releases is refused fail-closed; upgrade
-  step by step when moving across distant versions.
+- Online `--expand`/`--contract` supports the rolling N-2 compatibility window.
+  When a Cluster has fallen further behind and you can take a brief maintenance
+  window, scale all Gateway, Host, and Space Deployments to zero, wait up to 15
+  seconds for active heartbeats in `cluster_nodes` to expire, and run
+  `neha migrate-schema --offline` once before starting the new release. Offline
+  migration refuses to run while any Pod still heartbeats, applies every
+  additive DDL change, builds concurrent indexes, runs deferred backfills, and
+  contracts the schema in one command from the release's required upgrade stop.
+  Databases older than that stop still require upgrading through an
+  intermediate release.
 - Certain features (such as enrolling a new Authenticator or assigning Spaces
   to a newly added non-default compute pool) remain gated until the contract
   Job completes so an N-1 Pod cannot misinterpret the new state.

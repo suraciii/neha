@@ -2,7 +2,7 @@
 
 This guide covers backing up, upgrading, and rolling back a Local, Standalone, or Cluster Deployment, as well as switching between Beta and Stable release channels.
 
-Every new release migrates the Deployment's databases forward automatically on startup. Neha does not make a backup before migrating and does not support downgrading a migrated database, so always create and verify a backup before upgrading.
+Local SQLite deployments and Standalone PostgreSQL deployments (`NEHA_DEPLOYMENT_MODE=standalone` with `NEHA_PG_INIT_DATABASE_URL` and `NEHA_PG_RUNTIME_ROLE`) migrate their databases forward automatically on startup across multiple schema versions from the release's required upgrade stop. Cluster deployments use explicit `neha migrate-schema` commands (`--expand`/`--contract` for zero-downtime rolling upgrades, or `--offline` for maintenance-window multi-version jumps). Neha does not make a backup before migrating and does not support downgrading a migrated database, so always create and verify a backup before upgrading.
 
 ## Back up the deployment
 
@@ -57,7 +57,7 @@ A Local Computer stores its pairing file (`computer.json`), local MCP configurat
 
 ## Compatibility rules
 
-- **Forward-only data upgrades**: a newer release upgrades databases automatically; an older release refuses to open data written by a newer release.
+- **Forward-only data upgrades**: Local and Standalone deployments upgrade and contract databases automatically on startup from the release's required upgrade stop; Cluster deployments run `neha migrate-schema --expand` and `--contract` for zero-downtime rolling rollouts or `neha migrate-schema --offline` while all Pods are stopped when jumping across multiple schema versions. An older release always refuses to open data written by a newer release.
 - **Keep components on compatible releases**: upgrade the Space binary and its bundled browser client together. Paired Local Computers inside the supported compatibility window keep working with the features both sides support regardless of upgrade order, and refuse remote downgrades; update the older side before relying on a pairing outside that window. Worker images must match the Space and Supervisor.
 - **Desktop and Android apps update independently**: updating the desktop or Android app does not alter a Space's data, and upgrading a Space does not require reinstalling the shell immediately.
 - **Local Computer update policy**: the database upgrade adds this per-Computer setting. Existing Computers continue to ask before updates, and their owner can choose automatic updates.

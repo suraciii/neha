@@ -327,8 +327,11 @@ async fn initialize_sqlite(pool: &SqlitePool) -> Result<(), HostError> {
     Ok(())
 }
 
-/// The oldest Host SQLite schema this build upgrades in place.
-const OLDEST_SUPPORTED_SCHEMA_VERSION: i64 = SCHEMA_VERSION - 2;
+/// The oldest Host SQLite schema this build upgrades in place
+/// (fixed Required Upgrade Stop rather than a sliding `SCHEMA_VERSION - 2`).
+const OLDEST_SUPPORTED_SCHEMA_VERSION: i64 = 17;
+
+const _: () = assert!(OLDEST_SUPPORTED_SCHEMA_VERSION <= SCHEMA_VERSION);
 
 /// The nullable `space_invitations` columns added by Host schema 17.
 const ADDITIVE_SPACE_INVITATION_COLUMNS: [(&str, &str); 2] =

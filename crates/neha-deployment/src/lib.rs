@@ -42,7 +42,9 @@ pub mod test_support {
     #[cfg(feature = "postgres")]
     pub mod postgres {
         pub use neha_host::HOST_SCHEMA_VERSION;
-        pub use neha_record_sql::postgres::schema::OLDEST_SUPPORTED_SPACE_VERSION;
+        pub use neha_record_sql::postgres::schema::{
+            OLDEST_MIGRATABLE_SPACE_VERSION, OLDEST_SUPPORTED_SPACE_VERSION,
+        };
         pub use neha_space::test_support::postgres::{
             ClusterNode, RETIRED_V39_TABLES, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES,
             V40_TABLES, bump_fencing_token, due_wakeups_in, expire_pod_for_test,

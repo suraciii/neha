@@ -1,7 +1,10 @@
 //! Host PostgreSQL baseline schema and unified Space + Host initialization.
 
 use std::sync::LazyLock;
+use std::time::{Duration, Instant};
 
+use neha::cluster::CLUSTER_LEASE_TTL_SECS;
+use neha_record_sql::postgres::PostgresError;
 use neha_record_sql::postgres::schema as space_schema;
 use neha_record_sql::schema::{SCHEMA_VERSION, SchemaError, schema_database};
 use sqlx::postgres::PgPool;
@@ -9,8 +12,17 @@ use sqlx::{Connection, PgConnection};
 
 use neha_host::HOST_SCHEMA_VERSION;
 
+use super::migrate_schema::{self, SchemaMigration};
+
+/// Oldest Host schema version accepted for online rolling `--expand`/`--contract`.
 pub(crate) const OLDEST_SUPPORTED_HOST_VERSION: i64 = HOST_SCHEMA_VERSION - 2;
+/// Oldest Host schema version accepted for Cluster online startup.
 pub(crate) const OLDEST_STARTUP_HOST_VERSION: i64 = HOST_SCHEMA_VERSION - 2;
+/// Oldest Host schema version accepted by `migrate-schema --offline` and
+/// Standalone automatic startup upgrade (fixed Required Upgrade Stop).
+pub(crate) const OLDEST_MIGRATABLE_HOST_VERSION: i64 = 15;
+
+const _: () = assert!(OLDEST_MIGRATABLE_HOST_VERSION <= OLDEST_SUPPORTED_HOST_VERSION);
 
 pub(crate) const HOST_SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS host_schema (version BIGINT PRIMARY KEY)",
@@ -328,6 +340,145 @@ pub async fn initialize(pool: &PgPool) -> Result<(), SchemaError> {
     initialize_connection(&mut connection).await
 }
 
+fn postgres_error_to_schema_error(error: PostgresError) -> SchemaError {
+    match error {
+        PostgresError::Schema(schema) => schema,
+        PostgresError::Database(db) => schema_database(db),
+        PostgresError::Config(message) => SchemaError::Database(message),
+        PostgresError::Io(io) => SchemaError::Database(io.to_string()),
+    }
+}
+
+async fn read_optional_min_reader(
+    connection: &mut PgConnection,
+    table: &'static str,
+) -> Result<Option<i64>, SchemaError> {
+    if !space_schema::column_exists(connection, table, "min_reader_version").await? {
+        return Ok(None);
+    }
+    sqlx::query_scalar::<_, Option<i64>>(sqlx::AssertSqlSafe(format!(
+        "SELECT min_reader_version FROM {table}"
+    )))
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(schema_database)
+}
+
+/// Initializes a Standalone PostgreSQL database, automatically running the
+/// single-shot offline upgrade when an existing schema is behind this build.
+pub(crate) async fn initialize_standalone(pool: &PgPool) -> Result<(), SchemaError> {
+    let wait = Duration::from_secs(u64::try_from(CLUSTER_LEASE_TTL_SECS).unwrap_or(15) + 2);
+    initialize_standalone_with_wait(pool, wait).await
+}
+
+pub(crate) async fn initialize_standalone_with_wait(
+    pool: &PgPool,
+    max_heartbeat_wait: Duration,
+) -> Result<(), SchemaError> {
+    let mut connection = pool.acquire().await.map_err(schema_database)?;
+    if space_schema::schema_is_empty(&mut connection).await? {
+        return initialize_connection(&mut connection).await;
+    }
+    let space_version = space_schema::table_version(&mut connection, "neha_schema").await?;
+    let host_version = space_schema::table_version(&mut connection, "host_schema").await?;
+    let (Some(space), Some(host)) = (space_version, host_version) else {
+        return initialize_connection(&mut connection).await;
+    };
+    if space > SCHEMA_VERSION {
+        return Err(SchemaError::TooNew {
+            found: space,
+            supported: SCHEMA_VERSION,
+        });
+    }
+    if host > HOST_SCHEMA_VERSION {
+        return Err(SchemaError::TooNew {
+            found: host,
+            supported: HOST_SCHEMA_VERSION,
+        });
+    }
+    let space_min = read_optional_min_reader(&mut connection, "neha_schema").await?;
+    let host_min = read_optional_min_reader(&mut connection, "host_schema").await?;
+    if let Some(minimum) = space_min.filter(|&version| version > SCHEMA_VERSION) {
+        return Err(SchemaError::ReaderTooNew {
+            found: minimum,
+            supported: SCHEMA_VERSION,
+        });
+    }
+    if let Some(minimum) = host_min.filter(|&version| version > HOST_SCHEMA_VERSION) {
+        return Err(SchemaError::ReaderTooNew {
+            found: minimum,
+            supported: HOST_SCHEMA_VERSION,
+        });
+    }
+    if space == SCHEMA_VERSION
+        && space_min == Some(SCHEMA_VERSION)
+        && host == HOST_SCHEMA_VERSION
+        && host_min == Some(HOST_SCHEMA_VERSION)
+    {
+        return initialize_connection(&mut connection).await;
+    }
+    if space < space_schema::OLDEST_MIGRATABLE_SPACE_VERSION
+        || host < OLDEST_MIGRATABLE_HOST_VERSION
+    {
+        return Err(SchemaError::Database(format!(
+            "unsupported PostgreSQL baseline Space {space}/Host {host}; Standalone automatic upgrade supports Space {} through {} and Host {} through {}; upgrade through an intermediate release or restore a supported backup",
+            space_schema::OLDEST_MIGRATABLE_SPACE_VERSION,
+            SCHEMA_VERSION,
+            OLDEST_MIGRATABLE_HOST_VERSION,
+            HOST_SCHEMA_VERSION,
+        )));
+    }
+    if space_schema::configured_runtime_role()?.is_none() {
+        return Err(SchemaError::Database(
+            "offline migration requires NEHA_PG_RUNTIME_ROLE so the runtime role's grants and event-delete guard can be finalized; set it and restart"
+                .to_owned(),
+        ));
+    }
+    // After `docker compose up -d`, the just-stopped container's `cluster_nodes`
+    // heartbeat row stays within `CLUSTER_LEASE_TTL_SECS` for a few seconds.
+    // Wait up to one lease window for a stopped instance to expire; a live
+    // Cluster Pod keeps renewing every 3s, so Standalone still fails closed.
+    let deadline = Instant::now() + max_heartbeat_wait;
+    let mut logged_wait = false;
+    loop {
+        let active = migrate_schema::any_active_nodes(&mut connection)
+            .await
+            .map_err(postgres_error_to_schema_error)?;
+        if active == 0 {
+            break;
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            break;
+        }
+        if !logged_wait {
+            tracing::info!(
+                active_nodes = active,
+                max_wait_secs = max_heartbeat_wait.as_secs(),
+                from_space = space,
+                from_host = host,
+                "waiting for previous instance heartbeats to expire before upgrading Standalone PostgreSQL schema"
+            );
+            logged_wait = true;
+        }
+        let sleep = Duration::from_millis(500).min(deadline.saturating_duration_since(now));
+        tokio::time::sleep(sleep).await;
+    }
+    let report =
+        migrate_schema::run_migrate_schema_on_connection(&mut connection, SchemaMigration::Offline)
+            .await
+            .map_err(postgres_error_to_schema_error)?;
+    tracing::info!(
+        from_space = space,
+        from_host = host,
+        to_space = report.space_version,
+        to_host = report.host_version,
+        updated_spaces = report.updated_spaces,
+        "standalone PostgreSQL schema upgraded automatically on startup"
+    );
+    Ok(())
+}
+
 /// Creates or verifies both the Space and Host baseline schemas on one owner connection.
 pub async fn initialize_connection(connection: &mut PgConnection) -> Result<(), SchemaError> {
     let mut transaction = connection.begin().await.map_err(schema_database)?;
@@ -356,9 +507,16 @@ pub async fn initialize_connection(connection: &mut PgConnection) -> Result<(), 
             if space < space_schema::OLDEST_SUPPORTED_SPACE_VERSION
                 || host < OLDEST_STARTUP_HOST_VERSION
             {
+                let action = if space >= space_schema::OLDEST_MIGRATABLE_SPACE_VERSION
+                    && host >= OLDEST_MIGRATABLE_HOST_VERSION
+                {
+                    "stop all Neha Pods and run migrate-schema --offline, or restore a supported backup"
+                } else {
+                    "restore a supported backup or migrate it offline"
+                };
                 return Err(SchemaError::Database(sqlx::Error::Configuration(
                     format!(
-                        "unsupported PostgreSQL baseline Space {space}/Host {host}; supported Space versions are {} through {} and Host versions are {} through {}; restore a supported backup or migrate it offline",
+                        "unsupported PostgreSQL baseline Space {space}/Host {host}; supported Space versions are {} through {} and Host versions are {} through {}; {action}",
                         space_schema::OLDEST_SUPPORTED_SPACE_VERSION,
                         SCHEMA_VERSION,
                         OLDEST_STARTUP_HOST_VERSION,

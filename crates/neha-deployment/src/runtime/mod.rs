@@ -2287,7 +2287,7 @@ impl DeploymentRuntime {
             Self::check_deployment_storage(&storage).await?;
         }
         #[cfg(feature = "postgres")]
-        let database = crate::postgres::startup_database_with_plan(&database_plan)
+        let database = crate::postgres::startup_database_with_plan(&database_plan, deployment)
             .await
             .map_err(|error| HostingError::Message(error.to_string()))?;
         #[cfg(not(feature = "postgres"))]
