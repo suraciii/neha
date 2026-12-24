@@ -171,7 +171,7 @@ The same holds for a skill's script: an Ask rule on the pair makes each run ask,
 
 ## While a run waits
 
-A waiting approval holds neither its conversation lane nor a concurrency slot for the Bot: Runs queued in the same Chat, Group, or Board and Runs in other conversations go on while it waits, up to the Bot's concurrency limit. A Message sent to the Chat queues a new Run without stopping the waiting run or ending its approval.
+A waiting approval holds neither its Thread lane nor a concurrency slot for the Bot: Runs queued in the same Chat or Thread and Runs in sibling Threads or other conversations go on while it waits, up to the Bot's concurrency limit. A Message sent to the Chat queues a new Run without stopping the waiting run or ending its approval.
 
 A Message that answers an open Question settles that Question instead, and the same run continues.
 

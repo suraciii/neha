@@ -1335,6 +1335,7 @@ async fn a_steer_from_another_conversation_or_user_queues() {
     assert_eq!(wait_run(&mut socket, first).await["status"], "succeeded");
 
     let mut grace_socket = open_socket(&running, &grace_token).await;
+    let owner_group_message = id_of(&from_group["message"]);
     let from_grace = command(
         &mut grace_socket,
         Id::new(),
@@ -1347,7 +1348,7 @@ async fn a_steer_from_another_conversation_or_user_queues() {
             cwd_writable: None,
             mentions: vec![bot],
             all_bots: false,
-            reply_to: None,
+            reply_to: Some(owner_group_message),
             in_flight_mode: None,
             app_context: Vec::new(),
             locale: None,
@@ -1357,7 +1358,7 @@ async fn a_steer_from_another_conversation_or_user_queues() {
     assert_eq!(from_grace["status"], "queued", "{from_grace}");
     assert_eq!(
         from_grace["position"], 2,
-        "the owner's group Run holds the place before it: {from_grace}"
+        "the owner's Thread Run holds the place before it: {from_grace}"
     );
     let grace_run = run_of(&from_grace);
     assert_eq!(
@@ -2462,6 +2463,121 @@ async fn subagent_delivery_runs_exactly_once_while_bot_runs_concurrent_conversat
     assert_eq!(
         delivery_count, 1,
         "Subagent delivery must run exactly once even with concurrent Main lanes"
+    );
+
+    provider_task.abort();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn same_bot_runs_sibling_group_threads_concurrently_and_wakes_parked_thread() {
+    let (_dir, running, invite) =
+        running_with_config("[limits]\nmax_concurrent_runs_per_bot = 2\n").await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task, gates, recorded) = gated_provider(vec![
+        hold("thread 1 answer"),
+        hold("thread 2 answer"),
+        text("thread 3 answer"),
+        text("thread 1 follow-up"),
+    ])
+    .await;
+    let (bot, _chat, _computer) = tool_bot(&mut socket, base).await;
+    let group: Id = serde_json::from_value(
+        command(
+            &mut socket,
+            Id::new(),
+            CommandCall::GroupCreate(neha::surface::GroupCreate {
+                description: None,
+                name: "Parallel Threads".to_owned(),
+                users: Vec::new(),
+                bots: vec![bot],
+                public: false,
+            }),
+        )
+        .await["group"]
+            .clone(),
+    )
+    .unwrap();
+
+    // Thread 1 root message starts immediately at position 1.
+    let send_root = |text: &str, reply_to: Option<Id>, mode: Option<InFlightMode>| {
+        CommandCall::MessageSend(MessageSend {
+            chat: group,
+            text: text.to_owned(),
+            file: None,
+            files: Vec::new(),
+            cwd: None,
+            cwd_writable: None,
+            mentions: vec![bot],
+            all_bots: false,
+            reply_to,
+            in_flight_mode: mode,
+            app_context: Vec::new(),
+            locale: None,
+        })
+    };
+    let t1_send = command(&mut socket, Id::new(), send_root("thread 1", None, None)).await;
+    let t1_root = id_of(&t1_send["message"]);
+    let t1_run = run_of(&t1_send);
+    assert_eq!(t1_send["position"], 1, "{t1_send}");
+    wait_status(&mut socket, t1_run, "running").await;
+    wait_for_requests(&recorded, 1).await;
+
+    // A second brand-new Group Root message opens Thread 2 and runs in
+    // parallel with Thread 1 on the same Bot (no collision on thread=None).
+    let t2_send = command(&mut socket, Id::new(), send_root("thread 2", None, None)).await;
+    let t2_root = id_of(&t2_send["message"]);
+    let t2_run = run_of(&t2_send);
+    assert_eq!(t2_send["position"], 1, "{t2_send}");
+    wait_status(&mut socket, t2_run, "running").await;
+    wait_for_requests(&recorded, 2).await;
+
+    // Group projection exposes both active Runs tagged with their Thread IDs.
+    let shown_group = command(&mut socket, Id::new(), CommandCall::GroupShow { group }).await;
+    let active_runs = shown_group["active_runs"].as_array().unwrap();
+    assert!(
+        active_runs
+            .iter()
+            .any(|s| s["run"] == json!(t1_run) && s["thread_id"] == json!(t1_root)),
+        "active_runs should tag Thread 1's Run: {active_runs:?}"
+    );
+    assert!(
+        active_runs
+            .iter()
+            .any(|s| s["run"] == json!(t2_run) && s["thread_id"] == json!(t2_root)),
+        "active_runs should tag Thread 2's Run: {active_runs:?}"
+    );
+
+    // Same-Thread follow-up still serializes behind Thread 1 at position 2.
+    let t1_followup = command(
+        &mut socket,
+        Id::new(),
+        send_root("thread 1 queued", Some(t1_root), Some(InFlightMode::Queue)),
+    )
+    .await;
+    let t1_followup_run = run_of(&t1_followup);
+    assert_eq!(t1_followup["position"], 2, "{t1_followup}");
+
+    // Thread 3 opens a new Thread lane (position 1) but parks behind
+    // `max_concurrent_runs_per_bot = 2`.
+    let t3_send = command(&mut socket, Id::new(), send_root("thread 3", None, None)).await;
+    let t3_run = run_of(&t3_send);
+    assert_eq!(t3_send["position"], 1, "{t3_send}");
+    assert_eq!(show_run(&mut socket, t3_run).await["status"], "queued");
+
+    // Finishing Thread 2 frees one concurrency slot and wakes parked sibling
+    // Thread 3 in the same Group automatically.
+    gates[1].open();
+    assert_eq!(wait_run(&mut socket, t2_run).await["status"], "succeeded");
+    assert_eq!(wait_run(&mut socket, t3_run).await["status"], "succeeded");
+
+    // Finishing Thread 1 advances Thread 1's queued follow-up.
+    gates[0].open();
+    assert_eq!(wait_run(&mut socket, t1_run).await["status"], "succeeded");
+    assert_eq!(
+        wait_run(&mut socket, t1_followup_run).await["status"],
+        "succeeded"
     );
 
     provider_task.abort();

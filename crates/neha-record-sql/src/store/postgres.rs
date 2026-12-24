@@ -6440,6 +6440,7 @@ mod runtime_read_tests {
         space: Id,
         run: Id,
         chat: Id,
+        thread: Option<Id>,
         bot: Id,
         acting: Id,
         origin: &str,
@@ -6450,17 +6451,18 @@ mod runtime_read_tests {
         let mut tx = ScopedPgTx::begin_space_tx(pool, space).await.unwrap();
         sqlx::query(
             "INSERT INTO runs (\
-                 space_id, run_id, chat_id, bot_id, acting_id, command_id, message_id, \
+                 space_id, run_id, chat_id, thread_id, bot_id, acting_id, command_id, message_id, \
                  origin, quiet, status, seq, usage_seq, cwd_writable, usage_uncached_input, \
                  usage_cache_read, usage_cache_write, usage_output, usage_reasoning, \
                  usage_web_search_requests, \
                  steps_json, plan_json, delivered\
-             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 0, $9, $10, 0, 0, 0, 0, 0, 0, 0, 0, \
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 0, $10, $11, 0, 0, 0, 0, 0, 0, 0, 0, \
                        '[]', '[]', 0)",
         )
         .bind(*space.as_uuid())
         .bind(run.to_string())
         .bind(chat.to_string())
+        .bind(thread.map(|thread| thread.to_string()))
         .bind(bot.to_string())
         .bind(acting.to_string())
         .bind(Id::new().to_string())
@@ -6531,7 +6533,17 @@ mod runtime_read_tests {
             let message = Id::new();
             insert_scope_cursor(&pool, space, chat, message, seq, Some(thread), Some(bot)).await;
             insert_scope_run(
-                &pool, space, run, chat, bot, acting, origin, status, message, seq,
+                &pool,
+                space,
+                run,
+                chat,
+                Some(thread),
+                bot,
+                acting,
+                origin,
+                status,
+                message,
+                seq,
             )
             .await;
         }
@@ -6544,6 +6556,7 @@ mod runtime_read_tests {
                 space,
                 run,
                 chat,
+                None,
                 bot,
                 acting,
                 "subagent",
@@ -6589,6 +6602,7 @@ mod runtime_read_tests {
                 other_space,
                 run,
                 chat,
+                Some(thread),
                 bot,
                 acting,
                 origin,
@@ -6615,6 +6629,7 @@ mod runtime_read_tests {
             ReadRequest::LaneRuns(LaneRunQuery {
                 bot,
                 chat: Some(chat),
+                thread: Some(thread),
                 subagent: None,
             }),
         )
@@ -6624,6 +6639,21 @@ mod runtime_read_tests {
         .unwrap();
         assert_eq!(lane.queued, Some(earlier));
         assert!(lane.active_run.is_none());
+        let other_lane = read_projection_snapshot(
+            &pool,
+            space,
+            ReadRequest::LaneRuns(LaneRunQuery {
+                bot,
+                chat: Some(chat),
+                thread: Some(other_thread),
+                subagent: None,
+            }),
+        )
+        .await
+        .unwrap()
+        .lane_runs()
+        .unwrap();
+        assert_eq!(other_lane.queued, None);
 
         let sub_lane = read_projection_snapshot(
             &pool,
@@ -6631,6 +6661,7 @@ mod runtime_read_tests {
             ReadRequest::LaneRuns(LaneRunQuery {
                 bot,
                 chat: None,
+                thread: None,
                 subagent: Some(subagent),
             }),
         )
@@ -6669,6 +6700,7 @@ mod runtime_read_tests {
             ReadRequest::QueuePlace(QueuePlaceQuery {
                 bot,
                 chat,
+                thread: Some(thread),
                 before: Seq::from_i64(20).unwrap(),
             }),
         )
@@ -6736,6 +6768,7 @@ mod runtime_read_tests {
             space,
             Id::new(),
             chat,
+            Some(thread),
             bot,
             acting,
             "subagent_delivery",
@@ -6785,6 +6818,7 @@ mod runtime_read_tests {
         .delivery_context()
         .unwrap();
         assert_eq!(other_thread_ctx.deliveries_since_user, 0);
+        assert!(other_thread_ctx.active_runs.is_empty());
         // Private-line delivery with missing anchor cursor counts only for
         // `thread: None`.
         insert_scope_run(
@@ -6792,6 +6826,7 @@ mod runtime_read_tests {
             space,
             Id::new(),
             chat,
+            None,
             bot,
             acting,
             "subagent_delivery",
@@ -7089,7 +7124,7 @@ mod runtime_read_tests {
         .unwrap();
         tx.commit().await.unwrap();
         insert_scope_run(
-            &pool, space, hist_run, chat, bot, acting, "user", "running", live_msg, 3,
+            &pool, space, hist_run, chat, None, bot, acting, "user", "running", live_msg, 3,
         )
         .await;
         let snapshot = read_projection_snapshot(

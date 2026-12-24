@@ -901,6 +901,7 @@ pub(crate) async fn run_show(
                 .queue_place(neha_record_sql::store::read::QueuePlaceQuery {
                     bot: selected.bot,
                     chat: selected.chat,
+                    thread: selected.thread_id,
                     before: selected.seq,
                 })
                 .await

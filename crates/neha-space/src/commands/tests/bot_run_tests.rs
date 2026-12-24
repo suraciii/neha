@@ -6492,6 +6492,7 @@ mod lifecycle {
                 background: None,
                 last_message_preview: None,
             }),
+            thread_id: None,
             bot: BotView {
                 workspace_dir: None,
                 description: None,

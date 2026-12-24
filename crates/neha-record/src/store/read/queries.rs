@@ -315,6 +315,9 @@ pub struct LaneRunQuery {
     /// The Conversation (Chat, Group, or Board) for a Main lane; `None` for
     /// Subagent lanes.
     pub chat: Option<Id>,
+    /// The Thread within a Group or Board for a Main lane; `None` for 1:1
+    /// Chats, legacy unthreaded Group Runs, and Subagent lanes.
+    pub thread: Option<Id>,
     /// The Subagent whose lane this is; `None` is a Main lane.
     pub subagent: Option<Id>,
 }
@@ -344,6 +347,7 @@ pub struct ActiveSubagentRun {
 pub struct ActiveMainRun {
     pub run: Id,
     pub chat: Id,
+    pub thread: Option<Id>,
 }
 
 /// The Thread scope one delivery decision reads.
@@ -390,13 +394,15 @@ pub struct DeliveryContext {
     pub deliveries_since_user: u64,
 }
 
-/// The Bot's place in one Conversation's queue for a Run the caller already holds.
+/// The Bot's place in one Conversation/Thread lane for a Run the caller already holds.
 #[derive(Clone, Copy, Debug)]
 pub struct QueuePlaceQuery {
     pub bot: Id,
     /// The Conversation (Chat, Group, or Board) whose lane is queried.
     pub chat: Id,
-    /// The Run's enqueue cursor: only earlier active Runs in this Conversation hold a place.
+    /// The Thread within a Group or Board, or `None` for a 1:1 Chat.
+    pub thread: Option<Id>,
+    /// The Run's enqueue cursor: only earlier active Runs in this lane hold a place.
     pub before: Seq,
 }
 

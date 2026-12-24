@@ -111,6 +111,23 @@ impl TestSpace {
             None,
             directory,
             deployment,
+            LimitsConfig::default(),
+        )
+        .await
+    }
+
+    /// Opens a Space with custom [`LimitsConfig`] applied to both the Space
+    /// config and [`StandingControl`].
+    #[cfg(test)]
+    pub(crate) async fn open_with_limits(limits: LimitsConfig) -> Self {
+        Self::open_with_parts(
+            None,
+            Arc::new(crate::seam::test_support::TestSessionAuthority),
+            None,
+            None,
+            Arc::new(crate::seam::test_support::TestSpaceDirectory),
+            DeploymentMode::Local,
+            limits,
         )
         .await
     }
@@ -128,6 +145,7 @@ impl TestSpace {
             delegated_models,
             Arc::new(crate::seam::test_support::TestSpaceDirectory),
             DeploymentMode::Local,
+            LimitsConfig::default(),
         )
         .await
     }
@@ -139,6 +157,7 @@ impl TestSpace {
         delegated_models: Option<Arc<dyn crate::seam::DelegatedModels>>,
         directory_seam: Arc<dyn crate::seam::SpaceDirectory>,
         deployment: DeploymentMode,
+        limits: LimitsConfig,
     ) -> Self {
         let hosted_workers = worker_runtime.is_some();
         let directory = tempfile::tempdir().unwrap();
@@ -182,7 +201,10 @@ impl TestSpace {
         let (events, _) = tokio::sync::broadcast::channel(8);
         let (revocations, _) = tokio::sync::broadcast::channel(8);
         crate::metrics::install_mcp_telemetry();
-        let config = SpaceConfig::default();
+        let config = SpaceConfig {
+            limits,
+            ..SpaceConfig::default()
+        };
         let model = Arc::new(ModelClient::new(SecurityPolicy::default()).unwrap());
         let ssh = neha_ssh::SshPool::new(
             secrets.clone(),
@@ -196,7 +218,7 @@ impl TestSpace {
             bot_runtime,
             local_process_managers,
             closed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            config: Arc::new(config),
+            config: Arc::new(config.clone()),
             model: Arc::clone(&model),
             file_quota: Arc::new(crate::commands::FileQuota::default()),
             local_hosted: Some(LocalSandboxRoot::from_home(&home)),
@@ -231,7 +253,7 @@ impl TestSpace {
                 Arc::new(neha_record::clock::SystemClock),
                 std::time::Duration::from_secs(30 * 60),
             ),
-            standing: Arc::new(StandingControl::new(LimitsConfig::default())),
+            standing: Arc::new(StandingControl::new(limits)),
             events,
             fanout: Arc::new(crate::fanout::FanoutRouter::default()),
             revocations,
@@ -267,7 +289,7 @@ impl TestSpace {
             state: plane.state.clone(),
             plane,
             deps: Some(deps),
-            config: SpaceConfig::default(),
+            config,
             deployment_plugins: None,
             deployment_flags: None,
             _directory: directory,

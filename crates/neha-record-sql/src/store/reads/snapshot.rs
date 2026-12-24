@@ -858,7 +858,7 @@ pub async fn read_projection_snapshot(
         ReadRequest::ActiveMainRuns { bot } => Ok(ReadResponse::ActiveMainRuns(
             read_active_main_runs(exec, bot).await?,
         )),
-        ReadRequest::ActiveLaneRunCount { bot, chat } => {
+        ReadRequest::ActiveLaneRunCount { bot, chat, thread } => {
             let mut q = exec.sql();
             q.push("SELECT COUNT(*) FROM runs")
                 .indexed_by("runs_active_bot_chat")
@@ -867,8 +867,16 @@ pub async fn read_projection_snapshot(
                 .push("bot_id = ")
                 .bind(bot)
                 .push(" AND chat_id = ")
-                .bind(chat)
-                .push(" AND subagent IS NULL AND status IN ('queued', 'running')");
+                .bind(chat);
+            match thread {
+                Some(thread) => {
+                    q.push(" AND thread_id = ").bind(thread);
+                }
+                None => {
+                    q.push(" AND thread_id IS NULL");
+                }
+            }
+            q.push(" AND subagent IS NULL AND status IN ('queued', 'running')");
             Ok(ReadResponse::ActiveRunCount(total(
                 exec.fetch_i64(q).await?,
             )?))

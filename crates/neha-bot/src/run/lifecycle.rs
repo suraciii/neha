@@ -27,6 +27,8 @@ pub struct PendingRun {
     pub run: Id,
     /// The Conversation.
     pub chat: neha_record::state::ConversationView,
+    /// The Thread within a Group or Board, or `None` for a 1:1 Chat.
+    pub thread_id: Option<Id>,
     /// The Bot.
     pub bot: BotView,
     /// The Computer the run works on; a start snapshots the Bot's Computer,
@@ -172,19 +174,25 @@ pub async fn start_run<'a>(
     // The start is recorded under the Bot's gate, so it cannot land after the
     // stop that ended the run it selected.
     let _gate = runs.gate(pending.bot.id).await;
-    let queued = {
+    let (queued, thread_busy) = {
         let state = state.read().map_err(|_| BotError::internal("state lock"))?;
-        state
+        let queued = state
             .runs
             .get(&pending.run)
-            .is_some_and(|run| run.status == RunStatus::Queued)
+            .is_some_and(|run| run.status == RunStatus::Queued);
+        let thread_busy = pending.subagent.is_none()
+            && runs
+                .active_run_for_thread(&state, pending.bot.id, pending.chat.id(), pending.thread_id)
+                .is_some_and(|active| active != pending.run);
+        (queued, thread_busy)
     };
     if !queued {
         return Ok(StartRunOutcome::NotQueued);
     }
-    if pending.subagent.is_none()
-        && runs.executing_main_count(pending.bot.id, Some(pending.run))
-            >= standing.limits.max_concurrent_runs_per_bot as usize
+    if thread_busy
+        || (pending.subagent.is_none()
+            && runs.executing_main_count(pending.bot.id, Some(pending.run))
+                >= standing.limits.max_concurrent_runs_per_bot as usize)
     {
         return Ok(StartRunOutcome::AtLimit);
     }
@@ -194,6 +202,7 @@ pub async fn start_run<'a>(
     let active_run = runs.set_active_run_guarded(
         pending.bot.id,
         pending.chat.id(),
+        pending.thread_id,
         pending.run,
         pending.subagent,
     );
@@ -338,6 +347,7 @@ pub async fn resume_pending_with_billing(
     Ok(PendingRun {
         run: run.id,
         chat,
+        thread_id: run.thread_id,
         bot,
         computer,
         acting: run.acting,
@@ -889,6 +899,7 @@ mod tests {
                 background: None,
                 last_message_preview: None,
             }),
+            thread_id: None,
             bot: BotView {
                 workspace_dir: None,
                 description: None,

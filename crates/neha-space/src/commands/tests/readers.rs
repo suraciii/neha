@@ -1823,30 +1823,39 @@ async fn change_task_state(
 
 async fn board_readers_contract(fixture: &Fixture) {
     let base = base(fixture).await;
-    // The Board scheduler reads the projection's active-Run count, so record
-    // an active Run first to keep assigned Group Tasks `ready` while checking
-    // the readers and scheduler contract.
-    let active = Id::new();
-    fixture
-        .append(
-            vec![
-                draft(
-                    EventKind::RunQueued,
-                    Author::Bot(base.bot),
-                    json!({
-                        "run": active,
-                        "chat": base.group,
-                        "bot": base.bot,
-                        "command": active,
-                        "message": base.message,
-                        "settles_command": false,
-                    }),
-                )
-                .acting(base.owner.account.id),
-            ],
-            None,
-        )
-        .await;
+    // The Board scheduler reads the projection's active-Run lanes, so record
+    // enough active Runs in distinct Threads to fill `max_concurrent_runs_per_bot`
+    // and keep assigned Group Tasks `ready` while checking the readers and
+    // scheduler contract.
+    let mut busy_drafts = Vec::new();
+    let mut busy_runs = Vec::new();
+    for slot in 0..neha::config::LimitsConfig::default().max_concurrent_runs_per_bot {
+        let msg = Id::new();
+        let active = Id::new();
+        busy_runs.push(active);
+        busy_drafts.push(draft(
+            EventKind::MessageAdded,
+            Author::User(base.owner.account.id),
+            json!({"message": msg, "chat": base.group, "text": format!("busy {slot}")}),
+        ));
+        busy_drafts.push(
+            draft(
+                EventKind::RunQueued,
+                Author::Bot(base.bot),
+                json!({
+                    "run": active,
+                    "chat": base.group,
+                    "bot": base.bot,
+                    "command": active,
+                    "message": msg,
+                    "settles_command": false,
+                }),
+            )
+            .acting(base.owner.account.id),
+        );
+    }
+    fixture.append(busy_drafts, None).await;
+    let active = busy_runs[0];
     let root = Id::new();
     let reply = Id::new();
     fixture

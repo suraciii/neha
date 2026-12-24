@@ -16,12 +16,12 @@
 //!    pump rebinding, wake-up budget exhaustion, unresolved cold walks, and
 //!    stop/cancel/failure cascades, checking both safety invariants and
 //!    deadlock-freedom (reverse BFS reachability of a settled Task).
-//! 3. **Per-Conversation Main-Lane Concurrency, Cap & Board Claimant
-//!    Spreading** — exhaustively checks per-`(bot, container)` Main-lane mutual
+//! 3. **Per-Thread Main-Lane Concurrency, Cap & Board Claimant
+//!    Spreading** — exhaustively checks per-`(bot, chat, thread)` Main-lane mutual
 //!    exclusion, per-Bot `max_concurrent_runs_per_bot` cap enforcement with
-//!    non-occupying `Waiting` Runs, Board claiming with fewest-active-Runs
-//!    claimant spreading (tie-breaking by Bot ID), no double-claims, and
-//!    drain liveness via reverse BFS.
+//!    non-occupying `Waiting` Runs, Board claiming with fewest-active-lanes
+//!    claimant spreading (tie-breaking by Bot ID), parallel Tasks for the same
+//!    Bot on one Board, no double-claims, and drain liveness via reverse BFS.
 //!
 //! See `.agents/skills/verify-formal-neha/SKILL.md` for covered source files,
 //! `sync_commit`, and mutation-falsification steps.
@@ -2391,29 +2391,24 @@ fn board_claim_chain_settlement_exhaustive_bfs() {
 }
 
 // ---------------------------------------------------------------------------
-// Model 3: Per-Conversation Main-Lane Concurrency, Cap & Board Claimant Spreading
+// Model 3: Per-Thread Main-Lane Concurrency, Cap & Board Claimant Spreading
 // ---------------------------------------------------------------------------
 //
-// Models two eligible claimant Bots across three containers:
-// - Container 0 (Chat): two FIFO Main Runs for Bot 0 (testing same-lane mutual
+// Models two eligible claimant Bots across four Main lanes:
+// - Lane 0 (Chat): two FIFO Main Runs for Bot 0 (testing same-lane mutual
 //   exclusion and queuing behind a `Waiting` Run) and one Main Run for Bot 1.
-// - Container 1 (Board 0): two initially `Ready` unassigned Tasks.
-// - Container 2 (Board 1): one initially `Ready` unassigned Task.
+// - Lanes 1 & 2 (Board 0, Threads 0 & 1): two initially `Ready` unassigned Tasks.
+// - Lane 3 (Board 1, Thread 2): one initially `Ready` unassigned Task.
 //
-// With `MAX_CONCURRENT_RUNS_PER_BOT = 2`, a single Bot can run two containers
-// in parallel while a third container hits the concurrency cap, and `Waiting`
-// Runs occupy neither their `(bot, container)` lane nor a concurrency slot.
+// With `MAX_CONCURRENT_RUNS_PER_BOT = 2`, a single Bot can run two distinct
+// Chat/Thread lanes in parallel (including two Tasks on Board 0) while a third
+// lane hits the concurrency cap, and `Waiting` Runs occupy neither their
+// `(bot, chat, thread)` lane nor a concurrency slot.
 
 const CONC_BOTS: usize = 2;
-const CONC_CONTAINERS: usize = 3;
 const CONC_MAX_RUNS_PER_BOT: usize = 2;
 const CONC_BOARD0_CONTAINER: usize = 1;
 const CONC_BOARD1_CONTAINER: usize = 2;
-const CONC_TASK_CONTAINER: [usize; 3] = [
-    CONC_BOARD0_CONTAINER,
-    CONC_BOARD0_CONTAINER,
-    CONC_BOARD1_CONTAINER,
-];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u8)]
@@ -2515,7 +2510,6 @@ struct ConcurrencyCoverage {
     spread_to_bot1: usize,
     spread_to_bot0: usize,
     tie_broken_by_bot_id: usize,
-    claim_blocked_by_lane_busy: usize,
     claim_blocked_by_cap: usize,
     all_claimants_at_cap_deferred: usize,
     concurrent_runs_at_cap: usize,
@@ -2525,6 +2519,7 @@ struct ConcurrencyCoverage {
     waiting_freed_same_lane: usize,
     both_boards_claimed_by_same_bot: usize,
     same_board_parallel_bots: usize,
+    same_board_parallel_same_bot: usize,
 }
 
 impl ConcurrencyState {
@@ -2543,8 +2538,11 @@ impl ConcurrencyState {
             && self.tasks == [ConcTaskSlot::Completed; 3]
     }
 
-    fn executing_in_lane(&self, bot: usize, container: usize) -> usize {
-        match container {
+    /// Number of executing Runs for `bot` in one lane:
+    /// - lane 0: 1:1 Chat (two slots share this serial lane for Bot 0)
+    /// - lanes 1..=3: each Board Task's own Thread lane (`tasks[lane - 1]`)
+    fn executing_in_lane(&self, bot: usize, lane: usize) -> usize {
+        match lane {
             0 => match bot {
                 0 => {
                     usize::from(self.chat_bot0[0].is_executing())
@@ -2553,20 +2551,8 @@ impl ConcurrencyState {
                 1 => usize::from(self.chat_bot1.is_executing()),
                 _ => 0,
             },
-            CONC_BOARD0_CONTAINER => {
-                let mut count = 0;
-                for slot in [self.tasks[0], self.tasks[1]] {
-                    if let ConcTaskSlot::Claimed { bot: b, phase } = slot
-                        && usize::from(b) == bot
-                        && phase.is_executing()
-                    {
-                        count += 1;
-                    }
-                }
-                count
-            }
-            CONC_BOARD1_CONTAINER => {
-                if let ConcTaskSlot::Claimed { bot: b, phase } = self.tasks[2]
+            1..=3 => {
+                if let ConcTaskSlot::Claimed { bot: b, phase } = self.tasks[lane - 1]
                     && usize::from(b) == bot
                     && phase.is_executing()
                 {
@@ -2580,9 +2566,7 @@ impl ConcurrencyState {
     }
 
     fn executing_for_bot(&self, bot: usize) -> usize {
-        self.executing_in_lane(bot, 0)
-            + self.executing_in_lane(bot, CONC_BOARD0_CONTAINER)
-            + self.executing_in_lane(bot, CONC_BOARD1_CONTAINER)
+        (0..4).map(|lane| self.executing_in_lane(bot, lane)).sum()
     }
 
     fn waiting_for_bot(&self, bot: usize) -> usize {
@@ -2607,28 +2591,17 @@ impl ConcurrencyState {
         count
     }
 
-    /// True when `(bot, container)` has no `Queued`, `Running`, or `Resumable`
-    /// Main Run. `Waiting` Runs do not occupy their conversation lane.
-    fn lane_idle(&self, bot: usize, container: usize) -> bool {
-        match container {
+    /// True when `(bot, lane)` has no `Queued`, `Running`, or `Resumable`
+    /// Main Run. `Waiting` Runs do not occupy their lane.
+    fn lane_idle(&self, bot: usize, lane: usize) -> bool {
+        match lane {
             0 => match bot {
                 0 => !self.chat_bot0[0].occupies_lane() && !self.chat_bot0[1].occupies_lane(),
                 1 => !self.chat_bot1.occupies_lane(),
                 _ => true,
             },
-            CONC_BOARD0_CONTAINER => {
-                for slot in [self.tasks[0], self.tasks[1]] {
-                    if let ConcTaskSlot::Claimed { bot: b, phase } = slot
-                        && usize::from(b) == bot
-                        && phase.occupies_lane()
-                    {
-                        return false;
-                    }
-                }
-                true
-            }
-            CONC_BOARD1_CONTAINER => !matches!(
-                self.tasks[2],
+            1..=3 => !matches!(
+                self.tasks[lane - 1],
                 ConcTaskSlot::Claimed { bot: b, phase }
                     if usize::from(b) == bot && phase.occupies_lane()
             ),
@@ -2636,22 +2609,21 @@ impl ConcurrencyState {
         }
     }
 
-    /// Number of distinct containers where `bot` currently occupies a lane
-    /// (`Queued`, `Running`, or `Resumable`), used for Board cap and spreading.
+    /// Number of distinct `(chat, thread)` Main lanes where `bot` currently
+    /// occupies a lane (`Queued`, `Running`, or `Resumable`), used for Board
+    /// cap and claimant spreading.
     fn active_lane_load(&self, bot: usize) -> usize {
-        usize::from(!self.lane_idle(bot, 0))
-            + usize::from(!self.lane_idle(bot, CONC_BOARD0_CONTAINER))
-            + usize::from(!self.lane_idle(bot, CONC_BOARD1_CONTAINER))
+        (0..4).filter(|&lane| !self.lane_idle(bot, lane)).count()
     }
 
     fn check_invariants(&self, coverage: &mut ConcurrencyCoverage) -> Result<(), String> {
         for bot in 0..CONC_BOTS {
             let mut total_executing = 0usize;
-            for container in 0..CONC_CONTAINERS {
-                let in_lane = self.executing_in_lane(bot, container);
+            for lane in 0..4 {
+                let in_lane = self.executing_in_lane(bot, lane);
                 if in_lane > 1 {
                     return Err(format!(
-                        "lane mutual exclusion violated: bot={bot} container={container} \
+                        "lane mutual exclusion violated: bot={bot} lane={lane} \
                          executing={in_lane}"
                     ));
                 }
@@ -2670,7 +2642,8 @@ impl ConcurrencyState {
                 }
             }
         }
-        // Track parallel execution on Board 0 across two different Bots.
+        // Track parallel execution on Board 0 across two different Bots AND
+        // across two distinct Thread lanes of the same Bot.
         if let (
             ConcTaskSlot::Claimed {
                 bot: b0,
@@ -2681,9 +2654,12 @@ impl ConcurrencyState {
                 phase: ConcRunPhase::Running,
             },
         ) = (self.tasks[0], self.tasks[1])
-            && b0 != b1
         {
-            coverage.same_board_parallel_bots += 1;
+            if b0 != b1 {
+                coverage.same_board_parallel_bots += 1;
+            } else {
+                coverage.same_board_parallel_same_bot += 1;
+            }
         }
         // Track one Bot holding active Tasks on both Board 0 and Board 1 simultaneously.
         for bot in 0..CONC_BOTS as u8 {
@@ -2705,8 +2681,8 @@ impl ConcurrencyState {
     ) -> Result<(), String> {
         nexts.clear();
 
-        // 1. Bot 0 Chat Runs (Container 0, FIFO for Queued; Resumable or oldest Queued may start
-        //    when `(bot=0, container=0)` lane has no executing Run and `executing(0) < cap`).
+        // 1. Bot 0 Chat Runs (Lane 0, FIFO for Queued; Resumable or oldest Queued may start
+        //    when `(bot=0, lane=0)` has no executing Run and `executing(0) < cap`).
         let bot0_exec = self.executing_for_bot(0);
         let bot0_chat_exec = self.executing_in_lane(0, 0);
         for slot in 0..2usize {
@@ -2819,8 +2795,9 @@ impl ConcurrencyState {
         }
 
         // 3. Board scheduling per Board container (oldest Ready Task first on each Board).
-        //    Candidate Bots must have an idle lane on that Board and `active_lane_load < cap`,
-        //    selecting the candidate with the fewest active Runs (tie-breaking by Bot ID).
+        //    Candidate Bots must have an idle lane on that Task's Thread and
+        //    `active_lane_load < cap`, selecting the candidate with the fewest
+        //    active Runs (tie-breaking by Bot ID).
         let loads = [self.active_lane_load(0), self.active_lane_load(1)];
         for board_container in [CONC_BOARD0_CONTAINER, CONC_BOARD1_CONTAINER] {
             let task_idx = if board_container == CONC_BOARD0_CONTAINER {
@@ -2837,18 +2814,16 @@ impl ConcurrencyState {
                 continue;
             };
 
+            let task_lane = task_idx + 1;
             let mut best: Option<(usize, usize)> = None;
             let mut eligible_count = 0usize;
             let mut all_at_cap = true;
             for (bot, &load) in loads.iter().enumerate() {
-                let lane_is_idle = self.lane_idle(bot, board_container);
+                let lane_is_idle = self.lane_idle(bot, task_lane);
                 if load < CONC_MAX_RUNS_PER_BOT {
                     all_at_cap = false;
                 }
                 if !lane_is_idle {
-                    if load < CONC_MAX_RUNS_PER_BOT {
-                        coverage.claim_blocked_by_lane_busy += 1;
-                    }
                     continue;
                 }
                 if load >= CONC_MAX_RUNS_PER_BOT {
@@ -2868,13 +2843,13 @@ impl ConcurrencyState {
                 if self.tasks[task_idx] != ConcTaskSlot::Ready {
                     return Err(format!("attempted to double-claim task {task_idx}"));
                 }
-                if !self.lane_idle(chosen_bot, board_container)
+                if !self.lane_idle(chosen_bot, task_lane)
                     || self.executing_for_bot(chosen_bot) >= CONC_MAX_RUNS_PER_BOT
                     || chosen_load >= CONC_MAX_RUNS_PER_BOT
                 {
                     return Err(format!(
                         "ineligible claimant chosen: bot={chosen_bot} board={board_container} \
-                         load={chosen_load}"
+                         task={task_idx} load={chosen_load}"
                     ));
                 }
                 if eligible_count == 2 {
@@ -2927,10 +2902,10 @@ impl ConcurrencyState {
                 continue;
             };
             let b = usize::from(bot);
-            let container = CONC_TASK_CONTAINER[task_idx];
+            let task_lane = task_idx + 1;
             match phase {
                 ConcRunPhase::Queued | ConcRunPhase::Resumable => {
-                    if self.executing_in_lane(b, container) > 0 {
+                    if self.executing_in_lane(b, task_lane) > 0 {
                         coverage.lane_blocked_start += 1;
                     } else if self.executing_for_bot(b) >= CONC_MAX_RUNS_PER_BOT {
                         coverage.cap_blocked_start += 1;
@@ -3145,16 +3120,16 @@ fn per_conversation_concurrency_and_board_claiming_exhaustive_bfs() {
 
     println!(
         "concurrency_bfs: visited={} transitions={} claims={} spread_bot1={} spread_bot0={} \
-         tie_bot_id={} blocked_lane={} blocked_cap={} all_at_cap={} at_cap={} \
+         tie_bot_id={} blocked_cap={} all_at_cap={} at_cap={} \
          cap_blocked_start={} lane_blocked_start={} waiting_at_cap={} \
-         waiting_freed_same_lane={} both_boards_same_bot={} same_board_parallel_bots={}",
+         waiting_freed_same_lane={} both_boards_same_bot={} same_board_parallel_bots={} \
+         same_board_parallel_same_bot={}",
         states.len(),
         coverage.transitions,
         coverage.claims_made,
         coverage.spread_to_bot1,
         coverage.spread_to_bot0,
         coverage.tie_broken_by_bot_id,
-        coverage.claim_blocked_by_lane_busy,
         coverage.claim_blocked_by_cap,
         coverage.all_claimants_at_cap_deferred,
         coverage.concurrent_runs_at_cap,
@@ -3164,6 +3139,7 @@ fn per_conversation_concurrency_and_board_claiming_exhaustive_bfs() {
         coverage.waiting_freed_same_lane,
         coverage.both_boards_claimed_by_same_bot,
         coverage.same_board_parallel_bots,
+        coverage.same_board_parallel_same_bot,
     );
     assert!(
         states.len() > 1_000,
@@ -3175,10 +3151,6 @@ fn per_conversation_concurrency_and_board_claiming_exhaustive_bfs() {
         ("spread_to_bot1", coverage.spread_to_bot1),
         ("spread_to_bot0", coverage.spread_to_bot0),
         ("tie_broken_by_bot_id", coverage.tie_broken_by_bot_id),
-        (
-            "claim_blocked_by_lane_busy",
-            coverage.claim_blocked_by_lane_busy,
-        ),
         ("claim_blocked_by_cap", coverage.claim_blocked_by_cap),
         (
             "all_claimants_at_cap_deferred",
@@ -3196,6 +3168,10 @@ fn per_conversation_concurrency_and_board_claiming_exhaustive_bfs() {
         (
             "same_board_parallel_bots",
             coverage.same_board_parallel_bots,
+        ),
+        (
+            "same_board_parallel_same_bot",
+            coverage.same_board_parallel_same_bot,
         ),
     ] {
         assert!(count > 0, "the concurrency model never exercised {name}");

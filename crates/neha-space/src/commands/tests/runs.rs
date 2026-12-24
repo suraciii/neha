@@ -6748,6 +6748,7 @@ async fn queue_budget_and_task_reads_match_hot_state_parity() {
         .lane_runs(neha_record_sql::store::read::LaneRunQuery {
             bot,
             chat: Some(chat),
+            thread: None,
             subagent: None,
         })
         .await
@@ -6756,6 +6757,7 @@ async fn queue_budget_and_task_reads_match_hot_state_parity() {
         .lane_runs(neha_record_sql::store::read::LaneRunQuery {
             bot,
             chat: None,
+            thread: None,
             subagent: Some(subagent_a),
         })
         .await
@@ -6774,6 +6776,7 @@ async fn queue_budget_and_task_reads_match_hot_state_parity() {
         .queue_place(neha_record_sql::store::read::QueuePlaceQuery {
             bot,
             chat,
+            thread: None,
             before: queued_2_seq,
         })
         .await
