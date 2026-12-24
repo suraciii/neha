@@ -20,7 +20,9 @@ interface ComputerInfoSectionProps {
   busy?: boolean;
   /** Whether this Space runs worker-backed Hosted Computers with a daemon. */
   computeSupported?: boolean;
-  /** The local owner's working-directory block, mounted inside the fold. */
+  /** Whether the local owner's working-directory block belongs in the fold. */
+  hasWorkspace?: boolean;
+  /** The working-directory block; it mounts only while the fold is open. */
   workspace?: JSX.Element;
   onGetMcpConfig?: (computer: Computer) => Promise<ComputerMcpConfigResult>;
   onSetMcpConfig?: (
@@ -59,7 +61,7 @@ export default function ComputerInfoSection(props: ComputerInfoSectionProps) {
   const mcpInside = () => !ssh() && owner() && !promoted();
   const factsVisible = () =>
     ssh() || (computer().kind !== "local" && computer().workspace.trim() !== "");
-  const hasAdvanced = () => props.workspace !== undefined || factsVisible() || mcpInside();
+  const hasAdvanced = () => props.hasWorkspace === true || factsVisible() || mcpInside();
 
   return (
     <>
@@ -80,7 +82,7 @@ export default function ComputerInfoSection(props: ComputerInfoSectionProps) {
         >
           <Show when={open()}>
             <div class="computer-advanced__body">
-              <Show when={props.workspace}>{props.workspace}</Show>
+              <Show when={props.hasWorkspace === true}>{props.workspace}</Show>
               <Show when={factsVisible()}>{renderFacts()}</Show>
               <Show when={mcpInside()}>{renderMcp()}</Show>
             </div>

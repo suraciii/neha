@@ -10,7 +10,6 @@ import {
   type ScreenGeometry,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { invalidArgumentReason } from "@/shared/lib/errors";
 import Disclosure from "@/shared/ui/Disclosure";
 import Icon from "@/shared/ui/Icon";
 import Radio from "@/shared/ui/Radio";
@@ -243,10 +242,4 @@ export default function ComputerRuntimeSection(
       />
     </>
   );
-}
-
-// A refusal from a section whose reader can only retry (no inline reason) is
-// still a sentence, never a silent rollback.
-export function policyRefusalReason(reason: unknown): string {
-  return invalidArgumentReason(reason) ?? t("settings.computers.policy.error");
 }

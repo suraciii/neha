@@ -832,6 +832,7 @@ export default function ComputerDetailView(props: {
         accountId={sectionProps.account.id}
         busy={sectionProps.busy}
         computeSupported={computeSupported()}
+        hasWorkspace={computer().kind === "local" && computer().owner === sectionProps.account.id}
         workspace={
           computer().kind === "local" && computer().owner === sectionProps.account.id ? (
             <ComputerWorkspaceSection
