@@ -545,6 +545,24 @@ pub fn mid_run_cut(
     (summarized > 0).then_some((cut, summarized))
 }
 
+/// Shrinks a planned mid-run compaction cut so `up_to_seq` never passes
+/// `user_cutoff`, protecting excluded queued User Messages from erasure.
+#[must_use]
+pub fn cap_mid_run_cut(
+    mut cut: usize,
+    mut summarized: usize,
+    visible: &[super::super::prompt::HistoryCursor],
+    user_cutoff: Option<Seq>,
+) -> Option<(usize, usize)> {
+    if let Some(limit) = user_cutoff {
+        while summarized > 0 && visible[summarized - 1].seq > limit {
+            summarized -= 1;
+            cut -= 1;
+        }
+    }
+    (summarized > 0).then_some((cut, summarized))
+}
+
 /// Returns the Message a compaction's summary enters the projection as.
 ///
 /// A summary is data, not an instruction: the header says what it is even when
@@ -1521,6 +1539,25 @@ mod tests {
             mid_run_cut(&short, &visible, 0, 50),
             None,
             "a short Chat whose whole history is below the retained tail is not compacted"
+        );
+        // Capping at user_cutoff = 100 shrinks a cut that would otherwise pass seq 102.
+        let capped_visible = vec![
+            HistoryCursor {
+                seq: Seq::from_i64(90).unwrap(),
+                at: Timestamp::UNIX_EPOCH,
+            },
+            HistoryCursor {
+                seq: Seq::from_i64(102).unwrap(),
+                at: Timestamp::UNIX_EPOCH,
+            },
+        ];
+        assert_eq!(
+            cap_mid_run_cut(3, 2, &capped_visible, Some(Seq::from_i64(100).unwrap())),
+            Some((2, 1))
+        );
+        assert_eq!(
+            cap_mid_run_cut(2, 1, &capped_visible, Some(Seq::from_i64(80).unwrap())),
+            None
         );
     }
 

@@ -36,7 +36,7 @@ use super::approval_card::{
     ApprovalCardCall, ApprovalCardDraft, AutoReviewOutcome, AutoReviewPolicy, ReasoningRedactor,
     allow_for_approval, record_approval_requested, record_arguments, run_auto_review,
 };
-use super::compaction::{Compactor, mid_run_cut, summary_message};
+use super::compaction::{Compactor, cap_mid_run_cut, mid_run_cut, summary_message};
 use super::mcp::{ToolCatalog, mcp_call_identity_matches};
 use super::state::{ActionIdentity, CallIndex, InstructionState, TrustedMcp};
 
@@ -2543,7 +2543,7 @@ impl Recorder for RunRecorder<'_, '_> {
         if attempted {
             return Ok(None);
         }
-        let (chat, bot, thread, cutoff, group) = {
+        let (chat, bot, thread, cutoff, group, user_cutoff) = {
             let state = self
                 .log
                 .state()
@@ -2557,7 +2557,9 @@ impl Recorder for RunRecorder<'_, '_> {
             // Board compaction must stay within the same Thread.
             let group = neha_record::state::StateAccess::is_threaded_container(&*state, run.chat);
             let thread = state.run_thread_id(run);
-            (run.chat, run.bot, thread, cutoff, group)
+            let user_cutoff =
+                neha_record::store::read::user_message_cutoff_for_run(run.origin, run.seq);
+            (run.chat, run.bot, thread, cutoff, group, user_cutoff)
         };
         let prior = if group && thread.is_none() {
             None
@@ -2606,7 +2608,9 @@ impl Recorder for RunRecorder<'_, '_> {
         // Chat Messages in the prompt. Only that prefix is summarized; every
         // run turn stays in the projection so a resume can rebuild it.
         let first = usize::from(prior.is_some());
-        let Some((cut, summarized)) = mid_run_cut(messages, visible, first, retain_tokens) else {
+        let Some((cut, summarized)) = mid_run_cut(messages, visible, first, retain_tokens)
+            .and_then(|(cut, summarized)| cap_mid_run_cut(cut, summarized, visible, user_cutoff))
+        else {
             return Ok(None);
         };
         // The cut is eligible: the slot is taken only now, so an ineligible cut

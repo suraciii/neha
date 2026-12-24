@@ -357,16 +357,34 @@ impl RedactingRuntime<'_> {
             if let Some(reason) = self.background_session_refusal(&row) {
                 return ActionResult::failed(reason);
             }
-            // If a background process has already ended, a `process_read` that
-            // asked for a silence watch does not need to fail and force another
-            // round trip: disarm the watch so the call immediately returns the
-            // remaining buffered output and exit status.
-            if row.status != neha_record_sql::store::background::BackgroundProcessStatus::Running
-                && let neha_computer::ProcessCall::Read {
+            // If a background process has already ended, disarm any silence
+            // watch and blocking wait on `process_read` so the call returns
+            // remaining buffered output and exit status immediately in one turn.
+            if row.status != neha_record_sql::store::background::BackgroundProcessStatus::Running {
+                if let neha_computer::ProcessCall::Read {
                     watch_idle_secs, ..
                 } = &mut call
+                {
+                    *watch_idle_secs = None;
+                }
+                zero_process_read_wait(&mut call);
+            } else if let neha_computer::ProcessCall::Read {
+                wait_ms,
+                wait_for_exit,
+                ..
+            } = &call
             {
-                *watch_idle_secs = None;
+                if *wait_for_exit {
+                    return ActionResult::failed(
+                        "background processes cannot use wait_for_exit; reply briefly and end your turn to wake on notify_on_exit or watch_idle_secs",
+                    );
+                }
+                if *wait_ms > neha_loop::tools::MAX_BACKGROUND_PROCESS_WAIT_MS {
+                    return ActionResult::failed(format!(
+                        "background process_read waits at most {} ms; use short reads to inspect output or rearm watch_idle_secs, and end your turn to wait for completion",
+                        neha_loop::tools::MAX_BACKGROUND_PROCESS_WAIT_MS
+                    ));
+                }
             }
             if let Some(reason) = watch_budget_refusal(&row, process_call_watch(&call)) {
                 // The Computer-side watch is spent after it fires, so refusing
@@ -1227,10 +1245,18 @@ impl RedactingRuntime<'_> {
                     .await;
             }
         }
-        if !active {
+        let start_collected_exit = reply.exited
+            && reply.stdout.at_end
+            && reply.stderr.at_end
+            && !self
+                .process_sessions()
+                .peek_user_stopped(computer, &row.session_id);
+        if !active && !start_collected_exit {
             // The process ended before its start answer registered it. The
             // exit is already durable, and the wake is owed if the start asked
-            // for one.
+            // for one (unless the start answer itself already delivered full
+            // exit + EOF and no user stop occurred, in which case
+            // `window_process_result` consumes the exit wake).
             if let Some(deps) = self
                 .plane
                 .as_ref()
@@ -1368,16 +1394,24 @@ impl RedactingRuntime<'_> {
             Ok(reply) => reply,
             Err(message) => return ActionResult::failed(message),
         };
-        // A foreground `process_read` that already observed the background
-        // process's exit with both streams drained to end consumes the
-        // trailing `notify_on_exit` wake so the user does not receive a
-        // duplicate ProcessEvent notice right afterwards.
-        if owner_key.is_some()
-            && matches!(call, neha_computer::ProcessCall::Read { view, .. } if view.is_stream())
-            && reply.exited
-            && reply.stdout.at_end
-            && reply.stderr.at_end
-        {
+        // A foreground `process_read` (stream drained to EOF or exited PTY
+        // screen) or immediate-exit background `process_start` has already
+        // delivered the process's final state to the Model, so consume the
+        // trailing `notify_on_exit` wake rather than queueing a duplicate turn.
+        let foreground_exit_collected = reply.exited
+            && match call {
+                neha_computer::ProcessCall::Read { view, .. } if view.is_stream() => {
+                    reply.stdout.at_end && reply.stderr.at_end
+                }
+                neha_computer::ProcessCall::Read { view, .. } if !view.is_stream() => {
+                    reply.screen.is_some()
+                }
+                neha_computer::ProcessCall::Start {
+                    background: true, ..
+                } => reply.stdout.at_end && reply.stderr.at_end,
+                _ => false,
+            };
+        if owner_key.is_some() && foreground_exit_collected {
             if let Some(holder) = self.plane_holder() {
                 neha_bot::process_events::mark_foreground_exit_collected(
                     holder,

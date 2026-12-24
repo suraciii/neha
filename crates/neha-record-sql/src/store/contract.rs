@@ -4205,6 +4205,153 @@ async fn projection_reads_serve_every_file_of_a_message<F: ContractFixture>() {
     );
 }
 
+/// A queued `ProcessEvent` Run excludes `Author::User` Messages posted after
+/// `run.seq` while still reading prior Bot replies up to `cutoff`, identically
+/// on SQLite and PostgreSQL.
+async fn process_event_history_snapshot_excludes_later_user_messages<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let owner = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let m_anchor = Id::new();
+    let m_later_user = Id::new();
+    let m_later_bot = Id::new();
+    let r_prior = Id::new();
+    let r_proc = Id::new();
+    let cmd_prior = Id::new();
+    let cmd_proc = Id::new();
+
+    fixture
+        .store
+        .append(AppendRequest::new(
+            cmd_prior,
+            "reads:proc-event-setup",
+            vec![
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(owner),
+                    json!({"display_name": "Ada", "is_admin": true}),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({"computer": computer, "owner": owner, "kind": "managed", "workspace": "/tmp/ws"}),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({"bot": bot, "owner": owner, "name": "Dev", "chat": chat, "computer": computer}),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(owner),
+                    json!({"chat": chat, "owner": owner, "bot": bot}),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({"message": m_anchor, "chat": chat, "text": "anchor request"}),
+                ),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({"run": r_prior, "bot": bot, "chat": chat, "command": cmd_prior, "message": m_anchor}),
+                )
+                .acting(owner),
+            ],
+        ))
+        .await
+        .unwrap();
+
+    // Queue `ProcessEvent` Run before the newer User message arrives.
+    fixture
+        .store
+        .append(AppendRequest::new(
+            cmd_proc,
+            "reads:proc-event-queue",
+            vec![
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": r_proc,
+                        "bot": bot,
+                        "chat": chat,
+                        "command": cmd_proc,
+                        "message": m_anchor,
+                        "origin": neha::record::RunOrigin::ProcessEvent,
+                        "allow_silent": true,
+                        "input": "[background process proc-1]\nStatus: exited(0)",
+                    }),
+                )
+                .acting(owner),
+            ],
+        ))
+        .await
+        .unwrap();
+    let proc_seq = fixture.store.last_seq().await.unwrap();
+
+    // Later User message queued after `r_proc`, plus an earlier Run's Bot reply.
+    fixture
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            "reads:proc-event-later",
+            vec![
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({"message": m_later_user, "chat": chat, "text": "separate user prompt"}),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::Bot(bot),
+                    json!({"message": m_later_bot, "chat": chat, "text": "prior run reply", "run": r_prior}),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({"run": r_proc, "bot": bot, "chat": chat, "command": cmd_proc, "message": m_anchor}),
+                )
+                .acting(owner),
+            ],
+        ))
+        .await
+        .unwrap();
+    let cutoff = fixture.store.last_seq().await.unwrap();
+    fixture.rebuild_projections().await;
+
+    let snapshot = fixture
+        .store
+        .reader()
+        .history_snapshot(HistoryRequest {
+            run: r_proc,
+            chat,
+            thread: None,
+            group: false,
+            bot,
+            acting: owner,
+            after: Seq::ZERO,
+            cutoff,
+            run_seq: proc_seq,
+            subagent: None,
+            message_ids: Vec::new(),
+            run_ids: Vec::new(),
+            include_subagent_catalog: false,
+        })
+        .await
+        .unwrap();
+    let ids: Vec<Id> = snapshot.messages.iter().map(|m| m.id).collect();
+    assert!(ids.contains(&m_anchor));
+    assert!(ids.contains(&m_later_bot));
+    assert!(
+        !ids.contains(&m_later_user),
+        "SQL history_snapshot must exclude User Messages posted after ProcessEvent run.seq"
+    );
+}
+
 /// Every core `ReadRequest` variant the client path uses returns the rows the
 /// append-only record describes, identically on SQLite and PostgreSQL.
 async fn projection_reads_serve_the_recorded_corpus<F: ContractFixture>() {
@@ -13265,6 +13412,7 @@ macro_rules! contract_tests {
 
             contract_case!(compute_ledger_merges_monthly_and_unsynced_spend);
 
+            contract_case!(process_event_history_snapshot_excludes_later_user_messages);
             contract_case!(projection_reads_serve_the_recorded_corpus);
 
             contract_case!(projection_reads_serve_every_file_of_a_message);
