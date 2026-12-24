@@ -2394,7 +2394,9 @@ describe("a profile request that arrives with the Bot's own read", () => {
     expect(
       view.container.querySelector("[data-bot-identity-edit]")?.getAttribute("aria-expanded"),
     ).toBe("true");
-    expect(document.activeElement).toBe(field(view, "bot_name"));
+    // The focus lands in a microtask after the render, so wait for it rather
+    // than reading the document at whichever moment the scheduler allows.
+    await waitFor(() => expect(document.activeElement).toBe(field(view, "bot_name")));
     expect(handled).toHaveBeenCalledTimes(1);
   });
 
@@ -2414,10 +2416,10 @@ describe("a profile request that arrives with the Bot's own read", () => {
     await waitFor(() =>
       expect(view.container.querySelector('[name="bot_instructions"]')).toBeTruthy(),
     );
-    expect(document.activeElement).toBe(field(view, "bot_instructions"));
+    await waitFor(() => expect(document.activeElement).toBe(field(view, "bot_instructions")));
   });
 
-  it("still keeps editing untouched when the reader reopens the settings later", async () => {
+  it("reads as words again when the reader reopens the settings with no request", async () => {
     const { view, setBot, handled } = mounting(null, {
       bot: space.bot.id,
       kind: "identity",
@@ -2426,11 +2428,12 @@ describe("a profile request that arrives with the Bot's own read", () => {
     await waitFor(() =>
       expect(view.container.querySelector("[data-bot-identity-fields]")).toBeTruthy(),
     );
-    // A reopened page with no request reads as words again.
+    // The request is spent once, so a fresh page with no request opens folded.
+    expect(handled).toHaveBeenCalledTimes(1);
     view.unmount();
     cleanup();
     const reopened = renderPanel({ intent: null });
-    reopened.unmount();
-    expect(handled).toHaveBeenCalledTimes(1);
+    expect(reopened.container.querySelector("[data-bot-identity-fields]")).toBeNull();
+    expect(reopened.container.querySelector(".bot-settings__name-text")?.textContent).toBe("Scout");
   });
 });
