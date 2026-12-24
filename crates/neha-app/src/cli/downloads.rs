@@ -20,7 +20,6 @@ use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::str::FromStr as _;
-use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -29,6 +28,7 @@ use clap::{Subcommand, ValueEnum};
 use neha::build_info;
 use neha::client_downloads::{CalVer, ClientDownloadPlatform, RELEASES_PAGE_URL, parse_platforms};
 use neha::config::{DeploymentPolicy, SecurityPolicy};
+use neha::deployment::DeploymentMode;
 use neha_crypto::release_manifest::{ReleaseManifest, parse_manifest};
 use neha_net::net::{apply_outbound_policy, endpoint_is_allowed, url_is_loopback};
 use neha_space::config::{
@@ -325,19 +325,57 @@ pub(super) async fn run(command: DownloadsCommand) -> Result<()> {
 /// `NEHA_ALLOW_PRIVATE_ENDPOINTS` says otherwise, and reading only the override
 /// would silently widen the sync past what the Deployment itself permits.
 fn outbound_policy() -> Result<SecurityPolicy> {
-    let policy = DeploymentPolicy {
-        security: SecurityPolicy {
-            require_email: false,
-            allow_private_endpoints: true,
-            outbound_proxy: None,
-            outbound_allowlist: Arc::from([]),
-        },
-        ..DeploymentPolicy::default()
-    };
+    outbound_policy_from(OutboundEnv {
+        deployment: DeploymentMode::from_env()?,
+        // The same switch `neha serve` reads beside it, so the baseline is the
+        // Deployment's own rather than a guess from the topology: a
+        // SingleOrigin Cluster deployment keeps the single-Space baseline.
+        multi_space: std::env::var("NEHA_MULTI_SPACE").is_ok_and(|value| value == "1"),
+        allowlist: outbound_allowlist_from_env()?,
+        private_endpoints: private_endpoints_override_from_env()?,
+        proxy: outbound_proxy_from_env()?,
+    })
+}
+
+/// The environment facts one sync's egress policy is resolved from.
+struct OutboundEnv {
+    /// The Deployment topology, whose own baseline differs by mode.
+    deployment: DeploymentMode,
+    /// Whether this host serves many Spaces, which fails closed by default.
+    multi_space: bool,
+    /// `NEHA_OUTBOUND_ALLOWLIST`, already parsed.
+    allowlist: Vec<neha::config::OutboundAllowEntry>,
+    /// `NEHA_ALLOW_PRIVATE_ENDPOINTS`, when the Operator set it.
+    private_endpoints: Option<bool>,
+    /// `NEHA_OUTBOUND_PROXY`, when the Operator set it.
+    proxy: Option<String>,
+}
+
+/// The policy one already-read environment produces.
+///
+/// The baseline comes from the Deployment's own resolver, not from
+/// `DeploymentPolicy::default()`: a multi-Space or Cluster Deployment refuses
+/// private endpoints unless an allowlist or the override says otherwise, and
+/// the sync must start from that same baseline rather than from the
+/// single-Space one. The builders then apply the Operator's allowlist and
+/// override in the order `neha serve` applies them, so this can never be wider
+/// than the Deployment beside it.
+fn outbound_policy_from(env: OutboundEnv) -> Result<SecurityPolicy> {
+    let policy = DeploymentPolicy::resolve(
+        env.deployment,
+        env.multi_space,
+        // A multi-Space policy needs a domain to name its subdomain layout;
+        // the sync never uses the address mode, so any valid spelling serves.
+        env.multi_space.then_some("localhost"),
+        false,
+        false,
+        None,
+    )
+    .map_err(|error| anyhow::anyhow!("the Deployment policy could not be resolved: {error}"))?;
     let policy = policy
-        .with_outbound_allowlist(outbound_allowlist_from_env()?)
-        .with_private_endpoints(private_endpoints_override_from_env()?)
-        .with_outbound_proxy(outbound_proxy_from_env()?);
+        .with_outbound_allowlist(env.allowlist)
+        .with_private_endpoints(env.private_endpoints)
+        .with_outbound_proxy(env.proxy);
     Ok(policy.security)
 }
 
@@ -2039,55 +2077,63 @@ mod tests {
         assert_eq!(hits.len(), 8, "every refused hop was never requested");
     }
 
-    /// The sync's egress must not be wider than the Deployment's own. A
-    /// non-empty allowlist fails closed for private endpoints unless the
+    /// The sync's egress must not be wider than the Deployment's own.
+    ///
+    /// A non-empty allowlist fails closed for private endpoints unless the
     /// Operator explicitly overrides it, exactly as a running Deployment does;
     /// reading only the override would leave the sync reaching hosts the
     /// Deployment refuses.
+    fn outbound_for(
+        multi_space: bool,
+        allowlist: Vec<&str>,
+        override_private: Option<bool>,
+    ) -> SecurityPolicy {
+        outbound_policy_from(OutboundEnv {
+            deployment: DeploymentMode::Standalone,
+            multi_space,
+            allowlist: allowlist
+                .into_iter()
+                .map(|entry| neha::config::OutboundAllowEntry::parse(entry).expect("an entry"))
+                .collect(),
+            private_endpoints: override_private,
+            proxy: None,
+        })
+        .expect("a policy")
+    }
+
     #[test]
     fn an_allowlist_fails_closed_like_the_deployment_it_mirrors() {
-        use neha::config::DeploymentPolicy;
-
-        // No allowlist and no override: the single-Space default applies.
-        let default = DeploymentPolicy::default()
-            .with_outbound_allowlist(Vec::new())
-            .with_private_endpoints(None);
-        assert!(default.security.allow_private_endpoints);
-
-        // A non-empty allowlist alone refuses every other private range.
-        let listed = DeploymentPolicy::default()
-            .with_outbound_allowlist(vec![
-                neha::config::OutboundAllowEntry::parse("10.20.0.0/16")
-                    .expect("an allowlist entry"),
-            ])
-            .with_private_endpoints(None);
+        // A non-empty allowlist alone refuses every other private range, even
+        // on a single-Space deployment whose own default allows them.
+        let closed = outbound_for(false, vec!["10.20.0.0/16"], None);
         assert!(
-            !listed.security.allow_private_endpoints,
+            !closed.allow_private_endpoints,
             "an Operator allowlist fails closed unless the override says otherwise"
+        );
+        assert!(
+            !closed.outbound_allowlist.is_empty(),
+            "the listed range still travels"
         );
 
         // An explicit override still wins, which is the one case the Operator
         // asked for by name.
-        let overridden = DeploymentPolicy::default()
-            .with_outbound_allowlist(vec![
-                neha::config::OutboundAllowEntry::parse("10.20.0.0/16")
-                    .expect("an allowlist entry"),
-            ])
-            .with_private_endpoints(Some(true));
-        assert!(overridden.security.allow_private_endpoints);
+        assert!(outbound_for(false, vec!["10.20.0.0/16"], Some(true)).allow_private_endpoints);
 
-        // The composition the command builds must be the same one.
-        let composed = DeploymentPolicy::default()
-            .with_outbound_allowlist(vec![
-                neha::config::OutboundAllowEntry::parse("10.20.0.0/16")
-                    .expect("an allowlist entry"),
-            ])
-            .with_private_endpoints(None)
-            .with_outbound_proxy(None);
-        assert_eq!(
-            composed.security.allow_private_endpoints, listed.security.allow_private_endpoints,
-            "the sync mirrors the Deployment's own failure mode"
-        );
+        // No allowlist and no override keeps the single-Space default.
+        assert!(outbound_for(false, Vec::new(), None).allow_private_endpoints);
+    }
+
+    #[test]
+    fn a_multi_space_deployment_keeps_its_own_fail_closed_baseline() {
+        // `DeploymentPolicy::resolve` starts a multi-Space deployment closed,
+        // and the sync must start there too rather than from the single-Space
+        // default - otherwise it would reach private hosts the Deployment next
+        // to it refuses.
+        assert!(!outbound_for(true, Vec::new(), None).allow_private_endpoints);
+        // The override still opens it, as it does for the Deployment.
+        assert!(outbound_for(true, Vec::new(), Some(true)).allow_private_endpoints);
+        // An allowlist on a single-Space deployment fails closed too.
+        assert!(!outbound_for(false, vec!["10.20.0.0/16"], None).allow_private_endpoints);
     }
 
     #[test]

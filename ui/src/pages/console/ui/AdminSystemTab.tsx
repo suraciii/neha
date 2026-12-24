@@ -98,7 +98,12 @@ export default function AdminSystemTab(props: AdminSystemTabProps) {
   // business, and the Console never learns a path.
   const clientAppsSummary = (sys: AdminSystemView) => {
     const status = sys.client_downloads;
-    if (status === undefined || status.disabled || status.source === "unknown") {
+    // An older Control Plane does not report the field at all, which is not
+    // the same thing as an Operator who turned distribution off.
+    if (status === undefined) {
+      return t("console.admin.system.clientApps.reported");
+    }
+    if (status.disabled || status.source === "unknown") {
       return t("console.admin.system.clientApps.disabled");
     }
     const source =

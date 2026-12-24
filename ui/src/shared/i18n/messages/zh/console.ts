@@ -227,6 +227,7 @@ const console: Record<ConsoleKey, string> = {
   "console.admin.system.database": "数据库",
   "console.admin.system.disabled": "未启用",
   "console.admin.system.clientApps": "客户端下载",
+  "console.admin.system.clientApps.reported": "未报告",
   "console.admin.system.clientApps.disabled": "已关闭",
   "console.admin.system.clientApps.hosted": "本部署同源托管",
   "console.admin.system.clientApps.mirror": "镜像源",
