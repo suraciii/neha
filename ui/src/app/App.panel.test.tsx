@@ -73,6 +73,18 @@ function more(view: View) {
   flush(() => fireEvent.click(element(view, "button[data-bot-more], [data-bot-more] button")));
 }
 
+// The identity fields and the instructions live behind their own folds, so a
+// test opens the fold the owner opens before reading or typing in it.
+function identity(view: View) {
+  const toggle = element(view, "[data-bot-identity-edit]");
+  if (toggle.getAttribute("aria-expanded") !== "true") flush(() => fireEvent.click(toggle));
+}
+
+function instructions(view: View) {
+  const row = element(view, "[data-bot-instructions]");
+  if (row.getAttribute("aria-expanded") !== "true") flush(() => fireEvent.click(row));
+}
+
 function advanced(view: View) {
   const trigger = element(view, "[data-bot-advanced]");
   if (trigger.getAttribute("aria-expanded") !== "true") flush(() => fireEvent.click(trigger));
@@ -148,9 +160,9 @@ describe("the Bot details panel", () => {
     } finally {
       space.releaseBotShow();
     }
-    await waitFor(() =>
-      expect(element<HTMLInputElement>(view, '[name="bot_name"]').value).toBe("Scout"),
-    );
+    await waitFor(() => expect(element(view, ".bot-settings__name-text").textContent).toBe("Scout"));
+    identity(view);
+    expect(element<HTMLInputElement>(view, '[name="bot_name"]').value).toBe("Scout");
   });
 
   it("keeps the Bot's picture inside the same control as the name", async () => {
@@ -170,7 +182,7 @@ describe("the Bot details panel", () => {
     await openBotPanel(view);
     expect(element(view, "[data-bot-advanced]").getAttribute("aria-expanded")).toBe("false");
     expect(element(view, '[data-bot-tab="memory"]')).toBeTruthy();
-    expect(element(view, "[data-bot-share]").textContent).toContain("Share");
+    expect(element(view, "[data-bot-share]").getAttribute("aria-label")).toContain("Share");
     expect(view.queryByText("Usage & runs")).toBeTruthy();
     expect(element(view, '[data-bot-tab="standing"]')).toBeTruthy();
     expect(view.container.querySelector(".bot-usage")).toBeNull();
@@ -185,6 +197,8 @@ describe("the Bot details panel", () => {
     const view = await openChat();
     await openBotPanel(view);
     const release = space.holdCommand("bot_update");
+    identity(view);
+    instructions(view);
     const field = element<HTMLTextAreaElement>(view, '[name="bot_instructions"]');
     try {
       flush(() => fireEvent.input(field, { target: { value: "Ask before sharing the report." } }));
@@ -206,6 +220,8 @@ describe("the Bot details panel", () => {
     const view = await openChat();
     await openBotPanel(view);
     const release = space.holdCommand("bot_list");
+    identity(view);
+    instructions(view);
     const field = element<HTMLTextAreaElement>(view, '[name="bot_instructions"]');
     const name = element<HTMLInputElement>(view, '[name="bot_name"]');
     try {
@@ -340,6 +356,8 @@ describe("the Bot details panel", () => {
   it("names the Bot and puts the enabled tools on their own page", async () => {
     const view = await openChat();
     await openBotPanel(view);
+    expect(element(view, ".bot-settings__name-text").textContent).toBe("Scout");
+    identity(view);
     expect(element<HTMLInputElement>(view, '[name="bot_name"]').value).toBe("Scout");
     expect(element(view, "[data-bot-home]").textContent).toContain("Space default");
     await openBotTab(view, "tools");
@@ -515,9 +533,9 @@ describe("the Bot details panel", () => {
       space.releaseBotShow();
     }
 
-    await waitFor(() =>
-      expect(element<HTMLInputElement>(view, '[name="bot_name"]').value).toBe("Quill"),
-    );
+    await waitFor(() => expect(element(view, ".bot-settings__name-text").textContent).toBe("Quill"));
+    identity(view);
+    expect(element<HTMLInputElement>(view, '[name="bot_name"]').value).toBe("Quill");
     // The newer read named Quill the Primary Bot; the held older answer did
     // not, so its safe replacement must not erase the Primary note.
     expect(view.container.querySelector("[data-bot-primary-note]")).toBeTruthy();
