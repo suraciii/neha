@@ -347,18 +347,25 @@ export function ProcessActions(props: {
   commands: Commands;
   onChanged: () => void;
   onHandle?: (handle: ProcessStopHandle) => void;
-  onOpenConversation?: (item: ProcessSessionItem) => void;
+  /** The row control that opened the conversation, so Back returns focus to it. */
+  onOpenConversation?: (item: ProcessSessionItem, opener?: HTMLButtonElement) => void;
 }) {
   const running = () => props.item.can_stop && props.item.status === "running";
   const canOpen = () =>
     props.onOpenConversation !== undefined &&
     props.item.can_inspect &&
     codingAgentKind(props.item) !== null;
+  let entry: HTMLButtonElement | undefined;
   return (
     <Show when={running() || canOpen()}>
       <div class="process-actions">
         <Show when={canOpen()}>
-          <ViewConversationButton onClick={() => props.onOpenConversation?.(props.item)} />
+          <ViewConversationButton
+            ref={(element) => {
+              entry = element;
+            }}
+            onClick={() => props.onOpenConversation?.(props.item, entry)}
+          />
         </Show>
         <Show when={running()}>
           <ProcessStop
@@ -525,6 +532,9 @@ export function BackgroundProcessPill(props: {
   const resetKeyValue = createMemo(() => props.resetKey);
   createEffect(resetKeyValue, () => {
     setOpen(false);
+    // Another Chat's quick list must not hand this one the conversation that
+    // was open over the list it replaced.
+    setConversation(null);
   });
 
   // The Popover owns placement, Escape, and the outside press. Closing gives

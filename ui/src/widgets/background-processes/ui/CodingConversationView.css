@@ -433,6 +433,7 @@
     color: var(--ink-2);
     font-size: var(--text-sm);
     font-weight: 500;
+    white-space: nowrap;
     transform: translateX(-50%);
     cursor: pointer;
   }
@@ -452,6 +453,14 @@
     .coding-conv__jump:focus-visible {
       outline: none;
       box-shadow: var(--focus-ring);
+    }
+  }
+
+  /* The pill's elevation disappears in a forced-color scheme; a system outline
+     keeps its edge visible against the transcript behind it. */
+  @media (forced-colors: active) {
+    .coding-conv__jump {
+      outline: 1px solid ButtonText;
     }
   }
 
@@ -505,6 +514,7 @@
 
     .coding-conv .dialog__head {
       align-items: flex-start;
+      gap: var(--gap-cluster);
       padding: var(--sp-4) var(--inset-dialog-inline) var(--sp-3);
     }
 

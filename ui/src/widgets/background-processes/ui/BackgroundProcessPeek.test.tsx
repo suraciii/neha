@@ -84,6 +84,60 @@ async function armStop(dialog: HTMLElement, session: string): Promise<HTMLButton
   return cancel;
 }
 
+function conversationSnapshot(session: string) {
+  return {
+    session_id: session,
+    computer: "p1",
+    bot: "b1",
+    status: "exited" as const,
+    pty: true,
+    can_stop: false,
+    label: "Fix the image preview",
+    conversation: {
+      tool: "dsh" as const,
+      status: "completed" as const,
+      turns: [
+        {
+          process_session_id: session,
+          status: "completed" as const,
+          prompt: "Fix the preview.",
+          replies: ["Fixed."],
+        },
+      ],
+    },
+  };
+}
+
+function conversationCommands() {
+  return commandOf((name, args) => {
+    if (name === "process_session_inspect") {
+      return conversationSnapshot(String(args?.session_id ?? ""));
+    }
+    throw new Error(`unexpected command ${name}`);
+  });
+}
+
+async function openRow(dialog: HTMLElement, session: string): Promise<HTMLElement> {
+  const cell = await waitFor(() =>
+    element<HTMLButtonElement>(dialog, `[data-session='${session}'] .process-peek__cell`),
+  );
+  fireEvent.click(cell);
+  return waitFor(() =>
+    element<HTMLElement>(dialog, `[data-session='${session}'] .process-peek__child`),
+  );
+}
+
+async function openConversationFrom(
+  dialog: HTMLElement,
+  session: string,
+): Promise<{ entry: HTMLButtonElement; conversation: HTMLElement }> {
+  const child = await openRow(dialog, session);
+  const entry = element<HTMLButtonElement>(child, ".coding-conv-entry");
+  fireEvent.click(entry);
+  const conversation = await waitFor(() => element<HTMLElement>(document.body, ".coding-conv"));
+  return { entry, conversation };
+}
+
 const FIXED_NOW = "2026-05-01T12:00:00.000Z";
 
 beforeEach(() => {
@@ -439,6 +493,150 @@ describe("BackgroundProcessPeek", () => {
   });
 });
 
+describe("BackgroundProcessPeek conversation entry", () => {
+  it("offers the conversation on a running and an ended coding agent row", async () => {
+    const commands = quietCommands();
+    const view = render(() => (
+      <BackgroundProcessPeek
+        {...peekProps({
+          commands,
+          items: [
+            item({
+              session_id: "agent-running",
+              label: "Fix preview",
+              command: "dsh --profile headless",
+            }),
+            item({
+              session_id: "agent-ended",
+              label: "Fix preview",
+              command: "node run-agent.mjs",
+              agent_tool: "claude",
+              status: "exited",
+              exit_code: 0,
+              can_stop: false,
+            }),
+            item({ session_id: "dev-server", label: "Dev server", command: "bun dev --port 4000" }),
+            item({
+              session_id: "redacted",
+              label: "Another user's process",
+              command: "claude --resume secret",
+              can_inspect: false,
+            }),
+          ],
+        })}
+      />
+    ));
+    const { dialog } = await openPeek(view);
+    const runningChild = await openRow(dialog, "agent-running");
+    const entry = element<HTMLButtonElement>(runningChild, ".process-actions .coding-conv-entry");
+    expect(entry.textContent).toBe("View conversation");
+
+    // The ended row folds under its count while a process still runs.
+    fireEvent.click(element<HTMLButtonElement>(dialog, ".process-peek__fold"));
+    const endedChild = await openRow(dialog, "agent-ended");
+    expect(element<HTMLButtonElement>(endedChild, ".coding-conv-entry").textContent).toBe(
+      "View conversation",
+    );
+
+    // A plain process and a row the reader may not inspect have no
+    // conversation to open.
+    for (const id of ["dev-server", "redacted"]) {
+      const child = await openRow(dialog, id);
+      expect(child.querySelector(".coding-conv-entry")).toBeNull();
+    }
+    // Offering the entry is a reader's action, never a background read.
+    expect(commands.command).not.toHaveBeenCalled();
+  });
+
+  it("opens the conversation over the card and steps back to its row", async () => {
+    const commands = conversationCommands();
+    const view = render(() => (
+      <BackgroundProcessPeek
+        {...peekProps({
+          commands,
+          items: [
+            item({
+              session_id: "agent-1",
+              label: "Fix preview",
+              command: "dsh --profile headless",
+            }),
+          ],
+        })}
+      />
+    ));
+    const { dialog } = await openPeek(view);
+    const { entry, conversation } = await openConversationFrom(dialog, "agent-1");
+
+    expect(commands.command).toHaveBeenCalledWith("process_session_inspect", {
+      computer: "p1",
+      session_id: "agent-1",
+      view: "conversation",
+    });
+    // The card stays under the conversation it opened.
+    expect(document.querySelector(".process-peek__dialog")).toBe(dialog);
+
+    fireEvent.click(element<HTMLButtonElement>(conversation, ".coding-conv__back"));
+    await waitFor(() => expect(document.querySelector(".coding-conv")).toBeNull());
+    expect(document.querySelector(".process-peek__dialog")).toBe(dialog);
+    expect(dialog.querySelector("[data-session='agent-1'] .process-peek__child")).not.toBeNull();
+    // The keyboard returns to the button that asked for the conversation.
+    await waitFor(() => expect(document.activeElement).toBe(entry));
+  });
+
+  it("closes the card under the conversation from its Close", async () => {
+    const commands = conversationCommands();
+    const view = render(() => (
+      <BackgroundProcessPeek
+        {...peekProps({
+          commands,
+          items: [
+            item({
+              session_id: "agent-1",
+              label: "Fix preview",
+              command: "dsh --profile headless",
+            }),
+          ],
+        })}
+      />
+    ));
+    const { dialog } = await openPeek(view);
+    const { conversation } = await openConversationFrom(dialog, "agent-1");
+
+    fireEvent.click(element<HTMLButtonElement>(conversation, ".dialog__close"));
+    await waitFor(() => expect(document.querySelector(".coding-conv")).toBeNull());
+    await waitFor(() => expect(document.querySelector(".process-peek__dialog")).toBeNull());
+  });
+
+  it("gives Escape to the conversation before the card", async () => {
+    const commands = conversationCommands();
+    const view = render(() => (
+      <BackgroundProcessPeek
+        {...peekProps({
+          commands,
+          items: [
+            item({
+              session_id: "agent-1",
+              label: "Fix preview",
+              command: "dsh --profile headless",
+            }),
+          ],
+        })}
+      />
+    ));
+    const { dialog } = await openPeek(view);
+    await openConversationFrom(dialog, "agent-1");
+
+    // The first Escape gives up the conversation; the card keeps its step.
+    closeShortcutLayer();
+    await waitFor(() => expect(document.querySelector(".coding-conv")).toBeNull());
+    expect(document.querySelector(".process-peek__dialog")).toBe(dialog);
+
+    // The next one closes the card.
+    closeShortcutLayer();
+    await waitFor(() => expect(document.querySelector(".process-peek__dialog")).toBeNull());
+  });
+});
+
 describe("BackgroundProcessPeek on a phone", () => {
   useView();
 
@@ -455,6 +653,37 @@ describe("BackgroundProcessPeek on a phone", () => {
     // The first Back belongs to the confirmation: the card keeps its step.
     history.back();
     await waitFor(() => expect(dialog.querySelector(".process-cancel")).toBeNull());
+    expect(document.querySelector(".process-peek__dialog")).toBe(dialog);
+    await waitFor(() => expect(history.state).toMatchObject({ nehaProcessPeek: true }));
+
+    history.back();
+    await waitFor(() => expect(document.querySelector(".process-peek__dialog")).toBeNull());
+  });
+
+  it("gives the conversation the first Back and the card the second", async () => {
+    mobile();
+    const commands = conversationCommands();
+    const view = render(() => (
+      <BackgroundProcessPeek
+        {...peekProps({
+          commands,
+          items: [
+            item({
+              session_id: "agent-1",
+              label: "Fix preview",
+              command: "dsh --profile headless",
+            }),
+          ],
+        })}
+      />
+    ));
+    const { dialog } = await openPeek(view);
+    await openConversationFrom(dialog, "agent-1");
+
+    // The conversation is a step inside the card: the first Back returns to
+    // the list and puts the card's own step back.
+    history.back();
+    await waitFor(() => expect(document.querySelector(".coding-conv")).toBeNull());
     expect(document.querySelector(".process-peek__dialog")).toBe(dialog);
     await waitFor(() => expect(history.state).toMatchObject({ nehaProcessPeek: true }));
 
