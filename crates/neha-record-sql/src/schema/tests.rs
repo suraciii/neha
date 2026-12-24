@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 use sqlx::sqlite::SqliteConnectOptions;
 use sqlx::{Connection, SqliteConnection};
 
-const OLDEST_SUPPORTED: i64 = SCHEMA_VERSION - 2;
+const OLDEST_SUPPORTED: i64 = super::OLDEST_SUPPORTED_SCHEMA_VERSION;
 
 async fn connection() -> SqliteConnection {
     SqliteConnection::connect_with(&SqliteConnectOptions::new().in_memory(true))

@@ -14,14 +14,22 @@ use super::indexes::BASELINE_SPACE_INDEXES;
 /// Oldest Space schema version accepted by this build for online startup and
 /// rolling `--expand`/`--contract`.
 ///
-/// The supported rollout window is N-2: every supported baseline already
-/// contains the contracted schema 62 tables and index plus the schema 63
-/// `digest_watermarks` table, schema 64 `p2p_peers` table, and schema 65
-/// `bot_template_links` objects, schema 66 web-search columns, and schema 67
-/// lookup indexes, schema 68 update policy, and schema 69 usage-total objects,
-/// so the additive schema 70 reservation table and schema 71 coding-conversation
-/// columns are installed by `--expand`.
+/// The online rolling rollout window stays fixed at N-2 so mixed-version
+/// Cluster Pods only carry bounded runtime compatibility branches.
 pub const OLDEST_SUPPORTED_SPACE_VERSION: i64 = SCHEMA_VERSION - 2;
+
+/// Oldest Space schema version accepted by single-shot offline migration
+/// (`migrate-schema --offline`) and Standalone automatic startup upgrade.
+///
+/// This is a fixed Required Upgrade Stop rather than a sliding `N - 2` window:
+/// every additive upgrade from schema 63 through `SCHEMA_VERSION` (`ensure_v62`
+/// through `ensure_v71`, concurrent indexes, and pre-contract backfills) lives
+/// idempotently in this build, so maintenance-window and Standalone upgrades
+/// can cross multiple schema bumps in one step without widening Cluster
+/// mixed-version runtime compatibility.
+pub const OLDEST_MIGRATABLE_SPACE_VERSION: i64 = 63;
+
+const _: () = assert!(OLDEST_MIGRATABLE_SPACE_VERSION <= OLDEST_SUPPORTED_SPACE_VERSION);
 
 /// Every retired Space table that may still exist on pre-contract databases.
 ///

@@ -9,9 +9,9 @@ use neha_record_sql::postgres::schema::{
     BOT_USAGE_COST_TOTALS_BACKFILL_LOCKS, BOT_USAGE_TOTALS_BACKFILL_DELETE,
     BOT_USAGE_TOTALS_BACKFILL_INSERT, BOT_USAGE_TOTALS_BACKFILL_LOCKS,
     CONCURRENT_INDEX_SESSION_LOCK_KEY, EVENT_DELETE_GUARD_SIGNATURES,
-    OLDEST_SUPPORTED_SPACE_VERSION, RETIRED_SPACE_TABLES, acquire_schema_session_lock,
-    baseline_space_catalog_present, clean_space_indexes_valid, column_exists,
-    configured_runtime_role, ensure_concurrent_space_indexes, event_guard_finalized,
+    OLDEST_MIGRATABLE_SPACE_VERSION, OLDEST_SUPPORTED_SPACE_VERSION, RETIRED_SPACE_TABLES,
+    acquire_schema_session_lock, baseline_space_catalog_present, clean_space_indexes_valid,
+    column_exists, configured_runtime_role, ensure_concurrent_space_indexes, event_guard_finalized,
     expand_space_in_tx, finalize_event_delete_guard, preserve_finalized_event_delete_guard,
     quote_pg_identifier, release_schema_session_lock, space_tables_present, table_exists,
     v63_schema_present, v64_schema_present, v65_schema_present, v66_schema_present,
@@ -26,8 +26,8 @@ use uuid::Uuid;
 use neha_host::HOST_SCHEMA_VERSION;
 
 use super::schema::{
-    OLDEST_SUPPORTED_HOST_VERSION, ensure_host_cluster_schema, ensure_host_schema,
-    grant_gateway_host_role, host_v15_schema_present, host_v16_schema_present,
+    OLDEST_MIGRATABLE_HOST_VERSION, OLDEST_SUPPORTED_HOST_VERSION, ensure_host_cluster_schema,
+    ensure_host_schema, grant_gateway_host_role, host_v15_schema_present, host_v16_schema_present,
     host_v17_schema_present, host_v18_schema_present, host_v19_schema_present,
 };
 
@@ -40,6 +40,9 @@ pub enum SchemaMigration {
     /// Retire the previous build after every old Pod has exited, then advance
     /// the physical baseline version.
     Contract,
+    /// Upgrade and contract a stopped deployment in one maintenance-window
+    /// command across multiple schema versions from the Required Upgrade Stop.
+    Offline,
 }
 
 /// The durable versions and safety checks completed by one migration.
@@ -174,9 +177,46 @@ fn is_pg_deadlock(error: &PostgresError) -> bool {
     }
 }
 
-/// Runs one explicit expand-or-contract rollout on `connection` under the
-/// session-level advisory lock `734_220_002`, keeping transactional DDL inside
-/// one transaction and running `CREATE/DROP INDEX CONCURRENTLY` after commit.
+async fn run_tx_with_deadlock_retry<T, F>(
+    connection: &mut PgConnection,
+    mut body: F,
+) -> Result<T, PostgresError>
+where
+    F: for<'a> FnMut(
+        &'a mut PgConnection,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<T, PostgresError>> + Send + 'a>,
+    >,
+{
+    let mut attempt = 0usize;
+    loop {
+        let mut transaction = connection.begin().await?;
+        let tx_outcome = match body(&mut transaction).await {
+            Ok(value) => transaction
+                .commit()
+                .await
+                .map(|()| value)
+                .map_err(PostgresError::from),
+            Err(err) => {
+                let _ = transaction.rollback().await;
+                Err(err)
+            }
+        };
+        match tx_outcome {
+            Ok(value) => return Ok(value),
+            Err(err) if is_pg_deadlock(&err) && attempt + 1 < TX_DEADLOCK_MAX_ATTEMPTS => {
+                attempt += 1;
+                tokio::time::sleep(std::time::Duration::from_millis(10 * attempt as u64)).await;
+            }
+            Err(err) => return Err(err),
+        }
+    }
+}
+
+/// Runs one explicit expand, contract, or offline rollout on `connection` under
+/// the session-level advisory lock `734_220_002`, keeping transactional DDL
+/// inside transactions and running `CREATE/DROP INDEX CONCURRENTLY` outside
+/// transactions.
 pub(crate) async fn run_migrate_schema_on_connection(
     connection: &mut PgConnection,
     phase: SchemaMigration,
@@ -188,53 +228,161 @@ pub(crate) async fn run_migrate_schema_on_connection(
     }
     // Keep the legacy 1-arg advisory lock on `public` (and 2-arg on non-public
     // schemas) using session-level `pg_advisory_lock(734_220_002)` so mixed
-    // N/N-1 rollout jobs and startup concurrent-index repairs remain mutually
-    // exclusive across BOTH the transactional DDL phase and the autocommit
-    // CONCURRENTLY index phase.
+    // N/N-1 rollout jobs, offline migrations, and startup concurrent-index
+    // repairs remain mutually exclusive across BOTH transactional DDL and the
+    // autocommit CONCURRENTLY index phase.
     let lock = acquire_schema_session_lock(connection, CONCURRENT_INDEX_SESSION_LOCK_KEY).await?;
-    let outcome = async {
-        let report = {
-            let mut attempt = 0usize;
-            loop {
-                let mut transaction = connection.begin().await?;
-                let tx_outcome = match apply(&mut transaction, phase).await {
-                    Ok(report) => transaction
-                        .commit()
-                        .await
-                        .map(|()| report)
-                        .map_err(PostgresError::from),
-                    Err(err) => {
-                        let _ = transaction.rollback().await;
-                        Err(err)
-                    }
-                };
-                match tx_outcome {
-                    Ok(report) => break report,
-                    Err(err)
-                        if matches!(phase, SchemaMigration::Expand | SchemaMigration::Contract)
-                            && is_pg_deadlock(&err)
-                            && attempt + 1 < TX_DEADLOCK_MAX_ATTEMPTS =>
-                    {
-                        attempt += 1;
-                        tokio::time::sleep(std::time::Duration::from_millis(10 * attempt as u64))
-                            .await;
-                    }
-                    Err(err) => return Err(err),
+    let outcome = match phase {
+        SchemaMigration::Offline => run_offline_locked(connection).await,
+        SchemaMigration::Expand | SchemaMigration::Contract => {
+            async {
+                let report =
+                    run_tx_with_deadlock_retry(connection, |tx| Box::pin(apply(tx, phase))).await?;
+                if phase == SchemaMigration::Expand {
+                    ensure_concurrent_space_indexes(connection).await?;
                 }
+                Ok::<SchemaMigrationReport, PostgresError>(report)
             }
-        };
-        if phase == SchemaMigration::Expand {
-            ensure_concurrent_space_indexes(connection).await?;
+            .await
         }
-        Ok::<SchemaMigrationReport, PostgresError>(report)
-    }
-    .await;
+    };
     let unlock = release_schema_session_lock(connection, lock).await;
     match (outcome, unlock) {
         (Ok(report), Ok(())) => Ok(report),
         (Err(err), _) => Err(err),
         (Ok(_), Err(err)) => Err(err.into()),
     }
+}
+
+async fn run_offline_locked(
+    connection: &mut PgConnection,
+) -> Result<SchemaMigrationReport, PostgresError> {
+    if configured_runtime_role()?.is_none() {
+        return Err(PostgresError::Config(
+            "offline migration requires NEHA_PG_RUNTIME_ROLE so the runtime role's grants and event-delete guard can be finalized; set it and rerun migrate-schema --offline"
+                .to_owned(),
+        ));
+    }
+    // Phase 1: idempotent additive DDL & role grants without advancing
+    // `neha_schema`/`host_schema` versions, so an interrupted index build
+    // retries safely without skipping pre-contract backfills.
+    run_tx_with_deadlock_retry(connection, |tx| Box::pin(apply_offline_expand(tx))).await?;
+    // Phase 2: build/repair every clean and trigram index outside transactions.
+    ensure_concurrent_space_indexes(connection).await?;
+    // Phase 3: verify zero active nodes, verify all objects/indexes, run
+    // version-gated backfills, drop retired tables, advance versions, and lock
+    // down the event-delete guard.
+    run_tx_with_deadlock_retry(connection, |tx| Box::pin(apply_offline_contract(tx))).await
+}
+
+async fn host_baseline_tables_present(
+    connection: &mut PgConnection,
+) -> Result<bool, PostgresError> {
+    for table in neha_host::store::schema::HOST_SHARED_TABLES {
+        if matches!(table, "host_plugin_settings" | "host_mcp_oauth_clients") {
+            continue;
+        }
+        if !table_exists(connection, table).await? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+async fn ensure_offline_preconditions(
+    connection: &mut PgConnection,
+) -> Result<(i64, Option<i64>, i64, Option<i64>), PostgresError> {
+    let (space_version, space_min) = read_version(connection, "neha_schema").await?;
+    let (host_version, host_min) = read_version(connection, "host_schema").await?;
+    if space_version > SCHEMA_VERSION {
+        return Err(SchemaError::TooNew {
+            found: space_version,
+            supported: SCHEMA_VERSION,
+        }
+        .into());
+    }
+    if host_version > HOST_SCHEMA_VERSION {
+        return Err(SchemaError::TooNew {
+            found: host_version,
+            supported: HOST_SCHEMA_VERSION,
+        }
+        .into());
+    }
+    if let Some(minimum) = space_min.filter(|&version| version > SCHEMA_VERSION) {
+        return Err(SchemaError::ReaderTooNew {
+            found: minimum,
+            supported: SCHEMA_VERSION,
+        }
+        .into());
+    }
+    if let Some(minimum) = host_min.filter(|&version| version > HOST_SCHEMA_VERSION) {
+        return Err(SchemaError::ReaderTooNew {
+            found: minimum,
+            supported: HOST_SCHEMA_VERSION,
+        }
+        .into());
+    }
+    if space_version < OLDEST_MIGRATABLE_SPACE_VERSION
+        || host_version < OLDEST_MIGRATABLE_HOST_VERSION
+    {
+        return Err(PostgresError::Config(format!(
+            "offline migration supports Space {} through {} and Host {} through {}; found Space {}/Host {}; upgrade through an intermediate release or restore a supported backup",
+            OLDEST_MIGRATABLE_SPACE_VERSION,
+            SCHEMA_VERSION,
+            OLDEST_MIGRATABLE_HOST_VERSION,
+            HOST_SCHEMA_VERSION,
+            space_version,
+            host_version
+        )));
+    }
+    let active_nodes = any_active_nodes(connection).await?;
+    if active_nodes != 0 {
+        return Err(PostgresError::Config(format!(
+            "offline migration refused: {active_nodes} active Pod(s) still heartbeat; stop all Neha Pods and wait up to {CLUSTER_LEASE_TTL_SECS}s for heartbeats to expire before retrying"
+        )));
+    }
+    Ok((space_version, space_min, host_version, host_min))
+}
+
+async fn apply_offline_expand(connection: &mut PgConnection) -> Result<(), PostgresError> {
+    ensure_offline_preconditions(connection).await?;
+    if !host_baseline_tables_present(connection).await? {
+        return Err(PostgresError::Config(
+            "the PostgreSQL Host baseline is missing required baseline tables; restore a supported backup or rebuild the Host schema"
+                .to_owned(),
+        ));
+    }
+    expand(connection).await?;
+    preserve_finalized_event_delete_guard(connection).await?;
+    Ok(())
+}
+
+async fn apply_offline_contract(
+    connection: &mut PgConnection,
+) -> Result<SchemaMigrationReport, PostgresError> {
+    let (space_version, space_min, _host_version, _host_min) =
+        ensure_offline_preconditions(connection).await?;
+    verify_contract_objects_present(connection).await?;
+    let effective_space_min = space_min.unwrap_or(space_version).min(space_version);
+    if effective_space_min < neha::schema::BOT_WORKSPACE_DIR_RESERVATIONS_SCHEMA_VERSION {
+        reconcile_workspace_dir_reservations(connection).await?;
+    }
+    if effective_space_min < neha::schema::BOT_USAGE_TOTALS_SCHEMA_VERSION {
+        backfill_usage_totals(connection).await?;
+    }
+    drop_retired_space_tables(connection).await?;
+    write_versions(connection, SCHEMA_VERSION, HOST_SCHEMA_VERSION).await?;
+    let updated_spaces = align_space_meta(connection, SCHEMA_VERSION).await?;
+    finalize_event_delete_guard(connection, true).await?;
+    Ok(SchemaMigrationReport {
+        phase: "offline",
+        space_version: SCHEMA_VERSION,
+        host_version: HOST_SCHEMA_VERSION,
+        space_min_reader_version: SCHEMA_VERSION,
+        host_min_reader_version: HOST_SCHEMA_VERSION,
+        updated_spaces,
+        old_nodes: 0,
+    })
 }
 
 async fn apply(
@@ -256,8 +404,22 @@ async fn apply(
             if space_version < OLDEST_SUPPORTED_SPACE_VERSION
                 || host_version < OLDEST_SUPPORTED_HOST_VERSION
             {
+                let hint = if space_version >= OLDEST_MIGRATABLE_SPACE_VERSION
+                    && host_version >= OLDEST_MIGRATABLE_HOST_VERSION
+                {
+                    format!(
+                        "; for multi-version upgrades within Space {} through {} and Host {} through {}, stop all Neha Pods and run migrate-schema --offline",
+                        OLDEST_MIGRATABLE_SPACE_VERSION,
+                        SCHEMA_VERSION,
+                        OLDEST_MIGRATABLE_HOST_VERSION,
+                        HOST_SCHEMA_VERSION,
+                    )
+                } else {
+                    "; upgrade through an intermediate release or restore a supported backup"
+                        .to_owned()
+                };
                 return Err(PostgresError::Config(format!(
-                    "expand supports Space {} through {} and Host {} through {}; found Space {}/Host {}",
+                    "expand supports Space {} through {} and Host {} through {}; found Space {}/Host {}{hint}",
                     OLDEST_SUPPORTED_SPACE_VERSION,
                     SCHEMA_VERSION,
                     OLDEST_SUPPORTED_HOST_VERSION,
@@ -312,8 +474,15 @@ async fn apply(
             }
             match contract_state(space_version, space_min, host_version, host_min) {
                 ContractState::TooOld => {
+                    let hint = if space_version >= OLDEST_MIGRATABLE_SPACE_VERSION
+                        && host_version >= OLDEST_MIGRATABLE_HOST_VERSION
+                    {
+                        "stop all Neha Pods and run migrate-schema --offline"
+                    } else {
+                        "upgrade through an intermediate release or restore a supported backup"
+                    };
                     return Err(PostgresError::Config(format!(
-                        "contract requires Space {} through {} and Host {} through {}; found Space {}/Host {}; run migrate-schema --expand first",
+                        "contract requires Space {} through {} and Host {} through {}; found Space {}/Host {}; {hint}",
                         OLDEST_SUPPORTED_SPACE_VERSION,
                         SCHEMA_VERSION,
                         OLDEST_SUPPORTED_HOST_VERSION,
@@ -394,12 +563,18 @@ async fn apply(
                 }
             }
         }
+        SchemaMigration::Offline => {
+            return Err(PostgresError::Config(
+                "offline migration must run through run_migrate_schema_on_connection".to_owned(),
+            ));
+        }
     };
 
     Ok(SchemaMigrationReport {
         phase: match phase {
             SchemaMigration::Expand => "expand",
             SchemaMigration::Contract => "contract",
+            SchemaMigration::Offline => "offline",
         },
         space_version: if phase == SchemaMigration::Contract {
             SCHEMA_VERSION
@@ -690,6 +865,19 @@ async fn align_space_meta(
         updated += result.rows_affected();
     }
     Ok(updated)
+}
+
+pub(crate) async fn any_active_nodes(connection: &mut PgConnection) -> Result<u64, PostgresError> {
+    if !table_exists(connection, "cluster_nodes").await? {
+        return Ok(0);
+    }
+    let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT COUNT(*) FROM cluster_nodes \
+         WHERE last_heartbeat >= now() - interval '{CLUSTER_LEASE_TTL_SECS} seconds'",
+    )))
+    .fetch_one(&mut *connection)
+    .await?;
+    Ok(u64::try_from(count).unwrap_or(0))
 }
 
 async fn old_active_nodes(connection: &mut PgConnection) -> Result<u64, PostgresError> {
@@ -3438,5 +3626,602 @@ mod tests {
         admin.close().await;
         runtime.close().await;
         drop_test_schema(&url, &schema).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn offline_migration_jumps_from_space_68_and_space_63_host_15_with_backfills_and_guards()
+    {
+        use neha::id::Id;
+        use neha_record_sql::postgres::schema::OLDEST_MIGRATABLE_SPACE_VERSION;
+        use serde_json::json;
+
+        let Some(url) = test_database_url() else {
+            return;
+        };
+        const CHILD_ENV: &str = "NEHA_TEST_OFFLINE_MIGRATION_CHILD";
+        if std::env::var_os(CHILD_ENV).is_none() {
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "offline_migration_jumps_from_space_68_and_space_63_host_15_with_backfills_and_guards",
+                    "--nocapture",
+                ])
+                .env(CHILD_ENV, "1")
+                .env("NEHA_TEST_DATABASE_URL", &url)
+                .env("NEHA_PG_RUNTIME_ROLE", "neha_runtime")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "offline migration child failed:\n{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
+        let isolated = crate::postgres::IsolatedTestDatabase::create(&url)
+            .await
+            .unwrap();
+        let iso_url = isolated.url().to_owned();
+        let (runtime, schema) = test_pool(&iso_url).await.unwrap();
+        let admin = test_admin_pool(&iso_url, &schema).await.unwrap();
+        let mut conn = admin.acquire().await.unwrap();
+
+        // 1. Simulate a Space 68 / Host 19 deployment with real runs, usage
+        //    records, and legacy workspace-dir metadata, minus v69/v70/v71 DDL.
+        let space = Id::new();
+        let computer = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let run = Id::new();
+        sqlx::query(
+            "INSERT INTO host_spaces \
+             (id, address, name, owner_account_id, status, created_at) \
+             VALUES ($1, 'offline-v68', 'Offline V68', 'owner', 'active', 0)",
+        )
+        .bind(space.to_string())
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+        {
+            let mut tx = neha_sql::db::ScopedPgTx::begin_space_tx(&admin, space)
+                .await
+                .unwrap();
+            sqlx::query("INSERT INTO space_cursors (space_id, last_seq) VALUES ($1, 10)")
+                .bind(*space.as_uuid())
+                .execute(tx.conn_mut())
+                .await
+                .unwrap();
+            sqlx::query(
+                "INSERT INTO computers \
+                 (space_id, computer_id, owner_id, kind, name, sharing, is_space) \
+                 VALUES ($1, $2, 'owner', 'local', 'Dev', 'shared', 0)",
+            )
+            .bind(*space.as_uuid())
+            .bind(computer.to_string())
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO bots \
+                 (space_id, bot_id, owner_id, access_json, manage_bots, name, \
+                  workspace_dir, computer_id, chat_id, created, full_access, \
+                  grants_json, read_grants_json, computer_access_json, \
+                  skills_json, mcps_json, response_mode) \
+                 VALUES ($1, $2, 'owner', '\"private\"', 0, 'Worker', \
+                         'Worker', $3, $4, 0, 0, '[]', '[]', '[]', '[]', '[]', 'always')",
+            )
+            .bind(*space.as_uuid())
+            .bind(bot.to_string())
+            .bind(computer.to_string())
+            .bind(chat.to_string())
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO runs \
+                 (space_id, run_id, chat_id, bot_id, acting_id, command_id, message_id, \
+                  origin, quiet, status, started_at, seq, usage_seq, cwd_writable, \
+                  usage_uncached_input, usage_cache_read, usage_cache_write, \
+                  usage_output, usage_reasoning, usage_web_search_requests, \
+                  steps_json, plan_json) \
+                 VALUES ($1, $2, $3, $4, 'owner', 'cmd-1', 'msg-1', \
+                         'user', 0, 'succeeded', 1700000000, 3, 3, 0, \
+                         120, 30, 10, 45, 5, 2, '[]', '[]')",
+            )
+            .bind(*space.as_uuid())
+            .bind(run.to_string())
+            .bind(chat.to_string())
+            .bind(bot.to_string())
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO usage_records \
+                 (space_id, id, idempotency_key, created_at, month_key, day_key, \
+                  acting_user_id, bot_id, run_id, call_kind, provider_scope, \
+                  provider_id, provider_name, model_name, uncached_input, cache_read, \
+                  cache_write, output, reasoning, web_search_requests, \
+                  cost_micro_usd, cache_savings_micro_usd, pricing_status) \
+                 VALUES ($1, $2, 'idem-1', 1700000000, '2026-12', '2026-12-24', \
+                         'owner', $3, $4, 'chat', 'space', 'prov', 'Provider', 'gpt', \
+                         120, 30, 10, 45, 5, 2, 4200, 300, 'exact')",
+            )
+            .bind(*space.as_uuid())
+            .bind(Id::new().to_string())
+            .bind(bot.to_string())
+            .bind(run.to_string())
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
+            for (key, value) in [
+                ("projection_seq", "10".to_owned()),
+                ("used_bot_workspace_dirs_complete_seq", "10".to_owned()),
+                (
+                    "used_bot_workspace_dirs",
+                    r#"["worker","retired-dir"]"#.to_owned(),
+                ),
+                (
+                    "used_bot_workspace_dirs_by_computer",
+                    json!({ computer.to_string(): ["worker", "retired-dir"] }).to_string(),
+                ),
+            ] {
+                sqlx::query("INSERT INTO meta (space_id, key, value) VALUES ($1, $2, $3)")
+                    .bind(*space.as_uuid())
+                    .bind(key)
+                    .bind(value)
+                    .execute(tx.conn_mut())
+                    .await
+                    .unwrap();
+            }
+            tx.commit().await.unwrap();
+        }
+        for ddl in [
+            "DROP TABLE IF EXISTS bot_usage_totals",
+            "DROP TABLE IF EXISTS bot_usage_cost_totals",
+            "DROP INDEX IF EXISTS runs_started_at",
+            "DROP TABLE IF EXISTS bot_workspace_dir_reservations",
+            "ALTER TABLE background_processes DROP COLUMN IF EXISTS agent_tool",
+            "ALTER TABLE background_processes DROP COLUMN IF EXISTS agent_session_id",
+            "ALTER TABLE background_processes DROP COLUMN IF EXISTS conversation_snapshot",
+        ] {
+            sqlx::query(sqlx::AssertSqlSafe(ddl))
+                .execute(&mut *conn)
+                .await
+                .unwrap();
+        }
+        sqlx::query("UPDATE neha_schema SET version = 68, min_reader_version = 68")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+
+        // Online `--expand` refuses Space 68 and points directly to `--offline`.
+        let expand_err =
+            super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Expand)
+                .await
+                .unwrap_err();
+        assert!(
+            expand_err.to_string().contains("migrate-schema --offline"),
+            "expected --offline hint on Space 68 expand refusal: {expand_err}"
+        );
+
+        // An active Pod heartbeat (even with the CURRENT build label!) must block `--offline`.
+        let active_pod = uuid::Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO cluster_nodes (pod_id, pod_addr, last_heartbeat, draining, app_version) \
+             VALUES ($1, '127.0.0.1:7337', now(), false, $2)",
+        )
+        .bind(active_pod)
+        .bind(neha_record_sql::schema::schema_build_label())
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+        let active_err =
+            super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Offline)
+                .await
+                .unwrap_err();
+        assert!(
+            active_err
+                .to_string()
+                .contains("active Pod(s) still heartbeat"),
+            "expected active node guard on --offline: {active_err}"
+        );
+        sqlx::query("DELETE FROM cluster_nodes WHERE pod_id = $1")
+            .bind(active_pod)
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+
+        // Run `--offline`: jumps 68 -> 71 with all DDL, indexes, and backfills.
+        let report = super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Offline)
+            .await
+            .unwrap();
+        assert_eq!(report.phase, "offline");
+        assert_eq!(report.space_version, SCHEMA_VERSION);
+        assert_eq!(report.space_min_reader_version, SCHEMA_VERSION);
+        assert_eq!(report.host_version, HOST_SCHEMA_VERSION);
+        assert_eq!(report.host_min_reader_version, HOST_SCHEMA_VERSION);
+        verify_schema_versions(&runtime).await.unwrap();
+
+        {
+            let mut tx = neha_sql::db::ScopedPgTx::begin_read(&admin, space)
+                .await
+                .unwrap();
+            let (uncached_lo, output_lo, web_lo): (i64, i64, i64) = sqlx::query_as(
+                "SELECT uncached_input_lo, output_lo, web_search_requests_lo \
+                 FROM bot_usage_totals WHERE space_id = $1 AND bot_id = $2",
+            )
+            .bind(*space.as_uuid())
+            .bind(bot.to_string())
+            .fetch_one(tx.conn_mut())
+            .await
+            .unwrap();
+            assert_eq!((uncached_lo, output_lo, web_lo), (120, 45, 2));
+            let (cost_lo, savings_lo): (i64, i64) = sqlx::query_as(
+                "SELECT total_cost_lo, cache_savings_lo FROM bot_usage_cost_totals \
+                 WHERE space_id = $1 AND bot_id = $2",
+            )
+            .bind(*space.as_uuid())
+            .bind(bot.to_string())
+            .fetch_one(tx.conn_mut())
+            .await
+            .unwrap();
+            assert_eq!((cost_lo, savings_lo), (4200, 300));
+            let reserved: Vec<String> = sqlx::query_scalar(
+                "SELECT folder_name FROM bot_workspace_dir_reservations \
+                 WHERE space_id = $1 ORDER BY folder_name",
+            )
+            .bind(*space.as_uuid())
+            .fetch_all(tx.conn_mut())
+            .await
+            .unwrap();
+            assert_eq!(reserved, vec!["retired-dir", "worker"]);
+            tx.commit().await.unwrap();
+        }
+
+        // Re-running `--offline` on an already-current DB is idempotent and
+        // preserves post-contract rows without re-running backfills.
+        {
+            let mut tx = neha_sql::db::ScopedPgTx::begin_space_tx(&admin, space)
+                .await
+                .unwrap();
+            sqlx::query(
+                "UPDATE bot_usage_totals SET uncached_input_lo = 999 \
+                 WHERE space_id = $1 AND bot_id = $2",
+            )
+            .bind(*space.as_uuid())
+            .bind(bot.to_string())
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
+            tx.commit().await.unwrap();
+        }
+        let repeat = super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Offline)
+            .await
+            .unwrap();
+        assert_eq!(repeat.space_version, SCHEMA_VERSION);
+        {
+            let mut tx = neha_sql::db::ScopedPgTx::begin_read(&admin, space)
+                .await
+                .unwrap();
+            let sentinel: i64 = sqlx::query_scalar(
+                "SELECT uncached_input_lo FROM bot_usage_totals \
+                 WHERE space_id = $1 AND bot_id = $2",
+            )
+            .bind(*space.as_uuid())
+            .bind(bot.to_string())
+            .fetch_one(tx.conn_mut())
+            .await
+            .unwrap();
+            assert_eq!(sentinel, 999);
+            tx.commit().await.unwrap();
+        }
+
+        // 2. Full jump from Required Upgrade Stop (Space 63 / Host 15) -> current,
+        //    including v66 web-search columns and v67 lookup indexes.
+        for ddl in [
+            "DROP TABLE IF EXISTS p2p_peers",
+            "DROP TABLE IF EXISTS bot_template_links",
+            "ALTER TABLE bots DROP COLUMN IF EXISTS starter_prompts_json",
+            "ALTER TABLE space_settings DROP COLUMN IF EXISTS web_search_json",
+            "ALTER TABLE user_preferences DROP COLUMN IF EXISTS web_search_json",
+            "ALTER TABLE runs DROP COLUMN IF EXISTS usage_web_search_requests",
+            "ALTER TABLE usage_records DROP COLUMN IF EXISTS web_search_requests",
+            "DROP INDEX IF EXISTS approvals_bot",
+            "DROP INDEX IF EXISTS compactions_bot",
+            "DROP INDEX IF EXISTS library_pins_item",
+            "DROP INDEX IF EXISTS library_pins_scope",
+            "DROP INDEX IF EXISTS background_processes_owner_key",
+            "DROP INDEX IF EXISTS usage_records_bot_created",
+            "ALTER TABLE computers DROP COLUMN IF EXISTS update_policy",
+            "DROP TABLE IF EXISTS bot_usage_totals",
+            "DROP TABLE IF EXISTS bot_usage_cost_totals",
+            "DROP INDEX IF EXISTS runs_started_at",
+            "DROP TABLE IF EXISTS bot_workspace_dir_reservations",
+            "ALTER TABLE background_processes DROP COLUMN IF EXISTS agent_tool",
+            "ALTER TABLE background_processes DROP COLUMN IF EXISTS agent_session_id",
+            "ALTER TABLE background_processes DROP COLUMN IF EXISTS conversation_snapshot",
+            "DROP TABLE IF EXISTS host_plugin_settings",
+            "DROP TABLE IF EXISTS host_mcp_oauth_clients",
+            "ALTER TABLE space_invitations DROP COLUMN IF EXISTS landing_kind",
+            "ALTER TABLE space_invitations DROP COLUMN IF EXISTS landing_id",
+            "ALTER TABLE host_deployment_config DROP COLUMN IF EXISTS web_search_json",
+            "ALTER TABLE host_deployment_config DROP COLUMN IF EXISTS sealed_web_search_api_key",
+            "ALTER TABLE host_deployment_usage DROP COLUMN IF EXISTS web_search_requests",
+            "DROP INDEX IF EXISTS host_spaces_custom_host",
+            "ALTER TABLE host_spaces DROP COLUMN IF EXISTS custom_host",
+        ] {
+            sqlx::query(sqlx::AssertSqlSafe(ddl))
+                .execute(&mut *conn)
+                .await
+                .unwrap();
+        }
+        sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
+            .bind(OLDEST_MIGRATABLE_SPACE_VERSION)
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE host_schema SET version = $1, min_reader_version = $1")
+            .bind(super::OLDEST_MIGRATABLE_HOST_VERSION)
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+
+        let stop_report =
+            super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Offline)
+                .await
+                .unwrap();
+        assert_eq!(stop_report.space_version, SCHEMA_VERSION);
+        assert_eq!(stop_report.host_version, HOST_SCHEMA_VERSION);
+        verify_schema_versions(&runtime).await.unwrap();
+
+        // 3. A raised `min_reader_version` newer than this build must fail closed
+        //    with `ReaderTooNew` instead of being downgraded.
+        sqlx::query("UPDATE neha_schema SET min_reader_version = $1")
+            .bind(SCHEMA_VERSION + 1)
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        let reader_too_new =
+            super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Offline)
+                .await
+                .unwrap_err();
+        assert!(
+            matches!(
+                reader_too_new,
+                PostgresError::Schema(neha_record_sql::schema::SchemaError::ReaderTooNew {
+                    found,
+                    supported,
+                }) if found == SCHEMA_VERSION + 1 && supported == SCHEMA_VERSION
+            ),
+            "expected ReaderTooNew refusal on --offline: {reader_too_new}"
+        );
+        assert_eq!(
+            read_version(&mut conn, "neha_schema").await.unwrap(),
+            (SCHEMA_VERSION, Some(SCHEMA_VERSION + 1))
+        );
+
+        // 4. Versions below the Required Upgrade Stop remain refused fail-closed.
+        sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
+            .bind(OLDEST_MIGRATABLE_SPACE_VERSION - 1)
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        let too_old = super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Offline)
+            .await
+            .unwrap_err();
+        assert!(
+            too_old.to_string().contains(&format!(
+                "Space {OLDEST_MIGRATABLE_SPACE_VERSION} through {SCHEMA_VERSION}"
+            )),
+            "expected Required Upgrade Stop refusal: {too_old}"
+        );
+
+        drop(conn);
+        admin.close().await;
+        runtime.close().await;
+        drop_test_schema(&iso_url, &schema).await.unwrap();
+        isolated.drop_database().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn standalone_startup_auto_upgrades_while_cluster_startup_stays_strict() {
+        use std::time::Duration;
+
+        use neha::id::Id;
+
+        let Some(url) = test_database_url() else {
+            return;
+        };
+        const CHILD_ENV: &str = "NEHA_TEST_STANDALONE_AUTO_UPGRADE_CHILD";
+        if std::env::var_os(CHILD_ENV).is_none() {
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "standalone_startup_auto_upgrades_while_cluster_startup_stays_strict",
+                    "--nocapture",
+                ])
+                .env(CHILD_ENV, "1")
+                .env("NEHA_TEST_DATABASE_URL", &url)
+                .env("NEHA_PG_RUNTIME_ROLE", "neha_runtime")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "standalone auto-upgrade child failed:\n{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
+        let isolated = crate::postgres::IsolatedTestDatabase::create(&url)
+            .await
+            .unwrap();
+        let iso_url = isolated.url().to_owned();
+        let (runtime, schema) = test_pool(&iso_url).await.unwrap();
+        let admin = test_admin_pool(&iso_url, &schema).await.unwrap();
+        let mut conn = admin.acquire().await.unwrap();
+
+        let space = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        sqlx::query(
+            "INSERT INTO host_spaces \
+             (id, address, name, owner_account_id, status, created_at) \
+             VALUES ($1, 'standalone-v68', 'Standalone V68', 'owner', 'active', 0)",
+        )
+        .bind(space.to_string())
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+        {
+            let mut tx = neha_sql::db::ScopedPgTx::begin_space_tx(&admin, space)
+                .await
+                .unwrap();
+            sqlx::query(
+                "INSERT INTO runs \
+                 (space_id, run_id, chat_id, bot_id, acting_id, command_id, message_id, \
+                  origin, quiet, status, started_at, seq, usage_seq, cwd_writable, \
+                  usage_uncached_input, usage_cache_read, usage_cache_write, \
+                  usage_output, usage_reasoning, usage_web_search_requests, \
+                  steps_json, plan_json) \
+                 VALUES ($1, $2, $3, $4, 'owner', 'cmd-2', 'msg-2', \
+                         'user', 0, 'succeeded', 1700000000, 1, 1, 0, \
+                         55, 0, 0, 22, 0, 0, '[]', '[]')",
+            )
+            .bind(*space.as_uuid())
+            .bind(Id::new().to_string())
+            .bind(chat.to_string())
+            .bind(bot.to_string())
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
+            tx.commit().await.unwrap();
+        }
+        for ddl in [
+            "DROP TABLE IF EXISTS bot_usage_totals",
+            "DROP TABLE IF EXISTS bot_usage_cost_totals",
+            "DROP INDEX IF EXISTS runs_started_at",
+            "DROP TABLE IF EXISTS bot_workspace_dir_reservations",
+            "ALTER TABLE background_processes DROP COLUMN IF EXISTS agent_tool",
+            "ALTER TABLE background_processes DROP COLUMN IF EXISTS agent_session_id",
+            "ALTER TABLE background_processes DROP COLUMN IF EXISTS conversation_snapshot",
+        ] {
+            sqlx::query(sqlx::AssertSqlSafe(ddl))
+                .execute(&mut *conn)
+                .await
+                .unwrap();
+        }
+        sqlx::query("UPDATE neha_schema SET version = 68, min_reader_version = 68")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+
+        // Cluster startup (`initialize`) refuses Space 68 without mutating versions.
+        let cluster_err = initialize(&admin).await.unwrap_err();
+        assert!(
+            cluster_err.to_string().contains("migrate-schema --offline"),
+            "expected Cluster refusal with --offline hint: {cluster_err}"
+        );
+        assert_eq!(
+            read_version(&mut conn, "neha_schema").await.unwrap(),
+            (68, Some(68))
+        );
+
+        // Standalone startup fails closed while another active Pod is heartbeating.
+        let pod_id = uuid::Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO cluster_nodes (pod_id, pod_addr, last_heartbeat, draining, app_version) \
+             VALUES ($1, '127.0.0.1:7337', now(), false, $2)",
+        )
+        .bind(pod_id)
+        .bind(neha_record_sql::schema::schema_build_label())
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+        let active_err =
+            crate::postgres::schema::initialize_standalone_with_wait(&admin, Duration::ZERO)
+                .await
+                .unwrap_err();
+        assert!(
+            active_err
+                .to_string()
+                .contains("active Pod(s) still heartbeat"),
+            "expected Standalone refusal with active heartbeat: {active_err}"
+        );
+
+        // Simulate a just-stopped container whose heartbeat is 1s away from expiry;
+        // Standalone waits for expiry and upgrades automatically to current.
+        sqlx::query(
+            "UPDATE cluster_nodes SET last_heartbeat = now() - interval '14 seconds', draining = true \
+             WHERE pod_id = $1",
+        )
+        .bind(pod_id)
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+        drop(conn);
+
+        crate::postgres::schema::initialize_standalone_with_wait(&admin, Duration::from_secs(5))
+            .await
+            .unwrap();
+
+        let mut conn = admin.acquire().await.unwrap();
+        assert_eq!(
+            read_version(&mut conn, "neha_schema").await.unwrap(),
+            (SCHEMA_VERSION, Some(SCHEMA_VERSION))
+        );
+        assert_eq!(
+            read_version(&mut conn, "host_schema").await.unwrap(),
+            (HOST_SCHEMA_VERSION, Some(HOST_SCHEMA_VERSION))
+        );
+        verify_schema_versions(&runtime).await.unwrap();
+
+        {
+            let mut tx = neha_sql::db::ScopedPgTx::begin_read(&admin, space)
+                .await
+                .unwrap();
+            let (uncached_lo, output_lo): (i64, i64) = sqlx::query_as(
+                "SELECT uncached_input_lo, output_lo FROM bot_usage_totals \
+                 WHERE space_id = $1 AND bot_id = $2",
+            )
+            .bind(*space.as_uuid())
+            .bind(bot.to_string())
+            .fetch_one(tx.conn_mut())
+            .await
+            .unwrap();
+            assert_eq!((uncached_lo, output_lo), (55, 22));
+            tx.commit().await.unwrap();
+        }
+
+        // A raised `min_reader_version` newer than this build must fail closed
+        // on Standalone startup without downgrading the gate.
+        sqlx::query("UPDATE neha_schema SET min_reader_version = $1")
+            .bind(SCHEMA_VERSION + 1)
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        let reader_err =
+            crate::postgres::schema::initialize_standalone_with_wait(&admin, Duration::ZERO)
+                .await
+                .unwrap_err();
+        assert!(
+            matches!(
+                reader_err,
+                neha_record_sql::schema::SchemaError::ReaderTooNew { found, supported }
+                    if found == SCHEMA_VERSION + 1 && supported == SCHEMA_VERSION
+            ),
+            "expected Standalone ReaderTooNew refusal: {reader_err}"
+        );
+        assert_eq!(
+            read_version(&mut conn, "neha_schema").await.unwrap(),
+            (SCHEMA_VERSION, Some(SCHEMA_VERSION + 1))
+        );
+
+        drop(conn);
+        admin.close().await;
+        runtime.close().await;
+        drop_test_schema(&iso_url, &schema).await.unwrap();
+        isolated.drop_database().await.unwrap();
     }
 }

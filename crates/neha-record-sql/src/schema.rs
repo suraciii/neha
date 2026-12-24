@@ -557,8 +557,11 @@ pub const REQUIRED_AUXILIARY_INDEXES: &[(&str, &str)] = &[
 /// The former `proj_message_cursors` table was retired in schema 51 (Phase B).
 pub const V38_PROJECTION_TABLES: [&str; 1] = ["file_scopes"];
 
-/// The oldest Space schema the current build upgrades in place.
-const OLDEST_SUPPORTED_SCHEMA_VERSION: i64 = SCHEMA_VERSION - 2;
+/// The oldest Space SQLite schema the current build upgrades in place
+/// (fixed Required Upgrade Stop rather than a sliding `SCHEMA_VERSION - 2`).
+const OLDEST_SUPPORTED_SCHEMA_VERSION: i64 = 69;
+
+const _: () = assert!(OLDEST_SUPPORTED_SCHEMA_VERSION <= SCHEMA_VERSION);
 
 /// The single fresh baseline: the complete schema 69 layout, in creation order.
 ///
@@ -1599,14 +1602,16 @@ pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaErro
                 .map_err(crate::schema::schema_database)?;
         }
     }
-    // A schema 69 checkpoint may have been written by an N-1 writer whose
-    // folder maps the new table replaced; clearing it forces a clean replay
-    // instead of resuming a checkpoint that skipped reservation writes.
-    sqlx::query("DELETE FROM meta WHERE key = 'rebuild_cursor'")
-        .execute(&mut *transaction)
-        .await
-        .map_err(crate::schema::schema_database)?;
-    backfill_workspace_dir_reservations(&mut DbExec::Sqlite(&mut transaction)).await?;
+    if version < BOT_WORKSPACE_DIR_RESERVATIONS_SCHEMA_VERSION {
+        // A schema 69 checkpoint may have been written by an N-1 writer whose
+        // folder maps the new table replaced; clearing it forces a clean replay
+        // instead of resuming a checkpoint that skipped reservation writes.
+        sqlx::query("DELETE FROM meta WHERE key = 'rebuild_cursor'")
+            .execute(&mut *transaction)
+            .await
+            .map_err(crate::schema::schema_database)?;
+        backfill_workspace_dir_reservations(&mut DbExec::Sqlite(&mut transaction)).await?;
+    }
     verify_sqlite_catalog(&mut transaction).await?;
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "PRAGMA user_version = {SCHEMA_VERSION}"

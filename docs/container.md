@@ -668,6 +668,15 @@ docker compose pull
 docker compose up -d
 ```
 
+With the default Standalone PostgreSQL setup (`NEHA_DEPLOYMENT_MODE=standalone`,
+`NEHA_PG_INIT_DATABASE_URL`, and `NEHA_PG_RUNTIME_ROLE` configured), the new
+Space container upgrades and contracts the database schema automatically on
+startup across multiple schema versions (waiting briefly for the previous
+container's heartbeat to expire if needed). If you leave
+`NEHA_PG_INIT_DATABASE_URL` empty to manage migrations out of band, stop the
+Space container and run `neha migrate-schema --offline` with the owner
+connection and `NEHA_PG_RUNTIME_ROLE` before starting the new image.
+
 `docker compose pull` fetches the Space, Supervisor, and Caddy images but not
 `neha-worker`, which is not a Compose service. Pull the Worker image explicitly
 as above so an upgrade does not depend on the Supervisor's on-demand pull, and

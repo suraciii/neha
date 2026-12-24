@@ -40,13 +40,17 @@ pub fn host_build_schema_version() -> i64 {
 /// variables or re-running startup validation.
 pub(crate) async fn startup_database_with_plan(
     plan: &neha_space::DatabasePlan,
+    deployment: neha_space::DeploymentMode,
 ) -> Result<Database, PostgresError> {
-    let database =
-        open_database_with_init(
-            plan,
-            |owner| async move { schema::initialize(&owner).await },
-        )
-        .await?;
+    let database = open_database_with_init(plan, |owner| async move {
+        match deployment {
+            neha_space::DeploymentMode::Standalone => schema::initialize_standalone(&owner).await,
+            neha_space::DeploymentMode::Cluster | neha_space::DeploymentMode::Local => {
+                schema::initialize(&owner).await
+            }
+        }
+    })
+    .await?;
     verify_schema_versions(match &database {
         Database::Postgres(pools) => &pools.business,
         Database::Sqlite => return Ok(database),

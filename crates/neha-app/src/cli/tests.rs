@@ -334,8 +334,14 @@ fn migrate_schema_requires_exactly_one_rollout_phase() {
         parse(&["migrate-schema", "--contract"]),
         Top::MigrateSchema(_)
     ));
+    assert!(matches!(
+        parse(&["migrate-schema", "--offline"]),
+        Top::MigrateSchema(_)
+    ));
     assert!(Cli::try_parse_from(["neha", "migrate-schema"]).is_err());
     assert!(Cli::try_parse_from(["neha", "migrate-schema", "--expand", "--contract"]).is_err());
+    assert!(Cli::try_parse_from(["neha", "migrate-schema", "--expand", "--offline"]).is_err());
+    assert!(Cli::try_parse_from(["neha", "migrate-schema", "--contract", "--offline"]).is_err());
 }
 
 #[test]
