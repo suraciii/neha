@@ -17,16 +17,16 @@
      the words and reveal the destination on hover; the link stays plain inline
      (never inline-flex) so long CJK links wrap inside the paragraph. */
   .md-link {
-    color: var(--ink);
+    color: inherit;
     text-decoration: underline;
-    text-decoration-color: var(--line-strong);
+    text-decoration-color: var(--control-line);
     text-underline-offset: 2px;
     border-radius: 4px;
   }
 
   .md-link:hover {
     background: var(--ink-hover-soft);
-    text-decoration-color: var(--ink);
+    text-decoration-color: currentColor;
   }
 
   /* More specific than Icon.css's `.icon` size in the same layer, so the globe

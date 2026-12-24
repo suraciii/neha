@@ -12,6 +12,7 @@
        the lighter dark-mode card sheet (--card-surface). */
     --line: var(--card-line);
     --line-soft: var(--card-line);
+    --line-strong: var(--control-line);
     --sunken: var(--card-surface-subtle);
     --raised: var(--card-surface-subtle);
     --accent-soft: var(--card-pill-active);
@@ -141,9 +142,11 @@
     overflow-wrap: anywhere;
   }
 
-  /* DetailRow assumes a zero-gap detail-list; trim vertical padding inside the
-     Card's grid gap and pull adjacent rows together so the hairline sits centered. */
+  /* DetailRow assumes a zero-gap detail-list and stacks below 900px viewport;
+     inside a Card, own the two-column grid so only the 440px container query
+     stacks narrow Cards, and trim padding so the hairline sits centered. */
   .view-card__detail {
+    grid-template-columns: minmax(120px, 50%) minmax(0, 1fr);
     min-width: 0;
     padding-block: var(--sp-1);
   }
@@ -151,6 +154,15 @@
   .view-card__detail + .view-card__detail {
     margin-top: calc(-1 * var(--gap-item) + var(--sp-1));
     padding-top: var(--sp-2);
+  }
+
+  .view-card__detail--link + .view-card__detail {
+    margin-top: calc(-1 * var(--gap-item));
+  }
+
+  .view-card__detail .detail-row__value {
+    justify-self: end;
+    text-align: end;
   }
 
   .view-card__detail .detail-row__note {
@@ -171,11 +183,13 @@
   }
 
   /* A linked Detail row is one full-width hit area: symmetric vertical padding
-     and a quiet full-bleed hover wash keep the hairline above aligned with the
-     rows around it. Only the label picks up an underline, on hover. */
+     and a quiet hover wash with subtle inline breathing room keep the hairline
+     centered without hugging the glyphs or focus ring. Only the label picks up
+     an underline, on hover. */
   .view-card__detail--link {
     align-items: center;
-    padding-block: var(--sp-2);
+    margin-inline: calc(-1 * var(--sp-1));
+    padding: var(--sp-2) var(--sp-1);
   }
 
   .view-card__detail--link:hover {
@@ -219,8 +233,8 @@
   }
 
   .view-card__row > .view-card__detail--link {
-    margin-top: 0;
-    padding-block: var(--sp-2);
+    margin: 0 calc(-1 * var(--sp-1));
+    padding: var(--sp-2) var(--sp-1);
   }
 
   .view-card__badge {
@@ -328,6 +342,7 @@
     border-radius: var(--r-md);
     background: var(--sunken);
     overflow: hidden;
+    cursor: zoom-in;
   }
 
   .view-card__image {

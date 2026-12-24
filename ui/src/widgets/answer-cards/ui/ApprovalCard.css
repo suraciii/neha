@@ -434,14 +434,25 @@
     transition: background-color var(--dur-fast) var(--ease-soft);
   }
 
-  .question__option[aria-pressed="false"]:hover:not(:disabled) {
+  .question__option:not([aria-pressed="true"]):hover:not(:disabled) {
     background: var(--ink-hover-soft);
   }
 
   .question__option[aria-pressed="true"],
+  .question__option--submitting,
   .question__option:active:not(:disabled) {
     background: var(--ink-hover);
     font-weight: 600;
+  }
+
+  .question__option-arrow {
+    flex: none;
+    color: var(--ink-3);
+    transition: color var(--dur-fast) var(--ease-soft);
+  }
+
+  .question__option:not([aria-pressed="true"]):hover:not(:disabled) .question__option-arrow {
+    color: var(--ink);
   }
 
   .question__label {
@@ -464,7 +475,8 @@
   }
 
   .approval__outcome .question__key,
-  .question__option[aria-pressed="true"] .question__key {
+  .question__option[aria-pressed="true"] .question__key,
+  .question__option--submitting .question__key {
     border-color: transparent;
     background: var(--ink);
     color: var(--bg);

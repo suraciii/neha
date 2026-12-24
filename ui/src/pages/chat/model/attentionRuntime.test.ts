@@ -1,6 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 
-import type { Approval, Commands, OutgoingDraft, OutgoingDraftValues } from "@/shared/api";
+import type {
+  Approval,
+  Commands,
+  OutgoingDraft,
+  OutgoingDraftValues,
+  QuestionView,
+} from "@/shared/api";
 import { createAttentionRuntime } from "./attentionRuntime";
 import { emptyChatState } from "./store";
 
@@ -49,12 +55,15 @@ function runtime() {
     if (typeof update === "function") (update as (draft: typeof state) => void)(state);
     else if (update && typeof update === "object") Object.assign(state, update);
   }) as never;
+  const updateChat = vi.fn((patch: Partial<typeof state>) => {
+    Object.assign(state, patch);
+  });
   const attention = createAttentionRuntime({
     commands: { command } as unknown as Commands,
     epochs: { run: () => 1 } as never,
     chat: state,
     setChatState,
-    updateChat: vi.fn(),
+    updateChat,
     updateShell: vi.fn(),
     isGroupConversation: () => false,
     lastingAllowed: () => true,
@@ -62,7 +71,7 @@ function runtime() {
     isFollowing: () => false,
     resumeRun: vi.fn(),
   });
-  return { state, command, attention };
+  return { state, command, attention, updateChat };
 }
 
 describe("attention runtime outgoing drafts", () => {
@@ -127,5 +136,73 @@ describe("attention runtime outgoing drafts", () => {
     });
     expect(draftCard.decided).toBeUndefined();
     expect(ordinary.decided).toBe(true);
+  });
+});
+
+describe("attention runtime question decisions", () => {
+  const sampleQuestion: QuestionView = {
+    question: "q1",
+    answer: null,
+    message: "m1",
+    run: "r1",
+    chat: "h1",
+    bot: "b1",
+    acting: "u1",
+    step: 1,
+    index: 0,
+    call: "c1",
+    input: { text: "Which environment?", options: ["Staging", "Production"] },
+    decision: null,
+    expired: false,
+    expires_at: null,
+    closed: false,
+    seq: "10",
+  };
+
+  it("applies the Space's returned decision before clearing decidingQuestion", async () => {
+    const world = runtime();
+    world.state.questions = { q1: { ...sampleQuestion } };
+    const seenWhenCleared: unknown[] = [];
+    world.updateChat.mockImplementation((patch) => {
+      Object.assign(world.state, patch);
+      if (patch.decidingQuestion === null) {
+        seenWhenCleared.push(world.state.questions.q1?.decision);
+      }
+    });
+    world.command.mockResolvedValueOnce({
+      question: "q1",
+      run: "r1",
+      user: "u1",
+      decision: { kind: "answered", text: "Staging", option: 0 },
+    } as never);
+
+    const current = world.state.questions.q1;
+    if (!current) throw new Error("missing sample question");
+    await world.attention.decideQuestion(current, {
+      kind: "answered",
+      text: "Staging",
+      option: 0,
+    });
+
+    expect(seenWhenCleared).toEqual([{ kind: "answered", text: "Staging", option: 0 }]);
+    expect(world.state.decidingQuestion).toBeNull();
+  });
+
+  it("leaves an expired question_decide response unsettled for neha.question.expired", async () => {
+    const world = runtime();
+    world.state.questions = { q1: { ...sampleQuestion } };
+    world.command.mockResolvedValueOnce({
+      question: "q1",
+      run: "r1",
+      user: "u1",
+      status: "expired",
+    } as never);
+
+    const current = world.state.questions.q1;
+    if (!current) throw new Error("missing sample question");
+    await world.attention.decideQuestion(current, { kind: "skipped" });
+
+    expect(world.state.questions.q1?.decision).toBeNull();
+    expect(world.state.decidingQuestion).toBeNull();
   });
 });

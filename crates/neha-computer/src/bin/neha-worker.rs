@@ -595,10 +595,15 @@ fn file_put(args: &[String]) -> Result<Command> {
                 bail!("unknown option {arg:?} for `file put`");
             };
             match name {
-                "json" if inline.is_none() => json = true,
+                "json" if inline.is_none() => {
+                    if json {
+                        bail!("`--json` cannot be used more than once for `file put`");
+                    }
+                    json = true;
+                }
                 _ => bail!("unknown option `--{name}` for `file put`"),
             }
-        } else if options && arg.starts_with('-') {
+        } else if options && arg.starts_with('-') && arg.len() > 1 {
             bail!("unknown option {arg} for `file put`");
         } else if path.is_none() {
             path = Some(PathBuf::from(arg));

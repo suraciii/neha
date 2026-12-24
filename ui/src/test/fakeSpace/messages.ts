@@ -62,6 +62,7 @@ export function messagesCommand(ctx: FakeContext, name: string, args: unknown): 
         question: asked.question,
         run: question?.run ?? "r0",
         user: account.id,
+        decision: asked.decision,
       } satisfies CommandResultMap["question_decide"];
     }
   }

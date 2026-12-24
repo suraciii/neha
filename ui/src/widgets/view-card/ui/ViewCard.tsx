@@ -1,5 +1,14 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo, createSignal, createUniqueId, For, Match, Show, Switch } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  createUniqueId,
+  For,
+  Match,
+  Show,
+  Switch,
+} from "solid-js";
 import { FileLightbox, type FileLightboxImage } from "@/entities/file";
 import type { Card, FileSummary, ViewCardAction, ViewCardNode, ViewCardTab } from "@/shared/api";
 import { t } from "@/shared/i18n";
@@ -92,28 +101,43 @@ export default function ViewCard(props: ViewCardProps) {
     collectImageNodes(view.body, found);
     return found;
   });
-  const imageIndexes = createMemo(() => {
-    const indexes = new Map<ViewCardImageNode, number>();
-    imageNodes().forEach((node, index) => {
-      indexes.set(node, index);
-    });
-    return indexes;
-  });
-  // One gallery for every picture on the Card, in reading order.
-  const lightboxImages = createMemo<FileLightboxImage[]>(() =>
-    imageNodes().map((node) => ({
-      id: node.file_id,
-      name: cardImageName(node, props.files),
-    })),
-  );
   const [failedImages, setFailedImages] = createSignal<ReadonlySet<string>>(new Set());
   const [lightbox, setLightbox] = createSignal<{
     index: number;
     trigger: HTMLButtonElement;
   } | null>(null);
+  const availableImages = createMemo<ViewCardImageNode[]>(() => {
+    const failed = failedImages();
+    return imageNodes().filter((node) => !failed.has(node.file_id));
+  });
+  const imageIndexes = createMemo(() => {
+    const indexes = new Map<ViewCardImageNode, number>();
+    availableImages().forEach((node, index) => {
+      indexes.set(node, index);
+    });
+    return indexes;
+  });
+  // One gallery for every live picture on the Card, in reading order. Broken
+  // images drop out so counts, aria-labels, and Lightbox arrows never step onto
+  // an unavailable frame.
+  const lightboxImages = createMemo<FileLightboxImage[]>(() =>
+    availableImages().map((node) => ({
+      id: node.file_id,
+      name: cardImageName(node, props.files),
+    })),
+  );
+
+  // Reset image failure/lightbox state whenever the Card payload changes so a
+  // reused ViewCard instance never carries stale failures from an earlier Card.
+  createEffect(parsed, () => {
+    setFailedImages((current) => (current.size === 0 ? current : new Set<string>()));
+    setLightbox(null);
+  });
 
   function openImage(node: ViewCardImageNode, trigger: HTMLButtonElement) {
-    setLightbox({ index: imageIndexes().get(node) ?? 0, trigger });
+    const index = imageIndexes().get(node);
+    if (index === undefined) return;
+    setLightbox({ index, trigger });
   }
 
   function failImage(fileId: string) {
@@ -130,7 +154,7 @@ export default function ViewCard(props: ViewCardProps) {
       <Show when={parsed()} fallback={<CardPlaceholder kind={props.card.kind} />}>
         {(view) => {
           const context: CardRenderContext = {
-            images: imageNodes,
+            images: availableImages,
             failedImages,
             files: () => props.files,
             openImage,
@@ -164,11 +188,11 @@ export default function ViewCard(props: ViewCardProps) {
           );
         }}
       </Show>
-      <Show when={lightbox()} keyed>
+      <Show when={lightboxImages().length > 0 ? lightbox() : null} keyed>
         {(current) => (
           <FileLightbox
             images={lightboxImages()}
-            index={current.index}
+            index={Math.min(current.index, lightboxImages().length - 1)}
             restoreFocus={() => current.trigger}
             onClose={() => setLightbox(null)}
           />

@@ -40,15 +40,15 @@ describe("Markdown stylesheet", () => {
     });
     const link = declarationsOf(ruleFor(rules, ".md-link"));
     expect(link.get("display")).not.toBe("inline-flex");
-    expect(link.get("color")).toBe("var(--ink)");
+    expect(link.get("color")).toBe("inherit");
     expect(link.get("text-decoration")).toBe("underline");
-    expect(link.get("text-decoration-color")).toBe("var(--line-strong)");
+    expect(link.get("text-decoration-color")).toBe("var(--control-line)");
     expect(link.get("text-underline-offset")).toBe("2px");
     expect(link.get("border-radius")).toBe("4px");
 
     const hover = declarationsOf(ruleFor(rules, ".md-link:hover"));
     expect(hover.get("background")).toBe("var(--ink-hover-soft)");
-    expect(hover.get("text-decoration-color")).toBe("var(--ink)");
+    expect(hover.get("text-decoration-color")).toBe("currentColor");
 
     // The selector outranks Icon.css's `.icon` size rule in the same layer.
     const globe = declarationsOf(ruleFor(rules, ".icon.md-link__icon"));

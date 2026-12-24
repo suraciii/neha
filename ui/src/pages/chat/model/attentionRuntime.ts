@@ -223,18 +223,30 @@ export function createAttentionRuntime(deps: AttentionDeps): AttentionRuntime {
     }
   }
 
-  // Sends one Question answer. The Record's decision event updates the Card;
-  // the page does not invent an answer while the command is in flight.
+  // Sends one Question answer. Applies the authoritative decision returned by
+  // the Space before clearing `decidingQuestion`, so the Card freezes without a
+  // re-arm gap before the SSE `neha.question.decided` event arrives. An expiry
+  // still waits for `neha.question.expired`.
   async function decideQuestion(question: QuestionView, decision: QuestionDecision): Promise<void> {
     if (deps.chat.decidingQuestion) return;
     const generation = deps.epochs.run();
     deps.updateChat({ decidingQuestion: question.question });
     deps.updateShell({ error: null });
     try {
-      await deps.commands.command("question_decide", {
+      const outcome = await deps.commands.command("question_decide", {
         question: question.question,
         decision,
       });
+      if (generation !== deps.epochs.run()) return;
+      if (outcome.status !== "expired" && outcome.decision) {
+        const recorded = outcome.decision;
+        deps.setChatState((draft) => {
+          const known = draft.questions[outcome.question];
+          if (known && known.decision === null && !known.expired) {
+            known.decision = recorded;
+          }
+        });
+      }
     } catch (reason) {
       if (generation === deps.epochs.run()) deps.updateShell({ error: reason });
     } finally {
