@@ -250,11 +250,9 @@ function DesktopHandoff(props: { guide: AppGuide }) {
 function AndroidGuide(props: { guide: AppGuide; location: { origin: string } }) {
   const inApp = () => props.guide.branch === "android-inapp";
   const apk = createMemo(() => androidDownloadLink(props.guide.downloads));
-  // A phone cannot scan a code drawn on its own screen: the primary block for
-  // the reader's own Android device offers the installer and the browser app,
-  // never the code. The code belongs to the other-devices block, where a
-  // computer reads it for the phone.
-  const qrTarget = () => null;
+  // A phone cannot scan a code drawn on its own screen, so this block - the
+  // reader's own Android device - offers the installer and the browser app.
+  // The code lives in the other-devices block, where a computer reads it.
   return (
     <section class="get-apps__primary" aria-labelledby="get-apps-primary-title">
       <Show when={inApp()}>
@@ -274,18 +272,6 @@ function AndroidGuide(props: { guide: AppGuide; location: { origin: string } }) 
               <div class="get-apps__path">
                 <DownloadAnchor link={link()} variant="primary" />
                 <p class="get-apps__note">{t("clientApps.android.apkHint")}</p>
-              </div>
-            )}
-          </Show>
-          <Show when={qrTarget()}>
-            {(target) => (
-              <div class="get-apps__qr">
-                <LinkQr
-                  value={target()}
-                  label={t("clientApps.qr.android")}
-                  class="get-apps__qr-code"
-                />
-                <p class="get-apps__note">{t("clientApps.qr.android")}</p>
               </div>
             )}
           </Show>

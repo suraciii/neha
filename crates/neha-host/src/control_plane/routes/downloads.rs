@@ -123,20 +123,66 @@ fn no_such_file() -> Response {
     HostApiError::not_found("no such download").into_response()
 }
 
-/// Opens one asset without following a symbolic link at its final component.
+/// Opens one asset without following a link at its final component.
 ///
 /// The directory scan already refuses a symlink, but a file replaced after the
-/// snapshot was taken would otherwise be followed. `O_NOFOLLOW` makes the open
-/// itself fail on Unix; elsewhere the descriptor check above still refuses a
-/// non-regular file.
+/// snapshot was taken would otherwise be followed. Each platform refuses that
+/// swap in its own open call: `O_NOFOLLOW` on Unix, and
+/// `FILE_FLAG_OPEN_REPARSE_POINT` on Windows, whose default open follows a
+/// reparse point. A platform with neither refuses the asset rather than risk
+/// serving a file from outside the directory.
 async fn open_asset(path: &std::path::Path) -> Option<tokio::fs::File> {
-    let mut options = tokio::fs::OpenOptions::new();
-    options.read(true);
-    // Tokio's own Unix extension carries `custom_flags`, so no `std` import
-    // is needed here.
-    #[cfg(unix)]
-    options.custom_flags(libc::O_NOFOLLOW);
-    options.open(path).await.ok()
+    open_asset_nofollow(path).await
+}
+
+#[cfg(unix)]
+async fn open_asset_nofollow(path: &std::path::Path) -> Option<tokio::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).custom_flags(libc::O_NOFOLLOW);
+    let file = options.open(path).ok()?;
+    // The handle names the file this call opened, so a name swapped afterwards
+    // cannot redirect the bytes.
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    Some(tokio::fs::File::from_std(file))
+}
+
+#[cfg(windows)]
+async fn open_asset_nofollow(path: &std::path::Path) -> Option<tokio::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt as _;
+
+    // `FILE_FLAG_OPEN_REPARSE_POINT` opens the reparse point itself, so a
+    // symlink or junction is refused instead of followed.
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    let mut options = std::fs::OpenOptions::new();
+    options
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    let file = options.open(path).ok()?;
+    let metadata = file.metadata().ok()?;
+    if !metadata.is_file() || is_reparse_point(&metadata) {
+        return None;
+    }
+    Some(tokio::fs::File::from_std(file))
+}
+
+#[cfg(windows)]
+fn is_reparse_point(metadata: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt as _;
+
+    // `FILE_ATTRIBUTE_REPARSE_POINT` marks a symlink, junction, or any other
+    // reparse point; none of them is an installer this deployment published.
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+    metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+#[cfg(not(any(unix, windows)))]
+async fn open_asset_nofollow(_path: &std::path::Path) -> Option<tokio::fs::File> {
+    // No way to refuse a swap on this platform, so the asset is not served.
+    None
 }
 
 /// Builds one asset response with `Range`, `ETag`, and the download headers.
@@ -359,7 +405,7 @@ fn if_none_match(headers: &HeaderMap, etag: &HeaderValue) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{ResolvedRange, resolve_range};
+    use super::{ResolvedRange, open_asset, resolve_range};
     use axum::http::header::RANGE;
     use axum::http::{HeaderMap, HeaderValue};
 
@@ -426,6 +472,41 @@ mod tests {
                 "{value:?} serves the whole file"
             );
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn open_asset_refuses_a_symlink_and_opens_a_regular_file() {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let outside = tempfile::tempdir().expect("an outside directory");
+        let secret = outside.path().join("secret");
+        std::fs::write(&secret, b"outside").expect("the outside file");
+
+        // A name that is a symlink never opens, whatever it points at.
+        let link = directory.path().join("link");
+        std::os::unix::fs::symlink(&secret, &link).expect("a symlink");
+        assert!(
+            open_asset(&link).await.is_none(),
+            "a symlink must never be followed, even after the scan"
+        );
+        let dangling = directory.path().join("dangling");
+        std::os::unix::fs::symlink(outside.path().join("missing"), &dangling)
+            .expect("a dangling symlink");
+        assert!(open_asset(&dangling).await.is_none());
+
+        // A regular file still opens: the refusal is about the link, not the
+        // open itself.
+        let regular = directory.path().join("regular");
+        std::fs::write(&regular, b"installer").expect("a regular file");
+        let mut file = open_asset(&regular).await.expect("a regular file opens");
+        let mut body = String::new();
+        tokio::io::AsyncReadExt::read_to_string(&mut file, &mut body)
+            .await
+            .expect("the body");
+        assert_eq!(body, "installer");
+
+        // A directory is not an asset either.
+        assert!(open_asset(directory.path()).await.is_none());
     }
 
     #[test]

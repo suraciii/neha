@@ -160,27 +160,41 @@ async fn a_phone_downloads_the_apk_without_a_session_and_can_resume_it() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn a_file_swapped_for_a_symlink_after_the_snapshot_is_not_served() {
+async fn a_file_swapped_for_a_symlink_is_not_served_through_the_route() {
     let (fixture, downloads) =
         fixture_with_downloads(&[("Neha-2026.12.1-release.apk", b"inside-the-directory")]).await;
-    // The snapshot is warm: this first read is what would be served later.
-    let first = fixture
-        .get("/downloads/Neha-2026.12.1-release.apk", DOMAIN, None)
-        .await;
-    assert_eq!(first.status(), reqwest::StatusCode::OK);
-    assert_eq!(
-        first.bytes().await.expect("the body").as_ref(),
-        b"inside-the-directory"
-    );
+    let asset = downloads.path().join("Neha-2026.12.1-release.apk");
 
-    // Replace the file with a symlink pointing outside the directory. The
-    // snapshot still names it, so only the open itself can refuse.
+    // Warm the snapshot without serving the file, so the directory's mtime is
+    // captured before the swap. A first read here would let the mtime check -
+    // not the open - be the thing that refuses, which would test the wrong
+    // layer.
+    let head = fixture
+        .client
+        .head(format!(
+            "{}/downloads/Neha-2026.12.1-release.apk",
+            fixture.base
+        ))
+        .header(reqwest::header::HOST, DOMAIN)
+        .send()
+        .await
+        .expect("a warm response");
+    assert_eq!(head.status(), reqwest::StatusCode::OK);
+
+    // Replace the file with a symlink outside the directory and restore the
+    // directory's own mtime, so the snapshot stays valid and the request
+    // reaches the open. The open is the only guard left.
     let outside = tempfile::tempdir().expect("an outside directory");
     let secret = outside.path().join("secret.txt");
     std::fs::write(&secret, b"outside-the-directory").expect("the outside file");
-    let asset = downloads.path().join("Neha-2026.12.1-release.apk");
+    let directory_mtime = std::fs::metadata(downloads.path())
+        .and_then(|meta| meta.modified())
+        .expect("the directory mtime");
     std::fs::remove_file(&asset).expect("remove the served file");
     std::os::unix::fs::symlink(&secret, &asset).expect("swap in a symlink");
+    let file = std::fs::File::open(downloads.path()).expect("the directory");
+    file.set_modified(directory_mtime)
+        .expect("restore the directory mtime");
 
     let response = fixture
         .get("/downloads/Neha-2026.12.1-release.apk", DOMAIN, None)
@@ -188,7 +202,12 @@ async fn a_file_swapped_for_a_symlink_after_the_snapshot_is_not_served() {
     assert_eq!(
         response.status(),
         reqwest::StatusCode::NOT_FOUND,
-        "a file replaced by a symlink must not be followed"
+        "a file replaced by a symlink must not be followed, even inside a live snapshot"
+    );
+    let body = response.text().await.unwrap_or_default();
+    assert!(
+        !body.contains("outside-the-directory"),
+        "the outside bytes must never reach the client: {body}"
     );
 }
 

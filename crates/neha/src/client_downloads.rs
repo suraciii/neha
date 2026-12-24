@@ -956,24 +956,25 @@ mod tests {
         use std::os::unix::fs::PermissionsExt as _;
 
         let directory = tempfile::tempdir().expect("a temporary directory");
-        let permissions = std::fs::Permissions::from_mode(0o300);
-        std::fs::set_permissions(directory.path(), permissions).expect("lock the directory");
-        // Root reads through the mode bits; the refusal itself is what this
-        // test names, so a privileged run simply asserts the healthy path.
-        let result = resolve_plan(
-            &env(None, Some(&directory.path().display().to_string()), None),
-            facts(false, None),
-        );
+        std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o300))
+            .expect("lock the directory");
+        // The premise of this test: this process really cannot list the
+        // directory. A privileged runner can, and then there is nothing to
+        // assert here, so the case is skipped rather than passing vacuously.
+        let readable_while_locked = std::fs::read_dir(directory.path()).is_ok();
+        let locked = directory.path().display().to_string();
+        let result = resolve_plan(&env(None, Some(&locked), None), facts(false, None));
         std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700))
             .expect("restore the directory");
-        // A privileged runner reads through the mode bits; the healthy path is
-        // all it can assert.
-        if result.is_err() {
+        if readable_while_locked {
+            eprintln!("skipped: this runner lists a 0o300 directory as root");
             return;
         }
+        let error = result.expect_err("an unlistable directory must refuse startup");
+        let message = error.to_string();
         assert!(
-            std::fs::read_dir(directory.path()).is_ok(),
-            "an unreadable directory must refuse startup rather than serve nothing"
+            message.contains("NEHA_CLIENT_DOWNLOADS_DIR") && message.contains("cannot be read"),
+            "the refusal must name the directory and why: {message}"
         );
     }
 
