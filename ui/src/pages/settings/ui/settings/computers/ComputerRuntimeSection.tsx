@@ -189,7 +189,9 @@ export function ComputerScreenSection(props: ComputerScreenSectionProps) {
   return (
     <Show when={computerOffersScreen(computer())}>
       <div class="computer-screen">
-        <h3 class="computer-section__title">{t("settings.computers.screen.title")}</h3>
+        <h3 class="computer-section__title" id="computer-screen-title">
+          {t("settings.computers.screen.title")}
+        </h3>
         <p class="computer-policy__hint">{t("settings.computers.screen.hint")}</p>
         <Show when={!computer().online}>
           <p class="computer-policy__hint">{t("settings.computers.screen.offline")}</p>

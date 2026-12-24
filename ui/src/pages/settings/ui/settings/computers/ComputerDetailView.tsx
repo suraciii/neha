@@ -814,7 +814,7 @@ export default function ComputerDetailView(props: {
       </Show>
 
       <Show when={showsScreen()}>
-        <section class="computer-group" aria-label={t("settings.computers.screen.title")}>
+        <section class="computer-group" aria-labelledby="computer-screen-title">
           <div class="computer-group__body">
             <ComputerScreenSection
               computer={computer()}
