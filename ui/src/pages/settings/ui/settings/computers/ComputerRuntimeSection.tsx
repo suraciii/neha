@@ -88,9 +88,11 @@ export function ComputerPolicySection(props: ComputerPolicySectionProps) {
 
   return (
     <Show when={computer().kind === "local" || computer().kind === "ssh"}>
+      {/* The page's two folds share one trigger shape: icon, label, value,
+          then the shared chevron. The Preferences `settings-fold` row spreads
+          its blocks apart, so this fold keeps its own summary class. */}
       <Disclosure
-        class="settings-fold computer-policy"
-        summaryClass="settings-fold__summary"
+        class="computer-fold computer-policy"
         open={open()}
         onToggle={setOpen}
         summary={
@@ -98,10 +100,8 @@ export function ComputerPolicySection(props: ComputerPolicySectionProps) {
             <span class="computer-fold__icon">
               <Icon name="shield" size="sm" />
             </span>
-            <span class="settings-fold__text">
-              <span class="settings-fold__label">{t("settings.computers.policy.title")}</span>
-            </span>
-            <span class="settings-fold__value">{policyLabelOf(computer())}</span>
+            <span class="computer-fold__label">{t("settings.computers.policy.title")}</span>
+            <span class="computer-fold__value">{policyLabelOf(computer())}</span>
           </>
         }
       >

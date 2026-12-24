@@ -989,7 +989,9 @@
   }
 
   /* The page's two folds (execution policy, Advanced) share one trigger shape:
-     a quiet icon, a label, the confirmed value, and the shared chevron. */
+     a quiet icon, its label beside it, the confirmed value pushed to the far
+     end, and the shared chevron. The row never spreads the icon and label
+     apart the way the Preferences fold's space-between row does. */
   .computer-fold__icon {
     display: inline-flex;
     flex: none;
@@ -997,10 +999,10 @@
     color: var(--ink-3);
   }
 
-  .computer-policy > .disclosure__trigger,
-  .computer-advanced > .disclosure__trigger {
+  .computer-fold > .disclosure__trigger {
     display: flex;
     align-items: center;
+    justify-content: flex-start;
     gap: var(--sp-2);
     min-height: var(--h-ctl-lg);
     padding: var(--sp-2) 0;
@@ -1009,8 +1011,33 @@
     font-weight: 500;
   }
 
-  .computer-policy > .disclosure__content,
-  .computer-advanced > .disclosure__content {
+  .computer-fold > .disclosure__trigger > .disclosure__summary {
+    display: flex;
+    flex: 1 1 auto;
+    align-items: center;
+    gap: var(--sp-2);
+    min-width: 0;
+  }
+
+  .computer-fold__label {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  /* The chosen value sits at the far end and gives way first: a phone wraps it
+     under the label instead of clipping it or pushing the chevron out. */
+  .computer-fold__value {
+    flex: 0 1 auto;
+    min-width: 0;
+    margin-inline-start: auto;
+    color: var(--ink-2);
+    font-weight: 400;
+    text-align: end;
+    overflow-wrap: anywhere;
+  }
+
+  .computer-fold > .disclosure__content {
     padding: 0 0 var(--sp-2);
   }
 
@@ -1055,11 +1082,6 @@
     color: var(--ink-2);
     font-size: var(--text-md);
     line-height: 1.4;
-  }
-
-  .computer-advanced__title {
-    min-width: 0;
-    overflow-wrap: anywhere;
   }
 
   .computer-advanced .computer-working-dir {
@@ -1148,6 +1170,26 @@
     .computers-detail__remove-trigger {
       width: 100%;
       justify-content: flex-start;
+    }
+
+    /* A phone keeps the whole chosen value: it wraps onto the row's second
+       line rather than clipping the words or squeezing the chevron. */
+    .computer-fold > .disclosure__trigger {
+      align-items: flex-start;
+      min-height: var(--h-ctl-lg);
+    }
+
+    .computer-fold > .disclosure__trigger > .disclosure__summary {
+      flex-wrap: wrap;
+      align-items: flex-start;
+      row-gap: 2px;
+    }
+
+    .computer-fold__value {
+      flex-basis: 100%;
+      margin-inline-start: 0;
+      padding-inline-start: var(--sp-6);
+      text-align: start;
     }
   }
 }

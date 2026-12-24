@@ -68,7 +68,7 @@ export default function ComputerInfoSection(props: ComputerInfoSectionProps) {
       <Show when={promoted() && !ssh()}>{renderMcp()}</Show>
       <Show when={hasAdvanced()}>
         <Disclosure
-          class="computer-advanced"
+          class="computer-fold computer-advanced"
           open={open()}
           onToggle={setOpen}
           summary={
@@ -76,7 +76,7 @@ export default function ComputerInfoSection(props: ComputerInfoSectionProps) {
               <span class="computer-fold__icon">
                 <Icon name="wrench" size="sm" />
               </span>
-              <span class="computer-advanced__title">{t("settings.computers.advanced")}</span>
+              <span class="computer-fold__label">{t("settings.computers.advanced")}</span>
             </>
           }
         >

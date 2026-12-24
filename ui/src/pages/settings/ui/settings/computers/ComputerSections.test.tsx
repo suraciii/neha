@@ -273,6 +273,59 @@ describe("Computer detail sections", () => {
     expect(pressedScreens()).toEqual(["hd"]);
   });
 
+  // Both folds on a Computer's page wear one row: a quiet icon, its label
+  // beside it, then the value at the far end. The Preferences fold row spreads
+  // its blocks apart, so a page fold that borrowed it would push the icon and
+  // label to opposite ends of a 700px line.
+  it("keeps the icon and label together on both of the page's folds", () => {
+    const runtime = createRuntimeState();
+    const view = render(() => (
+      <>
+        <ComputerRuntimeSection
+          computer={makeComputer({ kind: "local", execution_policy: "ask_first" })}
+          busy={false}
+          runtime={runtime}
+          onSetScreenGeometry={async () => true}
+          onSetExecutionPolicy={async () => true}
+          onNote={() => {}}
+        />
+        <ComputerInfoSection
+          computer={makeComputer({
+            kind: "local",
+            workspace: "/workspace/work",
+            mcp_servers: [],
+          })}
+          accountId="u1"
+          busy={false}
+          hasWorkspace={true}
+          workspace={<span>Directory</span>}
+        />
+      </>
+    ));
+    const rowOf = (selector: string) => {
+      const fold = view.container.querySelector<HTMLElement>(selector);
+      const trigger = fold?.querySelector<HTMLElement>(".disclosure__trigger");
+      if (!trigger) throw new Error(`no ${selector} trigger`);
+      return trigger;
+    };
+    for (const selector of ["details.computer-policy", "details.computer-advanced"]) {
+      const trigger = rowOf(selector);
+      const summary = trigger.querySelector<HTMLElement>(".disclosure__summary");
+      if (!summary) throw new Error("no fold summary");
+      const children = [...summary.children];
+      // Icon first, its label immediately after it: nothing may sit between.
+      expect(children[0]?.classList.contains("computer-fold__icon")).toBe(true);
+      expect(children[1]?.classList.contains("computer-fold__label")).toBe(true);
+      // The value, where a fold has one, is the last block before the chevron.
+      const value = summary.querySelector(".computer-fold__value");
+      if (value) expect(children.at(-1)).toBe(value);
+      // The Preferences row would have spread these blocks apart.
+      expect(summary.classList.contains("settings-fold__summary")).toBe(false);
+    }
+    // The closed policy row still states the confirmed value.
+    expect(rowOf("details.computer-policy").textContent).toContain("Ask once");
+  });
+
   it("offers an SSH Computer only Run directly and Ask every time", () => {
     const [computer, setComputer] = createSignal(
       makeComputer({ kind: "ssh", execution_policy: "allow" }),
