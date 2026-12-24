@@ -17,6 +17,7 @@ import {
   type CompanionContextChip,
   type CompanionPendingKind,
   type CompanionReply,
+  type CompanionSnapshotPayload,
   spacePageBridge,
 } from "@/shared/desktop";
 import { locale } from "@/shared/i18n";
@@ -30,6 +31,15 @@ export interface DesktopCompanionDeps {
   inFlightMode: () => InFlightMode;
   openChat: (chat: Chat, messageId?: string | null) => Promise<void> | void;
   openCompanionSettings: () => void;
+}
+
+/**
+ * Copies a snapshot into plain JSON objects inside the reactive computation so
+ * Solid tracks every nested field while stripping `createStore` `Proxy`
+ * wrappers before crossing Electron's `contextBridge` `structuredClone`.
+ */
+function cloneForIpc<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T;
 }
 
 function decodeBase64File(attachment: CompanionAttachment): File | null {
@@ -413,7 +423,7 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
         typeof deps.commands.supportsVoiceSession === "function" &&
         deps.commands.supportsVoiceSession() &&
         isFeatureEnabled(deps.shellState.featureFlags, "voice_realtime");
-      return {
+      const snapshot: CompanionSnapshotPayload = {
         signedIn,
         bots,
         reply: currentReply,
@@ -426,12 +436,18 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
           canDictate,
         },
       };
+      return cloneForIpc(snapshot);
     },
     (snapshot) => {
       const bridge = spacePageBridge();
       const report = bridge?.reportCompanionSnapshot;
       if (typeof report !== "function") return;
-      void untrack(() => report.call(bridge, snapshot)).catch(() => {});
+      try {
+        void Promise.resolve(untrack(() => report.call(bridge, snapshot))).catch(() => {});
+      } catch {
+        // Never allow a synchronous desktop bridge / structuredClone error to
+        // escape createEffect and halt Solid's reactive graph.
+      }
     },
   );
 

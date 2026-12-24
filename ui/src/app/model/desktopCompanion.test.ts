@@ -1,6 +1,23 @@
-import { describe, expect, it } from "vitest";
+import { createEffect, createRoot, createSignal, createStore, flush } from "solid-js";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { formatCompanionContextsPrompt } from "./desktopCompanion";
+import { type ChatState, emptyChatState } from "@/pages/chat";
+import type { Commands } from "@/shared/api";
+import type { CompanionSnapshotPayload } from "@/shared/desktop";
+import { formatCompanionContextsPrompt, installDesktopCompanion } from "./desktopCompanion";
+import { emptyShellState, type ShellState } from "./store";
+
+afterEach(() => {
+  Reflect.deleteProperty(window, "nehaDesktop");
+});
+
+function fakeCommands(): Commands {
+  return {
+    supportsVoiceInput: () => false,
+    supportsVoiceSession: () => false,
+    command: vi.fn(async () => ({})),
+  } as unknown as Commands;
+}
 
 describe("formatCompanionContextsPrompt", () => {
   it("returns original text unchanged when no Point-and-Chat contexts are attached", () => {
@@ -31,5 +48,131 @@ describe("formatCompanionContextsPrompt", () => {
         "Why did this fail?",
       ].join("\n"),
     );
+  });
+});
+
+describe("installDesktopCompanion IPC snapshot cloning", () => {
+  it("strips Solid store proxies so structuredClone succeeds and still tracks nested picture changes", () => {
+    const received: CompanionSnapshotPayload[] = [];
+    const reportCompanionSnapshot = vi.fn((snapshot: CompanionSnapshotPayload) => {
+      // Mirrors Electron's contextBridge / ipcRenderer.invoke structuredClone,
+      // which throws synchronously if any nested Solid store Proxy leaks in.
+      received.push(structuredClone(snapshot));
+      return Promise.resolve({ ok: true });
+    });
+    Object.defineProperty(window, "nehaDesktop", {
+      configurable: true,
+      value: { openSpaces: vi.fn(), reportCompanionSnapshot },
+    });
+
+    const [chatState, setChatState] = createStore<ChatState>({
+      ...emptyChatState(),
+      bots: [
+        {
+          id: "b1",
+          name: "Ticket Dev",
+          primary: true,
+          chat: "c1",
+          picture: {
+            engine: "gummy",
+            material: "peach",
+          },
+        },
+      ] as unknown as ChatState["bots"],
+    });
+    const [shellState] = createStore<ShellState>({
+      ...emptyShellState(),
+      account: {
+        id: "u1",
+        display_name: "Owner",
+        is_admin: true,
+        role: "owner",
+        created: 0,
+      } as unknown as NonNullable<ShellState["account"]>,
+    });
+
+    const dispose = createRoot((disposeRoot) => {
+      installDesktopCompanion({
+        commands: fakeCommands(),
+        chatState,
+        shellState,
+        inFlightMode: () => "queue",
+        openChat: () => {},
+        openCompanionSettings: () => {},
+      });
+      return disposeRoot;
+    });
+
+    try {
+      flush();
+      expect(received).toHaveLength(1);
+      expect(received[0]?.bots[0]?.picture).toEqual({
+        engine: "gummy",
+        material: "peach",
+      });
+
+      setChatState((draft) => {
+        const picture = draft.bots[0]?.picture as { material?: string } | undefined;
+        if (picture) picture.material = "lime";
+      });
+      flush();
+      expect(received).toHaveLength(2);
+      expect(received[1]?.bots[0]?.picture).toEqual({
+        engine: "gummy",
+        material: "lime",
+      });
+    } finally {
+      dispose();
+    }
+  });
+
+  it("isolates synchronous bridge throws so Solid reactivity never halts", () => {
+    const reportCompanionSnapshot = vi.fn(() => {
+      throw new Error("An object could not be cloned.");
+    });
+    Object.defineProperty(window, "nehaDesktop", {
+      configurable: true,
+      value: { openSpaces: vi.fn(), reportCompanionSnapshot },
+    });
+
+    const [chatState] = createStore<ChatState>(emptyChatState());
+    const [shellState] = createStore<ShellState>({
+      ...emptyShellState(),
+      account: {
+        id: "u1",
+        display_name: "Owner",
+        is_admin: true,
+        role: "owner",
+        created: 0,
+      } as unknown as NonNullable<ShellState["account"]>,
+    });
+
+    const observed: number[] = [];
+    const [count, setCount] = createSignal(0);
+
+    const dispose = createRoot((disposeRoot) => {
+      installDesktopCompanion({
+        commands: fakeCommands(),
+        chatState,
+        shellState,
+        inFlightMode: () => "queue",
+        openChat: () => {},
+        openCompanionSettings: () => {},
+      });
+      createEffect(count, (value) => {
+        observed.push(value);
+      });
+      return disposeRoot;
+    });
+
+    try {
+      flush();
+      expect(reportCompanionSnapshot).toHaveBeenCalledTimes(1);
+      setCount(1);
+      flush();
+      expect(observed).toEqual([0, 1]);
+    } finally {
+      dispose();
+    }
   });
 });
