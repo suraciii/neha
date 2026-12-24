@@ -138,10 +138,14 @@ export function createAppNavigation(inputs: AppNavigationInputs) {
   }
 
   // Explicit management entry points open the Bot's Chat before its settings.
-  async function openBotDetails(bot: Bot, tab: BotPanelEntry = "info"): Promise<void> {
+  async function openBotDetails(
+    bot: Bot,
+    tab: BotPanelEntry = "info",
+    intent?: BotPanelIntent,
+  ): Promise<void> {
     route.setView("chats");
     await chatRuntime.openBotChat(bot);
-    if (chatState.activeChat?.bot === bot.id) openBotPanel(chatState.activeBot ?? bot, tab);
+    if (chatState.activeChat?.bot === bot.id) openBotPanel(chatState.activeBot ?? bot, tab, intent);
   }
 
   function requestDelete(bot: Bot): void {
@@ -418,7 +422,9 @@ export function createAppNavigation(inputs: AppNavigationInputs) {
   // A new Bot opens where the reader asked for it; a Board Task opens the
   // Board and then its Task.
   function openCreatedBot(bot: Bot, destination: "chat" | "settings") {
-    if (destination === "settings") void openBotDetails(bot);
+    // The recovery entry exists to set the working instructions, so it opens
+    // the settings home with that editor ready rather than on a folded row.
+    if (destination === "settings") void openBotDetails(bot, "info", "instructions");
     else void chatRuntime.openBotChat(bot);
   }
 

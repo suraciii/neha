@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Account, Bot, Commands } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { botUsageOf, fileOf } from "@/test/fakeSpace";
-import type { BotPanelEntry } from "./BotPanel";
+import type { BotPanelEntry, BotPanelIntent } from "../model/panels";
 import ChatSidebar, { type SidebarTab } from "./ChatSidebar";
 
 const bot: Bot = {
@@ -40,7 +40,7 @@ function view(
   options: {
     tab?: SidebarTab;
     onTab?: (tab: SidebarTab) => void;
-    onBot?: (entry: BotPanelEntry, intent?: "identity" | "picture") => void;
+    onBot?: (entry: BotPanelEntry, intent?: BotPanelIntent) => void;
     onClose?: () => void;
     shownCommands?: Commands;
     soloLocal?: boolean;

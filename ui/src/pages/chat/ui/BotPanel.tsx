@@ -819,6 +819,14 @@ export default function BotPanel(props: BotPanelProps) {
         setEditingPicture(true);
         return;
       }
+      if (intent.kind === "instructions") {
+        props.onIntentHandled?.();
+        setInstructionsOpen(true);
+        queueMicrotask(() =>
+          root?.querySelector<HTMLTextAreaElement>(".bot-settings__instructions")?.focus(),
+        );
+        return;
+      }
       props.onIntentHandled?.();
       setIdentityOpen(true);
       queueMicrotask(() => {
