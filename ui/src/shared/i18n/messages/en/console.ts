@@ -240,6 +240,7 @@ const console = {
   "console.admin.system.database": "Database",
   "console.admin.system.disabled": "Disabled",
   "console.admin.system.clientApps": "Client downloads",
+  "console.admin.system.clientApps.reported": "Not reported",
   "console.admin.system.clientApps.disabled": "Off",
   "console.admin.system.clientApps.hosted": "Hosted on this deployment",
   "console.admin.system.clientApps.mirror": "Mirror",

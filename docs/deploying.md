@@ -226,7 +226,7 @@ Startup refuses a directory and a base URL together, a directory on a Cluster de
 
 #### Fill a hosting directory from a release
 
-`neha downloads sync` fills that directory from a published release, verifying every byte against the release's signed manifest before moving it into place:
+`neha downloads sync` fills that directory from a published release, verifying every byte against the release's manifest before moving it into place:
 
 ```bash
 neha downloads sync --dir /data/downloads --channel stable
@@ -242,7 +242,9 @@ neha downloads sync --dir /data/downloads --channel stable
 
 Each file downloads to a temporary name inside the directory, is checked for its exact SHA-256 and size, and only then replaces the old one. A failed check leaves the previous file in place and removes the partial download. Every redirect is checked against the Deployment's outbound policy, and one file is capped at 512 MiB.
 
-Point `NEHA_CLIENT_DOWNLOADS_DIR` at the same directory to serve what the command fetched. The same directory also serves `NEHA_COMPUTER_RELEASES_DIR` once the signed manifest covers the installers, so an Operator maintains one directory for both.
+The trust boundary is the upstream and the digest: the command reads the manifest from the same HTTPS host it downloads from and binds each installer to the SHA-256 and size that manifest names. It does not verify the manifest's Ed25519 signature, because the official key is not provisioned yet; treat the upstream host as trusted, and use [`neha update`](computer.md) or a Computer on this Deployment when signature verification matters.
+
+Point `NEHA_CLIENT_DOWNLOADS_DIR` at the same directory to serve what the command fetched. The installers can share a directory with `NEHA_COMPUTER_RELEASES_DIR`, which reads the same signed `manifest.json`; the command fills only the installers, so keep that directory's `manifest.json` and `manifest.json.sig` in place (or regenerate them from the release) rather than letting the command manage them.
 
 ## Work limits
 

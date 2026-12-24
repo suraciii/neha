@@ -185,12 +185,14 @@ function mockHostApi(options: {
   deploymentMode?: "local" | "standalone" | "cluster";
   workersEnabled?: boolean;
   mailConfigured?: boolean;
+  /** `null` omits the field, as an older Control Plane does. */
   clientDownloads?: {
     source: "hosted" | "mirror" | "official" | "unknown";
     disabled: boolean;
     version?: string;
     platforms: ("macos_arm64" | "macos_x64" | "windows_x64" | "android")[];
-  };
+  } | null;
+
   hostedComputeRate?: number;
   hostedComputePaused?: boolean;
   consoleCapabilities?: Record<string, unknown>;
@@ -737,11 +739,15 @@ function mockHostApi(options: {
         allow_private_endpoints: false,
         outbound_proxy_configured: false,
         max_spaces: 50,
-        client_downloads: options.clientDownloads ?? {
-          source: "official",
-          disabled: false,
-          platforms: ["macos_arm64", "macos_x64", "windows_x64", "android"],
-        },
+        ...(options.clientDownloads === null
+          ? {}
+          : {
+              client_downloads: options.clientDownloads ?? {
+                source: "official",
+                disabled: false,
+                platforms: ["macos_arm64", "macos_x64", "windows_x64", "android"],
+              },
+            }),
       });
     }
     if (path === "/api/host/admin/mail/test" && method === "POST") {
@@ -3091,6 +3097,22 @@ describe("ConsoleApp administration", () => {
     expect(text).toContain("v2026.12.1");
     expect(text).toContain("macOS (Apple Silicon)");
     expect(text).toContain("Android");
+  });
+
+  it("separates an older Control Plane that does not report the field from one turned off", async () => {
+    window.history.replaceState(null, "", "/admin");
+    // An older Control Plane omits the field entirely. That is not the same as
+    // an Operator who turned distribution off, and the row must not claim it is.
+    mockHostApi({ account: operator, quota: 1, clientDownloads: null });
+    const view = render(() => <ConsoleApp />);
+
+    await waitFor(() => expect(view.getByRole("tab", { name: "System" })).toBeTruthy());
+    flush(() => fireEvent.click(view.getByRole("tab", { name: "System" })));
+    await waitFor(() => expect(view.baseElement.textContent).toContain("Client downloads"));
+
+    const text = view.baseElement.textContent ?? "";
+    expect(text).toContain("Not reported");
+    expect(text).not.toContain("Off");
   });
 
   it("shows the client distribution as off when the Operator turned it off", async () => {
