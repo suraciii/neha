@@ -2864,16 +2864,140 @@ describe("ComputerPanel about", () => {
     );
   });
 
-  it("expands a long description in place", async () => {
-    const view2 = view({}, undefined, { ...bot, description: "A long story. ".repeat(40) });
-    const text = element<HTMLElement>(view2.container, "[data-bot-about-text]");
-    // jsdom reports no layout, so the clamp cannot be measured; the control is
-    // offered for the expandable text the reader would get in a browser.
-    const toggle = view2.container.querySelector<HTMLButtonElement>("[data-bot-about-toggle]");
-    if (toggle) {
-      flush(() => fireEvent.click(toggle));
-      expect(toggle.getAttribute("aria-expanded")).toBe("true");
+  // jsdom lays nothing out, so the clamp is simulated: the paragraph reports a
+  // scroll height taller than its four-line client box exactly while it is
+  // clamped, and the recorded observer lets a test deliver the width change a
+  // real drag of the activity column makes.
+  class RecordingResizeObserver {
+    static instances: RecordingResizeObserver[] = [];
+    observed: Element[] = [];
+    disconnected = false;
+    constructor(readonly callback: ResizeObserverCallback) {
+      RecordingResizeObserver.instances.push(this);
+    }
+    observe(target: Element) {
+      this.observed.push(target);
+    }
+    unobserve(target: Element) {
+      this.observed = this.observed.filter((element) => element !== target);
+    }
+    disconnect() {
+      this.disconnected = true;
+      this.observed.length = 0;
+    }
+    report() {
+      this.callback([], this as unknown as ResizeObserver);
+    }
+  }
+
+  // The clamp state of one paragraph: a clamped box is four lines tall while
+  // the text needs more, and an expanded one is as tall as its text.
+  function clampLayout(text: HTMLElement, lines: number, lineHeight = 20): void {
+    const full = lineHeight * lines;
+    Object.defineProperty(text, "clientHeight", {
+      configurable: true,
+      get: () => (text.hasAttribute("data-expanded") ? full * 4 : full),
+    });
+    Object.defineProperty(text, "scrollHeight", {
+      configurable: true,
+      get: () => full * 4,
+    });
+  }
+
+  function observeCount(): { constructed: number; observed: number } {
+    return {
+      constructed: RecordingResizeObserver.instances.length,
+      observed: RecordingResizeObserver.instances.reduce(
+        (count, instance) => count + instance.observed.length,
+        0,
+      ),
+    };
+  }
+
+  it("watches the description's own box, so a column drag updates the four-line decision", async () => {
+    RecordingResizeObserver.instances = [];
+    vi.stubGlobal("ResizeObserver", RecordingResizeObserver);
+    try {
+      const view2 = view({}, undefined, { ...bot, description: "A long story. ".repeat(40) });
+      const text = element<HTMLElement>(view2.container, "[data-bot-about-text]");
+      clampLayout(text, 4);
+
+      // The paragraph is observed, not merely constructed: the element only
+      // exists once the ref callback runs.
+      expect(observeCount()).toEqual({ constructed: 1, observed: 1 });
+      expect(RecordingResizeObserver.instances[0]?.observed[0]).toBe(text);
+
+      // A narrow column still clips the words, so the control appears.
+      await waitFor(() =>
+        expect(view2.container.querySelector("[data-bot-about-toggle]")).toBeTruthy(),
+      );
+      const toggle = () =>
+        view2.container.querySelector<HTMLButtonElement>("[data-bot-about-toggle]");
+      expect(toggle()?.textContent).toBe(t("bot.sidebar.about.more"));
+
+      // The reader drags the column wider without touching the toggle: the
+      // observer's report, not a window resize, takes the pointless control
+      // away.
+      const widen = () => {
+        Object.defineProperty(text, "clientHeight", { configurable: true, get: () => 4000 });
+      };
+      const narrow = () => clampLayout(text, 4);
+      widen();
+      flush(() => RecordingResizeObserver.instances[0]?.report());
+      await waitFor(() => expect(toggle()).toBeNull());
+
+      // Dragging it narrow again brings the control back, so the decision
+      // follows the column in both directions.
+      narrow();
+      flush(() => RecordingResizeObserver.instances[0]?.report());
+      await waitFor(() => expect(toggle()).toBeTruthy());
+
+      // The in-place expand still works, and stays expanded while the column
+      // moves under it (a clamped paragraph is the only one measured).
+      const control = toggle();
+      if (!control) throw new Error("no expand control");
+      flush(() => fireEvent.click(control));
+      expect(control.getAttribute("aria-expanded")).toBe("true");
       expect(text.hasAttribute("data-expanded")).toBe(true);
+      expect(control.textContent).toBe(t("bot.sidebar.about.less"));
+      flush(() => RecordingResizeObserver.instances[0]?.report());
+      expect(text.hasAttribute("data-expanded")).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+      RecordingResizeObserver.instances = [];
+    }
+  });
+
+  it("keeps no expand control for a description that fits four lines", async () => {
+    RecordingResizeObserver.instances = [];
+    vi.stubGlobal("ResizeObserver", RecordingResizeObserver);
+    try {
+      const view2 = view({}, undefined, { ...bot, description: "Compares prices." });
+      const text = element<HTMLElement>(view2.container, "[data-bot-about-text]");
+      // The text fits: its scroll height is exactly its client box.
+      Object.defineProperty(text, "clientHeight", { configurable: true, get: () => 20 });
+      Object.defineProperty(text, "scrollHeight", { configurable: true, get: () => 20 });
+      flush(() => RecordingResizeObserver.instances[0]?.report());
+      expect(view2.container.querySelector("[data-bot-about-toggle]")).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+      RecordingResizeObserver.instances = [];
+    }
+  });
+
+  it("releases the description's observer when the panel goes away", () => {
+    RecordingResizeObserver.instances = [];
+    vi.stubGlobal("ResizeObserver", RecordingResizeObserver);
+    try {
+      const view2 = view({}, undefined, { ...bot, description: "Compares prices." });
+      const observer = RecordingResizeObserver.instances[0];
+      if (!observer) throw new Error("no description observer");
+      expect(observer.disconnected).toBe(false);
+      view2.unmount();
+      expect(observer.disconnected).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+      RecordingResizeObserver.instances = [];
     }
   });
 });

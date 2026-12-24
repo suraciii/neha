@@ -4204,13 +4204,11 @@ describe("the Bot overview's identity head", () => {
     const rules = readAllSheets()
       .filter((known) => known.path === sheet)
       .flatMap((known) => flatten(known));
-    const positionsIconButtons = (selectors: string[], prop: string) =>
-      selectors.filter(
-        (selector) => /\.icon-btn\b/.test(selector) && /computer__head--identity/.test(selector),
-      );
+    const headIconButton = (selector: string) =>
+      /\.icon-btn\b/.test(selector) && /computer__head--identity/.test(selector);
     const positioned: { selector: string; position?: string }[] = [];
     for (const entry of rules) {
-      const matches = positionsIconButtons(entry.selectors, "position");
+      const matches = entry.selectors.filter(headIconButton);
       if (matches.length === 0) continue;
       const position = entry.declarations.find((decl) => decl.prop === "position")?.value;
       for (const selector of matches) positioned.push({ selector, position });

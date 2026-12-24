@@ -208,13 +208,38 @@ function About(props: { description: string }) {
   const [expanded, setExpanded] = createSignal(false);
   const [overflows, setOverflows] = createSignal(false);
   let body: HTMLParagraphElement | undefined;
+  let observer: ResizeObserver | undefined;
   // Read the clamp only while the text is clamped: an expanded paragraph has
   // no overflow, so it would always look short.
   function measure() {
     const element = body;
-    if (element === undefined || expanded()) return;
+    // A detached paragraph (the description cleared while it was open) has no
+    // box to measure; its own absence is what the reader sees.
+    if (element === undefined || expanded() || !element.isConnected) return;
     setOverflows(element.scrollHeight > element.clientHeight + 1);
   }
+  // The paragraph owns its observer, because its box is the thing that changes:
+  // the ref callback runs once the element exists, so this is the only place
+  // that can both create the observer and hand it the element. The activity
+  // column is resizable, and a drag changes only a CSS variable, so a window
+  // resize never fires; the observer is what keeps the four-line decision
+  // current when the column is dragged narrower or wider.
+  function bind(element: HTMLParagraphElement) {
+    body = element;
+    observer?.disconnect();
+    queueMicrotask(measure);
+    if (typeof ResizeObserver === "undefined") return;
+    observer = new ResizeObserver(measure);
+    observer.observe(element);
+  }
+  // A browser without a ResizeObserver still follows the viewport, which is
+  // where the column's width comes from when it is not being dragged.
+  const onResize = () => measure();
+  window.addEventListener("resize", onResize);
+  onCleanup(() => {
+    window.removeEventListener("resize", onResize);
+    observer?.disconnect();
+  });
   createEffect(
     () => props.description,
     () => {
@@ -223,20 +248,6 @@ function About(props: { description: string }) {
       queueMicrotask(measure);
     },
   );
-  // The activity column is resizable, so a wider column may fit the text in
-  // four lines, and a narrower one may not. One observer follows the column's
-  // own width; a window resize covers a browser that has no observer.
-  const onResize = () => measure();
-  window.addEventListener("resize", onResize);
-  const observer =
-    typeof ResizeObserver === "undefined" || body === undefined
-      ? null
-      : new ResizeObserver(() => measure());
-  if (observer && body) observer.observe(body);
-  onCleanup(() => {
-    window.removeEventListener("resize", onResize);
-    observer?.disconnect();
-  });
   return (
     <Show when={props.description.trim() !== ""}>
       <section class="computer__about" data-bot-about aria-labelledby="computer-about-title">
@@ -244,7 +255,7 @@ function About(props: { description: string }) {
           {t("bot.sidebar.about")}
         </h3>
         <p
-          ref={body}
+          ref={bind}
           class="computer__about-text"
           data-bot-about-text
           data-expanded={expanded() ? "true" : undefined}

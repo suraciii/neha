@@ -604,3 +604,72 @@ describe("the Bot details panel on a phone", () => {
     await waitFor(() => expect(document.activeElement).toBe(element(view, ".computer__settings")));
   });
 });
+
+describe("the profile's editing entries reach the settings home", () => {
+  // Every test in this file starts from the same browser, so the suite's own
+  // viewport, Space, storage, and address-bar hooks apply here too. Without
+  // them a previous test's open overview and remembered column choice would
+  // make the next press act on the surface the reader already had.
+  useView();
+
+  // The sidebar owns no settings read: its pencil and picture send a one-time
+  // request through the Chat page, the app navigation, and the shell, and the
+  // settings home applies it once its own read of that Bot is ready.
+  it("opens the identity editor and focuses the name from the sidebar's pencil", async () => {
+    const view = await openChat();
+    const reads = space.asked.filter((name) => name === "bot_show").length;
+    flush(() => fireEvent.click(element(view, ".chat__name")));
+    await waitFor(() => expect(element(view, "[data-bot-profile-edit]")).toBeTruthy());
+    // Opening the overview alone never reads a settings snapshot.
+    expect(space.asked.filter((name) => name === "bot_show")).toHaveLength(reads);
+
+    flush(() => fireEvent.click(element(view, "[data-bot-profile-edit]")));
+    await waitFor(() => expect(element(view, "[data-bot-home]")).toBeTruthy());
+    await waitFor(() =>
+      expect(document.activeElement).toBe(element(view, '.bot-panel [name="bot_name"]')),
+    );
+    expect(element(view, '[name="bot_name"]').closest("[data-bot-identity-fields]")).toBeTruthy();
+    expect(element(view, "[data-bot-identity-edit]").getAttribute("aria-expanded")).toBe("true");
+    // The pencil is one request: coming back to the home later reads as words.
+    flush(() => fireEvent.click(element(view, ".bot-panel .page__back")));
+    await waitFor(() => expect(view.baseElement.querySelector(".bot-panel")).toBeNull());
+    await openBotPanel(view);
+    expect(view.baseElement.querySelector("[data-bot-identity-fields]")).toBeNull();
+    expect(view.baseElement.querySelector(".bot-settings__name-text")?.textContent).toBe("Scout");
+    await drain();
+  });
+
+  it("opens the picture chooser from the sidebar's picture", async () => {
+    const view = await openChat();
+    flush(() => fireEvent.click(element(view, ".chat__name")));
+    await waitFor(() => expect(element(view, "[data-bot-profile-picture]")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, "[data-bot-profile-picture]")));
+    await waitFor(() => expect(document.querySelector("[data-avatar-series]")).toBeTruthy());
+    await drain();
+  });
+
+  it("drops the request when another surface leaves the Bot's settings", async () => {
+    const view = await openChat();
+    flush(() => fireEvent.click(element(view, ".chat__name")));
+    await waitFor(() => expect(element(view, "[data-bot-profile-edit]")).toBeTruthy());
+
+    // The request is issued and the panel read is held, so the surface is left
+    // before its Bot arrives.
+    space.holdBotShow();
+    try {
+      flush(() => fireEvent.click(element(view, "[data-bot-profile-edit]")));
+      await waitFor(() => expect(element(view, ".bot-panel .bot-panel__loading")).toBeTruthy());
+      flush(() => fireEvent.click(element(view, ".bot-panel .page__back")));
+      await waitFor(() => expect(view.baseElement.querySelector(".bot-panel")).toBeNull());
+    } finally {
+      space.releaseBotShow();
+    }
+    await drain();
+
+    // Reopening the same Bot's settings reads as words: the request is gone.
+    await openBotPanel(view);
+    expect(view.baseElement.querySelector("[data-bot-identity-fields]")).toBeNull();
+    expect(view.baseElement.querySelector(".bot-settings__name-text")?.textContent).toBe("Scout");
+    await drain();
+  });
+});
