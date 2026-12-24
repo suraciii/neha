@@ -162,7 +162,6 @@ jobs:
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
-      CARGO_PROFILE_RELEASE_STRIP: "symbols"
       CARGO_INCREMENTAL: "0"
       NEHA_BUILD_ID: ${{ needs.validate.outputs.build_id }}
       NEHA_RELEASE_CHANNEL: ${{ needs.validate.outputs.prerelease == 'true' && 'beta' || 'stable' }}
@@ -460,7 +459,6 @@ jobs:
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
-      CARGO_PROFILE_RELEASE_STRIP: "symbols"
       CARGO_INCREMENTAL: "0"
       NEHA_BUILD_ID: ${{ needs.validate.outputs.build_id }}
       NEHA_RELEASE_CHANNEL: ${{ needs.validate.outputs.prerelease == 'true' && 'beta' || 'stable' }}
@@ -668,7 +666,6 @@ jobs:
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
-      CARGO_PROFILE_RELEASE_STRIP: "symbols"
       CARGO_INCREMENTAL: "0"
       NEHA_BUILD_ID: ${{ needs.validate.outputs.build_id }}
       NEHA_RELEASE_CHANNEL: ${{ needs.validate.outputs.prerelease == 'true' && 'beta' || 'stable' }}
@@ -871,7 +868,6 @@ jobs:
       id-token: write
       attestations: write
     env:
-      CARGO_PROFILE_RELEASE_STRIP: "symbols"
       NEHA_BUILD_ID: ${{ needs.validate.outputs.build_id }}
       NEHA_RELEASE_CHANNEL: ${{ needs.validate.outputs.prerelease == 'true' && 'beta' || 'stable' }}
       VERSION: ${{ needs.validate.outputs.version }}
@@ -1008,7 +1004,6 @@ jobs:
       id-token: write
       attestations: write
     env:
-      CARGO_PROFILE_RELEASE_STRIP: "symbols"
       NEHA_BUILD_ID: ${{ needs.validate.outputs.build_id }}
       NEHA_RELEASE_CHANNEL: ${{ needs.validate.outputs.prerelease == 'true' && 'beta' || 'stable' }}
       VERSION: ${{ needs.validate.outputs.version }}

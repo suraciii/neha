@@ -515,8 +515,9 @@ test("refuses to package macOS artifacts on another host", () => {
   assert.throws(() => mac.assertMacOS("win32"));
 });
 
-test("the macOS package declares microphone use and carries the audio-input entitlement", () => {
+test("the macOS package declares microphone use, ULFO DMG format, and the audio-input entitlement", () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "package.json"), "utf8"));
+  assert.equal(manifest.build.dmg.format, "ULFO");
   assert.equal(
     manifest.build.mac.extendInfo.NSMicrophoneUsageDescription,
     "Neha uses the microphone for voice input.",
@@ -651,6 +652,7 @@ test("supports side-by-side dev flavor packaging for macOS and refuses publishin
     assert.equal(parsed.publish, null);
     assert.equal(parsed.mac.icon, "build/dev/icon.icns");
     assert.equal(parsed.dmg.title, "Neha Dev ${version}");
+    assert.equal(parsed.dmg.format, "ULFO");
     assert.match(parsed.mac.extendInfo.NSScreenCaptureUsageDescription, /^Neha Dev uses /);
     assert.ok(
       parsed.mac.extraResources.some(

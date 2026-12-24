@@ -140,6 +140,7 @@
     },
     "dmg": {
       "title": "Neha ${version}",
+      "format": "ULFO",
       "artifactName": "Neha-${version}-mac-${arch}.${ext}"
     },
     "nsis": {

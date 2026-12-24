@@ -664,6 +664,39 @@ class CommandTests(unittest.TestCase):
             )
             self.assertNotEqual(result.returncode, 0)
 
+    def test_release_apk_ships_arm64_only_while_debug_keeps_emulator_abi(self) -> None:
+        gradle = (
+            release.ROOT / "apps" / "android" / "android" / "app" / "build.gradle"
+        ).read_text(encoding="utf-8")
+        cleaned = "\n".join(line.split("//", 1)[0] for line in gradle.splitlines())
+
+        def extract_block(text: str, header: str) -> str:
+            start = text.index(f"{header} {{")
+            depth = 0
+            for index in range(start, len(text)):
+                if text[index] == "{":
+                    depth += 1
+                elif text[index] == "}":
+                    depth -= 1
+                    if depth == 0:
+                        return text[start : index + 1]
+            raise AssertionError(f"unterminated block for {header}")
+
+        def quoted_abis(ndk_block: str) -> list[str]:
+            import re
+
+            return re.findall(r"['\"]([a-zA-Z0-9_-]+)['\"]", ndk_block)
+
+        default_config = extract_block(cleaned, "defaultConfig")
+        build_types = extract_block(cleaned, "buildTypes")
+        debug_ndk = extract_block(extract_block(build_types, "debug"), "ndk")
+        release_ndk = extract_block(extract_block(build_types, "release"), "ndk")
+
+        # Putting abiFilters in defaultConfig would merge x86_64 into release APKs.
+        self.assertNotIn("abiFilters", default_config)
+        self.assertEqual(quoted_abis(debug_ndk), ["arm64-v8a", "x86_64"])
+        self.assertEqual(quoted_abis(release_ndk), ["arm64-v8a"])
+
     def test_self_check_entry_point(self) -> None:
         result = self.run_command("self-check")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
