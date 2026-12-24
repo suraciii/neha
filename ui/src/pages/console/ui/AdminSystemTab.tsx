@@ -98,7 +98,12 @@ export default function AdminSystemTab(props: AdminSystemTabProps) {
   // business, and the Console never learns a path.
   const clientAppsSummary = (sys: AdminSystemView) => {
     const status = sys.client_downloads;
-    if (status === undefined || status.disabled || status.source === "unknown") {
+    // An older Control Plane does not report the field at all, which is not
+    // the same thing as an Operator who turned distribution off.
+    if (status === undefined) {
+      return t("console.admin.system.clientApps.reported");
+    }
+    if (status.disabled || status.source === "unknown") {
       return t("console.admin.system.clientApps.disabled");
     }
     const source =
@@ -109,10 +114,14 @@ export default function AdminSystemTab(props: AdminSystemTabProps) {
           : t("console.admin.system.clientApps.official");
     const parts = [source];
     if (status.version) parts.push(`v${status.version}`);
-    if (status.platforms.length > 0 && status.platforms.length < 4) {
-      parts.push(status.platforms.map((slot) => platformLabel(slot)).join(" · "));
-    } else if (status.platforms.length === 0) {
+    // Name the ready slots. Every slot means the whole set, so it reads as one
+    // phrase rather than a list that repeats every platform.
+    if (status.platforms.length === 0) {
       parts.push(t("console.admin.system.clientApps.none"));
+    } else if (status.platforms.length === 4) {
+      parts.push(t("console.admin.system.clientApps.platforms"));
+    } else {
+      parts.push(status.platforms.map((slot) => platformLabel(slot)).join(" · "));
     }
     return parts.join(" · ");
   };

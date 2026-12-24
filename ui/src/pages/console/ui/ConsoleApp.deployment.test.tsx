@@ -185,12 +185,14 @@ function mockHostApi(options: {
   deploymentMode?: "local" | "standalone" | "cluster";
   workersEnabled?: boolean;
   mailConfigured?: boolean;
+  /** `null` omits the field, as an older Control Plane does. */
   clientDownloads?: {
     source: "hosted" | "mirror" | "official" | "unknown";
     disabled: boolean;
     version?: string;
     platforms: ("macos_arm64" | "macos_x64" | "windows_x64" | "android")[];
-  };
+  } | null;
+
   hostedComputeRate?: number;
   hostedComputePaused?: boolean;
   consoleCapabilities?: Record<string, unknown>;
@@ -737,11 +739,15 @@ function mockHostApi(options: {
         allow_private_endpoints: false,
         outbound_proxy_configured: false,
         max_spaces: 50,
-        client_downloads: options.clientDownloads ?? {
-          source: "official",
-          disabled: false,
-          platforms: ["macos_arm64", "macos_x64", "windows_x64", "android"],
-        },
+        ...(options.clientDownloads === null
+          ? {}
+          : {
+              client_downloads: options.clientDownloads ?? {
+                source: "official",
+                disabled: false,
+                platforms: ["macos_arm64", "macos_x64", "windows_x64", "android"],
+              },
+            }),
       });
     }
     if (path === "/api/host/admin/mail/test" && method === "POST") {
@@ -3063,6 +3069,50 @@ describe("ConsoleApp administration", () => {
     // The row says what is distributed, never where the host keeps it.
     expect(text).not.toContain("/downloads");
     expect(text).not.toContain("/data");
+  });
+
+  it("names the whole platform set when every slot is ready", async () => {
+    window.history.replaceState(null, "", "/admin");
+    mockHostApi({
+      account: operator,
+      quota: 1,
+      // The shape an official release build reports: every slot is available.
+      clientDownloads: {
+        source: "official",
+        disabled: false,
+        version: "2026.12.1",
+        platforms: ["macos_arm64", "macos_x64", "windows_x64", "android"],
+      },
+    });
+    const view = render(() => <ConsoleApp />);
+
+    await waitFor(() => expect(view.getByRole("tab", { name: "System" })).toBeTruthy());
+    flush(() => fireEvent.click(view.getByRole("tab", { name: "System" })));
+    await waitFor(() => expect(view.baseElement.textContent).toContain("Client downloads"));
+
+    // The most common state must still tell an Operator which platforms are
+    // ready, rather than naming only the source and the version.
+    const text = view.baseElement.textContent ?? "";
+    expect(text).toContain("Official releases");
+    expect(text).toContain("v2026.12.1");
+    expect(text).toContain("macOS (Apple Silicon)");
+    expect(text).toContain("Android");
+  });
+
+  it("separates an older Control Plane that does not report the field from one turned off", async () => {
+    window.history.replaceState(null, "", "/admin");
+    // An older Control Plane omits the field entirely. That is not the same as
+    // an Operator who turned distribution off, and the row must not claim it is.
+    mockHostApi({ account: operator, quota: 1, clientDownloads: null });
+    const view = render(() => <ConsoleApp />);
+
+    await waitFor(() => expect(view.getByRole("tab", { name: "System" })).toBeTruthy());
+    flush(() => fireEvent.click(view.getByRole("tab", { name: "System" })));
+    await waitFor(() => expect(view.baseElement.textContent).toContain("Client downloads"));
+
+    const text = view.baseElement.textContent ?? "";
+    expect(text).toContain("Not reported");
+    expect(text).not.toContain("Off");
   });
 
   it("shows the client distribution as off when the Operator turned it off", async () => {
