@@ -8,10 +8,28 @@ use std::sync::{Arc, LazyLock, Mutex};
 #[cfg(any(test, feature = "test-support"))]
 use futures_util::future::BoxFuture;
 use neha::id::Id;
+use neha::record::RunOrigin;
 use neha::seq::Seq;
 use neha::time::Timestamp;
 
 use crate::state::{CompactionView, FileView, HistoryKey, MessageView, RunView, State};
+
+/// Returns the highest User-Message sequence a queued Run may read from
+/// conversation history, or `None` when the Run reads up to `cutoff`.
+///
+/// Unattended wake origins (`ProcessEvent`, `StandingWork`, `SubagentDelivery`)
+/// must not hijack a User Message queued after them—which already has its own
+/// attended `RunOrigin::User` Run waiting behind them—while still seeing prior
+/// Bot replies up to `cutoff` (`run.started`).
+#[must_use]
+pub const fn user_message_cutoff_for_run(origin: RunOrigin, run_seq: Seq) -> Option<Seq> {
+    match origin {
+        RunOrigin::User | RunOrigin::BoardTask | RunOrigin::Subagent => None,
+        RunOrigin::ProcessEvent | RunOrigin::StandingWork | RunOrigin::SubagentDelivery => {
+            Some(run_seq)
+        }
+    }
+}
 
 /// The Conversation scope and cursors one prompt or recovery history read uses.
 #[derive(Clone, Debug)]
@@ -168,6 +186,14 @@ impl HistorySnapshot {
         self.messages.iter().find(|view| view.id == message)
     }
 
+    /// Returns the User-Message sequence limit for this snapshot's Run, when
+    /// newer queued User Messages must be left for their own attended Run.
+    #[must_use]
+    pub fn user_message_cutoff(&self) -> Option<Seq> {
+        let run = self.run(self.run)?;
+        user_message_cutoff_for_run(run.origin, run.seq)
+    }
+
     /// Returns the File rows of every attachment this Message carries.
     #[must_use]
     pub fn file_views<'a>(&'a self, message: &MessageView) -> Vec<&'a FileView> {
@@ -202,10 +228,19 @@ impl HistorySnapshot {
     ) -> Self {
         let hot = state.hot();
         let cold = state.cold();
+        let current_run = hot.runs.get(&request.run);
+        let user_message_cutoff =
+            current_run.and_then(|run| user_message_cutoff_for_run(run.origin, run.seq));
+        let anchor_message = current_run.map(|run| run.message);
         let message_matches = |message: &MessageView| {
+            let in_window = message.seq > request.after && message.seq <= request.cutoff;
+            let allowed_user = user_message_cutoff.is_none_or(|limit| {
+                message.seq <= limit || !matches!(message.author, neha::record::Author::User(_))
+            });
             message.chat == request.chat
                 && (!request.group || message.thread_id == request.thread)
-                && (message.seq > request.after && message.seq <= request.cutoff
+                && ((in_window && allowed_user)
+                    || anchor_message == Some(message.id)
                     || request.message_ids.contains(&message.id))
         };
         let mut messages: Vec<_> = cold

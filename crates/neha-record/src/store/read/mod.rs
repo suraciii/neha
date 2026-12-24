@@ -31,7 +31,7 @@ pub use decode::{
 pub use history::{
     BotReplyQuery, HandoffBudgetRequest, HistoryAuthor, HistoryRequest, HistorySearchRequest,
     HistorySnapshot, HistoryWindowRequest, StandingBaselineRequest, StandingOccurrence,
-    SteerMessages, WakeupHydrationRequest,
+    SteerMessages, WakeupHydrationRequest, user_message_cutoff_for_run,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use history::{

@@ -103,6 +103,16 @@ pub async fn read_history_snapshot(
         .iter()
         .map(|row| MessageRow::from_db_row(row)?.into_view())
         .collect::<Result<Vec<_>, _>>()?;
+    if let Some(limit) =
+        neha_record::store::read::user_message_cutoff_for_run(current.origin, current.seq)
+    {
+        messages.retain(|message| {
+            message.seq <= limit
+                || !matches!(message.author, neha::record::Author::User(_))
+                || message.id == current.message
+                || compaction_up_to == Some(message.seq)
+        });
+    }
 
     let mut seen_messages: HashSet<Id> = messages.iter().map(|message| message.id).collect();
     let mut extra_ids: Vec<Id> = message_ids
