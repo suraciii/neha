@@ -1232,7 +1232,9 @@ mod script_tests {
             .flatten()
             .flatten()
             .map(|entry| entry.file_name())
-            .filter(|name| name.to_string_lossy().starts_with("refused.sh."))
+            // Whatever the private copy is called, its stem still names the
+            // script: the marker now sits before the extension.
+            .filter(|name| name.to_string_lossy().starts_with("refused."))
             .collect();
         assert!(
             left.is_empty(),
