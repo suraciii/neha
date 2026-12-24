@@ -120,13 +120,30 @@ fn working_delay() -> Duration {
     WORKING_AFTER
 }
 
-/// Shortens the wait before a running tool is announced, for a test that
-/// holds an action open; `Duration::ZERO` restores the real wait.
+/// Resets [`WORKING_DELAY_FOR_TEST`] when dropped so a panicking test cannot
+/// leak a shortened announce delay into the process.
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) fn set_working_delay_for_test(delay: Duration) {
+#[must_use]
+pub struct WorkingDelayGuard;
+
+#[cfg(any(test, feature = "test-support"))]
+impl Drop for WorkingDelayGuard {
+    fn drop(&mut self) {
+        *WORKING_DELAY_FOR_TEST
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    }
+}
+
+/// Shortens the wait before a running tool is announced, for a test that
+/// holds an action open; dropping the returned guard restores the real wait.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn set_working_delay_for_test(delay: Duration) -> WorkingDelayGuard {
     *WORKING_DELAY_FOR_TEST
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(delay);
+        .unwrap_or_else(std::sync::PoisonError::into_inner) =
+        (delay != Duration::ZERO).then_some(delay);
+    WorkingDelayGuard
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -136,20 +153,36 @@ static HELD_RECORD_EVENTS_FOR_TEST: StdMutex<usize> = StdMutex::new(0);
 #[cfg(any(test, feature = "test-support"))]
 static HOLD_RECORD_EVENTS_NOTIFY: tokio::sync::Notify = tokio::sync::Notify::const_new();
 
+/// Releases [`HOLD_RECORD_EVENTS_FOR_TEST`] when dropped so a panicking test
+/// cannot leave Run record events wedged.
+#[cfg(any(test, feature = "test-support"))]
+#[must_use]
+pub struct RecordEventsHoldGuard;
+
+#[cfg(any(test, feature = "test-support"))]
+impl Drop for RecordEventsHoldGuard {
+    fn drop(&mut self) {
+        *HOLD_RECORD_EVENTS_FOR_TEST
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        HOLD_RECORD_EVENTS_NOTIFY.notify_waiters();
+    }
+}
+
 /// Holds the Run record events of one Chat's conversation before they are
 /// applied locally, so a test can put projected state ahead of the event
-/// queue and exercise the decision-time synchronization. `None` releases.
+/// queue and exercise the decision-time synchronization. Dropping the guard
+/// releases the hold.
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) fn set_record_events_hold_for_test(chat: Option<Id>) {
+pub(crate) fn hold_record_events_for_test(chat: Id) -> RecordEventsHoldGuard {
     *HOLD_RECORD_EVENTS_FOR_TEST
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = chat;
-    if chat.is_some() {
-        *HELD_RECORD_EVENTS_FOR_TEST
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = 0;
-    }
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(chat);
+    *HELD_RECORD_EVENTS_FOR_TEST
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = 0;
     HOLD_RECORD_EVENTS_NOTIFY.notify_waiters();
+    RecordEventsHoldGuard
 }
 
 #[cfg(any(test, feature = "test-support"))]

@@ -1,9 +1,9 @@
 // Which pane owns the phone's Screen step. A Chat that is leaving keeps its
 // pane mounted for a bounded handoff, and only the Chat on screen may render
 // the room or write the history step.
-import { render } from "@solidjs/testing-library";
+import { cleanup, render } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Account, Bot, Computer } from "@/shared/api";
 import { preloadScreenPanelWhenIdle } from "../preloadScreenPanel";
@@ -104,6 +104,17 @@ function chat(
 beforeEach(() => {
   loadScreenPanel.mockReset();
   loadScreenPanel.mockResolvedValue({ default: StubPanel });
+});
+
+afterEach(async () => {
+  cleanup();
+  // jsdom dispatches a queued popstate a couple of macrotask turns after
+  // history.back(). Drain it before resetting the address bar so a prior
+  // test's traversal never reaches the next test.
+  for (let turn = 0; turn < 3; turn += 1) {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+  history.replaceState(null, "");
 });
 
 describe("a phone pane's Screen step", () => {

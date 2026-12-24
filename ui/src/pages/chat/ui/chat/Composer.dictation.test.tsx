@@ -536,77 +536,76 @@ describe("the composer's voice dictation", () => {
   });
 
   it("uses touch press gestures: tap keeps recording, slide cancels, lock keeps, hold stops", async () => {
-    const transcribe = vi
-      .spyOn(api, "transcribeAudio")
-      .mockResolvedValue({ raw_text: "held", text: "held" });
-    installRecorder();
-    const screen = mount();
-    const mic = need<HTMLButtonElement>(screen.container, ".composer__mic");
+    vi.useFakeTimers();
+    try {
+      const transcribe = vi
+        .spyOn(api, "transcribeAudio")
+        .mockResolvedValue({ raw_text: "held", text: "held" });
+      installRecorder();
+      const screen = mount();
+      const mic = need<HTMLButtonElement>(screen.container, ".composer__mic");
 
-    // A quick tap leaves recording on for long dictation.
-    flush(() => touchEvent(mic, "pointerdown", 100));
-    await waitFor(() =>
-      expect(query(screen.container, ".composer__dictation-done")).not.toBeNull(),
-    );
-    flush(() => touchEvent(window, "pointerup", 100));
-    await Promise.resolve();
-    expect(recorderMocks.instances[0]?.stop).not.toHaveBeenCalled();
-    expect(query(screen.container, ".composer__dictation")).not.toBeNull();
-    flush(() =>
-      fireEvent.click(need<HTMLButtonElement>(screen.container, ".composer__dictation-cancel")),
-    );
-    await waitFor(() => expect(query(screen.container, ".composer__dictation")).toBeNull());
+      // A quick tap leaves recording on for long dictation.
+      flush(() => touchEvent(mic, "pointerdown", 100));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(query(screen.container, ".composer__dictation-done")).not.toBeNull();
+      flush(() => touchEvent(window, "pointerup", 100));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(recorderMocks.instances[0]?.stop).not.toHaveBeenCalled();
+      expect(query(screen.container, ".composer__dictation")).not.toBeNull();
+      flush(() =>
+        fireEvent.click(need<HTMLButtonElement>(screen.container, ".composer__dictation-cancel")),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(query(screen.container, ".composer__dictation")).toBeNull();
 
-    // Sliding up into the cancel zone releases by cancelling.
-    recorderMocks.create.mockReset();
-    installRecorder();
-    const micAgain = need<HTMLButtonElement>(screen.container, ".composer__mic");
-    flush(() => touchEvent(micAgain, "pointerdown", 100));
-    await waitFor(() =>
-      expect(query(screen.container, ".composer__dictation-done")).not.toBeNull(),
-    );
-    flush(() => touchEvent(window, "pointermove", 40));
-    await waitFor(() =>
-      expect(screen.container.textContent).toContain(t("chatActions.dictation.releaseCancel")),
-    );
-    flush(() => touchEvent(window, "pointerup", 40));
-    await waitFor(() => expect(recorderMocks.instances[1]?.cancel).toHaveBeenCalledTimes(1));
-    expect(query(screen.container, ".composer__dictation")).toBeNull();
+      // Sliding up into the cancel zone releases by cancelling.
+      recorderMocks.create.mockReset();
+      installRecorder();
+      const micAgain = need<HTMLButtonElement>(screen.container, ".composer__mic");
+      flush(() => touchEvent(micAgain, "pointerdown", 100));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(query(screen.container, ".composer__dictation-done")).not.toBeNull();
+      flush(() => touchEvent(window, "pointermove", 40));
+      expect(screen.container.textContent).toContain(t("chatActions.dictation.releaseCancel"));
+      flush(() => touchEvent(window, "pointerup", 40));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(recorderMocks.instances[1]?.cancel).toHaveBeenCalledTimes(1);
+      expect(query(screen.container, ".composer__dictation")).toBeNull();
 
-    // Sliding further locks the recording across release.
-    recorderMocks.create.mockReset();
-    installRecorder();
-    const micThird = need<HTMLButtonElement>(screen.container, ".composer__mic");
-    flush(() => touchEvent(micThird, "pointerdown", 100));
-    await waitFor(() =>
-      expect(query(screen.container, ".composer__dictation-done")).not.toBeNull(),
-    );
-    flush(() => touchEvent(window, "pointermove", -60));
-    await waitFor(() =>
-      expect(screen.container.textContent).toContain(t("chatActions.dictation.releaseLock")),
-    );
-    flush(() => touchEvent(window, "pointerup", -60));
-    await Promise.resolve();
-    expect(recorderMocks.instances[2]?.stop).not.toHaveBeenCalled();
-    await waitFor(() =>
-      expect(screen.container.textContent).toContain(t("chatActions.dictation.locked")),
-    );
-    flush(() =>
-      fireEvent.click(need<HTMLButtonElement>(screen.container, ".composer__dictation-done")),
-    );
-    await waitFor(() => expect(transcribe).toHaveBeenCalledTimes(1));
+      // Sliding further locks the recording across release.
+      recorderMocks.create.mockReset();
+      installRecorder();
+      const micThird = need<HTMLButtonElement>(screen.container, ".composer__mic");
+      flush(() => touchEvent(micThird, "pointerdown", 100));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(query(screen.container, ".composer__dictation-done")).not.toBeNull();
+      flush(() => touchEvent(window, "pointermove", -60));
+      expect(screen.container.textContent).toContain(t("chatActions.dictation.releaseLock"));
+      flush(() => touchEvent(window, "pointerup", -60));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(recorderMocks.instances[2]?.stop).not.toHaveBeenCalled();
+      expect(screen.container.textContent).toContain(t("chatActions.dictation.locked"));
+      flush(() =>
+        fireEvent.click(need<HTMLButtonElement>(screen.container, ".composer__dictation-done")),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(transcribe).toHaveBeenCalledTimes(1);
 
-    // Holding beyond the threshold stops when released.
-    recorderMocks.create.mockReset();
-    installRecorder();
-    const micFourth = need<HTMLButtonElement>(screen.container, ".composer__mic");
-    flush(() => touchEvent(micFourth, "pointerdown", 100));
-    await waitFor(() =>
-      expect(query(screen.container, ".composer__dictation-done")).not.toBeNull(),
-    );
-    await new Promise((resolve) => setTimeout(resolve, 380));
-    flush(() => touchEvent(window, "pointerup", 100));
-    await waitFor(() => expect(api.transcribeAudio).toHaveBeenCalledTimes(2));
+      // Holding beyond the threshold stops when released.
+      recorderMocks.create.mockReset();
+      installRecorder();
+      const micFourth = need<HTMLButtonElement>(screen.container, ".composer__mic");
+      flush(() => touchEvent(micFourth, "pointerdown", 100));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(query(screen.container, ".composer__dictation-done")).not.toBeNull();
+      await vi.advanceTimersByTimeAsync(380);
+      flush(() => touchEvent(window, "pointerup", 100));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(api.transcribeAudio).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("reveals the microphone once a hello greeting adds voice_input", async () => {

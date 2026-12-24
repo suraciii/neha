@@ -1521,7 +1521,7 @@ async fn an_unreadable_identity_keeps_the_session_armed() {
         .expect("the session is registered");
     assert!(session.is_armed());
     // The platform fails to answer the next identity query.
-    super::super::process::fail_next_identity_queries(1);
+    let _fail_queries = super::super::process::fail_next_identity_queries(1);
     session.kill();
     assert!(
         session.is_armed(),
@@ -1584,7 +1584,7 @@ async fn a_kill_that_could_not_be_confirmed_is_retried_by_the_supervisor() {
     // The platform fails the request that asks (`kill`) and the first query
     // the supervising task makes, so the delay before the kill is the
     // retry timer's rather than a query that happened to succeed.
-    super::super::process::fail_next_identity_queries(3);
+    let _fail_queries = super::super::process::fail_next_identity_queries(3);
     session.kill();
     assert!(session.is_armed(), "a failed query disarms nothing");
     assert!(super::process_alive(pid), "nothing was signalled");
@@ -1614,7 +1614,7 @@ async fn a_start_whose_leader_cannot_be_identified_is_refused() {
     };
     let pid_file = directory.path().join("pid");
     let command = format!("echo $$ > '{}'; exec sleep 30", pid_file.display());
-    super::super::process::fail_next_identity_queries(1);
+    let _fail_queries = super::super::process::fail_next_identity_queries(1);
     let refused = manager
         .start_now(
             &runtime,
@@ -1693,7 +1693,7 @@ async fn a_stop_that_times_out_keeps_the_record_of_a_live_leader() {
     let pid = wait_for_pid(&pid_file).await;
     // More unreadable answers than the stop and the supervisor ask for
     // within the grace.
-    super::super::process::fail_next_identity_queries(1_000);
+    let fail_queries = super::super::process::fail_next_identity_queries(1_000);
     let stopped = manager
         .stop(owner, &started.session, Cursors::default())
         .await
@@ -1707,7 +1707,7 @@ async fn a_stop_that_times_out_keeps_the_record_of_a_live_leader() {
     );
     // Once the platform answers again, the next stop ends it and the
     // record goes.
-    super::super::process::fail_next_identity_queries(0);
+    drop(fail_queries);
     let stopped = manager
         .stop(owner, &started.session, Cursors::default())
         .await

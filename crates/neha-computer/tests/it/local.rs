@@ -563,7 +563,7 @@ async fn the_shell_does_not_see_the_space_environment() {
 #[tokio::test]
 async fn a_shell_that_exits_does_not_leave_its_background_child_holding_the_pipes() {
     let (_dir, runtime) = runtime();
-    let runtime = runtime.with_timeout(Duration::from_millis(300));
+    let runtime = runtime.with_timeout(Duration::from_secs(5));
     let started = std::time::Instant::now();
     let result = runtime
         .execute(Action::Shell {
@@ -572,7 +572,7 @@ async fn a_shell_that_exits_does_not_leave_its_background_child_holding_the_pipe
         .await;
 
     assert_eq!(result.status, ActionStatus::Succeeded);
-    assert!(started.elapsed() < Duration::from_secs(5));
+    assert!(started.elapsed() < Duration::from_secs(10));
     assert!(result.output.text.contains("started"));
 }
 

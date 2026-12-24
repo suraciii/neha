@@ -310,17 +310,20 @@ async fn catalog_previews_are_read_only_and_sparse_model_edits_keep_inheritance(
     let home = directory.path().join("home");
     let credential = directory.path().join("session").join("credential.json");
     let (catalog_url, catalog_task) = fake_catalog().await;
-    let (server, url, invite) = serve(&home);
+    let (server, _url, invite) = serve(&home);
     let invite = invite.expect("a fresh Space prints an invitation");
     run(&home, &credential, &["join", &invite, "--name", "Ada"]);
     drop(server);
-    let port = space_port(&url);
     std::fs::write(
         deployed_space_home(&home, &credential).join("config.toml"),
         format!("[catalog]\nurl = \"{catalog_url}\"\nrefresh_hours = 0\n"),
     )
     .unwrap();
-    let (server, _url, _invite) = serve_on(&home, port);
+    let (server, restarted_url, _invite) = serve(&home);
+    super::repoint_credential_origin(
+        &credential,
+        &super::canonical_local_origin(&home, &restarted_url),
+    );
     run(&home, &credential, &["catalog", "refresh"]);
 
     // Establish the first socket session so the initial Neha offer lands

@@ -50,16 +50,37 @@ async function scenario(spawnFails) {
 }
 
 async function beforeQuit() {
+  const localComputer = require("../../src/local-computer");
   const child = fakeComputerChild({ pid: 4242, exitCode: 0 });
-  const main = loadMain({ after() {} }, { childProcess: { spawn: () => child } });
+  // Keep stopComputerDaemon's real wait path while widening closeMs so slow
+  // CI ticks never outrace the default 500ms grace before we assert quit
+  // waits for the pending close event.
+  const main = loadMain(
+    { after() {} },
+    {
+      childProcess: { spawn: () => child },
+      modules: {
+        "./local-computer": {
+          ...localComputer,
+          stopComputerDaemon: (daemon, options) =>
+            localComputer.stopComputerDaemon(daemon, { closeMs: 10_000, ...options }),
+        },
+      },
+    },
+  );
   try {
     vm.runInContext(
       `runLocalComputer(computerController("local"), ${JSON.stringify(LOCAL_URL)})`,
       main.context,
     );
     let ticks = 0;
+    let resolveTick;
+    const ticked = new Promise((resolve) => {
+      resolveTick = resolve;
+    });
     main.context.__tick = () => {
       ticks += 1;
+      resolveTick();
     };
     vm.runInContext("setTimeout(__tick, 0)", main.context);
 
@@ -72,7 +93,8 @@ async function beforeQuit() {
     assert.equal(prevented, true);
     assert.equal(main.quitCalls(), 0);
 
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await ticked;
+    await flush();
     assert.equal(ticks, 1, "timers run while quiesce waits for the close");
     assert.equal(main.quitCalls(), 0, "quit does not pass while the handle is live");
 

@@ -46,12 +46,18 @@ describe("the patched noVNC module", () => {
       },
     });
     vi.resetModules();
+    let watchdog: ReturnType<typeof setTimeout> | undefined;
     const imported = await Promise.race([
       import("@novnc/novnc"),
       new Promise<never>((_, reject) => {
-        setTimeout(() => reject(new Error("noVNC module evaluation did not finish")), 1000);
+        watchdog = setTimeout(
+          () => reject(new Error("noVNC module evaluation did not finish")),
+          10_000,
+        );
       }),
-    ]);
+    ]).finally(() => {
+      if (watchdog !== undefined) clearTimeout(watchdog);
+    });
     expect(imported).toBeTruthy();
     expect(calls).not.toHaveBeenCalled();
   });

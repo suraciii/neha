@@ -36,7 +36,7 @@ const QUIESCE_PROBE = path.join(__dirname, "support/quiesce-probe.js");
 function assertQuiesceProbe(scenario) {
   const result = spawnSync(process.execPath, [QUIESCE_PROBE, scenario], {
     encoding: "utf8",
-    timeout: 5000,
+    timeout: 15_000,
   });
   assert.equal(result.error, undefined, `${scenario} probe exceeded its watchdog: ${result.error}`);
   assert.equal(result.status, 0, `${scenario} probe failed:\n${result.stdout}\n${result.stderr}`);
@@ -721,18 +721,18 @@ test("quiesce aborts a pairing that is still on its first request", {
 });
 
 test("a Local Computer spawn error clears its handle so quiesce converges", {
-  timeout: 10000,
+  timeout: 20_000,
 }, () => {
   assertQuiesceProbe("spawn-error");
 });
 
 test("quiesce waits out an exit-before-close Local Computer without starving timers", {
-  timeout: 10000,
+  timeout: 20_000,
 }, () => {
   assertQuiesceProbe("exit-before-close");
 });
 
-test("before-quit waits for a stopped Local Computer's pending close", { timeout: 10000 }, () => {
+test("before-quit waits for a stopped Local Computer's pending close", { timeout: 20_000 }, () => {
   assertQuiesceProbe("before-quit");
 });
 

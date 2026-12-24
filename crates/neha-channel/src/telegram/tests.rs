@@ -377,13 +377,11 @@ async fn client_calls_bot_api_methods_and_filters_private_updates() {
 
 #[tokio::test]
 async fn transport_errors_never_leak_bot_token() {
-    // Bind and immediately drop a listener so connect fails with ECONNREFUSED.
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    drop(listener);
+    // Port 1 on loopback is permanently unreachable (ECONNREFUSED) without
+    // binding and dropping an ephemeral port that another test could reuse.
     let client = TelegramClient::with_loopback(
         TelegramConfig {
-            api_base: Some(format!("http://{addr}")),
+            api_base: Some("http://127.0.0.1:1".to_owned()),
             bot_token: TEST_TOKEN.to_owned(),
         },
         http_client(),

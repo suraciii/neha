@@ -316,8 +316,16 @@ const fs = require("node:fs");
 const args = process.argv.slice(2);
 if (args[0] === "serve") {
   console.log("Neha is listening on " + process.env.FAKE_SPACE_URL);
-  // startSpace waits a grace period after the line; stay up for it.
-  setTimeout(() => process.exit(0), 1500);
+  // Stay alive until the launcher tears down the Space so slow CI runs never
+  // see the fake child exit early before pairing finishes, with a bounded cap
+  // so an unexpected crash cannot leave an orphan process behind.
+  const keepAlive = setTimeout(() => process.exit(0), 60_000);
+  const shutdown = () => {
+    clearTimeout(keepAlive);
+    process.exit(0);
+  };
+  process.on("SIGTERM", shutdown);
+  process.on("SIGINT", shutdown);
 } else if (args[0] === "computer" && args[1] === "pairings") {
   process.stdout.write(JSON.stringify({ version: 2, spaces: [] }));
 } else if (args[0] === "computer" && args[1] === "pair") {

@@ -45,6 +45,7 @@ afterEach(() => {
   resetTooltipModality();
   cleanup();
   document.body.replaceChildren();
+  Reflect.deleteProperty(navigator, "clipboard");
 });
 
 describe("ViewCard", () => {

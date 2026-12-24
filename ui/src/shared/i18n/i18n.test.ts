@@ -36,7 +36,10 @@ function withoutData(value: string): string {
 }
 
 afterEach(() => {
-  flush(() => applyDesktopLocale(null, "en-US"));
+  flush(() => {
+    setLocale("en-US");
+    applyDesktopLocale(null, "en-US");
+  });
   localStorage.clear();
 });
 
