@@ -30,6 +30,12 @@ export default function RosterAccountMenu(props: {
   // Absent or null keeps the menu without the Get the app item.
   deployment?: DeploymentConfig | null;
   onSettings: () => void;
+  // Opens Settings on this device's notification settings from the dialog.
+  onOpenNotifications?: () => void;
+  // Opens Settings on the Connect phone view, where the installed Android app pairs.
+  onOpenConnect?: () => void;
+  // Opens the desktop shell's Remote Access view for a Local Space on this computer.
+  onOpenRemoteAccess?: () => void;
   onSignOut: () => void;
   onOpenChange?: (open: boolean) => void;
 }) {
@@ -178,6 +184,9 @@ export default function RosterAccountMenu(props: {
             location={pageLocation}
             env={clientEnv}
             macArchitecture={macArchitecture()}
+            onOpenNotifications={props.onOpenNotifications}
+            onOpenConnect={props.onOpenConnect}
+            onOpenRemoteAccess={props.onOpenRemoteAccess}
             onClose={() => setAppsOpen(false)}
           />
         )}

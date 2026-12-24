@@ -24,6 +24,12 @@ export default function ConnectHintBanner(props: {
   deployment?: DeploymentConfig | null;
   // The installers the server offers, or the Operator's off switch.
   downloads?: AppDownloadState;
+  // Open Settings on this device's notification settings from the dialog.
+  onOpenNotifications?: () => void;
+  // Open Settings on the Connect phone view from the dialog.
+  onOpenConnect?: () => void;
+  // Open the desktop shell's Remote Access view for a Local Space on this computer.
+  onOpenRemoteAccess?: () => void;
 }) {
   const [appsOpen, setAppsOpen] = createSignal(false);
   const clientEnv = currentClientEnvironment();
@@ -71,7 +77,7 @@ export default function ConnectHintBanner(props: {
             <>
               {" "}
               <Button variant="link" size="sm" href={href()} icon="download">
-                {t("clientApps.android.apk")}
+                {t("clientApps.android.apkOr")}
               </Button>
             </>
           )}
@@ -86,7 +92,7 @@ export default function ConnectHintBanner(props: {
       />
       <Show when={ios() && apps()}>
         <Button variant="link" size="sm" onClick={() => setAppsOpen(true)}>
-          {t("clientApps.ios.safariTitle")}
+          {t("clientApps.ios.viewSteps")}
         </Button>
       </Show>
       <Show when={appsOpen() ? apps() : null}>
@@ -97,6 +103,9 @@ export default function ConnectHintBanner(props: {
             location={pageLocation}
             env={clientEnv}
             macArchitecture={null}
+            onOpenNotifications={props.onOpenNotifications}
+            onOpenConnect={props.onOpenConnect}
+            onOpenRemoteAccess={props.onOpenRemoteAccess}
             onClose={() => setAppsOpen(false)}
           />
         )}

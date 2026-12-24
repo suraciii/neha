@@ -711,7 +711,7 @@ describe("LoginView Get the app link", () => {
 
     // A quiet text link on its own line under the form, never a second button
     // beside Sign in.
-    const link = view.getByRole("button", { name: "Get the app" });
+    const link = view.getByRole("button", { name: "Get the desktop or Android app" });
     expect(link.className).toContain("auth__link");
     expect(link.closest("form")).toBeNull();
     expect(view.baseElement.querySelector('[role="dialog"]')).toBeNull();
@@ -731,7 +731,7 @@ describe("LoginView Get the app link", () => {
         />
       ));
       const link = view.getByRole("button", { name: "Add to Home Screen" });
-      expect(view.queryByRole("button", { name: "Get the app" })).toBeNull();
+      expect(view.queryByRole("button", { name: "Get the desktop or Android app" })).toBeNull();
       flush(() => fireEvent.click(link));
       await waitFor(() =>
         expect(view.baseElement.querySelector('[role="dialog"]')?.textContent).toContain(
@@ -748,7 +748,7 @@ describe("LoginView Get the app link", () => {
       <LoginView config={{ ...baseConfig, client_downloads_disabled: true }} onAuthed={() => {}} />
     ));
     expect(view.getByRole("button", { name: "Sign in" })).toBeTruthy();
-    expect(view.queryByRole("button", { name: "Get the app" })).toBeNull();
+    expect(view.queryByRole("button", { name: "Get the desktop or Android app" })).toBeNull();
     expect(view.queryByRole("button", { name: "Add to Home Screen" })).toBeNull();
   });
 });

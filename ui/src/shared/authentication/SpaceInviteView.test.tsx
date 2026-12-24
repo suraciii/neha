@@ -626,7 +626,9 @@ describe("Space invitation external sign-in", () => {
     await view.findByRole("button", { name: "Open in Neha Desktop" });
     // The link closes the sentence that names the desktop app, not the handoff.
     const hint = view.getByText(/Needs the Neha desktop app/);
-    const link = within(hint).getByRole("button", { name: "Get the app" });
+    const link = within(hint).getByRole("button", {
+      name: "Not installed yet? Download the desktop app",
+    });
     expect(view.baseElement.querySelector('[role="dialog"]')).toBeNull();
     flush(() => fireEvent.click(link));
     await waitFor(() => expect(view.baseElement.querySelector('[role="dialog"]')).toBeTruthy());
@@ -647,7 +649,9 @@ describe("Space invitation external sign-in", () => {
     ));
     await off.findByRole("button", { name: "Open in Neha Desktop" });
     expect(off.getByText(/Needs the Neha desktop app/)).toBeTruthy();
-    expect(off.queryByRole("button", { name: "Get the app" })).toBeNull();
+    expect(
+      off.queryByRole("button", { name: "Not installed yet? Download the desktop app" }),
+    ).toBeNull();
   });
 
   it("remembers continuing in the browser and offers it first next time", async () => {

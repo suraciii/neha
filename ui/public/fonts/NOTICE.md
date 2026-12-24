@@ -23,7 +23,7 @@ Font License, Version 1.1. The full license text is in `OFL.txt`.
   SemiBold) is subsetted with `fontTools.subset` (`--layout-features=*
   --hinting --flavor=woff2`) into three non-overlapping `unicode-range` tiers
   declared in `ui/src/shared/styles/fonts.css`:
-  - `core` (990 code points): every non-ASCII CJK character in the Chinese UI
+  - `core` (991 code points): every non-ASCII CJK character in the Chinese UI
     catalog, generated date/vendor labels, document-preview font notices, and
     CJK fullwidth punctuation not already owned by `Inter-latin.woff2`.
     Precached by the service worker. `差` (U+5DEE) joined `core` for the Office
@@ -32,8 +32,9 @@ Font License, Version 1.1. The full license text is in `OFL.txt`.
     card's copy, and `脱` (U+8131), `敏` (U+654F), `隐` (U+9690), and
     `藏` (U+85CF) joined `core` for the coding conversation's hidden-copy
     notice. `介`, `旅`, `票`, `酒`, `店`, `神`, and `扮` moved from `common`
-    to `core` for the New Bot form and picture controls.
-  - `common` (2,897 code points): remaining GB2312 Level-1 Simplified Chinese
+    to `core` for the New Bot form and picture controls. `平` (U+5E73) joined
+    `core` for the Get the app dialog's "See other platforms" link.
+  - `common` (2,896 code points): remaining GB2312 Level-1 Simplified Chinese
     characters (3,887 combined with `core`). Loaded on demand.
   - `ext` (2,999 code points): GB2312 Level-2 Simplified Chinese characters
     (6,886 combined across all three tiers). Loaded on demand.

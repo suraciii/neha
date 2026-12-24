@@ -137,7 +137,7 @@ export function getAppsEntry(env: ClientEnvironment, guide: AppGuide): AppEntry 
   const androidOffered =
     androidDownloadLink(guide.downloads) !== null || guide.connectability.androidQrTarget !== null;
   if (env.inNehaDesktopApp) {
-    return androidOffered ? { label: "clientApps.title", icon: "download" } : null;
+    return androidOffered ? { label: "clientApps.mobile", icon: "download" } : null;
   }
   if (env.platform === "ios" && !env.standalone) {
     return { label: "clientApps.ios.safariTitle", icon: "share" };

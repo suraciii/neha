@@ -166,13 +166,13 @@ describe("the hint's installer and step links", () => {
       />
     ));
 
-    const link = view.getByRole("link", { name: "Download the Android app" });
+    const link = view.getByRole("link", { name: "or download the Android app" });
     expect(link.getAttribute("href")).toBe(APK);
     // An installer is a plain link, and it closes the sentence it hangs from.
     expect(link.getAttribute("target")).toBeNull();
     expect(link.closest(".connect-hint__hint")).toBeTruthy();
     // The Android banner names the browser menu; it opens no dialog.
-    expect(view.queryByRole("button", { name: "Add to Home Screen" })).toBeNull();
+    expect(view.queryByRole("button", { name: "View steps" })).toBeNull();
   });
 
   it("keeps the hint to its words once downloads are off, or when the page knows no Deployment", () => {
@@ -184,12 +184,12 @@ describe("the hint's installer and step links", () => {
         onDismiss={() => {}}
       />
     ));
-    expect(off.queryByRole("link", { name: "Download the Android app" })).toBeNull();
+    expect(off.queryByRole("link", { name: "or download the Android app" })).toBeNull();
     cleanup();
 
     const bare = renderBanner();
-    expect(bare.queryByRole("link", { name: "Download the Android app" })).toBeNull();
-    expect(bare.queryByRole("button", { name: "Add to Home Screen" })).toBeNull();
+    expect(bare.queryByRole("link", { name: "or download the Android app" })).toBeNull();
+    expect(bare.queryByRole("button", { name: "View steps" })).toBeNull();
   });
 
   it("opens the Home Screen steps on an iPhone once the page knows its Deployment", () => {
@@ -202,7 +202,7 @@ describe("the hint's installer and step links", () => {
       />
     ));
 
-    const steps = view.getByRole("button", { name: "Add to Home Screen" });
+    const steps = view.getByRole("button", { name: "View steps" });
     expect(view.baseElement.querySelector('[role="dialog"]')).toBeNull();
     flush(() => fireEvent.click(steps));
     const dialog = view.baseElement.querySelector('[role="dialog"]');

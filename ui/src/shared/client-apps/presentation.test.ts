@@ -340,13 +340,14 @@ describe("the entry that opens the dialog", () => {
       }),
     );
   const GET = { label: "clientApps.title", icon: "download" };
+  const MOBILE = { label: "clientApps.mobile", icon: "download" };
   const HOME_SCREEN = { label: "clientApps.ios.safariTitle", icon: "share" };
 
   it("offers nothing inside the Android app, and only the Android installer inside the Desktop app", () => {
     expect(entry(UA.nehaAndroid, downloads(FULL))).toBeNull();
     const shell = { desktopShell: true };
-    expect(entry(UA.desktopShell, downloads(FULL), https, shell)).toEqual(GET);
-    expect(entry(UA.desktopShell, downloads(APK_ONLY), https, shell)).toEqual(GET);
+    expect(entry(UA.desktopShell, downloads(FULL), https, shell)).toEqual(MOBILE);
+    expect(entry(UA.desktopShell, downloads(APK_ONLY), https, shell)).toEqual(MOBILE);
     // A mirror that publishes no APK and no compact redirect leaves the shell nothing to say.
     const noAndroid: ClientDownloadsView = {
       ...FULL,
