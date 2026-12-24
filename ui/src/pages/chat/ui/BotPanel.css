@@ -388,31 +388,11 @@
     font-variant-numeric: tabular-nums;
   }
 
-  /* The optional one-line description sits between the identity and the
-   instructions. A Bot without one leaves only the label and field, so the
-   page never grows a blank card for it. */
-
-  .bot-settings__form {
-    display: grid;
-    gap: var(--sp-4);
-    margin-bottom: var(--sp-6);
-  }
-
-  .bot-settings__about {
-    display: grid;
-    gap: var(--sp-2);
-  }
-
-  .bot-settings__about .field {
-    gap: var(--gap-cluster);
-  }
-
-  .bot-settings__about .input {
-    height: var(--h-ctl-lg);
-  }
+  /* The description reads as one quiet paragraph under the identity row when
+   the Bot has one; an empty description leaves no block and no note. */
 
   .bot-settings__about-read {
-    margin: 0;
+    margin: 0 0 var(--sp-5);
     color: var(--ink-3);
     font-size: var(--text-md);
     line-height: 1.5;
@@ -425,6 +405,14 @@
   .bot-settings__note {
     display: grid;
     gap: var(--sp-2);
+  }
+
+  /* The instructions editor opens in place under its own row, inset to the
+     label column so it reads as part of the same group rather than a card of
+     its own. */
+
+  .bot-settings__group > .bot-settings__note {
+    padding: 0 var(--bot-row-pad) var(--sp-4) var(--bot-label-inset);
   }
 
   .bot-settings__note-head {
@@ -560,10 +548,6 @@
     border: 1px solid var(--line);
     border-radius: var(--r-xl);
     background: var(--raised);
-  }
-
-  .bot-settings__form + .bot-settings__group {
-    margin-top: 0;
   }
 
   .bot-settings__row {
@@ -1208,9 +1192,6 @@
     .bot-settings__name-text {
       font-size: 19px;
     }
-    .bot-settings__form {
-      margin-bottom: var(--sp-5);
-    }
     .bot-settings__group {
       --bot-row-pad: 14px;
       --bot-row-gap: 10px;
@@ -1219,32 +1200,6 @@
     .bot-settings__row-value {
       max-width: 48%;
       font-size: var(--text-sm);
-    }
-    .bot-settings__row--voice {
-      display: grid;
-      grid-template-columns: var(--bot-row-mark) minmax(0, 1fr) auto;
-      align-items: center;
-      column-gap: var(--bot-row-gap);
-      row-gap: var(--sp-1);
-    }
-    .bot-settings__row--voice > .bot-settings__stack {
-      display: contents;
-    }
-    .bot-settings__row--voice > .bot-settings__stack > .bot-settings__row-label {
-      grid-area: 1 / 2;
-    }
-    .bot-settings__row--voice > .bot-settings__stack > .bot-settings__row-help {
-      grid-area: 2 / 2 / 3 / -1;
-    }
-    .bot-settings__row--voice > .bot-settings__row-value {
-      grid-area: 1 / 3;
-      /* Bound even a custom voice id without squeezing the label below a word. */
-      max-width: max(148px, 46cqi);
-      justify-self: end;
-    }
-    .bot-settings__row--voice > .icon:first-child {
-      grid-row: 1;
-      align-self: center;
     }
     .bot-settings__row--response {
       display: grid;

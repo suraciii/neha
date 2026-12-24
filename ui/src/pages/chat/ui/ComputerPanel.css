@@ -185,21 +185,27 @@
     }
   }
 
-  /* The name and its pencil sit on one line: the pencil follows the text, so
-     the name itself stays centred in the column and a long name shortens
-     instead of reaching the control. */
+  /* The name and its pencil share one line of three tracks: an empty track,
+     the name, and the control. The two empty ends are equal fractions, so the
+     name centres in the column without the pencil counting toward it; the
+     pencil starts where the name ends, so a long name shortens instead of
+     running underneath it. */
 
   .computer__name-row {
-    display: flex;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, auto) minmax(0, 1fr);
     align-items: center;
-    justify-content: center;
-    gap: var(--sp-1);
+    width: 100%;
     max-width: 100%;
     min-width: 0;
   }
 
   .computer__name-edit {
-    flex: none;
+    justify-self: start;
+    /* A pencil is a 40px target of its own (44 on touch), separate from the
+       picture's, with a 16px mark inside it. */
+    width: var(--h-ctl-lg);
+    height: var(--h-ctl-lg);
     color: var(--ink-3);
   }
 

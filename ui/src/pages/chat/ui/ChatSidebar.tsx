@@ -128,10 +128,11 @@ export default function ChatSidebar(props: {
             </button>
           </Show>
           <div class="computer__name-row">
+            <span class="computer__name-space" aria-hidden="true" />
             <h2 class="computer__bot-name" title={props.bot.name}>
               {props.bot.name}
             </h2>
-            <Show when={isOwner()}>
+            <Show when={isOwner()} fallback={<span class="computer__name-space" />}>
               <IconButton
                 icon="edit"
                 size="sm"
