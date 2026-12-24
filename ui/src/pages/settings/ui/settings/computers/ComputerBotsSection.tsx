@@ -111,9 +111,10 @@ export default function ComputerBotsSection(props: {
   // permissions. A fenced machine keeps the Bot's own access on the row and
   // moves the relation under the name.
   const sharedIdentity = () => sharesExecutionIdentity(props.computer());
-  // A fenced machine keeps the Bot's own file access on the row; the relation
-  // is only worth a line under the name once a second roster exists.
-  const relationUnderName = () => !sharedIdentity() && grantedBotsOf(props.computer()).length > 0;
+  // A fenced machine keeps each Bot's own file access at the end of its row, so
+  // its relation to the Computer sits under the name. Only a machine that runs
+  // every Bot as the same machine user can put the relation at the end.
+  const relationUnderName = () => !sharedIdentity();
   const trailingOf = (known: Bot, granted: boolean) =>
     sharedIdentity() ? rosterLabelOf(granted) : botAccessOf(known, props.computer());
 
