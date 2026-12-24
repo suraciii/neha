@@ -342,22 +342,27 @@ export default function ComputersSection(props: ComputersSectionProps) {
     focusAddBack();
   }
 
-  // A navigation target asked for the add flow. The request is consumed the
-  // moment this section shows it, so closing the flow never reopens it.
+  // A navigation target asked for the add flow. A request is consumed once, so
+  // a flow the reader closes never reopens by itself.
   //
   // Whether the Space already lists this machine arrives after mount, from the
   // shell's id answer and from the Computer list itself, and consuming is
   // one-shot: deciding before either lands would reopen the add flow for a
-  // machine that is already added. The effect holds the request until both are
-  // known, then opens this machine's page instead of asking to add it again.
+  // machine that is already added. The effect holds the request until the
+  // answers that can still change the outcome are in, then opens this machine's
+  // page instead of asking to add it again.
   createEffect(
     () => {
       const settled = pairing.idSettled();
       const mine = pairing.thisComputer();
       const id = mine?.id ?? null;
       const listed = id !== null && model.managed().some((known) => known.id === id);
-      // A list still landing cannot say whether this machine is on it yet.
-      const ready = settled && props.status !== "idle" && props.status !== "loading";
+      // Only a shell that can name this machine has an answer the list could
+      // change: a reader without one has no machine of its own to look for, so
+      // waiting for the list would delay it for nothing.
+      const namesThisMachine = pairing.canNameThisComputer();
+      const listKnown = props.status !== "idle" && props.status !== "loading";
+      const ready = settled && (!namesThisMachine || listKnown);
       return [props.shown, computerAddRequest(), ready, listed ? id : null] as const;
     },
     ([shown, requested, ready, alreadyAdded]) => {
