@@ -43,7 +43,8 @@ pub use projection::{
 #[cfg(test)]
 use request::final_reply;
 use request::{
-    RequestConfig, RequestState, RequestStep, budget_outcome, repeated_failure_hint, request_step,
+    RequestConfig, RequestState, RequestStep, budget_outcome, repeated_failure_breaker_hint,
+    repeated_failure_hint, repeated_failure_stop_reply, request_step,
 };
 use resume::{PreparedStep, prepare_resume};
 
@@ -1093,6 +1094,15 @@ fn apply_web_search_step_plan(
 /// How many consecutive failures of one signature earn a convergence hint.
 const FAILURE_STREAK_THRESHOLD: u8 = 3;
 
+/// How many consecutive failures of one signature trip the hard circuit breaker,
+/// ending the run with one final tool-free wrap-up reply.
+const FAILURE_STREAK_BREAKER: u8 = 6;
+
+/// What the Model reads when the same failing call is batched again after the
+/// repeated-failure circuit breaker has already tripped in this step.
+const BREAKER_BATCH_REFUSAL: &str = "This tool call already failed repeatedly in a row, so it \
+     was not run again. Stop repeating it and explain what is blocking you to the User.";
+
 /// The argument keys that name what a tool acts on, most specific first.
 const FAILURE_TARGET_KEYS: [&str; 3] = ["command", "path", "name"];
 
@@ -1151,7 +1161,8 @@ struct FailureStreak {
     signature: Option<FailureSignature>,
     count: u8,
     hinted: bool,
-    /// The hint the next Model request reads, queued once per streak.
+    tripped: bool,
+    /// The hint the next Model request reads, queued once per threshold.
     pending_hint: Option<String>,
 }
 
@@ -1161,7 +1172,8 @@ impl FailureStreak {
     /// A success clears the streak, including a hint not yet read; a different
     /// failure signature starts a new streak at one; the same signature
     /// accumulates. The streak's third failure queues the convergence hint for
-    /// the next request, once per streak.
+    /// the next request, and the sixth consecutive failure trips the circuit
+    /// breaker so the next request disables tools for one final wrap-up reply.
     fn observe(&mut self, tool: &str, arguments: &Value, status: ActionStatus) {
         if status == ActionStatus::Succeeded {
             *self = Self::default();
@@ -1181,11 +1193,32 @@ impl FailureStreak {
             self.hinted = true;
             self.pending_hint = self.signature.as_ref().map(repeated_failure_hint);
         }
+        if self.count >= FAILURE_STREAK_BREAKER && !self.tripped {
+            self.tripped = true;
+            self.pending_hint = self.signature.as_ref().map(repeated_failure_breaker_hint);
+        }
     }
 
-    /// Takes the convergence hint the next Model request reads, if one is owed.
+    /// Takes the convergence or breaker hint the next Model request reads.
     fn take_hint(&mut self) -> Option<String> {
         self.pending_hint.take()
+    }
+
+    /// Whether the circuit breaker has tripped for the active streak.
+    fn is_tripped(&self) -> bool {
+        self.tripped
+    }
+
+    /// Returns the tripped signature, if the breaker is open.
+    fn tripped_signature(&self) -> Option<&FailureSignature> {
+        self.tripped.then_some(self.signature.as_ref()).flatten()
+    }
+
+    /// Whether another call in the same step targets the already-tripped call.
+    fn blocks(&self, tool: &str, arguments: &Value) -> bool {
+        self.tripped_signature().is_some_and(|signature| {
+            signature.tool == tool && signature.target == failure_target(arguments)
+        })
     }
 }
 
@@ -1279,6 +1312,7 @@ where
         if let Some(plan) = recorder.web_search_plan().await? {
             apply_web_search_step_plan(&mut tools, &mut native_web_search, &plan);
         }
+        let breaker_wrap_up = resume.is_none() && failure_streak.is_tripped();
         let PreparedStep {
             calls,
             reply_usage,
@@ -1294,6 +1328,11 @@ where
             // recorded again; its finished calls already have their results.
             Some(resume) => prepare_resume(resume, &tools, &mut messages)?,
             None => {
+                let step_web_search = if breaker_wrap_up {
+                    None
+                } else {
+                    native_web_search
+                };
                 let config = RequestConfig {
                     step,
                     tools: &tools,
@@ -1305,7 +1344,8 @@ where
                     allow_silent,
                     reads_images,
                     failure_hint: failure_streak.take_hint(),
-                    native_web_search,
+                    disable_tools: breaker_wrap_up,
+                    native_web_search: step_web_search,
                 };
                 let state = RequestState {
                     messages: &mut messages,
@@ -1328,6 +1368,38 @@ where
         // same conversation without an action that never ran. A resume keeps
         // the skips an earlier wait of the same step already recorded.
         let mut skipped: Vec<neha::record::SkippedCall> = resumed_skips;
+        if breaker_wrap_up {
+            // Tools were disabled for this final wrap-up turn, yet the Model
+            // emitted tool calls instead of text. Skip every call without
+            // running it, commit the step, and stop the run cleanly.
+            for (index, call) in calls.into_iter().enumerate() {
+                let text = call
+                    .recorded
+                    .refused
+                    .unwrap_or_else(|| BREAKER_BATCH_REFUSAL.to_owned());
+                skipped.push(neha::record::SkippedCall {
+                    call: call.recorded.call,
+                    text,
+                    index: Some(index as u32),
+                });
+            }
+            recorder
+                .step(step, reply_usage, tool_calls, skipped, web_activities)
+                .await?;
+            let text = failure_streak
+                .tripped_signature()
+                .map(repeated_failure_stop_reply)
+                .unwrap_or_else(|| {
+                    "I stopped after repeating the same failing tool call.".to_owned()
+                });
+            return Ok(RunOutcome::Reply {
+                text,
+                usage,
+                succeeded: false,
+                error_code: None,
+                error: None,
+            });
+        }
         // The observation a handoff resume needs covers this whole reply: the
         // Model decided before it could see the picture, so an input action it
         // asks for in the same reply is refused even after the screenshot. The
@@ -1525,6 +1597,23 @@ where
                     ));
                     continue;
                 }
+                // Once the repeated-failure circuit breaker has tripped earlier
+                // in this same step, skip any remaining batched calls targeting
+                // the same failing call before approval or action recording.
+                if call.recorded.refused.is_none()
+                    && failure_streak.blocks(&call.recorded.tool, &call.recorded.arguments)
+                {
+                    skipped.push(neha::record::SkippedCall {
+                        call: call.recorded.call.clone(),
+                        text: BREAKER_BATCH_REFUSAL.to_owned(),
+                        index: Some(index as u32),
+                    });
+                    messages.push(Message::tool_result(
+                        call.recorded.call,
+                        BREAKER_BATCH_REFUSAL.to_owned(),
+                    ));
+                    continue;
+                }
                 // A reply may ask for more Actions than the Run has left, or
                 // the wall-clock deadline may pass while the Model or an
                 // earlier Action is in flight. Check again at every dispatch:
@@ -1674,7 +1763,10 @@ where
                 // Whether the call reached the Computer or the Space's server
                 // runtime. A call refused before that never feeds the streak.
                 let mut ran = false;
-                let result = match (refused, mismatch, effective_parsed) {
+                let breaker_refused = failure_streak
+                    .blocks(&call.recorded.tool, &effective_arguments)
+                    .then(|| BREAKER_BATCH_REFUSAL.to_owned());
+                let result = match (refused.or(breaker_refused), mismatch, effective_parsed) {
                     (Some(reason), _, _) => ActionResult::failed(reason),
                     (None, true, _) => ActionResult::failed(
                         "the recorded action is not the one the answer names, so it did not run",

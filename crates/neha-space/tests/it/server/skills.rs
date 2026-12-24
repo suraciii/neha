@@ -350,10 +350,14 @@ async fn a_skill_tool_lists_and_reads_exact_references_without_approval() {
     );
 
     let (base, provider_task, recorded) = scripted_provider_recording(vec![
-        tool("skill", json!({"name": "weekly-report"})),
+        tool("skill", json!({"name": "weekly-report", "reference": ""})),
         tool(
             "skill",
             json!({"name": "weekly-report", "reference": "guides/runbook.md"}),
+        ),
+        tool(
+            "skill",
+            json!({"name": "weekly-report", "reference": "references/guides/runbook.md"}),
         ),
         tool(
             "skill",
@@ -401,10 +405,12 @@ async fn a_skill_tool_lists_and_reads_exact_references_without_approval() {
         assert!(
             results
                 .iter()
-                .filter(|text| text.contains("has no reference"))
+                .filter(|text| text.contains("has no reference")
+                    && text.contains("available references: guides/runbook.md")
+                    && text.contains("omit \"reference\""))
                 .count()
                 >= 2,
-            "unknown paths and assets are refused: {results:?}"
+            "unknown paths and assets are refused with available names: {results:?}"
         );
         assert!(
             results.iter().all(|text| !text.contains("<svg/>")),
@@ -1005,8 +1011,11 @@ async fn the_implicit_office_skill_yields_to_an_enabled_package_skill_or_a_disab
     let reference_names = ["docx.md", "pdf.md", "pptx.md", "xlsx.md"];
 
     let (base, provider_task, recorded) = scripted_provider_recording(vec![
-        tool("skill", json!({"name": "office"})),
-        tool("skill", json!({"name": "office", "reference": "pptx.md"})),
+        tool("skill", json!({"name": "office", "reference": ""})),
+        tool(
+            "skill",
+            json!({"name": "office", "reference": "./references/pptx.md"}),
+        ),
         tool(
             "skill",
             json!({"name": "office", "reference": "unknown.md"}),
@@ -1058,7 +1067,9 @@ async fn the_implicit_office_skill_yields_to_an_enabled_package_skill_or_a_disab
         );
         let unknown = tool_results(&requests[3]).join("\n");
         assert!(
-            unknown.contains("the skill \"office\" has no reference named \"unknown.md\""),
+            unknown.contains("the skill \"office\" has no reference named \"unknown.md\"")
+                && unknown.contains("available references: docx.md, pdf.md, pptx.md, xlsx.md")
+                && unknown.contains("omit \"reference\""),
             "{unknown}"
         );
     }
