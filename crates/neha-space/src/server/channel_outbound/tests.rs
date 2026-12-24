@@ -3652,3 +3652,44 @@ fn a_pending_skill_draft_reaches_only_its_chat_owner_and_never_a_shared_containe
         );
     }
 }
+#[test]
+fn a_waiting_card_follows_the_users_attention() {
+    // A channel-started Run always answers on its own connection, unless the
+    // User already took it over in Neha and watches that Chat.
+    assert_eq!(
+        waiting_route(true, false, false, false),
+        WaitingRoute::Origin
+    );
+    assert_eq!(
+        waiting_route(true, true, false, true),
+        WaitingRoute::Origin,
+        "a takeover with the User elsewhere still reaches the channel"
+    );
+    assert_eq!(
+        waiting_route(true, true, true, true),
+        WaitingRoute::Suppressed,
+        "a channel Run the User answers in Neha stays quiet"
+    );
+    // A proactive card is dropped while the User looks at its Conversation,
+    // held for the escalation window while a lease elsewhere is fresh, and
+    // batched ordinarily once the User has left.
+    assert_eq!(
+        waiting_route(false, false, true, true),
+        WaitingRoute::Suppressed
+    );
+    assert_eq!(
+        waiting_route(false, false, false, true),
+        WaitingRoute::Escalating,
+        "a desktop that lost focus holds the card for the escalation window"
+    );
+    assert_eq!(
+        waiting_route(false, false, false, false),
+        WaitingRoute::Immediate
+    );
+    // A takeover alone never suppresses a proactive card: only the Run the
+    // channel started remembers that marker.
+    assert_eq!(
+        waiting_route(false, true, false, false),
+        WaitingRoute::Immediate
+    );
+}

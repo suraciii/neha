@@ -502,47 +502,80 @@ pub(super) async fn enqueue_waiting(
             continue;
         }
         let user = connection.user_id;
-        if origin == Some(connection.id) {
-            // A Run the channel started answers there unless the User already
-            // took it over in Neha and is watching the Chat.
-            if server.presence.is_run_ui_interacted(payload.run)
-                && server.presence.viewing(user, payload.chat)
-            {
-                tracing::debug!(
-                    target: "neha::channel",
-                    event = "channel.delivery_skipped",
-                    notice = "waiting",
-                    reason = "ui_taken_over",
-                    "a channel-started waiting card was taken over in Neha"
-                );
-                continue;
-            }
-            batch.push(
-                connection.id,
-                key,
-                WaitingEntry {
-                    user,
-                    payload: payload.clone(),
-                },
-                now,
-            );
-            continue;
-        }
-        if server.presence.viewing(user, payload.chat) {
-            // The User is looking at this Conversation in Neha; the card is
-            // already on the screen they are watching.
-            continue;
-        }
+        let started_here = origin == Some(connection.id);
+        let route = waiting_route(
+            started_here,
+            server.presence.is_run_ui_interacted(payload.run),
+            server.presence.viewing(user, payload.chat),
+            server.presence.has_active_lease(user),
+        );
         let entry = WaitingEntry {
             user,
             payload: payload.clone(),
         };
-        if server.presence.has_active_lease(user) {
-            escalating.push(connection.id, key, entry, now);
-        } else {
-            batch.push(connection.id, key, entry, now);
+        match route {
+            WaitingRoute::Origin | WaitingRoute::Immediate => {
+                batch.push(connection.id, key, entry, now);
+            }
+            WaitingRoute::Escalating => escalating.push(connection.id, key, entry, now),
+            WaitingRoute::Suppressed => {
+                if started_here {
+                    tracing::debug!(
+                        target: "neha::channel",
+                        event = "channel.delivery_skipped",
+                        notice = "waiting",
+                        reason = "ui_taken_over",
+                        "a channel-started waiting card was taken over in Neha"
+                    );
+                }
+            }
         }
     }
+}
+
+/// Where one waiting card goes for one connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum WaitingRoute {
+    /// The channel started the Run: answer on its own connection now.
+    Origin,
+    /// Enter the ordinary four-second batch.
+    Immediate,
+    /// Hold for the 60-second escalation window while the User is at a Neha
+    /// client elsewhere.
+    Escalating,
+    /// Drop: the User is already looking at the card in Neha.
+    Suppressed,
+}
+
+/// Chooses where a waiting card goes for one connection.
+///
+/// `origin` is whether this connection started the Run, `taken_over` whether
+/// the User already answered it in a Neha client, `viewing` whether the User
+/// looks at the card's Conversation in Neha right now, and `active_lease`
+/// whether the User holds any fresh lease, focused or not.
+pub(super) fn waiting_route(
+    origin: bool,
+    taken_over: bool,
+    viewing: bool,
+    active_lease: bool,
+) -> WaitingRoute {
+    if origin {
+        // A Run the channel started answers there unless the User already
+        // took it over in Neha and is watching the Chat.
+        if taken_over && viewing {
+            return WaitingRoute::Suppressed;
+        }
+        return WaitingRoute::Origin;
+    }
+    if viewing {
+        // The User is looking at this Conversation in Neha; the card is
+        // already on the screen they are watching.
+        return WaitingRoute::Suppressed;
+    }
+    if active_lease {
+        return WaitingRoute::Escalating;
+    }
+    WaitingRoute::Immediate
 }
 
 /// Flushes every connection's four-second window that has elapsed.

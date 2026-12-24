@@ -3971,6 +3971,163 @@ async fn pg_workspace_rows(
 
 #[cfg(feature = "postgres")]
 #[tokio::test]
+async fn postgres_message_source_channel_round_trips_and_the_write_gate_tracks_min_reader() {
+    let Some(url) = crate::postgres::test_database_url() else {
+        return;
+    };
+    let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+    let admin = crate::postgres::test_admin_pool(&url, &schema)
+        .await
+        .unwrap();
+    let space = Id::new();
+    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
+    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    let (owner, computer, bot, chat) = (Id::new(), Id::new(), Id::new(), Id::new());
+    let (weixin, telegram, legacy) = (Id::new(), Id::new(), Id::new());
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "source-channel:seed".to_owned(),
+            vec![
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(owner),
+                    json!({"display_name": "Ada", "is_admin": true}),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({
+                        "computer": computer,
+                        "owner": owner,
+                        "kind": "managed",
+                        "workspace": "/tmp/workspace",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({
+                        "bot": bot,
+                        "owner": owner,
+                        "name": "Scout",
+                        "computer": computer,
+                        "chat": chat,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(owner),
+                    json!({"chat": chat, "owner": owner, "bot": bot}),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({
+                        "message": weixin,
+                        "chat": chat,
+                        "text": "from WeChat",
+                        "source_channel": "weixin",
+                    }),
+                )
+                .at_version(6),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({
+                        "message": telegram,
+                        "chat": chat,
+                        "text": "from Telegram",
+                        "source_channel": "telegram",
+                    }),
+                )
+                .at_version(6),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({
+                        "message": legacy,
+                        "chat": chat,
+                        "text": "typed in Neha",
+                    }),
+                ),
+            ],
+        ))
+        .await
+        .unwrap();
+    let channel_of = |messages: &[neha_record::state::MessageView], message: Id| {
+        messages
+            .iter()
+            .find(|view| view.id == message)
+            .and_then(|view| view.source_channel)
+    };
+    let messages = record
+        .reader()
+        .messages_after(chat, None, Seq::ZERO, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        channel_of(&messages, weixin),
+        Some(neha::record::MessageSourceChannel::Weixin)
+    );
+    assert_eq!(
+        channel_of(&messages, telegram),
+        Some(neha::record::MessageSourceChannel::Telegram)
+    );
+    assert_eq!(channel_of(&messages, legacy), None);
+
+    // A row whose attribution is absent reads as none.
+    {
+        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE messages SET source_channel = NULL WHERE message_id = $1")
+            .bind(weixin.to_string())
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
+    let messages = record
+        .reader()
+        .messages_after(chat, None, Seq::ZERO, None)
+        .await
+        .unwrap();
+    assert_eq!(channel_of(&messages, weixin), None);
+
+    // The write gate follows min_reader_version: a Schema-72 writer keeps the
+    // attribution out of the event until `--contract` advances the reader
+    // floor, so no N-1 Pod decodes a field it refuses.
+    assert!(
+        record.message_source_channel_writable().await.unwrap(),
+        "a contracted schema 72 database accepts the attribution"
+    );
+    sqlx::query("UPDATE neha_schema SET min_reader_version = 71")
+        .execute(&admin)
+        .await
+        .unwrap();
+    assert!(
+        !record.message_source_channel_writable().await.unwrap(),
+        "the gate closes while the reader floor is 71"
+    );
+    sqlx::query("UPDATE neha_schema SET min_reader_version = 72")
+        .execute(&admin)
+        .await
+        .unwrap();
+    assert!(record.message_source_channel_writable().await.unwrap());
+
+    drop(projected);
+    let record = Arc::try_unwrap(record).ok().expect("single record handle");
+    record.close().await.unwrap();
+    admin.close().await;
+    pool.close().await;
+    crate::postgres::drop_test_schema(&url, &schema)
+        .await
+        .unwrap();
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
 async fn postgres_workspace_dir_table_is_authoritative_without_the_legacy_bridge() {
     let Some(url) = crate::postgres::test_database_url() else {
         return;

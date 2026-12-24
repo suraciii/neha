@@ -527,6 +527,35 @@ mod tests {
     }
 
     #[test]
+    fn a_stopping_space_keeps_only_the_cards_its_user_still_watches() {
+        let connection = connection();
+        let watched = Id::new();
+        let left = Id::new();
+        let mut batch = WaitingBatch::new(WAITING_ESCALATION_WINDOW_US);
+        batch.push(connection, watched, "watched", 1_000);
+        batch.push(connection, left, "left", 1_000);
+        // A still-open window drains only the entry the caller keeps: the
+        // User still holds a lease for the watched one.
+        let drained = batch.drain_due_or(2_000, |entry| *entry == "left");
+        assert_eq!(drained, vec![(connection, vec!["left"])]);
+        assert_eq!(
+            batch.drain_due_or(2_000, |_| true),
+            vec![(connection, vec!["watched"])],
+            "the kept entry stays buffered for a later flush"
+        );
+        assert_eq!(batch.len(), 0);
+
+        // A window that already expired flushes whole, keep or not.
+        let mut expired = WaitingBatch::new(WAITING_ESCALATION_WINDOW_US);
+        expired.push(connection, Id::new(), "due", 0);
+        assert_eq!(
+            expired.drain_due_or(WAITING_ESCALATION_WINDOW_US, |_| false),
+            vec![(connection, vec!["due"])]
+        );
+        assert_eq!(expired.len(), 0);
+    }
+
+    #[test]
     fn draining_a_stopping_space_returns_every_buffered_entry() {
         let first = connection();
         let second = connection();

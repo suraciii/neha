@@ -43,6 +43,7 @@ mod space_info;
 mod space_invite;
 mod ssh_computers;
 mod suggestions;
+mod takeover;
 mod test_support;
 mod trust_core;
 mod vault;
