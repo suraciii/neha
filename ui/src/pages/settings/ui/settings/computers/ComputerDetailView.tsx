@@ -3,7 +3,7 @@
 // or remove it. The section owns which Computer is open and the page
 // navigation; this view owns the page's drafts, menu, and focus handbacks.
 import { createSignal, For, Show } from "solid-js";
-import type { Computer } from "@/shared/api";
+import { type Computer, computerOffersScreen } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import {
   canEditComputerUpdatePolicy,
@@ -665,7 +665,9 @@ export default function ComputerDetailView(props: {
   // The Permissions group holds the controls that decide what a Bot may do on
   // this machine: the execution policy and the device's own permissions.
   const showsPermissions = () => computer().kind === "local" || computer().kind === "ssh";
-  const showsScreen = () => computer().kind === "hosted";
+  // A Hosted Computer's resolution only exists where it offers a Screen; a
+  // process-local Hosted Computer keeps the group out of the page entirely.
+  const showsScreen = () => computerOffersScreen(computer());
 
   return (
     <div class="computers-detail" data-computer={computer().id}>
