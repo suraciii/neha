@@ -22,9 +22,9 @@ use super::indexes::{
     ensure_search_extensions_in_tx, trgm_index_ddl,
 };
 use super::security::{
-    enable_space_security, ensure_cross_space_scan, ensure_event_delete_guard,
-    ensure_migrate_reader, finalize_event_delete_guard, grant_runtime_role,
-    preserve_finalized_event_delete_guard,
+    configured_runtime_role, enable_space_security, ensure_cross_space_scan,
+    ensure_event_delete_guard, ensure_migrate_reader, finalize_event_delete_guard_for,
+    grant_runtime_role, grant_runtime_role_for, preserve_finalized_event_delete_guard,
 };
 
 /// Returns whether the active PostgreSQL schema has no tables or views yet.
@@ -67,13 +67,22 @@ pub async fn install_fresh_space_tables_in_tx(
 /// and immediate event ACL finalization for a fresh schema inside an owner
 /// transaction.
 pub async fn finalize_fresh_space_in_tx(connection: &mut PgConnection) -> Result<(), SchemaError> {
+    let role = configured_runtime_role()?;
+    finalize_fresh_space_in_tx_for(connection, role.as_deref()).await
+}
+
+/// Variant of [`finalize_fresh_space_in_tx`] using an explicit runtime role.
+pub async fn finalize_fresh_space_in_tx_for(
+    connection: &mut PgConnection,
+    runtime_role: Option<&str>,
+) -> Result<(), SchemaError> {
     ensure_event_delete_guard(connection).await?;
     ensure_migrate_reader(connection).await?;
     ensure_cross_space_scan(connection).await?;
-    grant_runtime_role(connection).await?;
+    grant_runtime_role_for(connection, runtime_role).await?;
     // A fresh baseline has no N-1 Pod to keep compatible; make its event
     // log append-only immediately.
-    finalize_event_delete_guard(connection, false).await?;
+    finalize_event_delete_guard_for(connection, false, runtime_role).await?;
     Ok(())
 }
 
@@ -154,6 +163,15 @@ pub async fn upgrade_space_tables_in_tx(connection: &mut PgConnection) -> Result
 
 /// Runs the Space-side expand steps inside an owner transaction.
 pub async fn expand_space_in_tx(connection: &mut PgConnection) -> Result<(), SchemaError> {
+    let role = configured_runtime_role()?;
+    expand_space_in_tx_for(connection, role.as_deref()).await
+}
+
+/// Variant of [`expand_space_in_tx`] using an explicit runtime role.
+pub async fn expand_space_in_tx_for(
+    connection: &mut PgConnection,
+    runtime_role: Option<&str>,
+) -> Result<(), SchemaError> {
     if !space_tables_present(connection).await?
         || !baseline_space_catalog_present(connection).await?
     {
@@ -179,7 +197,7 @@ pub async fn expand_space_in_tx(connection: &mut PgConnection) -> Result<(), Sch
     ensure_migrate_reader(connection).await?;
     enable_space_security(connection).await?;
     ensure_cross_space_scan(connection).await?;
-    grant_runtime_role(connection).await?;
+    grant_runtime_role_for(connection, runtime_role).await?;
     Ok(())
 }
 

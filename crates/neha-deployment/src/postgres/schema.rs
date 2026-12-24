@@ -375,14 +375,23 @@ pub(crate) async fn initialize_standalone_with_wait(
     pool: &PgPool,
     max_heartbeat_wait: Duration,
 ) -> Result<(), SchemaError> {
+    let role = space_schema::configured_runtime_role()?;
+    initialize_standalone_with_wait_and_role(pool, max_heartbeat_wait, role.as_deref()).await
+}
+
+pub(crate) async fn initialize_standalone_with_wait_and_role(
+    pool: &PgPool,
+    max_heartbeat_wait: Duration,
+    runtime_role: Option<&str>,
+) -> Result<(), SchemaError> {
     let mut connection = pool.acquire().await.map_err(schema_database)?;
     if space_schema::schema_is_empty(&mut connection).await? {
-        return initialize_connection(&mut connection).await;
+        return initialize_connection_with_role(&mut connection, runtime_role).await;
     }
     let space_version = space_schema::table_version(&mut connection, "neha_schema").await?;
     let host_version = space_schema::table_version(&mut connection, "host_schema").await?;
     let (Some(space), Some(host)) = (space_version, host_version) else {
-        return initialize_connection(&mut connection).await;
+        return initialize_connection_with_role(&mut connection, runtime_role).await;
     };
     if space > SCHEMA_VERSION {
         return Err(SchemaError::TooNew {
@@ -415,7 +424,7 @@ pub(crate) async fn initialize_standalone_with_wait(
         && host == HOST_SCHEMA_VERSION
         && host_min == Some(HOST_SCHEMA_VERSION)
     {
-        return initialize_connection(&mut connection).await;
+        return initialize_connection_with_role(&mut connection, runtime_role).await;
     }
     if space < space_schema::OLDEST_MIGRATABLE_SPACE_VERSION
         || host < OLDEST_MIGRATABLE_HOST_VERSION
@@ -428,7 +437,7 @@ pub(crate) async fn initialize_standalone_with_wait(
             HOST_SCHEMA_VERSION,
         )));
     }
-    if space_schema::configured_runtime_role()?.is_none() {
+    if space_schema::validate_runtime_role(runtime_role)?.is_none() {
         return Err(SchemaError::Database(
             "offline migration requires NEHA_PG_RUNTIME_ROLE so the runtime role's grants and event-delete guard can be finalized; set it and restart"
                 .to_owned(),
@@ -464,10 +473,13 @@ pub(crate) async fn initialize_standalone_with_wait(
         let sleep = Duration::from_millis(500).min(deadline.saturating_duration_since(now));
         tokio::time::sleep(sleep).await;
     }
-    let report =
-        migrate_schema::run_migrate_schema_on_connection(&mut connection, SchemaMigration::Offline)
-            .await
-            .map_err(postgres_error_to_schema_error)?;
+    let report = migrate_schema::run_migrate_schema_on_connection_with_role(
+        &mut connection,
+        SchemaMigration::Offline,
+        runtime_role,
+    )
+    .await
+    .map_err(postgres_error_to_schema_error)?;
     tracing::info!(
         from_space = space,
         from_host = host,
@@ -479,8 +491,25 @@ pub(crate) async fn initialize_standalone_with_wait(
     Ok(())
 }
 
+#[cfg(test)]
+pub(crate) async fn initialize_with_role(
+    pool: &PgPool,
+    runtime_role: Option<&str>,
+) -> Result<(), SchemaError> {
+    let mut connection = pool.acquire().await.map_err(schema_database)?;
+    initialize_connection_with_role(&mut connection, runtime_role).await
+}
+
 /// Creates or verifies both the Space and Host baseline schemas on one owner connection.
 pub async fn initialize_connection(connection: &mut PgConnection) -> Result<(), SchemaError> {
+    let role = space_schema::configured_runtime_role()?;
+    initialize_connection_with_role(connection, role.as_deref()).await
+}
+
+pub(crate) async fn initialize_connection_with_role(
+    connection: &mut PgConnection,
+    runtime_role: Option<&str>,
+) -> Result<(), SchemaError> {
     let mut transaction = connection.begin().await.map_err(schema_database)?;
     space_schema::acquire_init_lock(&mut transaction).await?;
     if space_schema::schema_is_empty(&mut transaction).await? {
@@ -489,7 +518,7 @@ pub async fn initialize_connection(connection: &mut PgConnection) -> Result<(), 
             .execute(&mut *transaction)
             .await
             .map_err(schema_database)?;
-        space_schema::finalize_fresh_space_in_tx(&mut transaction).await?;
+        space_schema::finalize_fresh_space_in_tx_for(&mut transaction, runtime_role).await?;
         grant_gateway_host_role(&mut transaction).await?;
         transaction.commit().await.map_err(schema_database)?;
         return Ok(());
@@ -550,11 +579,15 @@ pub async fn initialize_connection(connection: &mut PgConnection) -> Result<(), 
                 space_schema::upgrade_space_tables_in_tx(&mut transaction).await?;
                 ensure_host_cluster_schema(&mut transaction).await?;
                 ensure_host_schema(&mut transaction).await?;
-                space_schema::grant_runtime_role(&mut transaction).await?;
+                space_schema::grant_runtime_role_for(&mut transaction, runtime_role).await?;
                 grant_gateway_host_role(&mut transaction).await?;
                 // A shared schema 39 is not proof that contract finalized the
                 // event ACL; only the durable marker is.
-                space_schema::preserve_finalized_event_delete_guard(&mut transaction).await?;
+                space_schema::preserve_finalized_event_delete_guard_for(
+                    &mut transaction,
+                    runtime_role,
+                )
+                .await?;
                 transaction.commit().await.map_err(schema_database)?;
                 space_schema::ensure_concurrent_space_indexes_locked(connection).await?;
                 return Ok(());
@@ -569,13 +602,22 @@ pub async fn initialize_connection(connection: &mut PgConnection) -> Result<(), 
             ));
         }
     }
-    initialize_convergence(&mut transaction).await?;
+    initialize_convergence_with_role(&mut transaction, runtime_role).await?;
     transaction.commit().await.map_err(schema_database)?;
     space_schema::ensure_concurrent_space_indexes_locked(connection).await?;
     Ok(())
 }
 
+#[cfg(test)]
 async fn initialize_convergence(connection: &mut PgConnection) -> Result<(), SchemaError> {
+    let role = space_schema::configured_runtime_role()?;
+    initialize_convergence_with_role(connection, role.as_deref()).await
+}
+
+async fn initialize_convergence_with_role(
+    connection: &mut PgConnection,
+    runtime_role: Option<&str>,
+) -> Result<(), SchemaError> {
     space_schema::converge_space_tables_in_tx(connection).await?;
     for statement in HOST_SCHEMA {
         sqlx::query(*statement)
@@ -586,9 +628,9 @@ async fn initialize_convergence(connection: &mut PgConnection) -> Result<(), Sch
     ensure_host_schema(connection).await?;
     ensure_host_cluster_schema(connection).await?;
     space_schema::check_version(connection, "host_schema", HOST_SCHEMA_VERSION).await?;
-    space_schema::grant_runtime_role(connection).await?;
+    space_schema::grant_runtime_role_for(connection, runtime_role).await?;
     grant_gateway_host_role(connection).await?;
-    space_schema::preserve_finalized_event_delete_guard(connection).await?;
+    space_schema::preserve_finalized_event_delete_guard_for(connection, runtime_role).await?;
     Ok(())
 }
 
@@ -667,13 +709,135 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn postgres_v18_probe_requires_all_web_search_columns() {
+    async fn postgres_host_v15_through_v19_probes_detect_drops_and_restore() {
+        use sqlx::Connection as _;
+
         let Some(url) = test_database_url() else {
             return;
         };
         let (pool, schema) = test_pool(&url).await.unwrap();
         let admin = test_admin_pool(&url, &schema).await.unwrap();
         let mut connection = admin.acquire().await.unwrap();
+
+        // v15: compute_pool column, DEFAULT 'default', and NOT NULL contract.
+        assert!(
+            host_v15_schema_present(&mut connection).await.unwrap(),
+            "a fresh Host baseline must have the schema 15 compute_pool contract"
+        );
+        for (label, statement) in [
+            (
+                "missing compute_pool column",
+                "ALTER TABLE host_spaces DROP COLUMN compute_pool",
+            ),
+            (
+                "compute_pool without DEFAULT 'default'",
+                "ALTER TABLE host_spaces ALTER COLUMN compute_pool DROP DEFAULT",
+            ),
+            (
+                "nullable compute_pool column",
+                "ALTER TABLE host_spaces ALTER COLUMN compute_pool DROP NOT NULL",
+            ),
+        ] {
+            sqlx::query(sqlx::AssertSqlSafe(statement))
+                .execute(&mut *connection)
+                .await
+                .unwrap();
+            assert!(
+                !host_v15_schema_present(&mut connection).await.unwrap(),
+                "{label} must fail the v15 probe"
+            );
+            ensure_host_schema(&mut connection).await.unwrap();
+            assert!(
+                host_v15_schema_present(&mut connection).await.unwrap(),
+                "ensure_host_schema restores {label}"
+            );
+        }
+
+        // v16: both plugin tables, unique OAuth client URL, and settings columns.
+        assert!(
+            host_v16_schema_present(&mut connection).await.unwrap(),
+            "a fresh Host baseline must have both schema 16 plugin tables"
+        );
+        for table in ["host_plugin_settings", "host_mcp_oauth_clients"] {
+            sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE {table}")))
+                .execute(&mut *connection)
+                .await
+                .unwrap();
+            assert!(
+                !host_v16_schema_present(&mut connection).await.unwrap(),
+                "a Host without {table} must fail the v16 probe"
+            );
+            ensure_host_schema(&mut connection).await.unwrap();
+            assert!(
+                host_v16_schema_present(&mut connection).await.unwrap(),
+                "ensure_host_schema restores {table}"
+            );
+        }
+        {
+            let mut tx = connection.begin().await.unwrap();
+            sqlx::query(
+                "ALTER TABLE host_mcp_oauth_clients DROP CONSTRAINT host_mcp_oauth_clients_url_key",
+            )
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+            assert!(
+                !host_v16_schema_present(&mut tx).await.unwrap(),
+                "a Host without the unique OAuth client URL must fail the v16 probe"
+            );
+            tx.rollback().await.unwrap();
+        }
+        {
+            let mut tx = connection.begin().await.unwrap();
+            sqlx::query("ALTER TABLE host_plugin_settings DROP COLUMN oauth_clients_configured")
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            assert!(
+                !host_v16_schema_present(&mut tx).await.unwrap(),
+                "a Host without a schema 16 column must fail the v16 probe"
+            );
+            tx.rollback().await.unwrap();
+        }
+
+        // v17: space_invitations landing columns and their text type.
+        assert!(
+            host_v17_schema_present(&mut connection).await.unwrap(),
+            "a fresh Host baseline must have the schema 17 landing columns"
+        );
+        for column in ["landing_kind", "landing_id"] {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "ALTER TABLE space_invitations DROP COLUMN {column}"
+            )))
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+            assert!(
+                !host_v17_schema_present(&mut connection).await.unwrap(),
+                "a Host without {column} must fail the v17 probe"
+            );
+            ensure_host_schema(&mut connection).await.unwrap();
+            assert!(
+                host_v17_schema_present(&mut connection).await.unwrap(),
+                "ensure_host_schema restores {column}"
+            );
+        }
+        {
+            let mut tx = connection.begin().await.unwrap();
+            sqlx::query(
+                "ALTER TABLE space_invitations ALTER COLUMN landing_kind TYPE BIGINT USING NULL",
+            )
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+            assert!(
+                !host_v17_schema_present(&mut tx).await.unwrap(),
+                "a non-text landing column must fail the v17 probe"
+            );
+            tx.rollback().await.unwrap();
+        }
+
+        // v18: web-search columns on host_deployment_config and host_deployment_usage.
         assert!(
             host_v18_schema_present(&mut connection).await.unwrap(),
             "a fresh Host baseline must have the schema 18 web-search columns"
@@ -696,205 +860,40 @@ mod tests {
             ensure_host_schema(&mut connection).await.unwrap();
             assert!(
                 host_v18_schema_present(&mut connection).await.unwrap(),
-                "the in-place upgrade restores {table}.{column}"
+                "ensure_host_schema restores {table}.{column}"
             );
         }
-        drop(connection);
-        admin.close().await;
-        pool.close().await;
-        drop_test_schema(&url, &schema).await.unwrap();
-    }
 
-    #[tokio::test]
-    async fn postgres_v19_probe_requires_custom_host_column_and_unique_index() {
-        let Some(url) = test_database_url() else {
-            return;
-        };
-        let (pool, schema) = test_pool(&url).await.unwrap();
-        let admin = test_admin_pool(&url, &schema).await.unwrap();
-        let mut connection = admin.acquire().await.unwrap();
+        // v19: custom_host column and unique index on host_spaces.
         assert!(
             host_v19_schema_present(&mut connection).await.unwrap(),
             "a fresh Host baseline must have the schema 19 custom_host column and index"
         );
-        sqlx::query("DROP INDEX host_spaces_custom_host")
-            .execute(&mut *connection)
-            .await
-            .unwrap();
-        assert!(
-            !host_v19_schema_present(&mut connection).await.unwrap(),
-            "a Host without host_spaces_custom_host must fail the v19 probe"
-        );
-        ensure_host_schema(&mut connection).await.unwrap();
-        assert!(
-            host_v19_schema_present(&mut connection).await.unwrap(),
-            "the in-place upgrade restores host_spaces_custom_host"
-        );
-        sqlx::query("ALTER TABLE host_spaces DROP COLUMN custom_host")
-            .execute(&mut *connection)
-            .await
-            .unwrap();
-        assert!(
-            !host_v19_schema_present(&mut connection).await.unwrap(),
-            "a Host without host_spaces.custom_host must fail the v19 probe"
-        );
-        ensure_host_schema(&mut connection).await.unwrap();
-        assert!(
-            host_v19_schema_present(&mut connection).await.unwrap(),
-            "the in-place upgrade restores host_spaces.custom_host"
-        );
-        drop(connection);
-        admin.close().await;
-        pool.close().await;
-        drop_test_schema(&url, &schema).await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn postgres_v15_probe_requires_the_compute_pool_contract() {
-        let Some(url) = test_database_url() else {
-            return;
-        };
-        let (pool, schema) = test_pool(&url).await.unwrap();
-        let admin = test_admin_pool(&url, &schema).await.unwrap();
-        sqlx::query("ALTER TABLE host_spaces DROP COLUMN compute_pool")
-            .execute(&admin)
-            .await
-            .unwrap();
-        let mut connection = admin.acquire().await.unwrap();
-        assert!(
-            !host_v15_schema_present(&mut connection).await.unwrap(),
-            "a Host without the compute pool column must fail the v15 probe"
-        );
-        drop(connection);
-        let mut connection = admin.acquire().await.unwrap();
-        ensure_host_schema(&mut connection).await.unwrap();
-        assert!(
-            host_v15_schema_present(&mut connection).await.unwrap(),
-            "the in-place upgrade restores the compute pool column the probe requires"
-        );
-        sqlx::query("ALTER TABLE host_spaces ALTER COLUMN compute_pool DROP DEFAULT")
-            .execute(&mut *connection)
-            .await
-            .unwrap();
-        assert!(
-            !host_v15_schema_present(&mut connection).await.unwrap(),
-            "a compute pool column without DEFAULT 'default' must fail the v15 probe"
-        );
-        ensure_host_schema(&mut connection).await.unwrap();
-        assert!(
-            host_v15_schema_present(&mut connection).await.unwrap(),
-            "the in-place upgrade restores the compute pool default"
-        );
-        sqlx::query("ALTER TABLE host_spaces ALTER COLUMN compute_pool DROP NOT NULL")
-            .execute(&mut *connection)
-            .await
-            .unwrap();
-        assert!(
-            !host_v15_schema_present(&mut connection).await.unwrap(),
-            "a nullable compute pool column must fail the v15 probe"
-        );
-        ensure_host_schema(&mut connection).await.unwrap();
-        assert!(
-            host_v15_schema_present(&mut connection).await.unwrap(),
-            "the in-place upgrade restores the compute pool NOT NULL contract"
-        );
-        drop(connection);
-        admin.close().await;
-        pool.close().await;
-        drop_test_schema(&url, &schema).await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn postgres_v16_probe_requires_both_plugin_tables() {
-        let Some(url) = test_database_url() else {
-            return;
-        };
-        let (pool, schema) = test_pool(&url).await.unwrap();
-        let admin = test_admin_pool(&url, &schema).await.unwrap();
-        let mut connection = admin.acquire().await.unwrap();
-        assert!(
-            host_v16_schema_present(&mut connection).await.unwrap(),
-            "a fresh Host baseline must have both schema 16 plugin tables"
-        );
-        for table in ["host_plugin_settings", "host_mcp_oauth_clients"] {
-            sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE {table}")))
+        for (label, statement) in [
+            (
+                "host_spaces_custom_host",
+                "DROP INDEX host_spaces_custom_host",
+            ),
+            (
+                "host_spaces.custom_host",
+                "ALTER TABLE host_spaces DROP COLUMN custom_host",
+            ),
+        ] {
+            sqlx::query(sqlx::AssertSqlSafe(statement))
                 .execute(&mut *connection)
                 .await
                 .unwrap();
             assert!(
-                !host_v16_schema_present(&mut connection).await.unwrap(),
-                "a Host without {table} must fail the v16 probe"
+                !host_v19_schema_present(&mut connection).await.unwrap(),
+                "a Host without {label} must fail the v19 probe"
             );
             ensure_host_schema(&mut connection).await.unwrap();
             assert!(
-                host_v16_schema_present(&mut connection).await.unwrap(),
-                "the in-place upgrade restores {table} the probe requires"
+                host_v19_schema_present(&mut connection).await.unwrap(),
+                "ensure_host_schema restores {label}"
             );
         }
-        sqlx::query(
-            "ALTER TABLE host_mcp_oauth_clients DROP CONSTRAINT host_mcp_oauth_clients_url_key",
-        )
-        .execute(&mut *connection)
-        .await
-        .unwrap();
-        assert!(
-            !host_v16_schema_present(&mut connection).await.unwrap(),
-            "a Host without the unique OAuth client URL must fail the v16 probe"
-        );
-        sqlx::query("ALTER TABLE host_plugin_settings DROP COLUMN oauth_clients_configured")
-            .execute(&mut *connection)
-            .await
-            .unwrap();
-        assert!(
-            !host_v16_schema_present(&mut connection).await.unwrap(),
-            "a Host without a schema 16 column must fail the v16 probe"
-        );
-        drop(connection);
-        admin.close().await;
-        pool.close().await;
-        drop_test_schema(&url, &schema).await.unwrap();
-    }
 
-    #[tokio::test]
-    async fn postgres_v17_probe_requires_both_landing_columns() {
-        let Some(url) = test_database_url() else {
-            return;
-        };
-        let (pool, schema) = test_pool(&url).await.unwrap();
-        let admin = test_admin_pool(&url, &schema).await.unwrap();
-        initialize(&admin).await.unwrap();
-        let mut connection = admin.acquire().await.unwrap();
-        assert!(
-            host_v17_schema_present(&mut connection).await.unwrap(),
-            "a fresh Host baseline must have the schema 17 landing columns"
-        );
-        for column in ["landing_kind", "landing_id"] {
-            sqlx::query(sqlx::AssertSqlSafe(format!(
-                "ALTER TABLE space_invitations DROP COLUMN {column}"
-            )))
-            .execute(&mut *connection)
-            .await
-            .unwrap();
-            assert!(
-                !host_v17_schema_present(&mut connection).await.unwrap(),
-                "a Host without {column} must fail the v17 probe"
-            );
-            ensure_host_schema(&mut connection).await.unwrap();
-            assert!(
-                host_v17_schema_present(&mut connection).await.unwrap(),
-                "the in-place upgrade restores {column} the probe requires"
-            );
-        }
-        sqlx::query(
-            "ALTER TABLE space_invitations ALTER COLUMN landing_kind TYPE BIGINT USING NULL",
-        )
-        .execute(&mut *connection)
-        .await
-        .unwrap();
-        assert!(
-            !host_v17_schema_present(&mut connection).await.unwrap(),
-            "a non-text landing column must fail the v17 probe"
-        );
         drop(connection);
         admin.close().await;
         pool.close().await;

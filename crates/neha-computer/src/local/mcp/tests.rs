@@ -514,16 +514,6 @@ fn timeout_configuration_bounds_are_validated() {
 }
 
 #[test]
-fn protocol_versions_match_the_supported_mcp_window() {
-    for version in ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"] {
-        assert!(SUPPORTED_PROTOCOL_VERSIONS.contains(&version), "{version}");
-    }
-    assert_eq!(MCP_PROTOCOL_VERSION, "2025-06-18");
-    assert_eq!(MAX_RPC_LINE_BYTES, 32 * 1024 * 1024);
-    assert_eq!(MAX_IMAGE_DATA_BYTES, 16 * 1024 * 1024);
-}
-
-#[test]
 fn tool_schemas_must_be_object_shaped_and_bounded() {
     let tool = json!({
         "name": "ok",

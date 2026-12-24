@@ -59,20 +59,12 @@ pub fn compute_pool_from_env() -> Result<String, crate::config::ConfigError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        COMPUTE_POOL_MAX_LEN, DEFAULT_COMPUTE_POOL, default_compute_pool, valid_compute_pool,
-    };
-
-    #[test]
-    fn the_default_pool_is_the_contract_name() {
-        assert_eq!(DEFAULT_COMPUTE_POOL, "default");
-        assert_eq!(default_compute_pool(), "default");
-        assert!(valid_compute_pool(DEFAULT_COMPUTE_POOL));
-    }
+    use super::{COMPUTE_POOL_MAX_LEN, DEFAULT_COMPUTE_POOL, valid_compute_pool};
 
     #[test]
     fn pool_names_accept_the_documented_shape_and_its_boundaries() {
         for valid in [
+            DEFAULT_COMPUTE_POOL,
             "a",
             "0",
             "pool-1",

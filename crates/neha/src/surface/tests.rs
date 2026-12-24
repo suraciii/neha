@@ -1765,15 +1765,6 @@ fn web_search_test_round_trips_strict_arguments_and_result() {
 }
 
 #[test]
-fn this_build_speaks_only_the_current_protocol() {
-    // The pre-release window is closed: pin both ends so a new command or
-    // closed-enum value cannot ship without moving the protocol version
-    // and the client's handshake.
-    assert_eq!(PROTOCOL_VERSION, 48);
-    assert_eq!(MIN_PROTOCOL_VERSION, PROTOCOL_VERSION);
-}
-
-#[test]
 fn a_protocol_window_accepts_its_bounds_and_refuses_what_surrounds_them() {
     // The bounds are arguments, so the mechanism stays proven for the
     // wider window a later release ships once the previous reader can

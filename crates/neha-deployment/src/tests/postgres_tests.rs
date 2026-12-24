@@ -677,7 +677,7 @@ async fn control_pool_survives_a_full_business_pool() {
 }
 
 #[tokio::test]
-async fn postgres_host_v14_baseline_requires_expand_and_preserves_rows() {
+async fn postgres_host_supported_baselines_expand_without_advancing_and_preserve_rows() {
     let Some(url) = neha_record_sql::postgres::test_database_url() else {
         return;
     };
@@ -728,6 +728,96 @@ async fn postgres_host_v14_baseline_requires_expand_and_preserves_rows() {
     .execute(&admin)
     .await
     .unwrap();
+
+    // 1. N-1 baseline (missing v17/v18/v19 objects) requires expand and keeps H-1.
+    drop_v17_host_columns(&admin).await;
+    drop_v18_host_columns(&admin).await;
+    drop_v19_host_columns(&admin).await;
+    sqlx::query("UPDATE host_schema SET version = $1, min_reader_version = $1")
+        .bind(HOST_SCHEMA_VERSION - 1)
+        .execute(&admin)
+        .await
+        .unwrap();
+    let mut connection = admin.acquire().await.unwrap();
+    assert!(host_v16_schema_present(&mut connection).await.unwrap());
+    assert!(!host_v17_schema_present(&mut connection).await.unwrap());
+    assert!(!host_v18_schema_present(&mut connection).await.unwrap());
+    assert!(!host_v19_schema_present(&mut connection).await.unwrap());
+    drop(connection);
+    let error = initialize(&admin).await.unwrap_err();
+    assert!(
+        error.to_string().contains("run migrate-schema --expand"),
+        "{error}"
+    );
+    let error = verify_schema_versions(&pool).await.unwrap_err();
+    assert!(
+        error.to_string().contains("run migrate-schema --expand"),
+        "{error}"
+    );
+    let mut connection = admin.acquire().await.unwrap();
+    crate::postgres::migrate_schema::expand(&mut connection)
+        .await
+        .unwrap();
+    assert!(host_v17_schema_present(&mut connection).await.unwrap());
+    assert!(host_v18_schema_present(&mut connection).await.unwrap());
+    assert!(host_v19_schema_present(&mut connection).await.unwrap());
+    let expanded: (i64, i64) =
+        sqlx::query_as("SELECT version, min_reader_version FROM host_schema")
+            .fetch_one(&mut *connection)
+            .await
+            .unwrap();
+    assert_eq!(expanded, (HOST_SCHEMA_VERSION - 1, HOST_SCHEMA_VERSION - 1));
+    drop(connection);
+    verify_schema_versions(&pool).await.unwrap();
+    initialize(&admin).await.unwrap();
+    let retained: (i64, i64) =
+        sqlx::query_as("SELECT version, min_reader_version FROM host_schema")
+            .fetch_one(&admin)
+            .await
+            .unwrap();
+    assert_eq!(retained, (HOST_SCHEMA_VERSION - 1, HOST_SCHEMA_VERSION - 1));
+
+    // 2. Oldest-supported baseline (H-2 with v15 present, missing v16..v19).
+    drop_v16_host_tables(&admin).await;
+    drop_v17_host_columns(&admin).await;
+    drop_v18_host_columns(&admin).await;
+    drop_v19_host_columns(&admin).await;
+    sqlx::query("UPDATE host_schema SET version = $1, min_reader_version = $1")
+        .bind(HOST_SCHEMA_VERSION - 2)
+        .execute(&admin)
+        .await
+        .unwrap();
+    let mut connection = admin.acquire().await.unwrap();
+    assert!(host_v15_schema_present(&mut connection).await.unwrap());
+    assert!(!host_v16_schema_present(&mut connection).await.unwrap());
+    assert!(!host_v17_schema_present(&mut connection).await.unwrap());
+    assert!(!host_v18_schema_present(&mut connection).await.unwrap());
+    assert!(!host_v19_schema_present(&mut connection).await.unwrap());
+    drop(connection);
+    assert!(initialize(&admin).await.is_err());
+    assert!(verify_schema_versions(&pool).await.is_err());
+
+    let mut connection = admin.acquire().await.unwrap();
+    crate::postgres::migrate_schema::expand(&mut connection)
+        .await
+        .unwrap();
+    assert!(host_v16_schema_present(&mut connection).await.unwrap());
+    assert!(host_v17_schema_present(&mut connection).await.unwrap());
+    assert!(host_v18_schema_present(&mut connection).await.unwrap());
+    assert!(host_v19_schema_present(&mut connection).await.unwrap());
+    drop(connection);
+    grant_v16_host_tables_to_runtime(&admin, &schema).await;
+    verify_schema_versions(&pool).await.unwrap();
+    initialize(&admin).await.unwrap();
+    let retained: (i64, i64) =
+        sqlx::query_as("SELECT version, min_reader_version FROM host_schema")
+            .fetch_one(&admin)
+            .await
+            .unwrap();
+    assert_eq!(retained, (HOST_SCHEMA_VERSION - 2, HOST_SCHEMA_VERSION - 2));
+
+    // 3. Full v14-shape baseline (missing v15..v19) expands idempotently and
+    //    preserves seeded accounts, sessions, and invitations across restarts.
     sqlx::query("ALTER TABLE host_spaces DROP COLUMN IF EXISTS compute_pool")
         .execute(&admin)
         .await
@@ -841,123 +931,6 @@ async fn postgres_host_v14_baseline_requires_expand_and_preserves_rows() {
         .await
         .unwrap();
     drop(host);
-    admin.close().await;
-    pool.close().await;
-    neha_record_sql::postgres::drop_test_schema(&url, &schema)
-        .await
-        .unwrap();
-}
-
-#[tokio::test]
-async fn postgres_host_oldest_supported_expands_all_additive_objects_without_advancing() {
-    let Some(url) = neha_record_sql::postgres::test_database_url() else {
-        return;
-    };
-    let (pool, schema) = test_pool(&url).await.unwrap();
-    let admin = test_admin_pool(&url, &schema).await.unwrap();
-    drop_v16_host_tables(&admin).await;
-    drop_v17_host_columns(&admin).await;
-    drop_v18_host_columns(&admin).await;
-    drop_v19_host_columns(&admin).await;
-    sqlx::query("UPDATE host_schema SET version = $1, min_reader_version = $1")
-        .bind(HOST_SCHEMA_VERSION - 2)
-        .execute(&admin)
-        .await
-        .unwrap();
-    let mut connection = admin.acquire().await.unwrap();
-    assert!(host_v15_schema_present(&mut connection).await.unwrap());
-    assert!(!host_v16_schema_present(&mut connection).await.unwrap());
-    assert!(!host_v17_schema_present(&mut connection).await.unwrap());
-    assert!(!host_v18_schema_present(&mut connection).await.unwrap());
-    assert!(!host_v19_schema_present(&mut connection).await.unwrap());
-    drop(connection);
-    assert!(initialize(&admin).await.is_err());
-    assert!(verify_schema_versions(&pool).await.is_err());
-
-    let mut connection = admin.acquire().await.unwrap();
-    crate::postgres::migrate_schema::expand(&mut connection)
-        .await
-        .unwrap();
-    assert!(host_v16_schema_present(&mut connection).await.unwrap());
-    assert!(host_v17_schema_present(&mut connection).await.unwrap());
-    assert!(host_v18_schema_present(&mut connection).await.unwrap());
-    assert!(host_v19_schema_present(&mut connection).await.unwrap());
-    drop(connection);
-    grant_v16_host_tables_to_runtime(&admin, &schema).await;
-    verify_schema_versions(&pool).await.unwrap();
-    initialize(&admin).await.unwrap();
-    let versions: (i64, i64) =
-        sqlx::query_as("SELECT version, min_reader_version FROM host_schema")
-            .fetch_one(&admin)
-            .await
-            .unwrap();
-    assert_eq!(versions, (HOST_SCHEMA_VERSION - 2, HOST_SCHEMA_VERSION - 2));
-    let host = neha_host::HostStore::open_postgres((*pool).clone())
-        .await
-        .unwrap();
-    assert_eq!(host.schema_version(), HOST_SCHEMA_VERSION - 2);
-    drop(host);
-    admin.close().await;
-    pool.close().await;
-    neha_record_sql::postgres::drop_test_schema(&url, &schema)
-        .await
-        .unwrap();
-}
-
-#[tokio::test]
-async fn postgres_host_n_minus_one_expands_web_search_without_advancing() {
-    let Some(url) = neha_record_sql::postgres::test_database_url() else {
-        return;
-    };
-    let (pool, schema) = test_pool(&url).await.unwrap();
-    let admin = test_admin_pool(&url, &schema).await.unwrap();
-    drop_v17_host_columns(&admin).await;
-    drop_v18_host_columns(&admin).await;
-    drop_v19_host_columns(&admin).await;
-    sqlx::query("UPDATE host_schema SET version = $1, min_reader_version = $1")
-        .bind(HOST_SCHEMA_VERSION - 1)
-        .execute(&admin)
-        .await
-        .unwrap();
-    let mut connection = admin.acquire().await.unwrap();
-    assert!(host_v16_schema_present(&mut connection).await.unwrap());
-    assert!(!host_v17_schema_present(&mut connection).await.unwrap());
-    assert!(!host_v18_schema_present(&mut connection).await.unwrap());
-    assert!(!host_v19_schema_present(&mut connection).await.unwrap());
-    drop(connection);
-    let error = initialize(&admin).await.unwrap_err();
-    assert!(
-        error.to_string().contains("run migrate-schema --expand"),
-        "{error}"
-    );
-    let error = verify_schema_versions(&pool).await.unwrap_err();
-    assert!(
-        error.to_string().contains("run migrate-schema --expand"),
-        "{error}"
-    );
-
-    let mut connection = admin.acquire().await.unwrap();
-    crate::postgres::migrate_schema::expand(&mut connection)
-        .await
-        .unwrap();
-    assert!(host_v17_schema_present(&mut connection).await.unwrap());
-    assert!(host_v18_schema_present(&mut connection).await.unwrap());
-    assert!(host_v19_schema_present(&mut connection).await.unwrap());
-    let expanded: (i64, i64) =
-        sqlx::query_as("SELECT version, min_reader_version FROM host_schema")
-            .fetch_one(&mut *connection)
-            .await
-            .unwrap();
-    assert_eq!(expanded, (HOST_SCHEMA_VERSION - 1, HOST_SCHEMA_VERSION - 1));
-    drop(connection);
-    verify_schema_versions(&pool).await.unwrap();
-    initialize(&admin).await.unwrap();
-    let retained: (i64, i64) =
-        sqlx::query_as("SELECT version, min_reader_version FROM host_schema")
-            .fetch_one(&admin)
-            .await
-            .unwrap();
-    assert_eq!(retained, (HOST_SCHEMA_VERSION - 1, HOST_SCHEMA_VERSION - 1));
     admin.close().await;
     pool.close().await;
     neha_record_sql::postgres::drop_test_schema(&url, &schema)

@@ -12,11 +12,11 @@ use neha_record_sql::postgres::schema::{
     OLDEST_MIGRATABLE_SPACE_VERSION, OLDEST_SUPPORTED_SPACE_VERSION, RETIRED_SPACE_TABLES,
     acquire_schema_session_lock, baseline_space_catalog_present, clean_space_indexes_valid,
     column_exists, configured_runtime_role, ensure_concurrent_space_indexes, event_guard_finalized,
-    expand_space_in_tx, finalize_event_delete_guard, preserve_finalized_event_delete_guard,
-    quote_pg_identifier, release_schema_session_lock, space_tables_present, table_exists,
-    v63_schema_present, v64_schema_present, v65_schema_present, v66_schema_present,
-    v67_schema_present, v68_schema_present, v69_schema_present, v70_schema_present,
-    v71_schema_present,
+    expand_space_in_tx_for, finalize_event_delete_guard_for,
+    preserve_finalized_event_delete_guard_for, quote_pg_identifier, release_schema_session_lock,
+    space_tables_present, table_exists, v63_schema_present, v64_schema_present, v65_schema_present,
+    v66_schema_present, v67_schema_present, v68_schema_present, v69_schema_present,
+    v70_schema_present, v71_schema_present, validate_runtime_role,
 };
 use neha_record_sql::schema::{SCHEMA_VERSION, SchemaError, schema_build_label};
 use sqlx::Connection as _;
@@ -221,10 +221,19 @@ pub(crate) async fn run_migrate_schema_on_connection(
     connection: &mut PgConnection,
     phase: SchemaMigration,
 ) -> Result<SchemaMigrationReport, PostgresError> {
+    let role = configured_runtime_role()?;
+    run_migrate_schema_on_connection_with_role(connection, phase, role.as_deref()).await
+}
+
+pub(crate) async fn run_migrate_schema_on_connection_with_role(
+    connection: &mut PgConnection,
+    phase: SchemaMigration,
+    runtime_role: Option<&str>,
+) -> Result<SchemaMigrationReport, PostgresError> {
     let initialized = table_exists(connection, "neha_schema").await?
         && table_exists(connection, "host_schema").await?;
     if !initialized {
-        super::schema::initialize_connection(connection).await?;
+        super::schema::initialize_connection_with_role(connection, runtime_role).await?;
     }
     // Keep the legacy 1-arg advisory lock on `public` (and 2-arg on non-public
     // schemas) using session-level `pg_advisory_lock(734_220_002)` so mixed
@@ -233,11 +242,15 @@ pub(crate) async fn run_migrate_schema_on_connection(
     // autocommit CONCURRENTLY index phase.
     let lock = acquire_schema_session_lock(connection, CONCURRENT_INDEX_SESSION_LOCK_KEY).await?;
     let outcome = match phase {
-        SchemaMigration::Offline => run_offline_locked(connection).await,
+        SchemaMigration::Offline => run_offline_locked_with_role(connection, runtime_role).await,
         SchemaMigration::Expand | SchemaMigration::Contract => {
             async {
-                let report =
-                    run_tx_with_deadlock_retry(connection, |tx| Box::pin(apply(tx, phase))).await?;
+                let role = runtime_role.map(str::to_owned);
+                let report = run_tx_with_deadlock_retry(connection, |tx| {
+                    let role = role.clone();
+                    Box::pin(async move { apply_with_role(tx, phase, role.as_deref()).await })
+                })
+                .await?;
                 if phase == SchemaMigration::Expand {
                     ensure_concurrent_space_indexes(connection).await?;
                 }
@@ -254,25 +267,34 @@ pub(crate) async fn run_migrate_schema_on_connection(
     }
 }
 
-async fn run_offline_locked(
+async fn run_offline_locked_with_role(
     connection: &mut PgConnection,
+    runtime_role: Option<&str>,
 ) -> Result<SchemaMigrationReport, PostgresError> {
-    if configured_runtime_role()?.is_none() {
+    let Some(role) = validate_runtime_role(runtime_role)? else {
         return Err(PostgresError::Config(
             "offline migration requires NEHA_PG_RUNTIME_ROLE so the runtime role's grants and event-delete guard can be finalized; set it and rerun migrate-schema --offline"
                 .to_owned(),
         ));
-    }
+    };
     // Phase 1: idempotent additive DDL & role grants without advancing
     // `neha_schema`/`host_schema` versions, so an interrupted index build
     // retries safely without skipping pre-contract backfills.
-    run_tx_with_deadlock_retry(connection, |tx| Box::pin(apply_offline_expand(tx))).await?;
+    run_tx_with_deadlock_retry(connection, |tx| {
+        let role = role.clone();
+        Box::pin(async move { apply_offline_expand_with_role(tx, Some(role.as_str())).await })
+    })
+    .await?;
     // Phase 2: build/repair every clean and trigram index outside transactions.
     ensure_concurrent_space_indexes(connection).await?;
     // Phase 3: verify zero active nodes, verify all objects/indexes, run
     // version-gated backfills, drop retired tables, advance versions, and lock
     // down the event-delete guard.
-    run_tx_with_deadlock_retry(connection, |tx| Box::pin(apply_offline_contract(tx))).await
+    run_tx_with_deadlock_retry(connection, |tx| {
+        let role = role.clone();
+        Box::pin(async move { apply_offline_contract_with_role(tx, Some(role.as_str())).await })
+    })
+    .await
 }
 
 async fn host_baseline_tables_present(
@@ -344,7 +366,10 @@ async fn ensure_offline_preconditions(
     Ok((space_version, space_min, host_version, host_min))
 }
 
-async fn apply_offline_expand(connection: &mut PgConnection) -> Result<(), PostgresError> {
+async fn apply_offline_expand_with_role(
+    connection: &mut PgConnection,
+    runtime_role: Option<&str>,
+) -> Result<(), PostgresError> {
     ensure_offline_preconditions(connection).await?;
     if !host_baseline_tables_present(connection).await? {
         return Err(PostgresError::Config(
@@ -352,13 +377,14 @@ async fn apply_offline_expand(connection: &mut PgConnection) -> Result<(), Postg
                 .to_owned(),
         ));
     }
-    expand(connection).await?;
-    preserve_finalized_event_delete_guard(connection).await?;
+    expand_with_role(connection, runtime_role).await?;
+    preserve_finalized_event_delete_guard_for(connection, runtime_role).await?;
     Ok(())
 }
 
-async fn apply_offline_contract(
+async fn apply_offline_contract_with_role(
     connection: &mut PgConnection,
+    runtime_role: Option<&str>,
 ) -> Result<SchemaMigrationReport, PostgresError> {
     let (space_version, space_min, _host_version, _host_min) =
         ensure_offline_preconditions(connection).await?;
@@ -373,7 +399,7 @@ async fn apply_offline_contract(
     drop_retired_space_tables(connection).await?;
     write_versions(connection, SCHEMA_VERSION, HOST_SCHEMA_VERSION).await?;
     let updated_spaces = align_space_meta(connection, SCHEMA_VERSION).await?;
-    finalize_event_delete_guard(connection, true).await?;
+    finalize_event_delete_guard_for(connection, true, runtime_role).await?;
     Ok(SchemaMigrationReport {
         phase: "offline",
         space_version: SCHEMA_VERSION,
@@ -385,9 +411,10 @@ async fn apply_offline_contract(
     })
 }
 
-async fn apply(
+async fn apply_with_role(
     connection: &mut PgConnection,
     phase: SchemaMigration,
+    runtime_role: Option<&str>,
 ) -> Result<SchemaMigrationReport, PostgresError> {
     let (space_version, space_min) = read_version(connection, "neha_schema").await?;
     let (host_version, host_min) = read_version(connection, "host_schema").await?;
@@ -458,15 +485,15 @@ async fn apply(
                         .to_owned(),
                 )
             })?;
-            expand(connection).await?;
+            expand_with_role(connection, runtime_role).await?;
             // A repeated expand must not reopen the direct event grant once
             // contract marked the record finalized. An unmarked shared 39
             // baseline still belongs to the N-1 binary and keeps the grant.
-            preserve_finalized_event_delete_guard(connection).await?;
+            preserve_finalized_event_delete_guard_for(connection, runtime_role).await?;
             (space_minimum, host_minimum, 0, 0)
         }
         SchemaMigration::Contract => {
-            if configured_runtime_role()?.is_none() {
+            if validate_runtime_role(runtime_role)?.is_none() {
                 return Err(PostgresError::Config(
                     "contract requires NEHA_PG_RUNTIME_ROLE so the runtime role's direct UPDATE/DELETE on events can be revoked; set it and rerun contract"
                         .to_owned(),
@@ -515,7 +542,7 @@ async fn apply(
                     };
                     drop_retired_space_tables(connection).await?;
                     let updated_spaces = align_space_meta(connection, SCHEMA_VERSION).await?;
-                    finalize_event_delete_guard(connection, true).await?;
+                    finalize_event_delete_guard_for(connection, true, runtime_role).await?;
                     (
                         SCHEMA_VERSION,
                         HOST_SCHEMA_VERSION,
@@ -558,7 +585,7 @@ async fn apply(
                     let updated_spaces = align_space_meta(connection, SCHEMA_VERSION).await?;
                     // The N-1 Pods are gone, so the direct event-delete grant
                     // that kept them compatible may now be revoked.
-                    finalize_event_delete_guard(connection, true).await?;
+                    finalize_event_delete_guard_for(connection, true, runtime_role).await?;
                     (SCHEMA_VERSION, HOST_SCHEMA_VERSION, updated_spaces, 0)
                 }
             }
@@ -664,7 +691,16 @@ async fn reconcile_workspace_dir_reservations(
     Ok(())
 }
 
+#[cfg(test)]
 pub(crate) async fn expand(connection: &mut PgConnection) -> Result<(), PostgresError> {
+    let role = configured_runtime_role()?;
+    expand_with_role(connection, role.as_deref()).await
+}
+
+async fn expand_with_role(
+    connection: &mut PgConnection,
+    runtime_role: Option<&str>,
+) -> Result<(), PostgresError> {
     if !space_tables_present(connection).await?
         || !baseline_space_catalog_present(connection).await?
     {
@@ -675,7 +711,7 @@ pub(crate) async fn expand(connection: &mut PgConnection) -> Result<(), Postgres
     }
     ensure_host_cluster_schema(connection).await?;
     ensure_host_schema(connection).await?;
-    expand_space_in_tx(connection).await?;
+    expand_space_in_tx_for(connection, runtime_role).await?;
     reconcile_workspace_dir_reservations(connection).await?;
     grant_gateway_host_role(connection).await?;
     Ok(())
@@ -915,8 +951,6 @@ async fn read_version(
 
 #[cfg(test)]
 mod tests {
-    use std::process::Command;
-
     use neha_record_sql::postgres::schema::{
         OLDEST_SUPPORTED_SPACE_VERSION, RETIRED_SPACE_TABLES, SPACE_TABLES,
     };
@@ -929,12 +963,26 @@ mod tests {
     use sqlx::Connection as _;
 
     use super::{
-        ContractState, SchemaMigration, apply, contract_state, is_pg_deadlock, read_version,
+        ContractState, SchemaMigration, SchemaMigrationReport, contract_state, is_pg_deadlock,
+        read_version,
     };
-    use crate::postgres::{
-        initialize, test_admin_pool, test_database_url, test_pool, verify_schema_versions,
-    };
+    use crate::postgres::{test_admin_pool, test_database_url, test_pool, verify_schema_versions};
     use neha_host::HOST_SCHEMA_VERSION;
+
+    async fn apply(
+        connection: &mut sqlx::PgConnection,
+        phase: SchemaMigration,
+    ) -> Result<SchemaMigrationReport, PostgresError> {
+        super::apply_with_role(connection, phase, Some("neha_runtime")).await
+    }
+
+    async fn run_migrate_schema(
+        connection: &mut sqlx::PgConnection,
+        phase: SchemaMigration,
+    ) -> Result<SchemaMigrationReport, PostgresError> {
+        super::run_migrate_schema_on_connection_with_role(connection, phase, Some("neha_runtime"))
+            .await
+    }
 
     const PRE_V54_RETIRED_TABLES: [&str; 10] = [
         "space_snapshots",
@@ -1185,12 +1233,77 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn postgres_expand_refuses_host_ten() {
+    async fn postgres_expand_and_contract_refuse_unsupported_host_and_space_baselines() {
         let Some(url) = test_database_url() else {
             return;
         };
         let (runtime, schema) = test_pool(&url).await.unwrap();
         let admin = test_admin_pool(&url, &schema).await.unwrap();
+
+        // 1. An un-contracted Space 51/51 cluster must be refused by both
+        //    `--expand` and `--contract`.
+        {
+            let mut conn = admin.acquire().await.unwrap();
+            sqlx::query("UPDATE neha_schema SET version = 51, min_reader_version = 51")
+                .execute(&mut *conn)
+                .await
+                .unwrap();
+            let expand_err = run_migrate_schema(&mut conn, SchemaMigration::Expand)
+                .await
+                .unwrap_err();
+            assert!(
+                expand_err.to_string().contains(&format!(
+                    "Space {OLDEST_SUPPORTED_SPACE_VERSION} through {SCHEMA_VERSION}"
+                )),
+                "expected v51 expand refusal: {expand_err}"
+            );
+            let contract_err = run_migrate_schema(&mut conn, SchemaMigration::Contract)
+                .await
+                .unwrap_err();
+            assert!(
+                contract_err.to_string().contains(&format!(
+                    "Space {OLDEST_SUPPORTED_SPACE_VERSION} through {SCHEMA_VERSION}"
+                )),
+                "expected v51 contract refusal: {contract_err}"
+            );
+            sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
+                .bind(SCHEMA_VERSION)
+                .execute(&mut *conn)
+                .await
+                .unwrap();
+        }
+
+        // 2. Host H-2 without required schema 15/16 baseline objects is refused.
+        {
+            let mut transaction = admin.begin().await.unwrap();
+            for statement in [
+                "ALTER TABLE host_spaces DROP COLUMN IF EXISTS compute_pool",
+                "DROP TABLE IF EXISTS host_plugin_settings",
+                "DROP TABLE IF EXISTS host_mcp_oauth_clients",
+            ] {
+                sqlx::query(sqlx::AssertSqlSafe(statement))
+                    .execute(&mut *transaction)
+                    .await
+                    .unwrap();
+            }
+            sqlx::query("UPDATE host_schema SET version = $1, min_reader_version = $1")
+                .bind(HOST_SCHEMA_VERSION - 2)
+                .execute(&mut *transaction)
+                .await
+                .unwrap();
+            let refused = apply(&mut transaction, SchemaMigration::Expand)
+                .await
+                .unwrap_err();
+            assert!(
+                refused
+                    .to_string()
+                    .contains(&format!("upgrade through Host {}", HOST_SCHEMA_VERSION - 1)),
+                "{refused}"
+            );
+            transaction.rollback().await.unwrap();
+        }
+
+        // 3. Host 10 is refused by both startup version verification and expand.
         for statement in [
             "UPDATE host_schema SET version = 10, min_reader_version = 10",
             "ALTER TABLE host_sessions DROP COLUMN passkey_id",
@@ -1232,78 +1345,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn postgres_expand_refuses_host_fourteen_without_host_fifteen_objects() {
-        let Some(url) = test_database_url() else {
-            return;
-        };
-        let (runtime, schema) = test_pool(&url).await.unwrap();
-        let admin = test_admin_pool(&url, &schema).await.unwrap();
-        for statement in [
-            "ALTER TABLE host_spaces DROP COLUMN IF EXISTS compute_pool",
-            "DROP TABLE IF EXISTS host_plugin_settings",
-            "DROP TABLE IF EXISTS host_mcp_oauth_clients",
-        ] {
-            sqlx::query(sqlx::AssertSqlSafe(statement))
-                .execute(&admin)
-                .await
-                .unwrap();
-        }
-        sqlx::query("UPDATE host_schema SET version = $1, min_reader_version = $1")
-            .bind(HOST_SCHEMA_VERSION - 2)
-            .execute(&admin)
-            .await
-            .unwrap();
-
-        let mut transaction = admin.begin().await.unwrap();
-        let refused = apply(&mut transaction, SchemaMigration::Expand)
-            .await
-            .unwrap_err();
-        assert!(
-            refused
-                .to_string()
-                .contains(&format!("upgrade through Host {}", HOST_SCHEMA_VERSION - 1)),
-            "{refused}"
-        );
-        transaction.rollback().await.unwrap();
-        admin.close().await;
-        runtime.close().await;
-        drop_test_schema(&url, &schema).await.unwrap();
-    }
-
-    #[tokio::test]
     async fn postgres_v39_expand_and_contract_drop_retired_tables_and_advance_versions() {
-        let Some(url) = test_database_url() else {
+        let Some(base_url) = test_database_url() else {
             eprintln!("skipping PostgreSQL schema rollout: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
-        const CHILD_ENV: &str = "NEHA_TEST_SCHEMA_ROLLOUT_CHILD";
-        if std::env::var_os(CHILD_ENV).is_none() {
-            // Process-local environment avoids racing the other PostgreSQL
-            // tests while exercising the configured runtime-role grant, and an
-            // isolated database eliminates cross-test VirtualXactLock waits.
-            let isolated = crate::postgres::IsolatedTestDatabase::create(&url)
-                .await
-                .unwrap();
-            let output = Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "postgres_v39_expand_and_contract_drop_retired_tables_and_advance_versions",
-                    "--nocapture",
-                ])
-                .env(CHILD_ENV, "1")
-                .env("NEHA_TEST_DATABASE_URL", isolated.url())
-                .env("NEHA_PG_RUNTIME_ROLE", "neha_runtime")
-                .env_remove("NEHA_PG_GATEWAY_ROLE")
-                .output()
-                .unwrap();
-            isolated.drop_database().await.unwrap();
-            assert!(
-                output.status.success(),
-                "schema rollout child failed:\n{}\n{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            );
-            return;
-        }
+        // An isolated database eliminates cross-test VirtualXactLock waits
+        // during `CREATE INDEX CONCURRENTLY`.
+        let isolated = crate::postgres::IsolatedTestDatabase::create(&base_url)
+            .await
+            .unwrap();
+        let url = isolated.url().to_owned();
         let (runtime, schema) = test_pool(&url).await.unwrap();
         let admin = test_admin_pool(&url, &schema).await.unwrap();
         let mut connection = admin.acquire().await.unwrap();
@@ -1354,7 +1406,9 @@ mod tests {
             .unwrap();
         transaction.commit().await.unwrap();
 
-        let refused = initialize(&admin).await.unwrap_err();
+        let refused = crate::postgres::schema::initialize_with_role(&admin, Some("neha_runtime"))
+            .await
+            .unwrap_err();
         assert!(
             refused.to_string().contains("run migrate-schema --expand"),
             "{refused}"
@@ -2046,6 +2100,7 @@ mod tests {
         admin.close().await;
         runtime.close().await;
         drop_test_schema(&url, &schema).await.unwrap();
+        isolated.drop_database().await.unwrap();
     }
 
     #[tokio::test]
@@ -2056,29 +2111,6 @@ mod tests {
             );
             return;
         };
-        const CHILD_ENV: &str = "NEHA_TEST_EVENT_DELETE_ROLLOUT_CHILD";
-        if std::env::var_os(CHILD_ENV).is_none() {
-            // The configured runtime role is production owner configuration;
-            // run the rollout in a child so the environment is process-local.
-            let output = Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "postgres_event_delete_guard_defers_revocation_until_contract",
-                    "--nocapture",
-                ])
-                .env(CHILD_ENV, "1")
-                .env("NEHA_TEST_DATABASE_URL", &url)
-                .env("NEHA_PG_RUNTIME_ROLE", "neha_runtime")
-                .env_remove("NEHA_PG_GATEWAY_ROLE")
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "event-delete rollout child failed:\n{}\n{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            );
-            return;
-        }
 
         let (runtime, schema) = test_pool(&url).await.unwrap();
         let admin = test_admin_pool(&url, &schema).await.unwrap();
@@ -2101,7 +2133,9 @@ mod tests {
 
         // New-build startup convergence on the shared 39 baseline must also
         // keep the N-1 direct grant; only the marker may finalize.
-        initialize(&admin).await.unwrap();
+        crate::postgres::schema::initialize_with_role(&admin, Some("neha_runtime"))
+            .await
+            .unwrap();
         let finalized: bool = sqlx::query_scalar("SELECT event_guard_finalized FROM neha_schema")
             .fetch_one(&admin)
             .await
@@ -2313,26 +2347,6 @@ mod tests {
             eprintln!("skipping PostgreSQL v69 rollout test: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
-        const CHILD_ENV: &str = "NEHA_TEST_V69_ROLLOUT_CHILD";
-        if std::env::var_os(CHILD_ENV).is_none() {
-            let output = Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "postgres_v69_expand_installs_v70_v71_and_keeps_exact_totals_until_contract",
-                    "--nocapture",
-                ])
-                .env(CHILD_ENV, "1")
-                .env("NEHA_TEST_DATABASE_URL", &url)
-                .env("NEHA_PG_RUNTIME_ROLE", "neha_runtime")
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "v69 rollout child failed:\n{}\n{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            );
-            return;
-        }
 
         let (runtime, schema) = test_pool(&url).await.unwrap();
         let admin = test_admin_pool(&url, &schema).await.unwrap();
@@ -2442,7 +2456,7 @@ mod tests {
         //    schema 70 reservation table plus the schema 71 conversation
         //    columns. The schema 69 totals stay exactly as written, so an N-2
         //    reader keeps serving the live exact totals.
-        let expanded = super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Expand)
+        let expanded = run_migrate_schema(&mut conn, SchemaMigration::Expand)
             .await
             .unwrap();
         assert_eq!(expanded.space_version, OLDEST_SUPPORTED_SPACE_VERSION);
@@ -2469,10 +2483,9 @@ mod tests {
         //    retired tables. `space_min_reader_version` was already 69, so the
         //    schema 69 backfill is skipped and both sentinel rows survive
         //    byte-for-byte.
-        let contracted =
-            super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Contract)
-                .await
-                .unwrap();
+        let contracted = run_migrate_schema(&mut conn, SchemaMigration::Contract)
+            .await
+            .unwrap();
         assert_eq!(contracted.space_version, SCHEMA_VERSION);
         assert_eq!(contracted.space_min_reader_version, SCHEMA_VERSION);
         for table in RETIRED_SPACE_TABLES {
@@ -2501,7 +2514,7 @@ mod tests {
 
         // 3. A repeated contract on the contracted record and a repeated
         //    expand are both strict no-ops for the exact totals.
-        super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Contract)
+        run_migrate_schema(&mut conn, SchemaMigration::Contract)
             .await
             .unwrap();
         assert_eq!(
@@ -2509,7 +2522,7 @@ mod tests {
             totals_baseline,
             "a repeated contract must not rebuild the exact totals"
         );
-        super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Expand)
+        run_migrate_schema(&mut conn, SchemaMigration::Expand)
             .await
             .unwrap();
         assert_eq!(
@@ -2589,27 +2602,6 @@ mod tests {
             eprintln!("skipping PostgreSQL contract-role test: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
-        const CHILD_ENV: &str = "NEHA_TEST_CONTRACT_NO_ROLE_CHILD";
-        if std::env::var_os(CHILD_ENV).is_none() {
-            let output = Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "postgres_contract_requires_the_runtime_role_before_finalizing",
-                    "--nocapture",
-                ])
-                .env(CHILD_ENV, "1")
-                .env("NEHA_TEST_DATABASE_URL", &url)
-                .env_remove("NEHA_PG_RUNTIME_ROLE")
-                .env_remove("NEHA_PG_GATEWAY_ROLE")
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "contract-role child failed:\n{}\n{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            );
-            return;
-        }
 
         let (runtime, schema) = test_pool(&url).await.unwrap();
         let admin = test_admin_pool(&url, &schema).await.unwrap();
@@ -2639,7 +2631,7 @@ mod tests {
             .unwrap();
 
         let mut transaction = admin.begin().await.unwrap();
-        let refused = apply(&mut transaction, SchemaMigration::Contract)
+        let refused = super::apply_with_role(&mut transaction, SchemaMigration::Contract, None)
             .await
             .unwrap_err();
         transaction.rollback().await.unwrap();
@@ -2694,36 +2686,16 @@ mod tests {
 
     #[tokio::test]
     async fn postgres_migrate_schema_builds_concurrent_indexes_and_recovers_invalid() {
-        let Some(url) = test_database_url() else {
+        let Some(base_url) = test_database_url() else {
             eprintln!(
                 "skipping PostgreSQL concurrent-index migrate-schema test: NEHA_TEST_DATABASE_URL is not set"
             );
             return;
         };
-        const CHILD_ENV: &str = "NEHA_TEST_MIGRATE_CONCURRENT_CHILD";
-        if std::env::var_os(CHILD_ENV).is_none() {
-            let isolated = crate::postgres::IsolatedTestDatabase::create(&url)
-                .await
-                .unwrap();
-            let output = Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "postgres_migrate_schema_builds_concurrent_indexes_and_recovers_invalid",
-                    "--nocapture",
-                ])
-                .env(CHILD_ENV, "1")
-                .env("NEHA_TEST_DATABASE_URL", isolated.url())
-                .env("NEHA_PG_RUNTIME_ROLE", "neha_runtime")
-                .output()
-                .unwrap();
-            isolated.drop_database().await.unwrap();
-            assert!(
-                output.status.success(),
-                "concurrent-index migrate-schema child failed:\n{}\n{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            );
-            return;
-        }
+        let isolated = crate::postgres::IsolatedTestDatabase::create(&base_url)
+            .await
+            .unwrap();
+        let url = isolated.url().to_owned();
         let (runtime, schema) = test_pool(&url).await.unwrap();
         let admin = test_admin_pool(&url, &schema).await.unwrap();
         let space = neha::id::Id::new();
@@ -2783,7 +2755,7 @@ mod tests {
         // 2. Run full Expand on an autocommit connection: recovers INVALID
         // index, builds missing GIN index, and releases session advisory lock.
         let mut conn = admin.acquire().await.unwrap();
-        super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Expand)
+        run_migrate_schema(&mut conn, SchemaMigration::Expand)
             .await
             .unwrap();
         for index in [
@@ -2834,7 +2806,7 @@ mod tests {
 
         // 3. Run full Contract on an autocommit connection and verify the
         // session advisory lock is released cleanly.
-        super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Contract)
+        run_migrate_schema(&mut conn, SchemaMigration::Contract)
             .await
             .unwrap();
         let mut peer = admin.acquire().await.unwrap();
@@ -2862,7 +2834,7 @@ mod tests {
             .execute(&mut *conn)
             .await
             .unwrap();
-        let failed = super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Contract)
+        let failed = run_migrate_schema(&mut conn, SchemaMigration::Contract)
             .await
             .unwrap_err();
         assert!(
@@ -2891,6 +2863,7 @@ mod tests {
         admin.close().await;
         runtime.close().await;
         drop_test_schema(&url, &schema).await.unwrap();
+        isolated.drop_database().await.unwrap();
     }
 
     #[tokio::test]
@@ -2901,26 +2874,6 @@ mod tests {
             );
             return;
         };
-        const CHILD_ENV: &str = "NEHA_TEST_BASELINE_CONTRACT_CHILD";
-        if std::env::var_os(CHILD_ENV).is_none() {
-            let output = Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "contract_refuses_missing_baseline_catalog_objects",
-                    "--nocapture",
-                ])
-                .env(CHILD_ENV, "1")
-                .env("NEHA_TEST_DATABASE_URL", &url)
-                .env("NEHA_PG_RUNTIME_ROLE", "neha_runtime")
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "baseline contract refusal child failed:\n{}\n{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            );
-            return;
-        }
 
         let (_runtime, schema) = test_pool(&url).await.unwrap();
         let admin = test_admin_pool(&url, &schema).await.unwrap();
@@ -2983,10 +2936,9 @@ mod tests {
                 }
                 other => panic!("unknown baseline catalog case {other}"),
             }
-            let expand_error =
-                super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Expand)
-                    .await
-                    .unwrap_err();
+            let expand_error = run_migrate_schema(&mut conn, SchemaMigration::Expand)
+                .await
+                .unwrap_err();
             assert!(
                 matches!(&expand_error, PostgresError::Config(_))
                     && expand_error
@@ -2995,10 +2947,9 @@ mod tests {
                     && !expand_error.to_string().contains("--expand"),
                 "{case} expand: {expand_error}"
             );
-            let contract_error =
-                super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Contract)
-                    .await
-                    .unwrap_err();
+            let contract_error = run_migrate_schema(&mut conn, SchemaMigration::Contract)
+                .await
+                .unwrap_err();
             assert!(
                 matches!(&contract_error, PostgresError::Config(_))
                     && contract_error
@@ -3083,10 +3034,9 @@ mod tests {
         ] {
             sqlx::query(statement).execute(&mut *conn).await.unwrap();
         }
-        let contract_error =
-            super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Contract)
-                .await
-                .unwrap_err();
+        let contract_error = run_migrate_schema(&mut conn, SchemaMigration::Contract)
+            .await
+            .unwrap_err();
         assert!(
             matches!(&contract_error, PostgresError::Config(_))
                 && contract_error
@@ -3097,7 +3047,7 @@ mod tests {
                     .contains("migrate-schema --expand"),
             "rollout contract: {contract_error}"
         );
-        super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Expand)
+        run_migrate_schema(&mut conn, SchemaMigration::Expand)
             .await
             .unwrap();
         assert!(super::v63_schema_present(&mut conn).await.unwrap());
@@ -3114,170 +3064,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn v56_expand_preserves_space_entities_and_contract_drops_it_while_refusing_v51() {
-        use neha::id::Id;
-
-        let Some(url) = test_database_url() else {
-            return;
-        };
-        const CHILD_ENV: &str = "NEHA_TEST_MIGRATE_V56_CHILD";
-        if std::env::var_os(CHILD_ENV).is_none() {
-            let output = Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "v56_expand_preserves_space_entities_and_contract_drops_it_while_refusing_v51",
-                    "--nocapture",
-                ])
-                .env(CHILD_ENV, "1")
-                .env("NEHA_TEST_DATABASE_URL", &url)
-                .env("NEHA_PG_RUNTIME_ROLE", "neha_runtime")
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "v56 migrate-schema child failed:\n{}\n{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            );
-            return;
-        }
-
-        let (runtime, schema) = test_pool(&url).await.unwrap();
-        let admin = test_admin_pool(&url, &schema).await.unwrap();
-        let mut conn = admin.acquire().await.unwrap();
-
-        // 1. An un-contracted `51/51` cluster must be refused by both
-        //    `--expand` and `--contract` so operators contract to `52/52`
-        //    (zero live `space_entities` dual-writes) before retiring it.
-        sqlx::query("UPDATE neha_schema SET version = 51, min_reader_version = 51")
-            .execute(&mut *conn)
-            .await
-            .unwrap();
-        let expand_err =
-            super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Expand)
-                .await
-                .unwrap_err();
-        assert!(
-            expand_err.to_string().contains(&format!(
-                "Space {OLDEST_SUPPORTED_SPACE_VERSION} through {SCHEMA_VERSION}"
-            )),
-            "expected v51 expand refusal: {expand_err}"
-        );
-        let contract_err =
-            super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Contract)
-                .await
-                .unwrap_err();
-        assert!(
-            contract_err.to_string().contains(&format!(
-                "Space {OLDEST_SUPPORTED_SPACE_VERSION} through {SCHEMA_VERSION}"
-            )),
-            "expected v51 contract refusal: {contract_err}"
-        );
-
-        // 2. On an oldest-supported contracted cluster that still carries
-        //    `space_entities` alongside live canonical rows, `--expand`
-        //    preserves `space_entities` with forced RLS and keeps its baseline.
-        sqlx::raw_sql(CREATE_RETIRED_TABLES_SQL)
-            .execute(&mut *conn)
-            .await
-            .unwrap();
-        sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
-            .bind(OLDEST_SUPPORTED_SPACE_VERSION)
-            .execute(&mut *conn)
-            .await
-            .unwrap();
-        let space = Id::new();
-        let owner = Id::new();
-        sqlx::query(
-            "INSERT INTO host_spaces              (id, address, name, owner_account_id, status, created_at)              VALUES ($1, 'v56-retire', 'V56 Retire', 'owner', 'active', 0)",
-        )
-        .bind(space.to_string())
-        .execute(&mut *conn)
-        .await
-        .unwrap();
-        {
-            let mut tx = neha_sql::db::ScopedPgTx::begin_space_tx(&admin, space)
-                .await
-                .unwrap();
-            sqlx::query(
-                "INSERT INTO space_users                  (space_id, user_id, display_name, role, authenticator, updated_seq)                  VALUES ($1, $2, 'Canonical Owner', 'admin', 0, 5)",
-            )
-            .bind(*space.as_uuid())
-            .bind(owner.to_string())
-            .execute(tx.conn_mut())
-            .await
-            .unwrap();
-            sqlx::query(
-                "INSERT INTO space_entities                  (space_id, kind, entity_id, dto_version, data_json, updated_seq)                  VALUES ($1, 'user', 'stale', 1, '{}', 1)",
-            )
-            .bind(*space.as_uuid())
-            .execute(tx.conn_mut())
-            .await
-            .unwrap();
-            tx.commit().await.unwrap();
-        }
-
-        let expanded = super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Expand)
-            .await
-            .unwrap();
-        assert_eq!(expanded.space_version, OLDEST_SUPPORTED_SPACE_VERSION);
-        assert_eq!(
-            expanded.space_min_reader_version,
-            OLDEST_SUPPORTED_SPACE_VERSION
-        );
-        assert!(
-            super::table_exists(&mut conn, "space_entities")
-                .await
-                .unwrap(),
-            "expand must keep space_entities present until contract"
-        );
-        let (rls_enabled, rls_forced): (bool, bool) = sqlx::query_as(
-            "SELECT relrowsecurity, relforcerowsecurity FROM pg_class              WHERE oid = to_regclass('space_entities')",
-        )
-        .fetch_one(&mut *conn)
-        .await
-        .unwrap();
-        assert!(
-            rls_enabled && rls_forced,
-            "expand must keep forced RLS enabled on retired space_entities"
-        );
-
-        // 3. `--contract` drops `space_entities`, advances `neha_schema` to the
-        //    current version, and preserves all canonical relational entity rows.
-        let contracted =
-            super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Contract)
-                .await
-                .unwrap();
-        assert_eq!(contracted.space_version, SCHEMA_VERSION);
-        assert_eq!(contracted.space_min_reader_version, SCHEMA_VERSION);
-        assert!(
-            !super::table_exists(&mut conn, "space_entities")
-                .await
-                .unwrap(),
-            "contract must drop retired space_entities"
-        );
-        {
-            let mut tx = neha_sql::db::ScopedPgTx::begin_read(&admin, space)
-                .await
-                .unwrap();
-            let display_name: String = sqlx::query_scalar(
-                "SELECT display_name FROM space_users WHERE space_id = $1 AND user_id = $2",
-            )
-            .bind(*space.as_uuid())
-            .bind(owner.to_string())
-            .fetch_one(tx.conn_mut())
-            .await
-            .unwrap();
-            assert_eq!(display_name, "Canonical Owner");
-            tx.commit().await.unwrap();
-        }
-
-        drop(conn);
-        admin.close().await;
-        runtime.close().await;
-        drop_test_schema(&url, &schema).await.unwrap();
-    }
-
-    #[tokio::test]
     async fn post_contract_expand_and_host_contract_preserve_workspace_dirs_and_skip_v69_backfill()
     {
         use neha::id::Id;
@@ -3286,26 +3072,6 @@ mod tests {
         let Some(url) = test_database_url() else {
             return;
         };
-        const CHILD_ENV: &str = "NEHA_TEST_W10_FOLLOWUP_ROLLOUT_CHILD";
-        if std::env::var_os(CHILD_ENV).is_none() {
-            let output = Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "post_contract_expand_and_host_contract_preserve_workspace_dirs_and_skip_v69_backfill",
-                    "--nocapture",
-                ])
-                .env(CHILD_ENV, "1")
-                .env("NEHA_TEST_DATABASE_URL", &url)
-                .env("NEHA_PG_RUNTIME_ROLE", "neha_runtime")
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "w10 followup rollout child failed:\n{}\n{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            );
-            return;
-        }
 
         let (runtime, schema) = test_pool(&url).await.unwrap();
         let admin = test_admin_pool(&url, &schema).await.unwrap();
@@ -3320,9 +3086,12 @@ mod tests {
             .unwrap();
         {
             let mut tx = conn.begin().await.unwrap();
-            neha_record_sql::postgres::schema::expand_space_in_tx(&mut tx)
-                .await
-                .unwrap();
+            neha_record_sql::postgres::schema::expand_space_in_tx_for(
+                &mut tx,
+                Some("neha_runtime"),
+            )
+            .await
+            .unwrap();
             tx.commit().await.unwrap();
         }
         let present_before_phase3: bool =
@@ -3453,7 +3222,7 @@ mod tests {
             tx.commit().await.unwrap();
         }
 
-        super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Contract)
+        run_migrate_schema(&mut conn, SchemaMigration::Contract)
             .await
             .unwrap();
         {
@@ -3576,7 +3345,7 @@ mod tests {
         expected_post_contract.sort();
 
         // Repeated `--expand` post-contract.
-        super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Expand)
+        run_migrate_schema(&mut conn, SchemaMigration::Expand)
             .await
             .unwrap();
         // Host-only `--contract` while Space is already at 70/70.
@@ -3585,7 +3354,7 @@ mod tests {
             .execute(&mut *conn)
             .await
             .unwrap();
-        super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Contract)
+        run_migrate_schema(&mut conn, SchemaMigration::Contract)
             .await
             .unwrap();
 
@@ -3638,26 +3407,6 @@ mod tests {
         let Some(url) = test_database_url() else {
             return;
         };
-        const CHILD_ENV: &str = "NEHA_TEST_OFFLINE_MIGRATION_CHILD";
-        if std::env::var_os(CHILD_ENV).is_none() {
-            let output = Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "offline_migration_jumps_from_space_68_and_space_63_host_15_with_backfills_and_guards",
-                    "--nocapture",
-                ])
-                .env(CHILD_ENV, "1")
-                .env("NEHA_TEST_DATABASE_URL", &url)
-                .env("NEHA_PG_RUNTIME_ROLE", "neha_runtime")
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "offline migration child failed:\n{}\n{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            );
-            return;
-        }
 
         let isolated = crate::postgres::IsolatedTestDatabase::create(&url)
             .await
@@ -3796,10 +3545,9 @@ mod tests {
             .unwrap();
 
         // Online `--expand` refuses Space 68 and points directly to `--offline`.
-        let expand_err =
-            super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Expand)
-                .await
-                .unwrap_err();
+        let expand_err = run_migrate_schema(&mut conn, SchemaMigration::Expand)
+            .await
+            .unwrap_err();
         assert!(
             expand_err.to_string().contains("migrate-schema --offline"),
             "expected --offline hint on Space 68 expand refusal: {expand_err}"
@@ -3816,10 +3564,9 @@ mod tests {
         .execute(&mut *conn)
         .await
         .unwrap();
-        let active_err =
-            super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Offline)
-                .await
-                .unwrap_err();
+        let active_err = run_migrate_schema(&mut conn, SchemaMigration::Offline)
+            .await
+            .unwrap_err();
         assert!(
             active_err
                 .to_string()
@@ -3833,7 +3580,7 @@ mod tests {
             .unwrap();
 
         // Run `--offline`: jumps 68 -> 71 with all DDL, indexes, and backfills.
-        let report = super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Offline)
+        let report = run_migrate_schema(&mut conn, SchemaMigration::Offline)
             .await
             .unwrap();
         assert_eq!(report.phase, "offline");
@@ -3896,7 +3643,7 @@ mod tests {
             .unwrap();
             tx.commit().await.unwrap();
         }
-        let repeat = super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Offline)
+        let repeat = run_migrate_schema(&mut conn, SchemaMigration::Offline)
             .await
             .unwrap();
         assert_eq!(repeat.space_version, SCHEMA_VERSION);
@@ -3967,10 +3714,9 @@ mod tests {
             .await
             .unwrap();
 
-        let stop_report =
-            super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Offline)
-                .await
-                .unwrap();
+        let stop_report = run_migrate_schema(&mut conn, SchemaMigration::Offline)
+            .await
+            .unwrap();
         assert_eq!(stop_report.space_version, SCHEMA_VERSION);
         assert_eq!(stop_report.host_version, HOST_SCHEMA_VERSION);
         verify_schema_versions(&runtime).await.unwrap();
@@ -3982,10 +3728,9 @@ mod tests {
             .execute(&mut *conn)
             .await
             .unwrap();
-        let reader_too_new =
-            super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Offline)
-                .await
-                .unwrap_err();
+        let reader_too_new = run_migrate_schema(&mut conn, SchemaMigration::Offline)
+            .await
+            .unwrap_err();
         assert!(
             matches!(
                 reader_too_new,
@@ -4007,7 +3752,7 @@ mod tests {
             .execute(&mut *conn)
             .await
             .unwrap();
-        let too_old = super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Offline)
+        let too_old = run_migrate_schema(&mut conn, SchemaMigration::Offline)
             .await
             .unwrap_err();
         assert!(
@@ -4033,26 +3778,6 @@ mod tests {
         let Some(url) = test_database_url() else {
             return;
         };
-        const CHILD_ENV: &str = "NEHA_TEST_STANDALONE_AUTO_UPGRADE_CHILD";
-        if std::env::var_os(CHILD_ENV).is_none() {
-            let output = Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "standalone_startup_auto_upgrades_while_cluster_startup_stays_strict",
-                    "--nocapture",
-                ])
-                .env(CHILD_ENV, "1")
-                .env("NEHA_TEST_DATABASE_URL", &url)
-                .env("NEHA_PG_RUNTIME_ROLE", "neha_runtime")
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "standalone auto-upgrade child failed:\n{}\n{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            );
-            return;
-        }
 
         let isolated = crate::postgres::IsolatedTestDatabase::create(&url)
             .await
@@ -4118,7 +3843,10 @@ mod tests {
             .unwrap();
 
         // Cluster startup (`initialize`) refuses Space 68 without mutating versions.
-        let cluster_err = initialize(&admin).await.unwrap_err();
+        let cluster_err =
+            crate::postgres::schema::initialize_with_role(&admin, Some("neha_runtime"))
+                .await
+                .unwrap_err();
         assert!(
             cluster_err.to_string().contains("migrate-schema --offline"),
             "expected Cluster refusal with --offline hint: {cluster_err}"
@@ -4139,10 +3867,13 @@ mod tests {
         .execute(&mut *conn)
         .await
         .unwrap();
-        let active_err =
-            crate::postgres::schema::initialize_standalone_with_wait(&admin, Duration::ZERO)
-                .await
-                .unwrap_err();
+        let active_err = crate::postgres::schema::initialize_standalone_with_wait_and_role(
+            &admin,
+            Duration::ZERO,
+            Some("neha_runtime"),
+        )
+        .await
+        .unwrap_err();
         assert!(
             active_err
                 .to_string()
@@ -4162,9 +3893,13 @@ mod tests {
         .unwrap();
         drop(conn);
 
-        crate::postgres::schema::initialize_standalone_with_wait(&admin, Duration::from_secs(5))
-            .await
-            .unwrap();
+        crate::postgres::schema::initialize_standalone_with_wait_and_role(
+            &admin,
+            Duration::from_secs(5),
+            Some("neha_runtime"),
+        )
+        .await
+        .unwrap();
 
         let mut conn = admin.acquire().await.unwrap();
         assert_eq!(
@@ -4201,10 +3936,13 @@ mod tests {
             .execute(&mut *conn)
             .await
             .unwrap();
-        let reader_err =
-            crate::postgres::schema::initialize_standalone_with_wait(&admin, Duration::ZERO)
-                .await
-                .unwrap_err();
+        let reader_err = crate::postgres::schema::initialize_standalone_with_wait_and_role(
+            &admin,
+            Duration::ZERO,
+            Some("neha_runtime"),
+        )
+        .await
+        .unwrap_err();
         assert!(
             matches!(
                 reader_err,

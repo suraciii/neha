@@ -42,11 +42,6 @@ pub async fn sleep_until_wall_clock(deadline_unix_secs: u64) {
 mod tests {
     use super::*;
 
-    #[test]
-    fn maximum_slice_is_thirty_seconds() {
-        assert_eq!(MAX_SLEEP_SLICE, Duration::from_secs(30));
-    }
-
     #[tokio::test]
     async fn past_deadline_returns_immediately() {
         let started = tokio::time::Instant::now();

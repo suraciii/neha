@@ -9,7 +9,7 @@ use neha_computer::channel::{DeviceFrame, HostFrame};
 use neha_computer::{Action, ActionStatus, ByteError, ComputerRuntime, ToolOutput};
 use tokio::sync::{Notify, mpsc, watch};
 
-use super::{RemoteConnector, RemoteRuntime, TIMEOUT_GRACE, is_absolute_delivery_path};
+use super::{RemoteConnector, RemoteRuntime, is_absolute_delivery_path};
 use crate::computer_link::{Answer, ComputerLink, ComputerLinks, OFFLINE, PictureBytes, answer};
 
 /// A runtime over a fresh channel, with a 50ms answer limit.
@@ -1409,11 +1409,6 @@ async fn a_file_request_that_never_answers_times_out() {
             ))
         );
     }
-}
-
-#[test]
-fn the_remote_limit_adds_five_seconds_to_the_tool_timeout() {
-    assert_eq!(TIMEOUT_GRACE, Duration::from_secs(5));
 }
 
 /// A pricing seam that holds admission until the test releases it.

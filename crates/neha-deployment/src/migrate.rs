@@ -958,7 +958,9 @@ mod tests {
     };
     use neha::seq::Seq;
     use neha::time::Timestamp;
+    use neha::usage::{PricingStatus, ProviderScope, Usage, UsageCallKind};
     use neha_host::HostStore;
+    use neha_record::store::rows::UsageRecordRow;
     use neha_record_sql::store::postgres::PostgresStore;
     use neha_record_sql::store::{ProjectedStore, RecordBackend};
     use neha_space::test_support::postgres::{
@@ -3483,6 +3485,158 @@ mod tests {
                     .unwrap();
             assert_eq!(count, 0, "checksum mismatch left rows in {table}");
         }
+
+        // After removing the tamper trigger, a clean migration succeeds, while
+        // non-resume re-runs, active/stale leases, legacy `space_snapshots`,
+        // injected `--resume` errors, and post-migration tampering are all caught.
+        sqlx::query("DROP TRIGGER tamper_reasoning ON run_reasoning")
+            .execute(&target.admin)
+            .await
+            .unwrap();
+        sqlx::query("DROP FUNCTION tamper_reasoning()")
+            .execute(&target.admin)
+            .await
+            .unwrap();
+        run_migration(&seed.root, &target, false, false)
+            .await
+            .unwrap();
+        let refused = run_migration(&seed.root, &target, false, false)
+            .await
+            .err()
+            .expect("non-resume must refuse non-empty target");
+        assert!(
+            refused.to_string().contains("already contains Neha data"),
+            "{refused}"
+        );
+        sqlx::query(
+            "INSERT INTO space_leases (space_id, owner_id, fencing_token, heartbeat_at) \
+             VALUES ($1, gen_random_uuid(), 42, now())",
+        )
+        .bind(*seed.space.as_uuid())
+        .execute(&target.admin)
+        .await
+        .unwrap();
+        let running = run_migration(&seed.root, &target, false, true)
+            .await
+            .err()
+            .expect("active lease must block --resume");
+        assert!(
+            running.to_string().contains("target Space is running"),
+            "{running}"
+        );
+        sqlx::query("UPDATE space_leases SET owner_id = NULL, heartbeat_at = NULL")
+            .execute(&target.admin)
+            .await
+            .unwrap();
+        let leased = run_migration(&seed.root, &target, false, true)
+            .await
+            .err()
+            .expect("non-empty space_leases must block --resume");
+        assert!(
+            leased.to_string().contains("space_leases is not empty"),
+            "{leased}"
+        );
+        sqlx::query("DELETE FROM space_leases")
+            .execute(&target.admin)
+            .await
+            .unwrap();
+
+        sqlx::raw_sql(
+            "CREATE TABLE space_snapshots \
+             (space_id UUID PRIMARY KEY, schema_version BIGINT NOT NULL, \
+              state_format_version INTEGER NOT NULL, seq BIGINT NOT NULL, state_blob BYTEA NOT NULL);\n\
+             ALTER TABLE space_snapshots ENABLE ROW LEVEL SECURITY;\n\
+             ALTER TABLE space_snapshots FORCE ROW LEVEL SECURITY;\n\
+             CREATE POLICY neha_space_isolation ON space_snapshots \
+             USING (space_id = neha_current_space_id()) \
+             WITH CHECK (space_id = neha_current_space_id());\n\
+             CREATE POLICY space_snapshots_migrate_read ON space_snapshots \
+             FOR SELECT TO neha_migrate_reader USING (true);\n\
+             GRANT SELECT ON space_snapshots TO neha_migrate_reader;\n\
+             GRANT SELECT, INSERT, UPDATE, DELETE ON space_snapshots TO neha_runtime;\n",
+        )
+        .execute(&target.admin)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO space_snapshots \
+             (space_id, schema_version, state_format_version, seq, state_blob) \
+             VALUES ($1, $2, 6, 0, $3)",
+        )
+        .bind(*seed.space.as_uuid())
+        .bind(SCHEMA_VERSION - 1)
+        .bind(Vec::<u8>::new())
+        .execute(&target.admin)
+        .await
+        .unwrap();
+        let snapshot = run_migration(&seed.root, &target, false, true)
+            .await
+            .err()
+            .expect("legacy space_snapshots row must block --resume");
+        assert!(
+            snapshot
+                .to_string()
+                .contains("space_snapshots is not empty"),
+            "{snapshot}"
+        );
+        sqlx::query("DROP TABLE space_snapshots")
+            .execute(&target.admin)
+            .await
+            .unwrap();
+
+        sqlx::query(
+            "CREATE FUNCTION reject_migration_event() RETURNS trigger LANGUAGE plpgsql AS \
+             $$ BEGIN RAISE EXCEPTION 'injected migration failure'; END $$",
+        )
+        .execute(&target.admin)
+        .await
+        .unwrap();
+        sqlx::query(
+            "CREATE TRIGGER reject_migration_event BEFORE INSERT ON events \
+             FOR EACH ROW EXECUTE FUNCTION reject_migration_event()",
+        )
+        .execute(&target.admin)
+        .await
+        .unwrap();
+        assert!(
+            run_migration(&seed.root, &target, false, true)
+                .await
+                .is_err()
+        );
+        let events: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM events")
+            .fetch_one(&target.admin)
+            .await
+            .unwrap();
+        let accounts: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM accounts")
+            .fetch_one(&target.admin)
+            .await
+            .unwrap();
+        assert_eq!(events, 1);
+        assert_eq!(accounts, 1);
+        sqlx::query("DROP TRIGGER reject_migration_event ON events")
+            .execute(&target.admin)
+            .await
+            .unwrap();
+        sqlx::query("DROP FUNCTION reject_migration_event()")
+            .execute(&target.admin)
+            .await
+            .unwrap();
+
+        sqlx::query("DELETE FROM events WHERE seq = 1")
+            .execute(&target.admin)
+            .await
+            .unwrap();
+        let tampered = run_migration(&seed.root, &target, true, false)
+            .await
+            .err()
+            .expect("dry-run must detect deleted target event");
+        assert!(tampered.to_string().contains("differs"), "{tampered}");
+        run_migration(&seed.root, &target, false, true)
+            .await
+            .unwrap();
+        run_migration(&seed.root, &target, true, false)
+            .await
+            .unwrap();
         target.cleanup().await;
     }
 
@@ -3561,6 +3715,8 @@ mod tests {
             "space_users",
             "space_settings",
             "run_reasoning",
+            "bot_usage_totals",
+            "bot_usage_cost_totals",
         ] {
             let count: i64 =
                 sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
@@ -3568,6 +3724,136 @@ mod tests {
                     .await
                     .unwrap();
             assert_eq!(count, 0, "chunked cleanup left leaked rows in {table}");
+        }
+
+        // Also verify that a post-copy checksum failure after schema 69 usage
+        // totals have committed purges `bot_usage_totals` and
+        // `bot_usage_cost_totals`, allowing a clean fresh retry.
+        sqlx::query("DROP TRIGGER fail_second_chunk ON run_reasoning")
+            .execute(&target.admin)
+            .await
+            .unwrap();
+        sqlx::query("DROP FUNCTION fail_second_chunk()")
+            .execute(&target.admin)
+            .await
+            .unwrap();
+        target.reset().await;
+
+        let usage_dir = tempfile::tempdir().unwrap();
+        let usage_seed = seed_space(&usage_dir.path().join("home"), Id::new()).await;
+        append_rich_migration_corpus(&usage_seed).await;
+        materialize_sqlite_projections(&usage_seed.root, usage_seed.space).await;
+        {
+            let home = Home::open(&usage_seed.root).unwrap();
+            let store = Store::open_with_space(&home, Some(&usage_seed.space.to_string()))
+                .await
+                .unwrap();
+            let bot: Id = {
+                let mut db = open_sqlite_rw(&home.db_path()).await;
+                let raw: String = sqlx::query_scalar("SELECT bot_id FROM bots LIMIT 1")
+                    .fetch_one(&mut db)
+                    .await
+                    .unwrap();
+                db.close().await.unwrap();
+                raw.parse().unwrap()
+            };
+            store
+                .record_usage(&UsageRecordRow {
+                    id: Id::new(),
+                    idempotency_key: "chunked-cleanup:usage".to_owned(),
+                    created_at: 1,
+                    month_key: "2026-12".to_owned(),
+                    day_key: "2026-12-01".to_owned(),
+                    acting_user_id: usage_seed.account,
+                    bot_id: Some(bot),
+                    bot_name: Some("Scout".to_owned()),
+                    run_id: None,
+                    call_kind: UsageCallKind::Chat,
+                    provider_scope: ProviderScope::Space,
+                    provider_id: Id::new(),
+                    provider_name: "Provider".to_owned(),
+                    model_name: "model".to_owned(),
+                    usage: Usage::default(),
+                    cost_micro_usd: 600_000_000,
+                    cache_savings_micro_usd: 5,
+                    pricing_status: PricingStatus::Priced,
+                    deployment_synced: true,
+                })
+                .await
+                .unwrap();
+            store.close().await.unwrap();
+            let mut db = open_sqlite_rw(&home.db_path()).await;
+            for statement in [
+                "DROP TABLE bot_workspace_dir_reservations",
+                "ALTER TABLE background_processes DROP COLUMN agent_tool",
+                "ALTER TABLE background_processes DROP COLUMN agent_session_id",
+                "ALTER TABLE background_processes DROP COLUMN conversation_snapshot",
+                "PRAGMA user_version = 69",
+                "UPDATE meta SET value = '69' WHERE key = 'min_reader_version'",
+            ] {
+                sqlx::query(statement).execute(&mut db).await.unwrap();
+            }
+            db.close().await.unwrap();
+
+            sqlx::query(
+                "CREATE OR REPLACE FUNCTION corrupt_space_user() RETURNS trigger AS $$ \
+                 BEGIN \
+                   NEW.display_name := NEW.display_name || ' (tampered)'; \
+                   RETURN NEW; \
+                 END $$ LANGUAGE plpgsql",
+            )
+            .execute(&target.admin)
+            .await
+            .unwrap();
+            sqlx::query(
+                "CREATE TRIGGER corrupt_space_user_trigger BEFORE INSERT ON space_users \
+                 FOR EACH ROW EXECUTE FUNCTION corrupt_space_user()",
+            )
+            .execute(&target.admin)
+            .await
+            .unwrap();
+
+            assert!(
+                run_migration(&usage_seed.root, &target, false, false)
+                    .await
+                    .is_err(),
+                "tampered target row must fail verification"
+            );
+            for table in ["bot_usage_totals", "bot_usage_cost_totals"] {
+                let left: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                    "SELECT count(*) FROM {table} WHERE space_id = $1"
+                )))
+                .bind(*usage_seed.space.as_uuid())
+                .fetch_one(&target.admin)
+                .await
+                .unwrap();
+                assert_eq!(
+                    left, 0,
+                    "a failed chunked migration must purge backfilled {table} rows"
+                );
+            }
+
+            sqlx::query("DROP TRIGGER corrupt_space_user_trigger ON space_users")
+                .execute(&target.admin)
+                .await
+                .unwrap();
+            sqlx::query("DROP FUNCTION corrupt_space_user()")
+                .execute(&target.admin)
+                .await
+                .unwrap();
+            run_migration(&usage_seed.root, &target, false, false)
+                .await
+                .unwrap();
+            let total: (i64, i64) = sqlx::query_as(
+                "SELECT uncached_input_lo, cache_read_lo FROM bot_usage_totals \
+                 WHERE space_id = $1 AND bot_id = $2",
+            )
+            .bind(*usage_seed.space.as_uuid())
+            .bind(bot.to_string())
+            .fetch_one(&target.admin)
+            .await
+            .unwrap();
+            assert_eq!(total, (3, 4), "a clean retry copies the exact totals");
         }
         target.cleanup().await;
     }
@@ -3706,6 +3992,150 @@ mod tests {
             ("archiving".to_owned(), Some(key.to_owned())),
             "the pending object key migrates with the in-flight row"
         );
+
+        // Partially and fully pruned Spaces verify retained-event checksums and
+        // preserve overdue Standing Work wakeups without seq0 replay.
+        target.reset().await;
+        let pruned_dir = tempfile::tempdir().unwrap();
+        let pruned_root = pruned_dir.path().join("pruned-home");
+        let pruned_space = Id::new();
+        let pruned_home = Home::open(&pruned_root).unwrap();
+        let store = Arc::new(
+            Store::open_with_space(&pruned_home, Some(&pruned_space.to_string()))
+                .await
+                .unwrap(),
+        );
+        let projected = ProjectedStore::open(store.clone()).await.unwrap();
+        let owner = Id::new();
+        let computer = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let work = Id::new();
+        let old_ts = Timestamp::from_microseconds(1_700_000_000_000_000).unwrap();
+        let now = Timestamp::from_microseconds(old_ts.as_microseconds() + 30 * 86_400 * 1_000_000)
+            .unwrap();
+        projected
+            .append(
+                neha_space::AppendRequest::new(
+                    Id::new(),
+                    "pruned-migrate:seed".to_owned(),
+                    vec![
+                        EventDraft::new(
+                            EventKind::UserJoined,
+                            Author::User(owner),
+                            json!({"display_name": "Ada", "is_admin": true}),
+                        ),
+                        EventDraft::new(
+                            EventKind::ComputerCreated,
+                            Author::User(owner),
+                            json!({"computer": computer, "owner": owner, "kind": "hosted", "workspace": "/tmp/ws"}),
+                        ),
+                        EventDraft::new(
+                            EventKind::BotCreated,
+                            Author::User(owner),
+                            json!({"bot": bot, "owner": owner, "name": "Scout", "computer": computer, "chat": chat}),
+                        ),
+                        EventDraft::new(
+                            EventKind::ChatCreated,
+                            Author::User(owner),
+                            json!({"chat": chat, "owner": owner, "bot": bot}),
+                        ),
+                        EventDraft::new(
+                            EventKind::StandingWorkAdded,
+                            Author::Bot(bot),
+                            json!({
+                                "work": work,
+                                "bot": bot,
+                                "conversation": chat,
+                                "creator": owner,
+                                "name": "Overdue check",
+                                "trigger": {"kind": "watch", "command": "echo ok", "every_seconds": 300},
+                                "prompt": "Ping",
+                                "time_zone": "UTC",
+                            }),
+                        )
+                        .acting(owner),
+                    ],
+                )
+                .with_at(old_ts),
+            )
+            .await
+            .unwrap();
+        let expected_due = projected
+            .shared_state()
+            .read()
+            .unwrap()
+            .standing_work
+            .get(&work)
+            .and_then(|item| item.next_due)
+            .expect("standing work has overdue next_due");
+        let report = projected.prune_events(7, 2, now).await.unwrap();
+        assert_eq!(report.floor_seq.as_i64(), 3);
+        assert_eq!(report.deleted_events, 3);
+        drop(projected);
+        Arc::try_unwrap(store)
+            .ok()
+            .expect("store no longer shared")
+            .close()
+            .await
+            .unwrap();
+
+        let migrated = run_migration(&pruned_root, &target, false, false)
+            .await
+            .unwrap()
+            .to_string();
+        assert!(migrated.contains("events: 2 -> 2"), "{migrated}");
+        assert!(
+            migrated.contains("projection: match (users=1, bots=1, messages=0)"),
+            "{migrated}"
+        );
+        let next_due: Option<i64> =
+            sqlx::query_scalar("SELECT next_due_at FROM space_next_wakeups WHERE space_id = $1")
+                .bind(*pruned_space.as_uuid())
+                .fetch_optional(&target.admin)
+                .await
+                .unwrap();
+        assert_eq!(next_due, Some(expected_due.as_microseconds()));
+        run_migration(&pruned_root, &target, true, false)
+            .await
+            .unwrap();
+
+        sqlx::query(
+            "UPDATE events SET data = '{\"tampered\":true}' WHERE space_id = $1 AND seq = 5",
+        )
+        .bind(*pruned_space.as_uuid())
+        .execute(&target.admin)
+        .await
+        .unwrap();
+        let tampered = run_migration(&pruned_root, &target, true, false)
+            .await
+            .err()
+            .expect("tampered retained event must fail checksum verification");
+        assert!(
+            tampered
+                .to_string()
+                .contains("table events checksum differs"),
+            "{tampered}"
+        );
+
+        let mut fully_pruned = open_sqlite_rw(&pruned_home.db_path()).await;
+        sqlx::query("DELETE FROM events")
+            .execute(&mut fully_pruned)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE meta SET value = '5' WHERE key = 'floor_seq'")
+            .execute(&mut fully_pruned)
+            .await
+            .unwrap();
+        fully_pruned.close().await.unwrap();
+        let resumed = run_migration(&pruned_root, &target, false, true)
+            .await
+            .unwrap()
+            .to_string();
+        assert!(resumed.contains("events: 0 -> 0"), "{resumed}");
+        run_migration(&pruned_root, &target, true, false)
+            .await
+            .unwrap();
         target.cleanup().await;
     }
 
@@ -4019,70 +4449,60 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(wakeups, 0, "an archived-only source schedules no wakeup");
-        target.cleanup().await;
-    }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn archive_enabled_migration_preserves_inflight_deadlines_on_expanded_target() {
-        let Some(url) = neha_record_sql::postgres::test_database_url() else {
-            eprintln!(
-                "skipping PostgreSQL archive migration test: NEHA_TEST_DATABASE_URL is not set"
-            );
-            return;
-        };
-        let policy = WorkspaceArchivePolicy {
-            idle_days: 7,
-            enabled: true,
-        };
-        let day = 86_400_000_000_i64;
-        let expanded_space = SCHEMA_VERSION - 1;
-        let target = TestTarget::initialized(&url).await;
-        let directory = tempfile::tempdir().unwrap();
-        let seed = seed_space(&directory.path().join("home"), Id::new()).await;
-        let computer = Id::new();
-        let now = Timestamp::now().as_microseconds();
-        let last_awake_at = now - 8 * day;
+        // In-flight archive states (`active`, `archiving`, `restoring`) on an
+        // expanded target keep active deadlines or anchor resume deadlines to
+        // migration time.
+        let inflight_dir = tempfile::tempdir().unwrap();
+        let inflight_seed = seed_space(&inflight_dir.path().join("home"), Id::new()).await;
+        let inflight_computer = Id::new();
+        let inflight_now = Timestamp::now().as_microseconds();
+        let last_awake_at = inflight_now - 8 * day;
         {
-            let mut source =
-                open_sqlite_rw(&seed.root.join("db").join(neha_space::SPACE_DATABASE_FILE)).await;
+            let mut source = open_sqlite_rw(
+                &inflight_seed
+                    .root
+                    .join("db")
+                    .join(neha_space::SPACE_DATABASE_FILE),
+            )
+            .await;
             sqlx::query(
                 "INSERT INTO computer_workspace_archives \
                  (computer_id, state, last_awake_at, unassigned_since, archive_generation, \
                   object_key, sha256, bytes, updated_at) \
                  VALUES (?, 'active', ?, NULL, 1, ?, NULL, NULL, ?)",
             )
-            .bind(computer.to_string())
+            .bind(inflight_computer.to_string())
             .bind(last_awake_at)
             .bind("spaces/s/workspaces/c/gen-1-nonce.tar.gz")
-            .bind(now)
+            .bind(inflight_now)
             .execute(&mut source)
             .await
             .unwrap();
             source.close().await.unwrap();
         }
-
-        for (index, state) in ["active", "archiving", "restoring"].iter().enumerate() {
-            if index > 0 {
-                target.reset().await;
-                let mut source =
-                    open_sqlite_rw(&seed.root.join("db").join(neha_space::SPACE_DATABASE_FILE))
-                        .await;
-                sqlx::query(
-                    "UPDATE computer_workspace_archives SET state = ? WHERE computer_id = ?",
-                )
-                .bind(*state)
-                .bind(computer.to_string())
+        for state in ["active", "archiving", "restoring"] {
+            target.reset().await;
+            let mut source = open_sqlite_rw(
+                &inflight_seed
+                    .root
+                    .join("db")
+                    .join(neha_space::SPACE_DATABASE_FILE),
+            )
+            .await;
+            sqlx::query("UPDATE computer_workspace_archives SET state = ? WHERE computer_id = ?")
+                .bind(state)
+                .bind(inflight_computer.to_string())
                 .execute(&mut source)
                 .await
                 .unwrap();
-                source.close().await.unwrap();
-            }
+            source.close().await.unwrap();
             sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
                 .bind(expanded_space)
                 .execute(&target.admin)
                 .await
                 .unwrap();
-            run_migration_with_archive_policy(&seed.root, &target, true, false, policy)
+            run_migration_with_archive_policy(&inflight_seed.root, &target, true, false, policy)
                 .await
                 .unwrap();
             let before_pg: i64 =
@@ -4090,7 +4510,7 @@ mod tests {
                     .fetch_one(&target.admin)
                     .await
                     .unwrap();
-            run_migration_with_archive_policy(&seed.root, &target, false, false, policy)
+            run_migration_with_archive_policy(&inflight_seed.root, &target, false, false, policy)
                 .await
                 .unwrap();
             let after_pg: i64 =
@@ -4107,15 +4527,15 @@ mod tests {
             let next_due: i64 = sqlx::query_scalar(
                 "SELECT next_due_at FROM space_next_wakeups WHERE space_id = $1",
             )
-            .bind(*seed.space.as_uuid())
+            .bind(*inflight_seed.space.as_uuid())
             .fetch_one(&target.admin)
             .await
             .unwrap();
-            if *state == "active" {
+            if state == "active" {
                 assert_eq!(
                     next_due,
                     last_awake_at + 7 * day,
-                    "an active row keeps its archive deadline on an expanded 45/45 target"
+                    "an active row keeps its archive deadline on an expanded target"
                 );
             } else {
                 assert!(
@@ -4128,18 +4548,18 @@ mod tests {
                 "SELECT state, last_awake_at FROM computer_workspace_archives \
                  WHERE space_id = $1 AND computer_id = $2",
             )
-            .bind(*seed.space.as_uuid())
-            .bind(computer.to_string())
+            .bind(*inflight_seed.space.as_uuid())
+            .bind(inflight_computer.to_string())
             .fetch_one(&target.admin)
             .await
             .unwrap();
-            assert_eq!(copied, ((*state).to_owned(), last_awake_at));
+            assert_eq!(copied, (state.to_owned(), last_awake_at));
         }
         target.cleanup().await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn certified_v69_source_without_reservation_table_or_conversation_columns_copies_into_v71_and_resumes_on_expanded_70_target()
+    async fn certified_v69_source_copies_totals_and_auxiliary_rows_into_v71_and_resumes_on_expanded_70_target()
      {
         let Some(url) = neha_record_sql::postgres::test_database_url() else {
             return;
@@ -4147,12 +4567,55 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let seed = seed_space(&directory.path().join("home"), Id::new()).await;
         append_rich_migration_corpus(&seed).await;
+        materialize_sqlite_projections(&seed.root, seed.space).await;
+
+        let database = seed.root.join("db").join(neha_space::SPACE_DATABASE_FILE);
+        let (bot, source_started_at): (Id, i64) = {
+            let home = Home::open(&seed.root).unwrap();
+            let store = Store::open_with_space(&home, Some(&seed.space.to_string()))
+                .await
+                .unwrap();
+            let mut db = open_sqlite_rw(&database).await;
+            let (bot_raw, started_at): (String, Option<i64>) =
+                sqlx::query_as("SELECT bot_id, started_at FROM runs LIMIT 1")
+                    .fetch_one(&mut db)
+                    .await
+                    .unwrap();
+            db.close().await.unwrap();
+            let bot: Id = bot_raw.parse().unwrap();
+            store
+                .record_usage(&UsageRecordRow {
+                    id: Id::new(),
+                    idempotency_key: "certified-v69:usage".to_owned(),
+                    created_at: 1,
+                    month_key: "2026-12".to_owned(),
+                    day_key: "2026-12-01".to_owned(),
+                    acting_user_id: seed.account,
+                    bot_id: Some(bot),
+                    bot_name: Some("Scout".to_owned()),
+                    run_id: None,
+                    call_kind: UsageCallKind::Chat,
+                    provider_scope: ProviderScope::Space,
+                    provider_id: Id::new(),
+                    provider_name: "Provider".to_owned(),
+                    model_name: "model".to_owned(),
+                    usage: Usage::default(),
+                    cost_micro_usd: 600_000_000,
+                    cache_savings_micro_usd: 5,
+                    pricing_status: PricingStatus::Priced,
+                    deployment_synced: true,
+                })
+                .await
+                .unwrap();
+            store.close().await.unwrap();
+            (bot, started_at.expect("started Run records started_at"))
+        };
 
         // Rewind the certified SQLite source cleanly to schema 69 (without the
         // additive schema 70 reservation table or schema 71 conversation
-        // columns) while keeping its trust markers certified so migration
-        // copies rows directly without rebuilding projections.
-        let database = seed.root.join("db").join(neha_space::SPACE_DATABASE_FILE);
+        // columns) while keeping its trust markers certified and seeding
+        // auxiliary rows so migration copies everything directly without
+        // rebuilding projections.
         let mut source = open_sqlite_rw(&database).await;
         for statement in [
             "DROP TABLE bot_workspace_dir_reservations",
@@ -4162,6 +4625,35 @@ mod tests {
         ] {
             sqlx::query(statement).execute(&mut source).await.unwrap();
         }
+        sqlx::query(
+            "INSERT INTO digest_watermarks (user_id, seen_seq, seen_at) VALUES (?, 3, 100)",
+        )
+        .bind(seed.account.to_string())
+        .execute(&mut source)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO p2p_peers \
+             (peer_endpoint_id, kind, owner_user_id, device_name, created_at) \
+             VALUES ('endpoint-kept', 'client', ?, 'Laptop', 100)",
+        )
+        .bind(seed.account.to_string())
+        .execute(&mut source)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO bot_template_links \
+             (bot_id, token_hash, published_at, updated_at, seq) \
+             VALUES ('bot-kept', 'token-kept', 1, 1, 1)",
+        )
+        .execute(&mut source)
+        .await
+        .unwrap();
+        let source_bots: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM bots")
+            .fetch_one(&mut source)
+            .await
+            .unwrap();
+        assert!(source_bots > 0, "the seed corpus carries a Bot row");
         sqlx::query("PRAGMA user_version = 69")
             .execute(&mut source)
             .await
@@ -4172,7 +4664,7 @@ mod tests {
             .unwrap();
         source.close().await.unwrap();
 
-        // 1. Direct copy + atomic `--resume` on a contracted 70/70 target.
+        // 1. Direct copy + atomic `--resume` on a contracted v71 target.
         let target = TestTarget::fresh(&url).await;
         let migrated = run_migration(&seed.root, &target, false, false)
             .await
@@ -4187,16 +4679,46 @@ mod tests {
                 .await
                 .unwrap();
         assert!(msg_count > 0, "v69 messages must copy into v71 messages");
-        let usage_totals: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM bot_usage_totals WHERE space_id = $1")
-                .bind(*seed.space.as_uuid())
+        let bots: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM bots WHERE space_id = $1")
+            .bind(*seed.space.as_uuid())
+            .fetch_one(&target.admin)
+            .await
+            .unwrap();
+        assert_eq!(bots, source_bots, "schema 69 Bots copy into schema 71");
+        let totals: (i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT since_started_at, uncached_input_hi, uncached_input_lo, cache_read_lo \
+             FROM bot_usage_totals WHERE space_id = $1 AND bot_id = $2",
+        )
+        .bind(*seed.space.as_uuid())
+        .bind(bot.to_string())
+        .fetch_one(&target.admin)
+        .await
+        .unwrap();
+        assert_eq!(
+            totals,
+            (source_started_at, 0, 3, 4),
+            "a schema 69 source copies its exact split usage totals to PostgreSQL"
+        );
+        let costs: (i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT total_cost_hi, total_cost_lo, cache_savings_hi, cache_savings_lo \
+             FROM bot_usage_cost_totals WHERE space_id = $1 AND bot_id = $2",
+        )
+        .bind(*seed.space.as_uuid())
+        .bind(bot.to_string())
+        .fetch_one(&target.admin)
+        .await
+        .unwrap();
+        assert_eq!(
+            costs,
+            (0, 600_000_000, 0, 5),
+            "a schema 69 source copies exact cost totals from its ledger"
+        );
+        let index_present: bool =
+            sqlx::query_scalar("SELECT to_regclass('runs_started_at') IS NOT NULL")
                 .fetch_one(&target.admin)
                 .await
                 .unwrap();
-        assert_eq!(
-            usage_totals, 1,
-            "a schema 69 source carries the usage totals copied with its Run"
-        );
+        assert!(index_present, "the target carries the schema 69 index");
         let run_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM runs WHERE space_id = $1")
             .bind(*seed.space.as_uuid())
             .fetch_one(&target.admin)
@@ -4214,36 +4736,34 @@ mod tests {
                 .unwrap();
         assert_eq!(resumed_contracted_runs, run_count);
 
-        let watermark_count: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM digest_watermarks WHERE space_id = $1")
-                .bind(*seed.space.as_uuid())
-                .fetch_one(&target.admin)
-                .await
-                .unwrap();
-        assert_eq!(
-            watermark_count, 0,
-            "the schema 69 source starts with no digest watermark rows"
-        );
-        let peer_count: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM p2p_peers WHERE space_id = $1")
-                .bind(*seed.space.as_uuid())
-                .fetch_one(&target.admin)
-                .await
-                .unwrap();
-        assert_eq!(
-            peer_count, 0,
-            "the schema 69 source has no P2P peer rows to copy"
-        );
-        let link_count: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM bot_template_links WHERE space_id = $1")
-                .bind(*seed.space.as_uuid())
-                .fetch_one(&target.admin)
-                .await
-                .unwrap();
-        assert_eq!(
-            link_count, 0,
-            "the schema 69 source has no template link rows to copy"
-        );
+        let watermarks: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM digest_watermarks \
+             WHERE space_id = $1 AND user_id = $2 AND seen_seq = 3 AND seen_at = 100",
+        )
+        .bind(*seed.space.as_uuid())
+        .bind(seed.account.to_string())
+        .fetch_one(&target.admin)
+        .await
+        .unwrap();
+        assert_eq!(watermarks, 1, "schema 63 digest watermarks copy");
+        let peers: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM p2p_peers \
+             WHERE space_id = $1 AND peer_endpoint_id = 'endpoint-kept'",
+        )
+        .bind(*seed.space.as_uuid())
+        .fetch_one(&target.admin)
+        .await
+        .unwrap();
+        assert_eq!(peers, 1, "schema 64 P2P peers copy");
+        let links: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM bot_template_links \
+             WHERE space_id = $1 AND bot_id = 'bot-kept'",
+        )
+        .bind(*seed.space.as_uuid())
+        .fetch_one(&target.admin)
+        .await
+        .unwrap();
+        assert_eq!(links, 1, "schema 65 template links copy");
         let prompt_rows: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM bots \
              WHERE space_id = $1 AND starter_prompts_json IS NOT NULL",
@@ -4298,118 +4818,6 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(resumed_msgs, msg_count);
-        target.cleanup().await;
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn certified_v69_source_with_auxiliary_rows_copies_into_v71() {
-        let Some(url) = neha_record_sql::postgres::test_database_url() else {
-            return;
-        };
-        let directory = tempfile::tempdir().unwrap();
-        let seed = seed_space(&directory.path().join("home"), Id::new()).await;
-        append_rich_migration_corpus(&seed).await;
-        materialize_sqlite_projections(&seed.root, seed.space).await;
-
-        // A certified schema 69 source predates the schema 70 reservation
-        // table and the schema 71 conversation columns, while its auxiliary
-        // and template-link rows must migrate faithfully.
-        let database = seed.root.join("db").join(neha_space::SPACE_DATABASE_FILE);
-        let mut source = open_sqlite_rw(&database).await;
-        for statement in [
-            "DROP TABLE bot_workspace_dir_reservations",
-            "ALTER TABLE background_processes DROP COLUMN agent_tool",
-            "ALTER TABLE background_processes DROP COLUMN agent_session_id",
-            "ALTER TABLE background_processes DROP COLUMN conversation_snapshot",
-        ] {
-            sqlx::query(statement).execute(&mut source).await.unwrap();
-        }
-        sqlx::query(
-            "INSERT INTO digest_watermarks (user_id, seen_seq, seen_at) VALUES (?, 3, 100)",
-        )
-        .bind(seed.account.to_string())
-        .execute(&mut source)
-        .await
-        .unwrap();
-        sqlx::query(
-            "INSERT INTO p2p_peers \
-             (peer_endpoint_id, kind, owner_user_id, device_name, created_at) \
-             VALUES ('endpoint-kept', 'client', ?, 'Laptop', 100)",
-        )
-        .bind(seed.account.to_string())
-        .execute(&mut source)
-        .await
-        .unwrap();
-        sqlx::query(
-            "INSERT INTO bot_template_links \
-             (bot_id, token_hash, published_at, updated_at, seq) \
-             VALUES ('bot-kept', 'token-kept', 1, 1, 1)",
-        )
-        .execute(&mut source)
-        .await
-        .unwrap();
-        let source_bots: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM bots")
-            .fetch_one(&mut source)
-            .await
-            .unwrap();
-        assert!(source_bots > 0, "the seed corpus carries a Bot row");
-        sqlx::query("PRAGMA user_version = 69")
-            .execute(&mut source)
-            .await
-            .unwrap();
-        sqlx::query("UPDATE meta SET value = '69' WHERE key = 'min_reader_version'")
-            .execute(&mut source)
-            .await
-            .unwrap();
-        source.close().await.unwrap();
-
-        let target = TestTarget::fresh(&url).await;
-        run_migration(&seed.root, &target, false, false)
-            .await
-            .unwrap();
-        let bots: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM bots WHERE space_id = $1")
-            .bind(*seed.space.as_uuid())
-            .fetch_one(&target.admin)
-            .await
-            .unwrap();
-        assert_eq!(bots, source_bots, "schema 69 Bots copy into schema 71");
-        let prompt_rows: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM bots \
-             WHERE space_id = $1 AND starter_prompts_json IS NOT NULL",
-        )
-        .bind(*seed.space.as_uuid())
-        .fetch_one(&target.admin)
-        .await
-        .unwrap();
-        assert_eq!(prompt_rows, 0, "seeded Bots copy without starter prompts");
-        let watermarks: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM digest_watermarks \
-             WHERE space_id = $1 AND user_id = $2 AND seen_seq = 3 AND seen_at = 100",
-        )
-        .bind(*seed.space.as_uuid())
-        .bind(seed.account.to_string())
-        .fetch_one(&target.admin)
-        .await
-        .unwrap();
-        assert_eq!(watermarks, 1, "schema 63 digest watermarks copy");
-        let peers: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM p2p_peers \
-             WHERE space_id = $1 AND peer_endpoint_id = 'endpoint-kept'",
-        )
-        .bind(*seed.space.as_uuid())
-        .fetch_one(&target.admin)
-        .await
-        .unwrap();
-        assert_eq!(peers, 1, "schema 64 P2P peers copy");
-        let links: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM bot_template_links \
-             WHERE space_id = $1 AND bot_id = 'bot-kept'",
-        )
-        .bind(*seed.space.as_uuid())
-        .fetch_one(&target.admin)
-        .await
-        .unwrap();
-        assert_eq!(links, 1, "schema 65 template links copy");
         target.cleanup().await;
     }
 }

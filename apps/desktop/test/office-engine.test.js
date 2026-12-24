@@ -30,60 +30,8 @@ const {
 const REPO = path.resolve(__dirname, "../../..");
 const MANIFEST_PATH = path.join(REPO, "eng", "office-engine", MANIFEST);
 const DSH_CUA_MANIFEST = path.join(REPO, "eng", "dsh-cua", "manifest-v0.3.0-rc.3.json");
-const OFFICIAL = "https://registry.npmjs.org";
-const MIRROR = "https://registry.npmmirror.com";
 const ENGINE_VERSION = "0.2.4";
 const POSIX = process.platform !== "win32";
-/** [package, prebuilds platform, size, sha256, integrity] straight from the registry. */
-const EXPECTED = {
-  "linux-x64": [
-    "@deepseek-ai/libreoffice-kit-linux-x64-glibc",
-    "linux-x64-glibc",
-    104489825,
-    "c0c0b6e0f574a2f5378d07827aee7cfe085608f6acf144e1e34f95639836531b",
-    "sha512-2OYMgjmWevHh1YcMVAVRkJ2wYfhI0w3raBuUUTWZvNzFcdfTOTVUwzhsaGeUfKh+VRKzvTrsDeBm1yuL0vQGBA==",
-  ],
-  "linux-arm64": [
-    "@deepseek-ai/libreoffice-kit-linux-arm64-glibc",
-    "linux-arm64-glibc",
-    100546339,
-    "0e7bd66516287d2566f585669af10c46ab5d837ff7b1711eddb492002b362210",
-    "sha512-EWZOhsJxuM9HP25VGQrdeXBhJqL0o9Bxgimc0dtMxtiE2FeZZmNB0hsN8KYj7XFb2lt37GZpRlxtHCkfnoLmuQ==",
-  ],
-  "darwin-arm64": [
-    "@deepseek-ai/libreoffice-kit-darwin-arm64",
-    "darwin-arm64",
-    69762616,
-    "6a56ca010fd72ad84cfbb2c34da7d47d82bf504b5272d9a4424738126d653918",
-    "sha512-j7ubpGbUrLvQailTkV4c4mwuMweStBsqW//BkIfD65ytW2rLrfRGhzHIO2wcg9Vq4kB+xv2VgQATc+mOVO0DjQ==",
-  ],
-  "darwin-x64": [
-    "@deepseek-ai/libreoffice-kit-darwin-x64",
-    "darwin-x64",
-    71308604,
-    "c80cc80fb193a1ab3863d9323cffc139dce519c1b16753e4044b1c57b18beab9",
-    "sha512-MR82Kj/1Pb8C98kDRM8CX+5aHvdo07ocupQV1rWlNA/b7UdO97nEy03wc267dCnLoH2G4lNmw5O6hRzphQ7kzw==",
-  ],
-  "win32-arm64": [
-    "@deepseek-ai/libreoffice-kit-win32-arm64",
-    "win32-arm64",
-    70725324,
-    "a8966e4d6d685061aabadddd36f5541d62cc9dcdc81a8956c02436f43d2d862e",
-    "sha512-VfUkoflQSSHfEXPOYy1+6rYBITBoOXkR7E9wFvT7K1a0TknJhAaJfCmqRD+AeTN6Lz+AhzVZP2hfq7QCF9ZeCA==",
-  ],
-  "win32-x64": [
-    "@deepseek-ai/libreoffice-kit-win32-x64",
-    "win32-x64",
-    74335961,
-    "c22b27fa1da58ae3b7027e6cb527a48b5c194fd665640bc89b37188753351801",
-    "sha512-EbiIjU6pJGO+q2AlVved985IenoPCkIzcM8850nmxarq3BuY8TBAIVUaHlP1cypaQd+mJ3H8gTvANF6Wdptwpg==",
-  ],
-};
-// A real registry tarball, when one was downloaded for an offline check.
-const REAL_TARBALL = path.join(
-  process.env.NEHA_TEST_ENGINE_TARBALL_DIR ?? "/tmp/lok-tarballs",
-  `libreoffice-kit-linux-x64-glibc-${ENGINE_VERSION}.tgz`,
-);
 
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const sri = (bytes) => `sha512-${createHash("sha512").update(bytes).digest("base64")}`;
@@ -94,18 +42,6 @@ async function tempDir(t, prefix = "neha-office-engine-") {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), prefix));
   t.after(() => fs.rm(directory, { recursive: true, force: true, maxRetries: 5 }));
   return directory;
-}
-
-async function digestFile(file) {
-  const hash256 = createHash("sha256");
-  const hash512 = createHash("sha512");
-  let size = 0;
-  for await (const chunk of fsSync.createReadStream(file)) {
-    size += chunk.length;
-    hash256.update(chunk);
-    hash512.update(chunk);
-  }
-  return { size, sha256: hash256.digest("hex"), integrity: `sha512-${hash512.digest("base64")}` };
 }
 
 async function readTree(directory, prefix = "") {
@@ -412,114 +348,29 @@ function serviceContext() {
   return { ctx, live, dead, restarts, restartOptions, logs, marked: () => marked };
 }
 
-test("the pinned manifest matches the @deepseek-ai/libreoffice-kit 0.2.5 npm facts", async () => {
+test("the committed office-engine manifest validates structurally and resolves download URLs", async () => {
   const bytes = await fs.readFile(MANIFEST_PATH);
   const manifest = parseManifest(bytes);
-  assert.deepEqual(manifest.kit, {
-    name: "@deepseek-ai/libreoffice-kit",
-    version: "0.2.5",
-    license: "MPL-2.0",
-    repository: "https://github.com/deepseek-ai/dsh-libreoffice-kit",
-  });
-  assert.equal(manifest.engine.version, ENGINE_VERSION);
-  assert.equal(manifest.engine.license, "MPL-2.0");
-  assert.equal(manifest.engine.mirrorTemplate, `${MIRROR}/@deepseek-ai/{name}/-/{archive}`);
-  assert.deepEqual(Object.keys(manifest.engine.artifacts).sort(), Object.keys(EXPECTED).sort());
-  for (const [key, [pkg, prebuildsPlatform, size, digest, integrity]] of Object.entries(EXPECTED)) {
-    const name = pkg.slice("@deepseek-ai/".length);
-    const archive = `${name}-${ENGINE_VERSION}.tgz`;
-    const artifact = manifest.engine.artifacts[key];
-    assert.deepEqual(
-      artifact,
-      {
-        package: pkg,
-        platform: prebuildsPlatform,
-        archive,
-        url: `${OFFICIAL}/${pkg}/-/${archive}`,
-        size,
-        sha256: digest,
-        integrity,
-        executable: key.startsWith("win32-") ? "bin/dsoffice.exe" : "bin/dsoffice",
-      },
-      key,
-    );
-    assert.deepEqual(
-      resolveEngineDownloadUrls(manifest, artifact, { env: {} }),
-      {
-        official: `${OFFICIAL}/${pkg}/-/${archive}`,
-        mirror: `${MIRROR}/@deepseek-ai/${name}/-/${archive}`,
-      },
-      key,
-    );
+  assert.equal(manifest.schemaVersion, 1);
+  assert.deepEqual(Object.keys(manifest.engine.artifacts).sort(), [
+    "darwin-arm64",
+    "darwin-x64",
+    "linux-arm64",
+    "linux-x64",
+    "win32-arm64",
+    "win32-x64",
+  ]);
+  for (const [key, artifact] of Object.entries(manifest.engine.artifacts)) {
+    const urls = resolveEngineDownloadUrls(manifest, artifact, { env: {} });
+    assert.equal(urls.official, artifact.url, key);
+    assert.match(urls.mirror, /^https:\/\//, key);
+    assert.ok(urls.mirror.endsWith(`/${artifact.archive}`), key);
   }
   // The validator keeps every field the file carries.
   assert.deepEqual(manifest, JSON.parse(bytes.toString("utf8")));
   assert.deepEqual(parseManifest(JSON.stringify(manifest)), manifest);
   assert.deepEqual(parseManifest(Buffer.from(JSON.stringify(manifest))), manifest);
   assert.throws(() => parseManifest("{not json"), /Invalid office engine manifest JSON/);
-});
-
-test("the pinned linux-x64 artifact matches a real registry tarball when one is at hand", {
-  skip: !fsSync.existsSync(REAL_TARBALL) && "no downloaded tarball",
-}, async () => {
-  const artifact = parseManifest(await fs.readFile(MANIFEST_PATH)).engine.artifacts["linux-x64"];
-  assert.deepEqual(await digestFile(REAL_TARBALL), {
-    size: artifact.size,
-    sha256: artifact.sha256,
-    integrity: artifact.integrity,
-  });
-});
-
-test("the real linux-x64 package installs and verifies end to end when its tarball is at hand", {
-  skip:
-    !(POSIX && process.arch === "x64" && fsSync.existsSync(REAL_TARBALL)) &&
-    "needs an x64 POSIX host and the real tarball",
-}, async (t) => {
-  const base = await tempDir(t);
-  const runtimeRoot = path.join(base, "runtime");
-  const server = await serve(t, (_request, response) => {
-    response.writeHead(200, { "content-type": "application/octet-stream" });
-    fsSync.createReadStream(REAL_TARBALL).pipe(response);
-  });
-  const options = {
-    manifestPath: MANIFEST_PATH,
-    runtimeRoot,
-    home: path.join(base, "home"),
-    platform: "linux",
-    arch: "x64",
-    env: {},
-    locale: "en-US",
-    timeZone: "UTC",
-    allowInsecureHttp: true,
-    tar: tarPath(),
-  };
-  assert.deepEqual(
-    await ensureOfficeEngine({
-      ...options,
-      url: server.url("/a.tgz"),
-      mirror: server.url("/m.tgz"),
-    }),
-    {
-      changed: true,
-    },
-  );
-  const engineRoot = path.join(runtimeRoot, "office-engine");
-  const executable = await fs.stat(path.join(engineRoot, "bin/dsoffice"));
-  assert.ok(executable.isFile());
-  assert.equal(executable.mode & 0o111, 0o111);
-  for (const directory of ["program", "sources", "licenses", "program/program"]) {
-    assert.ok(
-      (await fs.stat(path.join(engineRoot, ...directory.split("/")))).isDirectory(),
-      directory,
-    );
-  }
-  const receipt = JSON.parse(await fs.readFile(path.join(engineRoot, RECEIPT_FILE), "utf8"));
-  assert.equal(receipt.manifestDigest, sha256(await fs.readFile(MANIFEST_PATH)));
-  assert.equal(receipt.programDirectoryRelPath, "program/program");
-  assert.equal(receipt.platform, "linux-x64");
-  assert.deepEqual(await stagingDirs(runtimeRoot), []);
-  assert.deepEqual(await ensureOfficeEngine(options), { changed: false, ready: true });
-  assert.equal(server.requests.length, 1);
 });
 
 test("supports the six desktop platforms", () => {

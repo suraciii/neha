@@ -116,12 +116,12 @@ pub fn quote_pg_identifier(identifier: &str) -> String {
     format!("\"{}\"", identifier.replace('"', "\"\""))
 }
 
-/// The runtime role named by `NEHA_PG_RUNTIME_ROLE`, when one is configured.
-pub fn configured_runtime_role() -> Result<Option<String>, SchemaError> {
-    let Some(role) = std::env::var("NEHA_PG_RUNTIME_ROLE").ok() else {
+/// Validates an optional runtime role name as a simple SQL identifier.
+pub fn validate_runtime_role(role: Option<&str>) -> Result<Option<String>, SchemaError> {
+    let Some(role) = role else {
         return Ok(None);
     };
-    if !valid_role(&role) {
+    if !valid_role(role) {
         return Err(SchemaError::Database(
             sqlx::Error::Configuration(
                 "NEHA_PG_RUNTIME_ROLE must be a simple SQL identifier".into(),
@@ -129,7 +129,13 @@ pub fn configured_runtime_role() -> Result<Option<String>, SchemaError> {
             .to_string(),
         ));
     }
-    Ok(Some(role))
+    Ok(Some(role.to_owned()))
+}
+
+/// The runtime role named by `NEHA_PG_RUNTIME_ROLE`, when one is configured.
+pub fn configured_runtime_role() -> Result<Option<String>, SchemaError> {
+    let role = std::env::var("NEHA_PG_RUNTIME_ROLE").ok();
+    validate_runtime_role(role.as_deref())
 }
 
 /// Keeps `neha_schema` (and `host_schema`, when present) read-only for the
@@ -169,8 +175,17 @@ async fn revoke_schema_version_table_mutation(
 }
 
 pub async fn grant_runtime_role(connection: &mut PgConnection) -> Result<(), SchemaError> {
+    let role = configured_runtime_role()?;
+    grant_runtime_role_for(connection, role.as_deref()).await
+}
+
+/// Grants schema, table, sequence, and helper function privileges to an explicit runtime role.
+pub async fn grant_runtime_role_for(
+    connection: &mut PgConnection,
+    runtime_role: Option<&str>,
+) -> Result<(), SchemaError> {
     grant_gateway_role(connection).await?;
-    let Some(role) = configured_runtime_role()? else {
+    let Some(role) = validate_runtime_role(runtime_role)? else {
         return Ok(());
     };
     let current_schema: String = sqlx::query_scalar("SELECT current_schema()")
@@ -254,6 +269,16 @@ pub async fn finalize_event_delete_guard(
     connection: &mut PgConnection,
     require_runtime_role: bool,
 ) -> Result<(), SchemaError> {
+    let role = configured_runtime_role()?;
+    finalize_event_delete_guard_for(connection, require_runtime_role, role.as_deref()).await
+}
+
+/// Variant of [`finalize_event_delete_guard`] using an explicit runtime role.
+pub async fn finalize_event_delete_guard_for(
+    connection: &mut PgConnection,
+    require_runtime_role: bool,
+    runtime_role: Option<&str>,
+) -> Result<(), SchemaError> {
     // Tighten `neha_purge_space_events*` to draining-only (removing the legacy
     // `neha.migration_resume` GUC bypass) before locking down direct event ACLs.
     ensure_event_delete_guard(connection).await?;
@@ -270,7 +295,7 @@ pub async fn finalize_event_delete_guard(
     .execute(&mut *connection)
     .await
     .map_err(crate::schema::schema_database)?;
-    let role = configured_runtime_role()?;
+    let role = validate_runtime_role(runtime_role)?;
     if require_runtime_role && role.is_none() {
         return Err(SchemaError::Database(sqlx::Error::Configuration(
             "finalizing the event-delete guard requires NEHA_PG_RUNTIME_ROLE; the runtime role's direct UPDATE/DELETE on events cannot be revoked without it"
@@ -291,6 +316,15 @@ pub async fn finalize_event_delete_guard(
 pub async fn preserve_finalized_event_delete_guard(
     connection: &mut PgConnection,
 ) -> Result<(), SchemaError> {
+    let role = configured_runtime_role()?;
+    preserve_finalized_event_delete_guard_for(connection, role.as_deref()).await
+}
+
+/// Variant of [`preserve_finalized_event_delete_guard`] using an explicit runtime role.
+pub async fn preserve_finalized_event_delete_guard_for(
+    connection: &mut PgConnection,
+    runtime_role: Option<&str>,
+) -> Result<(), SchemaError> {
     if !event_guard_finalized(connection).await? {
         return Ok(());
     }
@@ -305,7 +339,7 @@ pub async fn preserve_finalized_event_delete_guard(
     .execute(&mut *connection)
     .await
     .map_err(crate::schema::schema_database)?;
-    if let Some(role) = configured_runtime_role()? {
+    if let Some(role) = validate_runtime_role(runtime_role)? {
         revoke_runtime_event_mutation(connection, &current_schema, &role).await?;
     }
     Ok(())

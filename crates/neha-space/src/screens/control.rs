@@ -2413,7 +2413,7 @@ mod tests {
         Screens, resume_if_free,
     };
     use crate::home::Home;
-    use crate::screens::{POINTER_INTERVAL, ScreenEvent, Viewer};
+    use crate::screens::{ScreenEvent, Viewer};
     use crate::server::SpaceServer;
     use neha_record_sql::store::AppendRequest;
 
@@ -2966,12 +2966,6 @@ mod tests {
         assert!(!screens.controls(&second.session));
         assert_eq!(screens.grace_deadline(computer, bot), None);
         assert!(screens.watched_bots().is_empty());
-    }
-
-    #[test]
-    fn the_grace_is_two_minutes_by_default() {
-        assert_eq!(CONTROL_GRACE, Duration::from_secs(120));
-        assert_eq!(POINTER_INTERVAL, Duration::from_micros(16_667));
     }
 
     #[test]

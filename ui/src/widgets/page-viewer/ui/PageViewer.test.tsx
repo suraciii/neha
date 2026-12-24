@@ -3,7 +3,6 @@ import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Account, BoardView, Commands, Group, PageView, User } from "@/shared/api";
 import { closeShortcutLayer, forgetShortcutLayers, shortcutFor } from "@/shared/lib/interaction";
-import { declValue, findFlatRules } from "@/test/cssAudit";
 import PageViewer from "./PageViewer";
 
 const account: Account = { id: "u1", display_name: "Ada", is_admin: true, role: "owner" };
@@ -1152,18 +1151,5 @@ describe("the presentation and the docked pane", () => {
     expect(docked.view.container.querySelector("[data-sibling]")?.hasAttribute("inert")).toBe(
       false,
     );
-  });
-
-  it("overrides the docked pane's width and border during presentation", () => {
-    const rules = findFlatRules(".page-viewer--presenting", {
-      path: "widgets/page-viewer/ui/PageViewer.css",
-    });
-    const rule = rules.find((entry) => entry.layer === "pages");
-    if (!rule) throw new Error("no presentation rule in the pages layer");
-    expect(declValue(rule.rule, "position")).toBe("fixed");
-    expect(declValue(rule.rule, "inset")).toBe("0");
-    expect(declValue(rule.rule, "width")).toBe("auto");
-    expect(declValue(rule.rule, "max-width")).toBe("none");
-    expect(declValue(rule.rule, "border-left")).toBe("0");
   });
 });

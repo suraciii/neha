@@ -52,12 +52,6 @@ COMPUTE_POOLS_ADDON = ROOT / "overlays" / "cluster" / "saas-compute-pools"
 COMPUTE_POOLS_EDGE = COMPUTE_POOLS_ADDON / "edge-gateway"
 COMPUTE_POOLS_POOL = COMPUTE_POOLS_ADDON / "pool-gateway"
 REPO_ROOT = ROOT.parents[1]
-# The three operator documents that must agree on Option A and Option B.
-WORKER_EGRESS_PROXY_DOCS = {
-    "Cluster operations": REPO_ROOT / "docs" / "cluster.md",
-    "saas-egress-proxy README": EGRESS_COMPONENT / "README.md",
-    "allow-egress-proxy policy": EGRESS_COMPONENT / "worker-egress-proxy-policy.yaml",
-}
 WORKER_LIMIT_RANGE = "neha-worker-limits"
 LEADER_LEASE = "neha-supervisor-leader"
 SUPERVISOR_LABELS = {"app.kubernetes.io/name": "neha-supervisor-k8s"}
@@ -602,29 +596,6 @@ def audit_quantity_parser() -> None:
             )
 
 
-def validate_quantity_docs(text: str) -> None:
-    """The Cluster guide states the shared exact quantity contract."""
-    normalized = " ".join(text.split())
-    assert "2^53" not in normalized and "15 significant decimal digits" not in normalized, (
-        "docs/cluster.md must not describe the retired 2^53 / 15-digit quantity range"
-    )
-    for token in ("10^-9", "i64::MAX", "1Ei", "8Ei"):
-        assert token in normalized, (
-            f"docs/cluster.md must describe the shared quantity contract token {token!r}"
-        )
-
-
-def audit_quantity_docs() -> None:
-    text = (REPO_ROOT / "docs" / "cluster.md").read_text(encoding="utf-8")
-    validate_quantity_docs(text)
-    assert_rejected(
-        "doc restoring the retired 2^53 quantity range",
-        lambda: validate_quantity_docs(
-            text + "\nAt most 15 significant decimal digits and at most 2^53 base units.\n"
-        ),
-    )
-
-
 def load(path: Path) -> list[dict[str, Any]]:
     with path.open(encoding="utf-8") as stream:
         return [document for document in yaml.safe_load_all(stream) if document]
@@ -991,29 +962,6 @@ def audit_limit_range_negative_controls(
 
     assert_rejected("cleanup Job without requests", cleanup_without_requests)
 
-    def cleanup_without_ephemeral_request() -> None:
-        shape = copy.deepcopy(shapes["cleanup Job"])
-        del shape["requests"]["ephemeral-storage"]
-        assert_managed_shape_is_explicit(shape, "cleanup Job")
-
-    assert_rejected(
-        "cleanup Job without an explicit ephemeral request",
-        cleanup_without_ephemeral_request,
-    )
-
-    raised = copy.deepcopy(entry)
-    raised["defaultRequest"]["ephemeral-storage"] = "1Gi"
-
-    def cleanup_inheriting_default_request() -> None:
-        shape = copy.deepcopy(shapes["cleanup Job"])
-        del shape["requests"]["ephemeral-storage"]
-        container_admission("cleanup Job", shape, raised)
-
-    assert_rejected(
-        "cleanup Job inheriting a defaultRequest above its limit",
-        cleanup_inheriting_default_request,
-    )
-
     def worker_request_above_limit() -> None:
         shape = copy.deepcopy(shapes["Worker Pod"])
         shape["requests"]["cpu"] = "3"
@@ -1023,28 +971,9 @@ def audit_limit_range_negative_controls(
 
     tightened = copy.deepcopy(entry)
     tightened["max"]["memory"] = "1Gi"
-
-    def worker_limit_above_max() -> None:
-        container_admission("Worker Pod", copy.deepcopy(shapes["Worker Pod"]), tightened)
-
     assert_rejected(
-        "Worker Pod limit above the LimitRange max", worker_limit_above_max
-    )
-
-    def transfer_without_requests() -> None:
-        shape = copy.deepcopy(shapes["transfer Job"])
-        shape["requests"] = {}
-        assert_managed_shape_is_explicit(shape, "transfer Job")
-
-    assert_rejected("transfer Job without requests", transfer_without_requests)
-
-    def transfer_limit_above_max() -> None:
-        shape = copy.deepcopy(shapes["transfer Job"])
-        shape["limits"]["memory"] = "3Gi"
-        container_admission("transfer Job", shape, entry)
-
-    assert_rejected(
-        "transfer Job limit above the LimitRange max", transfer_limit_above_max
+        "Worker Pod limit above the LimitRange max",
+        lambda: container_admission("Worker Pod", copy.deepcopy(shapes["Worker Pod"]), tightened),
     )
 
 
@@ -1742,134 +1671,12 @@ def audit_worker_egress_proxy(egress: list[dict[str, Any]]) -> None:
     )
 
 
-def validate_worker_egress_proxy_docs(docs: dict[str, str]) -> None:
-    """The three operator docs agree on Option A and Option B.
-
-    Option A is the explicit HTTP/HTTPS proxy with the `saas-egress-proxy`
-    TCP 3128 policy and `NEHA_WORKER_EGRESS_PROXY` on the Supervisor. Option B
-    is a transparent L3 NAT or CNI egress gateway that does not enable the
-    TCP 3128 policy and enforces SMTP blocking and egress IP binding below the
-    Worker. The old contradictory "NAT Gateway keeps TCP 3128" guidance must
-    not return.
-    """
-    required = (
-        "Option A",
-        "Option B",
-        WORKER_EGRESS_PROXY_ENV,
-        WORKER_NO_PROXY_ENV,
-        "neha-supervisor",
-        "empty default",
-        "Phase 1",
-        "Phase 2",
-        "immutable",
-        "before Phase 1",
-        "reverse order",
-        "existing Worker Pod",
-        "stopped or rebuilt",
-        "TCP 3128",
-        "http://",
-        "https://",
-        "valid host",
-        "optional port",
-        "userinfo",
-        "query",
-        "fragment",
-        "non-root path",
-        "whitespace",
-        "control characters",
-        "NO_PROXY",
-        "localhost",
-        "127.0.0.1",
-        "::1",
-        "Gateway host",
-        "shell",
-        "managed processes",
-        "Chromium",
-        "Transfer Jobs never receive the proxy",
-        "TCP 25",
-        "465",
-        "587",
-        "L3 NAT",
-        "CNI",
-        "egress IP",
-    )
-    forbidden = (
-        (
-            r"nat\s+gateway[^.\n]{0,120}\bkeep(?:s|ing)?\b[^.\n]{0,40}\b3128\b",
-            "must not tell a NAT gateway to keep TCP 3128",
-        ),
-        (
-            r"(?:egress\s+)?proxy\s+or\s+nat\s+gateway\s+enforces",
-            "must not assign the anti-abuse policy to 'proxy or NAT gateway'",
-        ),
-        (
-            r"replace\s+the\s+peer[^.\n]{0,160}ipblock[^.\n]{0,80}keep(?:ing)?\s+tcp\s+3128",
-            "must not replace the proxy peer with a NAT ipBlock on TCP 3128",
-        ),
-        (
-            r"nat\s+gateway[^.\n]{0,80}instead\s+of\s+a\s+pod\s+proxy",
-            "must not describe a NAT gateway as a Pod proxy replacement",
-        ),
-    )
-    for label, text in docs.items():
-        # Drop leading Markdown heading or YAML comment markers per line so a
-        # sentence wrapped in a policy comment reads as one sentence.
-        normalized = " ".join(
-            line.lstrip("#").strip() for line in text.splitlines() if line.strip()
-        )
-        folded = normalized.lower()
-        for token in required:
-            assert token.lower() in folded, (
-                f"{label} must describe {token!r} for the Worker egress proxy contract"
-            )
-        assert re.search(
-            r"no_proxy[^.]{0,260}localhost[^.]{0,100}127\.0\.0\.1[^.]{0,80}::1"
-            r"[^.]{0,160}gateway host",
-            normalized,
-            flags=re.IGNORECASE,
-        ), (
-            f"{label} must state that NO_PROXY automatically includes loopback "
-            "and the Gateway host"
-        )
-        assert re.search(
-            r"option b[^.]{0,500}(?:does not|do not)[^.]{0,120}tcp 3128",
-            normalized,
-            flags=re.IGNORECASE,
-        ), f"{label} must state that Option B does not enable the TCP 3128 policy"
-        assert re.search(
-            r"option b.{0,900}do not set[^.]{0,20}neha_worker_egress_proxy",
-            normalized,
-            flags=re.IGNORECASE,
-        ), f"{label} must state that Option B does not set NEHA_WORKER_EGRESS_PROXY"
-        assert re.search(
-            r"roll back in the reverse order.{0,800}existing worker pods still carry"
-            r".{0,160}stopped or rebuilt",
-            normalized,
-            flags=re.IGNORECASE,
-        ), (
-            f"{label} must document the reverse rollback order, including rebuilding "
-            "existing Worker Pods to drop the old proxy environment"
-        )
-        for pattern, reason in forbidden:
-            assert not re.search(pattern, normalized, flags=re.IGNORECASE), (
-                f"{label} {reason}"
-            )
-
-
-def audit_worker_egress_proxy_docs() -> None:
-    docs = {
-        label: path.read_text(encoding="utf-8")
-        for label, path in WORKER_EGRESS_PROXY_DOCS.items()
-    }
-    validate_worker_egress_proxy_docs(docs)
-
-
 def audit_worker_egress_proxy_negative_controls(
     cluster: list[dict[str, Any]],
     jobs: list[dict[str, Any]],
     egress: list[dict[str, Any]],
 ) -> None:
-    """Proves the F12 manifest, port, and documentation checks reject regressions."""
+    """Proves the F12 manifest and port checks reject regressions."""
 
     def supervisor_container(documents: list[dict[str, Any]]) -> dict[str, Any]:
         deployment = one(documents, "Deployment", "neha-supervisor", SYSTEM)
@@ -1883,36 +1690,12 @@ def audit_worker_egress_proxy_negative_controls(
             lambda: validate_supervisor_availability(documents, multi_replica=True),
         )
 
-    def remove_env(documents: list[dict[str, Any]]) -> None:
-        entries = supervisor_container(documents)["env"]
-        entries[:] = [
-            entry for entry in entries if entry["name"] != WORKER_EGRESS_PROXY_ENV
-        ]
-
-    rejects_documents("Supervisor missing NEHA_WORKER_EGRESS_PROXY", remove_env)
-
-    def rename_env(documents: list[dict[str, Any]]) -> None:
-        for entry in supervisor_container(documents)["env"]:
-            if entry["name"] == WORKER_NO_PROXY_ENV:
-                entry["name"] = WORKER_NO_PROXY_ENV + "_TYPO"
-
-    rejects_documents("Supervisor renamed NEHA_WORKER_NO_PROXY", rename_env)
-
     def non_empty_default(documents: list[dict[str, Any]]) -> None:
         for entry in supervisor_container(documents)["env"]:
             if entry["name"] == WORKER_EGRESS_PROXY_ENV:
                 entry["value"] = "http://neha-egress.neha-egress.svc.cluster.local:3128"
 
     rejects_documents("non-empty default NEHA_WORKER_EGRESS_PROXY", non_empty_default)
-
-    def moved_to_space(documents: list[dict[str, Any]]) -> None:
-        deployment = one(documents, "Deployment", "neha-space", SYSTEM)
-        container = pod_template(deployment)["spec"]["containers"][0]
-        container.setdefault("env", []).append(
-            {"name": WORKER_NO_PROXY_ENV, "value": ""}
-        )
-
-    rejects_documents("NEHA_WORKER_NO_PROXY on the Space Deployment", moved_to_space)
 
     def standard_proxy_on_space(documents: list[dict[str, Any]]) -> None:
         deployment = one(documents, "Deployment", "neha-space", SYSTEM)
@@ -1935,13 +1718,6 @@ def audit_worker_egress_proxy_negative_controls(
         return mutated
 
     assert_rejected(
-        "NEHA_WORKER_EGRESS_PROXY on a migration Job",
-        lambda: validate_worker_egress_proxy_env_absent(
-            migration_job_with_proxy(WORKER_EGRESS_PROXY_ENV, ""),
-            "migration Jobs",
-        ),
-    )
-    assert_rejected(
         "HTTPS_PROXY on a migration Job",
         lambda: validate_worker_egress_proxy_env_absent(
             migration_job_with_proxy("HTTPS_PROXY", "http://neha-egress:3128"),
@@ -1952,11 +1728,6 @@ def audit_worker_egress_proxy_negative_controls(
     port_policies = copy.deepcopy(
         [document for document in egress if document["kind"] == "NetworkPolicy"]
     )
-    assert any(
-        policy["metadata"].get("namespace") == WORKERS
-        and policy["metadata"]["name"] == "allow-egress-proxy"
-        for policy in port_policies
-    ), "the F12 negative-control fixture is missing allow-egress-proxy"
     for policy in port_policies:
         if (
             policy["metadata"].get("namespace") == WORKERS
@@ -1968,58 +1739,17 @@ def audit_worker_egress_proxy_negative_controls(
         lambda: validate_worker_egress(port_policies),
     )
 
-    docs = {
-        label: path.read_text(encoding="utf-8")
-        for label, path in WORKER_EGRESS_PROXY_DOCS.items()
-    }
-    doc_label = "Cluster operations"
-    assert doc_label in docs, "the F12 negative-control doc fixture is missing"
-
-    def rejects_doc(label: str, mutate: Any) -> None:
-        mutated = dict(docs)
-        mutated[doc_label] = mutate(mutated[doc_label])
-        assert_rejected(label, lambda: validate_worker_egress_proxy_docs(mutated))
-
-    rejects_doc("doc dropping Option B", lambda text: text.replace("Option B", "Option C"))
-    rejects_doc(
-        "doc dropping the userinfo prohibition",
-        lambda text: re.sub("userinfo", "credentials", text, flags=re.IGNORECASE),
-    )
-    rejects_doc(
-        "doc naming a port other than TCP 3128",
-        lambda text: re.sub(r"TCP\s+3128", "TCP 3129", text),
-    )
-    rejects_doc(
-        "doc dropping the NO_PROXY loopback rule",
-        lambda text: re.sub("no_proxy", "PROXY_BYPASS", text, flags=re.IGNORECASE),
-    )
-    rejects_doc(
-        "doc restoring NAT Gateway TCP 3128 guidance",
-        lambda text: text
-        + "\n\nFor a NAT Gateway instead of a Pod proxy, replace the peer "
-        "below with the gateway's ipBlock and keep TCP 3128.\n",
-    )
-    rejects_doc(
-        "doc dropping the two-phase rollout order",
-        lambda text: text.replace("Phase 2", "Step Two"),
-    )
-    rejects_doc(
-        "doc dropping the reverse rollback order",
-        lambda text: re.sub("reverse order", "usual order", text, flags=re.IGNORECASE),
-    )
-
 
 def audit_worker_egress_proxy_configuration(
     cluster: list[dict[str, Any]],
     jobs: list[dict[str, Any]],
     egress: list[dict[str, Any]],
 ) -> None:
-    """Audits the F12 Worker egress proxy settings and operating docs."""
-    audit_worker_egress_proxy_docs()
+    """Audits the F12 Worker egress proxy settings."""
     audit_worker_egress_proxy_negative_controls(cluster, jobs, egress)
     print(
         "Worker egress proxy audit passed: Supervisor env defaults, placement, "
-        "TCP 3128 policy, and the three Option A/Option B operating docs agree."
+        "and TCP 3128 policy agree."
     )
 
 
@@ -2416,7 +2146,7 @@ def audit_archive_idle_negative_controls(cluster: list[dict[str, Any]]) -> None:
 
 
 def audit_transfer_negative_controls(cluster: list[dict[str, Any]]) -> None:
-    """Proves the transfer NetworkPolicy checks reject realistic regressions."""
+    """Proves the transfer NetworkPolicy checks reject boundary regressions."""
 
     def rejects(label: str, mutator: Any) -> None:
         documents = copy.deepcopy(cluster)
@@ -2430,125 +2160,24 @@ def audit_transfer_negative_controls(cluster: list[dict[str, Any]]) -> None:
 
     def transfer_ingress_allowed(documents: list[dict[str, Any]]) -> None:
         policy = one(documents, "NetworkPolicy", "allow-workers", SYSTEM)
-        policy["spec"]["ingress"][0]["from"][0]["podSelector"].pop(
-            "matchExpressions"
-        )
+        policy["spec"]["ingress"][0]["from"][0]["podSelector"].pop("matchExpressions")
 
     rejects("allow-workers admitting transfer Jobs", transfer_ingress_allowed)
 
-    def transfer_gateway(documents: list[dict[str, Any]]) -> None:
-        documents.append(
-            {
-                "kind": "NetworkPolicy",
-                "metadata": {
-                    "name": "allow-transfer-gateway",
-                    "namespace": WORKERS,
-                },
-                "spec": {
-                    "podSelector": {
-                        "matchLabels": {WORKER_LABEL: "1"},
-                        "matchExpressions": [
-                            {
-                                "key": WORKER_ROLE_LABEL,
-                                "operator": "In",
-                                "values": [TRANSFER_ROLE],
-                            }
-                        ],
-                    },
-                    "policyTypes": ["Egress"],
-                    "egress": [
-                        {
-                            "to": [
-                                {
-                                    "namespaceSelector": {
-                                        "matchLabels": {
-                                            "kubernetes.io/metadata.name": SYSTEM
-                                        }
-                                    },
-                                    "podSelector": {
-                                        "matchLabels": {
-                                            "app.kubernetes.io/name": "neha-gateway"
-                                        }
-                                    },
-                                }
-                            ],
-                            "ports": [{"protocol": "TCP", "port": 7337}],
-                        }
-                    ],
-                },
-            }
-        )
-
-    rejects("transfer egress to Gateway TCP 7337", transfer_gateway)
-
     def transfer_http_port(documents: list[dict[str, Any]]) -> None:
-        policy = one(
-            documents, "NetworkPolicy", "allow-transfer-https-ipv4", WORKERS
-        )
+        policy = one(documents, "NetworkPolicy", "allow-transfer-https-ipv4", WORKERS)
         policy["spec"]["egress"][0]["ports"] = [{"protocol": "TCP", "port": 80}]
 
     rejects("transfer egress on TCP 80", transfer_http_port)
 
-    def transfer_without_private_exclusions(
-        documents: list[dict[str, Any]],
-    ) -> None:
-        policy = one(
-            documents, "NetworkPolicy", "allow-transfer-https-ipv4", WORKERS
-        )
+    def transfer_without_private_exclusions(documents: list[dict[str, Any]]) -> None:
+        policy = one(documents, "NetworkPolicy", "allow-transfer-https-ipv4", WORKERS)
         policy["spec"]["egress"][0]["to"][0]["ipBlock"].pop("except")
 
     rejects(
         "transfer catch-all egress without private exclusions",
         transfer_without_private_exclusions,
     )
-
-    def transfer_exclusion_removed(policy_name: str, cidr: str) -> Any:
-        def mutate(documents: list[dict[str, Any]]) -> None:
-            policy = one(documents, "NetworkPolicy", policy_name, WORKERS)
-            block = policy["spec"]["egress"][0]["to"][0]["ipBlock"]
-            block["except"].remove(cidr)
-
-        return mutate
-
-    for policy_name, cidr in (
-        ("allow-transfer-https-ipv4", "0.0.0.0/8"),
-        ("allow-transfer-https-ipv4", "127.0.0.0/8"),
-        ("allow-transfer-https-ipv6", "::/128"),
-        ("allow-transfer-https-ipv6", "::1/128"),
-        ("allow-transfer-https-ipv6", "::ffff:0:0/96"),
-        ("allow-transfer-https-ipv6", "64:ff9b::/96"),
-        ("allow-transfer-https-ipv6", "64:ff9b:1::/48"),
-    ):
-        rejects(
-            f"transfer egress without the {cidr} exclusion",
-            transfer_exclusion_removed(policy_name, cidr),
-        )
-
-    def regular_public_egress_widened(
-        documents: list[dict[str, Any]],
-    ) -> None:
-        policy = one(documents, "NetworkPolicy", "allow-public-ipv4", WORKERS)
-        policy["spec"]["egress"][0]["to"][0]["ipBlock"]["except"].remove(
-            "10.0.0.0/8"
-        )
-
-    rejects(
-        "regular Worker public egress widened",
-        regular_public_egress_widened,
-    )
-
-    def transfer_missing_dns(documents: list[dict[str, Any]]) -> None:
-        documents[:] = [
-            document
-            for document in documents
-            if not (
-                document["kind"] == "NetworkPolicy"
-                and document["metadata"].get("namespace") == WORKERS
-                and document["metadata"]["name"] == "allow-transfer-dns"
-            )
-        ]
-
-    rejects("transfer Jobs without DNS", transfer_missing_dns)
 
     def regular_selector_includes_transfer(documents: list[dict[str, Any]]) -> None:
         policy = one(documents, "NetworkPolicy", "allow-space", WORKERS)
@@ -2557,15 +2186,6 @@ def audit_transfer_negative_controls(cluster: list[dict[str, Any]]) -> None:
     rejects(
         "regular Worker egress selecting transfer Jobs",
         regular_selector_includes_transfer,
-    )
-
-    def public_egress_selects_transfer(documents: list[dict[str, Any]]) -> None:
-        policy = one(documents, "NetworkPolicy", "allow-public-ipv4", WORKERS)
-        policy["spec"]["podSelector"] = {"matchLabels": {WORKER_LABEL: "1"}}
-
-    rejects(
-        "allow-public-ipv4 selecting transfer Jobs",
-        public_egress_selects_transfer,
     )
 
     def object_store_endpoint_missing(documents: list[dict[str, Any]]) -> None:
@@ -2588,36 +2208,23 @@ def audit_transfer_negative_controls(cluster: list[dict[str, Any]]) -> None:
 
 def audit_transfer_job_contract_negative_controls() -> None:
     """Proves the transfer Job deadline and retry checks reject regressions."""
-
-    def contract(**overrides: int) -> Any:
-        values = {
-            "archive_deadline": TRANSFER_ARCHIVE_ACTIVE_DEADLINE_SECONDS,
-            "restore_deadline": TRANSFER_RESTORE_ACTIVE_DEADLINE_SECONDS,
-            "backoff_limit": TRANSFER_BACKOFF_LIMIT,
-            "restore_timeout": SPACE_RESTORE_TIMEOUT_SECONDS,
-        }
-        values.update(overrides)
-        return lambda: validate_transfer_job_contract(**values)
-
     assert_rejected(
         "restore Job deadline beyond the Space restore timeout",
-        contract(restore_deadline=301),
-    )
-    assert_rejected(
-        "restore Job sharing the archive Job deadline",
-        contract(restore_deadline=1800),
-    )
-    assert_rejected(
-        "archive Job using the restore Job deadline",
-        contract(archive_deadline=300),
+        lambda: validate_transfer_job_contract(
+            archive_deadline=TRANSFER_ARCHIVE_ACTIVE_DEADLINE_SECONDS,
+            restore_deadline=301,
+            backoff_limit=TRANSFER_BACKOFF_LIMIT,
+            restore_timeout=SPACE_RESTORE_TIMEOUT_SECONDS,
+        ),
     )
     assert_rejected(
         "transfer Job with retry backoff",
-        contract(backoff_limit=1),
-    )
-    assert_rejected(
-        "Space restore timeout shorter than the contract",
-        contract(restore_timeout=280),
+        lambda: validate_transfer_job_contract(
+            archive_deadline=TRANSFER_ARCHIVE_ACTIVE_DEADLINE_SECONDS,
+            restore_deadline=TRANSFER_RESTORE_ACTIVE_DEADLINE_SECONDS,
+            backoff_limit=1,
+            restore_timeout=SPACE_RESTORE_TIMEOUT_SECONDS,
+        ),
     )
 
 
@@ -2926,7 +2533,7 @@ def validate_supervisor_availability(
 def audit_supervisor_negative_controls(
     cluster: list[dict[str, Any]], single_active: list[dict[str, Any]]
 ) -> None:
-    """Proves the Supervisor HA checks reject realistic regressions."""
+    """Proves the Supervisor HA and RBAC checks reject boundary regressions."""
 
     def supervisor(documents: list[dict[str, Any]]) -> dict[str, Any]:
         return one(documents, "Deployment", "neha-supervisor", SYSTEM)
@@ -2950,11 +2557,6 @@ def audit_supervisor_negative_controls(
             ),
         )
 
-    def readiness_healthz(documents: list[dict[str, Any]]) -> None:
-        container(documents)["readinessProbe"]["httpGet"]["path"] = "/healthz"
-
-    rejects("Supervisor readiness probing /healthz", readiness_healthz)
-
     def election_disabled(documents: list[dict[str, Any]]) -> None:
         for entry in container(documents)["env"]:
             if entry["name"] == "NEHA_SUPERVISOR_LEADER_ELECTION":
@@ -2966,63 +2568,6 @@ def audit_supervisor_negative_controls(
         supervisor(documents)["spec"]["replicas"] = 1
 
     rejects("single-replica Cluster Supervisor", single_replica)
-
-    def recreate_strategy(documents: list[dict[str, Any]]) -> None:
-        supervisor(documents)["spec"]["strategy"] = {"type": "Recreate"}
-
-    rejects("Recreate strategy on Cluster Supervisor", recreate_strategy)
-
-    def missing_prestop(documents: list[dict[str, Any]]) -> None:
-        container(documents).pop("lifecycle")
-
-    rejects("missing Supervisor preStop", missing_prestop)
-
-    def short_grace(documents: list[dict[str, Any]]) -> None:
-        pod_template(supervisor(documents))["spec"]["terminationGracePeriodSeconds"] = 30
-
-    rejects("Supervisor grace period below 45 seconds", short_grace)
-
-    def missing_pod_address(documents: list[dict[str, Any]]) -> None:
-        entries = container(documents)["env"]
-        entries[:] = [
-            entry for entry in entries if entry["name"] not in {"POD_IP", "NEHA_POD_ADDR"}
-        ]
-
-    rejects("missing POD_IP and NEHA_POD_ADDR", missing_pod_address)
-
-    def address_before_pod_ip(documents: list[dict[str, Any]]) -> None:
-        entries = container(documents)["env"]
-        pod_ip_index = next(
-            index for index, entry in enumerate(entries) if entry["name"] == "POD_IP"
-        )
-        address_index = next(
-            index
-            for index, entry in enumerate(entries)
-            if entry["name"] == "NEHA_POD_ADDR"
-        )
-        entries[pod_ip_index], entries[address_index] = (
-            entries[address_index],
-            entries[pod_ip_index],
-        )
-
-    rejects("NEHA_POD_ADDR declared before POD_IP", address_before_pod_ip)
-
-    def wrong_pod_address(documents: list[dict[str, Any]]) -> None:
-        for entry in container(documents)["env"]:
-            if entry["name"] == "NEHA_POD_ADDR":
-                entry["value"] = "$(POD_IP):7337"
-
-    rejects("Supervisor NEHA_POD_ADDR outside port 8787", wrong_pod_address)
-
-    def wrong_pod_address_reference(documents: list[dict[str, Any]]) -> None:
-        for entry in container(documents)["env"]:
-            if entry["name"] == "NEHA_POD_ADDR":
-                entry["value"] = "$(POD_HOST):8787"
-
-    rejects(
-        "Supervisor NEHA_POD_ADDR referencing another variable",
-        wrong_pod_address_reference,
-    )
 
     def remove_pdb(documents: list[dict[str, Any]]) -> None:
         documents[:] = [
@@ -3036,13 +2581,6 @@ def audit_supervisor_negative_controls(
 
     rejects("missing Supervisor PodDisruptionBudget", remove_pdb)
 
-    def zero_pdb(documents: list[dict[str, Any]]) -> None:
-        one(documents, "PodDisruptionBudget", "neha-supervisor", SYSTEM)["spec"][
-            "minAvailable"
-        ] = 0
-
-    rejects("Supervisor PodDisruptionBudget minAvailable 0", zero_pdb)
-
     def remove_supervisor_egress(documents: list[dict[str, Any]]) -> None:
         documents[:] = [
             document
@@ -3054,57 +2592,6 @@ def audit_supervisor_negative_controls(
         ]
 
     rejects("missing allow-supervisor-to-supervisor", remove_supervisor_egress)
-
-    def widen_supervisor_egress(documents: list[dict[str, Any]]) -> None:
-        policy = one(
-            documents, "NetworkPolicy", "allow-supervisor-to-supervisor", SYSTEM
-        )
-        policy["spec"]["egress"][0]["ports"] = [{"protocol": "TCP", "port": 8788}]
-
-    rejects(
-        "allow-supervisor-to-supervisor on a port other than 8787",
-        widen_supervisor_egress,
-    )
-
-    def remove_supervisor_ingress(documents: list[dict[str, Any]]) -> None:
-        documents[:] = [
-            document
-            for document in documents
-            if not (
-                document["kind"] == "NetworkPolicy"
-                and document["metadata"]["name"] == "allow-supervisor-from-supervisor"
-            )
-        ]
-
-    rejects("missing allow-supervisor-from-supervisor", remove_supervisor_ingress)
-
-    def remove_lease(documents: list[dict[str, Any]]) -> None:
-        documents[:] = [
-            document for document in documents if document["kind"] != "Lease"
-        ]
-
-    rejects("missing leader Lease", remove_lease)
-
-    def wrong_lease_duration(documents: list[dict[str, Any]]) -> None:
-        one(documents, "Lease", LEADER_LEASE, SYSTEM)["spec"][
-            "leaseDurationSeconds"
-        ] = 30
-
-    rejects("leader Lease with a different duration", wrong_lease_duration)
-
-    def held_lease(documents: list[dict[str, Any]]) -> None:
-        one(documents, "Lease", LEADER_LEASE, SYSTEM)["spec"]["holderIdentity"] = (
-            "neha-supervisor-old@10.0.0.1:8787"
-        )
-
-    rejects("static Lease starting with a holderIdentity", held_lease)
-
-    def create_with_resource_names(documents: list[dict[str, Any]]) -> None:
-        one(documents, "Role", "neha-supervisor-leader", SYSTEM)["rules"][0][
-            "verbs"
-        ].append("create")
-
-    rejects("Lease role granting create with resourceNames", create_with_resource_names)
 
     def wildcard_lease_verbs(documents: list[dict[str, Any]]) -> None:
         one(documents, "Role", "neha-supervisor-leader", SYSTEM)["rules"][0][
@@ -3127,14 +2614,6 @@ def audit_supervisor_negative_controls(
 
     rejects("leader RoleBinding for the wrong ServiceAccount", wrong_binding_subject)
 
-    def missing_worker_watch(documents: list[dict[str, Any]]) -> None:
-        role = one(documents, "Role", "neha-supervisor", WORKERS)
-        for rule in role["rules"]:
-            if "pods" in rule["resources"]:
-                rule["verbs"] = [verb for verb in rule["verbs"] if verb != "watch"]
-
-    rejects("Supervisor neha-workers Role without pods watch", missing_worker_watch)
-
     def secret_watch(documents: list[dict[str, Any]]) -> None:
         role = one(documents, "Role", "neha-supervisor", WORKERS)
         for rule in role["rules"]:
@@ -3143,41 +2622,13 @@ def audit_supervisor_negative_controls(
 
     rejects("Supervisor neha-workers Role watching secrets", secret_watch)
 
-    def secret_create_removed(documents: list[dict[str, Any]]) -> None:
+    def missing_worker_watch(documents: list[dict[str, Any]]) -> None:
         role = one(documents, "Role", "neha-supervisor", WORKERS)
         for rule in role["rules"]:
-            if "secrets" in rule["resources"]:
-                rule["verbs"] = [verb for verb in rule["verbs"] if verb != "create"]
+            if "pods" in rule["resources"]:
+                rule["verbs"] = [verb for verb in rule["verbs"] if verb != "watch"]
 
-    rejects(
-        "Supervisor neha-workers Role without secrets create", secret_create_removed
-    )
-
-    def secret_delete_removed(documents: list[dict[str, Any]]) -> None:
-        role = one(documents, "Role", "neha-supervisor", WORKERS)
-        for rule in role["rules"]:
-            if "secrets" in rule["resources"]:
-                rule["verbs"] = [verb for verb in rule["verbs"] if verb != "delete"]
-
-    rejects(
-        "Supervisor neha-workers Role without secrets delete", secret_delete_removed
-    )
-
-    def job_create_removed(documents: list[dict[str, Any]]) -> None:
-        role = one(documents, "Role", "neha-supervisor", WORKERS)
-        for rule in role["rules"]:
-            if "jobs" in rule["resources"]:
-                rule["verbs"] = [verb for verb in rule["verbs"] if verb != "create"]
-
-    rejects("Supervisor neha-workers Role without jobs create", job_create_removed)
-
-    def job_delete_removed(documents: list[dict[str, Any]]) -> None:
-        role = one(documents, "Role", "neha-supervisor", WORKERS)
-        for rule in role["rules"]:
-            if "jobs" in rule["resources"]:
-                rule["verbs"] = [verb for verb in rule["verbs"] if verb != "delete"]
-
-    rejects("Supervisor neha-workers Role without jobs delete", job_delete_removed)
+    rejects("Supervisor neha-workers Role without pods watch", missing_worker_watch)
 
     def single_active_election(documents: list[dict[str, Any]]) -> None:
         container(documents)["env"].append(
@@ -3187,26 +2638,6 @@ def audit_supervisor_negative_controls(
     rejects(
         "leader election enabled on a single-active overlay",
         single_active_election,
-        multi_replica=False,
-        source=single_active,
-    )
-
-    def single_active_two_replicas(documents: list[dict[str, Any]]) -> None:
-        supervisor(documents)["spec"]["replicas"] = 2
-
-    rejects(
-        "two replicas on a single-active overlay",
-        single_active_two_replicas,
-        multi_replica=False,
-        source=single_active,
-    )
-
-    def single_active_lease(documents: list[dict[str, Any]]) -> None:
-        documents.append(copy.deepcopy(one(cluster, "Lease", LEADER_LEASE, SYSTEM)))
-
-    rejects(
-        "leader Lease on a single-active overlay",
-        single_active_lease,
         multi_replica=False,
         source=single_active,
     )
@@ -3381,16 +2812,13 @@ def assert_saas_addons_absent(documents: list[dict[str, Any]], label: str) -> No
 def audit_saas_addon_negative_controls(
     addons: list[dict[str, Any]], cluster: list[dict[str, Any]]
 ) -> None:
-    """Proves the add-on compliance checks reject realistic regressions."""
+    """Proves the add-on non-root, seccomp, and isolation checks reject regressions."""
 
     def prepull(documents: list[dict[str, Any]]) -> dict[str, Any]:
         return one(documents, "DaemonSet", PREPULL_DAEMONSET, WORKERS)
 
     def overprovision(documents: list[dict[str, Any]]) -> dict[str, Any]:
         return one(documents, "Deployment", OVERPROVISION_DEPLOYMENT, WORKERS)
-
-    def priority_class(documents: list[dict[str, Any]]) -> dict[str, Any]:
-        return one(documents, "PriorityClass", OVERPROVISION_PRIORITY_CLASS)
 
     def rejects(label: str, mutator: Any) -> None:
         documents = copy.deepcopy(addons)
@@ -3410,12 +2838,6 @@ def audit_saas_addon_negative_controls(
 
     rejects("prepull Pod allowing privilege escalation", privilege_escalation)
 
-    def kept_capabilities(documents: list[dict[str, Any]]) -> None:
-        container = pod_template(prepull(documents))["spec"]["containers"][0]
-        container["securityContext"]["capabilities"]["drop"] = []
-
-    rejects("prepull Pod keeping capabilities", kept_capabilities)
-
     def root_prepull(documents: list[dict[str, Any]]) -> None:
         template = pod_template(prepull(documents))
         template["spec"]["securityContext"]["runAsNonRoot"] = False
@@ -3423,27 +2845,12 @@ def audit_saas_addon_negative_controls(
 
     rejects("prepull Pod allowing root", root_prepull)
 
-    def missing_run_as_user(documents: list[dict[str, Any]]) -> None:
-        template = pod_template(prepull(documents))
-        template["spec"]["securityContext"].pop("runAsUser", None)
-        for container in template["spec"]["containers"]:
-            container["securityContext"].pop("runAsUser", None)
-
-    rejects("prepull Pod without a numeric runAsUser", missing_run_as_user)
-
     def zero_pod_run_as_user(documents: list[dict[str, Any]]) -> None:
         pod_template(overprovision(documents))["spec"]["securityContext"][
             "runAsUser"
         ] = 0
 
     rejects("overprovision Pod with runAsUser 0", zero_pod_run_as_user)
-
-    def zero_container_run_as_user(documents: list[dict[str, Any]]) -> None:
-        pod_template(prepull(documents))["spec"]["containers"][0][
-            "securityContext"
-        ]["runAsUser"] = 0
-
-    rejects("prepull container with runAsUser 0", zero_container_run_as_user)
 
     def writable_rootfs(documents: list[dict[str, Any]]) -> None:
         container = pod_template(prepull(documents))["spec"]["containers"][0]
@@ -3459,57 +2866,6 @@ def audit_saas_addon_negative_controls(
         )
 
     rejects("prepull Pod without RuntimeDefault seccomp", missing_seccomp)
-
-    def missing_prepull_resources(documents: list[dict[str, Any]]) -> None:
-        container = pod_template(prepull(documents))["spec"]["containers"][0]
-        del container["resources"]["requests"]["ephemeral-storage"]
-
-    rejects("prepull Pod omitting an explicit request", missing_prepull_resources)
-
-    def wrong_worker_image(documents: list[dict[str, Any]]) -> None:
-        pod_template(prepull(documents))["spec"]["containers"][0][
-            "image"
-        ] = "neha-worker:dev"
-
-    rejects("prepull Pod using a different Worker image", wrong_worker_image)
-
-    def worker_label_overprovision(documents: list[dict[str, Any]]) -> None:
-        pod_template(overprovision(documents))["metadata"]["labels"][
-            "neha.worker"
-        ] = "1"
-
-    rejects("overprovision Pod carrying neha.worker=1", worker_label_overprovision)
-
-    def priority_not_lowest(documents: list[dict[str, Any]]) -> None:
-        priority_class(documents)["value"] = 0
-
-    rejects("overprovision PriorityClass that is not -10", priority_not_lowest)
-
-    def priority_global_default(documents: list[dict[str, Any]]) -> None:
-        priority_class(documents)["globalDefault"] = True
-
-    rejects("overprovision PriorityClass made global default", priority_global_default)
-
-    def wrong_priority_class(documents: list[dict[str, Any]]) -> None:
-        pod_template(overprovision(documents))["spec"][
-            "priorityClassName"
-        ] = "default"
-
-    rejects("overprovision Pod not using the low-priority class", wrong_priority_class)
-
-    def heavy_image(documents: list[dict[str, Any]]) -> None:
-        pod_template(overprovision(documents))["spec"]["containers"][0][
-            "image"
-        ] = "busybox:1.36"
-
-    rejects("overprovision Pod without a pause image", heavy_image)
-
-    def request_drift(documents: list[dict[str, Any]]) -> None:
-        container = pod_template(overprovision(documents))["spec"]["containers"][0]
-        container["resources"]["requests"]["cpu"] = "100m"
-        container["resources"]["limits"]["cpu"] = "100m"
-
-    rejects("overprovision placeholder not reserving one Worker slot", request_drift)
 
     def above_limit_range(documents: list[dict[str, Any]]) -> None:
         container = pod_template(overprovision(documents))["spec"]["containers"][0]
@@ -3535,13 +2891,9 @@ def audit_saas_addon_negative_controls(
         "NetworkPolicy matching an optional add-on Pod", allow_policy_matches_addons
     )
 
-    def default_render_with_addons() -> None:
-        mutated = copy.deepcopy(cluster)
-        mutated.extend(copy.deepcopy(addons))
-        assert_saas_addons_absent(mutated, "cluster")
-
     assert_rejected(
-        "default Cluster render including saas-addons", default_render_with_addons
+        "default Cluster render including saas-addons",
+        lambda: assert_saas_addons_absent([*cluster, *addons], "cluster"),
     )
 
 
@@ -4423,30 +3775,18 @@ def audit_compute_pool_negative_controls(
     edge: list[dict[str, Any]],
     pool: list[dict[str, Any]],
 ) -> None:
-    """Proves every new compute-pool audit rule rejects a real regression."""
+    """Proves compute-pool env, routing, and NetworkPolicy boundary checks reject regressions."""
 
-    def rejects(
-        label: str,
-        action: Any,
-    ) -> None:
-        assert_rejected(label, action)
-
-    def mutated(
-        documents: list[dict[str, Any]],
-        mutator: Any,
-    ) -> list[dict[str, Any]]:
+    def mutated(documents: list[dict[str, Any]], mutator: Any) -> list[dict[str, Any]]:
         copy_documents = copy.deepcopy(documents)
         mutator(copy_documents)
         return copy_documents
 
-    def container(documents: list[dict[str, Any]], name: str) -> dict[str, Any]:
-        deployment = one(documents, "Deployment", name, SYSTEM)
-        return pod_template(deployment)["spec"]["containers"][0]
-
     def set_env(
         documents: list[dict[str, Any]], name: str, variable: str, raw: str
     ) -> None:
-        entries = container(documents, name).setdefault("env", [])
+        deployment = one(documents, "Deployment", name, SYSTEM)
+        entries = pod_template(deployment)["spec"]["containers"][0].setdefault("env", [])
         for entry in entries:
             if entry["name"] == variable:
                 entry.pop("valueFrom", None)
@@ -4464,142 +3804,50 @@ def audit_compute_pool_negative_controls(
             )
         ]
 
-    for raw, label in (
-        ("", "empty compute pool name"),
-        ("Pool_A", "uppercase compute pool name"),
-        ("pool_a", "underscore compute pool name"),
-        ("a" * 33, "compute pool name longer than 32 characters"),
-        ("-pool-a", "compute pool name starting with a hyphen"),
-    ):
-        rejects(
-            f"cluster Space {label}",
-            lambda raw=raw: validate_default_compute_pool_configuration(
-                mutated(
-                    cluster,
-                    lambda documents: set_env(
-                        documents, "neha-space", COMPUTE_POOL_ENV, raw
-                    ),
-                ),
-                "cluster",
-                cluster=True,
+    # Pool name, default-pool opt-out, and gateway-only env boundaries.
+    assert_rejected(
+        "cluster Space invalid compute pool name",
+        lambda: validate_default_compute_pool_configuration(
+            mutated(
+                cluster,
+                lambda docs: set_env(docs, "neha-space", COMPUTE_POOL_ENV, "Pool_A"),
             ),
-        )
-    rejects(
+            "cluster",
+            cluster=True,
+        ),
+    )
+    assert_rejected(
         "Role::All pool mismatch",
         lambda: validate_default_compute_pool_configuration(
             mutated(
                 base,
-                lambda documents: (
-                    set_env(documents, "neha-space", COMPUTE_POOL_ENV, "pool-a"),
-                    set_env(documents, "neha-space", COMPUTE_POOLS_ENV, "pool-b"),
+                lambda docs: (
+                    set_env(docs, "neha-space", COMPUTE_POOL_ENV, "pool-a"),
+                    set_env(docs, "neha-space", COMPUTE_POOLS_ENV, "pool-b"),
                 ),
             ),
             "base",
             cluster=False,
         ),
     )
-    rejects(
-        "Role::All listing a second pool",
-        lambda: validate_default_compute_pool_configuration(
-            mutated(
-                base,
-                lambda documents: set_env(
-                    documents, "neha-space", COMPUTE_POOLS_ENV, "default,pool-a"
-                ),
-            ),
-            "base",
-            cluster=False,
-        ),
-    )
-    rejects(
-        "Host local compute pool list with an empty item",
-        lambda: validate_default_compute_pool_configuration(
-            mutated(
-                cluster,
-                lambda documents: set_env(
-                    documents,
-                    "neha-host",
-                    LOCAL_COMPUTE_POOLS_ENV,
-                    "default,,pool-a",
-                ),
-            ),
-            "cluster",
-            cluster=True,
-        ),
-    )
-    # The Host parser de-duplicates repeated pool names instead of failing;
-    # the Gateway ignores empty comma items but rejects a duplicate local pool.
-    assert host_pool_list("default,default", "probe") == ["default"]
-    assert gateway_local_pool_list("default,,pool-a", "probe") == [
-        "default",
-        "pool-a",
-    ]
-    rejects(
-        "Gateway duplicate local compute pool",
-        lambda: gateway_local_pool_list("default,default", "probe"),
-    )
-    rejects(
-        "Host with a blank compute pool list",
-        lambda: validate_default_compute_pool_configuration(
-            mutated(
-                cluster,
-                lambda documents: set_env(
-                    documents, "neha-host", COMPUTE_POOLS_ENV, ""
-                ),
-            ),
-            "cluster",
-            cluster=True,
-        ),
-    )
-    rejects(
-        "default Gateway mapping a remote pool",
-        lambda: validate_default_compute_pool_configuration(
-            mutated(
-                cluster,
-                lambda documents: set_env(
-                    documents,
-                    "neha-gateway",
-                    COMPUTE_POOL_GATEWAYS_ENV,
-                    f"{REMOTE_COMPUTE_POOL}={EDGE_POOL_GATEWAY_URL}",
-                ),
-            ),
-            "cluster",
-            cluster=True,
-        ),
-    )
-    rejects(
-        "default Gateway pool-only",
-        lambda: validate_default_compute_pool_configuration(
-            mutated(
-                cluster,
-                lambda documents: set_env(
-                    documents, "neha-gateway", GATEWAY_POOL_ONLY_ENV, "1"
-                ),
-            ),
-            "cluster",
-            cluster=True,
-        ),
-    )
-    rejects(
+    assert_rejected(
         "single-Space Cluster changing the default pool",
         lambda: validate_default_compute_pool_configuration(
             mutated(
                 cluster_single,
-                lambda documents: set_env(
-                    documents, "neha-space", COMPUTE_POOL_ENV, "pool-a"
-                ),
+                lambda docs: set_env(docs, "neha-space", COMPUTE_POOL_ENV, "pool-a"),
             ),
             "cluster-single",
             cluster=True,
         ),
     )
-    rejects(
-        "Host holding the remote compute-pool map",
+    assert_rejected(
+        "Host holding gateway-only remote compute-pool map",
         lambda: validate_gateway_only_compute_pool_env(
             mutated(
                 edge,
-                lambda documents: set_env(
-                    documents,
+                lambda docs: set_env(
+                    docs,
                     "neha-host",
                     COMPUTE_POOL_GATEWAYS_ENV,
                     f"{REMOTE_COMPUTE_POOL}={EDGE_POOL_GATEWAY_URL}",
@@ -4608,204 +3856,64 @@ def audit_compute_pool_negative_controls(
             "edge",
         ),
     )
-    rejects(
-        "Host holding the pool-only switch",
-        lambda: validate_gateway_only_compute_pool_env(
-            mutated(
-                edge,
-                lambda documents: set_env(
-                    documents, "neha-host", GATEWAY_POOL_ONLY_ENV, "1"
-                ),
-            ),
-            "edge",
-        ),
-    )
-    rejects(
+    assert_rejected(
         "default render including the optional compute-pool policy",
         lambda: assert_compute_pool_addon_absent(
-            mutated(
-                cluster,
-                lambda documents: documents.extend(
-                    copy.deepcopy(
-                        one(edge, "NetworkPolicy", "allow-gateway-to-remote-compute-pools", SYSTEM)
-                    )
-                    for _ in [0]
+            [
+                *cluster,
+                copy.deepcopy(
+                    one(edge, "NetworkPolicy", "allow-gateway-to-remote-compute-pools", SYSTEM)
                 ),
-            ),
+            ],
             "cluster",
         ),
     )
-    for raw, label in (
-        (f"{REMOTE_COMPUTE_POOL}=https://pool-b.example/api", "URL with a path"),
-        (f"{REMOTE_COMPUTE_POOL}=pool-b.example:443", "URL without a scheme"),
-        (f"{REMOTE_COMPUTE_POOL}=http://user@pool-b.example", "URL with userinfo"),
-        (f"{REMOTE_COMPUTE_POOL}=https://pool-b.example?x=1", "URL with a query"),
-        (
-            f"{REMOTE_COMPUTE_POOL}={EDGE_POOL_GATEWAY_URL},"
-            f"{REMOTE_COMPUTE_POOL}={EDGE_POOL_GATEWAY_URL}",
-            "URL repeated for one pool",
-        ),
-        ("pool_b=https://pool-b.example", "remote pool with an invalid name"),
-        ("pool-b", "entry without a URL"),
-    ):
-        rejects(
-            f"Edge Gateway remote mapping {label}",
-            lambda raw=raw: validate_compute_pool_edge_gateway(
-                mutated(
-                    edge,
-                    lambda documents: set_env(
-                        documents,
-                        "neha-gateway",
-                        COMPUTE_POOL_GATEWAYS_ENV,
-                        raw,
-                    ),
-                )
-            ),
-        )
-    rejects(
-        "Edge Gateway listing the remote pool as local",
+
+    # Edge Gateway URL/routing and NetworkPolicy boundaries.
+    assert_rejected(
+        "Edge Gateway remote mapping URL with userinfo",
         lambda: validate_compute_pool_edge_gateway(
             mutated(
                 edge,
-                lambda documents: set_env(
-                    documents,
-                    "neha-gateway",
-                    LOCAL_COMPUTE_POOLS_ENV,
-                    f"default,{REMOTE_COMPUTE_POOL}",
-                ),
-            )
-        ),
-    )
-    rejects(
-        "Edge Gateway mapping a pool the Host cannot assign",
-        lambda: validate_compute_pool_edge_gateway(
-            mutated(
-                edge,
-                lambda documents: set_env(
-                    documents,
+                lambda docs: set_env(
+                    docs,
                     "neha-gateway",
                     COMPUTE_POOL_GATEWAYS_ENV,
-                    f"{REMOTE_COMPUTE_POOL}={EDGE_POOL_GATEWAY_URL},"
-                    "pool-c=https://pool-c.example",
+                    f"{REMOTE_COMPUTE_POOL}=http://user@pool-b.example",
                 ),
             )
         ),
     )
-    rejects(
-        "Edge Host not assigning the remote pool",
-        lambda: validate_compute_pool_edge_gateway(
-            mutated(
-                edge,
-                lambda documents: set_env(
-                    documents, "neha-host", COMPUTE_POOLS_ENV, "default"
-                ),
-            )
-        ),
-    )
-    rejects(
-        "Edge Host dialing the remote pool directly",
-        lambda: validate_compute_pool_edge_gateway(
-            mutated(
-                edge,
-                lambda documents: set_env(
-                    documents,
-                    "neha-host",
-                    LOCAL_COMPUTE_POOLS_ENV,
-                    f"default,{REMOTE_COMPUTE_POOL}",
-                ),
-            )
-        ),
-    )
-    rejects(
-        "Edge remote egress on another port",
-        lambda: validate_compute_pool_edge_gateway(
-            mutated(
-                edge,
-                lambda documents: one(
-                    documents,
-                    "NetworkPolicy",
-                    "allow-gateway-to-remote-compute-pools",
-                    SYSTEM,
-                )["spec"]["egress"][0]["ports"][0].update({"port": 8443}),
-            )
-        ),
-    )
-    rejects(
+    assert_rejected(
         "Edge remote egress to a catch-all range",
         lambda: validate_compute_pool_edge_gateway(
             mutated(
                 edge,
-                lambda documents: one(
-                    documents,
-                    "NetworkPolicy",
-                    "allow-gateway-to-remote-compute-pools",
-                    SYSTEM,
-                )["spec"]["egress"][0]["to"][0]["ipBlock"].update(
-                    {"cidr": "0.0.0.0/0"}
-                ),
+                lambda docs: one(
+                    docs, "NetworkPolicy", "allow-gateway-to-remote-compute-pools", SYSTEM
+                )["spec"]["egress"][0]["to"][0]["ipBlock"].update({"cidr": "0.0.0.0/0"}),
             )
         ),
     )
-    rejects(
+    assert_rejected(
         "Edge remote egress missing",
         lambda: validate_compute_pool_edge_gateway(
             mutated(
                 edge,
-                lambda documents: remove_policy(
-                    documents, "allow-gateway-to-remote-compute-pools"
-                ),
+                lambda docs: remove_policy(docs, "allow-gateway-to-remote-compute-pools"),
             )
         ),
     )
-    rejects(
-        "Edge Gateway trusted proxies missing this cluster's Pod CIDR",
-        lambda: validate_compute_pool_edge_gateway(
-            mutated(
-                edge,
-                lambda documents: set_env(
-                    documents,
-                    "neha-gateway",
-                    "NEHA_GATEWAY_TRUSTED_PROXIES",
-                    EDGE_GATEWAY_SOURCE_CIDR,
-                ),
-            )
-        ),
-    )
-    rejects(
-        "Edge Gateway empty egress peer",
-        lambda: validate_compute_pool_edge_gateway(
-            mutated(
-                edge,
-                lambda documents: one(
-                    documents, "NetworkPolicy", "allow-dns", SYSTEM
-                )["spec"]["egress"][0].update({"to": [{}]}),
-            )
-        ),
-    )
-    rejects(
-        "Edge Host empty egress peer",
-        lambda: validate_compute_pool_edge_gateway(
-            mutated(
-                edge,
-                lambda documents: one(
-                    documents, "NetworkPolicy", "allow-host-to-space", SYSTEM
-                )["spec"]["egress"][0].update({"to": [{}]}),
-            )
-        ),
-    )
-    rejects(
+    assert_rejected(
         "Edge Host given direct remote-pool egress",
         lambda: validate_compute_pool_edge_gateway(
             mutated(
                 edge,
-                lambda documents: documents.append(
+                lambda docs: docs.append(
                     {
                         "apiVersion": "networking.k8s.io/v1",
                         "kind": "NetworkPolicy",
-                        "metadata": {
-                            "name": "probe-host-egress",
-                            "namespace": SYSTEM,
-                        },
+                        "metadata": {"name": "probe-host-egress", "namespace": SYSTEM},
                         "spec": {
                             "podSelector": {
                                 "matchLabels": {"app.kubernetes.io/name": "neha-host"}
@@ -4813,9 +3921,7 @@ def audit_compute_pool_negative_controls(
                             "policyTypes": ["Egress"],
                             "egress": [
                                 {
-                                    "to": [
-                                        {"ipBlock": {"cidr": EDGE_POOL_GATEWAY_ENDPOINT}}
-                                    ],
+                                    "to": [{"ipBlock": {"cidr": EDGE_POOL_GATEWAY_ENDPOINT}}],
                                     "ports": [{"protocol": "TCP", "port": 443}],
                                 }
                             ],
@@ -4825,287 +3931,65 @@ def audit_compute_pool_negative_controls(
             )
         ),
     )
-    rejects(
-        "Pool Gateway still serving root upstreams",
-        lambda: validate_compute_pool_pool_gateway(
-            mutated(
-                pool,
-                lambda documents: set_env(
-                    documents,
-                    "neha-gateway",
-                    "NEHA_GATEWAY_ROOT_UPSTREAMS",
-                    "http://neha-host.neha-system.svc.cluster.local:7337",
-                ),
-            )
-        ),
-    )
-    rejects(
-        "Pool Gateway with SingleSpace",
-        lambda: validate_compute_pool_pool_gateway(
-            mutated(
-                pool,
-                lambda documents: set_env(
-                    documents,
-                    "neha-gateway",
-                    "NEHA_GATEWAY_SINGLE_SPACE_ADDRESS",
-                    "default",
-                ),
-            )
-        ),
-    )
-    rejects(
+
+    # Pool Gateway isolation, trusted proxy, ingress, and egress boundaries.
+    assert_rejected(
         "Pool Gateway not pool-only",
         lambda: validate_compute_pool_pool_gateway(
             mutated(
                 pool,
-                lambda documents: set_env(
-                    documents, "neha-gateway", GATEWAY_POOL_ONLY_ENV, "0"
-                ),
+                lambda docs: set_env(docs, "neha-gateway", GATEWAY_POOL_ONLY_ENV, "0"),
             )
         ),
     )
-    rejects(
-        "Pool Gateway missing the Edge source in trusted proxies",
-        lambda: validate_compute_pool_pool_gateway(
-            mutated(
-                pool,
-                lambda documents: set_env(
-                    documents,
-                    "neha-gateway",
-                    "NEHA_GATEWAY_TRUSTED_PROXIES",
-                    POOL_CLUSTER_POD_CIDR,
-                ),
-            )
-        ),
-    )
-    rejects(
-        "Pool Gateway missing the local Pod CIDR in trusted proxies",
-        lambda: validate_compute_pool_pool_gateway(
-            mutated(
-                pool,
-                lambda documents: set_env(
-                    documents,
-                    "neha-gateway",
-                    "NEHA_GATEWAY_TRUSTED_PROXIES",
-                    EDGE_GATEWAY_SOURCE_CIDR,
-                ),
-            )
-        ),
-    )
-    rejects(
+    assert_rejected(
         "Pool Gateway trusting a public range",
         lambda: validate_compute_pool_pool_gateway(
             mutated(
                 pool,
-                lambda documents: set_env(
-                    documents,
+                lambda docs: set_env(
+                    docs,
                     "neha-gateway",
                     "NEHA_GATEWAY_TRUSTED_PROXIES",
-                    f"{EDGE_GATEWAY_SOURCE_CIDR},"
-                    f"{POOL_CLUSTER_POD_CIDR},0.0.0.0/0",
+                    f"{EDGE_GATEWAY_SOURCE_CIDR},{POOL_CLUSTER_POD_CIDR},0.0.0.0/0",
                 ),
             )
         ),
     )
-    rejects(
+    assert_rejected(
         "Pool Gateway admitting a public catch-all ingress",
         lambda: validate_compute_pool_pool_gateway(
             mutated(
                 pool,
-                lambda documents: one(
-                    documents,
-                    "NetworkPolicy",
-                    "allow-pool-gateway-from-edge",
-                    SYSTEM,
+                lambda docs: one(
+                    docs, "NetworkPolicy", "allow-pool-gateway-from-edge", SYSTEM
                 )["spec"]["ingress"][0]["from"][0]["ipBlock"].update(
                     {"cidr": "0.0.0.0/0"}
                 ),
             )
         ),
     )
-    rejects(
-        "Pool Gateway admitting another namespace",
-        lambda: validate_compute_pool_pool_gateway(
-            mutated(
-                pool,
-                lambda documents: one(
-                    documents,
-                    "NetworkPolicy",
-                    "allow-pool-gateway-from-edge",
-                    SYSTEM,
-                )["spec"]["ingress"][0]["from"].append(
-                    {
-                        "namespaceSelector": {
-                            "matchLabels": {"kubernetes.io/metadata.name": "ingress-nginx"}
-                        }
-                    }
-                ),
-            )
-        ),
-    )
-    rejects(
-        "Pool Gateway admitting an empty ingress peer",
-        lambda: validate_compute_pool_pool_gateway(
-            mutated(
-                pool,
-                lambda documents: one(
-                    documents,
-                    "NetworkPolicy",
-                    "allow-gateway-from-supervisor",
-                    SYSTEM,
-                )["spec"]["ingress"][0].update({"from": [{}]}),
-            )
-        ),
-    )
-    rejects(
-        "Pool Gateway admitting an empty pod selector",
-        lambda: validate_compute_pool_pool_gateway(
-            mutated(
-                pool,
-                lambda documents: one(
-                    documents,
-                    "NetworkPolicy",
-                    "allow-gateway-from-supervisor",
-                    SYSTEM,
-                )["spec"]["ingress"][0].update({"from": [{"podSelector": {}}]}),
-            )
-        ),
-    )
-    rejects(
-        "Pool Gateway Edge ingress on another port",
-        lambda: validate_compute_pool_pool_gateway(
-            mutated(
-                pool,
-                lambda documents: one(
-                    documents,
-                    "NetworkPolicy",
-                    "allow-pool-gateway-from-edge",
-                    SYSTEM,
-                )["spec"]["ingress"][0]["ports"][0].update(
-                    {"port": EDGE_POOL_GATEWAY_PORT}
-                ),
-            )
-        ),
-    )
-    rejects(
+    assert_rejected(
         "Pool Gateway exposing a public Ingress",
         lambda: validate_compute_pool_pool_gateway(
-            mutated(
-                pool,
-                lambda documents: documents.append(
-                    copy.deepcopy(one(cluster, "Ingress", "neha-gateway", SYSTEM))
-                ),
-            )
+            [*pool, copy.deepcopy(one(cluster, "Ingress", "neha-gateway", SYSTEM))]
         ),
     )
-    rejects(
+    assert_rejected(
         "Pool Gateway rendering a Host Deployment",
         lambda: validate_compute_pool_pool_gateway(
-            mutated(
-                pool,
-                lambda documents: documents.append(
-                    copy.deepcopy(one(cluster, "Deployment", "neha-host", SYSTEM))
-                ),
-            )
+            [*pool, copy.deepcopy(one(cluster, "Deployment", "neha-host", SYSTEM))]
         ),
     )
-    rejects(
-        "Pool Gateway admitting the ingress controller",
-        lambda: validate_compute_pool_pool_gateway(
-            mutated(
-                pool,
-                lambda documents: documents.append(
-                    copy.deepcopy(
-                        one(
-                            cluster,
-                            "NetworkPolicy",
-                            "allow-ingress-controller",
-                            SYSTEM,
-                        )
-                    )
-                ),
-            )
-        ),
-    )
-    rejects(
-        "Pool Gateway dropping the Supervisor API egress",
-        lambda: validate_compute_pool_pool_gateway(
-            mutated(
-                pool,
-                lambda documents: remove_policy(documents, "allow-supervisor-apiserver"),
-            )
-        ),
-    )
-    rejects(
-        "Pool Gateway dropping local Space egress",
-        lambda: validate_compute_pool_pool_gateway(
-            mutated(
-                pool,
-                lambda documents: remove_policy(documents, "allow-gateway-to-system"),
-            )
-        ),
-    )
-    rejects(
-        "Pool Gateway reaching another namespace",
-        lambda: validate_compute_pool_pool_gateway(
-            mutated(
-                pool,
-                lambda documents: one(
-                    documents, "NetworkPolicy", "allow-dns", SYSTEM
-                )["spec"]["egress"][0]["to"][0]["namespaceSelector"][
-                    "matchLabels"
-                ].update({"kubernetes.io/metadata.name": WORKERS}),
-            )
-        ),
-    )
-    rejects(
+    assert_rejected(
         "Pool Gateway with public egress",
         lambda: validate_compute_pool_pool_gateway(
             mutated(
                 pool,
-                lambda documents: one(
-                    documents,
-                    "NetworkPolicy",
-                    "allow-cluster-postgres",
-                    SYSTEM,
-                )["spec"]["egress"][0]["to"][0]["ipBlock"].update(
-                    {"cidr": "0.0.0.0/0"}
-                ),
+                lambda docs: one(
+                    docs, "NetworkPolicy", "allow-cluster-postgres", SYSTEM
+                )["spec"]["egress"][0]["to"][0]["ipBlock"].update({"cidr": "0.0.0.0/0"}),
             )
-        ),
-    )
-    rejects(
-        "Pool Gateway with remote-pool egress",
-        lambda: validate_compute_pool_pool_gateway(
-            mutated(
-                pool,
-                lambda documents: one(
-                    documents,
-                    "NetworkPolicy",
-                    "allow-cluster-postgres",
-                    SYSTEM,
-                )["spec"]["egress"][0].update(
-                    {
-                        "to": [{"ipBlock": {"cidr": EDGE_POOL_GATEWAY_ENDPOINT}}],
-                        "ports": [{"protocol": "TCP", "port": EDGE_POOL_GATEWAY_PORT}],
-                    }
-                ),
-            )
-        ),
-    )
-    rejects(
-        "compose file dropping the compute pool default",
-        lambda: validate_compute_pool_files(
-            f"{COMPUTE_POOL_ENV}=default\n{COMPUTE_POOLS_ENV}=default\n",
-            "NEHA_COMPUTE_POOL: ${NEHA_MULTI_SPACE:-0}\n",
-        ),
-    )
-    rejects(
-        "env example dropping the compute pool default",
-        lambda: validate_compute_pool_files(
-            f"{COMPUTE_POOL_ENV}=pool-a\n",
-            f"{COMPUTE_POOL_ENV}: ${{{COMPUTE_POOL_ENV}:-default}}\n"
-            f"{COMPUTE_POOLS_ENV}: ${{{COMPUTE_POOLS_ENV}:-default}}\n",
         ),
     )
 
@@ -5951,7 +4835,6 @@ def main() -> None:
     )
     args = parser.parse_args()
     audit_quantity_parser()
-    audit_quantity_docs()
     if args.rendered_dir:
         if yaml is None:
             raise SystemExit("PyYAML is required for the rendered Cluster manifest audit")

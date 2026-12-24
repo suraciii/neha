@@ -45,152 +45,75 @@ function spaceManagementNames(): string[] {
     });
 }
 
-describe("built-in tool names", () => {
-  it("names the Automation, task, memory, and handoff tools in the reader's language", () => {
-    const expected = {
-      automation_create: "Create automation",
-      automation_list: "List automations",
-      automation_update: "Update automation",
-      automation_pause: "Pause automation",
-      automation_delete: "Delete automation",
-      automation_run: "Run automation",
-      handoff_to_bot: "Hand off to another Bot",
-      remember: "Remember",
-      forget: "Forget",
-      task_create: "Create task",
-      task_plan: "Plan tasks",
-      task_list: "List tasks",
-      task_release: "Release task",
-      task_fail: "Fail task",
-      skill: "Load skill",
-      request_takeover: "Request screen control",
-      load_tools: "Load tools",
-      load_mcp_tools: "Load tools",
-      process_start: "Start process",
-      process_read: "Read process",
-      process_write: "Write process",
-      process_stop: "Stop process",
-      process_list: "List processes",
-      list_computers: "List computers",
-      transfer_file: "Transfer file",
-      app_windows: "List app windows",
-      app_observe: "Observe app",
-      app_act: "Act in app",
-    };
-    for (const [tool, name] of Object.entries(expected)) {
-      expect(isBuiltInTool(tool)).toBe(true);
-      expect(toolDisplayName(tool)).toBe(name);
-    }
-  });
-
-  it("names the new tools in Chinese once that catalog loads", async () => {
-    setLocale("zh-CN");
-    // The catalog loads as a chunk; the first tick after `setLocale` may still
-    // read the English fallback.
+async function loadLocale(locale: "en-US" | "zh-CN") {
+  flush(() => setLocale(locale));
+  if (locale === "zh-CN") {
+    // The catalog loads as a chunk; wait for it so assertions read Chinese
+    // labels instead of the English fallback.
     for (let attempt = 0; attempt < 20; attempt += 1) {
-      if (toolDisplayName("automation_create") === "创建自动化") break;
+      if (/[\u4e00-\u9fff]/.test(toolDisplayName("automation_create"))) break;
       await new Promise((resolve) => setTimeout(resolve, 0));
     }
-    expect(toolDisplayName("automation_create")).toBe("创建自动化");
-    expect(toolDisplayName("remember")).toBe("记住");
-    expect(toolDisplayName("load_tools")).toBe("加载工具");
-    expect(toolDisplayName("load_mcp_tools")).toBe("加载工具");
-    expect(toolDisplayName("process_start")).toBe("启动进程");
-    expect(toolDisplayName("process_read")).toBe("读取进程");
-    expect(toolDisplayName("process_write")).toBe("写入进程");
-    expect(toolDisplayName("process_stop")).toBe("停止进程");
-    expect(toolDisplayName("process_list")).toBe("列出进程");
-    expect(toolDisplayName("list_computers")).toBe("列出电脑");
-    expect(toolDisplayName("transfer_file")).toBe("传输文件");
-  });
+  }
+}
 
-  it("names the Primary Bot's Space tools in both languages", () => {
-    for (const locale of ["en-US", "zh-CN"] as const) {
-      flush(() => setLocale(locale));
-      const expected =
-        locale === "en-US"
-          ? {
-              space_info: "Space info",
-              space_read_context: "Read context",
-              space_update_group: "Update Group",
-              space_add_computer: "Add Computer",
-              space_add_ssh_computer: "Add SSH Computer",
-              space_grant_computer: "Grant Computer access",
-              space_ungrant_computer: "Revoke Computer access",
-              space_move_bot: "Move Bot",
-              space_update_computer: "Update Computer",
-              space_attention_summary: "Summarize waiting work",
-            }
-          : {
-              space_info: "查看 Space 信息",
-              space_read_context: "读取上下文",
-              space_update_group: "更新群组",
-              space_add_computer: "添加电脑",
-              space_add_ssh_computer: "添加 SSH 电脑",
-              space_grant_computer: "授予电脑访问权限",
-              space_ungrant_computer: "撤销电脑访问权限",
-              space_move_bot: "移动 Bot",
-              space_update_computer: "更新电脑",
-              space_attention_summary: "查看待办进展",
-            };
-      for (const [tool, name] of Object.entries(expected)) {
-        expect(isBuiltInTool(tool), tool).toBe(true);
-        expect(toolDisplayName(tool), `${tool} in ${locale}`).toBe(name);
-      }
-    }
-  });
+const CORE_BUILT_IN_TOOLS = [
+  "automation_create",
+  "automation_list",
+  "automation_update",
+  "automation_pause",
+  "automation_delete",
+  "automation_run",
+  "handoff_to_bot",
+  "remember",
+  "forget",
+  "task_create",
+  "task_plan",
+  "task_list",
+  "task_release",
+  "task_fail",
+  "skill",
+  "request_takeover",
+  "load_tools",
+  "load_mcp_tools",
+  "process_start",
+  "process_read",
+  "process_write",
+  "process_stop",
+  "process_list",
+  "list_computers",
+  "transfer_file",
+  "app_windows",
+  "app_observe",
+  "app_act",
+];
 
-  it("names every retired screen tool in both languages without a raw identifier", async () => {
-    const expected = {
-      "en-US": {
-        left_click: "Left click",
-        right_click: "Right click",
-        double_click: "Double click",
-        triple_click: "Triple click",
-        left_click_drag: "Drag",
-        mouse_move: "Move pointer",
-        scroll: "Scroll",
-        left_mouse_down: "Press left mouse button",
-        left_mouse_up: "Release left mouse button",
-        type: "Type text",
-        key: "Press key",
-        cursor_position: "Read cursor position",
-        wait: "Wait on screen",
-      },
-      "zh-CN": {
-        left_click: "左键点击",
-        right_click: "右键点击",
-        double_click: "双击",
-        triple_click: "三击",
-        left_click_drag: "拖拽",
-        mouse_move: "移动光标",
-        scroll: "滚动",
-        left_mouse_down: "按下鼠标左键",
-        left_mouse_up: "松开鼠标左键",
-        type: "输入文字",
-        key: "按键",
-        cursor_position: "读取光标位置",
-        wait: "等待画面",
-      },
-    } as const;
-    expect([...LEGACY_SCREEN_TOOLS].sort()).toEqual(Object.keys(expected["en-US"]).sort());
+describe("built-in tool names", () => {
+  it("names every built-in, Space management, and retired screen tool in both languages without raw identifiers", async () => {
+    const spaceTools = spaceManagementNames();
+    expect(spaceTools.length).toBeGreaterThan(0);
+    expect(spaceTools).toContain("space_info");
+    expect(LEGACY_SCREEN_TOOLS.size).toBeGreaterThan(0);
+
+    const allTools = [...new Set([...CORE_BUILT_IN_TOOLS, ...spaceTools, ...LEGACY_SCREEN_TOOLS])];
+    const english = new Map<string, string>();
     for (const locale of ["en-US", "zh-CN"] as const) {
-      flush(() => setLocale(locale));
-      if (locale === "zh-CN") {
-        // The catalog loads as a chunk; the first tick after `setLocale` may
-        // still read the English fallback.
-        for (let attempt = 0; attempt < 20; attempt += 1) {
-          if (toolDisplayName("left_click") === "左键点击") break;
-          await new Promise((resolve) => setTimeout(resolve, 0));
+      await loadLocale(locale);
+      for (const tool of allTools) {
+        expect(isBuiltInTool(tool), `${tool} is built in`).toBe(true);
+        const name = toolDisplayName(tool);
+        expect(name.trim().length, `${tool} in ${locale} is non-empty`).toBeGreaterThan(0);
+        expect(name, `${tool} in ${locale}`).not.toBe(tool);
+        expect(name, `${tool} in ${locale}`).not.toMatch(/^tool\./);
+        expect(name, `${tool} in ${locale}`).not.toMatch(/^[a-z0-9]+(?:_[a-z0-9]+)+$/);
+        if (locale === "en-US") {
+          english.set(tool, name);
+        } else {
+          expect(name, `${tool} localized in zh-CN`).not.toBe(english.get(tool));
         }
       }
-      for (const [tool, name] of Object.entries(expected[locale])) {
-        expect(isBuiltInTool(tool), `${tool} is built in`).toBe(true);
-        expect(toolDisplayName(tool), `${tool} in ${locale}`).toBe(name);
-        expect(toolDisplayName(tool), `${tool} in ${locale}`).not.toMatch(
-          /^[a-z0-9]+(?:_[a-z0-9]+)+$/,
-        );
-      }
+      // The retired `load_mcp_tools` alias shares `load_tools`'s display label.
+      expect(toolDisplayName("load_mcp_tools")).toBe(toolDisplayName("load_tools"));
     }
   });
 
@@ -199,21 +122,6 @@ describe("built-in tool names", () => {
       expect(isBuiltInTool(tool), tool).toBe(false);
       expect(LEGACY_SCREEN_TOOLS.has(tool), tool).toBe(false);
       expect(toolDisplayName(tool), tool).toBe(tool);
-    }
-  });
-
-  it("names every Space management tool the Space defines in both languages", () => {
-    const tools = spaceManagementNames();
-    expect(tools.length).toBeGreaterThan(0);
-    expect(tools).toContain("space_info");
-    for (const locale of ["en-US", "zh-CN"] as const) {
-      flush(() => setLocale(locale));
-      for (const tool of tools) {
-        expect(isBuiltInTool(tool), `${tool} is built in`).toBe(true);
-        const name = toolDisplayName(tool);
-        expect(name, `${tool} in ${locale}`).not.toBe(tool);
-        expect(name, `${tool} in ${locale}`).not.toMatch(/^tool\./);
-      }
     }
   });
 

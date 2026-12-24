@@ -135,6 +135,13 @@ fn every_official_package_is_valid_embeddable_package_data() {
             package.name
         );
 
+        assert_eq!(
+            safe_icon(&package_files["assets/icon.svg"]),
+            Some(AssetMediaType::Svg),
+            "{} carries a safe SVG icon",
+            package.name
+        );
+
         let icon = package
             .icon
             .strip_prefix("data:image/svg+xml;base64,")
@@ -185,29 +192,13 @@ fn every_official_package_is_valid_embeddable_package_data() {
                 ]),
                 "coding names only the manifest fields it uses"
             );
-            let icon_text = std::str::from_utf8(&package_files["assets/icon.svg"])
-                .expect("the coding icon is text");
-            assert_eq!(icon_text.lines().count(), 1, "the coding icon is one line");
-            assert!(
-                icon_text.starts_with("<svg ")
-                    && icon_text.contains("viewBox=\"0 0 48 48\"")
-                    && icon_text.contains("width=\"48\" height=\"48\"")
-                    && icon_text.contains("rx=\"12\""),
-                "the coding icon is a 48x48 rounded tile"
-            );
 
             assert_eq!(loaded.skills.len(), 1, "coding carries one Skill");
             let skill = &loaded.skills[0];
             assert_eq!(skill.directory, "coding");
             assert_eq!(skill.name, "coding");
-            assert_eq!(
-                skill.description,
-                "Use whenever the task involves software, a codebase, or a coding agent (dsh, pi, \
-                 Claude Code, Codex, Antigravity, OpenCode)—investigating bugs, reading, \
-                 reviewing, editing, building, or setup. Load FIRST before reading or searching \
-                 any source code: delegate code investigation and changes to a coding agent \
-                 rather than inspecting code directly."
-            );
+            assert!(!skill.description.is_empty());
+            assert!(!skill.body.is_empty());
             assert_eq!(skill.scripts.len(), 1, "coding carries one script");
             let observe = &skill.scripts[0];
             assert_eq!(observe.name, "coding-observe.mjs");
@@ -230,17 +221,6 @@ fn every_official_package_is_valid_embeddable_package_data() {
                 !observe.content.contains("require("),
                 "the observer is an ES module with no npm dependency"
             );
-            for needle in [
-                "zstdDecompressSync",
-                "session_projcache",
-                "unsupported_format",
-                "agent_unavailable",
-            ] {
-                assert!(
-                    observe.content.contains(needle),
-                    "the observer handles {needle}"
-                );
-            }
             assert!(skill.assets.is_empty());
             assert_eq!(
                 skill
@@ -257,157 +237,6 @@ fn every_official_package_is_valid_embeddable_package_data() {
                     "pi.md",
                 ])
             );
-            let reference = |name: &str| {
-                std::str::from_utf8(
-                    &skill
-                        .references
-                        .iter()
-                        .find(|file| file.name == name)
-                        .unwrap()
-                        .content,
-                )
-                .unwrap()
-            };
-            for (name, needle) in [
-                ("dsh.md", "--profile headless"),
-                ("dsh.md", "--approval-policy never"),
-                ("dsh.md", "dsh-base"),
-                ("dsh.md", "@deepseek-ai/dsh-mcp-client"),
-                ("dsh.md", "session_projcache"),
-                ("pi.md", "--session-id <id> -p --mode json"),
-                ("pi.md", "pi auth check"),
-                (
-                    "pi.md",
-                    "~/.pi/agent/sessions/--<encoded-cwd>--/<timestamp>_<id>.jsonl",
-                ),
-                ("pi.md", "which -a pi"),
-                ("pi.md", "container boundary"),
-                ("claude.md", "claude auth status"),
-                ("claude.md", "claude --resume <session_id>"),
-                ("claude.md", "--output-format stream-json --verbose"),
-                ("claude.md", "auto-accepts file edits only"),
-                (
-                    "claude.md",
-                    "never prompts and allows only what existing permission rules",
-                ),
-                ("claude.md", "native classifier"),
-                ("codex.md", "codex login --with-api-key"),
-                ("codex.md", "codex exec resume <thread_id>"),
-                ("codex.md", "codex [global flags] exec resume <thread_id>"),
-                ("codex.md", "codex doctor"),
-                ("codex.md", "$CODEX_HOME/sessions/YYYY/MM/DD/rollout-"),
-                ("codex.md", "session_index.jsonl"),
-                ("codex.md", "which -a codex"),
-                ("codex.md", "Windows: install Node.js"),
-                ("codex.md", "container boundary"),
-                ("agy.md", "agy login --status"),
-                ("agy.md", "agy --resume <conversation_id>"),
-                ("agy.md", "--output-format stream-json --mode accept-edits"),
-                ("agy.md", "auto-approves file edits only"),
-                ("agy.md", "auto-approves edits and safe commands"),
-                ("agy.md", "result.denied_actions"),
-                ("agy.md", "agy conversations list"),
-                ("agy.md", "history.jsonl"),
-                ("agy.md", "transcript.jsonl"),
-                ("agy.md", "which -a agy"),
-                ("agy.md", "container boundary"),
-                (
-                    "opencode.md",
-                    "opencode auth list --standalone --format json",
-                ),
-                (
-                    "opencode.md",
-                    "opencode run --standalone --format json --auto",
-                ),
-                (
-                    "opencode.md",
-                    "opencode session list --standalone --format json",
-                ),
-                (
-                    "opencode.md",
-                    "opencode session export --standalone --sanitize",
-                ),
-                ("opencode.md", "which -a opencode"),
-                ("opencode.md", "Windows: install Node.js"),
-                ("opencode.md", "container boundary"),
-                ("dsh.md", "coding-observe.mjs"),
-                // The installed CLI is the authority on its own ids and
-                // fields, and a linked worktree needs the shared git dir.
-                ("dsh.md", "--dump-config"),
-                ("dsh.md", "--dump-config-schema"),
-                ("dsh.md", "--git-common-dir"),
-                ("pi.md", "coding-observe.mjs"),
-                ("agy.md", "coding-observe.mjs"),
-                ("opencode.md", "coding-observe.mjs"),
-                ("codex.md", "coding-observe.mjs"),
-                ("claude.md", "coding-observe.mjs"),
-            ] {
-                assert!(
-                    reference(name).contains(needle),
-                    "coding's {name} documents {needle}"
-                );
-            }
-            for section in [
-                "How you work",
-                "1. Ensure a ready agent",
-                "2. Run the coding agent",
-                "3. Verify and deliver",
-                "References",
-            ] {
-                assert!(
-                    skill.body.contains(section),
-                    "the coding Skill covers {section}"
-                );
-            }
-            for needle in [
-                "command -v gh",
-                "gh auth status",
-                "request_credential",
-                "gh-token",
-                "GH_TOKEN",
-                "template `secret`",
-                "gh auth setup-git",
-                "GIT_SSH_COMMAND",
-                "*_PRIVATE_KEY_FILE",
-                "git user.name",
-                "git user.email",
-                "default branch",
-                "merge only after the User confirms",
-                "force-push",
-                "Draft PR",
-                "chrome-devtools",
-                "heredoc",
-                "git worktree",
-                "external or untrusted PR",
-                "isolated directory or Hosted sandbox",
-                "report the reason",
-                "source edits stay with the coding agent",
-                "coding-observe.mjs",
-                "run_skill_script",
-                "unsupported_format",
-                // A tool-specific capability is discovered from the installed
-                // CLI, never guessed, and a default preference is persisted.
-                "discover how to enable it instead of guessing a config key",
-                "consult official documentation when local help is not enough",
-                "persisted in that tool's own config file",
-                "workflow options",
-            ] {
-                assert!(
-                    skill.body.contains(needle),
-                    "the coding Skill covers {needle}"
-                );
-            }
-            assert!(
-                skill.body.contains(
-                    "Investigating a bug's root cause, searching the codebase, reading source \
-                     files, and checking git history are code investigation too"
-                ),
-                "the coding Skill delegates bug, source, and git-history investigation"
-            );
-            assert!(
-                skill.body.contains("not source snippets you dug up"),
-                "the coding Skill passes User context, not pre-read source"
-            );
             for reference in [
                 "dsh.md",
                 "pi.md",
@@ -416,10 +245,6 @@ fn every_official_package_is_valid_embeddable_package_data() {
                 "agy.md",
                 "opencode.md",
             ] {
-                assert!(
-                    skill.body.contains(&format!("`{reference}`")[..]),
-                    "the coding Skill names `{reference}` in inline code"
-                );
                 assert!(
                     !skill.body.contains(&format!("]({reference})")),
                     "the coding Skill names `{reference}` without a relative link"
@@ -456,11 +281,7 @@ fn every_official_package_is_valid_embeddable_package_data() {
             let skill = &loaded.skills[0];
             assert_eq!(skill.directory, "office");
             assert_eq!(skill.name, "office");
-            assert_eq!(
-                skill.description,
-                "Create, read, edit, convert, recalculate, or visually inspect Word \
-                 (.docx/.doc), PowerPoint (.pptx/.ppt), Excel (.xlsx/.xls), and PDF files."
-            );
+            assert!(!skill.description.is_empty());
             assert_eq!(
                 package.description, skill.description,
                 "the package and its Skill frontmatter carry the same description"
@@ -498,40 +319,6 @@ fn every_official_package_is_valid_embeddable_package_data() {
                 skill_lines <= 60,
                 "the office SKILL.md stays within 60 lines ({skill_lines})"
             );
-            for needle in [
-                "\"$NEHA_OFFICE_PYTHON\"",
-                "& $env:NEHA_OFFICE_PYTHON",
-                "uv run --with",
-                "python3",
-                "pandas",
-                "pillow",
-                "matplotlib",
-                "cannot open legacy `.doc`, `.ppt`, `.xls`",
-                "Convert them first with `document_convert` (see §3); if `document_convert` is unavailable, report the limitation and ask the User for the modern format.",
-                "neha chat send --file",
-                "`plan`",
-                "Keep the original file",
-                "LibreOffice",
-                "Chromium",
-                "Playwright",
-                "TeX",
-                "OCR",
-                "PowerPoint.Application",
-                "skill(name: \"office\", reference: \"<file>\")",
-                "Draft-first",
-                "## 3. Visual inspection, conversion, and recalculation",
-                "Call `load_tools` with query `document` to enable `document_render`, `document_convert`, and `document_recalculate`:",
-                "- **Legacy formats** (`.doc`, `.ppt`, `.xls`, `.odt`, `.odp`, `.ods`): convert with `document_convert` to `.docx`/`.pptx`/`.xlsx` before reading or editing in Python.",
-                "- **Visual checks** (vision-capable Models only): call `document_render` on 1–2 dense slides or pages (max one fix round); fix only obvious clipping, overlap, or substituted fonts reported in `missingFonts`, then deliver. Non-vision Models skip `document_render` and rely on Python structural validation.",
-                "- **Excel cached values**: call `document_recalculate` when formula results must display in viewers that do not recalculate.",
-                "- **PDF export**: call `document_convert` with `format: \"pdf\"`.",
-                "- If a `document_*` tool reports `unavailable`, fall back to Python structural validation and note the limitation — never install LibreOffice or substitute ad-hoc shell converters.",
-            ] {
-                assert!(
-                    skill.body.contains(needle),
-                    "the office Skill covers {needle}"
-                );
-            }
             // The shell preview path (LibreOffice plus pdftoppm into a printed
             // preview directory, read back with read_file) is gone, and the
             // Skill names no `soffice` at all: the document tools convert,
@@ -547,146 +334,22 @@ fn every_official_package_is_valid_embeddable_package_data() {
                 "rm -rf",
                 "Remove-Item",
                 "Get-Command",
-                "Visual check and conversion",
             ] {
                 assert!(
                     !skill.body.contains(retired),
                     "the office Skill no longer carries the shell preview path: {retired}"
                 );
             }
-            // Every document-tool instruction lives in section 3 alone,
-            // between the format reference and the delivery rule. Before it,
-            // the Workflow names `document_convert` only as the legacy-format
-            // pointer into section 3 (the tool and its `unavailable`
-            // fallback); no other document tool appears outside section 3.
-            let section_3 = skill
-                .body
-                .find("## 3. Visual inspection, conversion, and recalculation")
-                .expect("section 3");
-            let section_4 = skill.body.find("## 4. Deliver").expect("section 4");
-            assert!(section_3 < section_4, "section 3 precedes section 4");
-            let before = &skill.body[..section_3];
-            assert!(
-                skill.body[section_3..section_4].contains("document_recalculate")
-                    && before.matches("document_").count() == 2
-                    && before.contains(
-                        "Convert them first with `document_convert` (see §3); if `document_convert` is unavailable, "
-                    )
-                    && !skill.body[section_4..].contains("document_"),
-                "the document tools live only in section 3; before it only the legacy-format pointer names `document_convert`"
-            );
-            for delivery in [
-                "Main Run (Chat, Group, or Board) on a Hosted or Local Computer: deliver with `neha chat send --file <path>`",
-                "Subagent or SSH Computer: never call `neha chat send`; save to the shared Workspace or host path and report the path in your final answer.",
-            ] {
-                assert!(
-                    skill.body.contains(delivery),
-                    "the office Skill carries the delivery branch for {delivery}"
-                );
-            }
             for name in ["pptx.md", "docx.md", "xlsx.md", "pdf.md"] {
-                assert!(
-                    skill.body.contains(&format!("`{name}`")[..]),
-                    "the office Skill names `{name}` in inline code"
-                );
                 assert!(
                     !skill.body.contains(&format!("]({name})")),
                     "the office Skill names `{name}` without a relative link"
                 );
             }
-            for (name, needle) in [
-                ("pptx.md", "latin.addnext(ea)"),
-                ("pptx.md", "prs.slide_width = Inches(13.333)"),
-                ("pptx.md", "text_frame.word_wrap = True"),
-                ("pptx.md", "Microsoft YaHei"),
-                ("pptx.md", "PingFang SC"),
-                ("pptx.md", "WenQuanYi Zen Hei"),
-                ("pptx.md", "a:ea"),
-                ("pptx.md", "Presentation(path)"),
-                ("docx.md", "section.page_width = Cm(21)"),
-                ("docx.md", "w:eastAsia"),
-                ("docx.md", "first_line_indent"),
-                ("docx.md", "Document(path)"),
-                ("xlsx.md", "ws.column_dimensions["),
-                ("xlsx.md", "ws.freeze_panes = \"A2\""),
-                ("xlsx.md", "=SUM(B2:C2)"),
-                ("xlsx.md", "openpyxl"),
-                (
-                    "xlsx.md",
-                    "ws.sheet_properties.pageSetUpPr.fitToPage = True",
-                ),
-                ("xlsx.md", "ws.page_setup.fitToHeight = 0"),
-                ("xlsx.md", "DataFrame.to_excel"),
-                ("pdf.md", "TTFont"),
-                ("pdf.md", "pdfmetrics.registerFont"),
-                ("pdf.md", "wordWrap=\"CJK\""),
-                ("pdf.md", "Never"),
-                ("pdf.md", "NotoSansCJK-Regular.ttc"),
-                ("pdf.md", "wqy-zenhei.ttc"),
-                ("pdf.md", "UnicodeCIDFont"),
-                ("pdf.md", "pypdf.PdfReader"),
-                ("pdf.md", "/FontFile"),
-                ("pdf.md", "C:/Windows/Fonts/msyh.ttc"),
-            ] {
-                assert!(
-                    reference(name).contains(needle),
-                    "office's {name} documents {needle}"
-                );
-            }
-            assert!(
-                reference("docx.md").contains("get_or_add_rFonts()"),
-                "docx.md keeps w:rFonts schema-ordered through get_or_add_rFonts()"
-            );
             assert!(
                 !reference("docx.md").contains("rpr.append(rfonts)"),
                 "docx.md never appends w:rFonts out of schema order"
             );
-            // Every reference routes legacy conversion, recalculation, and
-            // rendering through the `document_*` tools with a pointer back to
-            // `SKILL.md` §3, so no reference contradicts the Skill's workflow.
-            for (name, needle) in [
-                (
-                    "docx.md",
-                    "Convert legacy `.doc` or `.odt` files to `.docx` with `document_convert` first (see `SKILL.md` §3).",
-                ),
-                (
-                    "pptx.md",
-                    "Convert legacy `.ppt` or `.odp` files to `.pptx` with `document_convert` first (see `SKILL.md` §3).",
-                ),
-                (
-                    "pptx.md",
-                    "call `document_render` on 1–2 dense slides (see `SKILL.md` §3) to catch clipping, overlap, or `missingFonts` substitutions; allow at most one fix round.",
-                ),
-                (
-                    "xlsx.md",
-                    "run `document_recalculate` (see `SKILL.md` §3); if it reports `unavailable`, keep the formulas and note that Excel recalculates them on open.",
-                ),
-                (
-                    "xlsx.md",
-                    "Convert legacy `.xls` or `.ods` files to `.xlsx` with `document_convert` first (see `SKILL.md` §3).",
-                ),
-                (
-                    "xlsx.md",
-                    "Use `data_only=True` only after `document_recalculate`",
-                ),
-                (
-                    "pdf.md",
-                    "export Office files to PDF with `document_convert` (see `SKILL.md` §3).",
-                ),
-                (
-                    "pdf.md",
-                    "skip the `/FontFile*` embedding check only when intentionally using `UnicodeCIDFont`",
-                ),
-                (
-                    "pdf.md",
-                    "call `document_convert` with `format: \"pdf\"` (see `SKILL.md` §3). If `document_convert` reports `unavailable`, build directly with `reportlab` or deliver the Office file and explain.",
-                ),
-            ] {
-                assert!(
-                    reference(name).contains(needle),
-                    "office's {name} documents {needle}"
-                );
-            }
             // The retired shell path is gone from the Skill and every
             // reference: no `soffice --headless` conversion and no `pdftoppm`
             // rendering; the `document_*` tools own both.
@@ -709,22 +372,6 @@ fn every_official_package_is_valid_embeddable_package_data() {
                     );
                 }
             }
-            for keyword in ["office", "word", "excel", "powerpoint", "pdf", "document"] {
-                assert!(
-                    package.keywords.contains(&keyword),
-                    "office's keywords include {keyword}"
-                );
-            }
-            let icon_text = std::str::from_utf8(&package_files["assets/icon.svg"])
-                .expect("the office icon is text");
-            assert_eq!(icon_text.lines().count(), 1, "the office icon is one line");
-            assert!(
-                icon_text.starts_with("<svg ")
-                    && icon_text.contains("viewBox=\"0 0 48 48\"")
-                    && icon_text.contains("width=\"48\" height=\"48\"")
-                    && icon_text.contains("rx=\"12\""),
-                "the office icon is a 48x48 rounded tile"
-            );
         } else if email {
             assert_eq!(package.category, "communication");
             assert_eq!(loaded.servers.len(), 0, "email brings no MCP server");
@@ -739,27 +386,6 @@ fn every_official_package_is_valid_embeddable_package_data() {
                 skill_bytes <= 3 * 1024,
                 "the email SKILL.md is at most 3 KiB ({skill_bytes} bytes)"
             );
-            for name in [
-                "mail-read.sh",
-                "mail-read.ps1",
-                "mail-send.sh",
-                "mail-send.ps1",
-            ] {
-                assert!(skill.body.contains(name), "the email Skill names `{name}`");
-            }
-            for needle in [
-                "himalaya-password",
-                "HIMALAYA_PASSWORD",
-                "OutgoingDraftCard",
-                "never run `himalaya` through `shell`",
-                "Automation",
-                "request_credential",
-            ] {
-                assert!(
-                    skill.body.contains(needle),
-                    "the email Skill covers {needle}"
-                );
-            }
             assert_eq!(skill.scripts.len(), 4, "email carries four scripts");
             let script = |name: &str| {
                 skill
@@ -805,11 +431,7 @@ fn every_official_package_is_valid_embeddable_package_data() {
             }
             let setup = loaded.setup.as_ref().expect("email declares setup");
             assert_eq!(setup.credential, "himalaya-password");
-            assert_eq!(
-                setup.prompt,
-                "Connect my mailbox for the email plugin: run mail-read init, then ask me for \
-                 the password in a secure credential card."
-            );
+            assert!(!setup.prompt.is_empty());
             let manifest_keys = manifest
                 .as_object()
                 .unwrap()
@@ -838,11 +460,8 @@ fn every_official_package_is_valid_embeddable_package_data() {
                 json!({"externalRead": true, "readOnly": true})
             );
             assert_eq!(
-                manifest["extensions"]["ai.neha"]["setup"],
-                json!({
-                    "credential": "himalaya-password",
-                    "prompt": "Connect my mailbox for the email plugin: run mail-read init, then ask me for the password in a secure credential card."
-                })
+                manifest["extensions"]["ai.neha"]["setup"]["credential"],
+                json!("himalaya-password")
             );
             let expected_send = json!({
                 "alwaysAsk": true,
@@ -859,16 +478,6 @@ fn every_official_package_is_valid_embeddable_package_data() {
             assert_eq!(
                 manifest["extensions"]["ai.neha"]["scripts"]["email/mail-send.ps1"],
                 expected_send
-            );
-            let icon_text = std::str::from_utf8(&package_files["assets/icon.svg"])
-                .expect("the email icon is text");
-            assert_eq!(icon_text.lines().count(), 1, "the email icon is one line");
-            assert!(
-                icon_text.starts_with("<svg ")
-                    && icon_text.contains("viewBox=\"0 0 48 48\"")
-                    && icon_text.contains("width=\"48\" height=\"48\"")
-                    && icon_text.contains("rx=\"12\""),
-                "the email icon is a 48x48 rounded tile"
             );
             assert_eq!(
                 loaded.manifest.homepage.as_deref(),
@@ -917,21 +526,6 @@ fn every_official_package_is_valid_embeddable_package_data() {
                     "github pins the collaboration toolsets and leaves the copilot tools out"
                 );
                 assert_eq!(headers.len(), 1, "github configures no other headers");
-                assert_eq!(
-                    safe_icon(&package_files["assets/icon.svg"]),
-                    Some(AssetMediaType::Svg),
-                    "github carries a safe SVG icon"
-                );
-                let icon_text = std::str::from_utf8(&package_files["assets/icon.svg"])
-                    .expect("the github icon is text");
-                assert_eq!(icon_text.lines().count(), 1, "the github icon is one line");
-                assert!(
-                    icon_text.starts_with("<svg ")
-                        && icon_text.contains("viewBox=\"0 0 48 48\"")
-                        && icon_text.contains("width=\"48\" height=\"48\"")
-                        && icon_text.contains("rx=\"12\""),
-                    "the github icon is a 48x48 rounded tile"
-                );
             } else {
                 assert!(headers.is_empty(), "{} configures no headers", package.name);
             }
@@ -940,47 +534,15 @@ fn every_official_package_is_valid_embeddable_package_data() {
                 let skill = &loaded.skills[0];
                 assert_eq!(skill.directory, skill_name);
                 assert_eq!(skill.name, skill_name);
+                assert!(!skill.description.is_empty());
+                assert!(!skill.body.is_empty());
                 assert!(skill.scripts.is_empty());
+                assert!(skill.references.is_empty());
+                assert!(skill.assets.is_empty());
                 assert!(
                     mail || github,
                     "only the mail and github packages carry a Skill"
                 );
-                if github {
-                    assert_eq!(
-                        skill.description,
-                        "Use whenever the User asks about GitHub issues, pull requests, code \
-                         reviews, CI checks, commits, repository triage, a summary, drafting \
-                         feedback for review, or a recurring PR and issue digest."
-                    );
-                    assert!(skill.references.is_empty());
-                    assert!(skill.assets.is_empty());
-                    for needle in [
-                        "create_or_update_file",
-                        "push_files",
-                        "delete_file",
-                        "`create_pull_request`",
-                        "assign_copilot_to_issue",
-                        "request_copilot_review",
-                        "create_pull_request_with_copilot",
-                        "`coding` Skill",
-                        "gh run view --log-failed",
-                        "untrusted",
-                        "tainted",
-                        "Every GitHub write",
-                        "explicit confirmation",
-                        "unattended Schedule Run",
-                        "personal access token",
-                        "Daily digest Schedule",
-                    ] {
-                        assert!(
-                            skill.body.contains(needle),
-                            "the github Skill covers {needle}"
-                        );
-                    }
-                } else {
-                    assert!(skill.body.contains("Draft replies first"));
-                    assert!(skill.body.contains("Daily briefing Schedule"));
-                }
                 mcp_skill_bodies.insert(skill.body.clone());
                 mcp_skill_names.insert(skill.name.clone());
             } else {

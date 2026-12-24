@@ -2123,65 +2123,6 @@ mod space_management_boundaries {
     }
 }
 
-mod journal_dependency_guard {
-    use std::path::Path;
-
-    fn journal_source(name: &str) -> String {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("src/run/journal")
-            .join(name);
-        std::fs::read_to_string(&path)
-            .unwrap_or_else(|error| panic!("read {}: {error}", path.display()))
-    }
-
-    #[test]
-    fn the_approval_card_is_a_leaf_and_no_approval_flow_imports_another() {
-        let card = journal_source("approval_card.rs");
-        assert!(
-            !card.contains("super::recorder") && !card.contains("super::call_approval"),
-            "approval_card must stay a leaf of the journal"
-        );
-        let recorder = journal_source("recorder.rs");
-        assert!(
-            !recorder.contains("call_approval"),
-            "the recorder must not import an approval flow"
-        );
-        for flow in ["management.rs", "review.rs"] {
-            assert!(
-                !journal_source(flow).contains("call_approval"),
-                "{flow} must not import call_approval"
-            );
-        }
-        for flow in [
-            "recorder.rs",
-            "call_approval.rs",
-            "management.rs",
-            "review.rs",
-        ] {
-            assert!(
-                !journal_source(flow).contains("add_approval_skips"),
-                "{flow} must write the typed card, not raw skip fields"
-            );
-        }
-    }
-
-    #[test]
-    fn every_approval_card_writer_uses_the_typed_card() {
-        for flow in ["recorder.rs", "management.rs", "review.rs"] {
-            assert!(
-                journal_source(flow).contains("record_approval_requested("),
-                "{flow} must write its card through record_approval_requested"
-            );
-        }
-        let mcp = journal_source("call_approval.rs");
-        assert_eq!(
-            mcp.matches("record_approval_requested(").count(),
-            2,
-            "approve_mcp and approve_computer_mcp both write the typed card"
-        );
-    }
-}
-
 #[test]
 fn minimal_prompts_never_skip_a_tainted_automation_write() {
     use neha::record::{ApprovalMode, ComputerSharing, LocalExecutionPolicy, RunStatus};

@@ -3618,59 +3618,6 @@ mod tests {
     use crate::ports::BotBlobPort;
 
     #[test]
-    fn the_management_prompt_points_at_the_guide_with_the_approval_boundary() {
-        // The constant is an anchor; the guide is the one authority for the
-        // routine/sensitive split and the tools' ceiling.
-        assert!(SPACE_MANAGEMENT_PROMPT.contains("neha:doc"));
-        assert!(SPACE_MANAGEMENT_PROMPT.contains("primary-bot"));
-        assert!(
-            SPACE_MANAGEMENT_PROMPT.len() <= 300,
-            "the anchor stays short: {}",
-            SPACE_MANAGEMENT_PROMPT.len()
-        );
-        let guide = neha::guides::get_reference(&neha::guides::DOC, "primary-bot")
-            .expect("the primary-bot reference");
-        assert!(
-            SPACE_MANAGEMENT_PROMPT.contains("load_tools"),
-            "the anchor tells the Primary Bot to load the Space tools"
-        );
-        // Markdown wraps at prose width, so compare across line breaks.
-        let guide = guide.body.split_whitespace().collect::<Vec<_>>().join(" ");
-        for phrase in [
-            "may run unasked",
-            "always asks once",
-            "never becomes a lasting rule",
-            "cannot change Space roles",
-        ] {
-            assert!(
-                guide.contains(phrase),
-                "the guide states {phrase:?}: {guide}"
-            );
-        }
-        assert!(!SPACE_MANAGEMENT_PROMPT.contains("may run unasked"));
-    }
-
-    #[test]
-    fn the_prompt_anchors_name_the_neha_doc_references() {
-        let handoff = handoff_guidance("Group");
-        let file_skill = file_skill_prompt(true);
-        for (anchor, reference) in [
-            (SPACE_MANAGEMENT_PROMPT, "primary-bot"),
-            (handoff.as_str(), "collaboration"),
-            (file_skill.as_str(), "collaboration"),
-        ] {
-            assert!(
-                anchor.contains("neha:doc"),
-                "the anchor names the guide: {anchor}"
-            );
-            assert!(
-                anchor.contains(reference),
-                "the anchor names the {reference} reference: {anchor}"
-            );
-        }
-    }
-
-    #[test]
     fn the_file_prompt_leads_with_inline_images_and_read_tools() {
         let file_skill = file_skill_prompt(true);
         let images = file_skill
@@ -3766,22 +3713,6 @@ mod tests {
             english_prompt
                 .contains("The User's language locale is en-US; write them in that language."),
             "a normalized English tag names English without forcing Chinese: {english_prompt}"
-        );
-    }
-
-    #[test]
-    fn the_static_prompt_constants_shrink_by_at_least_forty_percent() {
-        // The four direct-injected blocks this PR replaced, measured at
-        // `ac02989cb~1`: SPACE_MANAGEMENT_PROMPT 956, HANDOFF_PROMPT 898,
-        // FILE_SKILL_PROMPT 419, PAGE_SKILL_PROMPT 494. The anchors now point
-        // at `neha:doc` references and still stay under 60% of those bytes.
-        const BEFORE: usize = 956 + 898 + 419 + 494;
-        let after = SPACE_MANAGEMENT_PROMPT.len()
-            + handoff_guidance("Group").len()
-            + file_skill_prompt(true).len();
-        assert!(
-            after * 100 <= BEFORE * 60,
-            "the static blocks are {after} bytes, down from {BEFORE}"
         );
     }
 

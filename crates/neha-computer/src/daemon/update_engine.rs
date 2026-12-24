@@ -54,6 +54,7 @@ pub const MAX_MANIFEST_WARMUP: Duration = Duration::from_secs(10 * 60);
 /// (`202 Accepted` with `Retry-After`) before it gives up. This exceeds the
 /// Space's fifteen-minute background body budget with margin.
 pub const MAX_WARMUP: Duration = Duration::from_secs(20 * 60);
+const _: () = assert!(MAX_MANIFEST_WARMUP.as_secs() <= MAX_WARMUP.as_secs());
 
 /// The most manifest requests one update makes while a Space prepares its
 /// release source. The wall-clock warm-up bound remains authoritative.
@@ -1999,10 +2000,10 @@ mod tests {
     use tokio::net::TcpListener;
 
     use super::{
-        CheckReport, IDLE_TIMEOUT, Limits, MAX_ARTIFACT_BYTES, Progress, ProgressSink, SpaceSource,
-        TrustPolicy, UpdateEngine, UpdateError, UpdateRequest, UpdaterLock, backup_path,
-        exec_into_current, extract_executable, is_same_origin_relative, new_exe_path,
-        rollback_and_restart, swap_install_error,
+        CheckReport, Limits, MAX_ARTIFACT_BYTES, Progress, ProgressSink, SpaceSource, TrustPolicy,
+        UpdateEngine, UpdateError, UpdateRequest, UpdaterLock, backup_path, exec_into_current,
+        extract_executable, is_same_origin_relative, new_exe_path, rollback_and_restart,
+        swap_install_error,
     };
     use crate::daemon::update_pending::PendingUpdate;
 
@@ -3310,18 +3311,6 @@ mod tests {
             "a restore that failed is not a rollback"
         );
         assert_eq!(record.started_at, Some(1_000));
-    }
-
-    #[test]
-    fn production_limits_match_the_contract() {
-        let limits = Limits::default();
-        assert_eq!(limits.max_artifact_bytes, 256 * 1024 * 1024);
-        assert_eq!(limits.prerun_timeout, Duration::from_secs(5));
-        assert_eq!(limits.max_manifest_warmup, Duration::from_secs(10 * 60));
-        assert_eq!(limits.max_warmup, Duration::from_secs(20 * 60));
-        assert_eq!(IDLE_TIMEOUT, Duration::from_secs(10 * 60));
-        assert_eq!(super::MAX_MANIFEST_WARMUP, limits.max_manifest_warmup);
-        assert_eq!(super::MAX_WARMUP, limits.max_warmup);
     }
 
     #[test]

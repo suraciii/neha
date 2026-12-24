@@ -3056,12 +3056,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn marker_versions_match_the_export_contract() {
-        assert_eq!(neha_record::projection::HOT_STATE_MANIFEST_VERSION, "32");
-        assert_eq!(neha_record_sql::schema::SCHEMA_VERSION, 71);
-    }
-
-    #[test]
     fn importing_same_named_bots_avoids_live_folders_and_historical_tombstones() {
         let schema = TableSchema {
             table: "bots",

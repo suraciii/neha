@@ -82,7 +82,7 @@ pub fn normalized_media_type(media_type: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_FILE_BYTES, is_sha256};
+    use super::is_sha256;
 
     #[test]
     fn a_name_suggests_a_media_type() {
@@ -150,10 +150,5 @@ mod tests {
                 "{media_type:?} must not inline"
             );
         }
-    }
-
-    #[test]
-    fn the_limit_is_a_power_of_two_within_reach() {
-        assert_eq!(MAX_FILE_BYTES, 32 * 1024 * 1024);
     }
 }

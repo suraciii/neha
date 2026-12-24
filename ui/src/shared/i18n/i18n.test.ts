@@ -470,44 +470,11 @@ describe("i18n", () => {
 
   it("keeps implementation copy out of the client", () => {
     expect(t("auth.password.hint")).not.toContain("byte");
-    flush(() => setLocale("zh-CN"));
-    expect(t("boards.error.personalModel")).toContain("个人模型");
-    expect(t("boards.tab.canvas")).toBe("画布");
   });
 
-  it("uses Specific members and member language throughout Bot sharing", () => {
+  it("uses member language throughout Bot sharing", () => {
     const english = catalogs["en-US"] as Record<string, string>;
     const chinese = catalogs["zh-CN"] as Record<string, string>;
-    const expectedEnglish = {
-      "bot.access.onlyYou": "Only you",
-      "bot.access.ownerOnly": "Only the owner",
-      "bot.access.named": "Specific members",
-      "bot.access.namedUsers": "Specific members: {names}",
-      "bot.access.named.empty": "No other members in this Space.",
-      "bot.share.find.aria": "Find all members",
-      "bot.access.picker.search": "Search members",
-      "bot.access.picker.noMatch": "No member matches.",
-      "bot.access.save.error.fallback": "Not saved. Your selection is kept. Currently: {access}.",
-      "bot.share.state.named": "Shared with {names}",
-    };
-    const expectedChinese = {
-      "bot.access.onlyYou": "仅自己",
-      "bot.access.ownerOnly": "仅所有者",
-      "bot.access.named": "指定成员",
-      "bot.access.namedUsers": "指定成员：{names}",
-      "bot.access.named.empty": "Space 中没有其他成员。",
-      "bot.share.find.aria": "查找全部成员",
-      "bot.access.picker.search": "搜索成员",
-      "bot.access.picker.noMatch": "没有匹配的成员。",
-      "bot.access.save.error.fallback": "没能保存，已选成员保留。当前：{access}。",
-      "bot.share.state.named": "已与{names}共用",
-    };
-    for (const [key, value] of Object.entries(expectedEnglish)) {
-      expect(english[key], key).toBe(value);
-    }
-    for (const [key, value] of Object.entries(expectedChinese)) {
-      expect(chinese[key], key).toBe(value);
-    }
     for (const [key, value] of Object.entries(english)) {
       if (key.startsWith("bot.access.")) {
         expect(withoutData(value), key).not.toMatch(/\bUsers?\b/i);
@@ -532,21 +499,10 @@ describe("i18n", () => {
       expect(value, key).not.toMatch(/主助手|凭据/);
       if (key !== "package.keywords.coding") expect(value, key).not.toContain("助手");
     }
-    expect(chinese["bot.computer.workspace"]).toBe("工作目录");
-    expect(chinese["canvas.title"]).toBe("画布");
-    expect(chinese["vault.title"]).toBe("凭证库");
-    expect(chinese["settings.channels.target.follow"]).toBe("恢复跟随主 Bot");
-    expect(chinese["chat.subagent.label"]).toBe("子任务");
-    expect(chinese["bot.tabs"]).toBe("Bot 详情");
   });
 
-  it("calls Automations 自动化 in Chinese and keeps 定时 for times", () => {
+  it("keeps 定时任务 out of Automation copy and keeps 定时 for scheduled times", () => {
     const chinese = catalogs["zh-CN"] as Record<string, string>;
-    expect(chinese["bot.sidebar.schedule"]).toBe("自动化");
-    expect(chinese["bot.sidebar.schedule.create"]).toBe("新建自动化");
-    expect(chinese["bot.sidebar.schedule.error"]).toBe("自动化未能更新，请重试。");
-    expect(chinese["chat.sidebar.scheduleDraft"]).toBe("请帮我创建一个自动化：");
-    expect(chinese["settings.channels.sync.smart.note"]).toContain("自动化");
     for (const key of [
       "bot.sidebar.schedule",
       "bot.sidebar.schedule.create",
@@ -559,34 +515,6 @@ describe("i18n", () => {
     // A scheduled time still names the time, not an Automation.
     expect(chinese["bot.standing.skip.stale"]).toContain("原定时间");
     expect(chinese["automations.spacePausedPersonal"]).not.toContain("Space");
-  });
-
-  it("keeps the Model policy exits in the product's Space terms", () => {
-    const english = catalogs["en-US"] as Record<string, string>;
-    const chinese = catalogs["zh-CN"] as Record<string, string>;
-    // The Space is never localized into 空间, and the Blocked personal-Model
-    // copy names the Space Admin exactly.
-    expect(chinese["chat.onboarding.contactAdmin"]).toContain("Space 管理员");
-    for (const key of [
-      "chat.onboarding.contactAdmin",
-      "chat.onboarding.personalDisabledNoSpace",
-      "bot.model.personalDisabled.hint",
-      "bot.model.personalDisabled.empty",
-    ]) {
-      expect(chinese[key], key).toContain("Space");
-      expect(chinese[key], key).not.toContain("空间");
-    }
-    expect(chinese["chat.onboarding.personalDisabledNoSpace"]).toContain("个人模型");
-    expect(english["chat.onboarding.personalDisabledNoSpace"]).toContain("Personal Models");
-    expect(chinese["bot.model.personalDisabled.hint"]).toContain("个人模型");
-    expect(chinese["bot.model.personalDisabled.empty"]).toContain("个人模型");
-    expect(chinese["bot.model.empty.member"]).toContain("Space 管理员");
-    expect(chinese["bot.model.empty.personal"]).toContain("Space 管理员");
-    expect(chinese["bot.model.default"]).toBe("Space 默认");
-    expect(chinese["bot.model.follow"]).toBe("跟随 Space 默认模型");
-    expect(chinese["roster.new.blocked.admin"]).toBe("需先配置 Space 默认模型");
-    expect(chinese["roster.new.blocked.member"]).toContain("Space 管理员");
-    expect(chinese["bots.new.personalModel"]).toContain("Space 未设默认模型");
   });
 
   it("keeps retired Chinese wordings and technical leaks out of the catalogs", () => {

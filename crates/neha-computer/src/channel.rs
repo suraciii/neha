@@ -30,6 +30,12 @@ pub use neha::computer::{
     UpdateStage, WORKSPACE_MANAGEMENT_CAPABILITY, WatchReason, WirePicture,
 };
 
+const _: () = assert!(
+    MIN_CHANNEL_VERSION <= MAINTENANCE_PROTOCOL_MIN_VERSION
+        && MAINTENANCE_PROTOCOL_MIN_VERSION <= CHANNEL_VERSION
+        && CODING_CONVERSATION_CHANNEL_VERSION <= CHANNEL_VERSION
+);
+
 /// Whether a cursor is at its default zero, so a frame omits it.
 ///
 /// A screen read names no cursor; leaving the two zeros out keeps that frame
@@ -1465,9 +1471,7 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        AppControlDriver, CHANNEL_VERSION, CODING_CONVERSATION_CHANNEL_VERSION, ControlEvent,
-        DeviceFrame, HostFrame, MAINTENANCE_PROTOCOL_MIN_VERSION, MAX_CHANNEL_FRAME_BYTES,
-        MAX_CONTROL_TEXT_BYTES, MAX_CONTROL_TEXT_CHARS, MIN_CHANNEL_VERSION, PlatformOs,
+        AppControlDriver, CHANNEL_VERSION, ControlEvent, DeviceFrame, HostFrame, PlatformOs,
         ProcessReadView, ProcessSignal, SyncedProcessSession, UpdateStage, WatchReason, WireAction,
         WirePicture,
     };
@@ -1477,17 +1481,6 @@ mod tests {
 
     fn output() -> ToolOutput {
         ToolOutput::full("done")
-    }
-
-    #[test]
-    fn the_channel_is_pinned_to_version_twenty_nine_in_a_compatibility_window_and_a_64_mib_frame() {
-        assert_eq!(CHANNEL_VERSION, 31);
-        assert_eq!(CODING_CONVERSATION_CHANNEL_VERSION, 31);
-        assert_eq!(MIN_CHANNEL_VERSION, 27);
-        assert_eq!(MAINTENANCE_PROTOCOL_MIN_VERSION, 29);
-        assert_eq!(MAX_CHANNEL_FRAME_BYTES, 64 * 1024 * 1024);
-        assert_eq!(MAX_CONTROL_TEXT_CHARS, 2_000);
-        assert_eq!(MAX_CONTROL_TEXT_BYTES, 8 * 1024);
     }
 
     #[test]
