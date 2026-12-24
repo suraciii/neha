@@ -1328,7 +1328,7 @@ describe("ComputersSection confirmations", () => {
     expect(pair).toHaveBeenCalledTimes(1);
   });
 
-  it("never sends the desktop app to download itself once this machine is added", async () => {
+  it("never sends a shell that can pair this machine to download it", async () => {
     Object.defineProperty(window, "nehaDesktop", {
       configurable: true,
       value: desktopBridge({ localComputerId: async () => "mine" }),
@@ -1354,31 +1354,31 @@ describe("ComputersSection confirmations", () => {
   });
 
   it("opens this machine instead of asking to add it again", async () => {
-    const bridge = desktopBridge({ localComputerId: async () => "mine" });
     Object.defineProperty(window, "nehaDesktop", {
       configurable: true,
-      value: bridge,
+      value: desktopBridge({ localComputerId: async () => "mine" }),
     });
+    // The entry point's real order: an Action Card asks for the add flow, then
+    // Settings mounts the section with the request already pending. The shell's
+    // id answer arrives after that mount.
+    requestComputerAdd();
     const view = renderSection({
       computers: [makeComputer({ id: "mine", kind: "local", name: "Workstation", paired: true })],
       spaceName: "Core Space",
     });
+
     await waitFor(async () => {
       await Promise.resolve();
       flush();
     });
-
-    // A stale Card that said "add this machine" used to reopen the empty add
-    // flow; the Space already lists this machine, so its own page opens.
-    requestComputerAdd();
-    flush();
-
-    expect(view.queryByText("Add your computer to “Core Space”")).toBeNull();
     await waitFor(() =>
       expect(view.container.querySelector(".computers-detail")?.textContent).toContain(
         "Workstation",
       ),
     );
+    // The page it used to reopen is gone: the Space already lists this machine.
+    expect(view.container.querySelector(".computers-add")).toBeNull();
+    expect(view.queryByText("Add your computer to \u201cCore Space\u201d")).toBeNull();
   });
 
   it("starts with a short code and makes the Linux service opt-in", async () => {

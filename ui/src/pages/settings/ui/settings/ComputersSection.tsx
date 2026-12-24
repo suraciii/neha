@@ -343,18 +343,24 @@ export default function ComputersSection(props: ComputersSectionProps) {
   }
 
   // A navigation target asked for the add flow. The request is consumed the
-  // moment this section shows it, so closing the flow never reopens it. A Card
-  // naming "add this machine" keeps its promise once the Space lists this
-  // machine: it opens that Computer instead of asking to add it again. The
-  // listed id is read inside the effect's compute so it tracks the list.
+  // moment this section shows it, so closing the flow never reopens it.
+  //
+  // Whether the Space already lists this machine arrives from the shell after
+  // mount, and consuming is one-shot: deciding before that read settles would
+  // reopen the add flow for a machine that is already added. The effect holds
+  // the request until the id read settles, then opens this machine's page
+  // instead of asking to add it again.
   createEffect(
     () => {
+      const settled = pairing.idSettled();
       const mine = pairing.thisComputer();
-      const listed = mine !== null && model.managed().some((known) => known.id === mine.id);
-      return [props.shown, computerAddRequest(), listed ? (mine?.id ?? null) : null] as const;
+      const id = mine?.id ?? null;
+      const listed = id !== null && model.managed().some((known) => known.id === id);
+      return [props.shown, computerAddRequest(), settled, listed ? id : null] as const;
     },
-    ([shown, requested, alreadyAdded]) => {
+    ([shown, requested, settled, alreadyAdded]) => {
       if (!shown) return;
+      if (!settled) return;
       if (!consumeComputerAdd(requested)) return;
       if (alreadyAdded !== null) {
         showComputer(alreadyAdded);

@@ -17,6 +17,11 @@ export function createThisComputer(props: ComputersSectionProps) {
   // The Computer id the shell says belongs to this machine. Comparing ids is
   // the only safe merge: a name, list position, or online flag proves nothing.
   const [pairedId, setPairedId] = createSignal<string | null>(null);
+  // The shell's answer to "which Computer is this machine" has arrived. Only a
+  // settled answer may drive a decision that must not be made twice, such as
+  // opening this machine instead of the add flow: the id arrives after mount,
+  // so an unsettled read would look like "this machine is not listed".
+  const [idSettled, setIdSettled] = createSignal(false);
   // A pairing record exists for this machine, so the shell reconnects on its
   // own and the first-time Connect action stays hidden.
   const [pairedHere, setPairedHere] = createSignal(false);
@@ -117,7 +122,10 @@ export function createThisComputer(props: ComputersSectionProps) {
   let idRead = 0;
   async function readThisComputerId() {
     const read = bridge()?.localComputerId;
-    if (!read) return;
+    if (!read) {
+      setIdSettled(true);
+      return;
+    }
     const generation = ++idRead;
     try {
       const id = await read(undefined);
@@ -135,6 +143,8 @@ export function createThisComputer(props: ComputersSectionProps) {
       }
     } catch {
       // An older shell or a failed read leaves the list under its own names.
+    } finally {
+      if (generation === idRead) setIdSettled(true);
     }
   }
 
@@ -159,7 +169,12 @@ export function createThisComputer(props: ComputersSectionProps) {
     () => bridge(),
     (current) => {
       const read = current?.localComputerId;
-      if (!current || !read) return;
+      if (!current || !read) {
+        // Nothing will ever answer, so the question is settled: a reader
+        // without the shell has no machine of its own to add.
+        setIdSettled(true);
+        return;
+      }
       void readThisComputerId();
     },
   );
@@ -299,6 +314,7 @@ export function createThisComputer(props: ComputersSectionProps) {
     setConnected,
     pairedId,
     setPairedId,
+    idSettled,
     pairedHere,
     setPairedHere,
     connectFailed,
