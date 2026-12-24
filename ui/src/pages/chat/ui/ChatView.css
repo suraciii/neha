@@ -1762,19 +1762,19 @@
     height: 13px;
   }
 
-  /* Keep the legacy flow while no source glyph is shown: the wrapper takes no
-     box of its own, so the Files stay direct flex items of the Message body. */
+  /* An attachment-only Message from a channel shows its origin glyph beside
+     the attachments, aligned to the same end as the Files. */
 
   .chat__files-row {
-    display: contents;
-  }
-
-  .chat__files-row[data-source="true"] {
     display: flex;
     align-items: flex-end;
     justify-content: flex-end;
     gap: var(--gap-detail);
     max-width: 100%;
+    min-width: 0;
+  }
+
+  .chat__files-row .message-files {
     min-width: 0;
   }
 

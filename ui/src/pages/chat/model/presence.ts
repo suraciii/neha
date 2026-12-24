@@ -41,7 +41,12 @@ export function createPresenceReporter(deps: {
   let blurTimer: number | null = null;
   let graceTimer: number | null = null;
 
-  const activeLease = (): Lease => ({ active: true, conversation: deps.activeId() });
+  // A Conversation the caller named is used as given; only an omitted one
+  // reads the reactive active Conversation, which an effect must not do.
+  const activeLease = (conversation?: string | null): Lease => ({
+    active: true,
+    conversation: conversation === undefined ? deps.activeId() : conversation,
+  });
   const idle = (): boolean => performance.now() - lastInteraction <= PRESENCE_IDLE_MS;
   const desktopViewing = (): boolean => desktopClient() && visible && focused && idle();
 
@@ -101,13 +106,13 @@ export function createPresenceReporter(deps: {
   }
 
   /// Reports the lease the current state calls for.
-  async function report(_conversation?: string | null): Promise<void> {
+  async function report(conversation?: string | null): Promise<void> {
     if (!started || !connected) return;
     if (!desktopClient()) {
       // A touch client follows visibility: while it is on screen the User is
       // looking at Neha; hiding it locks the WebView at once, so no grace.
       if (visible && idle()) {
-        await send(activeLease());
+        await send(activeLease(conversation));
       } else {
         await send({ active: false, conversation: null });
       }
@@ -115,7 +120,7 @@ export function createPresenceReporter(deps: {
     }
     if (desktopViewing()) {
       clearDesktopTimers();
-      await send(activeLease());
+      await send(activeLease(conversation));
       return;
     }
     if (graceTimer !== null) {

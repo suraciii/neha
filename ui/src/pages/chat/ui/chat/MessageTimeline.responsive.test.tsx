@@ -798,7 +798,7 @@ describe("Message timeline external channel attribution", () => {
     await waitFor(() => expect(markerOf(view.container, "m1")).toBeTruthy());
     const marker = markerOf(view.container, "m1")!;
     expect(marker.getAttribute("aria-label")).toBe("Sent from WeChat");
-    expect(marker.getAttribute("title")).toBe("Sent from WeChat");
+    expect(marker.getAttribute("title")).toBeNull();
     expect(marker.querySelector("use")?.getAttribute("href")).toBe("/sprite.svg#i-channel-weixin");
     expect(marker.querySelector("svg")?.classList.contains("icon")).toBe(true);
   });
