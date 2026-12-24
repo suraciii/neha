@@ -299,6 +299,12 @@ pub(crate) async fn computer_reset(
     }
 
     reset.mark_claimed(command_id);
+    // The reset clears the Workspace every deferred Wake would resume in, so
+    // the seat goes with it: this delivery owns the reset, and a Chat must not
+    // be woken later for work whose files this command erased.
+    if let Some(worker) = context.worker {
+        worker.clear_background_wakes(computer);
+    }
     // A reset clears the Workspace every background process on it still
     // writes to. End them before the clear, and delete their rows and sealed
     // launch rules so no hydration can resume a process whose files are gone.

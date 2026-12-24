@@ -970,7 +970,7 @@ const app = {
   "chat.activity.queuedHint.addLocal.before": "You can also ",
   "chat.activity.queuedHint.addLocal.link": "add a Local Computer",
   "chat.activity.queuedHint.leave":
-    "You can leave and come back later. We will notify you when it finishes.",
+    "You can keep chatting while it starts. Work that needs the Computer will continue once it is ready.",
   "chat.activity.queuedHint.separator": " ",
   "chat.activity.queuedHint.useLocal.after": ".",
   "chat.activity.queuedHint.useLocal.before": "You can also ",

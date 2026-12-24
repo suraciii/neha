@@ -326,6 +326,20 @@ pub(crate) async fn run_stop(
                 return crate::commands::recorded_outcome(context.store, command_id).await;
             }
             release_ended_executions(context, &appended.events);
+            // The User ended this Chat's work, so a Wake the Computer still
+            // holds for it must go too: a Desktop that comes online later must
+            // not resume work the User cancelled. Only this Conversation's
+            // Wake goes; another Chat's place in the same queue stays.
+            if let Some(worker) = context.worker {
+                let thread = {
+                    let state = context
+                        .state
+                        .read()
+                        .map_err(|_| ApiError::internal("state lock"))?;
+                    state.run_thread_id(active)
+                };
+                worker.clear_deferred_wake_for_conversation(active.chat, active.bot, thread);
+            }
             let mut queued = vec![target.bot];
             if status == RunStatus::Queued && active.subagent.is_none() {
                 drop(gate);
@@ -1378,6 +1392,125 @@ mod tests {
         assert!(
             cascaded_cancel.is_cancelled(),
             "a Run the same batch ended is signalled too"
+        );
+    }
+
+    /// A User's Stop ends the Chat's work, so a Wake the Computer still holds
+    /// for that Chat must go with it and the queue seat it kept.
+    #[tokio::test]
+    async fn stopping_a_run_clears_its_conversation_background_wake() {
+        use neha::record::{Author, EventDraft, EventKind};
+
+        let space = crate::commands::fixtures::TestSpace::open().await;
+        let owner = Id::new();
+        let computer = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let run = Id::new();
+        let message = Id::new();
+        let started = json!({
+            "run": run,
+            "chat": chat,
+            "bot": bot,
+            "command": Id::new(),
+            "message": message,
+        });
+        let mut queued = started.clone();
+        queued["settles_command"] = json!(false);
+        space
+            .record(
+                Id::new(),
+                "stop-clears-wake",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner),
+                        json!({"display_name": "Ada", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner),
+                        json!({
+                            "computer": computer,
+                            "owner": owner,
+                            "kind": "hosted",
+                            "workspace": "/tmp/workspace",
+                            "sharing": "shared",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner),
+                        json!({
+                            "bot": bot,
+                            "owner": owner,
+                            "name": "Neha",
+                            "computer": computer,
+                            "chat": chat,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        Author::User(owner),
+                        json!({"chat": chat, "owner": owner, "bot": bot}),
+                    ),
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::User(owner),
+                        json!({"message": message, "chat": chat, "text": "open the report"}),
+                    ),
+                    EventDraft::new(EventKind::RunQueued, Author::Bot(bot), queued).acting(owner),
+                    EventDraft::new(EventKind::RunStarted, Author::Bot(bot), started).acting(owner),
+                ],
+                json!({}),
+            )
+            .await;
+        let worker = crate::workers::WorkerRuntime::new(crate::workers::WorkerConfig::for_test(
+            "http://127.0.0.1:9",
+            "secret",
+            false,
+            std::time::Duration::from_secs(1),
+        ))
+        .unwrap();
+        worker.set_background_wake_for_test(
+            computer,
+            std::time::Instant::now() + std::time::Duration::from_secs(60),
+        );
+        worker.set_deferred_wake_for_test(crate::workers::DeferredComputerWake {
+            computer,
+            chat_id: chat,
+            bot_id: bot,
+            acting_user_id: owner,
+            origin_message_id: message,
+            thread_id: None,
+            locale: Some("en-US".to_owned()),
+            yielded_run_id: Id::new(),
+            created_at: std::time::Instant::now(),
+        });
+        assert!(worker.has_background_wake(computer));
+
+        let account = crate::identity::Account {
+            id: owner,
+            ..crate::commands::fixtures::account(true)
+        };
+        let outcome = run_stop(
+            &space.context_with_worker(&worker),
+            &account,
+            Id::new(),
+            format!("stop:{run}"),
+            run,
+        )
+        .await
+        .expect("the stop is accepted");
+
+        assert_eq!(outcome.result["status"], json!("cancelled"));
+        assert!(
+            !worker.has_deferred_wakes(computer),
+            "a Stop drops the Wake its Conversation left behind"
+        );
+        assert!(
+            !worker.has_background_wake(computer),
+            "and the seat goes with the last Wake"
         );
     }
 }

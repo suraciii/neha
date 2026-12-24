@@ -2046,6 +2046,9 @@ describe("ActivityCard queued Hosted Computer wake", () => {
     const hint = view.container.querySelector<HTMLElement>(".activity__queue-hint");
     expect(hint?.dataset.queueHint).toBe("useLocal");
     expect(hint?.textContent).toBe(liveHint(useLocal("Studio Laptop")));
+    // The hint states that chatting can continue; it never sends the reader away
+    // or promises a separate notification.
+    expect(hint?.textContent).not.toMatch(/\bleave\b|notify/i);
     // The hint is static text, not a banner, dialog, or toast.
     expect(view.container.querySelector('[role="dialog"], [role="alert"]')).toBeNull();
   });
@@ -2273,8 +2276,13 @@ describe("ActivityCard queued Hosted Computer wake", () => {
     flush();
     expect(titleOf(view)).toBe("正在排队唤醒 Default Computer…");
     const hint = view.container.querySelector<HTMLElement>(".activity__queue-hint");
-    expect(hint?.textContent).toBe("可以先离开，完成后会通知你。也可以添加本地电脑来运行。");
-    expect(view.container.querySelector(".queue-hint__link")?.textContent).toBe("添加本地电脑");
+    // Chinese joins the two sentences with no separator, so the hint reads as
+    // one calm line around its link.
+    expect(hint?.textContent).toBe(liveHint(addLocal()));
+    expect(hint?.textContent).not.toMatch(/可以先离开|离开|通知/);
+    expect(view.container.querySelector(".queue-hint__link")?.textContent).toBe(
+      t("chat.activity.queuedHint.addLocal.link"),
+    );
   });
 
   it("clears the wait on leaving the queue or stopping, and restarts for another target", () => {
@@ -2385,7 +2393,7 @@ describe("ActivityCard queue-exhausted failure", () => {
     const hint = view.container.querySelector<HTMLElement>(".activity__queue-hint");
     expect(hint?.dataset.queueHint).toBe("useLocal");
     expect(hint?.textContent).toBe(useLocal("Studio Laptop"));
-    // A failed Run never tells the reader they can leave and be notified.
+    // A failed Run never shows the live continuation sentence.
     expect(hint?.textContent).not.toContain(leave());
     const link = view.container.querySelector<HTMLButtonElement>(".queue-hint__link");
     expect(link?.textContent).toBe(useLocalLink("Studio Laptop"));
@@ -2463,7 +2471,8 @@ describe("ActivityCard queue-exhausted failure", () => {
     });
     expect(withoutAdd.view.container.querySelector(".activity__queue-hint")).toBeNull();
 
-    // A phone with no online Local Computer never offers the add flow or the leave promise.
+    // A phone with no online Local Computer never offers the add flow or the live
+    // continuation sentence.
     withNarrowViewport(() => {
       const phone = renderCard(activity({ error: QUEUE_BUSY }), {
         failed: true,

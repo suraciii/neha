@@ -238,6 +238,22 @@ pub fn memory_prompt_for_entries(
 
 pub use neha::model::WebSearchUnavailable;
 
+/// What the Run's Hosted Computer can do right now.
+///
+/// Only a Run whose Home Computer is Hosted can see a state other than
+/// [`HostedComputerAvailability::Available`]: the Space reads it from the
+/// live Worker runtime when the Run starts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HostedComputerAvailability {
+    /// The Computer is up, or this Run does not use a Hosted Worker.
+    #[default]
+    Available,
+    /// The Hosted Worker is waiting in the Supervisor capacity queue.
+    Queued,
+    /// The Worker queue refused a start recently; Computer tools will fail.
+    Busy,
+}
+
 /// The model and tool capabilities that shape static prompt sections.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PromptCapabilities {
@@ -254,6 +270,8 @@ pub struct PromptCapabilities {
     /// channel (WeChat or Telegram) that cannot render Mermaid/Vega-Lite
     /// blocks or in-app rich layouts.
     pub channel_plain_text: bool,
+    /// What the Run's Hosted Computer can do right now.
+    pub hosted_computer: HostedComputerAvailability,
 }
 
 impl Default for PromptCapabilities {
@@ -264,6 +282,7 @@ impl Default for PromptCapabilities {
             offers_web_fetch: false,
             web_search_unavailable: None,
             channel_plain_text: false,
+            hosted_computer: HostedComputerAvailability::Available,
         }
     }
 }
@@ -273,6 +292,16 @@ impl PromptCapabilities {
     #[must_use]
     pub const fn with_channel_plain_text(mut self, channel_plain_text: bool) -> Self {
         self.channel_plain_text = channel_plain_text;
+        self
+    }
+
+    /// Marks what this Run's Hosted Computer can do right now.
+    #[must_use]
+    pub const fn with_hosted_computer_availability(
+        mut self,
+        available: HostedComputerAvailability,
+    ) -> Self {
+        self.hosted_computer = available;
         self
     }
 }
@@ -290,6 +319,9 @@ pub fn prompt_capabilities(
         offers_web_fetch: pending.web_search.offer_web_fetch,
         web_search_unavailable: pending.web_search.unavailable,
         channel_plain_text: false,
+        // A Run starts Available; the Space overrides this from the live
+        // Worker runtime when its Home Computer is Hosted.
+        hosted_computer: HostedComputerAvailability::Available,
     }
 }
 
@@ -1310,6 +1342,24 @@ fn hosted_computer_prompt(
     )
 }
 
+/// The extra guidance a main Run reads while its Hosted Computer cannot work.
+///
+/// `Available` returns the empty string, so a normal Run's prompt stays
+/// byte-identical and its prefix cache is untouched. The guidance only names
+/// capabilities the Run already has; it never promises a Computer action and
+/// never reaches a Subagent, which does not answer the User.
+fn hosted_computer_availability_prompt(availability: HostedComputerAvailability) -> &'static str {
+    match availability {
+        HostedComputerAvailability::Available => "",
+        HostedComputerAvailability::Queued => {
+            "\n\nYour Hosted Computer is currently waiting in the capacity queue and will come online in the background. Continue the conversation naturally using direct replies, memory, web search, Canvas, Pages, or Space MCP without calling Computer tools unless the User explicitly asks to wait for the Computer now."
+        }
+        HostedComputerAvailability::Busy => {
+            "\n\nIf a Computer tool fails because the Hosted Computer is temporarily busy, tell the User plainly and still deliver whatever you can without the Computer (text, outline, web search, or a Page) instead of stopping at a bare error."
+        }
+    }
+}
+
 /// Whether the Run works on a Computer more than one Bot uses: a Shared Hosted
 /// Computer, or a Local Computer that is more than one Bot's Home or Grant.
 fn shares_computer(state: &State, run: Id) -> bool {
@@ -1778,6 +1828,13 @@ pub(crate) fn prompt_for_with_previews_and_memories_and_locale_and_capabilities(
     if let Some(hosted) = &hosted_computer {
         prompt.push_str(hosted);
     }
+    // A Computer that cannot work yet must not stall the Chat. This follows
+    // the static Hosted section and injects nothing while the Computer is
+    // Available, so an ordinary Run's prompt bytes never change. A Subagent
+    // never reaches this branch: it answers its parent, not the User.
+    prompt.push_str(hosted_computer_availability_prompt(
+        capabilities.hosted_computer,
+    ));
     if let Some(config) = &ssh_home {
         // An SSH host holds no Neha CLI, so the File and Page guidance cannot
         // run there. The static SSH section replaces their guidance.
@@ -2324,6 +2381,21 @@ pub fn history_messages_from_snapshot(
         }
     }
     if process_event
+        && let Some(input) = snapshot
+            .runs
+            .get(&snapshot.run)
+            .and_then(|run| run.input.clone())
+    {
+        history.push(LoopMessage::user(input));
+    }
+    // A Run re-opened by a background event that is not a process wake (a
+    // ready Hosted Computer) carries its own instruction too. It rides as the
+    // last User turn after the trigger Message, so the Model reads everything
+    // the Chat said while the Run was paused instead of having its instruction
+    // spliced into a cached prefix. A process wake has its own branch above,
+    // and a Subagent input is read by `subagent_history_from_snapshot`, so no
+    // existing Run gains a turn here.
+    if !process_event
         && let Some(input) = snapshot
             .runs
             .get(&snapshot.run)
@@ -5222,6 +5294,24 @@ mod tests {
         )
     }
 
+    /// Builds the prompt the Space builds for one Run's capabilities.
+    fn prompt_with_capabilities(fixture: &Fixture, capabilities: PromptCapabilities) -> String {
+        prompt_for_with_previews_and_memories_and_capabilities(
+            &neha_record::state::SharedState::from_state(fixture.state.hot().clone()),
+            "Scout",
+            fixture.bot,
+            fixture.chat,
+            fixture.run,
+            fixture.owner,
+            "",
+            "",
+            &[],
+            None,
+            &[],
+            capabilities,
+        )
+    }
+
     /// Builds the history one Run reads, anchored at its trigger Message.
     fn history_for_run(
         fixture: &Fixture,
@@ -5951,6 +6041,66 @@ mod tests {
                 .as_deref()
                 .is_some_and(|content| content.contains("Make me a tiny app."))),
             "the Conversation history still precedes the wake"
+        );
+    }
+
+    #[test]
+    fn a_ready_computer_wake_adds_its_input_as_the_last_user_turn() {
+        let mut fixture = fixture(false, false);
+        let anchor = Id::new();
+        apply(
+            &mut fixture.state,
+            EventKind::MessageAdded,
+            Author::User(fixture.owner),
+            None,
+            json!({
+                "message": anchor,
+                "chat": fixture.chat,
+                "text": "Build the report, the Computer is still starting.",
+            }),
+            8,
+        );
+        {
+            let run = fixture.state.runs.get_mut(&fixture.run).unwrap();
+            run.origin = neha::record::RunOrigin::User;
+            run.message = anchor;
+            run.input = Some("[Hosted Computer ready] It is online now.".to_owned());
+        }
+        let request = HistoryRequest {
+            run: fixture.run,
+            chat: fixture.chat,
+            thread: None,
+            group: false,
+            bot: fixture.bot,
+            acting: fixture.owner,
+            after: Seq::ZERO,
+            cutoff: Seq::from_i64(20).unwrap(),
+            run_seq: Seq::from_i64(20).unwrap(),
+            subagent: None,
+            message_ids: Vec::new(),
+            run_ids: Vec::new(),
+            include_subagent_catalog: false,
+        };
+        let snapshot = HistorySnapshot::from_state(request, &fixture.state);
+        let history = history_messages_from_snapshot(
+            &snapshot,
+            &fixture.state,
+            Some(anchor),
+            &HashMap::new(),
+        );
+        let last = history.last().expect("the wake turn");
+        assert_eq!(last.role, LoopRole::User);
+        assert_eq!(
+            last.content.as_deref(),
+            Some("[Hosted Computer ready] It is online now."),
+            "a User-origin background wake reads as its own latest turn"
+        );
+        assert!(
+            history.iter().any(|message| message
+                .content
+                .as_deref()
+                .is_some_and(|content| content.contains("Build the report"))),
+            "the paused request still precedes the wake"
         );
     }
 
@@ -8275,6 +8425,90 @@ mod tests {
     }
 
     #[test]
+    fn hosted_computer_availability_adds_guidance_only_while_unavailable() {
+        let base = fixture(false, false);
+        let available = prompt_with_capabilities(&base, PromptCapabilities::default());
+        assert_eq!(
+            available,
+            prompt(&base),
+            "an Available Hosted Computer adds not one character"
+        );
+        assert_eq!(
+            available,
+            prompt_with_capabilities(
+                &base,
+                PromptCapabilities {
+                    hosted_computer: HostedComputerAvailability::Available,
+                    ..PromptCapabilities::default()
+                }
+            ),
+            "naming Available explicitly changes no byte"
+        );
+        const QUEUED: &str = "Your Hosted Computer is currently waiting in the capacity queue and will come online in the background. Continue the conversation naturally using direct replies, memory, web search, Canvas, Pages, or Space MCP without calling Computer tools unless the User explicitly asks to wait for the Computer now.";
+        const BUSY: &str = "If a Computer tool fails because the Hosted Computer is temporarily busy, tell the User plainly and still deliver whatever you can without the Computer (text, outline, web search, or a Page) instead of stopping at a bare error.";
+        assert!(!available.contains(QUEUED), "{available}");
+        assert!(!available.contains(BUSY), "{available}");
+
+        let queued = prompt_with_capabilities(
+            &base,
+            PromptCapabilities {
+                hosted_computer: HostedComputerAvailability::Queued,
+                ..PromptCapabilities::default()
+            },
+        );
+        assert_eq!(
+            queued.replacen(&format!("\n\n{QUEUED}"), "", 1),
+            available,
+            "Queued adds exactly its one guide and nothing else"
+        );
+        assert_eq!(
+            queued.len(),
+            available.len() + "\n\n".len() + QUEUED.len(),
+            "Queued adds those bytes only"
+        );
+
+        let busy = prompt_with_capabilities(
+            &base,
+            PromptCapabilities {
+                hosted_computer: HostedComputerAvailability::Busy,
+                ..PromptCapabilities::default()
+            },
+        );
+        assert_eq!(
+            busy.replacen(&format!("\n\n{BUSY}"), "", 1),
+            available,
+            "Busy adds exactly its one guide and nothing else"
+        );
+        assert_eq!(
+            busy.len(),
+            available.len() + "\n\n".len() + BUSY.len(),
+            "Busy adds those bytes only"
+        );
+
+        // A Subagent answers its parent, not the User, so it never reads
+        // either guide however the Space classifies the Computer.
+        let mut subagent = fixture(false, false);
+        subagent.state.runs.get_mut(&subagent.run).unwrap().subagent = Some(Id::new());
+        for availability in [
+            HostedComputerAvailability::Queued,
+            HostedComputerAvailability::Busy,
+        ] {
+            let prompt = prompt_with_capabilities(
+                &subagent,
+                PromptCapabilities {
+                    hosted_computer: availability,
+                    ..PromptCapabilities::default()
+                },
+            );
+            assert!(
+                !prompt.contains(QUEUED),
+                "a Subagent stays focused: {prompt}"
+            );
+            assert!(!prompt.contains(BUSY), "a Subagent stays focused: {prompt}");
+        }
+    }
+
+    #[test]
     fn trigger_turn_attaches_deterministic_date_and_timezone() {
         let mut fixture = fixture(false, false);
         // 2026-12-22T15:30:00Z -> 2026-12-22 (Tuesday) in UTC,
@@ -8898,6 +9132,7 @@ mod tests {
                 offers_web_fetch: true,
                 web_search_unavailable: None,
                 channel_plain_text: false,
+                hosted_computer: HostedComputerAvailability::Available,
             },
         );
         assert!(hosted_browser.contains("Reply style:"));
@@ -8931,6 +9166,7 @@ mod tests {
                 offers_web_fetch: true,
                 web_search_unavailable: None,
                 channel_plain_text: true,
+                hosted_computer: HostedComputerAvailability::Available,
             },
         );
         assert!(channel_prompt.contains(CHANNEL_PLAIN_TEXT_PROMPT));

@@ -225,6 +225,11 @@ pub(crate) async fn bot_delete_inner(
     // Nothing was torn down before the append. A failed delete left the watch
     // and its control intact for a retry; a committed delete now ends both.
     crate::commands::runs::release_ended_executions(context, &appended.events);
+    // A deleted Bot cannot be woken for the Chats it left behind: its
+    // background queue seats go with it so the Computer releases the place.
+    if let Some(worker) = context.worker {
+        worker.clear_deferred_wakes_for_bot(bot);
+    }
     let closed = context.screens.close_for_bot_locked(bot);
     for screen in &closed.sessions {
         if let Some(link) = context.links.link(screen.computer) {

@@ -930,7 +930,7 @@ const app: Record<AppKey, string> = {
   "chat.activity.queuedHint.addLocal.after": "来运行。",
   "chat.activity.queuedHint.addLocal.before": "也可以",
   "chat.activity.queuedHint.addLocal.link": "添加本地电脑",
-  "chat.activity.queuedHint.leave": "可以先离开，完成后会通知你。",
+  "chat.activity.queuedHint.leave": "等待期间可以继续聊天，需要电脑的任务会在就绪后继续。",
   "chat.activity.queuedHint.separator": "",
   "chat.activity.queuedHint.useLocal.after": "。",
   "chat.activity.queuedHint.useLocal.before": "也可以在 Bot 设置中",

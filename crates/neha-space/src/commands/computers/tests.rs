@@ -1166,3 +1166,174 @@ fn hosted_update_context<'a>(
     context.hosted = crate::computer::HostedBackend::Worker;
     (context, account)
 }
+
+/// A Supervisor that answers the lifecycle routes: stop and delete succeed,
+/// and a reset of a Computer it never provisioned is already clear.
+async fn lifecycle_supervisor() -> (String, tokio::task::JoinHandle<()>) {
+    use axum::Router;
+    use axum::http::StatusCode;
+    use axum::routing::{delete, get, post};
+
+    let app = Router::new()
+        .route(
+            "/v1/workers/{computer}/stop",
+            post(|| async { StatusCode::NO_CONTENT }),
+        )
+        .route(
+            "/v1/workers/{computer}",
+            delete(|| async { StatusCode::NO_CONTENT }),
+        )
+        .route(
+            "/v1/workers/{computer}/reset",
+            get(|| async {
+                (
+                    StatusCode::NOT_FOUND,
+                    axum::Json(json!({"error": "the Worker does not exist"})),
+                )
+            })
+            .post(|| async {
+                (
+                    StatusCode::NOT_FOUND,
+                    axum::Json(json!({"error": "the Worker does not exist"})),
+                )
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (format!("http://{address}"), task)
+}
+
+/// A Worker runtime over the test Supervisor.
+fn lifecycle_worker(supervisor: String) -> Arc<crate::workers::WorkerRuntime> {
+    crate::workers::WorkerRuntime::with_http(
+        crate::workers::WorkerConfig::for_test(
+            supervisor,
+            "supervisor-token",
+            false,
+            std::time::Duration::from_secs(1),
+        ),
+        Arc::new(reqwest::Client::new()),
+    )
+    .unwrap()
+}
+
+/// Seeds one background queue seat and the Wake that keeps it.
+fn seed_background_seat(worker: &crate::workers::WorkerRuntime, computer: Id) {
+    worker.set_background_wake_for_test(
+        computer,
+        std::time::Instant::now() + std::time::Duration::from_secs(60),
+    );
+    worker.set_deferred_wake_for_test(crate::workers::DeferredComputerWake {
+        computer,
+        chat_id: Id::new(),
+        bot_id: Id::new(),
+        acting_user_id: Id::new(),
+        origin_message_id: Id::new(),
+        thread_id: None,
+        locale: None,
+        yielded_run_id: Id::new(),
+        created_at: std::time::Instant::now(),
+    });
+}
+
+fn assert_background_seat_cleared(worker: &crate::workers::WorkerRuntime, computer: Id) {
+    assert!(
+        !worker.has_deferred_wakes(computer),
+        "a life cycle command that ends a Computer drops its Wakes"
+    );
+    assert!(
+        !worker.has_background_wake(computer),
+        "and the queue seat goes with the last Wake"
+    );
+}
+
+#[tokio::test]
+async fn stopping_a_computer_clears_its_background_queue_seat() {
+    let (space, account) = computer_space().await;
+    let created = computer_create(
+        &space.context(),
+        &account,
+        Id::new(),
+        "create-stop-seat".to_owned(),
+        create("StopSeat"),
+    )
+    .await
+    .unwrap();
+    let computer: Id = serde_json::from_value(created.result["id"].clone()).unwrap();
+    let (supervisor, task) = lifecycle_supervisor().await;
+    let worker = lifecycle_worker(supervisor);
+    seed_background_seat(&worker, computer);
+
+    computer_stop(&space.context_with_worker(&worker), &account, computer)
+        .await
+        .expect("the idle Desktop stops");
+    task.abort();
+
+    assert_background_seat_cleared(&worker, computer);
+}
+
+#[tokio::test]
+async fn resetting_a_computer_clears_its_background_queue_seat() {
+    let (space, account) = computer_space().await;
+    let created = computer_create(
+        &space.context(),
+        &account,
+        Id::new(),
+        "create-reset-seat".to_owned(),
+        create("ResetSeat"),
+    )
+    .await
+    .unwrap();
+    let computer: Id = serde_json::from_value(created.result["id"].clone()).unwrap();
+    let (supervisor, task) = lifecycle_supervisor().await;
+    let worker = lifecycle_worker(supervisor);
+    seed_background_seat(&worker, computer);
+
+    let outcome = computer_reset(
+        &space.context_with_worker(&worker),
+        &account,
+        Id::new(),
+        "reset-seat".to_owned(),
+        computer,
+    )
+    .await
+    .expect("the reset is accepted");
+    task.abort();
+
+    assert_eq!(outcome.result["computer"], json!(computer));
+    assert_background_seat_cleared(&worker, computer);
+}
+
+#[tokio::test]
+async fn deleting_a_computer_clears_its_background_queue_seat() {
+    let (space, account) = computer_space().await;
+    let created = computer_create(
+        &space.context(),
+        &account,
+        Id::new(),
+        "create-delete-seat".to_owned(),
+        create("DeleteSeat"),
+    )
+    .await
+    .unwrap();
+    let computer: Id = serde_json::from_value(created.result["id"].clone()).unwrap();
+    let (supervisor, task) = lifecycle_supervisor().await;
+    let worker = lifecycle_worker(supervisor);
+    seed_background_seat(&worker, computer);
+
+    computer_delete(
+        &space.context_with_worker(&worker),
+        &account,
+        Id::new(),
+        "delete-seat".to_owned(),
+        computer,
+    )
+    .await
+    .expect("the empty Desktop is deleted");
+    task.abort();
+
+    assert_background_seat_cleared(&worker, computer);
+}

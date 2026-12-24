@@ -427,6 +427,11 @@ impl RemoteConnector {
         let mut queue_rejected = worker.queue_rejected_changes();
         let queue_rejected_generation = worker.queue_rejected_generation(self.computer);
         let guard = self.acquire_demand(worker);
+        // Register the wait itself: only a Run blocked here, before it ever
+        // holds a channel, may yield its queue place to a newer Chat message.
+        // The guard drops the registration on every exit path below, including
+        // success, so executing work is never mistaken for a queue wait.
+        let _queued_bind = worker.track_queued_bind(self.run, self.computer);
         let mut links = self.links.changes();
         let mut pull = worker.pull_changes();
         let mut drain = worker.drain_changes();

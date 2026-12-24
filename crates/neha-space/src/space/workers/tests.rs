@@ -18,12 +18,15 @@ use serde_json::json;
 use super::test_support::{
     close_space, manager_space, recorded_operations, recording_supervisor, run_manager_tick,
 };
-use crate::workers::{DemandKind, START_RETRY_BACKOFF, WorkerPhase};
+use crate::workers::{
+    COMPUTER_READY_WAKE_PROMPT, DEFERRED_WAKE_TTL, DeferredComputerWake, DemandKind, READY_GRACE,
+    START_RETRY_BACKOFF, WorkerPhase,
+};
 use neha_record::state::RunStatus;
 
 use super::{
-    ManagerSpawn, ManagerState, ManagerTask, PassTrigger, effective_start_priority, is_worker_idle,
-    live_interactive_demand, poll_pressure_if_due, pressured_idle_windows,
+    ManagerSpawn, ManagerState, ManagerTask, PassTrigger, demanded, effective_start_priority,
+    is_worker_idle, live_interactive_demand, poll_pressure_if_due, pressured_idle_windows,
 };
 
 /// A projected Run with the fields the manager's demand check reads.
@@ -6411,5 +6414,607 @@ async fn start_priority_is_interactive_only_for_interactive_demand_or_holds() {
         "a watched screen keeps interactive priority"
     );
     supervisor_task.abort();
+    close_space(&server).await;
+}
+
+// ---------------------------------------------------------------------------
+// Background queue seats and the ready hand-back
+// ---------------------------------------------------------------------------
+
+/// Seeds one owner, Bot, and 1:1 Chat into a manager test Space.
+fn seed_owner_bot_chat(server: &crate::server::SpaceServer, computer: Id) -> (Id, Id, Id) {
+    use neha_record::state::UserView;
+
+    let owner = Id::new();
+    let chat = Id::new();
+    let mut bot = crate::commands::fixtures::bot_view();
+    bot.owner = owner;
+    bot.computer = computer;
+    bot.chat = chat;
+    let bot_id = bot.id;
+    let chat_view = crate::commands::fixtures::private_chat(&bot);
+    let mut state = server.state.write().unwrap();
+    state.users.insert(
+        owner,
+        UserView {
+            id: owner,
+            display_name: "Owner".to_owned(),
+            role: neha::role::Role::Owner,
+            authenticator: false,
+        },
+    );
+    state.bots.insert(bot_id, bot);
+    state.chats.insert(chat, chat_view);
+    (owner, bot_id, chat)
+}
+
+/// Seeds one standalone Board whose Owner may post and whose Bot may claim.
+fn seed_board(server: &crate::server::SpaceServer, owner: Id, bot: Id, archived: bool) -> Id {
+    use neha_record::state::{BoardView, GroupMemberView};
+
+    let board = Id::new();
+    server.state.write().unwrap().boards.insert(
+        board,
+        BoardView {
+            board,
+            owner,
+            name: "Launch".to_owned(),
+            description: None,
+            claimants: Vec::new(),
+            tags: Vec::new(),
+            created: neha::time::Timestamp::UNIX_EPOCH,
+            standalone: true,
+            members: vec![
+                GroupMemberView {
+                    member: neha::record::GroupMemberRef::User { id: owner },
+                    added_by: None,
+                    role: neha::record::GroupRole::Manage,
+                    subscription: None,
+                },
+                GroupMemberView {
+                    member: neha::record::GroupMemberRef::Bot { id: bot },
+                    added_by: Some(owner),
+                    role: neha::record::GroupRole::Post,
+                    subscription: None,
+                },
+            ],
+            everyone: None,
+            archived,
+            canvas: None,
+            canvas_present: Some(false),
+            deleted_bots: Vec::new(),
+        },
+    );
+    board
+}
+
+/// One wake a yielding Chat left for a queued Computer.
+fn deferred_wake(
+    computer: Id,
+    chat: Id,
+    bot: Id,
+    acting: Id,
+    thread_id: Option<Id>,
+) -> DeferredComputerWake {
+    DeferredComputerWake {
+        computer,
+        chat_id: chat,
+        bot_id: bot,
+        acting_user_id: acting,
+        origin_message_id: Id::new(),
+        thread_id,
+        locale: Some("zh-CN".to_owned()),
+        yielded_run_id: Id::new(),
+        created_at: Instant::now(),
+    }
+}
+
+/// The ready wakes the record now holds, found by their synthetic input.
+fn ready_runs(server: &crate::server::SpaceServer) -> Vec<neha_record::state::RunView> {
+    server
+        .state
+        .read()
+        .unwrap()
+        .runs
+        .values()
+        .filter(|run| run.input.as_deref() == Some(COMPUTER_READY_WAKE_PROMPT))
+        .cloned()
+        .collect()
+}
+
+/// Waits for the off-task ready-wake append to reach the projection.
+async fn wait_for_ready_runs(
+    server: &crate::server::SpaceServer,
+) -> Vec<neha_record::state::RunView> {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let runs = ready_runs(server);
+            if !runs.is_empty() {
+                return runs;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the ready wake was recorded")
+}
+
+#[tokio::test]
+async fn a_background_seat_is_demand_and_p0_but_never_interactive() {
+    let (supervisor, _calls, supervisor_task) = recording_supervisor().await;
+    let (_directory, server, runtime, config, computer) = manager_space(supervisor).await;
+
+    runtime.set_background_wake_for_test(computer, Instant::now() + Duration::from_secs(300));
+
+    assert!(
+        demanded(&server, &runtime, computer),
+        "an active background seat is demand"
+    );
+    assert_eq!(
+        effective_start_priority(&server, &runtime, computer),
+        StartPriority::Interactive,
+        "a background seat must keep the queue place at P0"
+    );
+    assert!(
+        !live_interactive_demand(&server, &runtime, computer),
+        "a background seat is not interactive work"
+    );
+    assert_eq!(
+        runtime.last_interactive_activity(computer),
+        None,
+        "a seat refreshed the interactive clock"
+    );
+    assert_eq!(
+        runtime.interactive_generation(computer),
+        0,
+        "a seat marked the Computer interactive"
+    );
+
+    // A tick whose only demand is the seat must not mark interactive work
+    // either: the seat keeps the Worker alive without re-arming its idle
+    // window.
+    let config = config.with_idle(Duration::from_secs(600), Duration::from_secs(60));
+    let manager = ManagerSpawn {
+        server: &server,
+        runtime: &runtime,
+        config: &config,
+    };
+    let mut tasks = tokio::task::JoinSet::new();
+    let mut state = ManagerState::default();
+    run_manager_tick(&mut state, &manager, &mut tasks, &server, computer).await;
+    assert_eq!(
+        runtime.interactive_generation(computer),
+        0,
+        "a seat-only tick marked the Computer interactive"
+    );
+    assert_eq!(
+        runtime.last_interactive_activity(computer),
+        None,
+        "a seat-only tick refreshed the interactive clock"
+    );
+
+    // A seat whose window passed is no longer demand.
+    runtime.set_background_wake_for_test(computer, Instant::now() - Duration::from_secs(1));
+    assert!(!demanded(&server, &runtime, computer));
+    assert_eq!(
+        effective_start_priority(&server, &runtime, computer),
+        StartPriority::Unattended
+    );
+
+    supervisor_task.abort();
+    close_space(&server).await;
+}
+
+#[tokio::test]
+async fn a_queued_seat_polls_on_the_supervisor_retry_window() {
+    let (supervisor, _calls, supervisor_task) = recording_supervisor().await;
+    let (_directory, server, runtime, config, computer) = manager_space(supervisor).await;
+    let manager = ManagerSpawn {
+        server: &server,
+        runtime: &runtime,
+        config: &config,
+    };
+    let mut tasks = tokio::task::JoinSet::new();
+    let mut state = ManagerState::default();
+
+    runtime.set_phase(computer, WorkerPhase::Queued);
+    runtime.set_background_wake_for_test(computer, Instant::now() + Duration::from_secs(300));
+    state
+        .next_queue_poll
+        .insert(computer, Instant::now() + Duration::from_secs(30));
+
+    // A link or demand event inside the Supervisor's retry window must not
+    // ask again: the seat renews on the queue's own cadence.
+    assert!(
+        !state.spawn_computer(
+            &manager,
+            &mut tasks,
+            computer,
+            format!("workspaces/{computer}"),
+            true,
+            false,
+        ),
+        "an event pass re-asked the Supervisor inside its retry window"
+    );
+    assert!(tasks.is_empty());
+
+    supervisor_task.abort();
+    close_space(&server).await;
+}
+
+#[tokio::test]
+async fn an_expired_background_seat_settles_asleep_and_cancels_its_queue_place() {
+    let (supervisor, calls, supervisor_task) = recording_supervisor().await;
+    let (_directory, server, runtime, config, computer) = manager_space(supervisor).await;
+    let manager = ManagerSpawn {
+        server: &server,
+        runtime: &runtime,
+        config: &config,
+    };
+    let mut tasks = tokio::task::JoinSet::new();
+    let mut state = ManagerState::default();
+
+    // The Computer still holds the manager's queue bookkeeping, but the seat
+    // behind it ran out one second ago.
+    state.provisioned.insert(computer);
+    state.queued_since.insert(computer, 1_000);
+    state
+        .next_queue_poll
+        .insert(computer, Instant::now() - Duration::from_secs(1));
+    runtime.set_phase(computer, WorkerPhase::Queued);
+    runtime.set_background_wake_for_test(computer, Instant::now() - Duration::from_secs(1));
+
+    run_manager_tick(&mut state, &manager, &mut tasks, &server, computer).await;
+
+    assert_eq!(
+        runtime.phase(computer),
+        WorkerPhase::Asleep,
+        "an expired seat kept the Computer queued"
+    );
+    assert!(
+        !runtime.has_background_wake(computer),
+        "the expired seat was not cleared"
+    );
+    assert!(state.next_queue_poll.is_empty());
+    assert!(state.queued_since.is_empty());
+    assert!(!state.running.contains(&computer));
+    assert_eq!(
+        recorded_operations(&calls, "stop", computer),
+        0,
+        "a queued Computer with no Pending Pod asked for a stop"
+    );
+
+    supervisor_task.abort();
+    close_space(&server).await;
+}
+
+#[tokio::test]
+async fn a_ready_window_keeps_pressure_from_reclaiming_a_just_ready_worker() {
+    let (supervisor, calls, supervisor_task) = recording_supervisor().await;
+    let (_directory, server, runtime, config, computer) = manager_space(supervisor).await;
+    let config = config.with_idle(Duration::from_secs(600), Duration::from_secs(60));
+    let manager = ManagerSpawn {
+        server: &server,
+        runtime: &runtime,
+        config: &config,
+    };
+    let mut tasks = tokio::task::JoinSet::new();
+    let mut state = ManagerState::default();
+
+    // An online, awake, hot-idle Worker is normally the pressure candidate.
+    let (frames, _frames) = tokio::sync::mpsc::channel(1);
+    let _link = server.links.connect(
+        computer,
+        frames,
+        crate::computer_link::AccessCapabilities::SUPPORTED,
+    );
+    runtime.set_phase(computer, WorkerPhase::Awake);
+    state.provisioned.insert(computer);
+    state.running.insert(computer);
+    let idle_since = Instant::now() - Duration::from_secs(601);
+    state.last_work_active.insert(computer, Some(idle_since));
+    runtime.set_interactive_activity_for_test(computer, idle_since);
+
+    let computers = super::snapshot(&server);
+    let resetting = Vec::new();
+    assert_eq!(
+        state.select_pressure_candidate(&manager, &computers, &resetting, CapacityPressure::Full),
+        Some(computer)
+    );
+
+    let now = Instant::now();
+    runtime.activate_ready_grace(computer, now);
+    assert!(runtime.in_ready_grace(computer, now));
+    assert_eq!(
+        state.select_pressure_candidate(&manager, &computers, &resetting, CapacityPressure::Full),
+        None,
+        "a ready window was selected for pressure reclamation"
+    );
+
+    // A pressure tick in the ready window must not stop the Worker either.
+    runtime.set_capacity_pressure(CapacityPressure::Full);
+    state.pressure_permit = Some(computer);
+    run_manager_tick(&mut state, &manager, &mut tasks, &server, computer).await;
+    assert_eq!(
+        recorded_operations(&calls, "stop", computer),
+        0,
+        "pressure reclaimed a Worker inside its ready window"
+    );
+
+    // Expire the window without sleeping: a grace written for a `now` long
+    // enough ago has already ended by the time the next tick reads it.
+    runtime.activate_ready_grace(
+        computer,
+        Instant::now() - READY_GRACE - Duration::from_secs(1),
+    );
+    assert!(!runtime.in_ready_grace(computer, Instant::now()));
+    run_manager_tick(&mut state, &manager, &mut tasks, &server, computer).await;
+    assert_eq!(
+        recorded_operations(&calls, "stop", computer),
+        1,
+        "the expired ready window still blocked pressure"
+    );
+
+    supervisor_task.abort();
+    close_space(&server).await;
+}
+
+#[tokio::test]
+async fn a_ready_computer_records_one_silent_wake_for_its_yielded_run() {
+    let (supervisor, _calls, supervisor_task) = recording_supervisor().await;
+    let (_directory, server, _runtime, _config, computer) = manager_space(supervisor).await;
+    let (owner, bot, chat) = seed_owner_bot_chat(&server, computer);
+    let wake = deferred_wake(computer, chat, bot, owner, None);
+    let (origin, yielded) = (wake.origin_message_id, wake.yielded_run_id);
+    // The record is what this test asserts; a live Run pump would race the
+    // dedup check by finishing the wake's Run in the background.
+    server.runs.shutdown().await;
+
+    crate::space::computer_ready::enqueue_wakes(&server, vec![wake.clone()]).await;
+
+    let recorded = ready_runs(&server);
+    assert_eq!(recorded.len(), 1, "the ready wake was not recorded once");
+    let run = &recorded[0];
+    assert_eq!(run.chat, chat);
+    assert_eq!(run.bot, bot);
+    assert_eq!(run.acting, owner);
+    assert_eq!(run.origin, neha::record::RunOrigin::User);
+    assert!(
+        run.allow_silent,
+        "a ready wake must be allowed to end with NO_REPLY"
+    );
+    assert!(!run.quiet);
+    assert!(!run.settles_command);
+    assert_eq!(run.message, origin, "the wake lost its Thread anchor");
+    assert_eq!(run.locale.as_deref(), Some("zh-CN"));
+    assert_eq!(run.input.as_deref(), Some(COMPUTER_READY_WAKE_PROMPT));
+
+    // The deterministic command replays to the same Run: a repeated hand-off
+    // can never wake the Chat twice.
+    crate::space::computer_ready::enqueue_wakes(&server, vec![wake]).await;
+    assert_eq!(
+        ready_runs(&server).len(),
+        1,
+        "a replayed ready wake recorded a second Run"
+    );
+
+    // A different yield for the same Conversation does not add a second live
+    // wake while the first one still waits.
+    let second = deferred_wake(computer, chat, bot, owner, None);
+    assert_ne!(second.yielded_run_id, yielded);
+    crate::space::computer_ready::enqueue_wakes(&server, vec![second]).await;
+    assert_eq!(
+        ready_runs(&server).len(),
+        1,
+        "a second live ready wake was recorded for one Conversation"
+    );
+
+    supervisor_task.abort();
+    close_space(&server).await;
+}
+
+#[tokio::test]
+async fn a_tick_takes_a_ready_computers_wakes_and_opens_its_grace_window() {
+    let (supervisor, _calls, supervisor_task) = recording_supervisor().await;
+    let (_directory, server, runtime, config, computer) = manager_space(supervisor).await;
+    let (owner, bot, chat) = seed_owner_bot_chat(&server, computer);
+    server.runs.shutdown().await;
+    let manager = ManagerSpawn {
+        server: &server,
+        runtime: &runtime,
+        config: &config,
+    };
+    let mut tasks = tokio::task::JoinSet::new();
+    let mut state = ManagerState::default();
+
+    // The Computer comes online with a seat and one deferred wake waiting.
+    let (frames, _frames) = tokio::sync::mpsc::channel(1);
+    let _link = server.links.connect(
+        computer,
+        frames,
+        crate::computer_link::AccessCapabilities::SUPPORTED,
+    );
+    runtime.set_phase(computer, WorkerPhase::Queued);
+    runtime.set_background_wake_for_test(computer, Instant::now() + Duration::from_secs(300));
+    runtime.set_deferred_wake_for_test(deferred_wake(computer, chat, bot, owner, None));
+    let now = Instant::now();
+
+    run_manager_tick(&mut state, &manager, &mut tasks, &server, computer).await;
+
+    assert!(
+        runtime.in_ready_grace(computer, now),
+        "coming online for a wake did not open the ready window"
+    );
+    assert!(
+        !runtime.has_deferred_wakes(computer),
+        "the tick left its wakes waiting for a later pass"
+    );
+    assert!(
+        runtime.has_background_wake(computer),
+        "the seat must cover the gap until the wake's Run takes over"
+    );
+    assert_eq!(runtime.phase(computer), WorkerPhase::Awake);
+    let recorded = wait_for_ready_runs(&server).await;
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0].chat, chat);
+
+    supervisor_task.abort();
+    close_space(&server).await;
+}
+
+#[tokio::test]
+async fn a_ready_wake_is_dropped_when_its_bot_moved_or_its_chat_lost_access() {
+    let (supervisor, _calls, supervisor_task) = recording_supervisor().await;
+    let (_directory, server, runtime, _config, computer) = manager_space(supervisor).await;
+    let (owner, bot, chat) = seed_owner_bot_chat(&server, computer);
+
+    // The Bot moved to a Local Computer while the Hosted Computer queued.
+    let moved = deferred_wake(computer, chat, bot, owner, None);
+    server
+        .state
+        .write()
+        .unwrap()
+        .bots
+        .get_mut(&bot)
+        .unwrap()
+        .computer = Id::new();
+    crate::space::computer_ready::enqueue_wakes(&server, vec![moved]).await;
+    assert!(
+        ready_runs(&server).is_empty(),
+        "a moved Bot was woken on its old Hosted Computer"
+    );
+    server
+        .state
+        .write()
+        .unwrap()
+        .bots
+        .get_mut(&bot)
+        .unwrap()
+        .computer = computer;
+
+    // Someone who may read neither the Chat nor drive its Bot.
+    let outsider = deferred_wake(computer, chat, bot, Id::new(), None);
+    crate::space::computer_ready::enqueue_wakes(&server, vec![outsider]).await;
+    assert!(
+        ready_runs(&server).is_empty(),
+        "an outsider was woken into the Chat"
+    );
+
+    // The Board was archived while the Computer queued.
+    let board = seed_board(&server, owner, bot, true);
+    let archived = deferred_wake(computer, board, bot, owner, Some(Id::new()));
+    crate::space::computer_ready::enqueue_wakes(&server, vec![archived]).await;
+    assert!(
+        ready_runs(&server).is_empty(),
+        "an archived Board was woken"
+    );
+
+    // A wake older than the deferred TTL is dropped instead of waking a Chat
+    // long after it moved on.
+    let mut stale = deferred_wake(computer, chat, bot, owner, None);
+    stale.created_at = Instant::now() - DEFERRED_WAKE_TTL - Duration::from_secs(1);
+    runtime.set_deferred_wake_for_test(stale);
+    assert!(
+        crate::space::computer_ready::observe_ready(&runtime, computer, Instant::now(), true)
+            .is_none()
+    );
+    assert!(!runtime.has_deferred_wakes(computer));
+    assert!(ready_runs(&server).is_empty());
+
+    supervisor_task.abort();
+    close_space(&server).await;
+}
+
+/// A Chat's serial lane is what orders the wake behind a foreground reply: the
+/// wake must be recorded even while the reply still runs, or a Computer that
+/// comes online during a reply would never resume the paused work.
+#[tokio::test]
+async fn a_ready_wake_survives_a_foreground_reply_on_the_same_computer() {
+    let (supervisor, _calls, supervisor_task) = recording_supervisor().await;
+    let (_directory, server, _runtime, _config, computer) = manager_space(supervisor).await;
+    let (owner, bot, chat) = seed_owner_bot_chat(&server, computer);
+
+    // The reply the yielding Message started is still streaming when the
+    // Computer comes online. Its Run is stamped with this Computer, exactly
+    // like any other started Run.
+    let mut reply = crate::commands::fixtures::run_view(None);
+    reply.chat = chat;
+    reply.bot = bot;
+    reply.acting = owner;
+    reply.computer = Some(computer);
+    reply.status = neha_record::state::RunStatus::Running;
+    server.state.write().unwrap().runs.insert(reply.id, reply);
+
+    let wake = deferred_wake(computer, chat, bot, owner, None);
+    crate::space::computer_ready::enqueue_wakes(&server, vec![wake]).await;
+    assert_eq!(
+        ready_runs(&server).len(),
+        1,
+        "a foreground reply on the same Computer dropped the ready wake"
+    );
+
+    supervisor_task.abort();
+    close_space(&server).await;
+}
+
+#[tokio::test]
+async fn a_full_supervisor_queue_clears_the_background_seat() {
+    let starts = Arc::new(AtomicUsize::new(0));
+    let start_counter = Arc::clone(&starts);
+    let app = Router::new()
+        .route(
+            "/v1/workers",
+            post(|| async {
+                (
+                    axum::http::StatusCode::CREATED,
+                    Json(json!({"container": "fake-worker"})),
+                )
+                    .into_response()
+            }),
+        )
+        .route(
+            "/v1/workers/{computer}/start",
+            post(move || {
+                let starts = Arc::clone(&start_counter);
+                async move {
+                    starts.fetch_add(1, Ordering::SeqCst);
+                    (
+                        axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                        Json(json!({
+                            "code": "capacity_exhausted",
+                            "error": "hosted compute queue is full",
+                        })),
+                    )
+                        .into_response()
+                }
+            }),
+        );
+    let (supervisor, _task) = serve_supervisor(app).await;
+    let (_directory, server, runtime, config, computer) = manager_space(supervisor).await;
+    let (owner, bot, chat) = seed_owner_bot_chat(&server, computer);
+    let manager = ManagerSpawn {
+        server: &server,
+        runtime: &runtime,
+        config: &config,
+    };
+    let mut tasks = tokio::task::JoinSet::new();
+    let mut state = ManagerState::default();
+
+    runtime.set_background_wake_for_test(computer, Instant::now() + Duration::from_secs(300));
+    runtime.set_deferred_wake_for_test(deferred_wake(computer, chat, bot, owner, None));
+
+    run_manager_tick(&mut state, &manager, &mut tasks, &server, computer).await;
+
+    assert_eq!(starts.load(Ordering::SeqCst), 1);
+    assert_eq!(runtime.phase(computer), WorkerPhase::Asleep);
+    assert!(
+        !runtime.has_background_wake(computer),
+        "a full queue left the background seat behind"
+    );
+    assert!(
+        !runtime.has_deferred_wakes(computer),
+        "a full queue left a wake for a Computer that is not coming"
+    );
+
     close_space(&server).await;
 }

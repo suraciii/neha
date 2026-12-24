@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+pub(crate) mod computer_ready;
 pub mod start;
 pub(crate) mod workers;
 

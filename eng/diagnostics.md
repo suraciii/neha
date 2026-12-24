@@ -176,6 +176,7 @@ identifiers that connect it to the record, and no content.
 | `worker.disabled` | error or warn | `reason`, `error_kind` | the worker Supervisor cannot be built |
 | `worker.fail` | warn | `computer_id`, `operation`, `error_message` | a worker operation fails |
 | `worker.image.pull_failed` | warn | `computer_id`, `error_message` | a waiting viewer ends because the Worker image pull failed (already scrubbed by `scrub_error`) |
+| `worker.ready.wake_failed` | warn | `computer_id`, `bot_id`, `error_message` | a Hosted Computer came online for a background Chat wake but the wake Run could not be recorded (already scrubbed by `scrub_error`) |
 | `supervisor.start` | info | `mode`, `supervisor`, and `bridge` in Local mode | the Docker Supervisor serves |
 | `supervisor.stop` | info | `mode`, `reason` | a stop signal arrives |
 | `supervisor.start.failed` | error | `error_kind` | the Supervisor refuses its settings or cannot start |
