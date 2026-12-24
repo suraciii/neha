@@ -96,7 +96,7 @@ neha chat send "Hello! Summarize what you can do."
 
 为特定角色（例如调研员或开发者）创建专用 Bot：
 
-- **在浏览器中**：点击侧栏顶部的 **+**（或按 `Cmd/Ctrl+Alt+N`），填写 Bot 名称、选择图标颜色与电脑，即可开始聊天。
+- **在浏览器中**：点击侧栏顶部的 **+ → 新建 Bot**，或按 `Cmd/Ctrl+Alt+N`。填好名称，点击**创建 Bot** 即可进入聊天。你还可以填写简介、展开**指令**说明工作方式，或在有其他电脑可选时指定**电脑**。不选时，Bot 使用默认电脑。如果 Space 没有默认模型，表单会显示这个 Bot 将使用的个人模型。
 - **从 CLI**：
 
   ```bash
@@ -104,6 +104,10 @@ neha chat send "Hello! Summarize what you can do."
   BOT_ID=$(neha bot list | awk '$2 == "Scout" {print $1; exit}')
   neha chat send --bot "$BOT_ID" "Check the files in your workspace."
   ```
+
+点击名称旁的头像即可更换。六种风格各自保留调整，来回切换不会丢失。点击**撤销**或按 `Cmd/Ctrl+Z` 可退回上一步。点击**完成**应用新头像，直接关闭则保留原来的头像。
+
+如果已有 `.neha-bot` 文件或公开链接，点击表单底部的**从模板创建**。哪些内容会一起复制，见 [Bot 模板](../bot-templates.md#import-a-template)。
 
 每个 Bot 在其电脑的工作目录下拥有独立文件夹。Bot 一次只处理一个请求。在它忙碌期间发出的消息会并入当前工作，除非你在**设置 → 偏好设置**中选择了**稍后排队**（`neha preference set queue`）。
 

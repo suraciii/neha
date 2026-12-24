@@ -61,6 +61,40 @@
     color: var(--ink-3);
   }
 
+  /* Only New Bot uses a standard labeled input beside the larger picture. */
+  .bot-import-review--new-bot .bot-import-review__avatar {
+    --bav-size: 64px;
+  }
+
+  .bot-import-review__name-field {
+    display: grid;
+    min-width: 0;
+    gap: var(--gap-detail);
+  }
+
+  .bot-import-review__readout {
+    display: grid;
+    gap: var(--gap-detail);
+    min-width: 0;
+  }
+
+  .bot-import-review__readout-label {
+    margin: 0;
+    color: var(--ink);
+    font-size: var(--text-md);
+    font-weight: 600;
+    line-height: 1.35;
+  }
+
+  .bot-import-review__readout-text {
+    margin: 0;
+    white-space: pre-wrap;
+    color: var(--ink-3);
+    font-size: var(--text-md);
+    line-height: 1.6;
+    overflow-wrap: anywhere;
+  }
+
   .bot-import-review__description {
     margin: 0;
     color: var(--ink-3);

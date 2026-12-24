@@ -166,14 +166,6 @@ function formButton(text: string): HTMLButtonElement {
   return button;
 }
 
-function formSegment(text: string): HTMLButtonElement {
-  const button = [...formRoot().querySelectorAll<HTMLButtonElement>(".segmented__item")].find(
-    (known) => known.textContent?.trim() === text,
-  );
-  if (!button) throw new Error(`no ${text} segment in the New Bot dialog`);
-  return button;
-}
-
 // Opens New → New Bot and chooses the template link source, leaving the URL
 // field ready for the test's link.
 async function openLinkNewBot(): Promise<HTMLInputElement> {
@@ -190,8 +182,13 @@ async function openLinkNewBot(): Promise<HTMLInputElement> {
   if (!item) throw new Error("no New Bot menu item");
   flush(() => fireEvent.click(item));
   await waitFor(() => expect(document.querySelector(".dialog.roster-create")).toBeTruthy());
-  flush(() => fireEvent.click(formSegment("From template")));
-  flush(() => fireEvent.click(formSegment("Paste link")));
+  flush(() => fireEvent.click(formButton("From template")));
+  const pasteLink = await waitFor(() => {
+    const option = formRoot().querySelector<HTMLButtonElement>('[data-template-source="url"]');
+    if (!option) throw new Error("no template link choice");
+    return option;
+  });
+  flush(() => fireEvent.click(pasteLink));
   const input = document.querySelector<HTMLInputElement>('input[name="bot_template_url"]');
   if (!input) throw new Error("no template URL input");
   return input;
@@ -435,9 +432,8 @@ describe("the Bot template public link", () => {
       TEMPLATE_URL,
     );
     expect(document.querySelector('input[name="bot_template_name"]')).toBeNull();
-    expect(
-      document.querySelector<HTMLButtonElement>(".roster-create__foot .btn--primary")?.disabled,
-    ).toBe(true);
+    expect(formButton("Check link").disabled).toBe(false);
+    expect(space.frames.some((frame) => frame.name === "bot_template_import")).toBe(false);
   });
 
   it("re-curates from the Bot panel and updates the same public URL with the new draft", async () => {

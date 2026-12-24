@@ -57,6 +57,13 @@ export interface BotTemplateImportReviewProps {
   /** Form control names, kept per caller (New Bot and the review drawer differ). */
   nameInputName?: string;
   computerSelectName?: string;
+  /**
+   * The New Bot import page: a larger picture, a visible Name label, the
+   * Description and Instructions read out as their own sections, and no
+   * default-Computer row when there is nothing to choose. The Chat drawer
+   * keeps its compact review.
+   */
+  newBot?: boolean;
 }
 
 function pluginName(plugin: BotTemplatePluginStatus): string {
@@ -83,6 +90,8 @@ export function BotTemplateImportReview(props: BotTemplateImportReviewProps) {
   const machines = () => newBotComputers(props.computers);
   const offlineHint = () =>
     machines().some((known) => !known.online) ? t("bots.new.computer.offline") : undefined;
+  // A chosen Computer stays visible even when it goes offline or is no longer
+  // paired, so the reader can switch back to the Space Computer.
   const showComputer = () => machines().length > 0 || props.computer !== "";
 
   const pluginSummary = () => {
@@ -94,6 +103,19 @@ export function BotTemplateImportReview(props: BotTemplateImportReviewProps) {
   };
 
   const scriptCount = () => props.preview.template.skill_scripts;
+  // Guidelines, starters, skills, and setup notes are what remains in the
+  // details fold once the New Bot page reads Instructions above it.
+  const hasOtherContents = () => {
+    const current = template();
+    if (current === null) return false;
+    return (
+      (current.guidelines?.length ?? 0) +
+        (current.starter_prompts?.length ?? 0) +
+        (current.skills?.length ?? 0) +
+        (current.setup_notes?.length ?? 0) >
+      0
+    );
+  };
   const scripts = () =>
     (template()?.skills ?? []).flatMap((skill) =>
       (skill.scripts ?? []).map((script) => ({
@@ -118,8 +140,13 @@ export function BotTemplateImportReview(props: BotTemplateImportReviewProps) {
           class="bot-import-review__avatar"
         />
         <div class="bot-import-review__identity-body">
-          <label class="bot-import-review__name" for={nameId}>
-            <span class="sr-only">{t("setup.bot.name")}</span>
+          <label
+            class={props.newBot ? "bot-import-review__name-field" : "bot-import-review__name"}
+            for={nameId}
+          >
+            <span class={props.newBot === true ? "field__label" : "sr-only"}>
+              {t("setup.bot.name")}
+            </span>
             <Input
               id={nameId}
               name={props.nameInputName ?? "template_name"}
@@ -131,20 +158,33 @@ export function BotTemplateImportReview(props: BotTemplateImportReviewProps) {
               ariaDescribedBy={nameMissing() ? nameErrorId : undefined}
               onInput={(event) => props.onNameChange(event.currentTarget.value)}
             />
-            <Icon name="edit" size="sm" />
+            <Show when={!props.newBot}>
+              <Icon name="edit" size="sm" />
+            </Show>
           </label>
           <Show when={nameMissing()}>
             <p class="field__error" id={nameErrorId} role="alert">
               {t("bots.new.nameRequired")}
             </p>
           </Show>
-          <Show when={current.description.trim() !== ""}>
+          <Show when={current.description.trim() !== "" && props.newBot !== true}>
             <p class="bot-import-review__description">{current.description}</p>
           </Show>
         </div>
       </div>
     );
   };
+
+  // The New Bot page shows the description and instructions before the
+  // collapsible details. Chat keeps the compact review.
+  const readout = (label: string, text: string | null | undefined) => (
+    <Show when={props.newBot === true && (text ?? "").trim() !== ""}>
+      <section class="bot-import-review__readout">
+        <h3 class="bot-import-review__readout-label">{label}</h3>
+        <p class="bot-import-review__readout-text">{text}</p>
+      </section>
+    </Show>
+  );
 
   const computerRow = () => (
     <div class="field bot-import-review__row bot-import-review__computer">
@@ -205,24 +245,33 @@ export function BotTemplateImportReview(props: BotTemplateImportReviewProps) {
     if (current === null) return null;
     return (
       <div class="bot-import-review__rows">
-        {computerRow()}
-        <Disclosure
-          class="bot-import-review__fold bot-import-review__contents"
-          summaryClass="bot-import-review__fold-trigger"
-          summary={
-            <span class="bot-import-review__fold-line">
-              <Icon name="layers" size="sm" />
-              <span class="bot-import-review__fold-label">{t("bot.receiveCopy.contents")}</span>
-              <span class="bot-import-review__fold-meta">
-                {templateContents(props.preview.template)}
+        <Show when={props.newBot !== true || showComputer()}>{computerRow()}</Show>
+        {/* The New Bot page reads Instructions above; its details fold only
+            exists when there is something else to read. */}
+        <Show when={props.newBot !== true || hasOtherContents()}>
+          <Disclosure
+            class="bot-import-review__fold bot-import-review__contents"
+            summaryClass="bot-import-review__fold-trigger"
+            summary={
+              <span class="bot-import-review__fold-line">
+                <Icon name="layers" size="sm" />
+                <span class="bot-import-review__fold-label">{t("bot.receiveCopy.contents")}</span>
+                <span class="bot-import-review__fold-meta">
+                  {templateContents(props.preview.template)}
+                </span>
               </span>
-            </span>
-          }
-        >
-          <div class="bot-import-review__fold-body">
-            <BotTemplateSections template={current} disabled={props.disabled} showScripts={false} />
-          </div>
-        </Disclosure>
+            }
+          >
+            <div class="bot-import-review__fold-body">
+              <BotTemplateSections
+                template={current}
+                disabled={props.disabled}
+                showScripts={false}
+                hideInstructions={props.newBot === true}
+              />
+            </div>
+          </Disclosure>
+        </Show>
         <Show when={scriptCount() > 0}>
           <Disclosure
             class="bot-import-review__fold bot-import-review__scripts-fold"
@@ -260,6 +309,7 @@ export function BotTemplateImportReview(props: BotTemplateImportReviewProps) {
           <Disclosure
             class="bot-import-review__fold bot-import-review__plugins-fold"
             summaryClass="bot-import-review__fold-trigger"
+            defaultOpen={props.newBot === true}
             summary={
               <span class="bot-import-review__fold-line">
                 <Icon name="extension" size="sm" />
@@ -308,7 +358,11 @@ export function BotTemplateImportReview(props: BotTemplateImportReviewProps) {
   );
 
   return (
-    <div class="bot-import-review">
+    <div
+      class={["bot-import-review", props.newBot === true ? "bot-import-review--new-bot" : ""]
+        .filter(Boolean)
+        .join(" ")}
+    >
       <Show when={blocked()}>
         <Show
           when={!stale() && hardBlocked()}
@@ -327,6 +381,8 @@ export function BotTemplateImportReview(props: BotTemplateImportReviewProps) {
       </Show>
       <Show when={!blocked()}>
         {identity()}
+        {readout(t("bots.new.description.label"), template()?.description)}
+        {readout(t("bot.template.section.instructions"), template()?.instructions)}
         {rows()}
         <Show when={props.preview.skills_instructions_only}>
           <div class="bot-import-review__note">

@@ -1,6 +1,6 @@
 // The desktop Space chip shares the roster header with the account avatar.
 // It names the current Space, counts waits in other Spaces, and anchors its picker.
-import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Account, Chat, Computer, Group } from "@/shared/api";
@@ -613,40 +613,41 @@ describe("the New menu", () => {
     const sheet = document.querySelector<HTMLFormElement>(".roster-create");
     expect(sheet?.getAttribute("role")).toBe("dialog");
     expect(sheet?.getAttribute("aria-modal")).toBe("true");
-    expect(sheet?.querySelector(".dialog__title")?.textContent).toBe("Create new Bot");
+    expect(sheet?.querySelector(".dialog__title")?.textContent).toBe("New Bot");
     expect(sheet?.querySelector(".roster-create__foot .btn--primary")?.textContent).toBe(
       "Create Bot",
     );
-    expect(sheet?.querySelectorAll("[data-gummy-material-option]")).toHaveLength(6);
+    expect(sheet?.querySelector('button[aria-label="Change picture"]')).toBeTruthy();
+    expect(sheet?.querySelector("[data-avatar-series]")).toBeNull();
     // The roster's own list holds no form while the sheet covers it.
     expect(view.container.querySelector(".roster-create")).toBeNull();
     expect(view.container.querySelector(".roster__list")).not.toBeNull();
-    // Cancel closes the sheet and gives the focus back to the plus.
-    const cancel = sheet?.querySelector<HTMLButtonElement>(".roster-create__foot .btn--quiet");
-    if (!cancel) throw new Error("no Cancel");
-    flush(() => fireEvent.click(cancel));
-    expect(document.querySelector(".roster-create")).toBeNull();
-    await waitFor(() =>
-      expect(document.activeElement).toBe(view.container.querySelector(".roster__new")),
-    );
-  });
-
-  it("holds focus in the desktop dialog and returns it to the plus on Cancel", async () => {
-    const view = render(() => <Roster {...base} {...creating} />);
-    chooseNewBot(view);
-    await waitFor(() =>
-      expect(document.activeElement).toBe(document.querySelector('[name="bot_name"]')),
-    );
-    const cancel = document.querySelector<HTMLButtonElement>(".roster-create__foot .btn--quiet");
-    if (!cancel) throw new Error("no Cancel");
-    fireEvent.click(cancel);
+    // Closing the untouched sheet returns focus to the control that opened it.
+    const close = sheet?.querySelector<HTMLButtonElement>(".dialog__close");
+    if (!close) throw new Error("no Close");
+    flush(() => fireEvent.click(close));
     await waitFor(() => expect(document.querySelector(".roster-create")).toBeNull());
     await waitFor(() =>
       expect(document.activeElement).toBe(view.container.querySelector(".roster__new")),
     );
   });
 
-  it("offers an SSH Computer beside a Local one as the new Bot's Home", () => {
+  it("holds focus in the desktop dialog and returns it to the plus on Close", async () => {
+    const view = render(() => <Roster {...base} {...creating} />);
+    chooseNewBot(view);
+    await waitFor(() =>
+      expect(document.activeElement).toBe(document.querySelector('[name="bot_name"]')),
+    );
+    const close = document.querySelector<HTMLButtonElement>(".roster-create .dialog__close");
+    if (!close) throw new Error("no Close");
+    fireEvent.click(close);
+    await waitFor(() => expect(document.querySelector(".roster-create")).toBeNull());
+    await waitFor(() =>
+      expect(document.activeElement).toBe(view.container.querySelector(".roster__new")),
+    );
+  });
+
+  it("offers an SSH Computer beside a Local one as the new Bot's Home", async () => {
     const sshConfig = {
       host: "build.example.com",
       port: 2222,
@@ -684,20 +685,21 @@ describe("the New menu", () => {
       />
     ));
     chooseNewBot(view);
-    const select = document.querySelector<HTMLSelectElement>('select[name="bot_computer"]');
-    const options = [...(select?.options ?? [])];
-    const byLabel = (label: string) =>
-      options.find((option) => option.textContent?.includes(label));
+    const trigger = document.querySelector<HTMLButtonElement>('button[name="bot_computer"]');
+    if (!trigger) throw new Error("no Computer picker");
+    flush(() => fireEvent.click(trigger));
+    const menu = within(await within(view.baseElement).findByRole("menu", { name: "Computer" }));
     // A Local Computer and a reachable SSH Computer can take the new Bot; an
     // unreachable SSH Computer stays disabled, and a Hosted Computer is never a
     // Home choice.
-    expect(byLabel("Local Computer")).not.toBeUndefined();
-    expect(byLabel("SSH Computer Build Box · ada@build.example.com:2222")?.disabled).toBe(false);
-    expect(byLabel("SSH Computer Old Box · ada@old.example.com:2222")?.disabled).toBe(true);
-    expect(byLabel("Hosted Computer")).toBeUndefined();
-    expect(document.querySelector(".roster-create")?.textContent).toContain(
-      "An offline or unreachable Computer cannot take a new Bot yet.",
-    );
+    expect(menu.getByRole("menuitemradio", { name: /Local Computer/ })).toBeTruthy();
+    const ready = menu.getByRole("menuitemradio", {
+      name: /Build Box.*ada@build.example.com:2222/,
+    });
+    const old = menu.getByRole("menuitemradio", { name: /Old Box.*ada@old.example.com:2222/ });
+    expect(ready).toHaveProperty("disabled", false);
+    expect(old).toHaveProperty("disabled", true);
+    expect(menu.queryByRole("menuitemradio", { name: /Hosted Computer/ })).toBeNull();
   });
 });
 

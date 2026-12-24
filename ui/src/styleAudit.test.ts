@@ -129,21 +129,25 @@ describe("the static style audit", () => {
   it("keeps component container queries on their local thresholds", () => {
     // Container queries measure a component's own inline size, not the
     // viewport, so they deliberately sit outside the viewport contract. They
-    // are still scanned for syntax and pinned to the local thresholds the
-    // cards, the message image group, and lanes use (a 440px card, a 460px
-    // image group, an 880px lane column).
+    // are still scanned for syntax and pinned to each local threshold. Only
+    // the picture grid wraps at eight 44px targets, not a viewport boundary.
     const found = new Set<number>();
+    const pictureGrid = new Set<number>();
     const unparsed: string[] = [];
     for (const { path, root } of all) {
       root.walkAtRules("container", (atRule) => {
         const scan = mediaWidthFeatures(atRule.params);
-        for (const value of scan.values) found.add(value);
+        const thresholds = path.endsWith("/BotAvatar/NewBotPictureDialog.css")
+          ? pictureGrid
+          : found;
+        for (const value of scan.values) thresholds.add(value);
         for (const feature of scan.unparsed) {
           unparsed.push(`${path}: @container ${atRule.params} (${feature})`);
         }
       });
     }
     expect(unparsed).toEqual([]);
+    expect([...pictureGrid]).toEqual([8 * 44]);
     expect([...found].sort((left, right) => left - right)).toEqual([440, 460, 880]);
   });
 

@@ -81,6 +81,8 @@ export {
   savePreferredEngine,
   staticCatPose,
 } from "./engines";
+export type { NewBotPictureDialogProps, NewBotPictureDraft } from "./NewBotPictureDialog";
+export { NewBotPictureDialog } from "./NewBotPictureDialog";
 export type { BotColour } from "./palette";
 export {
   BOT_COLOURS,

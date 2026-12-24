@@ -28,6 +28,8 @@ export interface BotTemplateSectionsProps {
   onToggleSkill?: (index: number, checked: boolean) => void;
   /** Keep skill scripts out of the skill folds when a separate script review shows them. */
   showScripts?: boolean;
+  /** Leave the Instructions out when the caller reads them above the fold. */
+  hideInstructions?: boolean;
   disabled?: boolean;
 }
 
@@ -45,15 +47,17 @@ export function BotTemplateSections(props: BotTemplateSectionsProps) {
   };
   return (
     <div class="bot-template-sections">
-      <section class="bot-template-section">
-        <h3 class="bot-template-section__title">{t("bot.template.section.instructions")}</h3>
-        <Show
-          when={instructions()}
-          fallback={<p class="bot-template-section__empty">{t("bot.template.section.none")}</p>}
-        >
-          {(text) => <p class="bot-template-section__text">{text()}</p>}
-        </Show>
-      </section>
+      <Show when={props.hideInstructions !== true}>
+        <section class="bot-template-section">
+          <h3 class="bot-template-section__title">{t("bot.template.section.instructions")}</h3>
+          <Show
+            when={instructions()}
+            fallback={<p class="bot-template-section__empty">{t("bot.template.section.none")}</p>}
+          >
+            {(text) => <p class="bot-template-section__text">{text()}</p>}
+          </Show>
+        </section>
+      </Show>
 
       <Show when={guidelines().length > 0}>
         <section class="bot-template-section">
