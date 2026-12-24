@@ -10,7 +10,16 @@ import {
   type LocalExecutionPolicy,
   type SshProbeResult,
 } from "@/shared/api";
+import {
+  type AppDownloadState,
+  type DownloadLink,
+  effectiveClientDownloads,
+  macDownloadLinks,
+  releasesLink,
+  windowsDownloadLink,
+} from "@/shared/client-apps";
 import { type MessageKey, permissionKind, permissionState, t } from "@/shared/i18n";
+import type { ClientEnvironment, MacArchitecture } from "@/shared/lib/browser";
 import {
   computerUpdateStatusLabel,
   hostedWorkerState,
@@ -19,9 +28,65 @@ import {
 } from "@/shared/lib/computers";
 import type { IconName } from "@/shared/ui/Icon";
 
-// Where a browser User downloads the desktop app that adds this machine in
-// one click. The shell's updater points at the same releases page.
-export const DESKTOP_RELEASES_URL = "https://github.com/suraciii/neha/releases";
+// What a browser downloads to add this computer, decided by the Deployment's
+// download plan and the browser's own platform. A Deployment that serves no
+// package for this platform leaves its releases page, when it names one; an
+// Operator who turned downloads off leaves nothing to link at all.
+export interface DesktopInstallOffer {
+  /** The installer for this browser's platform, when the Deployment serves one. */
+  package: {
+    platform: "macos" | "windows";
+    primary: DownloadLink;
+    secondary: DownloadLink | null;
+  } | null;
+  /** The releases page, when no package fits and the Deployment names one. */
+  releases: string | null;
+}
+
+export function desktopInstallOffer(input: {
+  env: ClientEnvironment;
+  downloads: AppDownloadState;
+  macArchitecture: MacArchitecture | null;
+}): DesktopInstallOffer {
+  const view = effectiveClientDownloads(input.downloads);
+  const releases = releasesLink(view)?.href ?? null;
+  // Neha Desktop never offers its own installer again.
+  if (view === null || input.env.inNehaDesktopApp) return { package: null, releases };
+  if (input.env.platform === "macos") {
+    const links = macDownloadLinks(view, input.macArchitecture);
+    return {
+      package: links === null ? null : { platform: "macos", ...links },
+      releases,
+    };
+  }
+  if (input.env.platform === "windows") {
+    const windows = windowsDownloadLink(view);
+    return {
+      package: windows === null ? null : { platform: "windows", primary: windows, secondary: null },
+      releases,
+    };
+  }
+  return { package: null, releases };
+}
+
+/** The releases page the command-line installer links to; null when downloads are off or unnamed. */
+export function releasesPageHref(downloads: AppDownloadState): string | null {
+  return releasesLink(effectiveClientDownloads(downloads))?.href ?? null;
+}
+
+/** The download label an installer link carries, in the reader's words. */
+export function downloadLabel(link: DownloadLink): MessageKey {
+  switch (link.label) {
+    case "apple-silicon":
+      return "clientApps.macos.silicon";
+    case "intel":
+      return "clientApps.macos.intel";
+    case "windows":
+      return "clientApps.windows.download";
+    default:
+      return "clientApps.releases";
+  }
+}
 
 // Copy only an HTTPS origin that makes sense on a second machine. The desktop
 // app's loopback and direct-connection hosts are private to that installation.

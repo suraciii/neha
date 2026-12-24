@@ -2,6 +2,7 @@ import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import type {
   BoardView,
   Bot,
+  DeploymentConfig,
   Group,
   InFlightMode,
   LabFlagView,
@@ -111,6 +112,9 @@ export interface PreferencesSectionProps {
   spaceMuted: boolean;
   onSpaceMuted: (muted: boolean) => Promise<boolean>;
   devicePush: DevicePushSettingController;
+  /** The Deployment this page resolved, which lets the iOS notification note
+   * open the Add to Home Screen steps. Absent keeps the note alone. */
+  deployment?: DeploymentConfig | null;
   bots?: Bot[];
   boards?: BoardView[];
   groups?: Group[];
@@ -381,7 +385,11 @@ export default function PreferencesSection(props: PreferencesSectionProps) {
             {t("notify.error")}
           </p>
         </Show>
-        <DevicePushSetting controller={props.devicePush} spaceMuted={props.spaceMuted} />
+        <DevicePushSetting
+          controller={props.devicePush}
+          spaceMuted={props.spaceMuted}
+          deployment={props.deployment}
+        />
       </div>
     );
   }

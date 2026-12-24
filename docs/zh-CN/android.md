@@ -10,7 +10,7 @@ Neha Android 版是将浏览器客户端封装在原生应用外壳中的客户�
 
 ## 安装
 
-该应用以 APK 形式分发，未上架 Play Store。请从仓库的 [GitHub Releases](https://github.com/suraciii/neha/releases) 下载已签名的发布 APK（`Neha-<version>-release.apk`）。同一发布还会提供 `android-latest.json` 清单文件供应用内更新器读取，其中包含版本号、Android `versionCode`、最低 SDK、APK 文件名、大小及 SHA-256 摘要。你也可以在 Actions 中最新一次成功的 **Nightly** 工作流里下载 `neha-android-apk` 构建产物。首次安装时，Android 会提示你允许安装来自该来源的应用。当仓库配置了签名密钥时，每夜构建产物为已签名发布版，否则为调试预览版。
+该应用以 APK 形式分发，未上架 Play Store。在浏览器中打开 Space 账号菜单里的「获取应用」并选择 Android 应用即可；在电脑上，同一个对话框会显示二维码供手机扫描。当运维配置了分发目录或镜像时，安装包由该部署直接提供，否则指向官方发布。你也可以直接从仓库的 [GitHub Releases](https://github.com/suraciii/neha/releases) 下载已签名的发布 APK（`Neha-<version>-release.apk`）。同一发布还会提供 `android-latest.json` 清单文件供应用内更新器读取，其中包含版本号、Android `versionCode`、最低 SDK、APK 文件名、大小及 SHA-256 摘要。你也可以在 Actions 中最新一次成功的 **Nightly** 工作流里下载 `neha-android-apk` 构建产物。首次安装时，Android 会提示你允许安装来自该来源的应用。当仓库配置了签名密钥时，每夜构建产物为已签名发布版，否则为调试预览版。
 
 应用需要 Android 8.0（API 26）或更高版本，以及较新的 Android System WebView。仓库使用 Platform 37 与 Build-Tools 36.0.0 构建。
 

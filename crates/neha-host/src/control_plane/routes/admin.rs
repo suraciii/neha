@@ -499,6 +499,7 @@ pub(super) async fn admin_system(
         allow_custom_space_domains: hosting.policy.allow_custom_space_domains,
         outbound_proxy_configured: hosting.policy.security.outbound_proxy.is_some(),
         max_spaces: hosting.policy.max_spaces,
+        client_downloads: Some(hosting.client_downloads().status()),
     }))
 }
 

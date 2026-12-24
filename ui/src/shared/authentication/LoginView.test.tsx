@@ -6,6 +6,24 @@ import { setLocale } from "@/shared/i18n";
 import { browserLocation } from "@/shared/lib/navigation";
 import LoginView from "./LoginView";
 
+// The sign-in page names the browser only to label its Get the app link; a
+// test says which browser, and every other browser answer stays live.
+const client = vi.hoisted(() => ({ userAgent: "" }));
+vi.mock("@/shared/lib/browser", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/shared/lib/browser")>();
+  return {
+    ...actual,
+    currentClientEnvironment: () =>
+      actual.clientEnvironmentFrom({
+        userAgent: client.userAgent || navigator.userAgent,
+        navigatorPlatform: /iPhone/.test(client.userAgent) ? "iPhone" : navigator.platform,
+        maxTouchPoints: /iPhone/.test(client.userAgent) ? 5 : (navigator.maxTouchPoints ?? 0),
+        standalone: actual.isStandalone(),
+        desktopShell: actual.isDesktopShell(),
+      }),
+  };
+});
+
 const baseConfig: DeploymentConfig = {
   initialized: true,
   ux_mode: "multi",
@@ -677,5 +695,60 @@ describe("LoginView Space invitation", () => {
 
     await waitFor(() => expect(assign).toHaveBeenCalledWith(handoff));
     expect(assign).not.toHaveBeenCalledWith(expect.stringContaining("/device?code="));
+  });
+});
+
+describe("LoginView Get the app link", () => {
+  const apk = "https://neha.test/downloads/Neha-2026.12.1-release.apk";
+
+  it("offers the Get the app dialog under the form when the Deployment serves an installer", async () => {
+    const view = render(() => (
+      <LoginView
+        config={{ ...baseConfig, client_downloads: { source: "hosted", android_apk: apk } }}
+        onAuthed={() => {}}
+      />
+    ));
+
+    // A quiet text link on its own line under the form, never a second button
+    // beside Sign in.
+    const link = view.getByRole("button", { name: "Get the app" });
+    expect(link.className).toContain("auth__link");
+    expect(link.closest("form")).toBeNull();
+    expect(view.baseElement.querySelector('[role="dialog"]')).toBeNull();
+    flush(() => fireEvent.click(link));
+    await waitFor(() => expect(view.baseElement.querySelector('[role="dialog"]')).toBeTruthy());
+    expect(view.baseElement.querySelector(`[role="dialog"] a[href="${apk}"]`)).toBeTruthy();
+  });
+
+  it("names the Home Screen step on an iPhone that has not added the page", async () => {
+    client.userAgent =
+      "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1";
+    try {
+      const view = render(() => (
+        <LoginView
+          config={{ ...baseConfig, client_downloads: { source: "hosted", android_apk: apk } }}
+          onAuthed={() => {}}
+        />
+      ));
+      const link = view.getByRole("button", { name: "Add to Home Screen" });
+      expect(view.queryByRole("button", { name: "Get the app" })).toBeNull();
+      flush(() => fireEvent.click(link));
+      await waitFor(() =>
+        expect(view.baseElement.querySelector('[role="dialog"]')?.textContent).toContain(
+          "Tap the Share button at the bottom of the browser.",
+        ),
+      );
+    } finally {
+      client.userAgent = "";
+    }
+  });
+
+  it("keeps the form without the link when the Deployment offers nothing to install", () => {
+    const view = render(() => (
+      <LoginView config={{ ...baseConfig, client_downloads_disabled: true }} onAuthed={() => {}} />
+    ));
+    expect(view.getByRole("button", { name: "Sign in" })).toBeTruthy();
+    expect(view.queryByRole("button", { name: "Get the app" })).toBeNull();
+    expect(view.queryByRole("button", { name: "Add to Home Screen" })).toBeNull();
   });
 });

@@ -276,6 +276,10 @@ pub(super) async fn config(
                     }),
             }
         });
+    let client_downloads = hosting
+        .client_downloads()
+        .config_for(&request_origin, hosting.external_origin());
+    let root_origin = request_origin;
     Ok(Json(DeploymentConfig {
         initialized,
         ux_mode,
@@ -289,10 +293,10 @@ pub(super) async fn config(
         initial_credit_enabled: Some(
             hosting.config.multi_space && billing.default_initial_credit_micro_usd > 0,
         ),
-        passkey_enabled: passkey_enabled(&request_origin),
+        passkey_enabled: passkey_enabled(&root_origin),
+        root_origin,
         default_space_id,
         space_name,
-        root_origin: request_origin,
         domain,
         external_origin: hosting.external_origin().map(str::to_owned),
         deployment_mode: Some(deployment_mode),
@@ -317,6 +321,8 @@ pub(super) async fn config(
             .collect(),
         allow_custom_space_domains: Some(hosting.policy.allow_custom_space_domains),
         console,
+        client_downloads,
+        client_downloads_disabled: hosting.client_downloads().is_off().then_some(true),
         account,
     }))
 }

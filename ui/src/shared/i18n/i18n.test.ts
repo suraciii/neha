@@ -311,6 +311,13 @@ describe("i18n", () => {
       // Platform and integration names, coding agents, and example names in copy.
       "agy",
       "Android",
+      // The menu item, hardware, and device names the app guidance quotes
+      // verbatim; the Chinese copy keeps them in Latin script.
+      "Apple",
+      "Intel",
+      "Safari",
+      "iPhone",
+      "iPad",
       "Antigravity",
       "Claude",
       "Cloudflare",

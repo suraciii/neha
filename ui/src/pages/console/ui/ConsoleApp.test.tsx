@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DeploymentConfig, HostAccount } from "@/shared/api";
@@ -679,5 +679,69 @@ describe("ConsoleApp external sign-in return targets", () => {
     );
     expect(start?.[1]?.method).toBe("POST");
     expect(start?.[1]?.body).toBe(JSON.stringify({ invite: "account-secret" }));
+  });
+});
+
+describe("the Console bar's Get the app entry", () => {
+  const offered: DeploymentConfig = {
+    ...config,
+    client_downloads: {
+      source: "hosted",
+      version: "2026.12.1",
+      releases_url: "https://example.test/downloads/releases",
+      macos_arm64: "https://example.test/downloads/Neha-2026.12.1-mac-arm64.dmg",
+      windows_x64: "https://example.test/downloads/Neha-Setup-2026.12.1.exe",
+    },
+  };
+
+  function mockConfig(answered: DeploymentConfig) {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const path = String(input);
+      if (path === "/api/host/config") return answer(answered);
+      if (path === "/api/host/spaces") return answer({ spaces: [] });
+      throw new Error(`unexpected request ${path}`);
+    });
+  }
+
+  it("offers the installers the Deployment serves and opens the shared dialog", async () => {
+    mockConfig(offered);
+    const view = render(() => <ConsoleApp />);
+
+    const entry = await view.findByRole("button", { name: "Get the app" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    flush(() => fireEvent.click(entry));
+
+    // The dialog is portaled to the body, outside the render container.
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog.textContent).toContain("All downloads and versions");
+    expect(
+      dialog.querySelector<HTMLAnchorElement>(
+        'a[href="https://example.test/downloads/Neha-2026.12.1-mac-arm64.dmg"]',
+      ),
+    ).toBeTruthy();
+    // An installer is a plain link: no second, empty tab is left behind.
+    expect(
+      dialog.querySelector<HTMLAnchorElement>("a[href$='.dmg']")?.getAttribute("target"),
+    ).toBeNull();
+    // The releases page is HTML, so it opens beside the Console.
+    expect(
+      dialog
+        .querySelector<HTMLAnchorElement>('a[href="https://example.test/downloads/releases"]')
+        ?.getAttribute("target"),
+    ).toBe("_blank");
+
+    flush(() => fireEvent.click(screen.getByRole("button", { name: "Close" })));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("stays hidden when downloads are off and the page cannot be installed as an app", async () => {
+    // jsdom is a plain-HTTP Linux desktop browser: no Home Screen to add and
+    // no installable page, so an Operator's off switch leaves nothing to offer.
+    mockConfig({ ...offered, client_downloads: undefined, client_downloads_disabled: true });
+    const view = render(() => <ConsoleApp />);
+
+    await waitFor(() => expect(view.getByText("Ada")).toBeTruthy());
+    expect(view.queryByRole("button", { name: "Get the app" })).toBeNull();
+    expect(view.queryByRole("button", { name: "Add to Home Screen" })).toBeNull();
   });
 });

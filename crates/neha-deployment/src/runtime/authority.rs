@@ -30,6 +30,35 @@ impl SessionAuthority for DeploymentRuntime {
         Box::pin(async move { Ok(self.cp.direct_space_invitations_enabled().await) })
     }
 
+    /// The Space page answers from the Control Plane's distribution plan, so a
+    /// Subdomain Space offers exactly what the Console does.
+    fn client_downloads<'a>(
+        &'a self,
+        _space_id: &'a str,
+    ) -> neha_space::server::BoxFuture<
+        'a,
+        Result<Option<neha::client_downloads::ClientDownloadsConfig>, String>,
+    > {
+        Box::pin(async move {
+            // A Space page is reached from wherever the reader is. The download
+            // links must name an origin a browser other than this machine can
+            // use, so a Dual-Origin Local Deployment hands out its external
+            // HTTPS origin rather than its loopback listener.
+            let origin = self.cp.sharing_origin();
+            Ok(self
+                .cp
+                .client_downloads()
+                .config_for(&origin, self.cp.external_origin()))
+        })
+    }
+
+    fn client_downloads_disabled<'a>(
+        &'a self,
+        _space_id: &'a str,
+    ) -> neha_space::server::BoxFuture<'a, Result<Option<bool>, String>> {
+        Box::pin(async move { Ok(self.cp.client_downloads().is_off().then_some(true)) })
+    }
+
     fn resolve_token<'a>(
         &'a self,
         space_id: &'a str,

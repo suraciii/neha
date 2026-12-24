@@ -7,6 +7,7 @@
 //! store, or a chat channel client.
 
 pub mod auth;
+pub mod client_downloads;
 #[doc(hidden)]
 pub mod control_plane;
 #[doc(hidden)]

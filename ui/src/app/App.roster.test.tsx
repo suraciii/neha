@@ -787,6 +787,58 @@ describe("App roster", () => {
     ).toEqual(["Settings", "Sign out"]);
   });
 
+  it("offers Get the app under Settings and above Sign out when the Deployment serves an installer", async () => {
+    // A Single-origin Space reads its download plan from the Control Plane config.
+    const view = renderApp({
+      deployment: {
+        client_downloads: {
+          source: "hosted",
+          releases_url: "https://neha.test/downloads/releases",
+          macos_arm64: "https://neha.test/downloads/Neha-2026.12.1-mac-arm64.dmg",
+        },
+      },
+    });
+    await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, ".roster__account")));
+    await waitFor(() => expect(view.baseElement.querySelector(".action-menu")).toBeTruthy());
+
+    const labels = Array.from(
+      view.baseElement.querySelectorAll<HTMLElement>(".action-menu__item"),
+    ).map((item) => item.textContent ?? "");
+    expect(labels.indexOf("Get the app")).toBe(labels.indexOf("Settings") + 1);
+    expect(labels.indexOf("Get the app")).toBe(labels.indexOf("Sign out") - 1);
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+
+    flush(() => fireEvent.click(button(view, "Get the app")));
+    await waitFor(() => expect(document.body.querySelector('[role="dialog"]')).toBeTruthy());
+    // The menu closes before the shared dialog opens, with the installer it named.
+    await waitFor(() => expect(view.baseElement.querySelector(".action-menu")).toBeNull());
+    expect(
+      document.body.querySelector<HTMLAnchorElement>(
+        'a[href="https://neha.test/downloads/Neha-2026.12.1-mac-arm64.dmg"]',
+      ),
+    ).toBeTruthy();
+    flush(() =>
+      fireEvent.click(
+        document.body.querySelector<HTMLButtonElement>(".dialog__close") as HTMLButtonElement,
+      ),
+    );
+    await waitFor(() => expect(document.body.querySelector('[role="dialog"]')).toBeNull());
+  });
+
+  it("keeps the account menu without Get the app when the Deployment offers nothing to install", async () => {
+    // Downloads off on plain HTTP: no installer, and no page to install either.
+    const view = renderApp({ deployment: { client_downloads_disabled: true } });
+    await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, ".roster__account")));
+    await waitFor(() => expect(view.baseElement.querySelector(".action-menu")).toBeTruthy());
+    expect(
+      Array.from(view.baseElement.querySelectorAll<HTMLElement>(".action-menu__item")).map(
+        (item) => item.textContent,
+      ),
+    ).not.toContain("Get the app");
+  });
+
   it("opens the unified Plugins page on Discover and reaches Added", async () => {
     const view = await openChat();
     await chooseWorkspace(view, "Plugins");

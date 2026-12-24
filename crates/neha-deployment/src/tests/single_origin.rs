@@ -458,6 +458,12 @@ async fn single_origin_routes_pages_and_apis_and_shares_the_host_cookie_without_
             "direct_invitations": false,
             "public_pages_enabled": false,
             "document_preview": neha_computer::document_preview_available(),
+            // A test deployment resolves the same default a development build
+            // does: the official releases page, with no version-specific link.
+            "client_downloads": {
+                "source": "official",
+                "releases_url": neha::client_downloads::RELEASES_PAGE_URL,
+            },
             "root_origin": fixture.origin,
         })
     );
@@ -2464,6 +2470,12 @@ async fn hosted_single_origin_setup_uses_email_and_the_same_shared_cookie() {
             "direct_invitations": false,
             "public_pages_enabled": false,
             "document_preview": neha_computer::document_preview_available(),
+            // A test deployment resolves the same default a development build
+            // does: the official releases page, with no version-specific link.
+            "client_downloads": {
+                "source": "official",
+                "releases_url": neha::client_downloads::RELEASES_PAGE_URL,
+            },
             "root_origin": fixture.origin,
         })
     );

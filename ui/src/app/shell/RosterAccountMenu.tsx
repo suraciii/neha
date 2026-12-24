@@ -1,5 +1,14 @@
-import { createEffect, createSignal, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, onSettled, Show } from "solid-js";
+import type { DeploymentConfig } from "@/shared/api";
+import {
+  type AppGuide,
+  appDownloadStateFrom,
+  GetAppsDialog,
+  getAppsEntry,
+  resolveAppGuide,
+} from "@/shared/client-apps";
 import { t } from "@/shared/i18n";
+import { currentClientEnvironment, detectMacArchitecture } from "@/shared/lib/browser";
 import Avatar from "@/shared/ui/Avatar";
 import Icon from "@/shared/ui/Icon";
 import { MenuItem, MenuPanel } from "@/shared/ui/Menu";
@@ -17,12 +26,44 @@ export default function RosterAccountMenu(props: {
   // The Console pages this Hosted Space links to; null on a Local Space, which
   // keeps Settings and Sign out alone.
   consoleLinks?: ConsoleLinks | null;
+  // The Deployment this page resolved, which names the installers to offer.
+  // Absent or null keeps the menu without the Get the app item.
+  deployment?: DeploymentConfig | null;
   onSettings: () => void;
   onSignOut: () => void;
   onOpenChange?: (open: boolean) => void;
 }) {
   const [open, setOpen] = createSignal(false);
   const [trigger, setTrigger] = createSignal<HTMLButtonElement>();
+  // The Get the app dialog the item opens, resolved from the Deployment's
+  // download plan before it is drawn.
+  const [appsOpen, setAppsOpen] = createSignal(false);
+  const [macArchitecture, setMacArchitecture] = createSignal<"arm64" | "x64" | null>(null);
+  const clientEnv = currentClientEnvironment();
+  const pageLocation = {
+    origin: window.location.origin,
+    protocol: window.location.protocol,
+    hostname: window.location.hostname,
+  };
+  const appDownloads = createMemo(() => appDownloadStateFrom(props.deployment));
+  const appGuide = createMemo<AppGuide | null>(() => {
+    const deployment = props.deployment;
+    return deployment === null || deployment === undefined
+      ? null
+      : resolveAppGuide({
+          env: clientEnv,
+          deployment,
+          downloads: appDownloads(),
+          location: pageLocation,
+        });
+  });
+  const appEntry = createMemo(() => {
+    const guide = appGuide();
+    return guide === null ? null : getAppsEntry(clientEnv, guide);
+  });
+  onSettled(() => {
+    void detectMacArchitecture(clientEnv.userAgentData).then(setMacArchitecture);
+  });
   const label = () => t("roster.accountFor", { name: props.accountName });
   const tip = useTooltip({
     content: label,
@@ -116,10 +157,31 @@ export default function RosterAccountMenu(props: {
           )}
         </Show>
         <MenuItem icon="gear" label={t("roster.settings")} onSelect={props.onSettings} />
+        <Show when={appEntry()}>
+          {(entry) => (
+            <MenuItem
+              icon={entry().icon}
+              label={t(entry().label)}
+              onSelect={() => setAppsOpen(true)}
+            />
+          )}
+        </Show>
         <Show when={!props.lockedOutIfSignedOut}>
           <MenuItem icon="arrow-right" label={t("roster.signOut")} onSelect={props.onSignOut} />
         </Show>
       </MenuPanel>
+      <Show when={appsOpen() ? props.deployment : null}>
+        {(deployment) => (
+          <GetAppsDialog
+            deployment={deployment()}
+            downloads={appDownloads()}
+            location={pageLocation}
+            env={clientEnv}
+            macArchitecture={macArchitecture()}
+            onClose={() => setAppsOpen(false)}
+          />
+        )}
+      </Show>
     </div>
   );
 }

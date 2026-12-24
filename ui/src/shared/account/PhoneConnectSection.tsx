@@ -1,7 +1,8 @@
 import type { JSX } from "@solidjs/web";
-import { createEffect, createSignal, onCleanup, onSettled, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, onCleanup, onSettled, Show } from "solid-js";
 import { api, type ConnectPairResponse, type DeploymentConfig } from "@/shared/api";
 import { formatDeviceCode, normalizeDeviceCode } from "@/shared/authentication";
+import { appDownloadStateFrom, resolveAppConnectability } from "@/shared/client-apps";
 import { localSpacePage, spacePageBridge } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
 import { connectRateLimited, connectRequestGone } from "@/shared/lib/browser";
@@ -80,6 +81,23 @@ export default function PhoneConnectSection(props: {
   // Either way completes a pairing, so either keeps the normal row; only a
   // Space with neither falls back to the guidance fold.
   const canConnect = () => available() || directAvailable();
+  // The Android installer a phone can reach from here: the compact download
+  // redirect, or the file itself. The same reachability rule the Get the app
+  // dialog applies decides it, so a phone is never handed a loopback address.
+  const androidDownload = createMemo(() => {
+    const deployment = props.deployment;
+    if (deployment === null) return null;
+    return resolveAppConnectability({
+      deployment,
+      downloads: appDownloadStateFrom(deployment),
+      location: {
+        origin: window.location.origin,
+        protocol: window.location.protocol,
+        hostname: window.location.hostname,
+      },
+      standalone: false,
+    }).androidQrTarget;
+  });
   // Direct access without a web address: the one-time direct code is the whole
   // pairing, with no web link and no eight-character approval.
   const directOnly = () => directAvailable() && !available();
@@ -169,6 +187,7 @@ export default function PhoneConnectSection(props: {
                 <ConnectView
                   directOnly={directOnly()}
                   direct={directAvailable()}
+                  androidDownload={androidDownload()}
                   onClose={() => setOpen(false)}
                   onOpenRemoteAccess={canOpenRemoteAccess() ? openRemoteAccess : undefined}
                   onOpenChannels={props.onOpenChannels ? openChannels : undefined}
@@ -181,6 +200,7 @@ export default function PhoneConnectSection(props: {
             inline
             directOnly={directOnly()}
             direct={directAvailable()}
+            androidDownload={androidDownload()}
             onClose={() => setOpen(false)}
             onOpenRemoteAccess={canOpenRemoteAccess() ? openRemoteAccess : undefined}
             onOpenChannels={props.onOpenChannels ? openChannels : undefined}
@@ -198,6 +218,9 @@ function ConnectView(props: {
   inline?: boolean;
   directOnly: boolean;
   direct: boolean;
+  // The Android installer address a phone can reach, when the Deployment
+  // serves one; null keeps the view without the installer fold.
+  androidDownload: string | null;
   onClose: () => void;
   onOpenRemoteAccess?: () => void;
   onOpenChannels?: () => void;
@@ -209,6 +232,7 @@ function ConnectView(props: {
         <PhoneConnectView
           inline={props.inline}
           direct={props.direct}
+          androidDownload={props.androidDownload}
           onClose={props.onClose}
           onOpenChannels={props.onOpenChannels}
         />
@@ -216,11 +240,27 @@ function ConnectView(props: {
     >
       <DirectPhoneConnectView
         inline={props.inline}
+        androidDownload={props.androidDownload}
         onClose={props.onClose}
         onOpenRemoteAccess={props.onOpenRemoteAccess}
         onOpenChannels={props.onOpenChannels}
       />
     </Show>
+  );
+}
+
+// The installer fold under a pairing code: a phone without the app scans the
+// download code first, then the pairing code beside it.
+function AndroidInstallerFold(props: { href: string }) {
+  return (
+    <Disclosure class="phone-connect__fallback" title={t("clientApps.android.apk")}>
+      <div class="phone-connect__fallback-body">
+        <QrCode value={props.href} label={t("clientApps.qr.android")} />
+        <Button variant="link" href={props.href} icon="download">
+          {t("clientApps.android.apk")}
+        </Button>
+      </div>
+    </Disclosure>
   );
 }
 
@@ -292,6 +332,7 @@ function ConnectViewFrame(props: {
 // endpoints and never shows the typed-code controls.
 function DirectPhoneConnectView(props: {
   inline?: boolean;
+  androidDownload: string | null;
   onClose: () => void;
   // The Desktop shell's way into Remote Access settings; absent in a browser,
   // on another computer's Space, or on an older shell.
@@ -473,6 +514,9 @@ function DirectPhoneConnectView(props: {
                   })}
                 </p>
               </div>
+              <Show when={props.androidDownload}>
+                {(href) => <AndroidInstallerFold href={href()} />}
+              </Show>
               <CopyableValue
                 value={current().code}
                 copyLabel={t("settings.account.phone.directCopy")}
@@ -517,6 +561,7 @@ function DirectPhoneConnectView(props: {
 function PhoneConnectView(props: {
   inline?: boolean;
   direct?: boolean;
+  androidDownload: string | null;
   onClose: () => void;
   onOpenChannels?: () => void;
 }) {
@@ -838,6 +883,16 @@ function PhoneConnectView(props: {
                 {manualEntry()}
               </div>
             </Disclosure>
+            {/* The browser scan stays the main path; the installer and the
+                Home Screen step stay folded under it. */}
+            <Show when={props.androidDownload}>
+              {(href) => (
+                <>
+                  <AndroidInstallerFold href={href()} />
+                  <p class="panel__note">{t("clientApps.other.iosHint")}</p>
+                </>
+              )}
+            </Show>
           </>
         )}
       </Show>

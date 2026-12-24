@@ -2673,6 +2673,21 @@ async fn space_bootstrap(
         .direct_invitations_enabled(&server.space_id)
         .await
         .unwrap_or(false);
+    // A Space page never calls the Control Plane's config endpoint, so the
+    // distribution plan rides along here. A refusal reads as "no native
+    // download", never as a stale or partial list.
+    let client_downloads = server
+        .authority
+        .client_downloads(&server.space_id)
+        .await
+        .ok()
+        .flatten();
+    let client_downloads_disabled = server
+        .authority
+        .client_downloads_disabled(&server.space_id)
+        .await
+        .ok()
+        .flatten();
     Ok(Json(neha_space_api::SpaceBootstrap {
         ux_mode,
         address_mode,
@@ -2691,6 +2706,8 @@ async fn space_bootstrap(
                 .public_pages_enabled(server.proxy.deployment()),
         ),
         document_preview: Some(neha_computer::document_preview_available()),
+        client_downloads,
+        client_downloads_disabled,
     }))
 }
 

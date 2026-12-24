@@ -59,6 +59,7 @@ JAVA_SOURCES = (
     "UpdateManifest.java",
     "UpdatePolicy.java",
     "UpdateState.java",
+    "UserAgentTag.java",
     "WebPushCrypto.java",
 )
 JAVA_TESTS = (
@@ -87,6 +88,7 @@ JAVA_TESTS = (
     "UpdateDialogSpecTest.java",
     "UpdateManifestTest.java",
     "UpdatePolicyTest.java",
+    "UserAgentTagTest.java",
     "WebPushCryptoTest.java",
 )
 JSON_CONFIGS = ("capacitor.config.json", "package.json")

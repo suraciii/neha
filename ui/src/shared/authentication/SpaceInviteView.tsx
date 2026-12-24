@@ -1,11 +1,22 @@
-import { createEffect, createSignal, onCleanup, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, onCleanup, onSettled, Show } from "solid-js";
 import {
   api,
   type DeploymentConfig,
   type HostAccount,
   type SpaceInvitationLookup,
 } from "@/shared/api";
+import {
+  appDownloadStateFrom,
+  GetAppsDialog,
+  getAppsEntry,
+  resolveAppGuide,
+} from "@/shared/client-apps";
 import { t } from "@/shared/i18n";
+import {
+  currentClientEnvironment,
+  detectMacArchitecture,
+  type MacArchitecture,
+} from "@/shared/lib/browser";
 import { browserLocation } from "@/shared/lib/navigation";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
@@ -86,6 +97,30 @@ export default function SpaceInviteView(props: SpaceInviteViewProps) {
   );
   // Which action is in flight, so only the button the person used reports it.
   const [pendingAction, setPendingAction] = createSignal<"desktop" | "browser" | null>(null);
+  // The reader who has no desktop app yet gets the same Get the app dialog the
+  // signed-in pages open. A signed-out page knows its Deployment only through
+  // the config the Control Plane answered, so that is every fact it hands on.
+  const [appsOpen, setAppsOpen] = createSignal(false);
+  const [macArchitecture, setMacArchitecture] = createSignal<MacArchitecture | null>(null);
+  const clientEnv = currentClientEnvironment();
+  const pageLocation = {
+    origin: window.location.origin,
+    protocol: window.location.protocol,
+    hostname: window.location.hostname,
+  };
+  const downloads = createMemo(() => appDownloadStateFrom(props.config));
+  const appGuide = createMemo(() =>
+    resolveAppGuide({
+      env: clientEnv,
+      deployment: props.config ?? { root_origin: window.location.origin },
+      downloads: downloads(),
+      location: pageLocation,
+    }),
+  );
+  const appEntry = createMemo(() => getAppsEntry(clientEnv, appGuide()));
+  onSettled(() => {
+    void detectMacArchitecture(clientEnv.userAgentData).then(setMacArchitecture);
+  });
   function readPreference(): string | null {
     try {
       return window.localStorage.getItem(PREFERENCE_KEY);
@@ -510,7 +545,20 @@ export default function SpaceInviteView(props: SpaceInviteViewProps) {
                       </Show>
                     </div>
                     <Show when={prefersDesktop()}>
-                      <p class="auth__hint">{t("auth.spaceInvite.desktopHint")}</p>
+                      <p class="auth__hint">
+                        {t("auth.spaceInvite.desktopHint")}
+                        <Show when={appEntry()}>
+                          {" "}
+                          <Button
+                            variant="link"
+                            type="button"
+                            disabled={pending()}
+                            onClick={() => setAppsOpen(true)}
+                          >
+                            {t("clientApps.title")}
+                          </Button>
+                        </Show>
+                      </p>
                     </Show>
                   </Show>
                 </form>
@@ -725,6 +773,16 @@ export default function SpaceInviteView(props: SpaceInviteViewProps) {
             </Show>
           </>
         )}
+      </Show>
+      <Show when={appsOpen()}>
+        <GetAppsDialog
+          deployment={props.config ?? { root_origin: window.location.origin }}
+          downloads={downloads()}
+          location={pageLocation}
+          env={clientEnv}
+          macArchitecture={macArchitecture()}
+          onClose={() => setAppsOpen(false)}
+        />
       </Show>
     </AuthShell>
   );

@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import type { DeploymentConfig } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import ConnectHintBanner from "./ConnectHintBanner";
 
@@ -23,8 +24,33 @@ const environment = vi.hoisted(() => ({
 
 vi.mock("@/shared/lib/browser", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/shared/lib/browser")>();
-  return { ...actual, currentPushEnvironment: () => environment.current };
+  return {
+    ...actual,
+    currentPushEnvironment: () => environment.current,
+    currentClientEnvironment: () =>
+      actual.clientEnvironmentFrom({
+        userAgent: environment.current.userAgent,
+        navigatorPlatform: environment.current.platform,
+        maxTouchPoints: environment.current.maxTouchPoints,
+        standalone: false,
+        desktopShell: false,
+      }),
+  };
 });
+
+// A Local Space with Direct access and an Android installer a phone can reach.
+const LOCAL_WITH_APK: DeploymentConfig = {
+  root_origin: "http://localhost:3000",
+  deployment_mode: "local",
+  address_mode: "single_origin",
+  external_origin: "https://home.example.test",
+  direct_access: true,
+} as DeploymentConfig;
+const APK = "https://home.example.test/downloads/Neha-2026.12.1-release.apk";
+const apkDownloads = {
+  downloads: { source: "hosted" as const, android_apk: APK },
+  disabled: false,
+};
 
 const IPHONE =
   "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1";
@@ -126,5 +152,64 @@ describe("the home-screen hint after a browser connect", () => {
     const view = renderBanner(onDismiss);
     flush(() => fireEvent.click(view.getByRole("button", { name: "Dismiss" })));
     expect(onDismiss).toHaveBeenCalledOnce();
+  });
+});
+
+describe("the hint's installer and step links", () => {
+  it("adds the Android installer the Deployment serves to the end of the hint", () => {
+    setEnvironment(ANDROID, "Linux armv8l", 5);
+    const view = render(() => (
+      <ConnectHintBanner
+        deployment={LOCAL_WITH_APK}
+        downloads={apkDownloads}
+        onDismiss={() => {}}
+      />
+    ));
+
+    const link = view.getByRole("link", { name: "Download the Android app" });
+    expect(link.getAttribute("href")).toBe(APK);
+    // An installer is a plain link, and it closes the sentence it hangs from.
+    expect(link.getAttribute("target")).toBeNull();
+    expect(link.closest(".connect-hint__hint")).toBeTruthy();
+    // The Android banner names the browser menu; it opens no dialog.
+    expect(view.queryByRole("button", { name: "Add to Home Screen" })).toBeNull();
+  });
+
+  it("keeps the hint to its words once downloads are off, or when the page knows no Deployment", () => {
+    setEnvironment(ANDROID, "Linux armv8l", 5);
+    const off = render(() => (
+      <ConnectHintBanner
+        deployment={LOCAL_WITH_APK}
+        downloads={{ downloads: apkDownloads.downloads, disabled: true }}
+        onDismiss={() => {}}
+      />
+    ));
+    expect(off.queryByRole("link", { name: "Download the Android app" })).toBeNull();
+    cleanup();
+
+    const bare = renderBanner();
+    expect(bare.queryByRole("link", { name: "Download the Android app" })).toBeNull();
+    expect(bare.queryByRole("button", { name: "Add to Home Screen" })).toBeNull();
+  });
+
+  it("opens the Home Screen steps on an iPhone once the page knows its Deployment", () => {
+    setEnvironment(IPHONE, "iPhone", 5);
+    const view = render(() => (
+      <ConnectHintBanner
+        deployment={LOCAL_WITH_APK}
+        downloads={apkDownloads}
+        onDismiss={() => {}}
+      />
+    ));
+
+    const steps = view.getByRole("button", { name: "Add to Home Screen" });
+    expect(view.baseElement.querySelector('[role="dialog"]')).toBeNull();
+    flush(() => fireEvent.click(steps));
+    const dialog = view.baseElement.querySelector('[role="dialog"]');
+    expect(dialog?.textContent).toContain("Tap the Share button at the bottom of the browser.");
+    const close = document.body.querySelector<HTMLButtonElement>(".dialog__close");
+    if (!close) throw new Error("no dialog close");
+    flush(() => fireEvent.click(close));
+    expect(view.baseElement.querySelector('[role="dialog"]')).toBeNull();
   });
 });

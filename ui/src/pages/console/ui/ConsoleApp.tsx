@@ -1,4 +1,4 @@
-import { createEffect, createSignal, For, onSettled, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import type { AdmissionSettings, HostAccount, RegistrationMode } from "@/shared/api";
 import {
   fragmentToken,
@@ -8,8 +8,19 @@ import {
   SetupView,
   SpaceInviteView,
 } from "@/shared/authentication";
+import {
+  type AppGuide,
+  appDownloadStateFrom,
+  GetAppsDialog,
+  getAppsEntry,
+  resolveAppGuide,
+} from "@/shared/client-apps";
 import { t } from "@/shared/i18n";
-import { clearPwaShellCache } from "@/shared/lib/browser";
+import {
+  clearPwaShellCache,
+  currentClientEnvironment,
+  detectMacArchitecture,
+} from "@/shared/lib/browser";
 import { messageFor } from "@/shared/lib/errors";
 import { closeShortcutLayer, watchSystemTheme } from "@/shared/lib/interaction";
 import { browserLocation } from "@/shared/lib/navigation";
@@ -18,6 +29,7 @@ import Banner from "@/shared/ui/Banner";
 import Brand from "@/shared/ui/Brand";
 import Button from "@/shared/ui/Button";
 import Icon from "@/shared/ui/Icon";
+import IconButton from "@/shared/ui/IconButton";
 import LocaleSwitch from "@/shared/ui/LocaleSwitch";
 import PageHeader from "@/shared/ui/PageHeader";
 import { LoadingState } from "@/shared/ui/Spinner";
@@ -122,6 +134,36 @@ export default function ConsoleApp() {
   const [emailCodeSent, setEmailCodeSent] = createSignal(false);
   const [emailCodeBusy, setEmailCodeBusy] = createSignal<"request" | "verify" | null>(null);
   const [emailVerificationError, setEmailVerificationError] = createSignal<string | null>(null);
+  // The one "Get the app / Add to Home Screen" dialog the bar opens. It is a
+  // pure function of the browser, the page's own address, and the Deployment's
+  // download plan, so it is resolved before it is drawn.
+  const [appsOpen, setAppsOpen] = createSignal(false);
+  const [macArchitecture, setMacArchitecture] = createSignal<"arm64" | "x64" | null>(null);
+  const clientEnv = currentClientEnvironment();
+  const pageLocation = {
+    origin: window.location.origin,
+    protocol: window.location.protocol,
+    hostname: window.location.hostname,
+  };
+  const appDownloads = createMemo(() => appDownloadStateFrom(config()));
+  const appGuide = createMemo<AppGuide | null>(() => {
+    const known = config();
+    return known === null
+      ? null
+      : resolveAppGuide({
+          env: clientEnv,
+          deployment: known,
+          downloads: appDownloads(),
+          location: pageLocation,
+        });
+  });
+  const appEntry = createMemo(() => {
+    const guide = appGuide();
+    return guide === null ? null : getAppsEntry(clientEnv, guide);
+  });
+  onSettled(() => {
+    void detectMacArchitecture(clientEnv.userAgentData).then(setMacArchitecture);
+  });
   const account = () => config()?.account ?? null;
   // A browser sent to the root to sign in for one Space names it in `?space=`.
   // The provider round trip must come back to this same entry, or the callback
@@ -1283,6 +1325,15 @@ export default function ConsoleApp() {
                   </Button>
                 )}
               </Show>
+              <Show when={appEntry()}>
+                {(entry) => (
+                  <IconButton
+                    icon={entry().icon}
+                    label={t(entry().label)}
+                    onClick={() => setAppsOpen(true)}
+                  />
+                )}
+              </Show>
               <Show when={account()}>
                 {(known) => (
                   <>
@@ -1627,6 +1678,18 @@ export default function ConsoleApp() {
             restoreFocus={spaceActionRefs.leaveTrigger}
             onClose={() => setLeavingSpace(null)}
             onLeft={spaceLeft}
+          />
+        )}
+      </Show>
+      <Show when={appsOpen() ? config() : null}>
+        {(known) => (
+          <GetAppsDialog
+            deployment={known()}
+            downloads={appDownloads()}
+            location={pageLocation}
+            env={clientEnv}
+            macArchitecture={macArchitecture()}
+            onClose={() => setAppsOpen(false)}
           />
         )}
       </Show>

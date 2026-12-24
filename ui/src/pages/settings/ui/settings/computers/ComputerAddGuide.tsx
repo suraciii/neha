@@ -2,14 +2,20 @@
 // install and sign-in help for a browser, the real pairing action when the
 // desktop shell can pair this machine, and the other ways to add a Computer.
 // The section owns navigation and focus; this view offers the next step.
-import { Show } from "solid-js";
+import { createMemo, createSignal, onSettled, Show } from "solid-js";
+import { appDownloadStateFrom, desktopOpenHref, GetAppsDialog } from "@/shared/client-apps";
 import { t } from "@/shared/i18n";
+import {
+  currentClientEnvironment,
+  detectMacArchitecture,
+  type MacArchitecture,
+} from "@/shared/lib/browser";
 import Button from "@/shared/ui/Button";
 import CopyableValue from "@/shared/ui/CopyableValue";
 import Disclosure from "@/shared/ui/Disclosure";
 import Icon from "@/shared/ui/Icon";
 import ComputerArrival from "./ComputerArrival";
-import { DESKTOP_RELEASES_URL, remoteSpaceOrigin } from "./presentation";
+import { desktopInstallOffer, downloadLabel, remoteSpaceOrigin } from "./presentation";
 import ThisComputerSetup from "./ThisComputerSetup";
 import type { ComputersViewContext } from "./types";
 import "./ComputerAddGuide.css";
@@ -125,6 +131,28 @@ export default function ComputerAddGuide(props: { ctx: ComputersViewContext }) {
   const sectionProps = ctx.props;
   const spaceName = ctx.model.currentSpaceName;
   const origin = () => remoteSpaceOrigin(sectionProps.externalOrigin);
+  // The installer this browser downloads comes from the Deployment's own
+  // download plan, so a Hosted mirror or an Operator's off switch is honoured
+  // here the same way the Get the app dialog honours it.
+  const clientEnv = currentClientEnvironment();
+  const [macArchitecture, setMacArchitecture] = createSignal<MacArchitecture | null>(null);
+  onSettled(() => {
+    void detectMacArchitecture(clientEnv.userAgentData).then(setMacArchitecture);
+  });
+  const pageLocation = {
+    origin: window.location.origin,
+    protocol: window.location.protocol,
+    hostname: window.location.hostname,
+  };
+  const downloads = () => appDownloadStateFrom(sectionProps.deployment);
+  const offer = createMemo(() =>
+    desktopInstallOffer({
+      env: clientEnv,
+      downloads: downloads(),
+      macArchitecture: macArchitecture(),
+    }),
+  );
+  const [appsOpen, setAppsOpen] = createSignal(false);
   return (
     <section class="computer-guide" aria-labelledby="computer-guide-title">
       <ComputerArrival ctx={ctx} />
@@ -168,17 +196,82 @@ export default function ComputerAddGuide(props: { ctx: ComputersViewContext }) {
             class="computer-guide__install"
             title={t("settings.computers.add.guide.install")}
           >
-            <Button
-              variant="link"
-              class="computer-guide__download"
-              href={DESKTOP_RELEASES_URL}
-              target="_blank"
-              rel="noopener noreferrer"
-              icon="download"
-              iconEnd="arrow-up-right"
+            <Show
+              when={offer().package}
+              keyed
+              fallback={
+                // No package for this browser: the releases page, when the
+                // Deployment names one. Downloads off leaves no link at all.
+                <Show when={offer().releases}>
+                  {(href) => (
+                    <Button
+                      variant="link"
+                      class="computer-guide__download"
+                      href={href()}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      icon="download"
+                      iconEnd="arrow-up-right"
+                    >
+                      {t("settings.computers.add.thisComputer.download")}
+                    </Button>
+                  )}
+                </Show>
+              }
             >
-              {t("settings.computers.add.thisComputer.download")}
-            </Button>
+              {(pkg) => (
+                <>
+                  <Button
+                    variant="primary"
+                    class="computer-guide__download"
+                    href={pkg.primary.href}
+                    icon="download"
+                  >
+                    {t(downloadLabel(pkg.primary))}
+                  </Button>
+                  <Show when={pkg.secondary} keyed>
+                    {(secondary) => (
+                      <Button
+                        variant="link"
+                        class="computer-guide__download"
+                        href={secondary.href}
+                        icon="download"
+                      >
+                        {t(downloadLabel(secondary))}
+                      </Button>
+                    )}
+                  </Show>
+                  {/* Once the app is installed it opens this Space itself;
+                      where it cannot reach this page, the other devices are
+                      the remaining ways in. */}
+                  <Show
+                    when={origin()}
+                    fallback={
+                      <Show when={sectionProps.deployment}>
+                        <Button
+                          variant="quiet"
+                          class="computer-guide__download"
+                          onClick={() => setAppsOpen(true)}
+                        >
+                          {t("clientApps.other.title")}
+                        </Button>
+                      </Show>
+                    }
+                  >
+                    {(address) => (
+                      <Button
+                        variant="quiet"
+                        class="computer-guide__download"
+                        href={desktopOpenHref(address())}
+                        icon="download"
+                      >
+                        {t("clientApps.desktop.openInstalled")}
+                      </Button>
+                    )}
+                  </Show>
+                </>
+              )}
+            </Show>
             <p class="computer-guide__hint">
               {origin() === null
                 ? t(
@@ -262,6 +355,18 @@ export default function ComputerAddGuide(props: { ctx: ComputersViewContext }) {
           </button>
         </Show>
       </div>
+      <Show when={appsOpen() ? sectionProps.deployment : null}>
+        {(deployment) => (
+          <GetAppsDialog
+            deployment={deployment()}
+            downloads={downloads()}
+            location={pageLocation}
+            env={clientEnv}
+            macArchitecture={macArchitecture()}
+            onClose={() => setAppsOpen(false)}
+          />
+        )}
+      </Show>
     </section>
   );
 }

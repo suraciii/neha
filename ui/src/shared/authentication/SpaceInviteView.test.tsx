@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DeploymentConfig } from "@/shared/api";
@@ -592,6 +592,62 @@ describe("Space invitation external sign-in", () => {
     );
     expect(window.localStorage.getItem("neha.invitation.preferred")).toBe("desktop");
     expect(assign).not.toHaveBeenCalledWith("http://localhost:3000/__auth?code=handoff");
+  });
+
+  it("offers the Get the app dialog beside the desktop hint, and nothing once downloads are off", async () => {
+    window.localStorage.clear();
+    const signedIn = {
+      id: "a1",
+      email: "ada@example.test",
+      username: null,
+      email_verified: true,
+      display_name: "Ada",
+      is_operator: false,
+      space_quota: 1,
+      status: "active",
+      created_at: 0,
+    };
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(answer(lookup));
+    const view = render(() => (
+      <SpaceInviteView
+        config={{
+          ...config,
+          account: signedIn,
+          client_downloads: {
+            source: "hosted",
+            releases_url: "https://neha.test/downloads/releases",
+            macos_arm64: "https://neha.test/downloads/Neha-2026.12.1-mac-arm64.dmg",
+          },
+        }}
+        token="space-secret"
+      />
+    ));
+
+    await view.findByRole("button", { name: "Open in Neha Desktop" });
+    // The link closes the sentence that names the desktop app, not the handoff.
+    const hint = view.getByText(/Needs the Neha desktop app/);
+    const link = within(hint).getByRole("button", { name: "Get the app" });
+    expect(view.baseElement.querySelector('[role="dialog"]')).toBeNull();
+    flush(() => fireEvent.click(link));
+    await waitFor(() => expect(view.baseElement.querySelector('[role="dialog"]')).toBeTruthy());
+    expect(
+      view.baseElement.querySelector(
+        '[role="dialog"] a[href="https://neha.test/downloads/Neha-2026.12.1-mac-arm64.dmg"]',
+      ),
+    ).toBeTruthy();
+    expect(assign).not.toHaveBeenCalled();
+    cleanup();
+
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(answer(lookup));
+    const off = render(() => (
+      <SpaceInviteView
+        config={{ ...config, account: signedIn, client_downloads_disabled: true }}
+        token="space-secret"
+      />
+    ));
+    await off.findByRole("button", { name: "Open in Neha Desktop" });
+    expect(off.getByText(/Needs the Neha desktop app/)).toBeTruthy();
+    expect(off.queryByRole("button", { name: "Get the app" })).toBeNull();
   });
 
   it("remembers continuing in the browser and offers it first next time", async () => {

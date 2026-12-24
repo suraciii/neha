@@ -21,6 +21,8 @@ Neha 既可以在你的个人电脑上本地运行，也可以自托管部署到
 
 ## 发布通道
 
+浏览器客户端也会提供安装包：在 Space 的账号菜单中打开「获取应用」，或在 iPhone 上选择「添加到主屏幕」，即可安装桌面应用、Android 应用或浏览器应用本身。自托管的部署也可以直接分发自己的副本，相关设置见英文版 [Serve a Space on a domain](../deploying.md#client-app-downloads)。
+
 [GitHub Releases](https://github.com/suraciii/neha/releases) 提供两个发布通道：
 
 - **Stable**（`YYYY.M.N`，如 `2026.12.0`）：稳定版，容器镜像标签为 `:latest`。

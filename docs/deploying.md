@@ -206,6 +206,24 @@ The Space's own build has no official or operator signature. It is refused unles
 
 Computer update requests authenticate with the Computer's bearer token or an owner's Space Session. The Space refuses a Desktop update when the verified release has no usable feed and installer. Desktop downloads use a short-lived HMAC ticket derived from the Space's secret and bound to the expected package SHA-256; Electron never receives the Computer bearer token. The shell sends the ticket only in the `Authorization` header and never logs it. The ticket is a 15-minute capability bound to the update request and an exact filename-to-SHA-256-and-size allowlist. It can be replayed within that window and is not consumed by one download. A Space-feed package is offered for installation only after its SHA-256 passes. If a request reaches the Desktop shell without both bindings, it uses its ordinary official update feed.
 
+### Client app downloads
+
+The Deployment tells the browser client which desktop and Android installers it offers. By default a released build links the exact official release for its own version, and a development build links only the releases page. A Deployment that serves users who cannot reach GitHub can host the installers itself.
+
+| Variable | Value | What it controls |
+| --- | --- | --- |
+| `NEHA_CLIENT_DOWNLOADS_DIR` | Directory path | Serves the installers from this directory on the Deployment's own origin, under `/downloads/`. Only the files present are offered, so an air-gapped Deployment never links GitHub. Standalone and Local only. |
+| `NEHA_CLIENT_DOWNLOADS_BASE_URL` | HTTPS base URL | Points at a mirror or CDN base URL instead. The Deployment appends each version-stamped filename. Works on Cluster deployments, which own no local volume. |
+| `NEHA_CLIENT_DOWNLOADS_VERSION` | CalVer version | The version a mirror serves. Defaults to the running build's version; required on a source build, which has no published release. |
+| `NEHA_CLIENT_DOWNLOADS_PLATFORMS` | Comma-separated slots | Limits a mirror to `macos-arm64`, `macos-x64`, `windows-x64`, and/or `android`. The default offers every slot. |
+| `NEHA_CLIENT_DOWNLOADS_MODE` | Exactly `off` | Hides every native installer and every external release link. The browser client still explains how to install the web app. Remove the directory or base URL first: this beside either of them refuses startup, so a switch flipped back off never leaves a stale path configured. |
+
+The directory form needs the exact version-stamped filenames the release pipeline publishes: `Neha-{version}-mac-arm64.dmg`, `Neha-{version}-mac-x64.dmg`, `Neha-Setup-{version}.exe`, and `Neha-{version}-release.apk`. A file dropped in later is picked up within half a minute without a restart. Symlinks, directories, and any other name are ignored, so a path outside the directory is never reachable.
+
+Downloads are public: a phone that scans an install QR code carries no Session, and the browser client's "install, then sign in" flow depends on that. Each file is served with an immutable cache header, an entity tag, and byte-range support so an interrupted download resumes. The Android short link `/downloads/android` redirects to the newest package the Deployment holds, so a printed QR code survives a release.
+
+Startup refuses a directory and a base URL together, a directory on a Cluster deployment, a directory that does not exist, a base URL that is not HTTPS without userinfo, query, or fragment, an unknown platform name, and an unknown mode. It never falls back from one source to another, so an air-gapped Deployment cannot leak an external link.
+
 ## Work limits
 
 `$NEHA_HOME/spaces/<space_id>/config.toml` configures one Space's work limits in its `[limits]` section. All keys are optional, and an absent file or section uses the defaults.

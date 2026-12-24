@@ -82,6 +82,56 @@ impl DualFixture {
         }
     }
 
+    /// Starts the same Dual-Origin Local deployment, distributing installers.
+    async fn start_with_downloads(downloads: neha_host::client_downloads::ClientDownloads) -> Self {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let ui = directory.path().join("ui");
+        std::fs::create_dir_all(ui.join("assets")).expect("the client assets directory");
+        std::fs::write(ui.join("index.html"), "<!doctype html><title>Neha</title>")
+            .expect("the client entry point");
+        std::fs::write(ui.join("assets/app.js"), "console.log('neha')").expect("a client asset");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a listener");
+        let address = listener.local_addr().expect("an address");
+        let base = format!("http://{address}");
+        let domain = crate::local_domain(directory.path());
+        let local_authority = format!("{domain}:{}", address.port());
+        let local_origin = format!("http://{local_authority}");
+        let running = Hosting::start_for_test_with_client_downloads(
+            Config {
+                root: directory.path().to_path_buf(),
+                storage: Storage::Local,
+                domain: domain.clone(),
+                origin: local_origin.clone(),
+                external_origin: Some(EXTERNAL.to_owned()),
+                ui: Some(ui),
+                multi_space: false,
+                worker_config: None,
+                mailer: None,
+            },
+            listener,
+            neha_space::config::DeploymentMode::Local,
+            downloads,
+        )
+        .await
+        .expect("the Local deployment starts with an external origin");
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .tls_certs_only(std::iter::empty())
+            .build()
+            .expect("a client");
+        Self {
+            _running: running,
+            base,
+            domain,
+            local_authority,
+            local_origin,
+            client,
+            _directory: directory,
+        }
+    }
+
     /// Sends one request on the Local loopback origin.
     async fn local(
         &self,
@@ -707,6 +757,55 @@ async fn a_cross_site_origin_is_refused_on_either_origin() {
     assert_eq!(crossed.status(), StatusCode::FORBIDDEN);
 }
 
+/// A Dual-Origin Local deployment that distributes installers must hand every
+/// page an origin a reader can actually reach: the loopback listener reaches
+/// only this machine, so both the Control Plane's answer and a Space page's
+/// bootstrap name the external HTTPS origin.
+#[tokio::test]
+async fn a_dual_origin_deployment_hands_out_reachable_download_links() {
+    let installers = tempfile::tempdir().expect("an installers directory");
+    std::fs::write(installers.path().join("Neha-2026.12.1-release.apk"), b"apk").expect("an asset");
+    let downloads = neha_host::client_downloads::ClientDownloads::from_plan(
+        neha::client_downloads::ClientDownloadsPlan::Hosted {
+            dir: installers.path().to_path_buf(),
+        },
+    );
+    let fixture = DualFixture::start_with_downloads(downloads).await;
+    // The bootstrap answers only once the deployment has an Account, as the
+    // Control Plane's own config test does.
+    let _cookie = fixture.set_up().await;
+
+    // The Control Plane already resolves the request's own origin.
+    let external_config = fixture
+        .external(reqwest::Method::GET, "/api/host/config", None, None)
+        .await;
+    assert_eq!(external_config.status(), StatusCode::OK);
+    let external_config: Value = external_config.json().await.expect("the config");
+    assert_eq!(
+        external_config["client_downloads"]["android_apk"],
+        format!("{EXTERNAL}/downloads/Neha-2026.12.1-release.apk"),
+        "a reader on the external origin is handed that origin"
+    );
+
+    // A Space page reads only its bootstrap, so that answer must agree.
+    let bootstrap = fixture
+        .external(reqwest::Method::GET, "/api/space/bootstrap", None, None)
+        .await;
+    assert_eq!(bootstrap.status(), StatusCode::OK);
+    let bootstrap: Value = bootstrap.json().await.expect("the bootstrap");
+    assert_eq!(
+        bootstrap["client_downloads"]["android_apk"],
+        format!("{EXTERNAL}/downloads/Neha-2026.12.1-release.apk"),
+        "a Space page never names this machine's loopback listener"
+    );
+    assert!(
+        !bootstrap["client_downloads"]
+            .to_string()
+            .contains("127.0.0.1"),
+        "no download link may point at the loopback listener: {bootstrap}"
+    );
+}
+
 #[tokio::test]
 async fn config_reports_the_external_origin_and_deployment_mode() {
     let fixture = DualFixture::start().await;
@@ -774,6 +873,12 @@ async fn config_reports_the_external_origin_and_deployment_mode() {
             "direct_invitations": false,
             "public_pages_enabled": false,
             "document_preview": neha_computer::document_preview_available(),
+            // A test deployment resolves the same default a development build
+            // does: the official releases page, with no version-specific link.
+            "client_downloads": {
+                "source": "official",
+                "releases_url": neha::client_downloads::RELEASES_PAGE_URL,
+            },
             "root_origin": fixture.local_origin,
         })
     );
@@ -804,6 +909,12 @@ async fn config_reports_the_external_origin_and_deployment_mode() {
             "direct_invitations": false,
             "public_pages_enabled": false,
             "document_preview": neha_computer::document_preview_available(),
+            // A test deployment resolves the same default a development build
+            // does: the official releases page, with no version-specific link.
+            "client_downloads": {
+                "source": "official",
+                "releases_url": neha::client_downloads::RELEASES_PAGE_URL,
+            },
             "root_origin": EXTERNAL,
         })
     );

@@ -11,6 +11,7 @@ import type {
   ComputerSshProbe,
   ComputerSshUpdate,
   ComputerUpdatePolicy,
+  DeploymentConfig,
   LocalExecutionPolicy,
   ScreenGeometry,
   SshProbeResult,
@@ -92,6 +93,9 @@ export interface ComputersSectionProps extends SectionProps {
   spaceName?: string | null;
   /** The Local Space's advertised HTTPS address, even on a loopback page. */
   externalOrigin?: string;
+  /** The Deployment this page resolved, which names the installers the add and
+   * pair pages link to. Absent keeps the releases page an older server left. */
+  deployment?: DeploymentConfig | null;
   computers: Computer[];
   bots: Bot[];
   /** The signed-in Account, which owns the Local Computers it paired. */

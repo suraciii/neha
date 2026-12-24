@@ -7,6 +7,7 @@ import type {
   Computer,
   ComputerMcpServerConfig,
   ComputerSshProbe,
+  DeploymentConfig,
   LocalExecutionPolicy,
   ScreenGeometry,
   SshProbeResult,
@@ -21,6 +22,28 @@ import { requestComputerAdd, requestComputerDetail } from "../../model/route";
 import type { DesktopCapability } from "../../model/store";
 import ComputersSection from "./ComputersSection";
 import { createComputersSectionState } from "./sectionState";
+
+// The Add Computer page reads the browser's platform to pick the installer it
+// offers; a test names the browser by its user agent and keeps every other
+// browser answer live.
+const client = vi.hoisted(() => ({ userAgent: "" }));
+vi.mock("@/shared/lib/browser", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/shared/lib/browser")>();
+  return {
+    ...actual,
+    currentClientEnvironment: () =>
+      actual.clientEnvironmentFrom({
+        userAgent: client.userAgent || navigator.userAgent,
+        navigatorPlatform: /Macintosh/.test(client.userAgent) ? "MacIntel" : navigator.platform,
+        maxTouchPoints: navigator.maxTouchPoints ?? 0,
+        standalone: actual.isStandalone(),
+        desktopShell: actual.isDesktopShell(),
+      }),
+  };
+});
+
+const MAC_SAFARI =
+  "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Safari/605.1.15";
 
 type Props = ComponentProps<typeof ComputersSection>;
 type Command = "onRevoke" | "onReset" | "onDelete" | "onStop";
@@ -141,6 +164,30 @@ function defaults(overrides: Partial<Props> = {}): Props {
     onSshUpgradeStatus: async () => null,
     onNote: () => {},
     ...overrides,
+  };
+}
+
+// The Deployment answer the Add and pair pages read their download plan from.
+function deploymentWith(
+  plan: Pick<DeploymentConfig, "client_downloads" | "client_downloads_disabled">,
+): DeploymentConfig {
+  return {
+    initialized: true,
+    ux_mode: "single",
+    address_mode: "single_origin",
+    require_email: true,
+    email_delivery: false,
+    email_otp_enabled: false,
+    registration_mode: "invite_only",
+    default_space_quota: 0,
+    passkey_enabled: false,
+    default_space_id: "s1",
+    root_origin: location.origin,
+    domain: "example.test",
+    password_login: true,
+    external_providers: [],
+    account: null,
+    ...plan,
   };
 }
 
@@ -1448,6 +1495,107 @@ describe("ComputersSection confirmations", () => {
     });
     expect(second.container.querySelector(".computers-add")).toBeNull();
     expect(second.container.querySelector(".computers-detail")).toBeNull();
+  });
+
+  it("links the install fold and the command line to the Deployment's own releases page", () => {
+    const releases = "https://neha.test/downloads/releases";
+    const view = renderSection({
+      externalOrigin: "https://home.example.test",
+      deployment: deploymentWith({
+        client_downloads: { source: "hosted", releases_url: releases },
+      }),
+    });
+    openAdd(view);
+    press(view.getByText("Install and sign in"));
+    const download = view.getByRole("link", { name: /Download Neha for desktop/ });
+    expect(download.getAttribute("href")).toBe(releases);
+    // The releases page is HTML, so it opens beside Settings.
+    expect(download.getAttribute("target")).toBe("_blank");
+    expect(view.baseElement.querySelector('a[href*="github.com"]')).toBeNull();
+
+    press(view.getByRole("button", { name: "Pair via command line" }));
+    const cli = view.getByRole("link", { name: "Download Neha CLI" });
+    expect(cli.getAttribute("href")).toBe(releases);
+  });
+
+  it("leaves no download link at all once the Operator turned downloads off", () => {
+    const view = renderSection({
+      externalOrigin: "https://home.example.test",
+      deployment: deploymentWith({ client_downloads_disabled: true }),
+    });
+    openAdd(view);
+    press(view.getByText("Install and sign in"));
+    expect(view.queryByRole("link", { name: /Download Neha for desktop/ })).toBeNull();
+    expect(view.baseElement.querySelector('a[href*="github.com"]')).toBeNull();
+    // The Space address is still the way in for an app that is already installed.
+    expect(view.getByRole("button", { name: "Copy Space address" })).toBeTruthy();
+
+    press(view.getByRole("button", { name: "Pair via command line" }));
+    expect(view.getByText("neha computer pair --space https://home.example.test")).toBeTruthy();
+    expect(view.queryByRole("link", { name: "Download Neha CLI" })).toBeNull();
+    expect(view.baseElement.querySelector('a[href*="github.com"]')).toBeNull();
+  });
+
+  it("offers a Mac the Deployment's installer and the way back into this Space", () => {
+    client.userAgent = MAC_SAFARI;
+    try {
+      const view = renderSection({
+        externalOrigin: "https://home.example.test",
+        deployment: deploymentWith({
+          client_downloads: {
+            source: "hosted",
+            releases_url: "https://neha.test/downloads/releases",
+            macos_arm64: "https://neha.test/downloads/Neha-2026.12.1-mac-arm64.dmg",
+            macos_x64: "https://neha.test/downloads/Neha-2026.12.1-mac-x64.dmg",
+          },
+        }),
+      });
+      openAdd(view);
+      press(view.getByText("Install and sign in"));
+      const silicon = view.getByRole("link", { name: "Apple Silicon version" });
+      expect(silicon.getAttribute("href")).toBe(
+        "https://neha.test/downloads/Neha-2026.12.1-mac-arm64.dmg",
+      );
+      // An installer is a plain link: no second, empty tab is left behind.
+      expect(silicon.getAttribute("target")).toBeNull();
+      expect(view.getByRole("link", { name: "Intel Mac version" }).getAttribute("href")).toBe(
+        "https://neha.test/downloads/Neha-2026.12.1-mac-x64.dmg",
+      );
+      const open = view.getByRole("link", { name: "Open in the desktop app" });
+      expect(open.getAttribute("href")).toBe("neha://open?origin=https%3A%2F%2Fhome.example.test");
+      expect(view.queryByText("Download Neha for desktop")).toBeNull();
+    } finally {
+      client.userAgent = "";
+    }
+  });
+
+  it("sends a reader the Deployment cannot hand over to the other devices instead", async () => {
+    client.userAgent = MAC_SAFARI;
+    try {
+      const view = renderSection({
+        deployment: deploymentWith({
+          client_downloads: {
+            source: "hosted",
+            macos_arm64: "https://neha.test/downloads/Neha-2026.12.1-mac-arm64.dmg",
+          },
+        }),
+      });
+      openAdd(view);
+      press(view.getByText("Install and sign in"));
+      expect(view.getByRole("link", { name: "Apple Silicon version" })).toBeTruthy();
+      // A loopback page is no address for the desktop app, so the fold offers
+      // the other devices the Deployment serves instead.
+      expect(view.queryByRole("link", { name: "Open in the desktop app" })).toBeNull();
+      press(view.getByRole("button", { name: "Other devices" }));
+      await waitFor(() => expect(view.baseElement.querySelector('[role="dialog"]')).toBeTruthy());
+      const dialog = view.baseElement.querySelector('[role="dialog"]');
+      expect(
+        dialog?.querySelector('a[href="https://neha.test/downloads/Neha-2026.12.1-mac-arm64.dmg"]'),
+      ).toBeTruthy();
+      expect(dialog?.textContent).toContain("Preview");
+    } finally {
+      client.userAgent = "";
+    }
   });
 
   it("starts with a short code and makes the Linux service opt-in", async () => {

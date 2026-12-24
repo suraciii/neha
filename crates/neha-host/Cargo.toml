@@ -24,6 +24,7 @@ bytes.workspace = true
 data-encoding.workspace = true
 futures-util.workspace = true
 hmac.workspace = true
+libc.workspace = true
 jsonwebtoken = { version = "12", default-features = false, features = ["aws_lc_rs"] }
 # Native SMTP delivery next to the HTTP JSON gateway. The defaults would pull
 # native-tls and the hostname crate; rustls matches the rest of the workspace.
@@ -53,6 +54,8 @@ sqlx = { workspace = true, features = ["runtime-tokio", "sqlite"] }
 subtle.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "net", "process", "rt", "sync", "time"] }
+tokio-util = { workspace = true, features = ["io"] }
+url.workspace = true
 tracing.workspace = true
 webauthn-rs = { version = "0.6.2", default-features = false, features = ["danger-allow-state-serialisation"] }
 

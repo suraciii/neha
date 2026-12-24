@@ -5,6 +5,11 @@
 // own Session, saves the Space, and opens it. The code is a short-lived bearer
 // credential; the invitation token itself never rides in the link, and the
 // person confirms the deployment before the shell spends the code.
+//
+// A web page also hands over the address it is showing with
+// `neha://open?origin=…`. A saved Space opens at once; a Subdomain
+// deployment's root opens its bridge-less Console and is never saved as a
+// Space; any other Space is added only after the person confirms.
 
 const { messages: desktopMessages } = require("./i18n");
 
@@ -12,7 +17,14 @@ const { messages: desktopMessages } = require("./i18n");
 const CODE = /^[A-Za-z0-9_-]{43}$/;
 const REDEEM_TIMEOUT_MS = 10_000;
 
+/**
+ * One link the OS handed over.
+ * @typedef {{ kind: "join", code: string, origin: string } | { kind: "open", origin: string }} DesktopLink
+ */
+
 /** @typedef {import("./shell-context").ShellContext} ShellContext */
+
+/** @typedef {{ title: string, message: string, detail: string }} DialogText */
 
 /**
  * @param {import("./shell-context").ShellDeps} deps
@@ -28,8 +40,9 @@ module.exports = function createDesktopLink({ ctx, electron, lib }) {
   const queue = [];
 
   /**
-   * The code and deployment origin a `neha://join` link names, or null.
+   * The join or open link `value` names, or null.
    * @param {unknown} value
+   * @returns {DesktopLink | null}
    */
   function parse(value) {
     let link;
@@ -39,7 +52,21 @@ module.exports = function createDesktopLink({ ctx, electron, lib }) {
       return null;
     }
     const expectedProtocol = `${ctx.DEEP_LINK_SCHEME ?? "neha"}:`;
-    if (link.protocol !== expectedProtocol || link.hostname !== "join") return null;
+    if (link.protocol !== expectedProtocol) return null;
+    if (link.hostname === "open") {
+      // An unencoded fragment belongs to the outer link, not the origin
+      // parameter. Refuse it here rather than silently opening a different
+      // address than the one the link text appears to name.
+      if (link.pathname !== "" && link.pathname !== "/") return null;
+      if (link.username !== "" || link.password !== "" || link.href.includes("#")) {
+        return null;
+      }
+      const origin = openOrigin(link.searchParams.get("origin"));
+      return origin === null ? null : { kind: "open", origin };
+    }
+    if (link.hostname !== "join") return null;
+    // The invitation parser keeps the rules it always had: a bare `join` host
+    // with no path and no credentials.
     if (link.pathname !== "" && link.pathname !== "/") return null;
     if (link.username !== "" || link.password !== "") return null;
     const code = link.searchParams.get("code") ?? "";
@@ -54,16 +81,40 @@ module.exports = function createDesktopLink({ ctx, electron, lib }) {
       return null;
     }
     if (target.origin !== origin.replace(/\/+$/, "")) return null;
-    return { code, origin: target.origin };
+    return { kind: "join", code, origin: target.origin };
   }
 
   /**
-   * Asks the person before a link spends its code.
-   * @param {string} origin
+   * The bare origin an open link names, or null.
+   *
+   * The same address policy every other Space address passes: HTTPS or
+   * loopback HTTP, never credentials. A deployment is addressed by its origin
+   * alone, so a path, query, or fragment is refused rather than dropped.
+   * @param {string | null} value
+   * @returns {string | null}
    */
-  async function confirmLink(origin) {
+  function openOrigin(value) {
+    if (value === null || value === "") return null;
+    // URL.search and URL.hash are empty strings for a bare `?` or `#` too.
+    // Those delimiters still mean the input was not a bare origin.
+    if (value.includes("?") || value.includes("#")) return null;
+    let target;
+    try {
+      target = new URL(selection.normalizeRemoteUrl(value));
+    } catch {
+      return null;
+    }
+    if (target.pathname !== "/" || target.search !== "" || target.hash !== "") return null;
+    return target.origin;
+  }
+
+  /**
+   * Asks one question whose only other answer is to cancel. Without a way to
+   * ask, the shell does not act on the link.
+   * @param {DialogText} text
+   */
+  async function ask(text) {
     const dialog = electron.dialog;
-    // Without a way to ask, the shell does not spend the code.
     if (!dialog?.showMessageBox) return false;
     const copy = desktopMessages(ctx.effectiveLocale?.(), ctx.appIdentity?.productName);
     /** @type {import("electron").MessageBoxOptions} */
@@ -73,9 +124,9 @@ module.exports = function createDesktopLink({ ctx, electron, lib }) {
       defaultId: 0,
       cancelId: 0,
       noLink: true,
-      title: copy.linkConfirmTitle,
-      message: copy.linkConfirmMessage,
-      detail: copy.linkConfirmDetail(origin),
+      title: text.title,
+      message: text.message,
+      detail: text.detail,
     };
     try {
       const answer = ctx.mainWindow
@@ -88,10 +139,42 @@ module.exports = function createDesktopLink({ ctx, electron, lib }) {
   }
 
   /**
-   * Tells the person a link could not open, without repeating its code.
+   * Asks the person before a link acts: spending its code, opening a Space,
+   * or opening a deployment's Console.
+   * @param {"invitation" | "space" | "root"} kind
    * @param {string} origin
    */
-  async function reportFailure(origin) {
+  function confirmLink(kind, origin) {
+    const copy = desktopMessages(ctx.effectiveLocale?.(), ctx.appIdentity?.productName);
+    /** @type {DialogText} */
+    let text;
+    if (kind === "root") {
+      text = {
+        title: copy.linkOpenRootTitle,
+        message: copy.linkOpenRootMessage,
+        detail: copy.linkOpenRootDetail(origin),
+      };
+    } else if (kind === "space") {
+      text = {
+        title: copy.linkOpenSpaceTitle,
+        message: copy.linkOpenSpaceMessage,
+        detail: copy.linkConfirmDetail(origin),
+      };
+    } else {
+      text = {
+        title: copy.linkConfirmTitle,
+        message: copy.linkConfirmMessage,
+        detail: copy.linkConfirmDetail(origin),
+      };
+    }
+    return ask(text);
+  }
+
+  /**
+   * Shows one error notice.
+   * @param {DialogText} text
+   */
+  async function report(text) {
     const dialog = electron.dialog;
     if (!dialog?.showMessageBox) return;
     const copy = desktopMessages(ctx.effectiveLocale?.(), ctx.appIdentity?.productName);
@@ -101,9 +184,9 @@ module.exports = function createDesktopLink({ ctx, electron, lib }) {
       buttons: [copy.ok],
       defaultId: 0,
       noLink: true,
-      title: copy.linkFailedTitle,
-      message: copy.linkFailedMessage,
-      detail: copy.linkFailedDetail(origin),
+      title: text.title,
+      message: text.message,
+      detail: text.detail,
     };
     try {
       if (ctx.mainWindow) await dialog.showMessageBox(ctx.mainWindow, options);
@@ -114,14 +197,91 @@ module.exports = function createDesktopLink({ ctx, electron, lib }) {
   }
 
   /**
-   * Redeems one link and opens the Space it hands over.
-   * @param {string} value
+   * Tells the person a link could not open, without repeating its code.
+   * @param {"invitation" | "open"} kind
+   * @param {string} origin
+   * @param {string} [reason] why the address failed, when known
    */
-  async function redeem(value) {
-    const link = parse(value);
-    if (link === null) return;
+  function reportFailure(kind, origin, reason) {
+    const copy = desktopMessages(ctx.effectiveLocale?.(), ctx.appIdentity?.productName);
+    /** @type {DialogText} */
+    const text =
+      kind === "open"
+        ? {
+            title: copy.linkOpenFailedTitle,
+            message: copy.linkOpenFailedMessage,
+            detail: copy.linkOpenFailedDetail(origin, reason ?? ""),
+          }
+        : {
+            title: copy.linkFailedTitle,
+            message: copy.linkFailedMessage,
+            detail: copy.linkFailedDetail(origin),
+          };
+    return report(text);
+  }
+
+  /**
+   * Whether `origin` is itself the root of a Subdomain deployment.
+   *
+   * That root serves the bridge-less Console, never a Space. Only a
+   * `subdomain` answer that names `origin` as its own root qualifies: a Space
+   * beneath the root answers with the root's origin instead.
+   * @param {string} origin
+   */
+  async function isDeploymentRoot(origin) {
+    if (typeof ctx.fetchHostConfig !== "function") return false;
+    let config;
     try {
-      if (!(await confirmLink(link.origin))) return;
+      config = await ctx.fetchHostConfig(origin);
+    } catch {
+      return false;
+    }
+    if (config?.address_mode !== "subdomain") return false;
+    const claimed = /** @type {{ root_origin?: unknown } | null} */ (config)?.root_origin;
+    return typeof claimed === "string" && selection.normalizedRoot(claimed) === origin;
+  }
+
+  /**
+   * Opens the address an open link names.
+   *
+   * A saved Space opens at once. Any other origin is classified the way the
+   * Android shell classifies one: a Subdomain deployment's root opens in the
+   * root view and is never saved as a Space, while every other origin is a
+   * Space, added only after the person confirms.
+   * @param {string} origin
+   */
+  async function open(origin) {
+    try {
+      // Showing a Space or the root view needs the window, so it comes first.
+      if (selection.addressOf(ctx.model, origin) !== null) {
+        ctx.showMainWindow();
+        await ctx.showSpace(origin);
+        return;
+      }
+      if (await isDeploymentRoot(origin)) {
+        if (!(await confirmLink("root", origin))) return;
+        ctx.showMainWindow();
+        await ctx.openRoot(origin, `${origin}/`);
+        return;
+      }
+      if (!(await confirmLink("space", origin))) return;
+      ctx.showMainWindow();
+      await ctx.addRemoteSpace(origin);
+    } catch (error) {
+      const failure = /** @type {{ message?: string }} */ (error);
+      const reason = failure?.message || String(error);
+      ctx.log(`an open link could not open ${origin}:`, reason);
+      await reportFailure("open", origin, reason);
+    }
+  }
+
+  /**
+   * Redeems one invitation link and opens the Space it hands over.
+   * @param {{ code: string, origin: string }} link
+   */
+  async function redeem(link) {
+    try {
+      if (!(await confirmLink("invitation", link.origin))) return;
       const response = await session.defaultSession.fetch(
         `${link.origin}/api/host/space-invitations/desktop-redeem`,
         {
@@ -134,14 +294,14 @@ module.exports = function createDesktopLink({ ctx, electron, lib }) {
       );
       if (!response.ok) {
         ctx.log(`a Space link was refused (${response.status})`);
-        await reportFailure(link.origin);
+        await reportFailure("invitation", link.origin);
         return;
       }
       const body = await response.json();
       const url = typeof body?.url === "string" ? body.url : "";
       if (url === "") {
         ctx.log("a Space link answered without a Space");
-        await reportFailure(link.origin);
+        await reportFailure("invitation", link.origin);
         return;
       }
       await ctx.addRemoteSpace(url);
@@ -149,8 +309,19 @@ module.exports = function createDesktopLink({ ctx, electron, lib }) {
     } catch (error) {
       const failure = /** @type {{ message?: string }} */ (error);
       ctx.log("a Space link could not be redeemed:", failure?.message || String(error));
-      await reportFailure(link.origin);
+      await reportFailure("invitation", link.origin);
     }
+  }
+
+  /**
+   * Follows one link from the OS.
+   * @param {string} value
+   */
+  async function follow(value) {
+    const link = parse(value);
+    if (link === null) return;
+    if (link.kind === "open") await open(link.origin);
+    else await redeem(link);
   }
 
   /**
@@ -159,18 +330,17 @@ module.exports = function createDesktopLink({ ctx, electron, lib }) {
    */
   function handleDesktopLink(value) {
     if (typeof value !== "string" || value === "") return;
-    const url = value;
     if (!ready || typeof ctx.addRemoteSpace !== "function") {
-      queue.push(url);
+      queue.push(value);
       return;
     }
-    void redeem(url);
+    void follow(value);
   }
 
-  /** Starts redeeming the links that arrived during startup. */
+  /** Starts following the links that arrived during startup. */
   function markDesktopLinkReady() {
     ready = true;
-    for (const value of queue.splice(0)) void redeem(value);
+    for (const value of queue.splice(0)) void follow(value);
   }
 
   return { handleDesktopLink, markDesktopLinkReady };

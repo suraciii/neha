@@ -207,6 +207,15 @@ export function deploymentFromSpaceBootstrap(
     ...(bootstrap.allow_private_endpoints === undefined
       ? {}
       : { allow_private_endpoints: bootstrap.allow_private_endpoints }),
+    // A Space page never calls the Control Plane's own config endpoint, so the
+    // distribution plan rides along in the bootstrap. An absent field keeps the
+    // Control Plane's default wording on a SingleOrigin deployment.
+    ...(bootstrap.client_downloads === undefined
+      ? {}
+      : { client_downloads: bootstrap.client_downloads }),
+    ...(bootstrap.client_downloads_disabled === undefined
+      ? {}
+      : { client_downloads_disabled: bootstrap.client_downloads_disabled }),
   };
 }
 
@@ -850,7 +859,14 @@ export const api = {
 
 // Space policy fields the Space-origin bootstrap may carry while an older
 // Control Plane config answer omits them.
-export type DeploymentPolicy = { allow_private_endpoints?: boolean; direct_invitations?: boolean };
+export type DeploymentPolicy = {
+  allow_private_endpoints?: boolean;
+  direct_invitations?: boolean;
+  /** The installers the Deployment distributes; absent on a SingleOrigin answer. */
+  client_downloads?: DeploymentConfig["client_downloads"];
+  /** Whether the Operator turned every native download off. */
+  client_downloads_disabled?: DeploymentConfig["client_downloads_disabled"];
+};
 
 /**
  * Resolves the effective Deployment configuration for one Space from its own
@@ -881,6 +897,17 @@ export async function resolveDeployment(
   }
   if (bootstrapPolicy?.direct_invitations !== undefined) {
     policy.direct_invitations = bootstrapPolicy.direct_invitations;
+  }
+  // A Space bootstrap carries the distribution plan; the root-domain config
+  // answer may omit it on a deployment that also serves a Console.
+  const bootstrapDownloads = (bootstrap as SpaceBootstrap | null)?.client_downloads;
+  if (bootstrapDownloads !== undefined) {
+    policy.client_downloads = bootstrapDownloads;
+  }
+  const bootstrapDownloadsDisabled = (bootstrap as SpaceBootstrap | null)
+    ?.client_downloads_disabled;
+  if (bootstrapDownloadsDisabled !== undefined) {
+    policy.client_downloads_disabled = bootstrapDownloadsDisabled;
   }
   const resolved = Object.keys(policy).length === 0 ? config : { ...config, ...policy };
   // The Space's own settings answer names it even when the deployment config
