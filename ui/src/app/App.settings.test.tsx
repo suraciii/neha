@@ -60,69 +60,78 @@ function focusables(view: View): HTMLElement[] {
   );
 }
 
+async function openPermissions() {
+  const view = renderApp();
+  await openSettingsSection(view, "Permissions", "approvals");
+  await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
+  return view;
+}
+
+function permissionButton(view: View, name: RegExp) {
+  return within(element<HTMLElement>(view, ".settings__pane")).getByRole("button", { name });
+}
+
+async function pick(view: View, label: RegExp, choice: string) {
+  const trigger = await waitFor(() => {
+    const button = permissionButton(view, label);
+    expect(button).toHaveProperty("disabled", false);
+    return button;
+  });
+  flush(() => fireEvent.click(trigger));
+  const item = await within(view.baseElement).findByRole("menuitemradio", { name: choice });
+  flush(() => fireEvent.click(item));
+}
+
+function offerReviewModels() {
+  const base = space.models[0];
+  if (!base) throw new Error("no default Model");
+  space.approvalMode = "auto";
+  space.models = [
+    base,
+    { ...base, id: "m2", name: "mini", display_name: "Mini", is_default: false },
+  ];
+}
+
+async function saveReviewModel(view: View) {
+  await pick(view, /^Approval model:/, "Mini");
+  const confirm = await within(view.baseElement).findByRole("button", { name: "Change" });
+  expect(space.reviewModelSets).toEqual([]);
+  flush(() => fireEvent.click(confirm));
+}
+
 describe("the Settings dialog", () => {
   useView();
 
-  it("opens the Approvals section from its address", async () => {
+  it("opens the Permissions section from its address", async () => {
     history.replaceState(null, "", "/settings/approvals");
     const view = renderApp();
     await waitFor(() =>
-      expect(element(view, ".settings__pane").getAttribute("aria-label")).toBe("Approvals"),
+      expect(element(view, ".settings__pane").getAttribute("aria-label")).toBe("Permissions"),
     );
-    expect(settingsSection(view, "Approvals", "approvals").getAttribute("aria-current")).toBe(
+    expect(settingsSection(view, "Permissions", "approvals").getAttribute("aria-current")).toBe(
       "page",
     );
-    expect(panelText(view, "Approvals")).toContain("Approval mode");
+    await waitFor(() => expect(panelText(view, "Permissions")).toContain("Approval mode"));
   });
 
-  it("saves the Space review Model inline from Approvals", async () => {
-    const base = space.models[0];
-    if (!base) throw new Error("no default Model");
-    space.approvalMode = "auto";
-    space.models = [
-      base,
-      { ...base, id: "m2", name: "mini", display_name: "Mini", is_default: false },
-    ];
-    const view = renderApp();
-    await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
-    await openSettingsSection(view, "Approvals", "approvals");
-    await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
-    const select = within(element<HTMLElement>(view, ".settings")).getByRole("combobox", {
-      name: "Review model",
-    }) as HTMLSelectElement;
-    await waitFor(() => expect(select.options).toHaveLength(3));
-
-    flush(() => fireEvent.change(select, { target: { value: "m2" } }));
+  it("only saves the Space review Model after confirmation", async () => {
+    offerReviewModels();
+    const view = await openPermissions();
+    await saveReviewModel(view);
     await waitFor(() => expect(space.reviewModelSets).toEqual(["m2"]));
-    await waitFor(() =>
-      expect(panelText(view, "Approvals")).toContain("Current: Mini · Space model"),
-    );
+    await waitFor(() => expect(permissionButton(view, /^Approval model: Mini$/)).toBeTruthy());
     expect(space.reviewModelConfigured).toBe("m2");
   });
 
   it("restores the saved approval Model when saving the new one is refused", async () => {
-    const base = space.models[0];
-    if (!base) throw new Error("no default Model");
-    space.approvalMode = "auto";
-    space.models = [
-      base,
-      { ...base, id: "m2", name: "mini", display_name: "Mini", is_default: false },
-    ];
-    const view = renderApp();
-    await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
-    await openSettingsSection(view, "Approvals", "approvals");
-    await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
-    const select = within(element<HTMLElement>(view, ".settings")).getByRole("combobox", {
-      name: "Review model",
-    }) as HTMLSelectElement;
-    await waitFor(() => expect(select.options).toHaveLength(3));
-
+    offerReviewModels();
+    const view = await openPermissions();
     space.refuse.space_review_model_set = new Error("denied");
-    flush(() => fireEvent.change(select, { target: { value: "m2" } }));
+    await saveReviewModel(view);
     await waitFor(() =>
-      expect(panelText(view, "Approvals")).toContain("The review model was not saved."),
+      expect(panelText(view, "Permissions")).toContain("The approval model was not saved."),
     );
-    await waitFor(() => expect(select.value).toBe(""));
+    expect(permissionButton(view, /^Approval model: Default model/)).toBeTruthy();
     expect(space.reviewModelSets).toEqual([]);
     expect(space.reviewModelConfigured).toBeNull();
   });
@@ -134,160 +143,133 @@ describe("the Settings dialog", () => {
     space.approvalMode = "auto";
     space.providers = [{ ...provider, scope: "personal" }];
     space.models = [{ ...base, scope: "personal" }];
-    const view = renderApp();
-    await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
-    await openSettingsSection(view, "Approvals", "approvals");
-    await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
-    const select = within(element<HTMLElement>(view, ".settings")).getByRole("combobox", {
-      name: "Review model",
-    }) as HTMLSelectElement;
-    expect(select).toBeTruthy();
+    const view = await openPermissions();
+    flush(() => fireEvent.click(permissionButton(view, /^Approval model:/)));
     // A personal Model is never offered as the Space's review Model.
-    expect([...select.options].map((option) => option.value)).toEqual([""]);
+    const menu = within(await within(view.baseElement).findByRole("menu"));
+    expect(menu.getAllByRole("menuitemradio")).toEqual([
+      menu.getByRole("menuitemradio", { name: "Default model", checked: true }),
+    ]);
   });
 
-  it("keeps Approvals working for an older Space that omits the review Model fields", async () => {
+  it("keeps Permissions working for an older Space that omits the review Model fields", async () => {
     space.omitReviewModelFields = true;
     space.approvalMode = "auto";
-    const view = renderApp();
-    await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
-    await openSettingsSection(view, "Approvals", "approvals");
-    await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
-    const content = panelText(view, "Approvals");
+    const view = await openPermissions();
+    const content = panelText(view, "Permissions");
     expect(content).toContain("Approval mode");
-    expect(content).toContain("No usable review model");
+    expect(content).toContain("No usable approval model");
   });
 
   it("does not report an older Space's unstated review model as none", async () => {
     space.omitReviewModelFields = true;
     space.reviewModelAvailable = true;
     space.approvalMode = "auto";
-    const view = renderApp();
-    await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
-    await openSettingsSection(view, "Approvals", "approvals");
-    await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
+    const view = await openPermissions();
     await waitFor(() =>
-      expect(panelText(view, "Approvals")).toContain(
-        "This Space does not report its review model.",
+      expect(panelText(view, "Permissions")).toContain(
+        "This Space does not report its approval model.",
       ),
     );
-    expect(panelText(view, "Approvals")).not.toContain("No usable review model");
+    expect(panelText(view, "Permissions")).not.toContain("No usable approval model");
   });
 
-  it("toggles the payment confirmation and adds and removes a plain-language exception", async () => {
-    const view = renderApp();
-    await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
-    await openSettingsSection(view, "Approvals", "approvals");
-    await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
-    const scope = element<HTMLElement>(view, ".settings");
-    const payments = within(scope).getByRole("switch", {
-      name: "Payments, orders, or transfers",
-    }) as HTMLInputElement;
-    await waitFor(() => expect(payments.checked).toBe(true));
-    flush(() => fireEvent.click(payments));
+  it("confirms before relaxing the payment rule and can restore it directly", async () => {
+    const view = await openPermissions();
+    await pick(view, /^Payment confirmation: Ask every time/, "Follow approval mode");
+    const follow = await within(view.baseElement).findByRole("button", {
+      name: "Follow approval mode",
+    });
+    expect(space.exceptionToggles).toEqual([]);
+    flush(() => fireEvent.click(follow));
     await waitFor(() =>
       expect(space.exceptionToggles).toEqual([{ id: "builtin:payments", enabled: false }]),
     );
-    await waitFor(() => expect(payments.checked).toBe(false));
+    await pick(view, /^Payment confirmation: Follow approval mode/, "Ask every time");
+    await waitFor(() =>
+      expect(space.exceptionToggles.at(-1)).toEqual({ id: "builtin:payments", enabled: true }),
+    );
+  });
 
-    const ask = within(scope)
-      .getByRole("heading", { name: "Always ask me" })
-      .closest<HTMLElement>(".settings-group");
-    if (!ask) throw new Error("no Always ask me group");
-    flush(() => fireEvent.click(within(ask).getByRole("button", { name: "+ Add" })));
-    const input = scope.querySelector<HTMLInputElement>('input[name="approval_exception_ask"]');
-    if (!input) throw new Error("no Always ask me input");
-    fireEvent.input(input, { target: { value: "Ask before sending invoices" } });
-    flush();
-    flush(() => fireEvent.keyDown(input, { key: "Enter" }));
+  it("keeps the exception draft when canceling composition or dismissing the discard prompt", async () => {
+    const view = await openPermissions();
+    flush(() => fireEvent.click(permissionButton(view, /Add rule.*Always ask me/)));
+    const input = within(element<HTMLElement>(view, ".settings__pane")).getByRole("textbox");
+    const draft = "发送报价前";
+    input.focus();
+    flush(() => fireEvent.input(input, { target: { value: draft } }));
+    flush(() => fireEvent.keyDown(input, { key: "Escape", isComposing: true }));
+    expect(within(view.baseElement).queryByRole("alertdialog")).toBeNull();
+    expect(input.isConnected).toBe(true);
+    flush(() => fireEvent.keyDown(input, { key: "Escape" }));
+    const keep = await within(view.baseElement).findByText("Keep editing", { selector: "button" });
+    flush(() => fireEvent.click(keep));
+    await waitFor(() => expect(document.activeElement).toBe(input));
+    expect(input).toHaveProperty("value", draft);
+    expect(space.exceptionAdds).toEqual([]);
+  });
+
+  it("adds and removes a plain-language exception without changing approval mode", async () => {
+    const view = await openPermissions();
+    const scope = element<HTMLElement>(view, ".settings__pane");
+    flush(() => fireEvent.click(permissionButton(view, /Add rule.*Always ask me/)));
+    const input = within(scope).getByRole("textbox");
+    flush(() => fireEvent.input(input, { target: { value: "Ask before sending invoices" } }));
+    flush(() => fireEvent.click(permissionButton(view, /^Add$/)));
     await waitFor(() =>
       expect(space.exceptionAdds).toEqual([{ effect: "ask", text: "Ask before sending invoices" }]),
     );
     await waitFor(() =>
-      expect(panelText(view, "Approvals")).toContain("Ask before sending invoices"),
+      expect(panelText(view, "Permissions")).toContain("Ask before sending invoices"),
     );
 
-    const row = within(scope).getByText("Ask before sending invoices").closest<HTMLElement>(".row");
-    if (!row) throw new Error("no exception row");
-    flush(() => fireEvent.click(within(row).getByRole("button", { name: "Remove rule" })));
+    flush(() => fireEvent.click(permissionButton(view, /^Remove rule/)));
+    expect(space.exceptionRemoves).toEqual([]);
+    flush(() => fireEvent.click(permissionButton(view, /^Remove$/)));
     await waitFor(() => expect(space.exceptionRemoves).toEqual(["exception-1"]));
     await waitFor(() =>
-      expect(panelText(view, "Approvals")).not.toContain("Ask before sending invoices"),
+      expect(panelText(view, "Permissions")).not.toContain("Ask before sending invoices"),
     );
   });
 
-  it("nests Extra allow rules inside Auto review and keeps saved ones switchable outside Auto review", async () => {
+  it("pauses saved allow rules outside Auto review and reuses them when it resumes", async () => {
     space.approvalMode = "auto";
-    const view = renderApp();
-    await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
-    await openSettingsSection(view, "Approvals", "approvals");
-    await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
-    const scope = element<HTMLElement>(view, ".settings");
-    const allowBlock = scope.querySelector<HTMLElement>(".approvals-auto-allow");
-    if (!allowBlock) throw new Error("no Extra allow block inside Auto review");
-    flush(() => fireEvent.click(within(allowBlock).getByRole("button", { name: "+ Add" })));
-    const input = scope.querySelector<HTMLInputElement>('input[name="approval_exception_allow"]');
-    if (!input) throw new Error("no Extra allow input");
-    fireEvent.input(input, { target: { value: "Allow routine status updates" } });
-    flush();
-    flush(() => fireEvent.keyDown(input, { key: "Enter" }));
+    const view = await openPermissions();
+    const scope = within(element<HTMLElement>(view, ".settings__pane"));
+    const addAllow = /Add rule.*Can be auto-approved/;
+    flush(() => fireEvent.click(permissionButton(view, addAllow)));
+    const input = scope.getByRole("textbox");
+    flush(() => fireEvent.input(input, { target: { value: "Allow routine status updates" } }));
+    flush(() => fireEvent.click(permissionButton(view, /^Add$/)));
     await waitFor(() =>
       expect(space.exceptionAdds).toEqual([
         { effect: "allow", text: "Allow routine status updates" },
       ]),
     );
-    await waitFor(() =>
-      expect(within(allowBlock).getByText("Allow routine status updates")).toBeTruthy(),
-    );
-
-    // Switching back to Standard keeps saved rules visible with a quick switch back.
-    flush(() =>
-      fireEvent.change(within(scope).getByRole("radio", { name: /Standard/ }), {
-        target: { checked: true },
-      }),
-    );
+    await pick(view, /^Approval mode: Auto review/, "Standard");
     await waitFor(() => expect(space.approvalMode).toBe("standard"));
-    await waitFor(() =>
-      expect(within(scope).getByRole("button", { name: "Switch to Auto review" })).toBeTruthy(),
-    );
-    flush(() =>
-      fireEvent.click(within(scope).getByRole("button", { name: "Switch to Auto review" })),
-    );
+    expect(scope.getByText("Allow routine status updates")).toBeTruthy();
+    expect(scope.queryByRole("button", { name: addAllow })).toBeNull();
+    await pick(view, /^Approval mode: Standard/, "Auto review");
     await waitFor(() => expect(space.approvalMode).toBe("auto"));
+    expect(scope.getByText("Allow routine status updates")).toBeTruthy();
+    expect(permissionButton(view, addAllow)).toBeTruthy();
   });
 
-  it("adds a deterministic rule from the Advanced form in Approvals", async () => {
-    const view = renderApp();
-    await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
-    await openSettingsSection(view, "Approvals", "approvals");
-    await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
-    const scope = element<HTMLElement>(view, ".settings");
-    const fold = Array.from(scope.querySelectorAll<HTMLElement>("summary")).find((el) =>
-      /Advanced/.test(el.textContent ?? ""),
-    );
-    if (!fold) throw new Error("no Advanced fold");
-    flush(() => fireEvent.click(fold));
-    const form = scope.querySelector<HTMLFormElement>("form.approvals-rule-form");
-    if (!form) throw new Error("no Advanced rule form");
-    await waitFor(() =>
-      expect(form.querySelector<HTMLSelectElement>('select[name="rule_bot"]')?.value).toBe(
-        space.bot.id,
-      ),
-    );
-    flush(() =>
-      fireEvent.change(form.querySelector('select[name="rule_tool"]') as HTMLSelectElement, {
-        target: { value: "shell" },
-      }),
-    );
-    const command = form.querySelector<HTMLInputElement>('input[name="rule_command"]');
-    if (!command) throw new Error("no command prefix input");
-    fireEvent.input(command, { target: { value: "git status" } });
-    flush();
-    fireEvent.submit(form);
+  it("binds a command rule to the Bot and computer shown in Tool permissions", async () => {
+    const view = await openPermissions();
+    flush(() => fireEvent.click(permissionButton(view, /Manage rules/)));
+    await pick(view, /^Action:/, "Run commands");
+    const command = within(element<HTMLElement>(view, ".settings__pane")).getByRole("textbox", {
+      name: "Command prefix",
+    });
+    flush(() => fireEvent.input(command, { target: { value: "git status" } }));
+    flush(() => fireEvent.click(permissionButton(view, /^Add rule$/)));
     await waitFor(() =>
       expect(space.ruleAdds).toEqual([
         {
           bot: space.bot.id,
+          computer: space.bot.computer,
           effect: "ask",
           tool: "shell",
           command_prefix: "git status",
@@ -296,28 +278,22 @@ describe("the Settings dialog", () => {
       ]),
     );
     await waitFor(() =>
-      expect(panelText(view, "Approvals")).toContain("Shell command · git status"),
+      expect(permissionButton(view, /Remove the rule for .*git status/)).toBeTruthy(),
     );
   });
 
-  it("toggles a Local Computer's Run directly switch inline from Approvals", async () => {
-    const view = renderApp();
-    await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
-    await openSettingsSection(view, "Approvals", "approvals");
-    await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
-    const scope = element<HTMLElement>(view, ".settings");
-    const toggle = within(scope).getByRole("switch", {
-      name: "Run directly on Workstation",
-    }) as HTMLInputElement;
-    expect(toggle.checked).toBe(false);
-    flush(() => fireEvent.click(toggle));
+  it("changes a Local Computer's execution policy inline in Permissions", async () => {
+    const view = await openPermissions();
+    await pick(view, /^Execution for Workstation: Ask once/, "Run directly");
     await waitFor(() =>
       expect(space.computerPolicies).toEqual([{ computer: "p1", policy: "allow" }]),
     );
-    await waitFor(() => expect(toggle.checked).toBe(true));
+    await waitFor(() =>
+      expect(permissionButton(view, /^Execution for Workstation: Run directly/)).toBeTruthy(),
+    );
   });
 
-  it("removes a saved rule from Approvals", async () => {
+  it("removes a saved rule from Permissions", async () => {
     space.rules = [
       {
         rule: "rule1",
@@ -331,22 +307,20 @@ describe("the Settings dialog", () => {
         screen: false,
       },
     ];
-    const view = renderApp();
-    await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
-    await openSettingsSection(view, "Approvals", "approvals");
-    await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
+    const view = await openPermissions();
+    flush(() => fireEvent.click(permissionButton(view, /Manage rules/)));
     const scope = element<HTMLElement>(view, ".settings");
-    await waitFor(() => expect(panelText(view, "Approvals")).toContain("git"));
-    flush(() => fireEvent.click(within(scope).getByRole("button", { name: /Remove the rule/ })));
+    const remove = await within(scope).findByRole("button", { name: /Remove the rule for .*git/ });
+    flush(() => fireEvent.click(remove));
     // The first press only arms the confirmation; the removal waits for the
     // explicit confirm beside Cancel.
     expect(space.ruleRemoves).toEqual([]);
     flush(() => fireEvent.click(within(scope).getByRole("button", { name: "Remove rule" })));
     await waitFor(() => expect(space.ruleRemoves).toEqual(["rule1"]));
-    await waitFor(() => expect(panelText(view, "Approvals")).not.toContain("git"));
+    await waitFor(() => expect(within(scope).queryByText("git")).toBeNull());
   });
 
-  it("follows another client's rule change while Approvals is open", async () => {
+  it("follows another client's rule change while Permissions is open", async () => {
     space.rules = [
       {
         rule: "rule1",
@@ -360,11 +334,9 @@ describe("the Settings dialog", () => {
         screen: false,
       },
     ];
-    const view = renderApp();
-    await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
-    await openSettingsSection(view, "Approvals", "approvals");
-    await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
-    await waitFor(() => expect(panelText(view, "Approvals")).toContain("git"));
+    const view = await openPermissions();
+    flush(() => fireEvent.click(permissionButton(view, /Manage rules/)));
+    await waitFor(() => expect(permissionButton(view, /Remove the rule for .*git/)).toBeTruthy());
 
     space.rules = [
       ...space.rules,
@@ -381,40 +353,26 @@ describe("the Settings dialog", () => {
       },
     ];
     record("neha.rule.added", { rule: "rule2", bot: space.bot.id });
-    await waitFor(() => expect(panelText(view, "Approvals")).toContain("docker"));
+    await waitFor(() =>
+      expect(permissionButton(view, /Remove the rule for .*docker/)).toBeTruthy(),
+    );
   });
 
-  it("follows another client's review Model change while Approvals is open", async () => {
-    const base = space.models[0];
-    if (!base) throw new Error("no default Model");
-    space.approvalMode = "auto";
-    space.models = [
-      base,
-      { ...base, id: "m2", name: "mini", display_name: "Mini", is_default: false },
-    ];
-    const view = renderApp();
-    await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
-    await openSettingsSection(view, "Approvals", "approvals");
-    await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
-    await waitFor(() => expect(panelText(view, "Approvals")).toContain("No usable review model"));
+  it("follows another client's review Model change while Permissions is open", async () => {
+    offerReviewModels();
+    const view = await openPermissions();
+    await waitFor(() =>
+      expect(panelText(view, "Permissions")).toContain("No usable approval model"),
+    );
 
     space.reviewModelConfigured = "m2";
     space.reviewModelEffective = { id: "m2", name: "mini", source: "space" };
     record("neha.space.review_model", { model: "m2" });
-    await waitFor(() =>
-      expect(panelText(view, "Approvals")).toContain("Current: Mini · Space model"),
-    );
+    await waitFor(() => expect(permissionButton(view, /^Approval model: Mini$/)).toBeTruthy());
   });
 
-  it("reads another client's review Model change only while Approvals is open", async () => {
-    const base = space.models[0];
-    if (!base) throw new Error("no default Model");
-    // The Approvals pane reports the review Model only under Auto review.
-    space.approvalMode = "auto";
-    space.models = [
-      base,
-      { ...base, id: "m2", name: "mini", display_name: "Mini", is_default: false },
-    ];
+  it("reads another client's review Model change only while Permissions is open", async () => {
+    offerReviewModels();
     const view = renderApp();
     await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
     await waitFor(() =>
@@ -438,77 +396,42 @@ describe("the Settings dialog", () => {
     await drain();
     expect(reads()).toBe(elsewhere);
 
-    flush(() => fireEvent.click(settingsSection(view, "Approvals", "approvals")));
-    await waitFor(() => expect(panelText(view, "Approvals")).toContain("Approval mode"));
-    await waitFor(() =>
-      expect(panelText(view, "Approvals")).toContain("Current: Mini · Space model"),
-    );
+    flush(() => fireEvent.click(settingsSection(view, "Permissions", "approvals")));
+    await waitFor(() => expect(panelText(view, "Permissions")).toContain("Approval mode"));
+    await waitFor(() => expect(permissionButton(view, /^Approval model: Mini$/)).toBeTruthy());
   });
 
   it("does not let a review Model event race the save in flight", async () => {
-    const base = space.models[0];
-    if (!base) throw new Error("no default Model");
-    space.approvalMode = "auto";
-    space.models = [
-      base,
-      { ...base, id: "m2", name: "mini", display_name: "Mini", is_default: false },
-    ];
-    const view = renderApp();
-    await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
-    await openSettingsSection(view, "Approvals", "approvals");
-    await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
-    const select = within(element<HTMLElement>(view, ".settings")).getByRole("combobox", {
-      name: "Review model",
-    }) as HTMLSelectElement;
-    await waitFor(() => expect(select.options).toHaveLength(3));
-
-    let releaseSave!: () => void;
-    const save = new Promise<void>((resolve) => {
-      releaseSave = resolve;
-    });
-    space.holds.space_review_model_set = [save];
+    offerReviewModels();
+    const view = await openPermissions();
+    const release = space.holdCommand("space_review_model_set");
     const before = space.asked.filter((name) => name === "preference_list").length;
-    flush(() => fireEvent.change(select, { target: { value: "m2" } }));
-    await drain();
-
-    // The record event for this save arrives while the write is still held.
-    record("neha.space.review_model", { model: "m2" });
-    await drain();
-    expect(space.asked.filter((name) => name === "preference_list")).toHaveLength(before);
-
-    releaseSave();
+    try {
+      await saveReviewModel(view);
+      await waitFor(() => expect(space.holds.space_review_model_set).toHaveLength(0));
+      // The record event for this save arrives while the write is still held.
+      record("neha.space.review_model", { model: "m2" });
+      await drain();
+      expect(space.asked.filter((name) => name === "preference_list")).toHaveLength(before);
+    } finally {
+      release();
+    }
     await waitFor(() => expect(space.reviewModelSets).toEqual(["m2"]));
-    await waitFor(() => expect((select as HTMLSelectElement).value).toBe("m2"));
+    await waitFor(() => expect(permissionButton(view, /^Approval model: Mini$/)).toBeTruthy());
   });
 
-  it("follows another client's switch to Auto review while Approvals is open", async () => {
-    const view = renderApp();
-    await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
-    await openSettingsSection(view, "Approvals", "approvals");
-    await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
+  it("follows another client's switch to Auto review while Permissions is open", async () => {
+    const view = await openPermissions();
     record("neha.user.approval_mode", {
       user: space.account.id,
       approval_mode: "auto",
     });
-    await waitFor(() =>
-      expect(
-        within(element<HTMLElement>(view, ".settings")).getByRole("radio", {
-          name: /Auto review/,
-        }),
-      ).toHaveProperty("checked", true),
-    );
+    await waitFor(() => expect(permissionButton(view, /^Approval mode: Auto review/)).toBeTruthy());
   });
 
-  it("follows another client's approval exception change while Approvals is open", async () => {
-    const view = renderApp();
-    await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
-    await openSettingsSection(view, "Approvals", "approvals");
-    await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
-    const scope = element<HTMLElement>(view, ".settings");
-    const payments = within(scope).getByRole("switch", {
-      name: "Payments, orders, or transfers",
-    }) as HTMLInputElement;
-    await waitFor(() => expect(payments.checked).toBe(true));
+  it("follows another client's approval exception change while Permissions is open", async () => {
+    const view = await openPermissions();
+    expect(permissionButton(view, /^Payment confirmation: Ask every time/)).toBeTruthy();
 
     space.approvalExceptions = [
       {
@@ -524,7 +447,9 @@ describe("the Settings dialog", () => {
       id: "builtin:payments",
       enabled: false,
     });
-    await waitFor(() => expect(payments.checked).toBe(false));
+    await waitFor(() =>
+      expect(permissionButton(view, /^Payment confirmation: Follow approval mode/)).toBeTruthy(),
+    );
   });
 
   it("is a modal dialog that opens on its Close control", async () => {
@@ -670,6 +595,48 @@ describe("the Settings dialog", () => {
     await waitFor(() => expect(document.activeElement).toBe(settingsSection(view, "Members")));
   });
 
+  it("steps out of a phone tool picker before leaving its rule editor", async () => {
+    mobile();
+    const view = await openPermissions();
+    flush(() => fireEvent.click(permissionButton(view, /Manage rules/)));
+    await waitFor(() => expect(history.state?.nehaSettingsSubpage?.depth).toBe(1));
+    const action = permissionButton(view, /^Action:/);
+    flush(() => fireEvent.click(action));
+    await waitFor(() => expect(history.state?.nehaSettingsSubpage?.depth).toBe(2));
+    expect(action.getAttribute("aria-expanded")).toBe("true");
+
+    history.back();
+    await waitFor(() => expect(action.getAttribute("aria-expanded")).toBe("false"));
+    await waitFor(() => expect(history.state?.nehaSettingsSubpage?.depth).toBe(1));
+    expect(permissionButton(view, /^Action:/)).toBe(action);
+    history.back();
+    await waitFor(() => expect(permissionButton(view, /Manage rules/)).toBeTruthy());
+    expect(space.ruleAdds).toEqual([]);
+  });
+
+  it("keeps an unfinished exception when phone Back is canceled", async () => {
+    mobile();
+    const view = await openPermissions();
+    flush(() => fireEvent.click(permissionButton(view, /Add rule.*Always ask me/)));
+    const input = within(element<HTMLElement>(view, ".settings__pane")).getByRole("textbox");
+    flush(() => fireEvent.input(input, { target: { value: "Sending an invoice" } }));
+
+    history.back();
+    const keep = await within(view.baseElement).findByText("Keep editing", { selector: "button" });
+    flush(() => fireEvent.click(keep));
+    await waitFor(() => expect(document.activeElement).toBe(input));
+    expect(input).toHaveProperty("value", "Sending an invoice");
+    expect(space.exceptionAdds).toEqual([]);
+
+    await waitFor(() => expect(history.state?.nehaSettingsSubpage?.depth).toBe(1));
+    history.back();
+    const discard = await within(view.baseElement).findByRole("button", { name: "Discard" });
+    flush(() => fireEvent.click(discard));
+    await waitFor(() => expect(document.activeElement).toBe(settingsSection(view, "Permissions")));
+    expect(view.baseElement.querySelector(".settings__pane")).toBeNull();
+    expect(space.exceptionAdds).toEqual([]);
+  });
+
   it("opens the sheet on its list after a section was chosen", async () => {
     // On a phone the list is the dialog's first screen every time: a pane's
     // Back returns to the list, so the list is what stands behind it.
@@ -699,7 +666,7 @@ describe("the Settings dialog", () => {
       ["Models", "models"],
       ["Computers", "computers"],
       ["Channels", "channels"],
-      ["Approvals", "approvals"],
+      ["Permissions", "approvals"],
       ["Vault", "vault"],
       ["Usage", "usage"],
       ["Members", "members"],
@@ -727,7 +694,7 @@ describe("the Settings dialog", () => {
     }));
     expect(listed).toEqual([
       {
-        sections: ["Preferences", "Models", "Computers", "Channels", "Approvals", "Vault"],
+        sections: ["Preferences", "Models", "Computers", "Channels", "Permissions", "Vault"],
       },
       {
         sections: ["Usage", "Members & invitations"],

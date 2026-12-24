@@ -61,6 +61,7 @@ import { modelProviderSource } from "@/shared/lib/models";
 import type { UsageKind } from "@/shared/lib/usage";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
+import ConfirmDialog from "@/shared/ui/ConfirmDialog";
 import DialogShell from "@/shared/ui/DialogShell";
 import Icon, { type IconName } from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
@@ -524,7 +525,7 @@ function SettingsPane(props: {
           {props.note}
         </p>
       </Show>
-      <section ref={pane} class="settings__pane" aria-label={props.title}>
+      <section ref={pane} class="settings__pane" aria-label={props.title} tabindex={-1}>
         <Errored
           fallback={(_error, reset) => (
             <div class="select-chat" role="alert">
@@ -557,6 +558,25 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   // Section state belongs to the dialog, so a phone's Back can unmount the
   // pane without losing a one-time invitation or an unfinished form.
   const sections = createSettingsSectionState();
+  // The permissions page owns a tool-rules subpage and the drafts its leave
+  // paths must not throw away. Both live at the dialog's lifetime so a phone's
+  // Back can unmount the pane and reopen the page the User was reading.
+  const approvals = sections.approvals;
+  const [discardOpen, setDiscardOpen] = createSignal(false);
+  let pendingDiscard: (() => void) | null = null;
+  // The rule field the User was editing before a choice or Close took the
+  // keyboard, so Keep editing gives it back rather than the control that
+  // happened to open the question.
+  let lastDraftField: HTMLElement | null = null;
+  // Where the permissions page was scrolled to when a subpage or a Computer
+  // detail took its place; closing that page returns to the same line.
+  let approvalsScroll = 0;
+  // The Computer detail page names where it came from, so its Back returns to
+  // Permissions instead of the Computers list.
+  const [computerOrigin, setComputerOrigin] = createSignal<"approvals" | null>(null);
+  // The wide page keeps its own title in the scrolling pane, and the fixed head
+  // names it only after that title has scrolled away.
+  const [approvalsLifted, setApprovalsLifted] = createSignal(false);
   // A section that opens pages of its own declares the open page's head; both
   // widths read the same declaration.
   const [computersHead, setComputersHead] = createSignal<SettingsSectionHead | null>(null);
@@ -617,6 +637,178 @@ export default function SettingsDialog(props: SettingsDialogProps) {
     return t(`settings.section.${section}`);
   }
 
+  // Permissions is one section with an optional tool-rules subpage. Its own
+  // page step plus any open layer are the phone Back steps it owns, and a
+  // typed rule is a step too: a system Back must ask before it can close the
+  // dialog over unsaved words.
+  const approvalsHome = () => shown() === "approvals" && !approvals.toolsOpen();
+  const approvalsCompactHead = () => !props.mobile && approvalsHome();
+
+  function approvalsPane(): HTMLElement | undefined {
+    return panel?.querySelector<HTMLElement>(".settings__pane") ?? undefined;
+  }
+
+  function approvalsDepth(): 0 | 1 | 2 {
+    if (shown() !== "approvals") return 0;
+    const page = approvals.toolsOpen() || approvals.dirty() ? 1 : 0;
+    const layer = discardOpen() || approvals.layerOpen() ? 1 : 0;
+    return Math.min(2, page + layer) as 0 | 1 | 2;
+  }
+
+  function openApprovalsTools() {
+    if (shown() !== "approvals" || approvals.toolsOpen()) return;
+    approvalsScroll = approvalsPane()?.scrollTop ?? 0;
+    approvals.setToolsOpen(true);
+    queueMicrotask(() => {
+      const pane = approvalsPane();
+      if (pane) pane.scrollTop = 0;
+      panel?.querySelector<HTMLElement>(".settings__back")?.focus({ preventScroll: true });
+    });
+  }
+
+  function closeApprovalsTools() {
+    if (!approvals.toolsOpen()) return;
+    approvals.setToolsOpen(false);
+    queueMicrotask(() => {
+      const pane = approvalsPane();
+      if (pane) {
+        pane.scrollTop = approvalsScroll;
+        setApprovalsLifted(pane.scrollTop > 40);
+      }
+    });
+    // The section returns the keyboard to the "Manage rules" control that
+    // opened the page; the shell only restores the reading position.
+  }
+
+  function requestDiscard(proceed: () => void) {
+    pendingDiscard = proceed;
+    setDiscardOpen(true);
+  }
+
+  function keepEditing() {
+    pendingDiscard = null;
+    setDiscardOpen(false);
+    const field = lastDraftField;
+    if (field?.isConnected) {
+      queueMicrotask(() => field.focus({ preventScroll: true }));
+    }
+  }
+
+  function discardAndLeave() {
+    const proceed = pendingDiscard;
+    pendingDiscard = null;
+    setDiscardOpen(false);
+    approvals.discardDrafts();
+    proceed?.();
+  }
+
+  // Leaving Permissions never loses a typed rule without asking. Close,
+  // Escape, Back, a section switch, and opening a Computer all ask one
+  // question, and a write on its way holds the page until it lands.
+  function guardedApprovalsLeave(proceed: () => void) {
+    if (shown() !== "approvals") {
+      proceed();
+      return;
+    }
+    if (approvals.saving()) return;
+    if (!approvals.dirty()) {
+      proceed();
+      return;
+    }
+    requestDiscard(proceed);
+  }
+
+  // One step Back inside Permissions: its top layer first, then the tool
+  // rules, then the draft question, then the section list.
+  function approvalsBack() {
+    if (approvals.saving()) return;
+    if (discardOpen()) {
+      keepEditing();
+      return;
+    }
+    if (approvals.layerOpen()) {
+      closeShortcutLayer();
+      return;
+    }
+    if (approvals.dirty()) {
+      requestDiscard(approvals.toolsOpen() ? closeApprovalsTools : leaveApprovalsToSections);
+      return;
+    }
+    if (approvals.toolsOpen()) {
+      closeApprovalsTools();
+      return;
+    }
+    leaveApprovalsToSections();
+  }
+
+  function approvalsHead(): SettingsSectionHead | null {
+    if (shown() !== "approvals") return null;
+    const depth = approvalsDepth();
+    if (depth === 0) return null;
+    const tools = approvals.toolsOpen();
+    return {
+      ...(tools
+        ? {
+            title: t("settings.approvals.tools.title"),
+            backLabel: t("settings.approvals.tools.back"),
+          }
+        : {}),
+      // A wide main page keeps its title in the scrolling pane, so only the
+      // tool page puts a Back in the fixed head there.
+      ...(tools || props.mobile ? { onBack: approvalsBack } : {}),
+      backDisabled: approvals.saving(),
+      subpageDepth: depth,
+    };
+  }
+
+  // Back to the section list walks out the steps the page pushed first, so the
+  // list lands on the Settings entry instead of a stale subpage entry.
+  function leaveApprovalsToSections() {
+    if (props.mobile && pushedSteps > 0) {
+      pendingBackToSections = true;
+      history.go(-pushedSteps);
+      return;
+    }
+    backToSectionsNow();
+  }
+
+  // The detail owns all its exits (including Escape). Return on deselection,
+  // so the header, system Back, and keyboard all reach the same origin.
+  createEffect(
+    () =>
+      computerOrigin() === "approvals" &&
+      shown() === "computers" &&
+      sections.computers.selectedComputer() === null,
+    (closed) => {
+      if (closed) returnToApprovalsFromComputer();
+    },
+  );
+
+  function withComputerOrigin(head: SettingsSectionHead | null): SettingsSectionHead | null {
+    if (head === null || computerOrigin() !== "approvals" || head.onBack === undefined) return head;
+    if (head.subpageDepth !== 1 || sections.computers.selectedComputer() === null) return head;
+    return { ...head, backLabel: t("settings.approvals.tools.back") };
+  }
+
+  function openComputerFromApprovals(computer: string) {
+    guardedApprovalsLeave(() => {
+      approvalsScroll = approvalsPane()?.scrollTop ?? 0;
+      setComputerOrigin("approvals");
+      sections.computers.setSelectedComputer(computer);
+      openSectionFromSubpage("computers");
+    });
+  }
+
+  function returnToApprovalsFromComputer() {
+    setComputerOrigin(null);
+    openSectionNow("approvals");
+    queueMicrotask(() => {
+      const pane = approvalsPane();
+      if (pane) pane.scrollTop = approvalsScroll;
+      approvalsPane()?.focus({ preventScroll: true });
+    });
+  }
+
   // One declarative head for the right pane: the page title, an optional Back,
   // and at most one action. A section that opens pages of its own names the
   // open one; a plain section contributes only its action, if it has one.
@@ -650,8 +842,10 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   }
   const sectionHead = (): SettingsSectionHead | null => {
     switch (shown()) {
+      case "approvals":
+        return approvalsHead();
       case "computers":
-        return computersHead();
+        return withComputerOrigin(computersHead());
       case "members":
         return managesInvitations() ? invitationHead() : null;
       case "usage":
@@ -684,6 +878,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
     (shown() === "usage" && selectedPrice() !== null);
   const subpageDepth = (): 0 | 1 | 2 => {
     if (!props.mobile) return 0;
+    if (shown() === "approvals") return approvalsDepth();
     if (modelDialogShown()) return shown() === "usage" && usageFromModels() ? 2 : 1;
     return sectionHead()?.subpageDepth ?? 0;
   };
@@ -691,6 +886,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   let closingAll = false;
   let syncingDepth = false;
   let pendingLeave: (() => void) | null = null;
+  let pendingBackToSections = false;
   // The Settings dialog owns a history entry of its own when it opened on a
   // phone (or from a Settings address); a dialog opened on a wide window does
   // not, so its close walks back only the entries its subpages pushed.
@@ -721,7 +917,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
 
   // Closing from a subpage must leave every pushed subpage step in one walk;
   // a single Back would only return to the previous subpage.
-  function closeDialog() {
+  function closeDialogNow() {
     if (props.mobile && pushedSteps > 0) {
       props.actions.requestAccountFocus();
       closingAll = true;
@@ -729,6 +925,12 @@ export default function SettingsDialog(props: SettingsDialogProps) {
       return;
     }
     props.actions.onClose();
+  }
+
+  // Close asks the same discard question Back does: a rule the User typed is
+  // never dropped silently by the corner control or the scrim.
+  function closeDialog() {
+    guardedApprovalsLeave(closeDialogNow);
   }
 
   // Opening a Bot's Chat replaces the Settings entry itself, so from a phone
@@ -769,6 +971,12 @@ export default function SettingsDialog(props: SettingsDialogProps) {
       closingAll = false;
       return;
     }
+    if (pendingBackToSections) {
+      pendingBackToSections = false;
+      pushedSteps = 0;
+      backToSectionsNow();
+      return;
+    }
     const recorded = recordedDepth();
     const wasSyncing = syncingDepth;
     if (wasSyncing) {
@@ -807,6 +1015,19 @@ export default function SettingsDialog(props: SettingsDialogProps) {
       }
       return;
     }
+    if (shown() === "approvals" && (discardOpen() || approvals.layerOpen())) {
+      // The page's own layer is the step that was left: close it, and restore
+      // the step if it refused to close (a busy picker keeps its place).
+      pushedSteps = recorded;
+      closeShortcutLayer();
+      if ((discardOpen() || approvals.layerOpen()) && subpageDepth() > recorded) {
+        for (let next = recorded + 1; next <= subpageDepth(); next += 1) {
+          pushSettingsSubpage(subpageSession, next as 1 | 2);
+        }
+        pushedSteps = subpageDepth();
+      }
+      return;
+    }
     const head = sectionHead();
     if (depth > 0 && head?.backDisabled) {
       // A write owns the subpage: put its step back so another Back waits too.
@@ -821,6 +1042,29 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   onSettled(() => {
     window.addEventListener("popstate", onSettingsPopState);
     return () => window.removeEventListener("popstate", onSettingsPopState);
+  });
+
+  // Keep the last rule field the User typed in, so the discard question's
+  // Keep editing returns the keyboard there even after a choice took it.
+  onSettled(() => {
+    const rememberDraftField = (event: FocusEvent) => {
+      const target = event.target;
+      if (!(target instanceof HTMLElement) || !target.closest(".approvals-section")) return;
+      if (target instanceof HTMLTextAreaElement) {
+        lastDraftField = target;
+        return;
+      }
+      if (
+        target instanceof HTMLInputElement &&
+        !["checkbox", "radio", "button", "submit", "reset", "range", "file", "color"].includes(
+          target.type,
+        )
+      ) {
+        lastDraftField = target;
+      }
+    };
+    document.addEventListener("focusin", rememberDraftField);
+    return () => document.removeEventListener("focusin", rememberDraftField);
   });
 
   // Whether this User may read one section. A section this build does not know
@@ -979,6 +1223,13 @@ export default function SettingsDialog(props: SettingsDialogProps) {
     (section) => {
       setNote(null);
       if (section !== "models") sections.models.closeDialogs();
+      // Leaving Permissions ends its tool page and returns it to the main
+      // page next time; a typed rule keeps its own confirmation path.
+      if (section !== "approvals") {
+        approvals.setToolsOpen(false);
+        setApprovalsLifted(false);
+      }
+      if (section !== "computers") setComputerOrigin(null);
     },
   );
 
@@ -1013,7 +1264,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   // A narrow viewport replaces the list with the section the User chose. Back
   // sits in the fixed head, so it stays in place while the section scrolls; it
   // returns the keyboard to the row that opened the section.
-  function openSection(section: SettingsSection) {
+  function openSectionNow(section: SettingsSection) {
     disarmSettingsConfirmations(sections);
     if (section !== "usage") setUsageFromModels(null);
     props.onSection(section);
@@ -1022,13 +1273,27 @@ export default function SettingsDialog(props: SettingsDialogProps) {
     }
   }
 
-  function backToSections() {
+  // A section switch is a leave path like any other: Permissions asks before a
+  // typed rule goes away with it.
+  function openSection(section: SettingsSection) {
+    if (section === "approvals") {
+      openSectionNow(section);
+      return;
+    }
+    guardedApprovalsLeave(() => openSectionNow(section));
+  }
+
+  function backToSectionsNow() {
     const section = active();
     disarmSettingsConfirmations(sections);
     props.onSection(null);
     queueMicrotask(() =>
       panel?.querySelector<HTMLElement>(`.settings__item[data-section="${section}"]`)?.focus(),
     );
+  }
+
+  function backToSections() {
+    guardedApprovalsLeave(backToSectionsNow);
   }
 
   // A bill reached from Models is one step deep. Opening Usage directly from
@@ -1039,12 +1304,74 @@ export default function SettingsDialog(props: SettingsDialogProps) {
       nested ? openShortcutLayer({ id: "models-usage", close: backOnePage }) : undefined,
   );
 
+  // The permissions page's own Escape step: with its tool rules open or a
+  // rule typed, one press moves one page (or asks) instead of closing the
+  // dialog. Its pickers and confirmations register above it, the app's
+  // Settings layer stays below, so a press always closes exactly one surface.
+  // The layer is put back after a press that only asks or waits, so a second
+  // press is intercepted the same way.
+  createEffect(
+    () =>
+      shown() === "approvals" && (approvals.toolsOpen() || approvals.dirty() || approvals.saving()),
+    (ownsEscape) => {
+      if (!ownsEscape) return;
+      const layer = {
+        id: "approvals-page",
+        close: () => {
+          if (approvals.saving() || approvals.layerOpen() || discardOpen()) {
+            if (discardOpen()) keepEditing();
+            release = openShortcutLayer(layer);
+            return;
+          }
+          if (approvals.toolsOpen()) {
+            if (approvals.dirty()) {
+              release = openShortcutLayer(layer);
+              requestDiscard(closeApprovalsTools);
+            } else {
+              closeApprovalsTools();
+            }
+            return;
+          }
+          release = openShortcutLayer(layer);
+          requestDiscard(closeDialogNow);
+        },
+      };
+      let release = openShortcutLayer(layer);
+      return () => release();
+    },
+  );
+
+  // The wide page keeps its title in the scrolling pane; once that title
+  // scrolls away the fixed head names the page, so the title stays pinned.
+  createEffect(
+    () => !props.mobile && shown() === "approvals" && !approvals.toolsOpen(),
+    (pinTitle) => {
+      if (!pinTitle) {
+        setApprovalsLifted(false);
+        return;
+      }
+      const pane = approvalsPane();
+      if (!pane) return;
+      const update = () => setApprovalsLifted(pane.scrollTop > 40);
+      update();
+      pane.addEventListener("scroll", update, { passive: true });
+      return () => pane.removeEventListener("scroll", update);
+    },
+  );
+
   // Registered after the section state above exists: the effect reads the
   // open subpage through the same derived section the pane shows.
   createEffect(
     () => (props.mobile ? subpageDepth() : null),
     (depth) => {
-      if (depth === null || closingAll || syncingDepth || pendingLeave !== null) return;
+      if (
+        depth === null ||
+        closingAll ||
+        syncingDepth ||
+        pendingLeave !== null ||
+        pendingBackToSections
+      )
+        return;
       if (!settingsHasEntry) {
         settingsHasEntry = window.history.state?.settings === true;
         if (!settingsHasEntry) return;
@@ -1076,9 +1403,13 @@ export default function SettingsDialog(props: SettingsDialogProps) {
       titleId="settings-title"
       closeLabel={t("settings.close")}
       size="wide"
-      class="settings"
+      class={`settings${shown() === "approvals" ? " settings--approvals" : ""}${
+        shown() === "approvals" && approvals.toolsOpen() ? " settings--tools" : ""
+      }${shown() === "approvals" && !props.mobile ? " settings--approvals-wide" : ""}${
+        approvalsLifted() ? " settings--lifted" : ""
+      }`}
       busy={props.state.busy}
-      closeDisabled={false}
+      closeDisabled={shown() === "approvals" && (approvals.saving() || discardOpen())}
       rawBody
       escapeLayer={false}
       inertSiblings
@@ -1105,18 +1436,34 @@ export default function SettingsDialog(props: SettingsDialogProps) {
       headerActions={
         <>
           <Show when={!props.mobile}>
-            <PageHeader
-              variant="subpage"
-              class="settings__head"
-              title={sectionHead()?.title ?? titleOf(active() ?? shown())}
-              titleClass="settings__heading"
-              onBack={sectionHead()?.onBack}
-              backDisabled={sectionHead()?.backDisabled}
-              backLabel={sectionHead()?.backLabel ?? t("settings.back")}
-              backClass="settings__back"
-              actions={sectionHead()?.action}
-              actionClass="settings__actions"
-            />
+            <Show
+              when={approvalsCompactHead()}
+              fallback={
+                <PageHeader
+                  variant="subpage"
+                  class="settings__head"
+                  title={sectionHead()?.title ?? titleOf(active() ?? shown())}
+                  titleClass="settings__heading"
+                  onBack={sectionHead()?.onBack}
+                  backDisabled={sectionHead()?.backDisabled}
+                  backLabel={sectionHead()?.backLabel ?? t("settings.back")}
+                  backClass="settings__back"
+                  actions={sectionHead()?.action}
+                  actionClass="settings__actions"
+                />
+              }
+            >
+              {/* The wide page already carries its heading in the pane; this
+                  pinned copy appears only after that title scrolls away. */}
+              <div
+                class={`settings__permissions-head${
+                  approvalsLifted() ? " settings__permissions-head--lifted" : ""
+                }`}
+                aria-hidden="true"
+              >
+                <span class="settings__permissions-head-title">{titleOf("approvals")}</span>
+              </div>
+            </Show>
           </Show>
           <Show when={props.mobile}>
             <Show when={sectionHead()?.action}>
@@ -1176,6 +1523,11 @@ export default function SettingsDialog(props: SettingsDialogProps) {
             note={note()}
             onClose={closeDialog}
           >
+            {/* The wide page's one title: the shell draws it above the
+                section and the fixed head takes over once it scrolls away. */}
+            <Show when={!props.mobile && shown() === "approvals" && !approvals.toolsOpen()}>
+              <h2 class="settings__page-title">{titleOf("approvals")}</h2>
+            </Show>
             <PreferencesSection
               shown={shown() === "preferences"}
               inFlightMode={props.state.inFlightMode}
@@ -1234,13 +1586,18 @@ export default function SettingsDialog(props: SettingsDialogProps) {
               onRemoveException={props.actions.onRemoveException}
               onToggleException={props.actions.onToggleException}
               onAddRule={props.actions.onAddRule}
-              onOpenComputer={(computer) => {
-                sections.computers.setSelectedComputer(computer);
-                openSection("computers");
-              }}
+              onOpenComputer={openComputerFromApprovals}
               onSetExecutionPolicy={props.actions.onSetExecutionPolicy}
               onRefreshRules={props.actions.onRefreshRules}
               onRemoveRules={props.actions.onRemoveRules}
+              toolsOpen={approvals.toolsOpen()}
+              onOpenTools={() => guardedApprovalsLeave(openApprovalsTools)}
+              onDraftChange={(state) => {
+                approvals.setDirty(state.dirty);
+                approvals.setSaving(state.saving);
+              }}
+              onLayerChange={approvals.setLayerOpen}
+              discardToken={approvals.discardToken()}
             />
 
             <Show when={shown() === "usage"}>
@@ -1510,6 +1867,22 @@ export default function SettingsDialog(props: SettingsDialogProps) {
           </SettingsPane>
         </Show>
       </div>
+
+      {/* One discard question for every leave path out of Permissions. The
+          confirmation owns Escape and a phone Back step of its own, so it
+          never closes the dialog behind it. */}
+      <Show when={discardOpen()}>
+        <ConfirmDialog
+          title={t("settings.approvals.unsaved.title")}
+          message={t("settings.approvals.unsaved.message")}
+          cancelLabel={t("settings.approvals.unsaved.stay")}
+          confirmLabel={t("settings.approvals.unsaved.discard")}
+          closeLabel={t("settings.approvals.unsaved.stay")}
+          tone="danger"
+          onCancel={keepEditing}
+          onConfirm={discardAndLeave}
+        />
+      </Show>
     </DialogShell>
   );
 }

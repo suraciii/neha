@@ -1754,21 +1754,24 @@ describe("a standalone Board", () => {
     expect(document.querySelector(".task-dialog__requests .approval__actions")).toBeNull();
   });
 
-  it("opens Settings → Approvals from a Board Task's Approval Card", async () => {
+  it("opens Settings → Permissions from a Board Task's Approval Card", async () => {
     waitingBoard();
     space.approvals = [approvalFixture({ reason: "rule", rule: "rule1" })];
     const view = await openBoardTask();
     await waitFor(() => expect(element(view, ".task-dialog__requests .approval")).toBeTruthy());
 
     flush(() =>
-      fireEvent.click(within(document.body).getByRole("button", { name: "Approval settings" })),
+      fireEvent.click(within(document.body).getByRole("button", { name: "Permission settings" })),
     );
     await waitFor(() => expect(element(view, ".settings")).toBeTruthy());
-    expect(element(view, ".settings__pane").getAttribute("aria-label")).toBe("Approvals");
+    expect(element(view, ".settings__pane").getAttribute("aria-label")).toBe("Permissions");
     expect(space.decisions).toEqual([]);
     // The Task card closes before Settings opens over the Board.
     expect(document.querySelector(".task-dialog")).toBeNull();
 
+    await waitFor(() =>
+      expect(element(view, ".settings .dialog__close")).toHaveProperty("disabled", false),
+    );
     flush(() => fireEvent.click(element(view, ".settings .dialog__close")));
     await waitFor(() => expect(view.baseElement.querySelector(".settings")).toBeNull());
     expect(document.querySelector(".task-dialog")).toBeNull();

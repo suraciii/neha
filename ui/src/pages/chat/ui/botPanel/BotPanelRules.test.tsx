@@ -106,18 +106,18 @@ const savedRule: Rule = {
 };
 
 describe("the Bot's rules page", () => {
-  it("shows the Bot's saved rules read-only and links to Approvals to edit them", async () => {
+  it("shows the Bot's saved rules read-only and links to Permissions to edit them", async () => {
     const view = renderPanel({ rules: [savedRule] });
     await waitFor(() =>
       expect(view.container.querySelector(".row__name")?.textContent).toBe("Shell command · git"),
     );
     expect(view.container.querySelector(".badge")?.textContent).toBe("Allow");
-    // Rule creation moved to Settings → Approvals.
+    // Settings → Permissions owns rule creation.
     expect(view.container.querySelector('form[class="bot-form"]')).toBeNull();
     expect(view.container.querySelector('select[name="rule_computer"]')).toBeNull();
     expect(view.container.querySelector('select[name="rule_tool"]')).toBeNull();
 
-    flush(() => fireEvent.click(view.getByRole("button", { name: "Manage in Approvals" })));
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Manage in Permissions" })));
     expect(view.onOpenApprovals).toHaveBeenCalledOnce();
   });
 
@@ -134,7 +134,7 @@ describe("the Bot's rules page", () => {
 
   it("keeps the memory page's own add form and hides the rules section", () => {
     const view = renderPanel({ initialTab: "memory", memories: memories() });
-    expect(view.queryByRole("button", { name: "Manage in Approvals" })).toBeNull();
+    expect(view.queryByRole("button", { name: "Manage in Permissions" })).toBeNull();
     expect(view.container.querySelector("form.bot-form")).toBeTruthy();
   });
 });

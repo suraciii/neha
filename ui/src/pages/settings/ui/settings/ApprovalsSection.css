@@ -1,141 +1,439 @@
 @layer pages {
-  /* Approvals is a Settings pane of rows, never cards inside the dialog. Each
-     group is one clear decision; Auto review's model picker and extra allow
-     rules nest directly under that choice, and Advanced stays collapsed. */
-
-  .approvals-mode-fieldset {
-    min-width: 0;
-    margin: 0;
-    padding: 0;
-    border: 0;
-  }
-
-  .approvals-mode-item {
-    min-width: 0;
-  }
-
-  .approvals-auto-nested {
-    margin-inline-start: var(--sp-7);
-    padding: var(--sp-2) 0 var(--sp-3);
-    border-top: 1px solid var(--line-soft);
-  }
-
-  .approvals-auto-nested--inactive {
+  /* Related choices share one surface. The heading, dividers and row copy
+     start on the same line even when the value on the right is long. */
+  .approvals-page,
+  .approvals-group {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--gap-section);
+    min-width: 0;
+  }
+
+  .approvals-group {
     gap: var(--gap-cluster);
   }
 
-  .approvals-auto-saved-head {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--gap-cluster);
-  }
-
-  .approvals-model {
-    min-width: 0;
-  }
-
-  /* The row reports the Model that really reviews; the picker and its current
-     value wrap rather than squeezing the label. */
-  .approvals-model .detail-row__value {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: flex-end;
-    gap: var(--sp-2);
-    min-width: 0;
-    text-align: end;
-  }
-
-  .approvals-model__control {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: flex-end;
-    gap: var(--sp-2);
-    min-width: 0;
-  }
-
-  .approvals-model__value {
-    color: var(--ink-3);
+  .approvals-group__title,
+  .approvals-group__note {
+    margin: 0;
+    padding-inline: var(--sp-3);
+    color: var(--ink-4);
     font-size: var(--text-sm);
-    line-height: 1.45;
+    font-weight: 400;
+    line-height: 1.5;
+  }
+
+  .approvals-box {
+    min-width: 0;
+    padding-inline: var(--sp-3);
+    border: 1px solid var(--card-line);
+    border-radius: var(--r-card-phone);
+    background: var(--raised);
     overflow-wrap: anywhere;
   }
 
-  .approvals-auto-allow {
-    margin-top: var(--gap-item);
-    padding-top: var(--gap-item);
-    border-top: 1px solid var(--line-soft);
+  .approvals-box + .approvals-box {
+    margin-top: var(--sp-1);
   }
 
-  .approvals-subhead {
-    margin: 0 0 var(--gap-detail);
-    color: var(--ink-2);
-    font-size: var(--text-sm);
-    font-weight: 600;
-    line-height: 1.4;
-  }
-
-  .approvals-exception {
-    gap: var(--sp-3);
-  }
-
-  .approvals-exception--editor {
-    align-items: flex-start;
-  }
-
-  .approvals-exception__editor {
-    display: grid;
-    gap: var(--sp-1);
-    min-width: 0;
-    flex: 1;
-  }
-
-  .approvals-exception-add {
+  .approvals-row,
+  .approvals-box__head,
+  .approvals-rule-row {
     display: flex;
-    flex-wrap: wrap;
     align-items: center;
-    gap: var(--sp-2);
-    padding-top: var(--sp-2);
+    gap: var(--gap-item);
+    min-width: 0;
+    font-size: var(--text-md);
+    line-height: var(--lh-snug);
   }
 
-  .approvals-rule-form {
-    display: grid;
-    gap: var(--gap-group);
-    padding-top: var(--sp-2);
-  }
-
-  .approvals-rule-form__row {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
-    gap: var(--gap-group);
-    align-items: end;
-  }
-
-  .approvals-rule-form__foot {
-    display: flex;
-    justify-content: flex-start;
-  }
-
-  .approvals-rule {
+  .approvals-box__head {
+    min-height: var(--h-head-page);
     padding-block: var(--sp-2);
   }
 
-  .approvals-computer {
-    gap: var(--sp-3);
+  .approvals-row {
+    justify-content: space-between;
+    gap: var(--gap-group);
+    padding-block: var(--sp-3);
   }
 
-  .approvals-computer__state {
+  .approvals-row + .approvals-row,
+  .approvals-rule-row:not(:first-child),
+  .approvals-editor,
+  .approvals-add,
+  .approvals-box__assist {
+    border-top: 1px solid var(--line-soft);
+  }
+
+  .approvals-row__copy,
+  .approvals-rule-row__copy {
+    display: grid;
+    flex: 1;
+    min-width: 0;
+  }
+
+  .approvals-row__hint,
+  .approvals-box__state,
+  .approvals-box__assist,
+  .approvals-editor__tip,
+  .approvals-form-foot__note,
+  .approvals-empty,
+  .approvals-error {
+    margin: 0;
     color: var(--ink-4);
+    font-size: var(--text-sm);
+    line-height: 1.5;
+  }
+
+  .approvals-row :is(.permission-choice, .approvals-readonly) {
+    flex: 0 1 auto;
+    max-width: 52%;
+  }
+
+  /* Short policy names must stay readable, including “Follow approval
+     mode” beside the explanation on the smallest supported phone. */
+  .approvals-row:not(.approvals-form-row) .permission-choice__trigger {
+    gap: var(--sp-1);
+  }
+
+  .approvals-row:not(.approvals-form-row, .approvals-model) .permission-choice__value {
+    white-space: normal;
+    line-height: var(--lh-snug);
+    overflow-wrap: anywhere;
+  }
+
+  .approvals-readonly {
+    text-align: end;
+    color: var(--ink-2);
+    overflow-wrap: anywhere;
+  }
+
+  .approvals-row--link .btn {
+    padding-inline: var(--sp-3);
+    border-radius: var(--r-pill);
     font-weight: 400;
   }
 
-  .approvals-computer__toggle-label {
-    color: var(--ink-3);
+  .approvals-banner,
+  .approvals-error {
+    margin-block: var(--sp-2) var(--sp-3);
+  }
+
+  .approvals-form-foot__note.is-error,
+  .approvals-error,
+  .approvals-editor__tip.is-error {
+    color: var(--danger);
+  }
+
+  .approvals-medal {
+    display: inline-grid;
+    place-items: center;
+    flex: none;
+    width: 16px;
+    height: 16px;
+    margin-inline-start: var(--sp-1);
+    border-radius: 50%;
+    background: var(--warning-bar);
+    color: var(--raised);
+  }
+
+  .approvals-medal--allow,
+  .approvals-dot {
+    background: var(--success);
+  }
+
+  .approvals-medal .icon {
+    width: 12px;
+    height: 12px;
+    stroke-width: 3;
+  }
+
+  .approvals-medal__pause {
+    width: 5px;
+    height: 8px;
+    border-inline: 1px solid currentColor;
+  }
+
+  .approvals-box--paused {
+    color: var(--ink-4);
+  }
+
+  .approvals-box--paused .approvals-medal,
+  .approvals-dot.is-off {
+    background: var(--ink-time);
+  }
+
+  .approvals-add {
+    display: flex;
+    align-items: center;
+    gap: var(--gap-item);
+    width: 100%;
+    min-height: var(--h-ctl-lg);
+    padding: var(--sp-3) var(--sp-1);
+    color: var(--ink-4);
     font-size: var(--text-sm);
-    white-space: nowrap;
+    line-height: 1.5;
+  }
+
+  :where(html:not([data-touch])) .approvals-add:hover {
+    color: var(--ink);
+  }
+
+  .approvals-add:focus-visible {
+    outline-offset: -2px;
+  }
+
+  .approvals-box__assist {
+    padding-block: var(--sp-3);
+  }
+
+  .approvals-rule-row {
+    flex-wrap: wrap;
+    min-height: 46px;
+    gap: var(--gap-cluster);
+    padding: var(--sp-1) 0 var(--sp-1) var(--sp-7);
+  }
+
+  .approvals-rule-row__text {
+    flex: 1 1 8em;
+    min-width: 0;
+    white-space: pre-wrap;
+    line-height: 1.55;
+  }
+
+  /* Plain-language exceptions already name the rule being removed. Keep
+     the action pair next to the text and its prompt as the group name. */
+  .approvals-exceptions .inline-confirm {
+    flex: none;
+    max-width: 100%;
+    margin: 0;
+    margin-inline-start: auto;
+    padding: 0;
+    border: 0;
+    background: transparent;
+  }
+
+  .approvals-exceptions .inline-confirm__hint {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .approvals-exceptions .inline-confirm__actions .btn,
+  .approvals-editor__foot .btn {
+    min-height: var(--h-ctl-sm);
+    padding-inline: var(--sp-3);
+    border-radius: var(--r-pill);
+  }
+
+  .approvals-exceptions .btn--quiet:not(:hover) {
+    border-color: transparent;
+    color: var(--ink-3);
+  }
+
+  .approvals-exceptions .btn--danger:not(:hover) {
+    border-color: transparent;
+    background: var(--danger);
+    color: var(--raised);
+  }
+
+  .approvals-editor {
+    display: grid;
+    gap: var(--gap-cluster);
+    padding-block: var(--sp-3);
+  }
+
+  .approvals-editor__input {
+    width: 100%;
+    min-width: 0;
+    resize: vertical;
+    padding: var(--sp-2) var(--sp-3);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--r-md);
+    background: var(--raised);
+    color: var(--ink);
+    font-size: var(--text-md);
+    line-height: 1.55;
+  }
+
+  .approvals-editor__input::placeholder {
+    color: var(--ink-4);
+  }
+
+  .approvals-editor__input[aria-invalid="true"] {
+    border-color: var(--danger);
+  }
+
+  .approvals-editor__foot {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--gap-cluster);
+    justify-content: flex-end;
+  }
+
+  .approvals-editor__tip {
+    flex: 1 1 8em;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* The rule itself is the main line. Its scope and any broken Computer
+     link remain visible even with a long path or shell command. */
+  .approvals-tools .approvals-rule-row {
+    padding: var(--sp-3) 0;
+  }
+
+  .approvals-rule-row__copy {
+    gap: var(--gap-detail);
+    flex-basis: 10em;
+  }
+
+  .approvals-rule-row__prefix {
+    margin-inline-start: var(--sp-2);
+    font-size: var(--text-sm);
+    white-space: pre-wrap;
+  }
+
+  .approvals-rule-row__issue {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--gap-detail);
+    color: var(--warning);
+  }
+
+  .approvals-tool-form {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--gap-group);
+  }
+
+  .approvals-form-row .permission-choice {
+    width: max-content;
+    min-width: 8rem;
+    max-width: 63%;
+  }
+
+  .approvals-form-row .permission-choice__trigger {
+    width: 100%;
+  }
+
+  .approvals-tool-input {
+    min-width: 0;
+    width: 63%;
+  }
+
+  .approvals-form-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--gap-item);
+    padding-inline-start: var(--sp-1);
+    overflow-wrap: anywhere;
+  }
+
+  .approvals-form-foot .btn {
+    border-radius: var(--r-pill);
+  }
+
+  .approvals-devices {
+    padding-block: var(--sp-1);
+  }
+
+  .approvals-device {
+    gap: var(--gap-cluster);
+    padding-block: var(--sp-2);
+  }
+
+  .approvals-device__front {
+    display: flex;
+    align-items: center;
+    gap: var(--gap-cluster);
+    flex: 1;
+    min-width: 0;
+    min-height: var(--h-ctl-lg);
+    text-align: start;
+    overflow-wrap: anywhere;
+    border-radius: var(--r-sm);
+  }
+
+  .approvals-device__icon {
+    flex: none;
+    color: var(--ink-4);
+  }
+
+  .approvals-device__status {
+    display: flex;
+    align-items: baseline;
+    gap: var(--gap-detail);
+  }
+
+  .approvals-dot {
+    width: 6px;
+    height: 6px;
+    flex: none;
+    border-radius: 50%;
+    align-self: flex-start;
+    margin-top: calc(var(--text-sm) * 0.75 - 3px);
+  }
+
+  .approvals-device > .icon-btn,
+  .approvals-rule-row > .icon-btn {
+    margin-inline-end: calc(-1 * var(--sp-1));
+    width: var(--h-ctl-sm);
+    height: var(--h-ctl-sm);
+    border-radius: var(--r-pill);
+  }
+
+  @media (max-width: 900px) {
+    .approvals-row {
+      gap: var(--gap-cluster);
+    }
+
+    .approvals-row__copy {
+      gap: var(--gap-detail);
+    }
+
+    .approvals-row__label,
+    .approvals-box__title {
+      font-weight: 500;
+    }
+
+    .approvals-add,
+    .approvals-row--link .btn {
+      font-size: var(--text-md);
+    }
+
+    .approvals-device > .icon-btn,
+    .approvals-rule-row > .icon-btn {
+      width: var(--h-ctl-lg);
+      height: var(--h-ctl-lg);
+      margin-inline-end: calc(-1 * var(--sp-2));
+    }
+
+    .approvals-editor__input {
+      font-size: var(--text-lg);
+      resize: none;
+    }
+  }
+
+  @media (max-width: 360px) {
+    .approvals-row:not(.approvals-form-row) .permission-choice__trigger {
+      padding-inline: var(--sp-2);
+      height: auto;
+      min-height: var(--h-ctl-sm);
+      padding-block: var(--sp-1);
+    }
+
+    .approvals-device,
+    .approvals-device__front {
+      gap: var(--gap-detail);
+    }
+
+    .approvals-device .permission-choice {
+      max-width: 42%;
+    }
   }
 }

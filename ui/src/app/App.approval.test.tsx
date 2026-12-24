@@ -226,17 +226,20 @@ describe("App with approvals", () => {
     });
   });
 
-  it("opens Settings → Approvals from a waiting card without answering it", async () => {
+  it("opens Settings → Permissions from a waiting card without answering it", async () => {
     waitingRun();
     const view = await openChat();
     await waitFor(() => expect(view.container.querySelector(".approval")).toBeTruthy());
 
-    flush(() => fireEvent.click(view.getByRole("button", { name: "Approval settings" })));
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Permission settings" })));
     await waitFor(() => expect(element(view, ".settings")).toBeTruthy());
-    expect(element(view, ".settings__pane").getAttribute("aria-label")).toBe("Approvals");
+    expect(element(view, ".settings__pane").getAttribute("aria-label")).toBe("Permissions");
     expect(space.decisions).toEqual([]);
     expect(space.approvals).toHaveLength(1);
 
+    await waitFor(() =>
+      expect(element(view, ".settings .dialog__close")).toHaveProperty("disabled", false),
+    );
     flush(() => fireEvent.click(element(view, ".settings .dialog__close")));
     await waitFor(() => expect(view.baseElement.querySelector(".settings")).toBeNull());
     expect(view.container.querySelector(".approval")).toBeTruthy();
