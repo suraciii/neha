@@ -376,6 +376,7 @@ function createCompanionShell({ ctx, electron, lib }) {
     electron,
     lib,
     isSupported,
+    isEnabled,
     companionPageUrl,
     lockCompanionNavigation,
     onStateChange: () => broadcastCompanionState(),
@@ -397,6 +398,10 @@ function createCompanionShell({ ctx, electron, lib }) {
     return selection.readCompanion(ctx.model?.companion);
   }
 
+  function isEnabled() {
+    return isSupported() && companionConfig().enabled === true;
+  }
+
   function effectiveShortcut() {
     const config = companionConfig();
     if (config.shortcut === "") return "";
@@ -407,14 +412,16 @@ function createCompanionShell({ ctx, electron, lib }) {
     const config = companionConfig();
     const defaultShortcut = selection.defaultCompanionShortcut(process.platform);
     const activeShortcut = effectiveShortcut();
+    const enabled = isEnabled();
     return {
       supported: isSupported(),
+      enabled,
       orbVisible: config.orbVisible,
       shortcut: config.shortcut,
       defaultShortcut,
       effectiveShortcut: activeShortcut,
-      shortcutRegistered: activeShortcut !== "" && registeredShortcut === activeShortcut,
-      shortcutError,
+      shortcutRegistered: enabled && activeShortcut !== "" && registeredShortcut === activeShortcut,
+      shortcutError: enabled ? shortcutError : null,
     };
   }
 
@@ -608,7 +615,7 @@ function createCompanionShell({ ctx, electron, lib }) {
   }
 
   function ensureOrbWindow() {
-    if (!isSupported() || typeof BrowserWindow !== "function") return null;
+    if (!isEnabled() || typeof BrowserWindow !== "function") return null;
     if (orbWindow && !orbWindow.isDestroyed()) return orbWindow;
     const savedPos = companionConfig().orbPosition;
     const workArea = displayWorkAreaFor(savedPos);
@@ -660,7 +667,7 @@ function createCompanionShell({ ctx, electron, lib }) {
       win.webContents.on("did-finish-load", () => {
         if (orbWindow === win) orbLoaded = true;
         broadcastCompanionState();
-        if (companionConfig().orbVisible && !ctx.quitting && !win.isDestroyed?.()) {
+        if (isEnabled() && companionConfig().orbVisible && !ctx.quitting && !win.isDestroyed?.()) {
           if (typeof win.showInactive === "function") win.showInactive();
           else if (typeof win.show === "function") win.show();
         }
@@ -677,7 +684,7 @@ function createCompanionShell({ ctx, electron, lib }) {
   }
 
   function ensureBarWindow() {
-    if (!isSupported() || typeof BrowserWindow !== "function") return null;
+    if (!isEnabled() || typeof BrowserWindow !== "function") return null;
     if (barWindow && !barWindow.isDestroyed()) return barWindow;
     const bounds = computeBarBounds({ workArea: cursorWorkArea(), barHeight });
     const win = new BrowserWindow({
@@ -742,6 +749,18 @@ function createCompanionShell({ ctx, electron, lib }) {
 
   function syncGlobalShortcut() {
     if (!isSupported() || !globalShortcut) return;
+    if (!isEnabled()) {
+      if (registeredShortcut) {
+        try {
+          globalShortcut.unregister(registeredShortcut);
+        } catch {
+          // Unregistering an already-released accelerator is harmless.
+        }
+        registeredShortcut = null;
+      }
+      shortcutError = null;
+      return;
+    }
     const desired = effectiveShortcut();
     if (registeredShortcut && registeredShortcut !== desired) {
       try {
@@ -783,7 +802,7 @@ function createCompanionShell({ ctx, electron, lib }) {
 
   function syncCompanionOrb() {
     if (!isSupported()) return;
-    const visible = companionConfig().orbVisible === true && !ctx.quitting;
+    const visible = isEnabled() && companionConfig().orbVisible === true && !ctx.quitting;
     if (visible) {
       const win = ensureOrbWindow();
       // Wait for did-finish-load on first creation so a blank frame never flashes.
@@ -804,7 +823,7 @@ function createCompanionShell({ ctx, electron, lib }) {
   }
 
   function openCompanionBar() {
-    if (!isSupported()) return;
+    if (!isEnabled()) return;
     const win = ensureBarWindow();
     if (!win || win.isDestroyed()) return;
     const bounds = computeBarBounds({ workArea: cursorWorkArea(), barHeight });
@@ -844,8 +863,11 @@ function createCompanionShell({ ctx, electron, lib }) {
       return { ok: false, settings: companionSettingsView() };
     }
     const patch = /** @type {Record<string, unknown>} */ (rawPatch);
-    /** @type {{ orbVisible?: boolean, shortcut?: string | null, orbPosition?: { x: number, y: number } | null }} */
+    /** @type {{ enabled?: boolean, orbVisible?: boolean, shortcut?: string | null, orbPosition?: { x: number, y: number } | null }} */
     const nextPatch = {};
+    if (typeof patch.enabled === "boolean") {
+      nextPatch.enabled = patch.enabled;
+    }
     if (typeof patch.orbVisible === "boolean") {
       nextPatch.orbVisible = patch.orbVisible;
     }
@@ -863,6 +885,9 @@ function createCompanionShell({ ctx, electron, lib }) {
       }
     }
     ctx.writeModel(selection.setCompanion(ctx.model, nextPatch));
+    if (!isEnabled()) {
+      closeCompanionBar();
+    }
     syncGlobalShortcut();
     syncCompanionOrb();
     ctx.installMenu?.();
@@ -932,12 +957,20 @@ function createCompanionShell({ ctx, electron, lib }) {
     const action = /** @type {Record<string, unknown>} */ (rawAction);
     const type = action.type;
 
-    if (type === "openBar") {
-      openCompanionBar();
-      return { ok: true };
-    }
     if (type === "closeBar") {
       closeCompanionBar();
+      return { ok: true };
+    }
+    if (type === "pickerStop") {
+      picker.stop({ keepContexts: action.keepContexts === true });
+      return { ok: true };
+    }
+    if (!isEnabled()) {
+      return { ok: false };
+    }
+
+    if (type === "openBar") {
+      openCompanionBar();
       return { ok: true };
     }
     if (type === "openOrbMenu") {
@@ -1015,10 +1048,6 @@ function createCompanionShell({ ctx, electron, lib }) {
     }
     if (type === "pickerStart") {
       picker.start();
-      return { ok: true };
-    }
-    if (type === "pickerStop") {
-      picker.stop({ keepContexts: action.keepContexts === true });
       return { ok: true };
     }
     if (type === "pickerToggle") {

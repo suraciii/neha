@@ -24,7 +24,7 @@ const LOCAL_KEY = "local";
  * @typedef {{ version: 1, peerOrigin: string, stateFile: string, cookieName?: string | null, spaceId?: string, spaceAddress?: string, spaceName?: string }} DirectEntry
  * @typedef {{ url: string, label?: string, name?: string, addressMode?: "single_origin" | "subdomain", rootOrigin?: string, customDomain?: boolean, catalog?: boolean, localComputer?: boolean, direct?: DirectEntry }} RemoteEntry
  * @typedef {{ localComputer?: boolean }} LocalEntry
- * @typedef {{ orbVisible: boolean, shortcut: string | null, orbPosition: { x: number, y: number } | null, lastBotBySpace: Record<string, string> }} CompanionConfig
+ * @typedef {{ enabled: boolean, orbVisible: boolean, shortcut: string | null, orbPosition: { x: number, y: number } | null, lastBotBySpace: Record<string, string> }} CompanionConfig
  * @typedef {{ local: LocalEntry | null, remotes: RemoteEntry[], dismissed: string[], roots: string[], last: string | null, quitOnClose: boolean, keepRunningNoticeSeen: boolean, locale: "en-US" | "zh-CN" | null, timeZone: string | null, remoteAccess: RemoteAccessConfig, companion: CompanionConfig }} Model
  * @typedef {{ activeKey?: string | null, waiting?: Record<string, any>, online?: Record<string, any>, thisComputer?: Record<string, any>, computerOnline?: Record<string, any>, localLabel?: string, localHost?: string }} SpaceListState
  */
@@ -53,14 +53,15 @@ const REMOTE_ACCESS_DEFAULTS = Object.freeze({
 /**
  * Default desktop companion settings.
  *
- * The floating orb starts enabled on supported platforms so a first-time User
- * can reach their Bots immediately (and hide it from the desktop menu at any
- * time). `shortcut: null` selects the platform default accelerator; `""`
- * disables the global shortcut explicitly.
+ * The companion surface (floating orb, global Quick Ask shortcut, and native
+ * Point-and-Chat picker) starts off as a device-local experimental feature.
+ * Once the user enables it, `orbVisible` defaults to `true` and `shortcut:
+ * null` selects the platform default accelerator (`""` disables it explicitly).
  *
  * @type {Readonly<CompanionConfig>}
  */
 const COMPANION_DEFAULTS = Object.freeze({
+  enabled: false,
   orbVisible: true,
   shortcut: null,
   orbPosition: null,
@@ -176,6 +177,7 @@ function normalizeCompanionShortcut(value) {
 /** @returns {CompanionConfig} */
 function emptyCompanion() {
   return {
+    enabled: COMPANION_DEFAULTS.enabled,
     orbVisible: COMPANION_DEFAULTS.orbVisible,
     shortcut: COMPANION_DEFAULTS.shortcut,
     orbPosition: COMPANION_DEFAULTS.orbPosition,
@@ -191,6 +193,7 @@ function readCompanion(raw) {
   const base = emptyCompanion();
   if (!raw || typeof raw !== "object") return base;
   const obj = /** @type {Record<string, unknown>} */ (raw);
+  if (typeof obj.enabled === "boolean") base.enabled = obj.enabled;
   if (typeof obj.orbVisible === "boolean") base.orbVisible = obj.orbVisible;
   if (obj.shortcut === null) {
     base.shortcut = null;
@@ -236,6 +239,7 @@ function readCompanion(raw) {
 function isDefaultCompanion(companion) {
   if (!companion) return true;
   return (
+    companion.enabled === COMPANION_DEFAULTS.enabled &&
     companion.orbVisible === COMPANION_DEFAULTS.orbVisible &&
     companion.shortcut === COMPANION_DEFAULTS.shortcut &&
     companion.orbPosition === null &&
@@ -1920,6 +1924,9 @@ function serialize(model) {
   if (!isDefaultCompanion(companion)) {
     /** @type {Record<string, unknown>} */
     const savedCompanion = {};
+    if (companion.enabled !== COMPANION_DEFAULTS.enabled) {
+      savedCompanion.enabled = companion.enabled;
+    }
     if (companion.orbVisible !== COMPANION_DEFAULTS.orbVisible) {
       savedCompanion.orbVisible = companion.orbVisible;
     }
@@ -2007,18 +2014,20 @@ function setTimeZone(model, value) {
 /**
  * Updates desktop companion settings on the saved model.
  * @param {Model} model
- * @param {{ orbVisible?: unknown, shortcut?: unknown, orbPosition?: unknown }} patch
+ * @param {{ enabled?: unknown, orbVisible?: unknown, shortcut?: unknown, orbPosition?: unknown }} patch
  * @returns {Model}
  */
 function setCompanion(model, patch) {
   const current = readCompanion(model.companion);
   if (!patch || typeof patch !== "object") return model;
   const next = {
+    enabled: current.enabled,
     orbVisible: current.orbVisible,
     shortcut: current.shortcut,
     orbPosition: current.orbPosition ? { ...current.orbPosition } : null,
     lastBotBySpace: { ...current.lastBotBySpace },
   };
+  if (typeof patch.enabled === "boolean") next.enabled = patch.enabled;
   if (typeof patch.orbVisible === "boolean") next.orbVisible = patch.orbVisible;
   if (patch.shortcut === null) {
     next.shortcut = null;

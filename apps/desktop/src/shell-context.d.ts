@@ -592,6 +592,7 @@ export interface ShellContext {
   closeCompanionBar?: () => void;
   companionSettingsView?: () => {
     supported: boolean;
+    enabled: boolean;
     orbVisible: boolean;
     shortcut: string | null;
     defaultShortcut: string;

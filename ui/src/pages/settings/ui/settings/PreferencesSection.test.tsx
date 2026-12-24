@@ -702,15 +702,16 @@ describe("PreferencesSection", () => {
     }
   });
 
-  it("shows desktop companion controls in the desktop shell and records a custom shortcut", async () => {
+  it("gates desktop companion behind the Labs toggle and reveals orb and shortcut controls once enabled", async () => {
     const saved: Array<Record<string, unknown>> = [];
     let current = {
       supported: true,
+      enabled: false,
       orbVisible: true,
       shortcut: null as string | null,
       defaultShortcut: "Alt+Space",
       effectiveShortcut: "Alt+Space",
-      shortcutRegistered: true,
+      shortcutRegistered: false,
       shortcutError: null as "conflict" | null,
     };
     const previousDesktop = window.nehaDesktop;
@@ -724,6 +725,13 @@ describe("PreferencesSection", () => {
       getCompanionSettings: vi.fn(async () => current),
       setCompanionSettings: vi.fn(async (patch) => {
         saved.push(patch as Record<string, unknown>);
+        if (typeof patch.enabled === "boolean") {
+          current = {
+            ...current,
+            enabled: patch.enabled,
+            shortcutRegistered: patch.enabled,
+          };
+        }
         if (typeof patch.orbVisible === "boolean")
           current = { ...current, orbVisible: patch.orbVisible };
         if (typeof patch.shortcut === "string") {
@@ -752,11 +760,26 @@ describe("PreferencesSection", () => {
           devicePush={pushController("off")}
         />
       ));
+      // Starts hidden behind the Experimental features switch.
+      const labToggle = await waitFor(() => {
+        const input = view.container.querySelector<HTMLInputElement>(
+          'input[name="lab_desktop_companion"]',
+        );
+        if (!input) throw new Error("missing desktop companion lab toggle");
+        return input;
+      });
+      expect(labToggle.checked).toBe(false);
+      expect(view.container.querySelector('[data-preferences-anchor="companion"]')).toBeNull();
+
+      // Turning the Lab on persists enabled: true and reveals the companion settings group.
+      fireEvent.click(labToggle);
+      await waitFor(() => expect(saved).toContainEqual({ enabled: true }));
       await waitFor(() =>
         expect(
           view.container.querySelector('[data-preferences-anchor="companion"]'),
         ).not.toBeNull(),
       );
+
       const orbToggle = view.container.querySelector<HTMLInputElement>(
         'input[name="companion_orb"]',
       );
@@ -776,6 +799,69 @@ describe("PreferencesSection", () => {
       await waitFor(() =>
         expect(view.container.textContent).toContain("already used by another app"),
       );
+
+      // Turning the Lab back off hides the detail group and keeps the switch mounted.
+      fireEvent.click(labToggle);
+      await waitFor(() => expect(saved).toContainEqual({ enabled: false }));
+      await waitFor(() =>
+        expect(view.container.querySelector('[data-preferences-anchor="companion"]')).toBeNull(),
+      );
+      expect(view.container.querySelector('input[name="lab_desktop_companion"]')).toBe(labToggle);
+    } finally {
+      if (previousDesktop === undefined) delete window.nehaDesktop;
+      else window.nehaDesktop = previousDesktop;
+    }
+  });
+
+  it("shows a save error without remounting when toggling the desktop companion Lab fails", async () => {
+    const previousDesktop = window.nehaDesktop;
+    window.nehaDesktop = {
+      openSpaces: vi.fn(),
+      getSpaceLabel: vi.fn(async () => "This computer"),
+      hostedRoot: vi.fn(async () => null),
+      openYourSpaces: vi.fn(async () => ({ ok: true })),
+      onSpaceAttention: () => () => {},
+      getPreferences: vi.fn(async () => null),
+      getCompanionSettings: vi.fn(async () => ({
+        supported: true,
+        enabled: false,
+        orbVisible: true,
+        shortcut: null,
+        defaultShortcut: "Alt+Space",
+        effectiveShortcut: "Alt+Space",
+        shortcutRegistered: false,
+        shortcutError: null,
+      })),
+      setCompanionSettings: vi.fn(async () => ({ ok: false })),
+      onCompanionSettingsChanged: () => () => {},
+    };
+    try {
+      const view = render(() => (
+        <PreferencesSection
+          shown
+          inFlightMode="steer"
+          busy={false}
+          onInFlightMode={async () => true}
+          onNote={() => {}}
+          notificationsState={createNotificationsSectionState()}
+          spaceMuted={false}
+          onSpaceMuted={async () => true}
+          devicePush={pushController("off")}
+        />
+      ));
+      const labToggle = await waitFor(() => {
+        const input = view.container.querySelector<HTMLInputElement>(
+          'input[name="lab_desktop_companion"]',
+        );
+        if (!input) throw new Error("missing desktop companion lab toggle");
+        return input;
+      });
+      fireEvent.click(labToggle);
+      await waitFor(() =>
+        expect(view.container.textContent).toContain("Could not save this setting"),
+      );
+      expect(labToggle.checked).toBe(false);
+      expect(view.container.querySelector('input[name="lab_desktop_companion"]')).toBe(labToggle);
     } finally {
       if (previousDesktop === undefined) delete window.nehaDesktop;
       else window.nehaDesktop = previousDesktop;
