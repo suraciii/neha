@@ -2455,6 +2455,21 @@ describe("ComputersSection Computer Grants", () => {
     expect(exclusiveDetail.textContent).toContain("This computer takes one Bot only.");
   });
 
+  it("puts the relation at the row's end on a machine with one execution identity", () => {
+    // A daemon with no fence runs every Bot as the machine user, so the row's
+    // end states the relation and Device permissions states the identity once.
+    const view = renderSection({
+      computers: [studio({ sharing: "shared", sandboxed: false, home_bots: ["b1"] })],
+      bots: [scout, nova],
+    });
+    const row = openDetail(view, "Studio");
+    expect(row.querySelector(".computer-bot__relation")).toBeNull();
+    expect(row.querySelector(".computer-bot__access")?.textContent).toBe("Runs here");
+    press(within(row).getByRole("button", { name: /Device permissions/ }));
+    expect(row.textContent).toContain("Runs as your user");
+    expect(row.querySelector(".computer-bot__access")?.textContent).not.toContain("Shell runs");
+  });
+
   it("reads a granted Bot's access for this Computer, never its home grants", () => {
     const granted: Bot = {
       ...nova,

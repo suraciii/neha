@@ -112,9 +112,9 @@ export default function ComputerBotsSection(props: {
   // moves the relation under the name.
   const sharedIdentity = () => sharesExecutionIdentity(props.computer());
   // A fenced machine keeps each Bot's own file access at the end of its row, so
-  // its relation to the Computer sits under the name. Only a machine that runs
-  // every Bot as the same machine user can put the relation at the end.
-  const relationUnderName = () => !sharedIdentity();
+  // its relation to the Computer sits under the name instead. The relation is
+  // worth stating only when the card actually holds two rosters.
+  const relationUnderName = () => !sharedIdentity() && grantedBotsOf(props.computer()).length > 0;
   const trailingOf = (known: Bot, granted: boolean) =>
     sharedIdentity() ? rosterLabelOf(granted) : botAccessOf(known, props.computer());
 
