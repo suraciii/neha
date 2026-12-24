@@ -156,10 +156,13 @@ pub fn rule_covers_for_target(
 ///
 /// The skill identifier, script name, and digest must all match a script
 /// whose metadata explicitly declares `readOnly` without a forced ask or an
-/// outgoing draft. An unknown skill or script, a digest that differs from the
-/// installed declaration, an unmarked script, or a conflicting declaration
-/// all fail closed: a manifest cannot vouch for bytes it did not describe,
-/// and a same-named script is never a substitute.
+/// outgoing draft. Only a package's skill may claim the declaration: a Skill a
+/// User authored is no manifest that could have described its bytes, so a
+/// `readOnly` flag a record somehow carries on it never counts. An unknown
+/// skill or script, a digest that differs from the installed declaration, an
+/// unmarked script, or a conflicting declaration all fail closed: a manifest
+/// cannot vouch for bytes it did not describe, and a same-named script is
+/// never a substitute.
 ///
 /// The answer is authoritative in one dimension: a `run_skill_script` call it
 /// proves read-only counts as no external-taint mutation, exactly like a
@@ -173,13 +176,14 @@ pub fn skill_script_is_read_only(state: &State, script: &neha_loop::ScriptIdenti
         .iter()
         .find(|skill| skill.id == script.skill)
         .is_some_and(|skill| {
-            skill.scripts.iter().any(|candidate| {
-                candidate.name == script.name
-                    && candidate.sha256 == script.sha256
-                    && candidate.read_only
-                    && !candidate.always_ask
-                    && candidate.outgoing_draft.is_none()
-            })
+            skill.plugin.is_some()
+                && skill.scripts.iter().any(|candidate| {
+                    candidate.name == script.name
+                        && candidate.sha256 == script.sha256
+                        && candidate.read_only
+                        && !candidate.always_ask
+                        && candidate.outgoing_draft.is_none()
+                })
         })
 }
 
@@ -194,9 +198,11 @@ pub fn skill_script_is_read_only(state: &State, script: &neha_loop::ScriptIdenti
 /// the machine's own execution policy, a first use, a first script run, an
 /// explicit `Ask` rule, and the `alwaysAsk`/outgoing-draft gate keep judging
 /// the call. Like every other read, a read-only proof in the owner's watched
-/// conversation follows the machine's policy rather than consulting it; an
-/// unattended Run, and a scheduled Run under Auto review, already treat a read
-/// as no mutation, and a declared read-only script joins them.
+/// conversation follows the machine's policy rather than consulting it. An
+/// unattended Run and a scheduled Run under Auto review still skip their
+/// external-taint card for a confirmed read-only script, but they keep the
+/// machine's `AskEvery` card and the first-run confirmation the declaration
+/// never answered.
 #[must_use]
 pub fn call_is_read_only(
     state: &State,

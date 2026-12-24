@@ -2368,7 +2368,12 @@ mod read_only_script_tests {
         }
     }
 
-    fn skill_script_state(script: SkillScript) -> (State, neha_loop::ScriptIdentity) {
+    /// The state one installed package's skill holds, or a User-authored
+    /// Skill's when `plugin` is `None`.
+    fn skill_script_state_with_plugin(
+        script: SkillScript,
+        plugin: Option<Id>,
+    ) -> (State, neha_loop::ScriptIdentity) {
         let skill = Id::new();
         let identity = neha_loop::ScriptIdentity {
             skill,
@@ -2388,10 +2393,13 @@ mod read_only_script_tests {
             references: Vec::new(),
             assets: Vec::new(),
             by: Id::new(),
-            plugin: None,
+            plugin,
             seq: Seq::ZERO,
         });
         (state, identity)
+    }
+    fn skill_script_state(script: SkillScript) -> (State, neha_loop::ScriptIdentity) {
+        skill_script_state_with_plugin(script, Some(Id::new()))
     }
     fn script_metadata(name: &str, sha256: &str, read_only: bool) -> SkillScript {
         SkillScript {
@@ -2425,6 +2433,23 @@ mod read_only_script_tests {
         // no declaration cannot drop the caution by accident.
         assert_eq!(cautions_for_call(tool, &args), vec![Caution::NotUndoable]);
         assert_eq!(cautions(tool), vec![Caution::NotUndoable]);
+    }
+
+    #[test]
+    fn a_user_authored_skill_cannot_declare_itself_read_only() {
+        // Only a package's manifest could have described the bytes, so a
+        // `readOnly` flag a record carries on a User-authored Skill never
+        // counts: it fails closed to a mutation and keeps its caution.
+        let sha = "a".repeat(64);
+        let (state, identity) =
+            skill_script_state_with_plugin(script_metadata("mail-read.sh", &sha, true), None);
+        assert!(!skill_script_is_read_only(&state, &identity));
+        assert!(!call_is_read_only(
+            &state,
+            Some(&resolved(&identity)),
+            &script_call(&identity),
+            PathStyle::Posix
+        ));
     }
 
     #[test]
