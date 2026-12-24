@@ -239,6 +239,7 @@ neha downloads sync --dir /data/downloads --channel stable
 | `--platforms` | Limits the fetch to the slots you distribute. |
 | `--upstream` | The releases host to fetch from. The default is the official one. |
 | `--keep-old` | Keeps every earlier version. Without it, an older build of the same slot is removed once the new one is verified. |
+| `--multi-space` | Declares the Deployment serves many Spaces, as `neha serve --multi-space` does. A multi-Space Deployment refuses private endpoints by default, so pass this (or set `NEHA_MULTI_SPACE=1`) or the sync's egress is wider than the Deployment's. |
 
 Each file downloads to a temporary name inside the directory, is checked for its exact SHA-256 and size, and only then replaces the old one. A failed check leaves the previous file in place and removes the partial download. Every redirect is checked against the Deployment's outbound policy, and one file is capped at 512 MiB.
 

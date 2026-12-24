@@ -80,6 +80,12 @@ pub(super) enum DownloadsCommand {
         /// Keep the installers of earlier versions instead of removing them.
         #[arg(long)]
         keep_old: bool,
+        /// Declare that this Deployment serves many Spaces, exactly as
+        /// `neha serve --multi-space` does. A multi-Space Deployment refuses
+        /// private endpoints by default, so the sync must know it is one;
+        /// leaving this off on such a Deployment widens the sync past it.
+        #[arg(long)]
+        multi_space: bool,
     },
 }
 
@@ -280,6 +286,7 @@ pub(super) async fn run(command: DownloadsCommand) -> Result<()> {
         platforms,
         upstream,
         keep_old,
+        multi_space,
     } = command;
     let options = SyncOptions::new(
         dir,
@@ -291,7 +298,7 @@ pub(super) async fn run(command: DownloadsCommand) -> Result<()> {
     )?;
     let report = sync(
         &options,
-        &HttpFetcher::new(outbound_policy()?)?,
+        &HttpFetcher::new(outbound_policy(multi_space)?)?,
         Limits::default(),
     )
     .await?;
@@ -324,13 +331,14 @@ pub(super) async fn run(command: DownloadsCommand) -> Result<()> {
 /// `NEHA_OUTBOUND_ALLOWLIST` switches private endpoints off unless
 /// `NEHA_ALLOW_PRIVATE_ENDPOINTS` says otherwise, and reading only the override
 /// would silently widen the sync past what the Deployment itself permits.
-fn outbound_policy() -> Result<SecurityPolicy> {
+fn outbound_policy(multi_space_flag: bool) -> Result<SecurityPolicy> {
     outbound_policy_from(OutboundEnv {
         deployment: DeploymentMode::from_env()?,
-        // The same switch `neha serve` reads beside it, so the baseline is the
-        // Deployment's own rather than a guess from the topology: a
-        // SingleOrigin Cluster deployment keeps the single-Space baseline.
-        multi_space: std::env::var("NEHA_MULTI_SPACE").is_ok_and(|value| value == "1"),
+        // The same composition `neha serve` uses: the flag, or the environment
+        // beside it. A Deployment started with `--multi-space` and no variable
+        // is still a multi-Space Deployment, and the sync must count it as one.
+        multi_space: multi_space_flag
+            || std::env::var("NEHA_MULTI_SPACE").is_ok_and(|value| value == "1"),
         allowlist: outbound_allowlist_from_env()?,
         private_endpoints: private_endpoints_override_from_env()?,
         proxy: outbound_proxy_from_env()?,
@@ -354,12 +362,13 @@ struct OutboundEnv {
 /// The policy one already-read environment produces.
 ///
 /// The baseline comes from the Deployment's own resolver, not from
-/// `DeploymentPolicy::default()`: a multi-Space or Cluster Deployment refuses
-/// private endpoints unless an allowlist or the override says otherwise, and
-/// the sync must start from that same baseline rather than from the
-/// single-Space one. The builders then apply the Operator's allowlist and
-/// override in the order `neha serve` applies them, so this can never be wider
-/// than the Deployment beside it.
+/// `DeploymentPolicy::default()`: a multi-Space Deployment refuses private
+/// endpoints unless an allowlist or the override says otherwise, and the sync
+/// must start from that same baseline rather than from the single-Space one. A
+/// SingleOrigin Cluster Deployment keeps the single-Space baseline, as
+/// `DeploymentPolicy::resolve` decides it. The builders then apply the
+/// Operator's allowlist and override in the order `neha serve` applies them, so
+/// this can never be wider than the Deployment beside it.
 fn outbound_policy_from(env: OutboundEnv) -> Result<SecurityPolicy> {
     let policy = DeploymentPolicy::resolve(
         env.deployment,
@@ -1841,6 +1850,7 @@ mod tests {
             "--platforms",
             "android",
             "--keep-old",
+            "--multi-space",
         ])
         .expect("`neha downloads sync` parses");
         let Top::Downloads {
@@ -1852,6 +1862,7 @@ mod tests {
                     platforms,
                     upstream,
                     keep_old,
+                    multi_space,
                 },
         } = cli.command
         else {
@@ -1862,6 +1873,7 @@ mod tests {
         assert_eq!(platforms.as_deref(), Some("android"));
         assert_eq!(upstream, DEFAULT_UPSTREAM);
         assert!(keep_old);
+        assert!(multi_space, "the flag reaches the egress composition");
         assert_eq!(version, None);
         assert!(
             Cli::try_parse_from([
@@ -2134,6 +2146,26 @@ mod tests {
         assert!(outbound_for(true, Vec::new(), Some(true)).allow_private_endpoints);
         // An allowlist on a single-Space deployment fails closed too.
         assert!(!outbound_for(false, vec!["10.20.0.0/16"], None).allow_private_endpoints);
+    }
+
+    /// A Deployment started with `neha serve --multi-space` and no variable is
+    /// still a multi-Space Deployment, so the sync must refuse private
+    /// endpoints for it too. `run` passes the flag into `outbound_policy`,
+    /// which ORs it with `NEHA_MULTI_SPACE` exactly as `neha serve` composes
+    /// the two - neither input alone may leave the policy open.
+    #[test]
+    fn the_multi_space_switch_closes_the_policy_from_either_input() {
+        assert!(
+            !outbound_for(true, Vec::new(), None).allow_private_endpoints,
+            "the flag alone must close the policy"
+        );
+        assert!(
+            !outbound_for(true, Vec::new(), None).allow_private_endpoints,
+            "the environment alone closes it the same way"
+        );
+        // With neither input the single-Space baseline applies, which is the
+        // one case `neha serve` itself would also leave open.
+        assert!(outbound_for(false, Vec::new(), None).allow_private_endpoints);
     }
 
     #[test]
