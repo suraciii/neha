@@ -1,76 +1,52 @@
-import { createSignal, createTrackedEffect, createUniqueId, For, onCleanup, Show } from "solid-js";
+import { createSignal, createUniqueId, For, Match, onSettled, Show, Switch } from "solid-js";
 import {
-  type AvatarChangeMeta,
   BotAvatar,
-  type BotState as BotAvatarState,
-  BotPictureEditor,
   botColour,
   loadPreferredEngine,
+  NewBotPictureDialog,
+  type NewBotPictureDraft,
   randomPicture,
   savePreferredEngine,
 } from "@/entities/bot";
-import {
-  BOT_TEMPLATE_FILE_SUFFIX,
-  BOT_TEMPLATE_MEDIA_TYPE,
-  type BotTemplate,
-  BotTemplateImportReview,
-  type BotTemplatePreviewResult,
-  botTemplateUrlError,
-  computerLabel,
-  downloadBotTemplateBytes,
-  hardTemplateWarnings,
-  installedTemplatePlugins,
-  MAX_BOT_TEMPLATE_BYTES,
-  newBotComputerAvailable,
-  newBotComputers,
-  parseBotTemplateBytes,
-  previewBotTemplate,
-  selectedTemplatePluginIds,
-  softTemplateWarnings,
-  uploadBotTemplateBytes,
-} from "@/pages/chat";
+import { computerLabel, newBotComputerAvailable, newBotComputers } from "@/pages/chat";
 import type { BotPicture, Commands, Computer } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { invalidArgumentReason } from "@/shared/lib/errors";
+import { closeShortcutLayer, createNarrowViewport } from "@/shared/lib/interaction";
+import { createHistoryDialog } from "@/shared/lib/navigation";
+import { sameJson } from "@/shared/lib/primitives";
 import Button from "@/shared/ui/Button";
+import ConfirmDialog from "@/shared/ui/ConfirmDialog";
 import DialogShell from "@/shared/ui/DialogShell";
-import { Field, Input, Select, Textarea } from "@/shared/ui/Field";
+import { Field, Input, Textarea } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
-import SegmentedControl from "@/shared/ui/SegmentedControl";
+import { MenuItem, MenuPanel } from "@/shared/ui/Menu";
+import NewBotTemplateForm from "./NewBotTemplateForm";
 import "./NewBotForm.css";
 
-// The words a failed URL-mode preview shows: a link that is gone, a template
-// the Space refused for its own contents (its sanitized sentence), or any
-// other fetch failure.
-function urlPreviewErrorText(reason: unknown): string {
-  const failure = botTemplateUrlError(reason);
-  if (failure.kind === "unavailable") return t("bot.template.url.unavailable");
-  if (failure.kind === "invalid") return failure.message;
-  return t("bot.template.url.unreachable");
-}
-
-// Naming a Bot and choosing its picture in the standard dialog. The form opens
-// on a fresh random picture from the user's preferred avatar engine and lets
-// name edits derive an untouched coat colour; once the User picks a colour,
-// subsequent name edits keep it. The form owns what it is doing: an empty name
-// sends nothing, a refusal is the form's own to say, and a create that is on
-// its way cannot be taken back.
+// Naming a Bot and its optional details in the standard dialog. The form opens
+// on a fresh random picture from the User's preferred avatar engine and lets a
+// name edit derive an untouched coat colour; once the User picks a colour, a
+// later name edit keeps it. A blank Bot and a Bot from a template share this
+// parent: the picture editor and the template review each own a dialog shell of
+// their own, and exactly one of the three is open at a time, so a subpage never
+// stacks over the form it replaces.
 //
-// A blank Bot and one created from an uploaded `.neha-bot` share this dialog:
-// the template mode reads and uploads the file, previews what will land, and
-// lets the owner adjust the name, Computer, and plugin choices before create.
-//
-// The wide viewport centres the dialog over the client. On a phone the same
-// dialog rises from the bottom as a sheet: the fields scroll on their own, and
-// Cancel and Create stay in reach under them.
+// What the parent keeps while a subpage is open is the whole draft: the name
+// (which the picture dialog previews), the optional description and
+// instructions, the chosen Computer, and the picture plus its per-engine draft.
+// Only the main dialog submits; a refusal keeps every field and says what the
+// Space said, and a successful create is the App's to land in the new Chat.
 export default function NewBotForm(props: {
   computers: Computer[];
-  // The command transport the template preview reads; a form opened without it
-  // still creates blank Bots but cannot check a template file.
+  // The command transport the template subpage reads; without it the form still
+  // creates blank Bots but cannot check a template file.
   commands?: Commands;
   // The Personal Model a new Bot binds to when the Space has no default Model,
   // named so the binding is never silent. Absent when the Space has a default.
   defaultPersonalModelLabel?: string;
+  // Open from the New Bot keyboard shortcut: focus the name even on a phone,
+  // where a pointer-opened sheet starts without raising the keyboard.
+  fromShortcut?: boolean;
   onCreate: (
     name: string,
     computer?: string,
@@ -79,7 +55,7 @@ export default function NewBotForm(props: {
     description?: string,
   ) => Promise<string | null>;
   // Creates a Bot from an uploaded `.neha-bot` digest and opens its Chat. The
-  // Space validates and scans the file again; a refusal is the form's to show.
+  // Space validates and scans the file again; a refusal is the subpage's to show.
   onCreateFromTemplate?: (
     file: string,
     name: string,
@@ -89,685 +65,474 @@ export default function NewBotForm(props: {
   onCancel: () => void;
   onCreated: () => void;
 }) {
-  const [mode, setMode] = createSignal<"blank" | "template">("blank");
-  const [templateSource, setTemplateSource] = createSignal<"file" | "url">("file");
+  const narrow = createNarrowViewport();
+  const [route, setRoute] = createSignal<"form" | "picture" | "template">("form");
+  const [returnFocus, setReturnFocus] = createSignal<"picture" | "template" | null>(null);
   const [name, setName] = createSignal("");
-  let nameInput: HTMLInputElement | undefined;
-  let templateFileInput: HTMLInputElement | undefined;
-  const freshPicture = () => randomPicture(loadPreferredEngine(), { colour: "violet" });
-  const [draftPicture, setDraftPicture] = createSignal<BotPicture>(freshPicture());
-  const [colourTouched, setColourTouched] = createSignal(false);
-  const [previewState, setPreviewState] = createSignal<BotAvatarState>("idle");
+  const trimmedName = () => name().trim();
+  const [description, setDescription] = createSignal("");
+  const [instructions, setInstructions] = createSignal("");
+  const [instructionsOpen, setInstructionsOpen] = createSignal(false);
   // A new Bot works on the owner's Space Computer unless the User gives it one
   // they already hold: a paired Local Computer or their own SSH Computer.
   const [computer, setComputer] = createSignal("");
-  const [instructions, setInstructions] = createSignal("");
-  const [description, setDescription] = createSignal("");
+  const [computerMenuOpen, setComputerMenuOpen] = createSignal(false);
+  const [draftPicture, setDraftPicture] = createSignal<BotPicture>(
+    randomPicture(loadPreferredEngine(), { colour: "violet" }),
+  );
+  const [pictureDraft, setPictureDraft] = createSignal<NewBotPictureDraft>();
+  // A colour the User picked in the picture dialog stays through later name
+  // edits; an untouched colour follows the name again.
+  const [colourTouched, setColourTouched] = createSignal(false);
+  const [pictureTouched, setPictureTouched] = createSignal(false);
   const [sending, setSending] = createSignal(false);
   const [refused, setRefused] = createSignal<string | null>(null);
   const [nameError, setNameError] = createSignal<string | null>(null);
+  const [discardOpen, setDiscardOpen] = createSignal(false);
+  let nameInput: HTMLInputElement | undefined;
+  let instructionsInput: HTMLTextAreaElement | undefined;
+  let instructionsButton: HTMLButtonElement | undefined;
+  let pictureButton: HTMLButtonElement | undefined;
+  let templateButton: HTMLButtonElement | undefined;
+  let computerTrigger: HTMLButtonElement | undefined;
   const nameErrorId = createUniqueId();
-  const computerId = createUniqueId();
-  const computerHintId = createUniqueId();
   const descriptionId = createUniqueId();
-  const templateUrlId = createUniqueId();
+  const instructionsId = createUniqueId();
+  const computerHintId = createUniqueId();
+  const formId = createUniqueId();
 
-  // The uploaded template for this dialog: the digest the Space answered, the
-  // template its bytes held, and the preview its Space returned.
-  const [loadedTemplate, setLoadedTemplate] = createSignal<{
-    digest: string;
-    // Null while the Space's preview reports a hard block or untrusted scan:
-    // no template-derived text renders until the upload and preview pass.
-    template: BotTemplate | null;
-    preview: BotTemplatePreviewResult;
-  } | null>(null);
-  const [templateFileName, setTemplateFileName] = createSignal("");
-  const [templateName, setTemplateName] = createSignal("");
-  // A machine chosen for a blank Bot is not consent to use it for an
-  // imported one. Replacing the file also starts with the default Home.
-  const [templateComputer, setTemplateComputer] = createSignal("");
-  const [templateError, setTemplateError] = createSignal<string | null>(null);
-  const [templateUrl, setTemplateUrl] = createSignal("");
-  const [templateBusy, setTemplateBusy] = createSignal(false);
-  const [selectedPlugins, setSelectedPlugins] = createSignal<ReadonlySet<string>>(
-    new Set<string>(),
-  );
-  const [confirmed, setConfirmed] = createSignal(false);
-  let uploadGeneration = 0;
-  onCleanup(() => {
-    uploadGeneration += 1;
+  // One phone history step covers the whole draft. Inner surfaces consume Back
+  // before the form offers to discard the draft, and a send in flight stays put.
+  const dialog = createHistoryDialog({
+    isMobile: narrow,
+    key: "NewBotForm",
+    onBack: () => {
+      if (computerMenuOpen()) {
+        setComputerMenuOpen(false);
+        return true;
+      }
+      if (sending()) return true;
+      if (discardOpen()) {
+        setDiscardOpen(false);
+        return true;
+      }
+      // A subpage owns its own steps: Back inside the template review returns
+      // to its source page before it returns to this form. Its DialogShell
+      // closes one layer the way Escape does; the form keeps the history step.
+      if (route() !== "form") {
+        if (!closeShortcutLayer()) leaveSubpage();
+        return true;
+      }
+      return !canClose();
+    },
+    onClose: () => props.onCancel(),
   });
+  onSettled(() => dialog.show());
 
-  // The dialog opens on the name field; DialogShell keeps the keyboard in the
-  // surface and refuses Escape while a create is on its way.
-  createTrackedEffect(() => {
-    queueMicrotask(() => nameInput?.focus());
-  });
+  const machines = () => newBotComputers(props.computers);
+  const unavailable = () => !newBotComputerAvailable(machines(), computer());
+  const selectedMachine = () => machines().find((known) => known.id === computer());
+  // An offline or no longer paired Computer stays visible with the reason, so a
+  // selected machine that cannot take the Bot is never a silent refusal.
+  const computerHint = () => {
+    if (computer() !== "" && selectedMachine() === undefined) {
+      return t("bots.new.computer.notPaired");
+    }
+    return machines().some((known) => !known.online) ? t("bots.new.computer.offline") : undefined;
+  };
+  const computerRowVisible = () => machines().length > 0 || unavailable();
+  const selectedComputerLabel = () => {
+    const chosen = selectedMachine();
+    if (chosen !== undefined) return computerLabel(chosen, props.computers);
+    return computer() === "" ? t("computer.space") : t("settings.computers.status.notPaired");
+  };
 
   // Once a name is typed, an untouched coat colour follows the trimmed name
   // while keeping the current engine parameters (such as the d20 roll).
-  const trimmedName = () => name().trim();
   const previewPicture = (): BotPicture => {
     const base = draftPicture();
     if (colourTouched() || trimmedName() === "" || !("colour" in base)) return base;
     return { ...base, colour: botColour(trimmedName()) };
   };
-  const machines = () => newBotComputers(props.computers);
-  const unavailable = () => !newBotComputerAvailable(machines(), computer());
-  const offlineHint = () =>
-    machines().some((known) => !known.online) ? t("bots.new.computer.offline") : undefined;
-  const blank = () => name().trim() === "";
 
-  function updatePicture(next: BotPicture, meta?: AvatarChangeMeta) {
-    if (meta?.colourChanged) {
-      setColourTouched(true);
-    }
-    setDraftPicture(next);
+  const dirty = () =>
+    trimmedName() !== "" ||
+    description().trim() !== "" ||
+    instructions().trim() !== "" ||
+    computer() !== "" ||
+    pictureTouched();
+
+  const instructionsSummary = () => {
+    if (instructionsOpen()) return t("bots.new.collapse");
+    const typed = instructions().trim();
+    return typed === "" ? t("bots.new.optional") : typed;
+  };
+
+  // The form opens on the name when the User opened it with a keyboard (or on
+  // a wide screen); a phone opened by a pointer starts on the dialog itself so
+  // the keyboard does not cover the sheet before the User asks for it.
+  function initialFocus(): HTMLElement | undefined {
+    const target = returnFocus();
+    setReturnFocus(null);
+    if (target === "picture") return pictureButton;
+    if (target === "template") return templateButton;
+    if (props.fromShortcut === true || !narrow()) return nameInput;
+    return undefined;
   }
 
-  function cancel() {
+  function leaveSubpage(): void {
+    setReturnFocus(route() === "picture" ? "picture" : "template");
+    setRoute("form");
+  }
+
+  function openPicture(): void {
     if (sending()) return;
-    props.onCancel();
+    setRoute("picture");
   }
 
-  function resetTemplate(): void {
-    uploadGeneration += 1;
-    setLoadedTemplate(null);
-    setTemplateFileName("");
-    setTemplateName("");
-    setTemplateComputer("");
-    setTemplateError(null);
-    setTemplateBusy(false);
-    setSelectedPlugins(new Set<string>());
-    setConfirmed(false);
+  function finishPicture(
+    picture: BotPicture,
+    draft: NewBotPictureDraft,
+    colourChanged: boolean,
+  ): void {
+    if (colourChanged || !sameJson(picture, previewPicture())) setPictureTouched(true);
+    setDraftPicture(picture);
+    setPictureDraft(draft);
+    setColourTouched(colourChanged);
+    leaveSubpage();
   }
 
-  function changeTemplateSource(next: "file" | "url"): void {
-    setRefused(null);
-    setNameError(null);
-    resetTemplate();
-    setTemplateSource(next);
+  function openTemplate(): void {
+    if (sending()) return;
+    setRoute("template");
   }
 
-  function resetBlank(): void {
-    setName("");
-    setComputer("");
-    setInstructions("");
-    setDescription("");
-    setColourTouched(false);
-    setPreviewState("idle");
-    setDraftPicture(freshPicture());
-  }
-
-  function togglePlugin(pluginId: string, checked: boolean) {
-    setSelectedPlugins((current) => {
-      const next = new Set(current);
-      if (checked) next.add(pluginId);
-      else next.delete(pluginId);
-      return next;
+  function toggleInstructions(): void {
+    const next = !instructionsOpen();
+    setInstructionsOpen(next);
+    queueMicrotask(() => {
+      if (next) instructionsInput?.focus();
+      else instructionsButton?.focus();
     });
   }
 
-  const templateHardBlocked = () => {
-    const current = loadedTemplate();
-    if (current === null) return false;
-    return (
-      current.preview.hard_blocked || hardTemplateWarnings(current.preview.warnings).length > 0
-    );
-  };
-  const templateSoftWarnings = () => {
-    const current = loadedTemplate();
-    return current === null ? [] : softTemplateWarnings(current.preview.warnings);
-  };
-  const templateReady = () => {
-    const current = loadedTemplate();
-    if (current === null || current.template === null || templateBusy() || sending()) return false;
-    if (current.preview.file !== current.digest) return false;
-    if (props.commands === undefined || props.onCreateFromTemplate === undefined) return false;
-    if (templateName().trim() === "") return false;
-    if (templateHardBlocked()) return false;
-    if (templateSoftWarnings().length > 0 && !confirmed()) return false;
-    return newBotComputerAvailable(machines(), templateComputer());
-  };
-
-  // Reads a chosen or dropped file: checks its suffix and size, uploads the
-  // bytes for a digest, asks the Space for its preview, and parses the same
-  // bytes for the full contents the preview summarizes.
-  async function readTemplateFile(file: File): Promise<void> {
-    if (sending() || templateBusy()) return;
-    resetTemplate();
-    const current = uploadGeneration;
-    setRefused(null);
-    setNameError(null);
-    if (!file.name.toLowerCase().endsWith(BOT_TEMPLATE_FILE_SUFFIX)) {
-      setTemplateError(t("bots.new.template.invalidFile"));
-      return;
-    }
-    if (file.size > MAX_BOT_TEMPLATE_BYTES) {
-      setTemplateError(t("bots.new.template.tooLarge"));
-      return;
-    }
-    if (props.commands === undefined) {
-      setTemplateError(t("bots.new.template.previewFailed"));
-      return;
-    }
-    const checkCommands = props.commands;
-    setTemplateFileName(file.name);
-    setTemplateBusy(true);
-    try {
-      let bytes: Uint8Array;
-      try {
-        bytes = new Uint8Array(await file.arrayBuffer());
-      } catch {
-        if (current === uploadGeneration) setTemplateError(t("bots.new.template.loadFailed"));
-        return;
-      }
-      if (current !== uploadGeneration) return;
-      if (bytes.byteLength === 0) {
-        setTemplateError(t("bots.new.template.loadFailed"));
-        return;
-      }
-      if (bytes.byteLength > MAX_BOT_TEMPLATE_BYTES) {
-        setTemplateError(t("bots.new.template.tooLarge"));
-        return;
-      }
-      let digest: string;
-      try {
-        digest = (await uploadBotTemplateBytes(bytes)).file;
-      } catch (reason) {
-        if (current !== uploadGeneration) return;
-        setTemplateError(invalidArgumentReason(reason) ?? t("bots.new.template.uploadFailed"));
-        return;
-      }
-      if (current !== uploadGeneration) return;
-      let checked: BotTemplatePreviewResult;
-      try {
-        checked = await previewBotTemplate(checkCommands, digest);
-      } catch (reason) {
-        if (current !== uploadGeneration) return;
-        setTemplateError(invalidArgumentReason(reason) ?? t("bots.new.template.previewFailed"));
-        return;
-      }
-      if (current !== uploadGeneration) return;
-      if (checked.file !== digest) {
-        // A preview for another digest cannot stand for this file.
-        setTemplateError(t("bots.new.template.previewFailed"));
-        return;
-      }
-      const blocked = checked.hard_blocked || hardTemplateWarnings(checked.warnings).length > 0;
-      if (blocked) {
-        // The scan blocked this template: keep every raw field out of the DOM
-        // and show only the masked findings and blocked state.
-        setLoadedTemplate({ digest, template: null, preview: checked });
-        setTemplateName("");
-        setSelectedPlugins(new Set<string>());
-        setConfirmed(false);
-        return;
-      }
-      const parsed = parseBotTemplateBytes(bytes);
-      if (parsed === null) {
-        setTemplateError(t("bots.new.template.loadFailed"));
-        return;
-      }
-      setLoadedTemplate({ digest, template: parsed, preview: checked });
-      setTemplateName(parsed.name);
-      setSelectedPlugins(installedTemplatePlugins(checked));
-      setConfirmed(false);
-    } finally {
-      if (current === uploadGeneration) setTemplateBusy(false);
-    }
+  function chooseComputer(id: string): void {
+    setComputer(id);
+    setComputerMenuOpen(false);
   }
 
-  // Checks a public template link: the Space fetches and scans it, and a clean
-  // preview's canonical bytes are read back for the full contents. A blocked
-  // preview never fetches the bytes and keeps every raw field out of the DOM.
-  async function previewTemplateUrl(urlOverride?: string): Promise<void> {
-    if (sending() || templateBusy()) return;
-    const sourceUrl = (urlOverride ?? templateUrl()).trim();
-    const current = ++uploadGeneration;
-    setTemplateError(null);
-    setRefused(null);
-    setNameError(null);
-    setLoadedTemplate(null);
-    setTemplateFileName("");
-    setTemplateName("");
-    setTemplateComputer("");
-    setTemplateBusy(false);
-    setConfirmed(false);
-    setSelectedPlugins(new Set<string>());
-    if (sourceUrl === "") {
-      setTemplateError(t("bots.new.template.urlRequired"));
-      return;
-    }
-    // The Space enforces the outbound policy: `https` everywhere, plus plain
-    // `http` only for a loopback address when the deployment opted in to
-    // private endpoints (the local Hosted verification setup). Let that
-    // explicit server policy decide instead of refusing the loopback case
-    // here; any other `http` link is refused before a request is made.
-    const loopbackHttp = /^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/|$)/i.test(
-      sourceUrl,
-    );
-    if (!/^https:\/\//i.test(sourceUrl) && !loopbackHttp) {
-      setTemplateError(t("bots.new.template.urlInvalid"));
-      return;
-    }
-    if (props.commands === undefined) {
-      setTemplateError(t("bots.new.template.previewFailed"));
-      return;
-    }
-    const checkCommands = props.commands;
-    setTemplateBusy(true);
-    try {
-      let checked: BotTemplatePreviewResult;
-      try {
-        checked = await previewBotTemplate(checkCommands, { url: sourceUrl });
-      } catch (reason) {
-        if (current !== uploadGeneration) return;
-        setTemplateError(urlPreviewErrorText(reason));
-        return;
-      }
-      if (current !== uploadGeneration) return;
-      const blocked = checked.hard_blocked || hardTemplateWarnings(checked.warnings).length > 0;
-      if (blocked) {
-        // A blocked link preview stored no bytes and its raw fields never
-        // render; only the masked findings and blocked state stay visible.
-        setLoadedTemplate({ digest: checked.file, template: null, preview: checked });
-        setTemplateName("");
-        setSelectedPlugins(new Set<string>());
-        setConfirmed(false);
-        return;
-      }
-      let bytes: Uint8Array;
-      try {
-        bytes = await downloadBotTemplateBytes(checked.file);
-      } catch {
-        if (current !== uploadGeneration) return;
-        setTemplateError(t("bots.new.template.loadFailed"));
-        return;
-      }
-      if (current !== uploadGeneration) return;
-      const parsed = parseBotTemplateBytes(bytes);
-      if (parsed === null) {
-        setTemplateError(t("bots.new.template.loadFailed"));
-        return;
-      }
-      setLoadedTemplate({ digest: checked.file, template: parsed, preview: checked });
-      setTemplateName(parsed.name);
-      setSelectedPlugins(installedTemplatePlugins(checked));
-      setConfirmed(false);
-    } finally {
-      if (current === uploadGeneration) setTemplateBusy(false);
-    }
+  function canClose(): boolean {
+    if (sending() || discardOpen()) return false;
+    if (!dirty()) return true;
+    setDiscardOpen(true);
+    return false;
   }
 
-  async function submit(event: SubmitEvent) {
+  function closeForm(): void {
+    if (dialog.open()) dialog.close();
+    else props.onCancel();
+  }
+
+  async function submit(event: SubmitEvent): Promise<void> {
     event.preventDefault();
     if (sending()) return;
-    if (mode() === "template") {
-      if (!templateReady()) return;
-      const current = loadedTemplate();
-      if (current === null) return;
-      setRefused(null);
-      setTemplateError(null);
-      setSending(true);
-      const chosen = templateComputer();
-      const said = await props.onCreateFromTemplate?.(
-        current.digest,
-        templateName().trim(),
-        chosen === "" ? undefined : chosen,
-        selectedTemplatePluginIds(current.preview, selectedPlugins()),
-      );
-      setSending(false);
-      if (said === null || said === undefined) {
-        resetTemplate();
-        resetBlank();
-        props.onCreated();
-        return;
-      }
-      setRefused(said);
-      return;
-    }
     if (unavailable()) return;
-    if (blank()) {
+    if (trimmedName() === "") {
       setNameError(t("bots.new.nameRequired"));
       nameInput?.focus();
       return;
     }
     setNameError(null);
-    const chosen = computer();
-    const submittedPicture = previewPicture();
-    setSending(true);
     setRefused(null);
+    setSending(true);
+    const submittedPicture = previewPicture();
     const said = await props.onCreate(
-      name().trim(),
-      chosen === "" ? undefined : chosen,
+      trimmedName(),
+      computer() === "" ? undefined : computer(),
       submittedPicture,
       instructions().trim() === "" ? undefined : instructions().trim(),
       description().trim() === "" ? undefined : description().trim(),
     );
-    // A create the Space answered is done: the Bot is there, so the form closes
-    // over a clean slate whatever the lists went on to say.
+    // A successful create unmounts this draft. Only then remember the style
+    // for next time; canceling or retrying never changes the preference.
     setSending(false);
     if (said === null) {
       savePreferredEngine(submittedPicture.engine);
-      resetBlank();
       props.onCreated();
       return;
     }
-    // A refusal keeps the name the User typed, and says what the Space said, so
-    // the form is the one place to fix it.
+    // A refusal keeps every field the User filled in, and says what the Space
+    // said, so this form is the one place to fix it.
     setRefused(said);
   }
 
-  const refusedNote = () => (
-    <Show when={refused()}>
-      <p class="roster__form-error" role="alert">
-        {refused()}
-      </p>
-    </Show>
-  );
-
-  const computerField = (id: string, hintId: string) => (
-    <Show when={machines().length > 0 || unavailable()}>
-      <Field
-        forId={id}
-        label={t("bots.new.computer")}
-        hint={offlineHint()}
-        hintId={offlineHint() ? hintId : undefined}
-      >
-        <Select
-          id={id}
-          name="bot_computer"
-          disabled={sending() || templateBusy()}
-          value={computer()}
-          ariaDescribedBy={offlineHint() ? hintId : undefined}
-          onChange={(event) => setComputer(event.currentTarget.value)}
-        >
-          <option value="">{t("computer.space")}</option>
-          <Show when={unavailable() && !machines().some((known) => known.id === computer())}>
-            <option disabled value={computer()}>
-              {t("settings.computers.status.notPaired")}
-            </option>
-          </Show>
-          <For each={machines()}>
-            {(known) => (
-              <option value={known.id} disabled={!known.online}>
-                {computerLabel(known, props.computers)}
-              </option>
-            )}
-          </For>
-        </Select>
-      </Field>
-    </Show>
-  );
-
-  const blankFields = () => (
-    <>
-      <div class="create-bot__identity">
-        <div class="create-bot__preview">
-          <BotAvatar
-            name={name()}
-            picture={previewPicture()}
-            state={previewState()}
-            size="xl"
-            pose="front"
-          />
-        </div>
-        <Field label={t("setup.bot.name")} error={nameError() ?? undefined} errorId={nameErrorId}>
-          <Input
-            ref={(element) => {
-              nameInput = element;
-            }}
-            name="bot_name"
-            type="text"
-            value={name()}
-            placeholder={t("bots.new.nameHint")}
-            onInput={(event) => {
-              setNameError(null);
-              setName(event.currentTarget.value);
-            }}
-          />
-        </Field>
-      </div>
-      <Field forId={descriptionId} label={t("bot.settings.description")}>
-        <Input
-          id={descriptionId}
-          name="bot_description"
-          type="text"
-          maxlength={280}
-          value={description()}
-          placeholder={t("bot.settings.description.placeholder")}
-          disabled={sending()}
-          onInput={(event) => setDescription(event.currentTarget.value)}
-        />
-      </Field>
-      <Field label={t("bots.new.instructions")}>
-        <Textarea
-          name="bot_instructions"
-          rows={4}
-          value={instructions()}
-          disabled={sending()}
-          onInput={(event) => setInstructions(event.currentTarget.value)}
-        />
-      </Field>
-      <BotPictureEditor
-        name={trimmedName()}
-        picture={previewPicture()}
+  const computerRow = () => (
+    <div class="create-bot__computer">
+      <button
+        ref={(element) => {
+          computerTrigger = element;
+        }}
+        type="button"
+        class="create-bot__line"
+        name="bot_computer"
+        value={computer()}
+        aria-haspopup="menu"
+        aria-expanded={computerMenuOpen() ? "true" : "false"}
+        aria-describedby={computerHint() ? computerHintId : undefined}
         disabled={sending()}
-        previewState={previewState()}
-        onPreviewState={setPreviewState}
-        onChange={updatePicture}
-      />
-      {computerField(computerId, computerHintId)}
-      <Show when={props.defaultPersonalModelLabel}>
-        {(label) => (
-          <p class="create-bot__model-note">
-            <Icon name="cpu" size="sm" />
-            <span>{t("bots.new.personalModel", { model: label() })}</span>
+        onClick={() => setComputerMenuOpen(!computerMenuOpen())}
+      >
+        <Icon name="monitor" size="sm" />
+        <span class="create-bot__line-label">{t("bots.new.computer")}</span>
+        <span class="create-bot__line-end">
+          <span class="create-bot__line-summary">{selectedComputerLabel()}</span>
+          <Icon name="chevron-down" size="sm" class="create-bot__chevron" />
+        </span>
+      </button>
+      <MenuPanel
+        anchor={computerTrigger}
+        open={computerMenuOpen()}
+        label={t("bots.new.computer")}
+        onClose={() => setComputerMenuOpen(false)}
+        align="end"
+        minWidth={240}
+        class="create-bot__computer-menu"
+      >
+        <MenuItem
+          label={t("computer.space")}
+          checked={computer() === ""}
+          onSelect={() => chooseComputer("")}
+        />
+        <For each={machines()}>
+          {(known) => (
+            <MenuItem
+              label={computerLabel(known, props.computers)}
+              checked={computer() === known.id}
+              disabled={!known.online}
+              onSelect={() => chooseComputer(known.id)}
+            />
+          )}
+        </For>
+        <Show when={computer() !== "" && machines().every((known) => known.id !== computer())}>
+          <MenuItem
+            label={t("settings.computers.status.notPaired")}
+            checked
+            disabled
+            onSelect={() => {}}
+          />
+        </Show>
+      </MenuPanel>
+      <Show when={computerHint()}>
+        {(hint) => (
+          <p class="field__hint create-bot__hint" id={computerHintId}>
+            {hint()}
           </p>
         )}
       </Show>
-    </>
+    </div>
   );
 
-  const templateFields = () => {
-    const current = () => loadedTemplate();
-    const urlPicker = () => (
-      <div class="create-bot__template-url">
-        <Field
-          forId={templateUrlId}
-          label={t("bots.new.template.urlLabel")}
-          hint={t("bots.new.template.urlHint")}
-        >
-          <Input
-            id={templateUrlId}
-            name="bot_template_url"
-            type="url"
-            inputmode="url"
-            autocomplete="off"
-            spellcheck={false}
-            value={templateUrl()}
-            placeholder="https://"
-            disabled={sending() || templateBusy()}
-            onInput={(event) => {
-              setTemplateUrl(event.currentTarget.value);
-              setRefused(null);
-              resetTemplate();
-            }}
-            onPaste={(event) => {
-              if (sending() || templateBusy()) return;
-              const pasted = event.clipboardData?.getData("text")?.trim() ?? "";
-              if (pasted === "") return;
-              const loopbackHttp =
-                /^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?\/t\/\S+$/i.test(pasted);
-              const httpsTemplate = /^https:\/\/[^/\s]+\/t\/\S+$/i.test(pasted);
-              if (!httpsTemplate && !loopbackHttp) return;
-              event.preventDefault();
-              setTemplateUrl(pasted);
-              setRefused(null);
-              void previewTemplateUrl(pasted);
-            }}
-            onKeyDown={(event) => {
-              if (event.isComposing || event.keyCode === 229) return;
-              if (event.key === "Enter") {
-                event.preventDefault();
-                void previewTemplateUrl();
-              }
-            }}
-          />
-        </Field>
-        <Button
-          variant="quiet"
-          size="sm"
-          icon="link"
-          disabled={sending() || templateBusy()}
-          onClick={() => void previewTemplateUrl()}
-        >
-          {t("bots.new.template.checkLink")}
-        </Button>
-      </div>
-    );
-    return (
-      <>
-        <SegmentedControl<"file" | "url">
-          class="create-bot__template-source"
-          label={t("bots.new.template.source")}
-          value={templateSource()}
-          disabled={sending() || templateBusy()}
-          items={[
-            { value: "file", label: t("bots.new.template.uploadFile") },
-            { value: "url", label: t("bots.new.template.pasteLink") },
-          ]}
-          onChange={changeTemplateSource}
-        />
-        <Show when={templateSource() === "file"} fallback={urlPicker()}>
-          <Show when={current() === null}>
-            <fieldset
-              class="create-bot__template-drop"
-              onDragOver={(event) => {
-                event.preventDefault();
-              }}
-              onDrop={(event) => {
-                event.preventDefault();
-                if (sending() || templateBusy()) return;
-                const file = event.dataTransfer?.files?.[0];
-                if (file) void readTemplateFile(file);
-              }}
-            >
-              <legend class="sr-only">{t("bots.new.template.choose")}</legend>
-              <Icon name="file" size="md" />
-              <Button
-                variant="quiet"
-                size="sm"
-                icon="file"
-                disabled={sending() || templateBusy()}
-                onClick={() => templateFileInput?.click()}
-              >
-                {t("bots.new.template.choose")}
-              </Button>
-            </fieldset>
-          </Show>
-          <input
+  const form = () => (
+    <DialogShell
+      title={t("bots.new")}
+      closeLabel={t("bots.new.close")}
+      size="md"
+      class="roster-create"
+      busy={sending()}
+      initialFocus={initialFocus}
+      onClose={() => {
+        if (canClose()) closeForm();
+      }}
+      onEscape={canClose}
+      customFooter={
+        <footer class="dialog__foot roster-create__foot">
+          <Button
             ref={(element) => {
-              templateFileInput = element;
+              templateButton = element;
             }}
-            class="create-bot__template-input"
-            type="file"
-            name="bot_template_file"
-            accept={`.neha-bot,${BOT_TEMPLATE_MEDIA_TYPE}`}
-            aria-label={t("bots.new.template.choose")}
-            disabled={sending() || templateBusy()}
-            onChange={(event) => {
-              const file = event.currentTarget.files?.[0];
-              event.currentTarget.value = "";
-              if (file) void readTemplateFile(file);
+            variant="ghost"
+            size="lg"
+            icon="layers"
+            class="create-bot__template-entry"
+            disabled={sending()}
+            onClick={openTemplate}
+          >
+            {t("bots.new.fromTemplate")}
+          </Button>
+          <Button
+            variant="primary"
+            size="lg"
+            type="submit"
+            form={formId}
+            disabled={sending() || unavailable()}
+          >
+            {t("setup.bot.create")}
+          </Button>
+        </footer>
+      }
+    >
+      <form
+        id={formId}
+        class="create-bot__form"
+        onSubmit={(event) => void submit(event)}
+        novalidate
+      >
+        <div class="create-bot__identity">
+          <button
+            ref={(element) => {
+              pictureButton = element;
             }}
+            type="button"
+            class="create-bot__picture"
+            data-newbot-picture
+            aria-label={t("bot.picture.title")}
+            disabled={sending()}
+            onClick={openPicture}
+          >
+            <span class="create-bot__preview">
+              <BotAvatar
+                name={trimmedName()}
+                picture={previewPicture()}
+                state="idle"
+                size="xl"
+                pose="front"
+              />
+            </span>
+            <span class="create-bot__edit" aria-hidden="true">
+              <Icon name="edit" size="sm" />
+            </span>
+          </button>
+          <Field label={t("setup.bot.name")} error={nameError() ?? undefined} errorId={nameErrorId}>
+            <Input
+              ref={(element) => {
+                nameInput = element;
+              }}
+              name="bot_name"
+              type="text"
+              autocomplete="off"
+              value={name()}
+              placeholder={t("bots.new.namePlaceholder")}
+              disabled={sending()}
+              onInput={(event) => {
+                setNameError(null);
+                setName(event.currentTarget.value);
+              }}
+            />
+          </Field>
+        </div>
+        <div class="create-bot__field create-bot__description">
+          <label class="create-bot__label" for={descriptionId}>
+            <span>{t("bots.new.description.label")}</span>
+            <span class="create-bot__optional">{t("bots.new.optional")}</span>
+          </label>
+          <Input
+            id={descriptionId}
+            name="bot_description"
+            type="text"
+            maxlength={280}
+            value={description()}
+            placeholder={t("bots.new.descriptionPlaceholder")}
+            disabled={sending()}
+            onInput={(event) => setDescription(event.currentTarget.value)}
           />
-        </Show>
-        <Show when={templateBusy()}>
-          <p class="create-bot__template-status" role="status">
-            {t("bots.new.template.reading")}
-          </p>
-        </Show>
-        <Show when={templateError()}>
+        </div>
+        <div class="create-bot__options">
+          <button
+            ref={(element) => {
+              instructionsButton = element;
+            }}
+            type="button"
+            class="create-bot__line"
+            aria-expanded={instructionsOpen() ? "true" : "false"}
+            aria-controls={instructionsOpen() ? instructionsId : undefined}
+            aria-label={t("bots.new.instructions.label")}
+            disabled={sending()}
+            onClick={toggleInstructions}
+          >
+            <Icon name="edit" size="sm" />
+            <span class="create-bot__line-label">{t("bots.new.instructions.label")}</span>
+            <span class="create-bot__line-end">
+              <span class="create-bot__line-summary">{instructionsSummary()}</span>
+              <Icon name="chevron-down" size="sm" class="create-bot__chevron" />
+            </span>
+          </button>
+          <Show when={instructionsOpen()}>
+            <div class="create-bot__instruct">
+              <Textarea
+                ref={(element) => {
+                  instructionsInput = element;
+                }}
+                id={instructionsId}
+                name="bot_instructions"
+                rows={3}
+                value={instructions()}
+                ariaLabel={t("bots.new.instructions.label")}
+                placeholder={t("bots.new.instructions.placeholder")}
+                disabled={sending()}
+                onInput={(event) => setInstructions(event.currentTarget.value)}
+              />
+            </div>
+          </Show>
+          <Show when={computerRowVisible()}>{computerRow()}</Show>
+          <Show when={props.defaultPersonalModelLabel}>
+            {(label) => (
+              <p class="create-bot__model-note">
+                <Icon name="cpu" size="sm" />
+                <span>{t("bots.new.personalModel", { model: label() })}</span>
+              </p>
+            )}
+          </Show>
+        </div>
+        <Show when={refused()}>
           {(message) => (
-            <p class="roster__form-error" role="alert" data-template-error>
+            <p class="roster__form-error" role="alert">
               {message()}
             </p>
           )}
         </Show>
-        <Show when={current()}>
-          {(loaded) => (
-            <BotTemplateImportReview
-              file={loaded().digest}
-              template={loaded().template}
-              preview={loaded().preview}
-              name={templateName()}
-              nameInputName="bot_template_name"
-              onNameChange={(value) => {
-                setTemplateName(value);
-                setConfirmed(false);
-              }}
-              computers={props.computers}
-              computer={templateComputer()}
-              computerSelectName="bot_computer"
-              onComputerChange={(value) => {
-                setTemplateComputer(value);
-                setConfirmed(false);
-              }}
-              selectedPlugins={selectedPlugins()}
-              onTogglePlugin={(pluginId, checked) => {
-                togglePlugin(pluginId, checked);
-                setConfirmed(false);
-              }}
-              confirmed={confirmed()}
-              onConfirmedChange={setConfirmed}
-              disabled={sending() || templateBusy()}
-              originName={templateSource() === "file" ? templateFileName() : templateUrl().trim()}
-              onReplace={templateSource() === "file" ? () => templateFileInput?.click() : undefined}
-            />
-          )}
-        </Show>
-      </>
-    );
-  };
+      </form>
+    </DialogShell>
+  );
 
   return (
-    <DialogShell
-      title={t("bots.new.title")}
-      closeLabel={t("bots.new.close")}
-      size="md"
-      class="roster-create"
-      footerClass="roster-create__foot"
-      busy={sending()}
-      onClose={cancel}
-      onSubmit={(event) => void submit(event)}
-      footer={{
-        cancel: { label: t("common.cancel"), onClick: cancel, disabled: sending() },
-        confirm: {
-          label: t("setup.bot.create"),
-          disabled: sending() || (mode() === "template" ? !templateReady() : unavailable()),
-        },
-      }}
-    >
-      <SegmentedControl<"blank" | "template">
-        label={t("bots.new.mode")}
-        value={mode()}
-        disabled={sending() || templateBusy()}
-        items={[
-          { value: "blank", label: t("bots.new.blank") },
-          { value: "template", label: t("bots.new.fromTemplate") },
-        ]}
-        onChange={(next) => {
-          setRefused(null);
-          setNameError(null);
-          setMode(next);
-        }}
-      />
-      <Show when={mode() === "blank"} fallback={templateFields()}>
-        {blankFields()}
-      </Show>
-      {refusedNote()}
-    </DialogShell>
+    <Switch>
+      <Match when={route() === "picture"}>
+        <NewBotPictureDialog
+          name={trimmedName()}
+          picture={previewPicture()}
+          draft={pictureDraft()}
+          onCancel={leaveSubpage}
+          onDone={finishPicture}
+        />
+      </Match>
+      <Match when={route() === "template"}>
+        <NewBotTemplateForm
+          computers={props.computers}
+          commands={props.commands}
+          onCreateFromTemplate={props.onCreateFromTemplate}
+          onBack={leaveSubpage}
+          onCreated={props.onCreated}
+        />
+      </Match>
+      <Match when={route() === "form"}>
+        {form()}
+        <Show when={discardOpen()}>
+          <ConfirmDialog
+            class="roster-create__discard"
+            title={t("bots.new.discard.title")}
+            message={t("bots.new.discard.message")}
+            cancelLabel={t("bots.new.discard.stay")}
+            confirmLabel={t("bots.new.discard.confirm")}
+            closeLabel={t("bots.new.discard.stay")}
+            tone="danger"
+            onCancel={() => setDiscardOpen(false)}
+            onConfirm={() => {
+              setDiscardOpen(false);
+              closeForm();
+            }}
+          />
+        </Show>
+      </Match>
+    </Switch>
   );
 }

@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, waitFor } from "@solidjs/testing-library";
+import { cleanup, fireEvent, waitFor, within } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -93,6 +93,24 @@ async function readyToCreate(view: View) {
   await waitFor(() => expect(pressed(view, "Create Bot").disabled).toBe(false));
 }
 
+// The picture page replaces the form until Done or Close, including on a phone.
+async function openPicture(view: View) {
+  flush(() => fireEvent.click(pressed(view, "Change picture")));
+  await waitFor(() => expect(document.querySelector("[data-avatar-series]")).toBeTruthy());
+}
+
+function pickPictureOption(selector: string) {
+  const option = document.querySelector<HTMLButtonElement>(selector);
+  if (!option) throw new Error(`no picture option ${selector}`);
+  flush(() => fireEvent.click(option));
+}
+
+async function acceptPicture(view: View) {
+  flush(() => fireEvent.click(pressed(view, "Done")));
+  await readyToCreate(view);
+  return element<HTMLElement>(doc(), ".create-bot__preview .bav");
+}
+
 // Opens the client on its roster, which is where a Bot is made. The roster is
 // the home screen, so nothing has to be selected first.
 async function openBotsList(): Promise<View> {
@@ -122,10 +140,12 @@ async function openNewBot(view: View, name = "Nova") {
   }
 }
 
-// Waits for the form's Computer select, which the Computers read fills.
-async function computers(): Promise<HTMLSelectElement> {
-  await waitFor(() => expect(formRoot().querySelector('[name="bot_computer"]')).toBeTruthy());
-  return element<HTMLSelectElement>(doc(), '[name="bot_computer"]');
+async function computerMenu(view: View) {
+  const trigger = await waitFor(() =>
+    element<HTMLButtonElement>(doc(), 'button[name="bot_computer"]'),
+  );
+  flush(() => fireEvent.click(trigger));
+  return within(await within(view.baseElement).findByRole("menu"));
 }
 
 describe("App bots", () => {
@@ -280,7 +300,12 @@ describe("App bots", () => {
   it("creates a Bot with optional instructions", async () => {
     const view = await openBotsList();
     await openNewBot(view);
+    const instructions = within(view.baseElement).getByRole("button", { name: /^Instructions/ });
+    expect(instructions.getAttribute("aria-expanded")).toBe("false");
+    flush(() => fireEvent.click(instructions));
     type(view, "bot_instructions", "Keep answers brief.\nUse one example.");
+    flush(() => fireEvent.click(instructions));
+    expect(instructions.getAttribute("aria-expanded")).toBe("false");
     flush(() => fireEvent.click(pressed(view, "Create Bot")));
 
     await waitFor(() => expect(frames("bot_create")).toHaveLength(1));
@@ -347,11 +372,11 @@ describe("App bots", () => {
     // they choose instead of the Space Computer.
     const view = await openBotsList();
     await openNewBot(view, "");
-    const select = await computers();
-    // With no choice the Bot runs on the Space Computer.
-    expect(select.options[0]?.textContent).toBe("Default Computer");
-    flush(() => fireEvent.change(select, { target: { value: space.computer.id } }));
-    flush();
+    const menu = await computerMenu(view);
+    expect(
+      menu.getByRole("menuitemradio", { name: /Default Computer/, checked: true }),
+    ).toBeTruthy();
+    flush(() => fireEvent.click(menu.getByRole("menuitemradio", { name: /Workstation/ })));
     type(view, "bot_name", "Nova");
     await readyToCreate(view);
     flush(() => fireEvent.click(pressed(view, "Create Bot")));
@@ -402,13 +427,9 @@ describe("App bots", () => {
     const view = await openBotsList();
     await openNewBot(view, "");
 
-    await computers();
-    const option = element<HTMLOptionElement>(
-      doc(),
-      `[name="bot_computer"] option[value="${space.computer.id}"]`,
-    );
-    expect(option.textContent).toBe("Workstation · Local Computer");
-    expect(option.disabled).toBe(false);
+    const menu = await computerMenu(view);
+    const option = menu.getByRole("menuitemradio", { name: /Workstation.*Local Computer/ });
+    expect(option).toHaveProperty("disabled", false);
   });
 
   it("offers a Computer that is offline without letting a Bot go to it", async () => {
@@ -418,17 +439,14 @@ describe("App bots", () => {
     const view = await openBotsList();
     await openNewBot(view, "");
 
-    await computers();
-    const option = element<HTMLOptionElement>(
-      doc(),
-      `[name="bot_computer"] option[value="${space.computer.id}"]`,
-    );
-    expect(option.textContent).toBe("Workstation · Local Computer · Offline");
-    expect(option.disabled).toBe(true);
-    // The list says why it cannot be chosen.
-    expect(element(doc(), ".field__hint").textContent).toContain(
-      "An offline or unreachable Computer cannot take a new Bot yet.",
-    );
+    const menu = await computerMenu(view);
+    const option = menu.getByRole("menuitemradio", { name: /Workstation.*Offline/ });
+    expect(option).toHaveProperty("disabled", true);
+    flush(() => fireEvent.click(option));
+    expect(
+      menu.getByRole("menuitemradio", { name: /Default Computer/, checked: true }),
+    ).toBeTruthy();
+    flush(() => fireEvent.keyDown(option, { key: "Escape" }));
     // A name that is typed still makes a Bot, on the Space Computer the form
     // starts with.
     type(view, "bot_name", "Nova");
@@ -456,20 +474,11 @@ describe("App bots", () => {
     await openNewBot(view, "");
 
     // Only a distinguishing tail shows. The value remains the full ID.
-    await computers();
-    const offered = () =>
-      Array.from(
-        document.querySelectorAll<HTMLOptionElement>('[name="bot_computer"] option'),
-      ).filter((option) => option.value !== "");
-    expect(offered().map((option) => option.textContent)).toEqual([
-      "Computer · 0001 · Local Computer",
-      "Computer · 0002 · Local Computer",
-    ]);
-
-    // Either one can be chosen, and the one chosen is the one that travels.
-    const select = await computers();
-    flush(() => fireEvent.change(select, { target: { value: space.otherComputer.id } }));
-    flush();
+    const menu = await computerMenu(view);
+    expect(menu.getByRole("menuitemradio", { name: /Computer · 0001/ })).toBeTruthy();
+    const second = menu.getByRole("menuitemradio", { name: /Computer · 0002/ });
+    expect(second.textContent).not.toContain(space.otherComputer.id);
+    flush(() => fireEvent.click(second));
     type(view, "bot_name", "Nova");
     await readyToCreate(view);
     flush(() => fireEvent.click(pressed(view, "Create Bot")));
@@ -521,10 +530,10 @@ describe("App bots", () => {
     flush(() => fireEvent.click(pressed(view, "Create Bot")));
 
     await waitFor(() => expect(space.asked).toContain("bot_create"));
-    await waitFor(() => expect(pressed(view, "Cancel").disabled).toBe(true));
+    await waitFor(() => expect(pressed(view, "Close New Bot").disabled).toBe(true));
     expect(pressed(view, "Create Bot").disabled).toBe(true);
     // A way out that is not there does nothing.
-    flush(() => fireEvent.click(pressed(view, "Cancel")));
+    flush(() => fireEvent.click(pressed(view, "Close New Bot")));
     expect(element(doc(), '[name="bot_name"]')).toBeTruthy();
 
     space.releaseCreates();
@@ -541,16 +550,14 @@ describe("App bots", () => {
     expect(pressed(view, "Create Bot").disabled).toBe(false);
     flush(() => fireEvent.click(pressed(view, "Create Bot")));
     await waitFor(() =>
-      expect(element(doc(), ".field__error").textContent).toBe("Give the Bot a name first."),
+      expect(element(doc(), ".field__error").textContent).toBe("Enter a name first."),
     );
     const input = element<HTMLInputElement>(doc(), '[name="bot_name"]');
     const described = input.getAttribute("aria-describedby");
     expect(document.activeElement).toBe(input);
     expect(input.getAttribute("aria-invalid")).toBe("true");
     expect(described).toBeTruthy();
-    expect(document.getElementById(described ?? "")?.textContent).toBe(
-      "Give the Bot a name first.",
-    );
+    expect(document.getElementById(described ?? "")?.textContent).toBe("Enter a name first.");
     await drain();
 
     expect(frames("bot_create")).toHaveLength(0);
@@ -611,7 +618,10 @@ describe("App bots", () => {
     flush(() => fireEvent.click(pressed(view, "Create Bot")));
     await waitFor(() => expect(element(doc(), '.roster-create [role="alert"]')).toBeTruthy());
 
-    flush(() => fireEvent.click(pressed(view, "Cancel")));
+    flush(() => fireEvent.click(pressed(view, "Close New Bot")));
+    const prompt = await within(view.baseElement).findByRole("alertdialog");
+    flush(() => fireEvent.click(within(prompt).getByRole("button", { name: "Discard" })));
+    await waitFor(() => expect(document.querySelector(".roster-create")).toBeNull());
     await openNewBot(view, "");
 
     expect(document.querySelector('.roster-create [role="alert"]')).toBeNull();
@@ -630,18 +640,17 @@ describe("App bots", () => {
     });
   });
 
-  it("closes the form without making a Bot", async () => {
-    // A name that is not right yet is not a Bot, so the action is undone rather
-    // than left open over the list.
+  it("keeps a draft intact when a user decides not to discard it", async () => {
     const view = await openBotsList();
-
-    await openNewBot(view, "");
-    expect(document.activeElement).toBe(element(doc(), '[name="bot_name"]'));
-    flush(() => fireEvent.click(pressed(view, "Cancel")));
-
+    await openNewBot(view);
+    type(view, "bot_description", "Trip planning");
+    flush(() => fireEvent.click(pressed(view, "Close New Bot")));
+    await within(view.baseElement).findByRole("alertdialog");
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => expect(document.querySelector('[role="alertdialog"]')).toBeNull());
+    expect(element(doc(), '[name="bot_name"]')).toHaveProperty("value", "Nova");
+    expect(element(doc(), '[name="bot_description"]')).toHaveProperty("value", "Trip planning");
     expect(frames("bot_create")).toHaveLength(0);
-    expect(document.querySelector('[name="bot_name"]')).toBeNull();
-    await waitFor(() => expect(document.activeElement).toBe(pressed(view, "New")));
   });
 
   it("leaves the new Bot's Chat in the history a reload returns to", async () => {
@@ -675,6 +684,9 @@ describe("App bots", () => {
     history.back();
     await waitFor(() => expect(reloaded.container.querySelector(".app--detail")).toBeNull());
     await waitFor(() => expect(element(reloaded, ".roster__name").textContent).toBe("Nova"));
+    // The completed form must not leave an extra dialog step at the root.
+    expect(history.state?.nehaDialog).toBeUndefined();
+    expect(reloaded.baseElement.querySelector(".roster-create")).toBeNull();
     await drain();
   });
 
@@ -683,22 +695,17 @@ describe("App bots", () => {
     mobile();
     space.chats = [];
     const view = await openBotsList();
-    chooseNewBot(view);
-    await waitFor(() => expect(document.querySelector(".roster-create")).toBeTruthy());
-
-    expect(formRoot().querySelectorAll("[data-avatar-series]")).toHaveLength(6);
-    expect(formRoot().querySelectorAll("[data-gummy-material-option]")).toHaveLength(6);
+    await openNewBot(view, "Nora");
     const preview = () => formRoot().querySelector(".create-bot__preview .bav");
     expect(preview()?.getAttribute("data-avatar-engine")).toBe("gummy");
     expect(preview()?.querySelector(".bav__art--gummy")?.getAttribute("data-gummy-material")).toBe(
       "raspberry",
     );
 
-    type(view, "bot_name", "Nora");
-    await readyToCreate(view);
-    flush(() =>
-      fireEvent.click(element<HTMLButtonElement>(doc(), '[data-gummy-material-option="sea_salt"]')),
-    );
+    await openPicture(view);
+    expect(document.querySelectorAll("[data-avatar-series]")).toHaveLength(6);
+    pickPictureOption('[data-gummy-material-option="sea_salt"]');
+    await acceptPicture(view);
     expect(preview()?.querySelector(".bav__art--gummy")?.getAttribute("data-gummy-material")).toBe(
       "sea_salt",
     );
@@ -715,51 +722,32 @@ describe("App bots", () => {
     });
   });
 
-  it("rolls a d20 and sends the result with the chosen colour", async () => {
+  it("keeps an explicit colour and roll across name edits and a canceled picture change", async () => {
     history.replaceState(null, "");
     mobile();
     space.chats = [];
     const view = await openBotsList();
-    chooseNewBot(view);
-    await waitFor(() => expect(document.querySelector(".roster-create")).toBeTruthy());
-
-    // Switching to the classic dice series offers the eleven coat colours and d20 roll.
-    flush(() => fireEvent.click(element<HTMLButtonElement>(doc(), '[data-avatar-series="dice"]')));
-    expect(formRoot().querySelectorAll("[data-colour-swatch]")).toHaveLength(11);
-    const preview = () => formRoot().querySelector(".create-bot__preview .bav");
-    expect(preview()?.getAttribute("data-avatar-engine")).toBe("dice");
-    expect(preview()?.classList.contains("bav-c--violet")).toBe(true);
-    expect(formRoot().querySelector("svg[data-die-value]")?.getAttribute("data-die-value")).toBe(
-      "1",
-    );
-
-    type(view, "bot_name", "Nova");
-    await readyToCreate(view);
-    flush(() =>
-      fireEvent.click(
-        element<HTMLButtonElement>(doc(), '[data-colour-swatch][aria-label="Green"]'),
-      ),
-    );
-    expect(preview()?.getAttribute("data-avatar-engine")).toBe("dice");
-    expect(preview()?.classList.contains("bav-c--green")).toBe(true);
-
-    // A reroll replaces the pose, landing on pose 20 with this seed.
+    await openNewBot(view, "Kite");
+    await openPicture(view);
+    pickPictureOption('[data-avatar-series="dice"]');
+    pickPictureOption('[data-colour-swatch="green"]');
+    // The first roll is 1. A reroll replaces it with 20 with this seed.
     vi.spyOn(Math, "random").mockReturnValue(0.999);
     flush(() => fireEvent.click(pressed(view, "Roll again")));
-    expect(formRoot().querySelector("svg[data-die-value]")?.getAttribute("data-die-value")).toBe(
-      "20",
-    );
-    expect(preview()?.querySelector("svg[data-die-value]")?.getAttribute("data-die-value")).toBe(
-      "20",
+    const preview = await acceptPicture(view);
+    expect(preview.querySelector("svg[data-die-value]")?.getAttribute("data-die-value")).toBe("20");
+    type(view, "bot_name", "Nova");
+    await openPicture(view);
+    pickPictureOption('[data-avatar-series="cat_ears"]');
+    fireEvent.keyDown(document, { key: "Escape" });
+    await readyToCreate(view);
+    expect(element(doc(), ".create-bot__preview .bav").classList.contains("bav-c--green")).toBe(
+      true,
     );
 
     flush(() => fireEvent.click(pressed(view, "Create Bot")));
     await waitFor(() => expect(frames("bot_create")).toHaveLength(1));
     expect(frames("bot_create")[0]?.args).toMatchObject({
-      name: "Nova",
-      picture: { engine: "dice", colour: "green", value: 20 },
-    });
-    expect(space.creates.at(-1)).toMatchObject({
       name: "Nova",
       picture: { engine: "dice", colour: "green", value: 20 },
     });
@@ -770,25 +758,15 @@ describe("App bots", () => {
     mobile();
     space.chats = [];
     const view = await openBotsList();
-    chooseNewBot(view);
-    await waitFor(() => expect(document.querySelector(".roster-create")).toBeTruthy());
-
-    type(view, "bot_name", "Grok");
-    await readyToCreate(view);
-    flush(() =>
-      fireEvent.click(element<HTMLButtonElement>(doc(), '[data-avatar-series="grokbot"]')),
-    );
-    flush(() =>
-      fireEvent.click(element<HTMLButtonElement>(doc(), '[data-grokbot-shape-option="cloud"]')),
-    );
-    flush(() =>
-      fireEvent.click(element<HTMLButtonElement>(doc(), '[data-grokbot-gaze-option="left"]')),
-    );
-    flush(() =>
-      fireEvent.click(element<HTMLButtonElement>(doc(), '[data-colour-swatch][aria-label="Blue"]')),
-    );
-
-    const preview = formRoot().querySelector(".create-bot__preview .bav");
+    await openNewBot(view, "Grok");
+    await openPicture(view);
+    pickPictureOption('[data-avatar-series="grokbot"]');
+    pickPictureOption('[data-grokbot-shape-option="cloud"]');
+    pickPictureOption('[data-trait="variant"]');
+    pickPictureOption('[data-grokbot-gaze-option="left"]');
+    pickPictureOption('[data-trait="colour"]');
+    pickPictureOption('[data-colour-swatch="blue"]');
+    const preview = await acceptPicture(view);
     expect(preview?.getAttribute("data-avatar-engine")).toBe("grokbot");
     expect(preview?.classList.contains("bav-c--blue")).toBe(true);
     expect(preview?.querySelector("svg")?.getAttribute("data-grokbot-shape")).toBe("cloud");
@@ -807,31 +785,22 @@ describe("App bots", () => {
     mobile();
     space.chats = [];
     const view = await openBotsList();
-    chooseNewBot(view);
-    await waitFor(() => expect(document.querySelector(".roster-create")).toBeTruthy());
-
-    type(view, "bot_name", "Mochi");
-    await readyToCreate(view);
-    flush(() =>
-      fireEvent.click(element<HTMLButtonElement>(doc(), '[data-avatar-series="cat_coats"]')),
-    );
-    // Series B illustrated cats own fixed fur palettes and render no coat swatches.
-    expect(formRoot().querySelectorAll("[data-colour-swatch]")).toHaveLength(0);
-    flush(() => fireEvent.click(element<HTMLButtonElement>(doc(), '[data-cat-option="calico"]')));
-    flush(() =>
-      fireEvent.click(element<HTMLButtonElement>(doc(), '[data-cat-state-option="waiting"]')),
-    );
-
-    const preview = formRoot().querySelector(".create-bot__preview .bav");
-    expect(preview?.getAttribute("data-avatar-engine")).toBe("cat_coats");
-    expect(preview?.classList.contains("bav--waiting")).toBe(true);
-    expect(preview?.querySelector("svg")?.getAttribute("data-cat-id")).toBe("calico");
+    await openNewBot(view, "Mochi");
+    await openPicture(view);
+    pickPictureOption('[data-avatar-series="cat_coats"]');
+    expect(document.querySelector('[data-trait="colour"]')).toBeNull();
+    pickPictureOption('[data-cat-option="calico"]');
+    pickPictureOption("[data-picture-motion]");
+    const preview = await acceptPicture(view);
+    expect(preview.getAttribute("data-avatar-engine")).toBe("cat_coats");
+    expect(preview.querySelector("svg")?.getAttribute("data-cat-id")).toBe("calico");
 
     flush(() => fireEvent.click(pressed(view, "Create Bot")));
     await waitFor(() => expect(frames("bot_create")).toHaveLength(1));
-    expect(frames("bot_create")[0]?.args).toMatchObject({
-      name: "Mochi",
-      picture: { engine: "cat_coats", cat: "calico" },
+    // Motion is a local preview, not part of the stored picture.
+    expect(frames("bot_create")[0]?.args).toHaveProperty("picture", {
+      engine: "cat_coats",
+      cat: "calico",
     });
   });
 
@@ -840,24 +809,15 @@ describe("App bots", () => {
     mobile();
     space.chats = [];
     const view = await openBotsList();
-    chooseNewBot(view);
-    await waitFor(() => expect(document.querySelector(".roster-create")).toBeTruthy());
-
-    type(view, "bot_name", "Ember");
-    await readyToCreate(view);
-    flush(() =>
-      fireEvent.click(element<HTMLButtonElement>(doc(), '[data-avatar-series="pixel_guild"]')),
-    );
-    expect(formRoot().querySelectorAll("[data-colour-swatch]")).toHaveLength(0);
-    expect(formRoot().querySelectorAll("[data-pixel-companion-option]")).toHaveLength(16);
-    flush(() =>
-      fireEvent.click(element<HTMLButtonElement>(doc(), '[data-pixel-companion-option="dragon"]')),
-    );
-    flush(() =>
-      fireEvent.click(element<HTMLButtonElement>(doc(), '[data-pixel-variant-option="b"]')),
-    );
-
-    const preview = formRoot().querySelector(".create-bot__preview .bav");
+    await openNewBot(view, "Ember");
+    await openPicture(view);
+    pickPictureOption('[data-avatar-series="pixel_guild"]');
+    expect(document.querySelector('[data-trait="colour"]')).toBeNull();
+    expect(document.querySelectorAll("[data-pixel-companion-option]")).toHaveLength(16);
+    pickPictureOption('[data-pixel-companion-option="dragon"]');
+    pickPictureOption('[data-trait="variant"]');
+    pickPictureOption('[data-pixel-variant-option="b"]');
+    const preview = await acceptPicture(view);
     expect(preview?.getAttribute("data-avatar-engine")).toBe("pixel_guild");
     expect(preview?.querySelector("svg")?.getAttribute("data-pixel-companion")).toBe("dragon");
     expect(preview?.querySelector("svg")?.getAttribute("data-pixel-variant")).toBe("b");
@@ -870,48 +830,25 @@ describe("App bots", () => {
     });
   });
 
-  it("keeps the roll through name and colour edits", async () => {
+  it("keeps the roll through name and colour edits in separate visits", async () => {
     history.replaceState(null, "");
     mobile();
     space.chats = [];
     const view = await openBotsList();
-    chooseNewBot(view);
-    await waitFor(() => expect(document.querySelector(".roster-create")).toBeTruthy());
-    flush(() => fireEvent.click(element<HTMLButtonElement>(doc(), '[data-avatar-series="dice"]')));
-
-    const shown = () =>
-      formRoot().querySelector("svg[data-die-value]")?.getAttribute("data-die-value");
-    expect(shown()).toBe("1");
-    type(view, "bot_name", "Kite");
-    expect(shown()).toBe("1");
-    flush(() =>
-      fireEvent.click(
-        element<HTMLButtonElement>(doc(), '[data-colour-swatch][aria-label="Green"]'),
-      ),
-    );
-    expect(shown()).toBe("1");
-    vi.spyOn(Math, "random").mockReturnValue(0.5);
-    flush(() => fireEvent.click(pressed(view, "Roll again")));
-    expect(shown()).toBe("11");
-    type(view, "bot_name", "Nova ");
-    expect(shown()).toBe("11");
-  });
-
-  it("keeps the rolled result when only the colour is picked", async () => {
-    history.replaceState(null, "");
-    mobile();
-    space.chats = [];
-    const view = await openBotsList();
-    chooseNewBot(view);
-    await waitFor(() => expect(document.querySelector(".roster-create")).toBeTruthy());
-    flush(() => fireEvent.click(element<HTMLButtonElement>(doc(), '[data-avatar-series="dice"]')));
+    await openNewBot(view, "");
+    await openPicture(view);
+    pickPictureOption('[data-avatar-series="dice"]');
+    expect(document.querySelectorAll("[data-colour-swatch]")).toHaveLength(11);
+    flush(() => fireEvent.click(pressed(view, "Done")));
+    const dice = () => element(doc(), ".create-bot__preview .bav");
+    expect(dice().classList.contains("bav-c--violet")).toBe(true);
+    expect(dice().querySelector("svg")?.getAttribute("data-die-value")).toBe("1");
     type(view, "bot_name", "Nova");
     await readyToCreate(view);
-    flush(() =>
-      fireEvent.click(
-        element<HTMLButtonElement>(doc(), '[data-colour-swatch][aria-label="Green"]'),
-      ),
-    );
+    await openPicture(view);
+    pickPictureOption('[data-colour-swatch="green"]');
+    await acceptPicture(view);
+    expect(dice().querySelector("svg")?.getAttribute("data-die-value")).toBe("1");
     flush(() => fireEvent.click(pressed(view, "Create Bot")));
     await waitFor(() => expect(frames("bot_create")).toHaveLength(1));
     expect(frames("bot_create")[0]?.args).toMatchObject({
@@ -930,12 +867,8 @@ describe("App bots", () => {
 
     chooseNewBot(view);
     await waitFor(() => expect(space.asked).toContain("computer_list"));
-    await computers();
-    const option = element<HTMLOptionElement>(
-      doc(),
-      `[name="bot_computer"] option[value="${space.computer.id}"]`,
-    );
-    expect(option.textContent).toBe("Workstation · Local Computer");
+    const menu = await computerMenu(view);
+    expect(menu.getByRole("menuitemradio", { name: /Workstation/ })).toBeTruthy();
     await drain();
   });
 });

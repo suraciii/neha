@@ -258,10 +258,9 @@ interface RosterProps {
 }
 
 export default function Roster(props: RosterProps) {
-  // Naming a new Bot, which the + New Bot row holds the action for. The form
-  // replaces the list rather than sitting under it: a list that long scrolls
-  // away from the name being typed.
-  const [naming, setNaming] = createSignal(false);
+  // The shortcut starts typing immediately. Opening the sheet from the menu
+  // on a phone leaves the soft keyboard closed until the User taps a field.
+  const [naming, setNaming] = createSignal<"menu" | "shortcut" | null>(null);
   const [newGroupOpen, setNewGroupOpen] = createSignal(false);
   let newButton: HTMLButtonElement | undefined;
   // The Primary Bot's preview, shown while its Chat is not the one on screen.
@@ -966,9 +965,9 @@ export default function Roster(props: RosterProps) {
     }
   }
 
-  function nameBot() {
+  function nameBot(from: "menu" | "shortcut") {
     props.onNameBot();
-    setNaming(true);
+    setNaming(from);
   }
 
   function focusNewBotTrigger() {
@@ -1001,7 +1000,7 @@ export default function Roster(props: RosterProps) {
     if (request === requestedNewBot) return;
     requestedNewBot = request;
     if (!props.canCreateBot || naming()) return;
-    nameBot();
+    nameBot("shortcut");
   });
 
   // A row menu names one Chat. Leaving that Chat clears any refusal the menu
@@ -1162,8 +1161,8 @@ export default function Roster(props: RosterProps) {
           }
           onCreateGroup={props.onCreateGroup ? openNewGroup : undefined}
           onCreateBoard={props.onCreateBoard}
-          naming={naming()}
-          onNewBot={nameBot}
+          naming={naming() !== null}
+          onNewBot={() => nameBot("menu")}
           onTrigger={(button) => {
             newButton = button;
           }}
@@ -1199,6 +1198,7 @@ export default function Roster(props: RosterProps) {
           </Show>
           <Show when={naming()}>
             <NewBotForm
+              fromShortcut={naming() === "shortcut"}
               computers={props.computers}
               commands={props.commands}
               defaultPersonalModelLabel={props.defaultPersonalModelLabel}
@@ -1207,10 +1207,10 @@ export default function Roster(props: RosterProps) {
               }
               onCreateFromTemplate={props.onCreateFromTemplate}
               onCancel={() => {
-                setNaming(false);
+                setNaming(null);
                 focusNewBotTrigger();
               }}
-              onCreated={() => setNaming(false)}
+              onCreated={() => setNaming(null)}
             />
           </Show>
           <div class="roster__entries">

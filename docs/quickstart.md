@@ -96,7 +96,7 @@ neha chat send "Hello! Summarize what you can do."
 
 Create a dedicated Bot for a specific role (for example a researcher or coder):
 
-- **In the browser**: choose **+** at the top of the sidebar (or press `Cmd/Ctrl+Alt+N`), name the Bot, pick an icon color and Computer, and start chatting.
+- **In the browser**: choose **+ → New Bot** at the top of the sidebar or press `Cmd/Ctrl+Alt+N`. Enter a name and choose **Create Bot** to open its Chat. You can also add a description, expand **Instructions** to explain how the Bot should work, or choose another **Computer** if one is available. Otherwise the Bot uses the Default Computer. If the Space has no default Model, the form names the Personal Model the Bot will use.
 - **From the CLI**:
 
   ```bash
@@ -104,6 +104,10 @@ Create a dedicated Bot for a specific role (for example a researcher or coder):
   BOT_ID=$(neha bot list | awk '$2 == "Scout" {print $1; exit}')
   neha chat send --bot "$BOT_ID" "Check the files in your workspace."
   ```
+
+To change the picture, select it beside the name. Each of the six styles keeps its own adjustments when you switch. Use **Undo** or `Cmd/Ctrl+Z` to step back. Choose **Done** to apply the picture, or close the editor to keep the original.
+
+To start from a `.neha-bot` file or a public link, choose **From template** at the bottom of the form. [Bot templates](bot-templates.md#import-a-template) explains what gets copied.
 
 Each Bot gets its own folder in its Computer's working directory. A Bot works on one request at a time. Messages sent while it is busy join the active work unless you choose **Queue for later** in **Settings → Preferences** (`neha preference set queue`).
 
@@ -117,7 +121,7 @@ Select a Bot's name in the Chat header to open its overview sidebar:
 - **Library** collects Pages and Files the Bot sends you. Pinned items appear first. To find a File you uploaded, use [Search](#search-the-record).
 - **Bot settings** lets the Bot's owner edit its name, description, **Working instructions**, **Model**, **Memory**, **Reading voice**, **Automations**, **Who can use it**, and **Tools & permissions** (Computer, MCP tools, credentials, and Approval rules).
 
-You can also share a Bot's setup offline as a `.neha-bot` template (excluding credentials and private notes) from **Share as template** in Bot settings or via `neha bot template export` and `neha bot import`.
+You can also share a Bot's setup offline as a `.neha-bot` template (excluding credentials and private notes) from **Share → Send a copy** in Bot settings or via `neha bot template export` and `neha bot import`.
 
 ## Let a Bot work on a Local Computer
 

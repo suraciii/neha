@@ -964,13 +964,7 @@ describe("the keyboard layer", () => {
     // Alt and the browser keeps its own.
     press("n", { metaKey: true, altKey: true });
     await waitFor(() => expect(document.querySelector(".dialog.roster-create")).toBeTruthy());
-    flush(() =>
-      fireEvent.click(
-        Array.from(document.querySelectorAll<HTMLButtonElement>(".roster-create button")).find(
-          (known) => known.textContent?.trim() === "Cancel",
-        )!,
-      ),
-    );
+    press("Escape");
     await waitFor(() => expect(document.querySelector(".roster-create")).toBeNull());
 
     // The browser's own chord is not ours: Cmd/Ctrl+N only opens a window.

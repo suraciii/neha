@@ -1,0 +1,159 @@
+@layer pages {
+  /* Creating a Bot from a template replaces the blank New Bot sheet: the
+     source page offers two plain choices, the link and review pages keep the
+     same shell, and the review's actions sit at the foot beside the source
+     they replace. */
+
+  .new-bot-template .new-bot-template__back {
+    margin-inline-start: calc(-1 * var(--sp-1));
+  }
+
+  .new-bot-template .new-bot-template__body {
+    display: grid;
+    align-content: start;
+    gap: var(--gap-cluster);
+  }
+
+  .new-bot-template__source,
+  .new-bot-template__link {
+    display: grid;
+    min-width: 0;
+    gap: var(--gap-cluster);
+  }
+
+  /* The source page is a fieldset so its drop target has a group name, but it
+     is layout, not a native bordered box. */
+  .new-bot-template__source {
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+
+  .new-bot-template__choices {
+    display: grid;
+    gap: var(--gap-cluster);
+    min-width: 0;
+  }
+
+  .new-bot-template__choice {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+    width: 100%;
+    min-width: 0;
+    min-height: calc(var(--h-ctl-lg) + var(--sp-6));
+    padding: var(--sp-3) var(--sp-4);
+    border: 1px solid var(--line);
+    border-radius: var(--r-lg);
+    background: var(--raised);
+    color: var(--ink);
+    text-align: start;
+    cursor: pointer;
+    transition:
+      border-color var(--dur-fast) var(--ease-soft),
+      background-color var(--dur-fast) var(--ease-soft);
+  }
+
+  .new-bot-template__choice:hover:not(:disabled) {
+    border-color: var(--line-strong);
+    background: var(--sunken);
+  }
+
+  .new-bot-template__choice:active:not(:disabled) {
+    background: var(--ink-hover-soft);
+  }
+
+  .new-bot-template__choice:disabled {
+    cursor: default;
+    opacity: 0.6;
+  }
+
+  .new-bot-template__choice > .icon {
+    flex: none;
+    color: var(--ink-2);
+  }
+
+  .new-bot-template__choice-copy {
+    display: grid;
+    flex: 1;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .new-bot-template__choice-title {
+    font-size: var(--text-md);
+    font-weight: 600;
+    line-height: 1.35;
+    overflow-wrap: anywhere;
+  }
+
+  .new-bot-template__choice-hint {
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+  }
+
+  .new-bot-template__choice-chevron {
+    flex: none;
+    color: var(--ink-3);
+  }
+
+  .new-bot-template__status {
+    margin: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+  }
+
+  .new-bot-template__private {
+    display: flex;
+    align-items: start;
+    gap: var(--gap-cluster);
+    margin: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+  }
+
+  .new-bot-template__private > .icon {
+    flex: none;
+    margin-top: 2px;
+    color: var(--ink-4);
+  }
+
+  .new-bot-template__file-input {
+    display: none;
+  }
+
+  .new-bot-template__foot {
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .new-bot-template__foot .btn {
+    border-radius: var(--r-pill);
+  }
+
+  .new-bot-template__foot-start,
+  .new-bot-template__foot-end {
+    display: flex;
+    align-items: center;
+    gap: var(--gap-cluster);
+    min-width: 0;
+  }
+
+  .new-bot-template__foot-start:empty {
+    display: none;
+  }
+
+  .new-bot-template__replace {
+    margin-inline-start: calc(-1 * var(--sp-2));
+  }
+
+  @media (max-width: 900px) {
+    .new-bot-template__choice {
+      padding: var(--sp-3);
+    }
+  }
+}

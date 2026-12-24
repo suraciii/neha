@@ -105,6 +105,47 @@ describe("the mobile client", () => {
     );
   });
 
+  it("lets phone Back leave picture and template pages without losing the New Bot draft", async () => {
+    history.replaceState(null, "");
+    mobile();
+    const view = renderApp();
+    const root = within(view.baseElement);
+    await waitFor(() => expect(element(view, ".roster__new")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, ".roster__new")));
+    flush(() => fireEvent.click(button(view, "New Bot")));
+    const name = () =>
+      view.baseElement.querySelector<HTMLInputElement>('.roster-create [name="bot_name"]');
+    const input = await root.findByRole("textbox", { name: "Name" });
+    expect(document.activeElement).not.toBe(input);
+    flush(() => fireEvent.input(input, { target: { value: "Mira" } }));
+
+    for (const [entry, heading] of [
+      ["Change picture", "Change picture"],
+      ["From template", "Create from template"],
+    ] as const) {
+      flush(() => fireEvent.click(root.getByRole("button", { name: entry })));
+      await root.findByRole("heading", { name: heading });
+      history.back();
+      await waitFor(() => expect(name()?.value).toBe("Mira"));
+      expect(root.queryByRole("alertdialog")).toBeNull();
+    }
+    history.back();
+    const prompt = await root.findByRole("alertdialog");
+    flush(() => fireEvent.click(within(prompt).getByRole("button", { name: "Discard" })));
+    await waitFor(() => expect(name()).toBeNull());
+    expect(history.state?.nehaDialog).toBeUndefined();
+    // Forward can revisit the entry, but cannot restore a discarded draft or
+    // leave Android thinking an invisible dialog is on top of the roster.
+    const forward = new Promise<void>((resolve) => {
+      window.addEventListener("popstate", () => resolve(), { once: true });
+    });
+    history.forward();
+    await forward;
+    expect(name()).toBeNull();
+    expect(history.state?.nehaDialog).toBeUndefined();
+    expect(space.asked).not.toContain("bot_create");
+  });
+
   it("keeps the New Bot sheet while its create is on its way", async () => {
     history.replaceState(null, "");
     mobile();
@@ -135,11 +176,14 @@ describe("the mobile client", () => {
       vi.useRealTimers();
     }
     expect(sheet()).toBeTruthy();
-    // Once the Space has refused, the sheet can be left again: the refusal is
-    // named, Escape closes the sheet, and the plus takes the focus back.
+    // Once the Space has refused, the name is a draft. Leaving it requires
+    // confirmation and gives the focus back to the plus.
     space.releaseCreates();
     await waitFor(() => expect(sheet()?.querySelector('[role="alert"]')).toBeTruthy());
     fireEvent.keyDown(document, { key: "Escape" });
+    const confirmation = await within(view.baseElement).findByRole("alertdialog");
+    expect(name()?.value).toBe("Nova");
+    flush(() => fireEvent.click(within(confirmation).getByRole("button", { name: "Discard" })));
     await waitFor(() => expect(sheet()).toBeNull());
     await waitFor(() => expect(document.activeElement).toBe(element(view, ".roster__new")));
   });

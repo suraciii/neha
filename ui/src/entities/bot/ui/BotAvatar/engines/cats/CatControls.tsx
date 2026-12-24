@@ -43,7 +43,10 @@ const PREVIEW_STATES: readonly { state: BotState; labelKey: MessageKey }[] = [
   { state: "done", labelKey: "bot.picture.cats.state.done" },
 ];
 
-function randomOther<T extends string>(items: readonly T[], current: T): T {
+// One uniformly different value from the list: the shared "random" step for
+// both Cat series, so the editor and its shuffle controls never repeat the
+// current coat or pose.
+export function nextCatOption<T extends string>(items: readonly T[], current: T): T {
   const currentIdx = items.indexOf(current);
   const count = items.length;
   let pick: number;
@@ -172,7 +175,7 @@ export function CatEarsControls(props: AvatarControlsProps<CatEarsPicture>) {
         onPreviewState={props.onPreviewState}
         onPick={(cat) => props.onChange({ ...props.picture, cat })}
         onShuffle={() => {
-          const cat = randomOther(CAT_EARS_IDS, props.picture.cat);
+          const cat = nextCatOption(CAT_EARS_IDS, props.picture.cat);
           props.onChange(
             { ...props.picture, cat },
             {
@@ -207,7 +210,7 @@ export function CatCoatsControls(props: AvatarControlsProps<CatCoatsPicture>) {
         onPreviewState={props.onPreviewState}
         onPick={(cat) => props.onChange({ ...props.picture, cat })}
         onShuffle={() => {
-          const cat = randomOther(CAT_COATS_IDS, props.picture.cat);
+          const cat = nextCatOption(CAT_COATS_IDS, props.picture.cat);
           props.onChange({ ...props.picture, cat }, { announcement: t(CAT_COATS_LABEL_KEYS[cat]) });
         }}
       />

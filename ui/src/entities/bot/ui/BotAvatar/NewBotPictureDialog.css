@@ -1,0 +1,396 @@
+@layer primitives {
+  /* The New Bot picture subpage: one stable large preview, the six styles as
+     a pure-image rail, and the selected style's detail panel underneath. The
+     wrapper is the DialogShell panel, so the footer rules below belong to the
+     shared dialog foot. */
+  .new-bot-picture {
+    --nbp-hero: 156px;
+  }
+
+  .nbp {
+    display: grid;
+    gap: var(--gap-item);
+    min-width: 0;
+  }
+
+  /* The preview keeps its size across styles. The motion action sits on the
+     picture's lower right; only the narrowest phones reserve its own row, where
+     the English label needs the room. */
+  .nbp__hero {
+    position: relative;
+    display: grid;
+    place-items: center;
+    align-content: start;
+    min-height: var(--nbp-hero);
+  }
+
+  .nbp__hero .bav {
+    --bav-size: var(--nbp-hero);
+  }
+
+  .nbp__motion {
+    position: absolute;
+    right: 0;
+    bottom: 0;
+    display: inline-flex;
+    align-items: center;
+    gap: var(--gap-detail);
+    min-width: var(--h-ctl-lg);
+    min-height: var(--h-ctl-lg);
+    padding: 0 var(--sp-2);
+    border: 0;
+    border-radius: var(--r-md);
+    background: transparent;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    cursor: pointer;
+    transition:
+      background-color var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft);
+  }
+
+  .nbp__motion:hover {
+    background: var(--ink-hover-soft);
+    color: var(--ink);
+  }
+
+  .nbp__motion[aria-pressed="true"] {
+    color: var(--ink);
+  }
+
+  .nbp__styles {
+    margin: 0;
+    padding: 0;
+    border: 0;
+    min-width: 0;
+  }
+
+  .nbp__style-row {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: var(--gap-detail);
+    padding: var(--sp-1);
+    border-radius: var(--r-lg);
+    background: var(--sidebar);
+  }
+
+  .nbp__style {
+    display: grid;
+    place-items: center;
+    min-height: var(--h-ctl-lg);
+    padding: 0;
+    border: 1px solid transparent;
+    border-radius: var(--r-md);
+    background: transparent;
+    cursor: pointer;
+    transition:
+      background-color var(--dur-fast) var(--ease-soft),
+      border-color var(--dur-fast) var(--ease-soft);
+  }
+
+  .nbp__style.is-selected {
+    border-color: var(--ink);
+    background: var(--raised);
+  }
+
+  .nbp__style:not(.is-selected):hover {
+    background: var(--ink-hover-soft);
+  }
+
+  .nbp__bar {
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--gap-cluster);
+    min-width: 0;
+  }
+
+  .nbp__traits,
+  .nbp__variants {
+    margin: 0;
+    padding: 0;
+    border: 0;
+    min-width: 0;
+  }
+
+  .nbp__traits-list {
+    display: flex;
+    align-items: center;
+    gap: var(--gap-detail);
+    min-width: 0;
+    color: var(--ink-3);
+  }
+
+  .nbp__trait,
+  .nbp__trait-label {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: var(--h-ctl-lg);
+    padding: 0 var(--sp-1);
+    font-size: var(--text-md);
+    white-space: nowrap;
+  }
+
+  .nbp__trait {
+    position: relative;
+    min-width: var(--h-ctl-lg);
+    border: 0;
+    border-radius: var(--r-md);
+    background: none;
+    color: inherit;
+    cursor: pointer;
+  }
+
+  .nbp__trait:hover {
+    color: var(--ink);
+  }
+
+  .nbp__trait.is-selected,
+  .nbp__trait-label {
+    color: var(--ink);
+    font-weight: 500;
+  }
+
+  .nbp__trait.is-selected::after {
+    content: "";
+    position: absolute;
+    inset-inline: var(--sp-1);
+    bottom: 3px;
+    height: 2px;
+    border-radius: 2px;
+    background: var(--ink);
+  }
+
+  .nbp__assist {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: var(--gap-detail);
+  }
+
+  .new-bot-picture .nbp__assist .nbp__random {
+    min-height: var(--h-ctl-lg);
+  }
+
+  /* Keep the disabled control in place so edits don't move the toolbar. */
+  .nbp__undo {
+    display: grid;
+    place-items: center;
+    width: var(--h-ctl-lg);
+    height: var(--h-ctl-lg);
+    padding: 0;
+    border: 0;
+    border-radius: var(--r-md);
+    background: none;
+    color: var(--ink-3);
+    cursor: pointer;
+    transition:
+      background-color var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft);
+  }
+
+  .nbp__undo:disabled {
+    opacity: 0.32;
+    cursor: default;
+  }
+
+  .nbp__undo:hover:not(:disabled) {
+    background: var(--ink-hover-soft);
+    color: var(--ink);
+  }
+
+  .nbp__undo-icon {
+    width: 18px;
+    height: 18px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+
+  /* Every style reserves its tallest panel, so the dialog's height is the same
+     for gummy's one row, the cats' two rows, and Pixel Guild's three rows on
+     the narrowest phones. */
+  .nbp__detail {
+    display: grid;
+    align-content: center;
+    min-height: calc(var(--h-ctl-lg) * 2 + var(--gap-cluster) + var(--sp-4));
+  }
+
+  .nbp__grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: var(--gap-cluster);
+  }
+
+  .nbp[data-engine="gummy"] .nbp__grid {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+
+  .nbp[data-engine="pixel_guild"] .nbp__grid:not(.nbp__grid--variants) {
+    grid-template-columns: repeat(8, minmax(0, 1fr));
+    column-gap: 0;
+  }
+
+  .nbp__grid--variants {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--gap-item);
+    justify-self: center;
+    width: 100%;
+    max-width: 244px;
+  }
+
+  .nbp__option {
+    display: grid;
+    place-items: center;
+    height: var(--h-ctl-lg);
+    padding: 0;
+    border: 1px solid transparent;
+    border-radius: var(--r-md);
+    background: transparent;
+    cursor: pointer;
+    transition:
+      background-color var(--dur-fast) var(--ease-soft),
+      border-color var(--dur-fast) var(--ease-soft);
+  }
+
+  /* The thumbnail fills the option's height rather than setting it, so every
+     row is the same measure whichever style is selected. */
+  .nbp__option .bav {
+    --bav-size: calc(var(--h-ctl-lg) - var(--sp-1));
+  }
+
+  .nbp__grid--variants .nbp__option {
+    height: calc(var(--h-ctl-lg) * 2);
+  }
+
+  .nbp__grid--variants .nbp__option .bav {
+    --bav-size: calc(var(--h-ctl-lg) + var(--sp-2));
+  }
+
+  .nbp__option.is-selected {
+    border-color: var(--line-strong);
+    background: var(--accent-wash);
+  }
+
+  .nbp__option:not(.is-selected):hover {
+    background: var(--ink-hover-soft);
+  }
+
+  /* The shared colour picker becomes a 44px hit target with a 36px dot; the
+     selected ring outlines the target so ring and swatch stay legible. */
+  .nbp .bpe__colours {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: var(--gap-cluster) var(--gap-detail);
+    padding: 0;
+    justify-items: center;
+  }
+
+  .nbp .bpe__colour {
+    width: var(--h-ctl-lg);
+    height: var(--h-ctl-lg);
+    padding: var(--sp-1);
+    background-clip: content-box;
+  }
+
+  .nbp .bpe__colour::before {
+    content: none;
+  }
+
+  .nbp .bpe__colour.is-selected {
+    box-shadow: none;
+    outline: 2px solid var(--ink);
+  }
+
+  .nbp .bpe__colour.is-selected:focus-visible {
+    box-shadow: var(--focus-ring);
+  }
+
+  .new-bot-picture__foot .btn {
+    border-radius: var(--r-pill);
+    min-height: var(--h-ctl-lg);
+  }
+
+  @media (max-width: 900px) {
+    .new-bot-picture__foot .btn--primary {
+      flex: 1;
+    }
+  }
+
+  @media (max-width: 560px) {
+    .new-bot-picture {
+      --nbp-hero: 146px;
+    }
+
+    .nbp__grid {
+      gap: var(--gap-detail);
+    }
+
+    .nbp__grid--variants {
+      gap: var(--gap-item);
+    }
+
+    html[lang="en-US"] .new-bot-picture .nbp__hero {
+      min-height: calc(var(--nbp-hero) + var(--h-ctl-lg));
+    }
+  }
+
+  /* The dialog body is an inline-size container. If eight 44px targets no
+     longer fit, reserve three rows for all styles from the first paint. */
+  @container (width < 352px) {
+    .nbp[data-engine="pixel_guild"] .nbp__grid:not(.nbp__grid--variants) {
+      grid-template-columns: repeat(6, minmax(0, 1fr));
+    }
+
+    .nbp[data-engine="pixel_guild"] .nbp__option:nth-child(13) {
+      grid-column: 2;
+    }
+
+    .nbp__detail {
+      min-height: calc(var(--h-ctl-lg) * 3 + var(--gap-detail) * 2);
+    }
+  }
+
+  @media (max-width: 360px) {
+    .new-bot-picture {
+      --nbp-hero: 122px;
+    }
+
+    .new-bot-picture .nbp__style-row {
+      padding: 0;
+    }
+  }
+
+  /* A short, wide screen has room beside the controls. Keep the picture in
+     sight when choosing a swatch instead of scrolling it out of the sheet. */
+  @media (width > 900px) and (max-height: 560px) {
+    .dialog.new-bot-picture {
+      width: min(100%, 680px);
+    }
+  }
+
+  @media (width > 560px) and (max-height: 560px) {
+    .nbp {
+      grid-template-columns: minmax(0, 1fr) minmax(352px, 2fr);
+      row-gap: var(--gap-cluster);
+    }
+
+    .nbp__hero {
+      grid-row: span 3;
+      align-content: center;
+      padding-bottom: var(--h-ctl-lg);
+    }
+
+    .nbp__motion {
+      right: auto;
+    }
+
+    .nbp__detail {
+      min-height: calc(var(--h-ctl-lg) * 2 + var(--gap-cluster));
+    }
+  }
+}

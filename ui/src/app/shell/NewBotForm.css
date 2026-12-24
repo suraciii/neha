@@ -1,47 +1,272 @@
 @layer pages {
-  /* The template source in the New Bot dialog: one drop area that also holds
-     the file picker, then the preview of what the Space will import. */
+  /* The New Bot form: the picture and name sit side by side, the optional
+     description reads as one quiet line under them, and the instruction and
+     Computer lines are compact rows that fold their editors open in place. */
 
-  .create-bot__template-drop {
+  .create-bot__form {
     display: grid;
-    justify-items: center;
-    gap: var(--gap-cluster);
-    min-width: 0;
-    margin: 0;
-    padding: var(--sp-4);
-    border: 1px dashed var(--line-strong);
-    border-radius: var(--r-lg);
-    background: var(--sidebar);
-    color: var(--ink-3);
-    text-align: center;
-  }
-
-  .create-bot__template-source {
-    justify-self: start;
-  }
-
-  .create-bot__template-url {
-    display: grid;
-    gap: var(--gap-cluster);
+    /* One shrinkable column: a long folded instruction or a long Model name
+       ellipsizes or wraps inside the sheet instead of widening it. */
+    grid-template-columns: minmax(0, 1fr);
     min-width: 0;
   }
 
-  .create-bot__template-url .btn {
-    justify-self: start;
+  .create-bot__form > * {
+    min-width: 0;
   }
 
-  .create-bot__template-drop > .icon {
+  .create-bot__identity {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    gap: var(--gap-group);
+    min-width: 0;
+  }
+
+  /* The picture is the edit control: the button carries the reader's name for
+     the picture page and the pencil marks that it can be changed. */
+  .create-bot__picture {
+    position: relative;
+    display: grid;
+    place-items: center;
+    padding: 0;
+    border: 0;
+    border-radius: var(--r-bubble);
+    background: transparent;
+    color: inherit;
+    cursor: pointer;
+  }
+
+  .create-bot__picture:disabled {
+    cursor: default;
+    opacity: 0.6;
+  }
+
+  .create-bot__picture:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+  }
+
+  .create-bot__preview {
+    display: grid;
+    place-items: center;
+    width: 78px;
+    height: 78px;
+    transition: transform var(--dur-fast) var(--ease-soft);
+  }
+
+  .create-bot__preview .bav {
+    --bav-size: 78px;
+  }
+
+  .create-bot__picture:hover:not(:disabled) .create-bot__preview {
+    transform: scale(1.04);
+  }
+
+  .create-bot__edit {
+    position: absolute;
+    right: -1px;
+    bottom: 0;
+    display: grid;
+    place-items: center;
+    width: 25px;
+    height: 25px;
+    border-radius: 50%;
+    background: var(--raised);
+    box-shadow: var(--elev-card);
+    color: var(--ink-3);
+    pointer-events: none;
+  }
+
+  .create-bot__identity .field {
+    min-width: 0;
+  }
+
+  .create-bot__field {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--gap-detail);
+    min-width: 0;
+  }
+
+  .create-bot__label {
+    display: flex;
+    align-items: baseline;
+    gap: var(--gap-detail);
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    letter-spacing: var(--tracking-label);
+  }
+
+  .create-bot__optional {
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    font-weight: 400;
+  }
+
+  .create-bot__description {
+    margin-top: var(--gap-group);
+    margin-bottom: var(--gap-section);
+  }
+
+  .create-bot__options {
+    min-width: 0;
+    border-top: 1px solid var(--line);
+  }
+
+  /* One compact line per optional question: the label stays quiet, the current
+     answer or state sits at the far end, and the chevron says it folds. */
+  .create-bot__line {
+    display: flex;
+    align-items: center;
+    gap: var(--gap-item);
+    width: 100%;
+    min-width: 0;
+    min-height: var(--h-ctl-lg);
+    padding: var(--sp-2) 0;
+    border: 0;
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--ink);
+    font: inherit;
+    font-size: var(--text-md);
+    text-align: left;
+  }
+
+  .create-bot__line:disabled {
+    cursor: default;
+    opacity: 0.6;
+  }
+
+  .create-bot__line:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: -2px;
+  }
+
+  .create-bot__line > .icon {
+    flex: none;
     color: var(--ink-3);
   }
 
-  .create-bot__template-input {
-    display: none;
+  .create-bot__line-label {
+    flex: none;
+    font-weight: 500;
   }
 
-  .create-bot__template-status {
+  .create-bot__line-end {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--gap-detail);
+    min-width: 0;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+  }
+
+  .create-bot__line-summary {
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .create-bot__chevron {
+    flex: none;
+    transition: transform var(--dur-fast) var(--ease-soft);
+  }
+
+  .create-bot__line[aria-expanded="true"] .create-bot__chevron {
+    transform: rotate(180deg);
+  }
+
+  .create-bot__line:hover:not(:disabled) .create-bot__line-end {
+    color: var(--ink-2);
+  }
+
+  .create-bot__instruct {
+    min-width: 0;
+    padding-bottom: var(--sp-4);
+  }
+
+  .create-bot__computer {
+    min-width: 0;
+    border-top: 1px solid var(--line-soft);
+  }
+
+  .create-bot__hint {
+    margin: 0 0 var(--gap-cluster);
+    overflow-wrap: anywhere;
+  }
+
+  .create-bot__model-note {
+    display: flex;
+    align-items: center;
+    gap: var(--gap-cluster);
     margin: 0;
-    color: var(--ink-3);
+    padding: var(--sp-3) 0;
+    border-top: 1px solid var(--line-soft);
+    color: var(--ink-4);
     font-size: var(--text-sm);
     line-height: 1.45;
+    overflow-wrap: anywhere;
+  }
+
+  .create-bot__model-note .icon {
+    flex: none;
+    color: var(--ink-4);
+  }
+
+  .create-bot__model-note > span {
+    min-width: 0;
+  }
+
+  .create-bot__form > .roster__form-error {
+    margin-top: var(--gap-group);
+    overflow-wrap: anywhere;
+  }
+
+  .roster-create__foot {
+    justify-content: space-between;
+  }
+
+  /* Both foot actions are the phone's primary-sized pills: Create carries the
+     weight, From template stays quiet beside it. */
+  .roster-create__foot .btn {
+    border-radius: var(--r-pill);
+  }
+
+  .create-bot__template-entry {
+    margin-left: calc(-1 * var(--sp-2));
+  }
+
+  @media (max-width: 900px) {
+    .create-bot__identity {
+      gap: var(--gap-item);
+    }
+
+    .create-bot__preview {
+      width: 70px;
+      height: 70px;
+    }
+
+    .create-bot__preview .bav {
+      --bav-size: 70px;
+    }
+
+    .create-bot__description {
+      margin-top: var(--gap-group);
+      margin-bottom: var(--gap-group);
+    }
+
+    .create-bot__line {
+      font-size: var(--text-md);
+    }
+
+    .create-bot__line-end {
+      font-size: var(--text-sm);
+    }
   }
 }

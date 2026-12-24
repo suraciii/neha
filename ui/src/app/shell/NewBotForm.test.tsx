@@ -4,7 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BotTemplatePreviewResult } from "@/pages/chat";
 import { ApiError, type Commands, type Computer } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
+import { closeShortcutLayer } from "@/shared/lib/interaction";
 import NewBotForm from "./NewBotForm";
+import NewBotTemplateForm from "./NewBotTemplateForm";
 
 function computerOf(overrides: Partial<Computer> = {}): Computer {
   return {
@@ -69,10 +71,67 @@ function renderForm(
   ));
 }
 
+// The template dialog is its own surface: it replaces the blank New Bot form
+// and hands control back through onBack.
+function renderTemplateForm(
+  computers: Computer[],
+  options: {
+    commands?: Commands;
+    onCreateFromTemplate?: (
+      file: string,
+      name: string,
+      computer?: string,
+      plugins?: string[],
+    ) => Promise<string | null>;
+    onBack?: () => void;
+    onCreated?: () => void;
+  } = {},
+) {
+  const commands =
+    "commands" in options
+      ? options.commands
+      : ({ command: vi.fn(async () => ({})) } as unknown as Commands);
+  const onBack = options.onBack ?? vi.fn();
+  const onCreated = options.onCreated ?? vi.fn();
+  render(() => (
+    <NewBotTemplateForm
+      computers={computers}
+      commands={commands}
+      onCreateFromTemplate={options.onCreateFromTemplate}
+      onBack={onBack}
+      onCreated={onCreated}
+    />
+  ));
+  return { onBack, onCreated };
+}
+
 function computerSelect(): HTMLSelectElement {
   const select = document.querySelector<HTMLSelectElement>('select[name="bot_computer"]');
   if (!select) throw new Error("no Computer select");
   return select;
+}
+
+// The blank form names its Computer in a row that opens a menu; the template
+// review keeps its own native select.
+function computerRow(): HTMLButtonElement {
+  const row = document.querySelector<HTMLButtonElement>('button[name="bot_computer"]');
+  if (!row) throw new Error("no Computer row");
+  return row;
+}
+
+function computerChoices(): HTMLButtonElement[] {
+  return [
+    ...document.querySelectorAll<HTMLButtonElement>(
+      ".create-bot__computer-menu [role='menuitemradio']",
+    ),
+  ];
+}
+
+function chooseComputer(label: string): void {
+  if (computerChoices().length === 0) click(computerRow());
+  const choice = computerChoices().find((one) => one.textContent?.includes(label));
+  if (!choice) throw new Error(`no Computer choice ${label}`);
+  click(choice);
 }
 
 function confirmButton(): HTMLButtonElement {
@@ -86,12 +145,33 @@ function click(element: Element | null): void {
   flush(() => fireEvent.click(element));
 }
 
-function segmented(label: string): HTMLButtonElement {
-  const button = [...document.querySelectorAll<HTMLButtonElement>(".segmented__item")].find(
-    (candidate) => candidate.textContent === label,
-  );
-  if (!button) throw new Error(`no segmented item ${label}`);
+function sourceChoice(kind: "file" | "url"): HTMLButtonElement {
+  const choice = document.querySelector<HTMLButtonElement>(`[data-template-source="${kind}"]`);
+  if (!choice) throw new Error(`no ${kind} template source`);
+  return choice;
+}
+
+function backButton(): HTMLButtonElement {
+  const button = document.querySelector<HTMLButtonElement>(".new-bot-template__back");
+  if (!button) throw new Error("no template Back button");
   return button;
+}
+
+function closeButton(): HTMLButtonElement {
+  const button = document.querySelector<HTMLButtonElement>(".roster-create .dialog__close");
+  if (!button) throw new Error("no dialog Close button");
+  return button;
+}
+
+function dialogTitle(): string {
+  return document.querySelector(".roster-create .dialog__title")?.textContent?.trim() ?? "";
+}
+
+function reviewReadout(label: string): string {
+  const section = [...document.querySelectorAll<HTMLElement>(".bot-import-review__readout")].find(
+    (one) => one.querySelector(".bot-import-review__readout-label")?.textContent?.trim() === label,
+  );
+  return section?.querySelector(".bot-import-review__readout-text")?.textContent ?? "";
 }
 
 const templateValue = {
@@ -249,15 +329,14 @@ function templateFile(): File {
 }
 
 function pickTemplateFile(): void {
-  click(segmented("From template"));
+  click(sourceChoice("file"));
   const input = document.querySelector<HTMLInputElement>('input[name="bot_template_file"]');
   if (!input) throw new Error("no template file input");
   flush(() => fireEvent.change(input, { target: { files: [templateFile()] } }));
 }
 
 function openLinkPicker(): HTMLInputElement {
-  click(segmented("From template"));
-  click(segmented("Paste link"));
+  click(sourceChoice("url"));
   const input = document.querySelector<HTMLInputElement>('input[name="bot_template_url"]');
   if (!input) throw new Error("no template URL input");
   return input;
@@ -275,11 +354,6 @@ function checkLinkButton(): HTMLButtonElement {
   );
   if (!button) throw new Error("no Check link button");
   return button;
-}
-
-async function checkLink(value: string): Promise<void> {
-  typeUrl(value);
-  click(checkLinkButton());
 }
 
 async function loadTemplate() {
@@ -308,14 +382,14 @@ describe("NewBotForm Computer choice", () => {
       space: true,
     });
     renderForm([defaultLocal, localOne]);
-    const select = computerSelect();
-    const values = [...select.options].map((option) => option.value);
-    expect(values).toEqual(["", "p1"]);
-    expect(values.filter((value) => value === "p9")).toEqual([]);
+    click(computerRow());
+    const labels = computerChoices().map((choice) => choice.textContent?.trim());
+    expect(labels).toEqual(["Default Computer", "Laptop · Local Computer"]);
+    expect(labels).not.toContain("This Mac");
 
     // Picking another owned Local Computer works and offers no per-Bot folder.
-    flush(() => fireEvent.change(select, { target: { value: "p1" } }));
-    expect(select.value).toBe("p1");
+    chooseComputer("Laptop");
+    expect(computerRow().textContent).toContain("Laptop");
     expect(document.querySelector('input[name="bot_working_dir"]')).toBeNull();
     expect(document.querySelector('input[name="computer_workspace"]')).toBeNull();
   });
@@ -326,14 +400,12 @@ describe("NewBotForm offline Computer hint", () => {
 
   it("renders the offline hint inside the Computer field and describes the select by it", () => {
     renderForm([computerOf({ id: "p1", name: "Laptop", online: false }), hostedDefault]);
-    const select = computerSelect();
-    const field = select.closest(".field");
-    expect(field).not.toBeNull();
-    const hint = field?.querySelector<HTMLElement>(".field__hint") ?? null;
+    const row = computerRow();
+    const hint = document.querySelector<HTMLElement>(".create-bot__hint");
     expect(hint?.textContent).toBe(offlineHintText);
     expect(hint?.id).toBeTruthy();
-    expect(select.getAttribute("aria-describedby")).toBe(hint?.id);
-    expect(document.getElementById(select.getAttribute("aria-describedby") ?? "")).toBe(hint);
+    expect(row.getAttribute("aria-describedby")).toBe(hint?.id);
+    expect(document.getElementById(row.getAttribute("aria-describedby") ?? "")).toBe(hint);
   });
 
   it("associates the offline hint when a Computer goes offline and removes it when online", () => {
@@ -341,21 +413,20 @@ describe("NewBotForm offline Computer hint", () => {
     const offline = computerOf({ id: "p1", name: "Laptop", online: false });
     const [computers, setComputers] = createSignal<Computer[]>([hostedDefault]);
     renderForm(computers);
-    expect(document.querySelector('select[name="bot_computer"]')).toBeNull();
+    expect(document.querySelector('button[name="bot_computer"]')).toBeNull();
 
     flush(() => setComputers([offline, hostedDefault]));
-    const offlineSelect = computerSelect();
-    const hint =
-      offlineSelect.closest(".field")?.querySelector<HTMLElement>(".field__hint") ?? null;
+    const offlineRow = computerRow();
+    const hint = document.querySelector<HTMLElement>(".create-bot__hint");
     expect(hint?.textContent).toBe(offlineHintText);
     const hintId = hint?.id ?? "";
     expect(hintId).not.toBe("");
-    expect(offlineSelect.getAttribute("aria-describedby")).toBe(hintId);
+    expect(offlineRow.getAttribute("aria-describedby")).toBe(hintId);
 
     flush(() => setComputers([online, hostedDefault]));
-    const onlineSelect = computerSelect();
-    expect(onlineSelect.hasAttribute("aria-describedby")).toBe(false);
-    expect(onlineSelect.closest(".field")?.querySelector(".field__hint")).toBeNull();
+    const onlineRow = computerRow();
+    expect(onlineRow.hasAttribute("aria-describedby")).toBe(false);
+    expect(document.querySelector(".create-bot__hint")).toBeNull();
     expect(document.getElementById(hintId)).toBeNull();
   });
 });
@@ -363,20 +434,93 @@ describe("NewBotForm offline Computer hint", () => {
 describe("NewBotForm Personal Model note", () => {
   it("names the Personal Model a new Bot binds to when the Space has no default", () => {
     renderForm([hostedDefault], { defaultPersonalModelLabel: "Nova · Personal" });
-    const note = document.querySelector<HTMLElement>(".create-bot__model-note");
-    expect(note?.textContent).toBe(
-      "Uses your Personal Model Nova · Personal (no Space default; you can change it later)",
-    );
-    expect(note?.querySelector("use")?.getAttribute("href")).toBe("/sprite.svg#i-cpu");
+    const body = document.querySelector(".roster-create")?.textContent ?? "";
+    expect(body).toContain("this Bot uses your Personal Model Nova · Personal");
   });
 
   it("leaves the form unchanged when the Space has a default Model", () => {
     renderForm([hostedDefault]);
-    expect(document.querySelector(".create-bot__model-note")).toBeNull();
+    const body = document.querySelector(".roster-create")?.textContent ?? "";
+    expect(body).not.toContain("Personal Model");
   });
 });
 
-describe("NewBotForm From template", () => {
+describe("NewBotTemplateForm source page", () => {
+  it("offers a file and a link as two clear choices and Back returns to the blank form", () => {
+    const { onBack } = renderTemplateForm([localOne]);
+    expect(dialogTitle()).toBe("Create from template");
+    const choices = [...document.querySelectorAll<HTMLButtonElement>(".new-bot-template__choice")];
+    expect(choices.map((choice) => choice.dataset.templateSource)).toEqual(["file", "url"]);
+    expect(document.body.textContent).toContain("Import from file");
+    expect(document.body.textContent).toContain("Choose a .neha-bot file");
+    expect(document.body.textContent).toContain("Paste link");
+    expect(document.body.textContent).toContain("Use a template link someone shared");
+    // The source page carries no Create action and no template field.
+    expect(document.querySelector(".roster-create__foot .btn--primary")).toBeNull();
+    expect(document.querySelector('input[name="bot_template_file"]')).not.toBeNull();
+    expect(document.querySelector('input[name="bot_template_url"]')).toBeNull();
+
+    click(backButton());
+    expect(onBack).toHaveBeenCalledTimes(1);
+  });
+
+  it("returns to the blank form from the corner Close and Escape, never opening the template", () => {
+    const { onBack } = renderTemplateForm([localOne]);
+    click(closeButton());
+    expect(onBack).toHaveBeenCalledTimes(1);
+
+    cleanup();
+    document.body.replaceChildren();
+    const second = renderTemplateForm([localOne]);
+    flush(() => closeShortcutLayer());
+    expect(second.onBack).toHaveBeenCalledTimes(1);
+    expect(document.querySelector('input[name="bot_template_url"]')).toBeNull();
+  });
+
+  it("steps back from the link page to the choices and then to the blank form", () => {
+    const { onBack } = renderTemplateForm([localOne]);
+    openLinkPicker();
+    expect(dialogTitle()).toBe("Paste link");
+    expect(document.querySelector('input[name="bot_template_url"]')).not.toBeNull();
+
+    // Escape steps back inside the dialog without leaving it.
+    flush(() => closeShortcutLayer());
+    expect(onBack).not.toHaveBeenCalled();
+    expect(dialogTitle()).toBe("Create from template");
+    expect(document.querySelector('input[name="bot_template_url"]')).toBeNull();
+
+    // Closing from the first page leaves the whole template flow.
+    flush(() => closeShortcutLayer());
+    expect(onBack).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a chosen link when the check fails and clears the error on the way back", async () => {
+    const { commands } = commandsWithPreviewError(
+      new ApiError(404, "not_found", "This template link is no longer available."),
+    );
+    stubTemplateFetch();
+    renderTemplateForm([localOne], { commands });
+    const input = openLinkPicker();
+    typeUrl("not-a-link");
+    click(checkLinkButton());
+    await waitFor(() =>
+      expect(document.querySelector("[data-template-error]")?.textContent).toBe(
+        "Enter a public template link that starts with https://.",
+      ),
+    );
+    expect(input.value).toBe("not-a-link");
+
+    click(backButton());
+    expect(document.querySelector('input[name="bot_template_url"]')).toBeNull();
+    click(sourceChoice("url"));
+    expect(document.querySelector<HTMLInputElement>('input[name="bot_template_url"]')?.value).toBe(
+      "not-a-link",
+    );
+    expect(document.querySelector("[data-template-error]")).toBeNull();
+  });
+});
+
+describe("NewBotTemplateForm review", () => {
   it("uploads a .neha-bot file, previews it, and creates with the chosen options", async () => {
     const preview = previewOf({
       warnings: [
@@ -391,27 +535,21 @@ describe("NewBotForm From template", () => {
     const { commands, calls } = commandsWithPreview(preview);
     const uploads = stubUpload();
     const onCreateFromTemplate = vi.fn(async () => null);
-    const onCreated = vi.fn();
-    renderForm([localOne], { commands, onCreateFromTemplate, onCreated });
-
-    expect(document.querySelector('input[name="bot_name"]')).not.toBeNull();
-    expect(
-      [...document.querySelectorAll(".segmented__item")].map((item) => item.textContent),
-    ).toEqual(["Blank", "From template"]);
-    click(segmented("From template"));
-    expect(document.querySelector('input[name="bot_name"]')).toBeNull();
-    expect(document.querySelector(".create-bot__template-drop")).not.toBeNull();
+    const { onCreated } = renderTemplateForm([localOne], {
+      commands,
+      onCreateFromTemplate,
+    });
 
     await loadTemplate();
+    expect(dialogTitle()).toBe("Review template");
     expect(uploads).toHaveLength(1);
     expect(uploads[0]).toMatchObject({ url: "/api/bot-template/files", method: "POST" });
     expect(calls).toEqual([{ name: "bot_template_preview", args: { file: DIGEST } }]);
 
     const root = document.body;
     expect(root.querySelector(".bot-import-review__identity .bav")).not.toBeNull();
-    expect(root.querySelector(".bot-import-review__description")?.textContent).toBe(
-      "Keeps a shopping list.",
-    );
+    expect(reviewReadout("Description")).toBe("Keeps a shopping list.");
+    expect(reviewReadout("Instructions")).toBe("Answer in Chinese.");
     expect(root.querySelector('input[name="bot_template_description"]')).toBeNull();
     expect(root.textContent).toContain("Answer in Chinese.");
     expect(root.textContent).toContain("Prefer Taobao.");
@@ -422,21 +560,21 @@ describe("NewBotForm From template", () => {
     expect(root.querySelector(".bot-import-review__origin")?.textContent).toContain(
       "cart.neha-bot",
     );
+    expect(root.textContent).toContain(
+      "Chats, files, and permissions from the original Bot are not included.",
+    );
 
-    // The contents and script source are separate review folds, closed until read.
+    // Description and Instructions read as page sections; the plugin choices
+    // are in view, and the extra details and script source stay folded.
     const contents = root.querySelector<HTMLDetailsElement>(".bot-import-review__contents");
     const scriptFold = root.querySelector<HTMLDetailsElement>(".bot-import-review__scripts-fold");
     const pluginsFold = root.querySelector<HTMLDetailsElement>(".bot-import-review__plugins-fold");
     expect(contents?.open).toBe(false);
+    expect(pluginsFold?.open).toBe(true);
     expect(scriptFold?.open).toBe(false);
-    expect(pluginsFold?.open).toBe(false);
     const details = root.querySelector<HTMLDetailsElement>(".bot-template-skill__details");
     expect(details?.open).toBe(false);
     expect(root.textContent).toContain("print('hello')");
-    click(contents?.querySelector("summary") ?? null);
-    await waitFor(() => expect(contents?.open).toBe(true));
-    click(root.querySelector(".bot-template-skill__details summary"));
-    await waitFor(() => expect(details?.open).toBe(true));
     click(scriptFold?.querySelector("summary") ?? null);
     await waitFor(() => expect(scriptFold?.open).toBe(true));
     expect(scriptFold?.querySelector(".bot-import-review__code")?.textContent).toBe(
@@ -484,10 +622,9 @@ describe("NewBotForm From template", () => {
   });
 
   it("keeps the receipt name input focused while typing sequentially", async () => {
-    const preview = previewOf();
-    const { commands } = commandsWithPreview(preview);
+    const { commands } = commandsWithPreview(previewOf());
     stubUpload();
-    renderForm([localOne], { commands, onCreateFromTemplate: async () => null });
+    renderTemplateForm([localOne], { commands, onCreateFromTemplate: async () => null });
     await loadTemplate();
     const input = document.querySelector<HTMLInputElement>('input[name="bot_template_name"]');
     if (!input) throw new Error("no template name input");
@@ -533,10 +670,9 @@ describe("NewBotForm From template", () => {
     });
     const { commands } = commandsWithPreview(preview);
     stubUpload();
-    renderForm([localOne], { commands, onCreateFromTemplate: async () => null });
+    renderTemplateForm([localOne], { commands, onCreateFromTemplate: async () => null });
 
-    click(segmented("From template"));
-    const drop = document.querySelector(".create-bot__template-drop");
+    const drop = document.querySelector(".new-bot-template__source");
     if (!drop) throw new Error("no template drop area");
     flush(() => fireEvent.drop(drop, { dataTransfer: { files: [templateFile()] } }));
     await waitFor(() =>
@@ -565,17 +701,15 @@ describe("NewBotForm From template", () => {
     expect(root.textContent).toContain(
       "This plugin is installed in this Space but is turned off. A Space Admin needs to enable it before the new Bot can use it.",
     );
-    expect(root.textContent).toContain("Some plugins are not installed in this Space");
     // No soft warning: Create is ready without any confirmation.
     expect(confirmButton().disabled).toBe(false);
   });
 
   it("creates with an explicit empty plugin selection when all plugins are unchecked", async () => {
-    const preview = previewOf();
-    const { commands } = commandsWithPreview(preview);
+    const { commands } = commandsWithPreview(previewOf());
     stubUpload();
     const onCreateFromTemplate = vi.fn(async () => null);
-    renderForm([localOne], { commands, onCreateFromTemplate });
+    renderTemplateForm([localOne], { commands, onCreateFromTemplate });
     await loadTemplate();
 
     const installed = document.querySelector<HTMLInputElement>(
@@ -608,7 +742,7 @@ describe("NewBotForm From template", () => {
     });
     const { commands } = commandsWithPreview(preview);
     stubUpload();
-    renderForm([localOne], { commands });
+    renderTemplateForm([localOne], { commands });
     pickTemplateFile();
     await waitFor(() =>
       expect(document.querySelector("[data-template-hard-warnings]")?.textContent).toContain(
@@ -617,6 +751,7 @@ describe("NewBotForm From template", () => {
     );
 
     const root = document.body;
+    expect(dialogTitle()).toBe("Review template");
     expect(root.textContent).toContain("This template contains credentials");
     expect(root.textContent).toContain("skills[0].scripts[0].content");
     expect(root.textContent).toContain("sk-[redacted]");
@@ -626,13 +761,16 @@ describe("NewBotForm From template", () => {
     expect(root.querySelector(".bot-import-review__origin")?.textContent).toContain(
       "cart.neha-bot",
     );
-    expect(root.querySelector('button[aria-label="Replace file"]')).not.toBeNull();
+    expect(root.querySelector("button.new-bot-template__replace")).not.toBeNull();
     // No raw template-derived field renders for a blocked preview.
     expect(root.textContent).not.toContain("Answer in Chinese.");
     expect(root.textContent).not.toContain("Keeps a shopping list.");
     expect(root.textContent).not.toContain("Prefer Taobao.");
     expect(root.textContent).not.toContain("Compare two headphones.");
     expect(root.textContent).not.toContain("Connect email.");
+    expect(root.textContent).not.toContain(
+      "Chats, files, and permissions from the original Bot are not included.",
+    );
     expect(document.querySelector('input[name="bot_template_name"]')).toBeNull();
     expect(document.querySelector('input[name="bot_template_description"]')).toBeNull();
     expect(document.querySelector('input[name="import_plugin_office"]')).toBeNull();
@@ -640,32 +778,47 @@ describe("NewBotForm From template", () => {
     expect(confirmButton().disabled).toBe(true);
   });
 
-  it("shows the server refusal and renders no template content when the upload rejects", async () => {
+  it("shows a localized refusal and renders no template content when the upload rejects", async () => {
     const { commands, calls } = commandsWithPreview(previewOf());
     const uploads = stubUploadRefused("the template carries credentials at instructions");
-    renderForm([localOne], { commands });
+    renderTemplateForm([localOne], { commands });
     pickTemplateFile();
     await waitFor(() =>
       expect(document.querySelector("[data-template-error]")?.textContent).toBe(
-        "the template carries credentials at instructions",
+        "This template cannot be imported. Choose another file.",
       ),
     );
     expect(calls).toEqual([]);
     expect(uploads).toHaveLength(1);
+    expect(dialogTitle()).toBe("Create from template");
     const root = document.body;
     expect(root.textContent).not.toContain("Answer in Chinese.");
     expect(root.textContent).not.toContain("Keeps a shopping list.");
     expect(root.textContent).not.toContain("Compare two headphones.");
     expect(document.querySelector('input[name="bot_template_name"]')).toBeNull();
     expect(document.querySelector('input[name="import_plugin_office"]')).toBeNull();
-    expect(confirmButton().disabled).toBe(true);
+    expect(document.querySelector(".roster-create__foot .btn--primary")).toBeNull();
+    expect(root.textContent).not.toContain("the template carries credentials");
+
+    // A Chinese interface never shows the Space's English refusal sentence.
+    setLocale("zh-CN");
+    cleanup();
+    document.body.replaceChildren();
+    renderTemplateForm([localOne], { commands });
+    pickTemplateFile();
+    await waitFor(() =>
+      expect(document.querySelector("[data-template-error]")?.textContent).toBe(
+        "这份模板无法导入。请选择其他文件。",
+      ),
+    );
+    expect(document.body.textContent).not.toContain("the template carries credentials");
   });
 
   it("refuses a file that is not a .neha-bot without uploading it", async () => {
     const { commands } = commandsWithPreview(previewOf());
     const uploads = stubUpload();
-    renderForm([localOne], { commands });
-    click(segmented("From template"));
+    renderTemplateForm([localOne], { commands });
+    click(sourceChoice("file"));
     const input = document.querySelector<HTMLInputElement>('input[name="bot_template_file"]');
     if (!input) throw new Error("no template file input");
     flush(() =>
@@ -679,13 +832,14 @@ describe("NewBotForm From template", () => {
       ),
     );
     expect(uploads).toEqual([]);
+    expect(dialogTitle()).toBe("Create from template");
   });
 
   it("fails closed when the preview names another digest", async () => {
     const preview = previewOf({ file: "f".repeat(64) });
     const { commands, calls } = commandsWithPreview(preview);
     const uploads = stubUpload();
-    renderForm([localOne], { commands, onCreateFromTemplate: async () => null });
+    renderTemplateForm([localOne], { commands, onCreateFromTemplate: async () => null });
     pickTemplateFile();
     await waitFor(() =>
       expect(document.querySelector("[data-template-error]")?.textContent).toBe(
@@ -698,7 +852,7 @@ describe("NewBotForm From template", () => {
     expect(root.querySelector(".bot-import-review")).toBeNull();
     expect(root.querySelector('input[name="bot_template_name"]')).toBeNull();
     expect(root.textContent).not.toContain("Answer in Chinese.");
-    expect(confirmButton().disabled).toBe(true);
+    expect(root.querySelector(".roster-create__foot .btn--primary")).toBeNull();
   });
 
   it("keeps soft consent required after any field change and when replacing the file", async () => {
@@ -732,8 +886,7 @@ describe("NewBotForm From template", () => {
       }),
     } as unknown as Commands;
     const onCreateFromTemplate = vi.fn(async () => null);
-    renderForm([localOne], { commands, onCreateFromTemplate });
-    flush(() => fireEvent.change(computerSelect(), { target: { value: "p1" } }));
+    renderTemplateForm([localOne], { commands, onCreateFromTemplate });
     pickTemplateFile();
     await waitFor(() => expect(previewCalls).toEqual([first]));
     expect(computerSelect().value).toBe("");
@@ -766,44 +919,26 @@ describe("NewBotForm From template", () => {
     expect(confirm()?.checked).toBe(false);
     expect(confirmButton().disabled).toBe(true);
 
-    // Replace opens the file picker; choosing a second file previews it fresh
-    // and never carries the first file's consent.
-    const pick = vi.spyOn(HTMLInputElement.prototype, "click").mockImplementation(() => {});
-    click(root.querySelector('button[aria-label="Replace file"]'));
-    expect(pick).toHaveBeenCalled();
-    pick.mockRestore();
-    click(confirm());
-    const replacement = new File(
-      [JSON.stringify({ ...templateValue, name: "Second" })],
-      "second.neha-bot",
-      {
-        type: "application/vnd.neha.bot-template+json",
-      },
-    );
-    const input = root.querySelector<HTMLInputElement>('input[name="bot_template_file"]');
-    if (!input) throw new Error("no template file input");
-    flush(() => fireEvent.change(input, { target: { files: [replacement] } }));
+    // Replace steps back to the two sources; the dialog keeps no consent and
+    // no preview from the first file.
+    click(root.querySelector("button.new-bot-template__replace"));
+    expect(dialogTitle()).toBe("Create from template");
+    expect(document.querySelector('input[name="bot_template_name"]')).toBeNull();
+    expect(document.querySelector('input[name="template_confirm"]')).toBeNull();
+    pickTemplateFile();
     await waitFor(() =>
       expect(root.querySelector<HTMLInputElement>('input[name="bot_template_name"]')?.value).toBe(
-        "Second",
+        "Cart",
       ),
     );
     expect(previewCalls).toEqual([first, second]);
     expect(computerSelect().value).toBe("");
-    click(segmented("Blank"));
-    expect(computerSelect().value).toBe("p1");
-    click(segmented("From template"));
-    expect(computerSelect().value).toBe("");
-    expect(root.querySelector(".bot-import-review__origin")?.textContent).toContain(
-      "second.neha-bot",
-    );
     expect(confirm()?.checked).toBe(false);
     expect(confirmButton().disabled).toBe(true);
-    expect(root.textContent).not.toContain("Cart");
   });
 });
 
-describe("NewBotForm From template link", () => {
+describe("NewBotTemplateForm link", () => {
   const softWarnings = [
     {
       path: "instructions",
@@ -818,8 +953,10 @@ describe("NewBotForm From template link", () => {
     const { commands, calls } = commandsWithPreview(preview);
     const fetches = stubTemplateFetch();
     const onCreateFromTemplate = vi.fn(async () => null);
-    const onCreated = vi.fn();
-    renderForm([localOne], { commands, onCreateFromTemplate, onCreated });
+    const { onCreated } = renderTemplateForm([localOne], {
+      commands,
+      onCreateFromTemplate,
+    });
 
     typeUrl(TEMPLATE_URL);
     const input = document.querySelector<HTMLInputElement>('input[name="bot_template_url"]');
@@ -829,19 +966,20 @@ describe("NewBotForm From template link", () => {
         document.querySelector<HTMLInputElement>('input[name="bot_template_name"]')?.value,
       ).toBe("Cart"),
     );
+    expect(dialogTitle()).toBe("Review template");
     expect(calls).toEqual([{ name: "bot_template_preview", args: { url: TEMPLATE_URL } }]);
     expect(fetches).toEqual([{ url: `/api/bot-template/files/${DIGEST}`, method: "GET" }]);
 
     const root = document.body;
-    expect(root.querySelector(".bot-import-review__description")?.textContent).toBe(
-      "Keeps a shopping list.",
-    );
+    expect(reviewReadout("Description")).toBe("Keeps a shopping list.");
+    expect(reviewReadout("Instructions")).toBe("Answer in Chinese.");
     expect(root.textContent).toContain("Answer in Chinese.");
     expect(root.textContent).toContain("Prefer Taobao.");
     expect(root.textContent).toContain("Compare two headphones.");
     expect(root.textContent).toContain("Connect email.");
     expect(root.textContent).toContain("This template includes skill scripts.");
     expect(root.textContent).toContain("a***@example.com");
+    expect(root.querySelector(".bot-import-review__origin")?.textContent).toContain(TEMPLATE_URL);
     expect(confirmButton().disabled).toBe(true);
 
     const installed = root.querySelector<HTMLInputElement>('input[name="import_plugin_office"]');
@@ -879,7 +1017,7 @@ describe("NewBotForm From template link", () => {
     });
     const { commands } = commandsWithPreview(preview);
     const fetches = stubTemplateFetch();
-    renderForm([localOne], { commands });
+    renderTemplateForm([localOne], { commands });
     typeUrl(TEMPLATE_URL);
     click(checkLinkButton());
     await waitFor(() =>
@@ -889,6 +1027,7 @@ describe("NewBotForm From template link", () => {
     );
 
     const root = document.body;
+    expect(dialogTitle()).toBe("Review template");
     expect(fetches).toEqual([]);
     expect(root.textContent).toContain("This template contains credentials");
     expect(root.textContent).toContain("skills[0].scripts[0].content");
@@ -902,9 +1041,6 @@ describe("NewBotForm From template link", () => {
     expect(document.querySelector('input[name="import_plugin_office"]')).toBeNull();
     expect(document.querySelector('input[name="template_confirm"]')).toBeNull();
     expect(confirmButton().disabled).toBe(true);
-    expect(document.querySelector<HTMLInputElement>('input[name="bot_template_url"]')?.value).toBe(
-      TEMPLATE_URL,
-    );
   });
 
   it("maps a gone link and every other fetch failure, keeping the link for correction", async () => {
@@ -922,7 +1058,7 @@ describe("NewBotForm From template link", () => {
     for (const entry of cases) {
       const { commands, calls } = commandsWithPreviewError(entry.error);
       const fetches = stubTemplateFetch();
-      renderForm([localOne], { commands });
+      renderTemplateForm([localOne], { commands });
       typeUrl(TEMPLATE_URL);
       click(checkLinkButton());
       await waitFor(() =>
@@ -934,7 +1070,7 @@ describe("NewBotForm From template link", () => {
       expect(
         document.querySelector<HTMLInputElement>('input[name="bot_template_url"]')?.value,
       ).toBe(TEMPLATE_URL);
-      expect(confirmButton().disabled).toBe(true);
+      expect(confirmButton().textContent).toBe("Check link");
       cleanup();
       document.body.replaceChildren();
     }
@@ -948,7 +1084,7 @@ describe("NewBotForm From template link", () => {
     for (const message of messages) {
       const { commands } = commandsWithPreviewError(new ApiError(400, "invalid_argument", message));
       stubTemplateFetch();
-      renderForm([localOne], { commands });
+      renderTemplateForm([localOne], { commands });
       typeUrl(TEMPLATE_URL);
       click(checkLinkButton());
       await waitFor(() =>
@@ -956,7 +1092,7 @@ describe("NewBotForm From template link", () => {
       );
       expect(document.querySelector('input[name="bot_template_name"]')).toBeNull();
       expect(document.querySelector('input[name="import_plugin_office"]')).toBeNull();
-      expect(confirmButton().disabled).toBe(true);
+      expect(confirmButton().textContent).toBe("Check link");
       cleanup();
       document.body.replaceChildren();
     }
@@ -965,7 +1101,7 @@ describe("NewBotForm From template link", () => {
   it("shows an inline hint for an empty or non-https link without a request", async () => {
     const { commands, calls } = commandsWithPreview(previewOf());
     const fetches = stubTemplateFetch();
-    renderForm([localOne], { commands });
+    renderTemplateForm([localOne], { commands });
     typeUrl("");
     click(checkLinkButton());
     await waitFor(() =>
@@ -986,17 +1122,14 @@ describe("NewBotForm From template link", () => {
     );
     expect(calls).toEqual([]);
     expect(fetches).toEqual([]);
-    expect(confirmButton().disabled).toBe(true);
+    expect(confirmButton().textContent).toBe("Check link");
   });
 
   it("checks a pasted public template link automatically without clicking Check link", async () => {
     const { commands, calls } = commandsWithPreview(previewOf());
     stubTemplateFetch();
-    renderForm([localOne], { commands });
-    click(segmented("From template"));
-    click(segmented("Paste link"));
-    const input = document.querySelector<HTMLInputElement>('input[name="bot_template_url"]');
-    if (!input) throw new Error("missing url input");
+    renderTemplateForm([localOne], { commands });
+    const input = openLinkPicker();
     fireEvent.paste(input, {
       clipboardData: {
         getData: () => `  ${TEMPLATE_URL}  `,
@@ -1010,17 +1143,15 @@ describe("NewBotForm From template link", () => {
         document.querySelector<HTMLInputElement>('input[name="bot_template_name"]')?.value,
       ).toBe("Cart"),
     );
+    expect(dialogTitle()).toBe("Review template");
     expect(input.value).toBe(TEMPLATE_URL);
   });
 
   it("does not auto-check pasted text that is not a single public template URL", async () => {
     const { commands, calls } = commandsWithPreview(previewOf());
     stubTemplateFetch();
-    renderForm([localOne], { commands });
-    click(segmented("From template"));
-    click(segmented("Paste link"));
-    const input = document.querySelector<HTMLInputElement>('input[name="bot_template_url"]');
-    if (!input) throw new Error("missing url input");
+    renderTemplateForm([localOne], { commands });
+    const input = openLinkPicker();
     for (const candidate of [
       "http://pages.example/t/token-1",
       "https://pages.example/p/page-1",
@@ -1041,7 +1172,7 @@ describe("NewBotForm From template link", () => {
     const loopback = "http://127.0.0.1:38128/t/token-1";
     const { commands, calls } = commandsWithPreview(previewOf());
     const fetches = stubTemplateFetch();
-    renderForm([localOne], { commands });
+    renderTemplateForm([localOne], { commands });
     typeUrl(loopback);
     click(checkLinkButton());
     await waitFor(() =>
@@ -1053,39 +1184,11 @@ describe("NewBotForm From template link", () => {
     expect(fetches).toEqual([{ url: `/api/bot-template/files/${DIGEST}`, method: "GET" }]);
   });
 
-  it("clears the old file preview, confirmation, and error when switching source", async () => {
-    const preview = previewOf({ warnings: softWarnings });
-    const { commands } = commandsWithPreview(preview);
-    stubUpload();
-    renderForm([localOne], { commands });
-    await loadTemplate();
-    expect(document.querySelector('input[name="template_confirm"]')).not.toBeNull();
-
-    click(segmented("Paste link"));
-    expect(document.querySelector('input[name="bot_template_name"]')).toBeNull();
-    expect(document.querySelector('input[name="template_confirm"]')).toBeNull();
-    expect(document.querySelector('input[name="bot_template_file"]')).toBeNull();
-    expect(document.querySelector("[data-template-error]")).toBeNull();
-
-    typeUrl("http://pages.example/t/token-1");
-    click(checkLinkButton());
-    await waitFor(() =>
-      expect(document.querySelector("[data-template-error]")?.textContent).toBe(
-        "Enter a public template link that starts with https://.",
-      ),
-    );
-    click(segmented("Upload file"));
-    expect(document.querySelector("[data-template-error]")).toBeNull();
-    expect(document.querySelector('input[name="bot_template_file"]')).not.toBeNull();
-    expect(document.querySelector('input[name="bot_template_url"]')).toBeNull();
-    expect(document.querySelector('input[name="bot_template_name"]')).toBeNull();
-  });
-
   it("clears a loaded link preview and its confirmation when the link text changes", async () => {
     const preview = previewOf({ warnings: softWarnings });
     const { commands, calls } = commandsWithPreview(preview);
     stubTemplateFetch();
-    renderForm([localOne], { commands });
+    renderTemplateForm([localOne], { commands });
     typeUrl(TEMPLATE_URL);
     click(checkLinkButton());
     await waitFor(() =>
@@ -1093,10 +1196,91 @@ describe("NewBotForm From template link", () => {
     );
     expect(document.querySelector('input[name="template_confirm"]')).not.toBeNull();
 
+    click(backButton());
+    expect(dialogTitle()).toBe("Create from template");
+    click(sourceChoice("url"));
     typeUrl(`${TEMPLATE_URL}?edited=1`);
     expect(document.querySelector('input[name="bot_template_name"]')).toBeNull();
     expect(document.querySelector('input[name="template_confirm"]')).toBeNull();
     expect(document.querySelector("[data-template-error]")).toBeNull();
     expect(calls).toHaveLength(1);
+  });
+
+  it("discards a link preview from before the reader stepped back and checked another", async () => {
+    const firstUrl = "https://pages.example/t/first";
+    const secondUrl = "https://pages.example/t/second";
+    let rejectFirst: (reason: unknown) => void = () => {};
+    const firstCheck = new Promise<BotTemplatePreviewResult>((_resolve, reject) => {
+      rejectFirst = reject;
+    });
+    const calls: unknown[] = [];
+    const commands = {
+      command: vi.fn(async (name: string, args: unknown) => {
+        if (name !== "bot_template_preview") throw new Error(`unexpected command ${name}`);
+        calls.push(args);
+        if ((args as { url?: string }).url === firstUrl) return firstCheck;
+        return previewOf();
+      }),
+    } as unknown as Commands;
+    stubTemplateFetch();
+    renderTemplateForm([localOne], { commands, onCreateFromTemplate: async () => null });
+
+    typeUrl(firstUrl);
+    click(checkLinkButton());
+    await waitFor(() => expect(calls).toHaveLength(1));
+
+    // Step back while the first link is still being checked, then check a
+    // second link that answers at once.
+    click(backButton());
+    click(sourceChoice("url"));
+    typeUrl(secondUrl);
+    click(checkLinkButton());
+    await waitFor(() =>
+      expect(
+        document.querySelector<HTMLInputElement>('input[name="bot_template_name"]')?.value,
+      ).toBe("Cart"),
+    );
+    expect(calls).toEqual([{ url: firstUrl }, { url: secondUrl }]);
+
+    // The first answer arrives after the reader moved on: it must not replace
+    // the second review or put its refusal over it.
+    rejectFirst(new ApiError(404, "not_found", "This template link is no longer available."));
+    await Promise.resolve();
+    expect(dialogTitle()).toBe("Review template");
+    expect(document.querySelector("[data-template-error]")).toBeNull();
+    expect(document.querySelector<HTMLInputElement>('input[name="bot_template_name"]')?.value).toBe(
+      "Cart",
+    );
+  });
+});
+
+describe("NewBotTemplateForm creation failures", () => {
+  it("keeps the review and shows the Space's refusal so the owner can retry", async () => {
+    const { commands } = commandsWithPreview(previewOf());
+    stubUpload();
+    let attempt = 0;
+    const onCreateFromTemplate = vi.fn(async () => {
+      attempt += 1;
+      return attempt === 1 ? "The Space could not create the Bot." : null;
+    });
+    const { onCreated } = renderTemplateForm([localOne], { commands, onCreateFromTemplate });
+    await loadTemplate();
+    expect(confirmButton().disabled).toBe(false);
+
+    click(confirmButton());
+    await waitFor(() =>
+      expect(document.querySelector(".roster-create .roster__form-error")?.textContent).toBe(
+        "The Space could not create the Bot.",
+      ),
+    );
+    expect(onCreated).not.toHaveBeenCalled();
+    expect(dialogTitle()).toBe("Review template");
+    expect(document.querySelector<HTMLInputElement>('input[name="bot_template_name"]')?.value).toBe(
+      "Cart",
+    );
+
+    click(confirmButton());
+    await waitFor(() => expect(onCreated).toHaveBeenCalledTimes(1));
+    expect(onCreateFromTemplate).toHaveBeenCalledTimes(2);
   });
 });

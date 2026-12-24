@@ -407,13 +407,23 @@ export function createRoute(deps: RouteDeps) {
     return shellState.account?.is_admin === true;
   }
 
+  // New Bot owns one transient step, including its picture and template pages.
+  // Its draft lives only in the mounted form. On reload, or Forward after the
+  // form unmounted, restore the underlying screen without a phantom dialog
+  // that would keep Android from recognizing the Chats root.
+  function restoredScreen(): Screen {
+    const entry = screenOf(history.state);
+    if (history.state?.nehaNewBotForm === true) history.replaceState(entry, "");
+    return entry;
+  }
+
   // Puts the screen the phone's history entry names on the screen, which is how
   // a reload lands where the User was: on the Chat, the surface, and what was
   // open inside it rather than on the list behind them. The restore takes no
   // step of its own — the entry the browser kept is the one the User was on —
   // so the stack keeps its length and its Back returns to the screen before.
   async function restoreScreen() {
-    let shown = screenOf(history.state);
+    let shown = restoredScreen();
     let replaced = false;
     // An entry that names a Chat the Space no longer has keeps the rest of its
     // screen, so a Back never lands on a Chat that cannot open.
@@ -566,7 +576,12 @@ export function createRoute(deps: RouteDeps) {
       !next.search &&
       entry.bot === null &&
       next.bot === null;
-    if (replace || swapping) history.replaceState(next, "");
+    // New Bot already owns the step above the roster. A successful create or
+    // import hands that step to its Chat: otherwise Back would land on a stale
+    // dialog marker, leaving Android one step short of the Chats root.
+    const fromNewBot =
+      history.state?.nehaNewBotForm === true && next.view === "chats" && next.chat !== null;
+    if (replace || swapping || fromNewBot) history.replaceState(next, "");
     else history.pushState(next, "");
   }
 
@@ -1257,7 +1272,7 @@ export function createRoute(deps: RouteDeps) {
       // The entry the User landed on names the screen it showed, so a Back or a
       // Forward restores that screen: out of a detail, out of a surface, out of
       // a Chat, in that order.
-      void showScreen(screenOf(history.state));
+      void showScreen(restoredScreen());
     };
     window.addEventListener("popstate", onPopState);
   });

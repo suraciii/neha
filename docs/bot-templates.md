@@ -40,12 +40,12 @@ Only the Bot's owner can see the link, publish, update, or revoke it. Choose **R
 
 ## Import a template
 
-In the browser, choose **New Bot** and then **From template**:
+In the browser, choose **New Bot** and then **From template** at the foot of the form:
 
-1. Upload or drop a `.neha-bot` file, or paste a public Bot template link from another Space or another User. Neha fetches the link under this Space's outbound access policy; an `https` link works wherever that policy allows outbound access, while the local loopback verification setup needs the private-endpoint opt-in.
-2. Review what will be imported. A template with blocked credentials shows only the masked findings and cannot be imported. A valid template shows its contents, recommended Plugins, and starter prompts. Choose the new Bot's name and Computer.
+1. Drop a `.neha-bot` file onto the page or choose **Import from file**. For a public link, choose **Paste link** and paste the address. If the preview does not start automatically, choose **Check link**. Neha fetches the link under this Space's outbound access policy; loopback addresses require the private-endpoint opt-in.
+2. On **Review template**, check the contents and recommended Plugins. You can change the name and, if available, choose a Computer. The original Bot's Chats, Files, and permissions stay private. If the Space blocks a template, its contents stay hidden. Choose another file on the source page or **Replace template** on the review page.
 3. Recommended Plugins already installed and enabled in the Space are selected and enabled for the new Bot unless you uncheck them. An installed Plugin that is turned off stays skipped until a Space Admin enables it. A Space Admin can select an uninstalled official Plugin to install it while importing; otherwise the new Bot is created without it. A Plugin this Space does not offer is skipped.
-4. If possible personal details were flagged, confirm that you reviewed them. Choose **Import Bot**.
+4. If possible personal details were flagged, confirm that you reviewed them. Choose **Create Bot**.
 5. Neha creates the new Bot and opens its Chat. Its instructions, Guidelines, Skills, and starter prompts are in place. The new Bot adds no Allow rules, Automations, Vault grants, or Computer MCP servers. When the template has starter prompts, the new Bot's empty Chat shows them at once as starting suggestions without calling the Model to produce them.
 
 In a Hosted Space, sending a public Bot template link in your 1:1 Chat with your Primary Bot also produces an import Card instead of a normal reply. The link has to be on this deployment's configured public origin; choose **Import** on the Card to review and import it. A link on another origin, a link that cannot be fetched, or a template that fails validation is handled as an ordinary message.
