@@ -60,7 +60,10 @@
     background: transparent;
   }
 
-  .computer__head--identity .icon-btn {
+  /* Only the head's own corner controls (gear, close, Back) leave the flow:
+     the pencil lives inside the identity row, where an absolute position would
+     both stop it centring the name and lift it over the header. */
+  .computer__head--identity > .icon-btn {
     position: absolute;
     top: var(--sp-3);
     width: var(--h-ctl-md);
@@ -70,7 +73,7 @@
     background: var(--raised);
   }
 
-  .computer__head--identity .icon-btn:hover:not(:disabled) {
+  .computer__head--identity > .icon-btn:hover:not(:disabled) {
     border-color: var(--line-strong);
   }
 
@@ -212,6 +215,11 @@
     width: var(--h-ctl-lg);
     height: var(--h-ctl-lg);
     color: var(--ink-3);
+  }
+
+  .computer__name-edit .icon {
+    width: 16px;
+    height: 16px;
   }
 
   .computer__bot-name {

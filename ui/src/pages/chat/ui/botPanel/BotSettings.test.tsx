@@ -27,7 +27,7 @@ const memories = (): MemoryList => ({ entries: [], used: {}, limits: {} });
 
 interface Options {
   bot?: Bot;
-  intent?: { bot: string; kind: "identity" | "picture" } | null;
+  intent?: { bot: string; kind: "identity" | "picture" | "instructions" } | null;
   onIntentHandled?: () => void;
   onDescription?: (text: string) => Promise<boolean>;
   getBot?: () => Bot;
@@ -2356,5 +2356,81 @@ describe("the settings home's reading order", () => {
     expect(
       view.container.querySelector('[data-bot-row="voice"]')?.closest(".bot-settings__group"),
     ).toBe(view.container.querySelector('[data-bot-row="model"]')?.closest(".bot-settings__group"));
+  });
+});
+
+describe("a profile request that arrives with the Bot's own read", () => {
+  // The settings panel mounts before its read lands: bot is null first, and the
+  // same flush that delivers the Bot also delivers the request. The request
+  // must win over the reset that same read runs, or the editor it asked for is
+  // folded straight back up.
+  function mounting(
+    shownBot: Bot | null,
+    intent: { bot: string; kind: "identity" | "picture" | "instructions" },
+  ) {
+    const [bot, setBot] = createSignal<Bot | null>(shownBot);
+    const handled = vi.fn();
+    const view = renderPanel({
+      getBot: () => bot() as Bot,
+      bot: shownBot ?? undefined,
+      intent,
+      onIntentHandled: handled,
+    });
+    return { view, setBot, handled };
+  }
+
+  it("opens the identity editor and focuses the name when the read lands with the request", async () => {
+    const { view, setBot, handled } = mounting(null, {
+      bot: space.bot.id,
+      kind: "identity",
+    });
+    expect(view.container.querySelector("[data-bot-identity-fields]")).toBeNull();
+
+    // The read lands: the Bot arrives and the reset for it runs in this flush.
+    flush(() => setBot(space.bot));
+    await waitFor(() =>
+      expect(view.container.querySelector("[data-bot-identity-fields]")).toBeTruthy(),
+    );
+    expect(
+      view.container.querySelector("[data-bot-identity-edit]")?.getAttribute("aria-expanded"),
+    ).toBe("true");
+    expect(document.activeElement).toBe(field(view, "bot_name"));
+    expect(handled).toHaveBeenCalledTimes(1);
+  });
+
+  it("opens the picture chooser when the read lands with a picture request", async () => {
+    const { setBot } = mounting(null, { bot: space.bot.id, kind: "picture" });
+    flush(() => setBot(space.bot));
+    await waitFor(() => expect(document.querySelector("[data-avatar-series]")).toBeTruthy());
+  });
+
+  it("opens the instructions editor when the read lands with an instructions request", async () => {
+    space.bot.instructions = "Keep answers brief.";
+    const { view, setBot } = mounting(null, {
+      bot: space.bot.id,
+      kind: "instructions",
+    });
+    flush(() => setBot(space.bot));
+    await waitFor(() =>
+      expect(view.container.querySelector('[name="bot_instructions"]')).toBeTruthy(),
+    );
+    expect(document.activeElement).toBe(field(view, "bot_instructions"));
+  });
+
+  it("still keeps editing untouched when the reader reopens the settings later", async () => {
+    const { view, setBot, handled } = mounting(null, {
+      bot: space.bot.id,
+      kind: "identity",
+    });
+    flush(() => setBot(space.bot));
+    await waitFor(() =>
+      expect(view.container.querySelector("[data-bot-identity-fields]")).toBeTruthy(),
+    );
+    // A reopened page with no request reads as words again.
+    view.unmount();
+    cleanup();
+    const reopened = renderPanel({ intent: null });
+    reopened.unmount();
+    expect(handled).toHaveBeenCalledTimes(1);
   });
 });

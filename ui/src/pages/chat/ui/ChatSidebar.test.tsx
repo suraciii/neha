@@ -208,6 +208,12 @@ describe("ChatSidebar", () => {
     fireEvent.click(identity);
     expect(onBot).toHaveBeenLastCalledWith("info", "identity");
 
+    // The pencil is a row control beside the name, not a corner button of the
+    // head: it must stay in the name row's flow so the name centres without it.
+    expect(identity.closest(".computer__name-row")).toBeTruthy();
+    expect(identity.parentElement?.classList.contains("computer__name-row")).toBe(true);
+    expect(identity.closest(".computer__head--identity")).toBeTruthy();
+
     const picture = element<HTMLButtonElement>(container, "[data-bot-profile-picture]");
     expect(picture.getAttribute("aria-label")).toBe("Change picture");
     expect(picture.querySelector(".bav")).toBeTruthy();

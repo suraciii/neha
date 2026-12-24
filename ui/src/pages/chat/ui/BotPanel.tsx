@@ -586,6 +586,10 @@ export default function BotPanel(props: BotPanelProps) {
   // the Bot's own id moves the draft and the page: a Bot the Space read again
   // keeps what the User has typed since.
   let shown = untrack(() => props.bot?.id ?? null);
+  // The one profile request this page already honoured, by identity. The same
+  // request never reopens an editor the reader closed; a reset for a fresh Bot
+  // forgets it, so that Bot's own request can still land.
+  let honouredProfileRequest: object | null = null;
   // The Group reply mode the page last read or saved. The draft may run ahead
   // of it while its own write is on the way; a fresh read that still matches
   // this mark follows the Space.
@@ -644,7 +648,52 @@ export default function BotPanel(props: BotPanelProps) {
     setInstructionError(false);
     setDescriptionError(false);
     stopSavedTimer();
+    honouredProfileRequest = null;
+    // The page has just reset for this Bot, so a profile request that names it
+    // is applied here, in the same run: an effect that fired earlier in the
+    // same flush would be undone by this reset. The request is read untracked,
+    // so spending it never re-runs this reset.
+    untrack(applyProfileRequest);
   });
+
+  // A profile entry's one-time request, applied only where it belongs: the
+  // Bot it names, while the reader owns it, on the settings home. A request for
+  // another Bot, or one the reader no longer owns, is spent instead of being
+  // carried to whichever Bot opens next.
+  function applyProfileRequest(): void {
+    const request = props.intent ?? null;
+    const bot = props.bot;
+    // The page has read no Bot yet: the request waits for that same read.
+    if (request === null || bot === null) return;
+    // A read for a Bot this page has not reset for yet: the reset runs at the
+    // end of its own branch and applies the request there, so applying it now
+    // would be undone by that reset in the same flush.
+    if (bot.id !== shown) return;
+    if (honouredProfileRequest === request) return;
+    const ready = bot.id === request.bot && bot.owner === props.account.id && section() === "info";
+    if (!ready) {
+      props.onIntentHandled?.();
+      return;
+    }
+    honouredProfileRequest = request;
+    props.onIntentHandled?.();
+    if (request.kind === "picture") {
+      setEditingPicture(true);
+      return;
+    }
+    if (request.kind === "instructions") {
+      setInstructionsOpen(true);
+      queueMicrotask(() =>
+        root?.querySelector<HTMLTextAreaElement>(".bot-settings__instructions")?.focus(),
+      );
+      return;
+    }
+    setIdentityOpen(true);
+    queueMicrotask(() => {
+      nameInput?.focus();
+      nameInput?.select();
+    });
+  }
 
   // The Space resolves the thinking level a following Bot actually uses. The
   // panel reads it with the default Model so it can say "runs at Low" without
@@ -791,11 +840,10 @@ export default function BotPanel(props: BotPanelProps) {
   // the Bot is shared with reads the same page read-only.
   const isOwner = () => props.bot !== null && props.bot.owner === props.account.id;
 
-  // A profile entry's one-time request runs here, never in the sidebar: the
-  // settings home runs it only once its own Bot is the one the request names,
-  // it belongs to the reader, and the home is the page on screen. Closing the
-  // panel, opening another Bot, losing ownership, or leaving the page drops it,
-  // so a later refresh never reopens an editor nobody asked for.
+  // A request that arrives while this page already shows its Bot (another
+  // surface handing one over) is applied here. This effect is created after
+  // the reset above, so a read that lands with a request applies it after the
+  // reset rather than before it.
   createEffect(
     () => ({
       intent: props.intent ?? null,
@@ -803,37 +851,7 @@ export default function BotPanel(props: BotPanelProps) {
       owner: isOwner(),
       page: section(),
     }),
-    ({ intent, bot, owner, page }) => {
-      if (intent === null) return;
-      // The page has read no Bot yet: the request waits for that same read.
-      if (bot === null) return;
-      const ready = bot === intent.bot && owner && page === "info";
-      if (!ready) {
-        // Another Bot opened, the reader lost the Bot, or another page covers
-        // the home: the request is spent, never carried to a later Bot.
-        props.onIntentHandled?.();
-        return;
-      }
-      if (intent.kind === "picture") {
-        props.onIntentHandled?.();
-        setEditingPicture(true);
-        return;
-      }
-      if (intent.kind === "instructions") {
-        props.onIntentHandled?.();
-        setInstructionsOpen(true);
-        queueMicrotask(() =>
-          root?.querySelector<HTMLTextAreaElement>(".bot-settings__instructions")?.focus(),
-        );
-        return;
-      }
-      props.onIntentHandled?.();
-      setIdentityOpen(true);
-      queueMicrotask(() => {
-        nameInput?.focus();
-        nameInput?.select();
-      });
-    },
+    () => untrack(applyProfileRequest),
   );
 
   // The name the Space gives one User. The signed-in Account still names itself
