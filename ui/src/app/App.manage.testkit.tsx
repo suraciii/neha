@@ -153,9 +153,8 @@ export function field<T extends HTMLElement>(view: View, name: string): T {
   // owner does.
   const open = (selector: string) => {
     const toggle = scope.querySelector<HTMLButtonElement>(selector);
-    if (toggle?.getAttribute("aria-expanded") !== "true") {
-      flush(() => fireEvent.click(toggle as HTMLButtonElement));
-    }
+    if (!toggle || toggle.getAttribute("aria-expanded") === "true") return;
+    flush(() => fireEvent.click(toggle));
   };
   if (name === "bot_name" || name === "bot_description") open("[data-bot-identity-edit]");
   if (name === "bot_instructions") open("[data-bot-instructions]");

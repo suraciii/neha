@@ -198,13 +198,15 @@ function field(
 function openIdentity(view: { container: HTMLElement }): void {
   const toggle = view.container.querySelector<HTMLButtonElement>("[data-bot-identity-edit]");
   if (!toggle) throw new Error("no identity pencil");
-  if (toggle.getAttribute("aria-expanded") !== "true") flush(() => fireEvent.click(toggle));
+  if (toggle.getAttribute("aria-expanded") === "true") return;
+  flush(() => fireEvent.click(toggle));
 }
 
 function openInstructions(view: { container: HTMLElement }): void {
   const row = view.container.querySelector<HTMLButtonElement>("[data-bot-instructions]");
   if (!row) throw new Error("no instructions row");
-  if (row.getAttribute("aria-expanded") !== "true") flush(() => fireEvent.click(row));
+  if (row.getAttribute("aria-expanded") === "true") return;
+  flush(() => fireEvent.click(row));
 }
 
 function type(view: { container: HTMLElement }, name: string, value: string): void {
