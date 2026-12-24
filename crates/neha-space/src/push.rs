@@ -1630,27 +1630,19 @@ fn finished(event: &Event, state: &State, projections: &PushNotifications) -> Op
     {
         return None;
     }
-    // A process wake that succeeded with NO_REPLY changed nothing a person can
-    // see: it renewed a watch or kept waiting. Only a real reply, a presented
-    // view card, or a failure reaches the User's notifications, or every quiet
-    // poll would buzz a phone.
+    // A Run that succeeded without posting a reply or presenting a Card ended
+    // silently: the Model chose NO_REPLY (a process wake that only renewed a
+    // watch, a Standing Work Run with nothing to say, or the automatic wake a
+    // ready Hosted Computer queues), or a handoff Run whose target answers.
+    // Nothing a notification could show was posted, so it must not buzz the
+    // User. The cold push projection carries no `allow_silent` flag and the
+    // Hot Run is already evicted, so the observable silent end — Succeeded
+    // with no reply and no presented Card — is the condition. A Run that must
+    // answer fails on an empty final reply instead of ending this way, so this
+    // never hides a failure.
     let reply = data.reply.or(run.reply);
     let process_event = run.origin == RunOrigin::ProcessEvent;
-    if process_event
-        && data.status == RunStatus::Succeeded
-        && reply.is_none()
-        && !run.presented_view_card
-    {
-        return None;
-    }
-    // A Standing Work Run that chose NO_REPLY has nothing to tell the User: it
-    // must not buzz a phone. An answer, a presented card, or a failure still
-    // reaches them.
-    if run.origin == RunOrigin::StandingWork
-        && data.status == RunStatus::Succeeded
-        && reply.is_none()
-        && !run.presented_view_card
-    {
+    if data.status == RunStatus::Succeeded && reply.is_none() && !run.presented_view_card {
         return None;
     }
     // A Subagent's finish is the parent's data, not a User-facing event: the

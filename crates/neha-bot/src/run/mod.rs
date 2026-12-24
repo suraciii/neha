@@ -104,7 +104,9 @@ pub use prompt::{
     history_cursors_from_snapshot, history_messages_from_snapshot, load_history_snapshot,
     load_interrupted_handoff, subagent_history_from_snapshot,
 };
-pub use prompt::{PromptCapabilities, WebSearchUnavailable, prompt_capabilities};
+pub use prompt::{
+    HostedComputerAvailability, PromptCapabilities, WebSearchUnavailable, prompt_capabilities,
+};
 #[cfg(any(test, feature = "test-support"))]
 pub use prompt::{
     build_history, compaction_span, compaction_span_from_snapshot, history_messages,

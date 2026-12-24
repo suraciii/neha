@@ -7,7 +7,7 @@ import "./QueueHint.css";
 export interface QueueHintProps {
   // Which next step the surface offers; the kind is decided by queueHintKind.
   kind: QueueHintKind;
-  // A live wake offers to wait and be notified; a failed Run never does.
+  // A live queued wake says that chatting can continue; a failed Run never does.
   live: boolean;
   // The Local Computer the switch sentence names, when it is offered.
   localComputer?: string | null;

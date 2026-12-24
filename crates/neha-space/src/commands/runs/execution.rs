@@ -27,17 +27,18 @@ use crate::error::ApiError;
 use crate::local::LocalSandboxRoot;
 use crate::remote::{RemoteConnector, RemoteRuntime, TIMEOUT_GRACE, is_unattended_origin};
 use crate::secrets::Secrets;
-use crate::workers::DemandKind;
+use crate::workers::{DemandKind, WorkerPhase};
 use neha_blob::blobs::Blobs;
 use neha_bot::expiry::Expiry;
 use neha_bot::ports::BotModelPort;
 use neha_bot::run::RunDeps;
 use neha_bot::run::provider_protocol;
 use neha_bot::run::{
-    CallIndex, Compactor, Finished, InstructionState, McpCatalog, OfferedTools, PendingRun,
-    PromptParts, RunExecution, RunLog, RunQueue, RunRecorder, TrustedMcp, bot_environment,
-    build_history_from_snapshot, cache_key_for_run, compact_history, exceeded_budget, execute_run,
-    finish_completion, load_history_snapshot, run_access, run_is_active, screens_offered,
+    CallIndex, Compactor, Finished, HostedComputerAvailability, InstructionState, McpCatalog,
+    OfferedTools, PendingRun, PromptParts, RunExecution, RunLog, RunQueue, RunRecorder, TrustedMcp,
+    bot_environment, build_history_from_snapshot, cache_key_for_run, compact_history,
+    exceeded_budget, execute_run, finish_completion, load_history_snapshot, run_access,
+    run_is_active, screens_offered,
 };
 use neha_record::state::RunStatus;
 use neha_record_sql::store::ProjectedStore;
@@ -81,6 +82,60 @@ fn lazy_connector(
     // check: it queues and idles at Watcher priority, not the User's.
     .with_unattended(is_unattended_origin(pending.origin));
     Arc::new(connector)
+}
+
+/// Classifies a Run's Hosted Home Computer for its prompt.
+///
+/// Reads the live Worker runtime only: a Worker waiting in the Supervisor
+/// queue is [`HostedComputerAvailability::Queued`], and one the queue refused
+/// recently is [`HostedComputerAvailability::Busy`]. A Local or SSH Computer,
+/// an in-process Hosted Space, and a satisfied or sleeping Worker stay
+/// `Available`, so their prompt bytes never change.
+fn hosted_computer_availability(
+    plane: &CommandPlane,
+    pending: &PendingRun,
+) -> HostedComputerAvailability {
+    // Only a User's Chat Run may be told to keep talking without Computer
+    // tools. An unattended Schedule, a Board Task, a process wake, or a
+    // delegated delivery exists to do the Computer work it was recorded for,
+    // so it keeps waiting for the queue instead of being steered away.
+    if pending.origin != neha::record::RunOrigin::User {
+        return HostedComputerAvailability::Available;
+    }
+    let Some(worker) = plane.worker_runtime.as_deref() else {
+        return HostedComputerAvailability::Available;
+    };
+    // A Computer this Run does not run on a Worker has no queue to wait in.
+    // Read Hot state briefly and drop the guard before the runtime locks.
+    let hosted = plane
+        .state
+        .read()
+        .ok()
+        .and_then(|state| {
+            state
+                .computers
+                .get(&pending.computer)
+                .map(|c| c.kind == "hosted")
+        })
+        .unwrap_or(false);
+    if !hosted {
+        return HostedComputerAvailability::Available;
+    }
+    worker_computer_availability(worker, pending.computer)
+}
+
+/// Reads the Worker runtime's live state for one Hosted Computer.
+fn worker_computer_availability(
+    worker: &crate::workers::WorkerRuntime,
+    computer: Id,
+) -> HostedComputerAvailability {
+    if worker.phase(computer) == WorkerPhase::Queued {
+        return HostedComputerAvailability::Queued;
+    }
+    if worker.queue_rejected(computer).is_some() {
+        return HostedComputerAvailability::Busy;
+    }
+    HostedComputerAvailability::Available
 }
 
 /// Runs one quiet Watcher check without calling the Model.
@@ -831,7 +886,8 @@ pub(crate) async fn finish_run(
             unavailable_mcps: offered.unavailable_mcps.clone(),
             prerequisite_evidence,
             capabilities: neha_bot::run::prompt_capabilities(&pending, offered.screens)
-                .with_channel_plain_text(channel_plain_text),
+                .with_channel_plain_text(channel_plain_text)
+                .with_hosted_computer_availability(hosted_computer_availability(plane, &pending)),
             runtime: deps.plane.runtime.clone(),
         },
         history_cursors: history_cursors.clone(),
@@ -1220,7 +1276,8 @@ pub(crate) async fn finish_run_with(
             unavailable_mcps: offered.unavailable_mcps.clone(),
             prerequisite_evidence,
             capabilities: neha_bot::run::prompt_capabilities(&pending, offered.screens)
-                .with_channel_plain_text(channel_plain_text),
+                .with_channel_plain_text(channel_plain_text)
+                .with_hosted_computer_availability(hosted_computer_availability(plane, &pending)),
             runtime: deps.plane.runtime.clone(),
         },
         history_cursors,
@@ -1549,7 +1606,71 @@ mod tests {
     use neha_loop::tools::LoadToolsCall;
     use serde_json::json;
 
-    use super::{OfferedTools, attach_authoring_groups, offer_subagent_tools};
+    use super::{
+        OfferedTools, attach_authoring_groups, offer_subagent_tools, worker_computer_availability,
+    };
+    use crate::workers::{WorkerConfig, WorkerPhase, WorkerRuntime};
+    use neha_bot::run::HostedComputerAvailability;
+
+    /// The Worker runtime one availability test inspects: nothing starts, so
+    /// only the state the test writes is ever read.
+    fn worker() -> std::sync::Arc<WorkerRuntime> {
+        WorkerRuntime::new(WorkerConfig::for_test(
+            "http://127.0.0.1:9",
+            "secret",
+            false,
+            std::time::Duration::from_secs(1),
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn hosted_computer_availability_follows_the_live_worker_phase() {
+        let worker = worker();
+        let computer = Id::new();
+        // A Computer nothing has started is Available: no queue, no refusal.
+        assert_eq!(
+            worker_computer_availability(&worker, computer),
+            HostedComputerAvailability::Available
+        );
+
+        // A Worker waiting in the Supervisor queue tells the Bot to keep
+        // talking without Computer tools.
+        worker.set_phase(computer, WorkerPhase::Queued);
+        assert_eq!(
+            worker_computer_availability(&worker, computer),
+            HostedComputerAvailability::Queued
+        );
+
+        // Once it is up, the guidance disappears with the queue wait.
+        worker.set_phase(computer, WorkerPhase::Awake);
+        assert_eq!(
+            worker_computer_availability(&worker, computer),
+            HostedComputerAvailability::Available
+        );
+
+        // A refused queue start is a warning that Computer tools will fail,
+        // and it outranks an Idle phase.
+        worker.set_queue_rejected_for_test(computer, neha::computer::HOSTED_COMPUTER_BUSY_REFUSAL);
+        assert_eq!(
+            worker_computer_availability(&worker, computer),
+            HostedComputerAvailability::Busy
+        );
+
+        // While the Worker is queued, the queue wait is the state that
+        // describes the Computer, not the earlier refusal.
+        worker.set_phase(computer, WorkerPhase::Queued);
+        assert_eq!(
+            worker_computer_availability(&worker, computer),
+            HostedComputerAvailability::Queued
+        );
+
+        // Another Computer keeps its own answer.
+        assert_eq!(
+            worker_computer_availability(&worker, Id::new()),
+            HostedComputerAvailability::Available
+        );
+    }
 
     /// The tools a full offer starts with: every built-in the loop declares.
     fn offered() -> OfferedTools {

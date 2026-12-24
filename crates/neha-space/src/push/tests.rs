@@ -1767,7 +1767,14 @@ async fn group_audiences_follow_explicit_addresses_and_user_mentions() {
     let other = Id::new();
     state.chats.clear();
     *state.cold_mut() = ColdStore::complete();
-    state.runs.get_mut(&run).unwrap().reply = None;
+    // The fixture's reply Message did not survive the replaced cold history.
+    // Give the Run a real Bot answer in this Group: the case under test is the
+    // audience rule, and a silently finished Run is a different behavior.
+    let answer = Id::new();
+    state
+        .cold_mut()
+        .push_message(board_message(answer, group, Author::Bot(bot), Vec::new()));
+    state.runs.get_mut(&run).unwrap().reply = Some(answer);
     state.groups.insert(
         group,
         neha_record::state::GroupView {
@@ -2918,13 +2925,20 @@ async fn a_task_root_keeps_the_group_notice_for_ordinary_runs_and_deliveries() {
         (neha::record::RunOrigin::User, None),
         (neha::record::RunOrigin::SubagentDelivery, None),
     ] {
-        let (mut state, owner, _bot, group, base, _root, _task) = group_task_state();
+        let (mut state, owner, bot, group, base, _root, _task) = group_task_state();
         let run = Id::new();
         let mut view = state.runs[&base].clone();
         view.id = run;
         view.origin = origin;
         // An ordinary Group delivery continues no Board Task claim.
         view.subagent_parent = parent;
+        // A Run that succeeded must have answered (or presented a Card) to be
+        // audible; the case under test is the notice route, not silence.
+        let answer = Id::new();
+        state
+            .cold_mut()
+            .push_message(board_message(answer, group, Author::Bot(bot), Vec::new()));
+        view.reply = Some(answer);
         state.runs.insert(run, view);
         let finished = event(
             EventKind::RunFinished,
@@ -3325,6 +3339,113 @@ async fn failed_replyless_process_event_still_pushes_while_succeeded_stays_silen
         .expect("a failed ProcessEvent without a reply still pushes");
     assert_eq!(notice.kind, "failed");
     assert_eq!(notice.account, user);
+}
+
+/// A User-origin Run that succeeded with no reply and no Card posted nothing:
+/// NO_REPLY (or a handoff whose target answers) must not buzz the User. This
+/// is the silent end the automatic ready-Computer wake produces.
+#[tokio::test]
+async fn a_silent_user_run_that_posts_nothing_does_not_push() {
+    let (mut state, user, _bot, _chat, run) = state();
+    state.runs.get_mut(&run).unwrap().reply = None;
+    let (_directory, push) = push().await;
+    push.subscribe(
+        user,
+        Id::new(),
+        "https://push.example.com/a".to_owned(),
+        P256DH.to_owned(),
+        AUTH.to_owned(),
+        None,
+    )
+    .await
+    .unwrap();
+
+    let silent = event(
+        EventKind::RunFinished,
+        user,
+        serde_json::json!({"run": run, "status": "succeeded"}),
+    );
+    assert!(
+        push.notices(&silent, &state).is_empty(),
+        "a succeeded Run with no reply and no card must not notify"
+    );
+
+    // A presented Card is a visible side effect, so its Run still reaches the
+    // User even when it posts no reply text.
+    state
+        .runs
+        .get_mut(&run)
+        .unwrap()
+        .actions
+        .push(neha_record::state::ActionView {
+            id: Id::new(),
+            step: 1,
+            tool: neha::tool::PRESENT_CARD.to_owned(),
+            arguments: serde_json::json!({}),
+            server: None,
+            computer: None,
+            skill: None,
+            script: None,
+            script_sha256: None,
+            finished: true,
+            status: neha::record::ActionStatus::Succeeded,
+            output: String::new(),
+            shell: None,
+            truncated: false,
+            omitted_bytes: 0,
+            error: None,
+            image: None,
+        });
+    assert_eq!(
+        push.notices(&silent, &state).len(),
+        1,
+        "a presented Card is something the notification can show"
+    );
+}
+
+/// A Run that answers or fails keeps its ordinary notification: the silent-end
+/// rule must not swallow visible outcomes.
+#[tokio::test]
+async fn answered_and_failed_runs_still_push() {
+    let (mut state, user, _bot, _chat, run) = state();
+    let reply = state.runs[&run].reply.expect("the fixture reply");
+    let (_directory, push) = push().await;
+    push.subscribe(
+        user,
+        Id::new(),
+        "https://push.example.com/a".to_owned(),
+        P256DH.to_owned(),
+        AUTH.to_owned(),
+        None,
+    )
+    .await
+    .unwrap();
+
+    let answered = event(
+        EventKind::RunFinished,
+        user,
+        serde_json::json!({"run": run, "status": "succeeded", "reply": reply}),
+    );
+    let notice = push
+        .notices(&answered, &state)
+        .into_iter()
+        .next()
+        .expect("an answered Run notifies");
+    assert_eq!(notice.kind, "finished");
+
+    // A failure with no reply is still worth a notification.
+    state.runs.get_mut(&run).unwrap().reply = None;
+    let failed = event(
+        EventKind::RunFinished,
+        user,
+        serde_json::json!({"run": run, "status": "failed", "error": "boom"}),
+    );
+    let notice = push
+        .notices(&failed, &state)
+        .into_iter()
+        .next()
+        .expect("a failed Run notifies");
+    assert_eq!(notice.kind, "failed");
 }
 
 #[test]

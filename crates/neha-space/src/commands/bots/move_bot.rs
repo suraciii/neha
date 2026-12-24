@@ -239,6 +239,13 @@ pub(crate) async fn bot_move(
     if appended.existing {
         return recorded_outcome(context.store, command_id).await;
     }
+    // The Wake names the Chat and the Computer, not the Bot's current home: a
+    // Wake left on the old Computer would resume the Chat on a Desktop this Bot
+    // no longer works on. The old Computer keeps its seat only while another
+    // Bot's Wake still needs it.
+    if let Some(worker) = context.worker {
+        worker.clear_deferred_wakes_for_bot(bot);
+    }
     if from_last && from_view.kind == "hosted" && !from_view.space {
         note_bot_unassigned(context, from_view.id).await;
     }
@@ -332,4 +339,143 @@ pub(crate) async fn bot_move(
         queued,
         events,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::commands::fixtures::TestSpace;
+
+    /// Moving a Bot off a Desktop drops the Wakes that Desktop held for it, and
+    /// keeps every other Bot's Wake and the place it holds.
+    #[tokio::test]
+    async fn a_move_clears_only_the_moved_bots_wakes() {
+        let space = TestSpace::open().await;
+        let owner = Id::new();
+        let from = Id::new();
+        let to = Id::new();
+        let bot = Id::new();
+        let other_bot = Id::new();
+        space
+            .record(
+                Id::new(),
+                "move-clears-wakes",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner),
+                        json!({"display_name": "Ada", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner),
+                        json!({
+                            "computer": from,
+                            "owner": owner,
+                            "kind": "hosted",
+                            "workspace": "/tmp/workspace",
+                            "sharing": "shared",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner),
+                        json!({
+                            "computer": to,
+                            "owner": owner,
+                            "kind": "hosted",
+                            "workspace": "/tmp/workspace",
+                            "sharing": "shared",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner),
+                        json!({
+                            "bot": bot,
+                            "owner": owner,
+                            "name": "Scout",
+                            "computer": from,
+                            "chat": Id::new(),
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner),
+                        json!({
+                            "bot": other_bot,
+                            "owner": owner,
+                            "name": "Writer",
+                            "computer": from,
+                            "chat": Id::new(),
+                        }),
+                    ),
+                ],
+                json!({}),
+            )
+            .await;
+        let worker = crate::workers::WorkerRuntime::new(crate::workers::WorkerConfig::for_test(
+            "http://127.0.0.1:9",
+            "secret",
+            false,
+            std::time::Duration::from_secs(1),
+        ))
+        .unwrap();
+        let seat = |computer: Id, bot_id: Id| crate::workers::DeferredComputerWake {
+            computer,
+            chat_id: Id::new(),
+            bot_id,
+            acting_user_id: owner,
+            origin_message_id: Id::new(),
+            thread_id: None,
+            locale: None,
+            yielded_run_id: Id::new(),
+            created_at: std::time::Instant::now(),
+        };
+        worker.set_background_wake_for_test(
+            from,
+            std::time::Instant::now() + std::time::Duration::from_secs(60),
+        );
+        worker.set_background_wake_for_test(
+            to,
+            std::time::Instant::now() + std::time::Duration::from_secs(60),
+        );
+        worker.set_deferred_wake_for_test(seat(from, bot));
+        worker.set_deferred_wake_for_test(seat(from, other_bot));
+        worker.set_deferred_wake_for_test(seat(to, bot));
+
+        let account = Account {
+            id: owner,
+            ..crate::commands::fixtures::account(true)
+        };
+        bot_move(
+            &space.context_with_worker(&worker),
+            &account,
+            Id::new(),
+            "move-bot".to_owned(),
+            bot,
+            to,
+        )
+        .await
+        .expect("the move is accepted");
+
+        assert!(
+            worker.has_background_wake(from),
+            "another Bot's Wake still needs the old Desktop"
+        );
+        let remaining = worker.take_deferred_wakes(from, std::time::Instant::now());
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(
+            remaining[0].bot_id, other_bot,
+            "only the moved Bot's Wake goes"
+        );
+        assert!(
+            !worker.has_deferred_wakes(to),
+            "a Wake on the new Desktop for the moved Bot also names the old home"
+        );
+        assert!(
+            !worker.has_background_wake(to),
+            "and its seat goes with the last Wake"
+        );
+    }
 }

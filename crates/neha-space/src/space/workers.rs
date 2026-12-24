@@ -694,6 +694,10 @@ impl ManagerState {
                 || !(self.provisioned.contains(&computer) || self.running.contains(&computer))
                 || self.queue_active(computer)
                 || runtime.is_draining(computer)
+                // A Computer that just came online for a background wake keeps
+                // its ready window: pressure must not reclaim it before the
+                // wake's one Chat turn had its chance.
+                || runtime.in_ready_grace(computer, now)
                 || !server.links.online(computer)
                 || runtime.phase(computer) != WorkerPhase::Awake
                 || runtime.pulling(computer)
@@ -779,6 +783,9 @@ impl ManagerState {
                 .is_some_and(|retry_at| now < *retry_at)
             && (manager.config.always_on
                 || manager.runtime.held(computer)
+                // A background seat polls on the Supervisor's window too: it
+                // must not ask again on every link change while it waits.
+                || manager.runtime.has_background_wake(computer)
                 || active_now(manager.server, manager.runtime, computer))
         {
             return false;
@@ -1654,6 +1661,10 @@ async fn run_computer_tick(
         && runtime.phase(computer) == WorkerPhase::Awake
         && !runtime.pulling(computer)
         && !runtime.is_workspace_restoring(computer)
+        // A Computer that just came online for a background wake is inside its
+        // ready window: pressure may not shorten the hold before the wake's
+        // Chat had its one turn.
+        && !runtime.in_ready_grace(computer, now)
         && let Some(limit) = pressure_hold_limit(pressure)
     {
         ended_hold = runtime.take_pressure_expired_hold(computer, now, limit);
@@ -1684,7 +1695,26 @@ async fn run_computer_tick(
     if reconcile_pending {
         running = false;
     }
-    let demand = always_on || active || held;
+    // A background seat that ran out on its own is no longer demand: it is
+    // cleared here so this pass settles the Computer through the ordinary
+    // "demand ended while queued" path and releases a Pending Pod it created.
+    // The seat keeps the demand, and with it the original `queued_since_ms`,
+    // alive while a Chat talks in the foreground; it is not interactive work.
+    let expired_seat = runtime.take_expired_background_wake(computer, now);
+    let background_seat = !expired_seat && runtime.has_background_wake(computer);
+    let demand = always_on || active || held || background_seat;
+    // A Computer that came online for a background wake enters its ready
+    // window, so High/Full pressure cannot reclaim it before the wake's one
+    // Chat turn runs. The wakes go to their Chats off this task: the record
+    // append must not run while the Computer's lifecycle lock is held.
+    if let Some(wakes) =
+        super::computer_ready::observe_ready(&runtime, computer, now, server.links.online(computer))
+    {
+        let server = Arc::clone(&server);
+        tokio::spawn(async move {
+            super::computer_ready::enqueue_wakes(&server, wakes).await;
+        });
+    }
     let create_held = runtime
         .create_after(computer)
         .is_some_and(|after| now < after);
@@ -1904,7 +1934,11 @@ async fn run_computer_tick(
         }
     }
 
-    if always_on || active || held {
+    // A background seat is demand like a Wake: the Computer must keep asking
+    // the Supervisor for its place (renewing the same `queued_since_ms`) even
+    // though no Run holds it. Only real work refreshes the clocks below, so a
+    // seat alone never extends the interactive idle window.
+    if demand {
         // Work, a watched screen, or a User's wake keeps the Desktop up. Only
         // real work refreshes the idle clock: a manual Wake's hold keeps the
         // Worker up for its window, it does not extend that window with an
@@ -2083,6 +2117,11 @@ async fn run_computer_tick(
                         }
                         StartAttempt::CapacityExhausted(message) => {
                             runtime.record_queue_rejected(computer, &message);
+                            // A full queue cannot honour a background seat: the
+                            // Chat it belongs to would wait behind a slot that
+                            // is not coming, so the seat and its wakes go and
+                            // the Computer settles Asleep.
+                            runtime.clear_background_wakes(computer);
                             running = false;
                             stopped = false;
                             // A full queue is platform contention. A manual
@@ -2180,7 +2219,9 @@ async fn run_computer_tick(
         }
     } else if !stopped
         && (provisioned || running)
-        && (!pressure_active || pressure_evict)
+        // A ready window blocks pressure reclamation only: with normal
+        // capacity the ordinary idle policy still sleeps an unused Worker.
+        && (!pressure_active || (pressure_evict && !runtime.in_ready_grace(computer, now)))
         && is_worker_idle(
             now,
             last_work_active,
@@ -2352,7 +2393,12 @@ fn live_run_demand(server: &SpaceServer, runtime: &WorkerRuntime, computer: Id) 
 /// Run, a watched or held screen, or an active background process.
 ///
 /// A quiet Watcher check is not interactive: it keeps the Worker up while it
-/// runs but never refreshes the interactive idle clock.
+/// runs but never refreshes the interactive idle clock. A background queue
+/// seat is demand as well, but it is deliberately not interactive work: it
+/// must keep the Computer polling the Supervisor queue (see [`demanded`])
+/// without refreshing `last_interactive_activity` or extending the
+/// interactive idle window, or an unused seat would hold the Worker up past
+/// its own expiry.
 fn live_interactive_demand(server: &SpaceServer, runtime: &WorkerRuntime, computer: Id) -> bool {
     // A managed or background process — a dev server or a long build — is
     // interactive work a person can follow.
@@ -2370,15 +2416,21 @@ fn live_interactive_demand(server: &SpaceServer, runtime: &WorkerRuntime, comput
 ///
 /// Interactive work (a running interactive Run, a managed background process,
 /// a watched or held screen) or a live manual hold is P0; `always_on` and
-/// unattended Standing Work without interactive demand are P1. This mirrors
-/// the priority the tick sends on `start`, so a queued Worker can detect when
-/// its live demand rose above what the Supervisor last heard.
+/// unattended Standing Work without interactive demand are P1. A background
+/// queue seat is P0 too: it carries the queue place a User's Run had already
+/// earned, so the Supervisor must not demote it while the Chat talks in the
+/// foreground. This mirrors the priority the tick sends on `start`, so a
+/// queued Worker can detect when its live demand rose above what the
+/// Supervisor last heard.
 fn effective_start_priority(
     server: &SpaceServer,
     runtime: &WorkerRuntime,
     computer: Id,
 ) -> StartPriority {
-    if live_interactive_demand(server, runtime, computer) || runtime.held(computer) {
+    if live_interactive_demand(server, runtime, computer)
+        || runtime.held(computer)
+        || runtime.has_background_wake(computer)
+    {
         StartPriority::Interactive
     } else {
         StartPriority::Unattended
@@ -2440,7 +2492,10 @@ fn resetting_computers(server: &SpaceServer, runtime: &WorkerRuntime) -> Vec<Id>
 /// Whether this Computer has live demand that must keep its Worker up.
 ///
 /// The manager reads it again immediately before an idle stop: a Run, a
-/// watcher, a held screen, or a Wake can appear after the pass's snapshot.
+/// watcher, a held screen, or a Wake can appear after the pass's snapshot. A
+/// background queue seat is demand of its own: it keeps the Computer queued
+/// (and polling) without a Run behind it, while [`live_interactive_demand`]
+/// keeps it out of the interactive clocks.
 /// An unreadable state is not evidence of idleness, so it keeps the Worker.
 fn demanded(server: &SpaceServer, runtime: &WorkerRuntime, computer: Id) -> bool {
     runtime.always_on()
@@ -2452,6 +2507,7 @@ fn demanded(server: &SpaceServer, runtime: &WorkerRuntime, computer: Id) -> bool
             live_run_demand(server, runtime, computer),
             computer,
         )
+        || runtime.has_background_wake(computer)
 }
 
 /// Reads or creates the one Computer token a worker keeps.

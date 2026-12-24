@@ -424,6 +424,10 @@ pub(crate) async fn computer_stop(
             "a Desktop with work or a watcher cannot sleep",
         ));
     }
+    // A background queue seat is demand the manager honours, so a Stop that
+    // left one behind would wake the Desktop straight back up. The Chat that
+    // yielded the seat asked for silence here: it is not coming online.
+    worker.clear_background_wakes(computer);
     // A sleeping Desktop takes its background processes with it. Ending them
     // through the cascade keeps the durable rows in step with what the
     // Computer will no longer hold once its channel closes.
@@ -754,6 +758,10 @@ pub(crate) async fn computer_admin_stop(
     // it runs before the Computer's lifecycle lock is held: the two lock
     // families must never be nested the other way round.
     let queued = stop_computer_runs(context, computer).await?;
+    // A forced stop ends the work that kept the Desktop up, including the
+    // background seat of a Run that yielded to its Chat: the seat is demand,
+    // and it would start the Worker again right after this stop.
+    worker.clear_background_wakes(computer);
     let _lifecycle = worker.lock_lifecycle(computer).await;
     // A viewer or a reconnect grace still holding this Computer's screen is
     // demand the manager would read as work; the desktop is going away, so the
@@ -981,6 +989,10 @@ async fn computer_delete_with_space(
     let _lifecycle = if kind == "hosted"
         && let Some(worker) = context.worker
     {
+        // The deletion ends this Computer's place in every queue: a Wake that
+        // still waited for it cannot be honoured, and its seat would keep the
+        // Worker the deletion is about to remove.
+        worker.clear_background_wakes(computer);
         let lifecycle = worker.lock_lifecycle(computer).await;
         let current = context
             .store
