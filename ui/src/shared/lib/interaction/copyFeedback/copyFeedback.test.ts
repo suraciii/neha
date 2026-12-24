@@ -5,6 +5,7 @@ import { COPY_FEEDBACK_RESET_MS, createCopyFeedback } from "./copyFeedback";
 afterEach(() => {
   vi.useRealTimers();
   Reflect.deleteProperty(navigator, "clipboard");
+  Reflect.deleteProperty(document, "execCommand");
   vi.restoreAllMocks();
 });
 
@@ -13,6 +14,11 @@ function setClipboard(writeText: ReturnType<typeof vi.fn>) {
     configurable: true,
     value: { writeText },
   });
+}
+
+/** Installs the synchronous copy command an insecure origin depends on. */
+function setCopyCommand(exec: ReturnType<typeof vi.fn>) {
+  Object.defineProperty(document, "execCommand", { configurable: true, value: exec });
 }
 
 describe("createCopyFeedback", () => {
@@ -128,6 +134,124 @@ describe("createCopyFeedback", () => {
     resolvers.shift()?.();
     expect(await duringDispose).toBe("cancelled");
     expect(await feedback.copy("after-dispose")).toBe("cancelled");
+  });
+});
+
+describe("the copy command fallback", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("writes through the copy command on an origin with no async clipboard", async () => {
+    // An insecure origin (a LAN http:// address) omits navigator.clipboard while
+    // the copy command still reaches the clipboard from the click's activation.
+    // The transient field is read inside the command, which is the state the
+    // browser copies and the only moment it exists.
+    const selected: Array<{ value: string; start: number; end: number }> = [];
+    const exec = vi.fn(() => {
+      const field = document.querySelector("textarea");
+      if (!(field instanceof HTMLTextAreaElement)) return false;
+      selected.push({
+        value: field.value,
+        start: field.selectionStart ?? -1,
+        end: field.selectionEnd ?? -1,
+      });
+      return true;
+    });
+    setCopyCommand(exec);
+
+    let dispose!: () => void;
+    let feedback!: ReturnType<typeof createCopyFeedback>;
+    createRoot((d) => {
+      dispose = d;
+      feedback = createCopyFeedback();
+    });
+
+    try {
+      expect(await feedback.copy("把票务相关代码库准备在工作区里")).toBe("copied");
+      flush();
+      expect(feedback.state()).toBe("copied");
+      expect(exec).toHaveBeenCalledWith("copy");
+      // What the command copies is exactly the requested text, and the
+      // transient field never stays in the document.
+      expect(selected).toHaveLength(1);
+      expect(selected[0]?.value).toBe("把票务相关代码库准备在工作区里");
+      // The whole field is selected, so the command copies all of it.
+      expect(selected[0]?.start).toBe(0);
+      expect(selected[0]?.end).toBe("把票务相关代码库准备在工作区里".length);
+      expect(document.querySelector("textarea")).toBeNull();
+    } finally {
+      dispose();
+    }
+  });
+
+  it("falls back to the copy command when the async write is refused", async () => {
+    const writeText = vi.fn(async () => {
+      throw new DOMException("Write permission denied.", "NotAllowedError");
+    });
+    setClipboard(writeText);
+    const exec = vi.fn(() => true);
+    setCopyCommand(exec);
+
+    let dispose!: () => void;
+    let feedback!: ReturnType<typeof createCopyFeedback>;
+    createRoot((d) => {
+      dispose = d;
+      feedback = createCopyFeedback();
+    });
+
+    try {
+      expect(await feedback.copy("hello")).toBe("copied");
+      expect(writeText).toHaveBeenCalledWith("hello");
+      expect(exec).toHaveBeenCalledWith("copy");
+    } finally {
+      dispose();
+    }
+  });
+
+  it("reports failure when the copy command is missing or refuses", async () => {
+    // jsdom and a hardened browser have no copy command at all.
+    let dispose!: () => void;
+    let feedback!: ReturnType<typeof createCopyFeedback>;
+    createRoot((d) => {
+      dispose = d;
+      feedback = createCopyFeedback({ resetOnFail: false });
+    });
+
+    try {
+      expect(await feedback.copy("hello")).toBe("failed");
+      flush();
+      expect(feedback.state()).toBe("failed");
+
+      // A command that reports a refused copy fails the same way.
+      setCopyCommand(vi.fn(() => false));
+      expect(await feedback.copy("hello")).toBe("failed");
+    } finally {
+      dispose();
+    }
+  });
+
+  it("returns focus to the control and leaves no field behind", async () => {
+    const button = document.createElement("button");
+    document.body.append(button);
+    button.focus();
+    setCopyCommand(vi.fn(() => true));
+
+    let dispose!: () => void;
+    let feedback!: ReturnType<typeof createCopyFeedback>;
+    createRoot((d) => {
+      dispose = d;
+      feedback = createCopyFeedback();
+    });
+
+    try {
+      expect(await feedback.copy("hello")).toBe("copied");
+      expect(document.activeElement).toBe(button);
+      expect(document.querySelector("textarea")).toBeNull();
+    } finally {
+      dispose();
+      button.remove();
+    }
   });
 });
 

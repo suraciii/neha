@@ -23,6 +23,60 @@ export interface CopyFeedback {
   reset: () => void;
 }
 
+/**
+ * Writes text through the deprecated synchronous copy command. It is the only
+ * clipboard write on an insecure origin (a LAN `http://` address omits
+ * `navigator.clipboard` entirely) and the one that still lands when the async
+ * API refuses the page. The transient activation of the click that started the
+ * copy is what authorizes it, so it runs before any await on that path.
+ * @param text - the exact text to place on the clipboard.
+ * @returns true only when the browser reported an accepted copy.
+ */
+function writeWithCopyCommand(text: string): boolean {
+  // `execCommand` is deprecated and deliberately retained: no other API writes
+  // the clipboard on an insecure origin.
+  const exec =
+    typeof document.execCommand === "function" ? document.execCommand.bind(document) : undefined;
+  if (exec === undefined) return false;
+  // Selecting the transient field moves focus; it returns to where it was so a
+  // keyboard user stays on the copy control.
+  const focused = document.activeElement;
+  const field = document.createElement("textarea");
+  field.value = text;
+  field.setAttribute("readonly", "");
+  field.style.position = "fixed";
+  field.style.left = "-9999px";
+  try {
+    document.body.appendChild(field);
+    field.select();
+    return exec("copy");
+  } catch {
+    return false;
+  } finally {
+    field.remove();
+    if (focused instanceof HTMLElement) focused.focus({ preventScroll: true });
+  }
+}
+
+/**
+ * Writes plain text through the async Clipboard API, then through the copy
+ * command when that API is missing (an insecure origin) or refuses the write
+ * (a denied clipboard permission).
+ * @param text - the exact text to place on the clipboard.
+ */
+async function writePlainClipboard(text: string): Promise<void> {
+  const clipboard = navigator.clipboard;
+  if (typeof clipboard?.writeText === "function") {
+    try {
+      await clipboard.writeText(text);
+      return;
+    } catch {
+      // A denied async write can still land through the copy command below.
+    }
+  }
+  if (!writeWithCopyCommand(text)) throw new Error("clipboard unavailable");
+}
+
 // Both MIME forms through the async clipboard API when the client supports it.
 // A browser without ClipboardItem or clipboard.write keeps the plain-text path,
 // and a refused rich write retries the plain text so the copy still lands.
@@ -42,8 +96,7 @@ async function writeRichClipboard(html: string, plain: string): Promise<void> {
       // A browser that refuses rich clipboard data still gets the clean text.
     }
   }
-  if (!clipboard?.writeText) throw new Error("clipboard unavailable");
-  await clipboard.writeText(plain);
+  await writePlainClipboard(plain);
 }
 
 /**
@@ -130,11 +183,7 @@ export function createCopyFeedback(options: CopyFeedbackOptions = {}): CopyFeedb
     return outcome;
   }
 
-  const copy = (text: string) =>
-    run(async () => {
-      if (!navigator.clipboard?.writeText) throw new Error("clipboard unavailable");
-      await navigator.clipboard.writeText(text);
-    });
+  const copy = (text: string) => run(() => writePlainClipboard(text));
 
   const copyRich = (html: string, plain: string) => run(() => writeRichClipboard(html, plain));
 
