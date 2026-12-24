@@ -4,6 +4,7 @@ import {
   installPreloadReload,
   reloadToCurrentShell,
   restoreShellRoute,
+  tryAutoReloadOutdatedShell,
 } from "./shellReload";
 
 // The entry point the recovery route serves, as far as the page checks it.
@@ -419,5 +420,74 @@ describe("the recovery route's return path", () => {
     history.replaceState({}, "", "/api/shell?to=%2F%2Fevil.test%2F");
     restoreShellRoute();
     expect(location.pathname).toBe("/");
+  });
+});
+
+describe("automatic protocol-mismatch shell reload", () => {
+  function shellWithBuild(build: string): Response {
+    return new Response(
+      `<!doctype html><html><head><meta name="neha-build" content="${build}"><script type="module" src="/assets/index-new.js"></script></head><body><div id="root"></div></body></html>`,
+      { headers: { "content-type": "text/html; charset=utf-8" } },
+    );
+  }
+
+  function setPageBuild(build: string | null) {
+    document.querySelector('meta[name="neha-build"]')?.remove();
+    if (build !== null) {
+      const meta = document.createElement("meta");
+      meta.name = "neha-build";
+      meta.content = build;
+      document.head.append(meta);
+    }
+  }
+
+  it("reloads once when /api/shell serves the newer build matching the Space", async () => {
+    setPageBuild("0.1.0+old");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => shellWithBuild("0.1.0+new")),
+    );
+    const deleted = vi.fn(async () => true);
+    vi.stubGlobal("caches", {
+      keys: vi.fn(async () => ["neha-shell-v12"]),
+      open: vi.fn(async () => ({ delete: deleted })),
+    });
+    const navigate = vi.fn();
+
+    try {
+      await expect(tryAutoReloadOutdatedShell("0.1.0+new", navigate)).resolves.toBe(true);
+      expect(deleted).toHaveBeenCalledWith("/");
+      expect(navigate).toHaveBeenCalledWith("/api/shell?to=%2F");
+
+      // A second refusal inside the 30s cooldown window stays on PageExpired.
+      await expect(tryAutoReloadOutdatedShell("0.1.0+new", navigate)).resolves.toBe(false);
+      expect(navigate).toHaveBeenCalledTimes(1);
+    } finally {
+      setPageBuild(null);
+    }
+  });
+
+  it("does not reload in a loop when /api/shell matches the current build or disagrees with WS", async () => {
+    setPageBuild("0.1.0+new");
+    const navigate = vi.fn();
+    try {
+      // Rolling mix: client & HTTP already on new, WS Pod briefly still on old.
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => shellWithBuild("0.1.0+new")),
+      );
+      await expect(tryAutoReloadOutdatedShell("0.1.0+old", navigate)).resolves.toBe(false);
+
+      // Rolling mix: client on old, HTTP Pod still on mid while WS Pod expects new.
+      setPageBuild("0.1.0+old");
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => shellWithBuild("0.1.0+mid")),
+      );
+      await expect(tryAutoReloadOutdatedShell("0.1.0+new", navigate)).resolves.toBe(false);
+      expect(navigate).not.toHaveBeenCalled();
+    } finally {
+      setPageBuild(null);
+    }
   });
 });

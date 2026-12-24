@@ -36,6 +36,33 @@ describe("the installed shell", () => {
       shouldRegisterServiceWorker({ protocol: "http:", hostname: "neha-abc123.localhost" }),
     ).toBe(false);
     expect(shouldRegisterServiceWorker({ protocol: "http:", hostname: "192.0.2.1" })).toBe(false);
+    expect(
+      shouldRegisterServiceWorker({ protocol: "https:", hostname: "neha.example.com" }, true),
+    ).toBe(false);
+  });
+
+  it("skips registration and unregisters stale workers inside the desktop shell", async () => {
+    const unregister = vi.fn(async () => true);
+    const register = vi.fn(async () => undefined);
+    const target = {
+      location: { protocol: "https:", hostname: "neha.example.com" },
+      document: { readyState: "complete" },
+      addEventListener: vi.fn(),
+      nehaDesktop: {},
+      navigator: {
+        serviceWorker: {
+          register,
+          getRegistrations: vi.fn(async () => [{ unregister }]),
+        },
+      },
+    } as unknown as Window;
+
+    registerServiceWorker(target, target.navigator);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(register).not.toHaveBeenCalled();
+    expect(unregister).toHaveBeenCalledOnce();
   });
 
   it("registers when the document already finished loading", () => {

@@ -501,6 +501,22 @@ function createTrayShell({ ctx, electron, lib }) {
         ctx.showMainWindow();
         void ctx.showLauncher();
       },
+      onReload: () => {
+        ctx.showMainWindow();
+        void ctx
+          .reloadActiveView?.()
+          ?.catch((error) =>
+            ctx.logLoadError("could not reload active view", ctx.activeKey ?? "root", error),
+          );
+      },
+      onClearCacheAndReload: () => {
+        ctx.showMainWindow();
+        void ctx
+          .reloadActiveView?.({ clearCache: true })
+          ?.catch((error) =>
+            ctx.logLoadError("could not reload active view", ctx.activeKey ?? "root", error),
+          );
+      },
       onOpenLogsFolder: () => void shell.openPath(path.dirname(logs.logFile(app))),
       onRemoteAccessSettings: () => {
         ctx.showMainWindow();

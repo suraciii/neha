@@ -56,6 +56,8 @@ function connectPhoneItem(copy, remoteAccess, onClick) {
  *   remoteAccess?: { enabled?: boolean, mode?: string, port: number, hasLocalSpace?: boolean, relayStatus?: string | null },
  *   onOpenSpaces?: () => void,
  *   onAddSpace?: () => void,
+ *   onReload?: () => void,
+ *   onClearCacheAndReload?: () => void,
  *   onOpenLogsFolder?: () => void,
  *   onRemoteAccessSettings?: () => void,
  *   onConnectPhone?: () => void,
@@ -90,6 +92,8 @@ function buildMenuTemplate({
   }),
   onOpenSpaces,
   onAddSpace,
+  onReload,
+  onClearCacheAndReload,
   onOpenLogsFolder,
   onRemoteAccessSettings,
   onConnectPhone,
@@ -202,6 +206,26 @@ function buildMenuTemplate({
         ]
       : [];
 
+  /** @type {import("electron").MenuItemConstructorOptions[]} */
+  const reloadItems =
+    typeof onReload === "function" || typeof onClearCacheAndReload === "function"
+      ? [
+          { type: "separator" },
+          ...(typeof onReload === "function"
+            ? [{ label: copy.menuReload, accelerator: "CommandOrControl+R", click: onReload }]
+            : []),
+          ...(typeof onClearCacheAndReload === "function"
+            ? [
+                {
+                  label: copy.menuClearCacheAndReload,
+                  accelerator: "CommandOrControl+Shift+R",
+                  click: onClearCacheAndReload,
+                },
+              ]
+            : []),
+        ]
+      : [];
+
   if (platform === "darwin") {
     return [
       {
@@ -234,6 +258,7 @@ function buildMenuTemplate({
           ...savedSpaces,
           { type: "separator" },
           { label: copy.menuAddSpace, click: onAddSpace },
+          ...reloadItems,
         ],
       },
       localComputer,
@@ -268,6 +293,7 @@ function buildMenuTemplate({
         ...savedSpaces,
         { type: "separator" },
         { label: copy.menuAddSpace, click: onAddSpace },
+        ...reloadItems,
         { type: "separator" },
         remoteAccessMenu,
         ...companionMenuItems,

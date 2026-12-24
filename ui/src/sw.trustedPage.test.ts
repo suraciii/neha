@@ -9,7 +9,7 @@ import { runInNewContext } from "node:vm";
 import { describe, expect, it, vi } from "vitest";
 
 const ORIGIN = "https://space.example.com";
-const SHELL = "neha-shell-v11";
+const SHELL = "neha-shell-v12";
 const CACHED_SHELL = "<!doctype html><p>last good shell</p>";
 // Pages the server owns: the Console router, the static launcher entries, and
 // the auth handoff. The Console route ignores every trailing slash, and its
@@ -120,6 +120,8 @@ function fakeWorker(fetchImpl: (input: unknown, init?: RequestInit) => Promise<R
     location: { origin: ORIGIN },
     navigator: { language: "en-US" },
     console,
+    setTimeout,
+    clearTimeout,
   });
   return { handlers, cacheFor, fetchMock };
 }

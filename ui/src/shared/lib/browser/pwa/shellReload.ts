@@ -1,14 +1,15 @@
 // Opening the version the Space serves right now.
 //
-// A controlled page's navigation is answered from the shell cache first, so a
-// plain reload can reopen the build the page already runs. The recovery route
-// sits under /api, which the worker never answers, and serves the current
+// An older worker or a timed-out/offline navigation can still leave a tab on a
+// cached shell, so a plain reload may not leave a stale build. The recovery
+// route sits under /api, which the worker never answers, and serves the current
 // index.html directly; the page verifies it before leaving the current build.
 // The route the reader was on rides in the query and replaces the recovery URL
 // before the app renders. The history entry's own state and fragment travel in
 // sessionStorage, so the phone's screen survives without putting the fragment
 // on the request line.
 
+import { pageRelease } from "./release";
 import { SHELL_CACHE_PREFIX } from "./shellCache";
 
 const RECOVERY_PATH = "/api/shell";
@@ -22,9 +23,15 @@ const HANDOFF_KEY = "neha.shell-handoff";
 // a chunk that stays broken cannot reload the page forever.
 const PRELOAD_RELOAD_KEY = "neha.preload-reload";
 const PRELOAD_RELOAD_WINDOW_MS = 10_000;
+// The last automatic reload after a protocol version refusal (`unsupported_version`),
+// kept per tab so rolling mixed-version deployments never reload in a loop.
+const OUTDATED_RELOAD_KEY = "neha.outdated-reload";
+const OUTDATED_RELOAD_WINDOW_MS = 30_000;
 // The entry script a built shell carries; the worker uses the same shape, and a
 // maintenance page with a root element is not a client.
 const ENTRY_SCRIPT = /<script[^>]+src="[^"]*\/assets\/[^"]+\.(?:js|mjs)"/i;
+const BUILD_META =
+  /<meta\b[^>]*name=["']neha-build["'][^>]*content=["']([^"']+)["']|<meta\b[^>]*content=["']([^"']+)["'][^>]*name=["']neha-build["']/i;
 
 // Active speculative chunk warm-ups (such as idle or hover ScreenPanel loads).
 // A failure during a speculative warm-up must never reload the page.
@@ -98,29 +105,48 @@ function readHandoff(): Handoff {
  */
 async function forgetCachedShell(): Promise<void> {
   try {
-    const names = (await caches.keys()).filter((name) => name.startsWith(SHELL_CACHE_PREFIX));
-    await Promise.allSettled(
-      names.map(async (name) => {
-        const cache = await caches.open(name);
-        await cache.delete("/");
-      }),
-    );
+    if (typeof caches !== "undefined") {
+      const names = (await caches.keys()).filter((name) => name.startsWith(SHELL_CACHE_PREFIX));
+      await Promise.allSettled(
+        names.map(async (name) => {
+          const cache = await caches.open(name);
+          await cache.delete("/");
+        }),
+      );
+    }
   } catch {
     // Without the Cache API (or a failed delete) the next ordinary visit may
     // reopen the old shell; the recovery itself still runs.
   }
+  try {
+    const registration = await navigator.serviceWorker?.getRegistration?.();
+    void registration?.update?.().catch(() => undefined);
+  } catch {
+    // Service worker refresh is best-effort.
+  }
+}
+
+function extractShellBuild(html: string): string | null {
+  const match = BUILD_META.exec(html);
+  const value = (match?.[1] ?? match?.[2] ?? "").trim();
+  return value ? value : null;
+}
+
+async function fetchCurrentShellHtml(): Promise<string | null> {
+  try {
+    const response = await fetch(RECOVERY_PATH, { cache: "no-store", credentials: "same-origin" });
+    if (!response.ok) return null;
+    const type = (response.headers.get("content-type") ?? "").toLowerCase();
+    if (!type.includes("text/html")) return null;
+    const html = await response.text();
+    return isShell(html) ? html : null;
+  } catch {
+    return null;
+  }
 }
 
 async function isShellReachable(): Promise<boolean> {
-  try {
-    const response = await fetch(RECOVERY_PATH, { cache: "no-store", credentials: "same-origin" });
-    if (!response.ok) return false;
-    const type = (response.headers.get("content-type") ?? "").toLowerCase();
-    if (!type.includes("text/html")) return false;
-    return isShell(await response.text());
-  } catch {
-    return false;
-  }
+  return (await fetchCurrentShellHtml()) !== null;
 }
 
 async function isHostReachable(): Promise<boolean> {
@@ -164,6 +190,56 @@ function recordPreloadReload(target: Window, now: number): boolean {
   } catch {
     return false;
   }
+}
+
+function canRecordOutdatedReload(target: Window, now: number): boolean {
+  try {
+    const raw = target.sessionStorage.getItem(OUTDATED_RELOAD_KEY);
+    const last = raw === null ? null : Number(raw);
+    return last === null || !Number.isFinite(last) || now - last >= OUTDATED_RELOAD_WINDOW_MS;
+  } catch {
+    return false;
+  }
+}
+
+function recordOutdatedReload(target: Window, now: number): boolean {
+  try {
+    target.sessionStorage.setItem(OUTDATED_RELOAD_KEY, String(now));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Automatically navigates once to the Space's current shell after a protocol
+ * version refusal, when `/api/shell` proves the Space serves a different build
+ * matching what the WebSocket requested.
+ *
+ * Returns `false` (leaving `PageExpired` on screen for manual retry) when the
+ * tab already attempted an automatic reload recently, when the Space is
+ * unreachable, or during a rolling mixed-version window where HTTP and
+ * WebSocket briefly disagree.
+ */
+export async function tryAutoReloadOutdatedShell(
+  serverRelease: string | null,
+  navigate: (url: string) => void = (url) => location.replace(url),
+  target: Window = window,
+): Promise<boolean> {
+  const currentBuild = pageRelease();
+  if (currentBuild === null) return false;
+  const now = Date.now();
+  if (!canRecordOutdatedReload(target, now)) return false;
+  const html = await fetchCurrentShellHtml();
+  if (html === null) return false;
+  const fetchedBuild = extractShellBuild(html);
+  if (fetchedBuild === null || fetchedBuild === currentBuild) return false;
+  if (serverRelease !== null && fetchedBuild !== serverRelease) return false;
+  if (!recordOutdatedReload(target, Date.now())) return false;
+  saveHandoff(location.hash);
+  await forgetCachedShell();
+  navigate(`${RECOVERY_PATH}?to=${encodeURIComponent(returnPath())}`);
+  return true;
 }
 
 /**

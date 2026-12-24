@@ -540,8 +540,47 @@ function createWindows({ ctx, electron, lib }) {
     );
   }
 
+  /** @type {WeakSet<object>} */
+  const disabledServiceWorkerSessions = new WeakSet();
+
+  /**
+   * Keeps Service Workers from caching stale Space shells inside the desktop
+   * app. Desktop already provides OS notifications, native load-error views,
+   * and standard HTTP immutable asset caching; blocking `/sw.js` and clearing
+   * only `serviceworkers` + `cachestorage` prevents even older remote Spaces
+   * from locking a view onto a stale build without touching cookies or data.
+   * @param {import("electron").Session | null | undefined} target
+   */
+  function disableServiceWorkersForSession(target) {
+    if (!target || typeof target !== "object") return;
+    if (disabledServiceWorkerSessions.has(target)) return;
+    disabledServiceWorkerSessions.add(target);
+    if (typeof target.clearStorageData === "function") {
+      void Promise.resolve(
+        target.clearStorageData({ storages: ["serviceworkers", "cachestorage"] }),
+      ).catch(() => {});
+    }
+    if (typeof target.webRequest?.onBeforeRequest === "function") {
+      target.webRequest.onBeforeRequest(
+        {
+          urls: ["http://*/sw.js", "http://*/sw.js?*", "https://*/sw.js", "https://*/sw.js?*"],
+        },
+        (details, cb) => {
+          let cancel = false;
+          try {
+            cancel = new URL(details.url).pathname === "/sw.js";
+          } catch {
+            cancel = false;
+          }
+          cb({ cancel });
+        },
+      );
+    }
+  }
+
   function installPermissionHandlers() {
     installPermissionHandlersFor(session.defaultSession);
+    disableServiceWorkersForSession(session.defaultSession);
   }
 
   /**
@@ -800,6 +839,7 @@ function createWindows({ ctx, electron, lib }) {
         : null;
     if (viewSession && viewSession !== session.defaultSession) {
       installPermissionHandlersFor(viewSession);
+      disableServiceWorkersForSession(viewSession);
     }
     const view = new WebContentsView({
       webPreferences: {
@@ -1693,6 +1733,88 @@ function createWindows({ ctx, electron, lib }) {
     return false;
   }
 
+  /**
+   * Reloads the active Space or Console view. When `clearCache` is true, drops
+   * only that origin's `serviceworkers` and `cachestorage` entries plus the
+   * session's HTTP disk cache, preserving login cookies, other Spaces, and all
+   * local Space/Computer data.
+   * @param {{ clearCache?: boolean }} [options]
+   */
+  async function reloadActiveView(options = {}) {
+    const clearCache = options?.clearCache === true;
+    /**
+     * @param {import("electron").Session | null | undefined} targetSession
+     * @param {unknown} rawUrl
+     */
+    const clearOriginRenderCache = async (targetSession, rawUrl) => {
+      if (!targetSession) return;
+      let origin = null;
+      try {
+        const parsed = new URL(String(rawUrl));
+        if (parsed.protocol === "http:" || parsed.protocol === "https:") origin = parsed.origin;
+      } catch {
+        origin = null;
+      }
+      if (origin !== null && typeof targetSession.clearStorageData === "function") {
+        await Promise.resolve(
+          targetSession.clearStorageData({
+            origin,
+            storages: ["serviceworkers", "cachestorage"],
+          }),
+        ).catch(() => {});
+      }
+      if (typeof targetSession.clearCache === "function") {
+        await Promise.resolve(targetSession.clearCache()).catch(() => {});
+      }
+    };
+
+    if (ctx.errorTarget) {
+      if (clearCache) {
+        if (ctx.errorTarget.kind === "space") {
+          const entry = ctx.spaces.get(ctx.errorTarget.key);
+          const targetSession =
+            (entry?.direct && typeof ctx.directSessionFor === "function"
+              ? ctx.directSessionFor(entry.direct)
+              : null) ?? session.defaultSession;
+          await clearOriginRenderCache(targetSession, entry?.loadError?.failedUrl ?? entry?.url);
+        } else if (ctx.errorTarget.kind === "root") {
+          await clearOriginRenderCache(
+            session.defaultSession,
+            ctx.rootLoadError?.failedUrl ?? ctx.rootOrigin,
+          );
+        }
+      }
+      return await retryLoadError();
+    }
+
+    const view = activeView();
+    const contents = view?.webContents;
+    if (!contents || contents.isDestroyed?.()) return false;
+    const currentUrl = typeof contents.getURL === "function" ? contents.getURL() : "";
+    let parsed = null;
+    try {
+      parsed = new URL(currentUrl);
+    } catch {
+      parsed = null;
+    }
+    if (!parsed || (parsed.protocol !== "http:" && parsed.protocol !== "https:")) {
+      return false;
+    }
+    if (clearCache) {
+      const targetSession = contents.session ?? session.defaultSession;
+      await clearOriginRenderCache(targetSession, currentUrl);
+      if (contents.isDestroyed?.()) return false;
+      if (typeof contents.reloadIgnoringCache === "function") {
+        contents.reloadIgnoringCache();
+      } else {
+        contents.reload?.();
+      }
+      return true;
+    }
+    contents.reload?.();
+    return true;
+  }
+
   /** Consumes a validated root handoff in its Space, keeping the code out of the model.
    * @param {{ key: string, url: string, customDomain?: true }} handoff
    * @param {string | null} [rootOrigin]
@@ -2322,6 +2444,7 @@ function createWindows({ ctx, electron, lib }) {
     pushAttention,
     refreshPicker,
     refreshSpaceLists,
+    reloadActiveView,
     removeView,
     returnToRootSpace,
     returnToRootSpaceAt,
