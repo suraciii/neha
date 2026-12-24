@@ -1,0 +1,210 @@
+@layer pages {
+  /* The coding directory reuses DialogShell's header and scrolling body. On a
+     phone below 560px it reads as a bottom list: it sits on the bottom edge
+     with its top corners rounded and leaves the safe area to the list. */
+  .dialog.coding-dir {
+    overflow: hidden;
+  }
+
+  /* The dialog close keeps a full 44px target on desktop as well as the
+     phone's larger circle. */
+  .coding-dir .dialog__close {
+    width: calc(var(--h-ctl-lg) + var(--sp-1));
+    height: calc(var(--h-ctl-lg) + var(--sp-1));
+    min-width: calc(var(--h-ctl-lg) + var(--sp-1));
+    min-height: calc(var(--h-ctl-lg) + var(--sp-1));
+  }
+
+  .coding-dir__list {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+
+  .coding-dir__group-title {
+    margin: 0;
+    padding: var(--sp-3) 0 var(--sp-1);
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    line-height: var(--lh-base);
+    overflow-wrap: anywhere;
+  }
+
+  .coding-dir__group-title:not(:first-child) {
+    margin-top: var(--sp-2);
+    border-top: 1px solid var(--line);
+  }
+
+  .coding-dir__row {
+    display: flex;
+    align-items: center;
+    gap: var(--gap-item);
+    width: 100%;
+    min-height: calc(var(--h-ctl-lg) + var(--sp-6));
+    padding: var(--sp-2) var(--sp-2);
+    border: 0;
+    border-radius: var(--r-lg);
+    background: transparent;
+    color: var(--ink);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+    transition: background-color var(--dur-fast) var(--ease-soft);
+  }
+
+  .coding-dir__row + .coding-dir__row {
+    border-top: 1px solid var(--line-soft);
+    border-radius: 0;
+  }
+
+  .coding-dir__row[aria-current="true"] {
+    background: var(--accent-wash);
+  }
+
+  .coding-dir__avatar {
+    flex: none;
+  }
+
+  .coding-dir__copy {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: var(--gap-detail);
+    min-width: 0;
+  }
+
+  .coding-dir__title {
+    color: var(--ink);
+    font-size: var(--text-md);
+    font-weight: 500;
+    line-height: 1.35;
+    overflow-wrap: anywhere;
+    text-wrap: pretty;
+  }
+
+  .coding-dir__row[aria-current="true"] .coding-dir__title {
+    font-weight: 600;
+  }
+
+  .coding-dir__sub {
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    font-variant-numeric: tabular-nums;
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+  }
+
+  .coding-dir__mark {
+    flex: none;
+    color: var(--ink-3);
+  }
+
+  .coding-dir__row[aria-current="true"] .coding-dir__mark {
+    color: var(--ink);
+  }
+
+  .coding-dir__fold {
+    display: flex;
+    align-items: center;
+    gap: var(--gap-cluster);
+    width: 100%;
+    min-height: calc(var(--h-ctl-lg) + var(--sp-1));
+    margin-top: var(--sp-2);
+    padding: 0 var(--sp-2);
+    border: 0;
+    border-top: 1px solid var(--line);
+    border-radius: 0;
+    background: transparent;
+    color: var(--ink-2);
+    font: inherit;
+    font-size: var(--text-md);
+    font-weight: 500;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .coding-dir__fold-icon {
+    flex: none;
+    color: var(--ink-3);
+  }
+
+  .coding-dir__notice {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--gap-cluster);
+    padding: var(--sp-2) 0;
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    line-height: var(--lh-base);
+  }
+
+  .coding-dir__notice-text {
+    margin: 0;
+  }
+
+  .coding-dir__retry {
+    min-height: calc(var(--h-ctl-lg) + var(--sp-1));
+    padding: 0 var(--sp-3);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--r-md);
+    background: var(--raised);
+    color: var(--ink);
+    font: inherit;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background-color var(--dur-fast) var(--ease-soft);
+  }
+
+  .coding-dir__empty {
+    margin: 0;
+    padding: var(--sp-4) 0;
+    color: var(--ink-3);
+    font-size: var(--text-md);
+    line-height: 1.55;
+  }
+
+  @media (hover: hover) {
+    .coding-dir__row:hover {
+      background: var(--ink-hover-soft);
+    }
+
+    .coding-dir__row[aria-current="true"]:hover {
+      background: var(--accent-soft);
+    }
+
+    .coding-dir__fold:hover,
+    .coding-dir__retry:hover {
+      background: var(--ink-hover-soft);
+    }
+  }
+
+  @media (max-width: 560px) {
+    .dialog.coding-dir {
+      align-self: end;
+      width: 100%;
+      height: auto;
+      max-height: calc(100% - 58px);
+      border-radius: var(--r-sheet) var(--r-sheet) 0 0;
+    }
+
+    .coding-dir__body {
+      padding-bottom: calc(var(--sp-4) + var(--safe-bottom));
+    }
+  }
+
+  @media (forced-colors: active) {
+    .coding-dir__row[aria-current="true"] {
+      outline: 1px solid Highlight;
+      outline-offset: -1px;
+    }
+
+    .coding-dir__row,
+    .coding-dir__fold,
+    .coding-dir__retry {
+      border-color: ButtonText;
+    }
+  }
+}

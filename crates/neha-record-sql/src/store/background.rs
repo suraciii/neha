@@ -276,16 +276,20 @@ pub async fn background_processes_all(
 /// Returns the recent recorded turns of one coding-agent session inside one
 /// permission domain, oldest first.
 ///
-/// The Computer, acting User, and Conversation predicate keeps a stitch inside
-/// one permission domain: a matching session id from another User or
-/// Conversation never leaves this query. The inner order takes the newest
-/// turns (ties broken by the session id) and the caller reverses the answer so
-/// the conversation reads in start order.
+/// The Computer, acting User, Conversation, Bot, and Thread predicates keep a
+/// stitch inside one permission domain: a matching session id from another
+/// User, Conversation, Bot, or Thread never leaves this query, and a `None`
+/// Thread matches only rows whose `thread_id` is NULL. The inner order takes
+/// the newest turns (ties broken by the session id) and the caller reverses the
+/// answer so the conversation reads in start order.
+#[allow(clippy::too_many_arguments)]
 pub async fn background_processes_for_conversation(
     exec: &mut DbExec<'_>,
     computer: Id,
     acting_user_id: Id,
     chat_id: Id,
+    bot_id: Id,
+    thread_id: Option<Id>,
     agent_tool: &str,
     agent_session_id: &str,
     limit: usize,
@@ -302,7 +306,14 @@ pub async fn background_processes_for_conversation(
         .bind(acting_user_id)
         .push(" AND chat_id = ")
         .bind(chat_id)
-        .push(" AND agent_session_id = ")
+        .push(" AND bot_id = ")
+        .bind(bot_id);
+    if let Some(thread_id) = thread_id {
+        q.push(" AND thread_id = ").bind(thread_id);
+    } else {
+        q.push(" AND thread_id IS NULL");
+    }
+    q.push(" AND agent_session_id = ")
         .bind(agent_session_id)
         // Two agents can hand out the same session id. Narrowing by tool
         // keeps another tool's turns from filling the window, while a row

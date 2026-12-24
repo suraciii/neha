@@ -2946,7 +2946,16 @@ agent_tool?: CodingAgentKind,
  * An explicit session flag in the command line fills it from the start;
  * the agent's own stream fills it when the process ends.
  */
-agent_session_id?: string, };
+agent_session_id?: string,
+/**
+ * The Message whose Run started the process, when the caller may inspect it.
+ */
+origin_message?: string,
+/**
+ * When the process was first observed to have exited, when the caller may
+ * inspect it and it has ended.
+ */
+ended_at?: string, };
 
 /**
  * The parameters of `process_session_list`.

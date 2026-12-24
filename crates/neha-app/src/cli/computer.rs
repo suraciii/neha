@@ -1024,6 +1024,8 @@ fn redact_process_list(result: &mut ProcessSessionListResult) {
         item.cwd = None;
         item.pty = None;
         item.watch_armed = None;
+        item.origin_message = None;
+        item.ended_at = None;
     }
 }
 
@@ -1745,6 +1747,8 @@ mod tests {
             watch_armed: Some(false),
             agent_tool: None,
             agent_session_id: None,
+            origin_message: None,
+            ended_at: None,
         }
     }
 
@@ -2049,6 +2053,8 @@ mod tests {
         redacted.session_id = "secret-1".to_owned();
         redacted.can_inspect = false;
         redacted.thread = Some(Id::new());
+        redacted.origin_message = Some(Id::new());
+        redacted.ended_at = neha::time::Timestamp::from_microseconds(1_700_000_000_500_000);
 
         let mut list = ProcessSessionListResult {
             sessions: vec![inspectable, pipe, redacted],
@@ -2062,6 +2068,10 @@ mod tests {
         assert!(hidden.command.is_none());
         assert!(hidden.cwd.is_none());
         assert!(hidden.pty.is_none() && hidden.watch_armed.is_none());
+        assert!(
+            hidden.origin_message.is_none() && hidden.ended_at.is_none(),
+            "a redacted line keeps neither the origin Message nor an end time"
+        );
 
         assert_eq!(
             super::select_default_process_view(&list, "pty-1"),

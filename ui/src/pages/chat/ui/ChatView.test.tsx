@@ -8,6 +8,7 @@ import type {
   CatalogVendor,
   Chat,
   ChatStatus,
+  CommandResultMap,
   Commands,
   Computer,
   FileSummary,
@@ -25,6 +26,7 @@ import type {
 } from "@/shared/api";
 import type { VoiceSessionCallbacks } from "@/shared/audio";
 import { t } from "@/shared/i18n";
+import type { ProcessSessionItem } from "@/shared/lib/computers";
 import { timeOfDay } from "@/shared/lib/format";
 import { closeShortcutLayer } from "@/shared/lib/interaction";
 import { botUsageOf, fileOf, pageOf } from "@/test/fakeSpace";
@@ -6370,5 +6372,414 @@ describe("ChatView computer list for a queued Hosted Computer", () => {
     });
     flush();
     expect(onRefreshComputers).not.toHaveBeenCalled();
+  });
+});
+
+describe("ChatView coding conversations", () => {
+  const AT = "2026-01-01T09:00:00.000Z";
+  const ENDED_AT = "2026-01-01T09:09:00.000Z";
+
+  function codingItem(overrides: Partial<ProcessSessionItem> = {}): ProcessSessionItem {
+    return {
+      session_id: "s1",
+      computer: "p1",
+      bot: "b1",
+      status: "running",
+      started_at: AT,
+      can_inspect: true,
+      can_stop: true,
+      chat: "h1",
+      label: "Fix the layout",
+      command: "dsh --profile headless",
+      cwd: "/work",
+      pty: true,
+      watch_armed: false,
+      agent_tool: "dsh",
+      agent_session_id: "as1",
+      origin_message: "m1",
+      ...overrides,
+    };
+  }
+
+  function codingSnapshot(
+    overrides: Partial<CommandResultMap["process_session_inspect"]> = {},
+  ): CommandResultMap["process_session_inspect"] {
+    return {
+      session_id: "s1",
+      computer: "p1",
+      bot: "b1",
+      status: "exited",
+      pty: true,
+      can_stop: false,
+      label: "Fix the layout",
+      cwd: "/work",
+      started_at: AT,
+      exit_code: 0,
+      conversation: {
+        tool: "dsh",
+        agent_session_id: "as1",
+        status: "completed",
+        turns: [
+          {
+            process_session_id: "s1",
+            started_at: AT,
+            ended_at: ENDED_AT,
+            status: "completed",
+            prompt: "Please fix the layout.",
+            replies: ["Fixed."],
+          },
+        ],
+      },
+      ...overrides,
+    };
+  }
+
+  function codingCommands(
+    sessions: () => ProcessSessionItem[],
+    inspect: () => CommandResultMap["process_session_inspect"] = () => codingSnapshot(),
+  ): Commands {
+    return {
+      command: vi.fn(async (name: string) => {
+        if (name === "process_session_list") return { sessions: sessions() };
+        if (name === "process_session_inspect") return inspect();
+        if (name === "group_threads_list" || name === "task_list") return [];
+        if (name === "conversation_read") return { messages: [], has_more: false };
+        return {};
+      }),
+    } as unknown as Commands;
+  }
+
+  function wake(commands: Commands, computer = "p1") {
+    (
+      commands as unknown as { onBackgroundProcessesChanged?: (changed: string) => void }
+    ).onBackgroundProcessesChanged?.(computer);
+  }
+
+  it("offers one running conversation under the title and returns to its Message", async () => {
+    const userMessage = message("Please fix the layout", "user", "2026-01-01T08:59:00.000Z", "m1");
+    const commands = codingCommands(() => [codingItem()]);
+    const screen = view({
+      messages: [userMessage],
+      commands,
+      chat: { id: "h1", bot: "b1" } as Chat,
+      computers: [computer],
+    });
+    const summary = await waitFor(() =>
+      element<HTMLButtonElement>(screen.container, ".coding-summary"),
+    );
+    expect(summary.textContent).toContain("Coding chat");
+    expect(summary.textContent).toContain("Fix the layout");
+    expect(summary.textContent).toContain("Running");
+    expect(
+      (commands.command as unknown as ReturnType<typeof vi.fn>).mock.calls.filter(
+        ([name]) => name === "process_session_list",
+      ),
+    ).toHaveLength(1);
+    const entry = element<HTMLButtonElement>(
+      screen.container,
+      'article[data-message="m1"] .coding-entry--message',
+    );
+    expect(entry.getAttribute("aria-label")).toBe("View coding chat for Fix the layout");
+
+    flush(() => fireEvent.click(summary));
+    await waitFor(() => expect(document.body.querySelector(".coding-conv__prompt")).toBeTruthy());
+    expect(commands.command).toHaveBeenCalledWith("process_session_inspect", {
+      computer: "p1",
+      session_id: "s1",
+      view: "conversation",
+    });
+    expect(element<HTMLElement>(document.body, ".coding-conv__title").textContent).toBe(
+      "Fix the layout",
+    );
+    expect(element<HTMLElement>(document.body, ".coding-conv__subtitle").textContent).toBe(
+      "Scout with dsh · Read-only",
+    );
+    expect(element<HTMLElement>(document.body, ".coding-conv__ended").textContent).toBe(
+      "Ended · 9m 0s",
+    );
+    expect(document.body.querySelector('.coding-conv [role="alert"]')).toBeNull();
+    expect(document.body.querySelector(".coding-conv__switch")).toBeNull();
+
+    flush(() => fireEvent.click(element<HTMLButtonElement>(document.body, ".coding-conv__more")));
+    const info = await waitFor(() => element<HTMLElement>(document.body, ".coding-conv__info"));
+    expect(info.textContent).toContain("Conversation info");
+    expect(info.textContent).toContain("Studio Laptop");
+    expect(info.textContent).toContain("Scout");
+    expect(info.querySelector(".coding-conv__info-copy")?.textContent).toContain("as1");
+    expect(info.querySelector(".coding-conv__info-stop")).toBeNull();
+    flush(() => fireEvent.click(element<HTMLButtonElement>(document.body, ".coding-conv__more")));
+
+    flush(() => fireEvent.click(element<HTMLButtonElement>(document.body, ".coding-conv__return")));
+    await waitFor(() => expect(document.body.querySelector(".coding-conv")).toBeNull());
+    await waitFor(() => expect(document.activeElement?.getAttribute("data-message")).toBe("m1"));
+    expect(screen.container.querySelector(".chat__coding-note")?.textContent).toBe(
+      "Back at the original message",
+    );
+  });
+
+  it("scopes a Group root Message's picker to its topic and keeps that scope while switching", async () => {
+    const secondBot: Bot = { ...bot, id: "b2", name: "Neha Dev" };
+    const root = message("Plan the release", "user", "2026-01-01T08:58:00.000Z", "m1");
+    const otherRoot = message("Review the copy", "user", "2026-01-01T08:58:30.000Z", "m2");
+    const sessions = () => [
+      codingItem({
+        chat: "g1",
+        thread: "m1",
+        session_id: "s1",
+        bot: "b1",
+        agent_session_id: "a1",
+        label: "First work",
+        origin_message: "m1",
+      }),
+      codingItem({
+        chat: "g1",
+        thread: "m1",
+        session_id: "s2",
+        bot: "b2",
+        agent_tool: "codex",
+        agent_session_id: "a2",
+        label: "Second work",
+        origin_message: "m1",
+      }),
+      codingItem({
+        chat: "g1",
+        thread: "m2",
+        session_id: "s3",
+        bot: "b1",
+        agent_session_id: "a3",
+        label: "Other work",
+        origin_message: "m2",
+      }),
+    ];
+    const commands = codingCommands(sessions);
+    const screen = view({
+      conversationId: "g1",
+      group: testGroup(),
+      bots: [bot, secondBot],
+      messages: [root, otherRoot],
+      commands,
+    });
+    await waitFor(() =>
+      expect(element<HTMLElement>(screen.container, ".coding-summary").textContent).toContain(
+        "3 running",
+      ),
+    );
+    const rootEntry = await waitFor(() =>
+      element<HTMLButtonElement>(
+        screen.container,
+        'article[data-message="m1"] .coding-entry--message',
+      ),
+    );
+    expect(rootEntry.textContent).toContain("Coding chat");
+    flush(() => fireEvent.click(rootEntry));
+
+    const directory = await waitFor(() => element<HTMLElement>(document.body, ".coding-dir"));
+    expect(element<HTMLElement>(directory, ".dialog__title").textContent).toBe("Plan the release");
+    expect(directory.querySelector(".coding-dir__group-title")).toBeNull();
+    const rows = [...directory.querySelectorAll<HTMLButtonElement>(".coding-dir__row")];
+    expect(rows.map((row) => row.querySelector(".coding-dir__title")?.textContent)).toEqual([
+      "First work",
+      "Second work",
+    ]);
+
+    fireEvent.click(rows[0]!);
+    await waitFor(() =>
+      expect(document.body.querySelector(".coding-conv__title")?.textContent).toBe("First work"),
+    );
+    const switchButton = element<HTMLButtonElement>(document.body, ".coding-conv__switch");
+    fireEvent.click(switchButton);
+    const picker = await waitFor(() => {
+      const all = [...document.querySelectorAll<HTMLElement>(".coding-dir")];
+      if (all.length < 2) throw new Error("the switch picker did not open");
+      return all[all.length - 1]!;
+    });
+    const current = picker.querySelector<HTMLButtonElement>(
+      '.coding-dir__row[aria-current="true"]',
+    );
+    expect(current?.querySelector(".coding-dir__title")?.textContent).toBe("First work");
+    const pickerRows = [...picker.querySelectorAll<HTMLButtonElement>(".coding-dir__row")];
+    expect(pickerRows.map((row) => row.querySelector(".coding-dir__title")?.textContent)).toEqual([
+      "First work",
+      "Second work",
+    ]);
+    fireEvent.click(pickerRows[1]!);
+    await waitFor(() =>
+      expect(document.body.querySelector(".coding-conv__title")?.textContent).toBe("Second work"),
+    );
+    await waitFor(() => expect(document.querySelectorAll(".coding-dir")).toHaveLength(1));
+
+    fireEvent.click(element<HTMLButtonElement>(document.body, ".coding-conv__back"));
+    await waitFor(() => expect(document.body.querySelector(".coding-conv")).toBeNull());
+    expect(document.querySelectorAll(".coding-dir")).toHaveLength(1);
+    fireEvent.click(element<HTMLButtonElement>(document.body, ".coding-dir .dialog__close"));
+    await waitFor(() => expect(document.querySelector(".coding-dir")).toBeNull());
+  });
+
+  it("confirms a named stop, then keeps the reader open when the session ends", async () => {
+    let sessions = [codingItem()];
+    let snapshot: CommandResultMap["process_session_inspect"] = codingSnapshot({
+      status: "running",
+      can_stop: true,
+      exit_code: undefined,
+      conversation: {
+        tool: "dsh",
+        agent_session_id: "as1",
+        status: "running",
+        turns: [
+          {
+            process_session_id: "s1",
+            started_at: AT,
+            status: "running",
+            prompt: "Please fix the layout.",
+            replies: ["Working."],
+            live_status: "reading",
+          },
+        ],
+      },
+    });
+    const commands = codingCommands(
+      () => sessions,
+      () => snapshot,
+    );
+    const screen = view({
+      messages: [message("Please fix the layout", "user", "2026-01-01T08:59:00.000Z", "m1")],
+      commands,
+      chat: { id: "h1", bot: "b1" } as Chat,
+    });
+    const summary = await waitFor(() =>
+      element<HTMLButtonElement>(screen.container, ".coding-summary"),
+    );
+    flush(() => fireEvent.click(summary));
+    await waitFor(() => expect(document.body.querySelector(".coding-conv__prompt")).toBeTruthy());
+
+    flush(() => fireEvent.click(element<HTMLButtonElement>(document.body, ".coding-conv__more")));
+    const info = await waitFor(() => element<HTMLElement>(document.body, ".coding-conv__info"));
+    const stopItem = await waitFor(() =>
+      element<HTMLButtonElement>(info, ".coding-conv__info-stop"),
+    );
+    flush(() => fireEvent.click(stopItem));
+    const confirm = await waitFor(() =>
+      element<HTMLElement>(document.body, ".coding-conv__stop-confirm"),
+    );
+    expect(confirm.textContent).toContain('Stop "Fix the layout"?');
+    await waitFor(() => expect(document.activeElement?.textContent).toBe("Cancel"));
+    expect(commands.command).not.toHaveBeenCalledWith("process_session_stop", expect.anything());
+    flush(() => fireEvent.click(element<HTMLButtonElement>(confirm, ".btn")));
+    await waitFor(() =>
+      expect(document.body.querySelector(".coding-conv__stop-confirm")).toBeNull(),
+    );
+
+    sessions = [
+      codingItem({
+        status: "exited",
+        can_stop: false,
+        ended_at: ENDED_AT,
+      }),
+    ];
+    snapshot = codingSnapshot();
+    wake(commands);
+    await waitFor(() => expect(screen.container.querySelector(".coding-summary")).toBeNull());
+    await waitFor(() =>
+      expect(document.body.querySelector(".coding-conv__ended")?.textContent).toContain("Ended"),
+    );
+    expect(document.body.querySelector(".coding-conv")).not.toBeNull();
+    expect(document.body.querySelector('.coding-conv [role="alert"]')).toBeNull();
+  });
+
+  it("keeps a Message-scoped picker to the conversations that share its origin", async () => {
+    const userMessage = message("Do two checks", "user", "2026-01-01T08:59:00.000Z", "m1");
+    const otherMessage = message("And another", "user", "2026-01-01T08:59:30.000Z", "m2");
+    const sessions = [
+      codingItem({
+        session_id: "s1",
+        label: "First check",
+        agent_session_id: "a1",
+        origin_message: "m1",
+      }),
+      codingItem({
+        session_id: "s2",
+        label: "Second check",
+        agent_session_id: "a2",
+        origin_message: "m1",
+      }),
+      codingItem({
+        session_id: "s3",
+        label: "Elsewhere",
+        agent_session_id: "a3",
+        origin_message: "m2",
+      }),
+    ];
+    const commands = codingCommands(() => sessions);
+    const screen = view({
+      messages: [userMessage, otherMessage],
+      commands,
+      chat: { id: "h1", bot: "b1" } as Chat,
+    });
+    const entry = await waitFor(() =>
+      element<HTMLButtonElement>(
+        screen.container,
+        'article[data-message="m1"] .coding-entry--message',
+      ),
+    );
+    flush(() => fireEvent.click(entry));
+    const directory = await waitFor(() => element<HTMLElement>(document.body, ".coding-dir"));
+    const rows = [...directory.querySelectorAll<HTMLButtonElement>(".coding-dir__row")];
+    expect(rows.map((row) => row.querySelector(".coding-dir__title")?.textContent)).toEqual([
+      "First check",
+      "Second check",
+    ]);
+    fireEvent.click(rows.find((row) => row.textContent?.includes("First check"))!);
+    await waitFor(() =>
+      expect(document.body.querySelector(".coding-conv__title")?.textContent).toBe("First check"),
+    );
+    fireEvent.click(element<HTMLButtonElement>(document.body, ".coding-conv__switch"));
+    const picker = await waitFor(() => {
+      const all = [...document.querySelectorAll<HTMLElement>(".coding-dir")];
+      if (all.length < 2) throw new Error("the switch picker did not open");
+      return all[all.length - 1]!;
+    });
+    const pickerRows = [...picker.querySelectorAll<HTMLButtonElement>(".coding-dir__row")];
+    expect(pickerRows.map((row) => row.querySelector(".coding-dir__title")?.textContent)).toEqual([
+      "First check",
+      "Second check",
+    ]);
+    fireEvent.click(pickerRows[1]!);
+    await waitFor(() =>
+      expect(document.body.querySelector(".coding-conv__title")?.textContent).toBe("Second check"),
+    );
+  });
+
+  it("reaches ended coding history from the phone More menu with nothing running", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: query === "(max-width: 560px)",
+      media: query,
+      onchange: null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      addListener: () => {},
+      removeListener: () => {},
+      dispatchEvent: () => true,
+    }));
+    const sessions = [codingItem({ status: "exited", can_stop: false, ended_at: ENDED_AT })];
+    const commands = codingCommands(() => sessions);
+    const screen = view({
+      mobile: true,
+      chat: { id: "h1", bot: "b1" } as Chat,
+      messages: [],
+      commands,
+    });
+    const more = await waitFor(() => element<HTMLButtonElement>(screen.container, ".chat__more"));
+    flush(() => fireEvent.click(more));
+    const item = await waitFor(() =>
+      element<HTMLButtonElement>(screen.baseElement, '[data-phone-action="coding"]'),
+    );
+    flush(() => fireEvent.click(item));
+    const dialog = await waitFor(() => element<HTMLElement>(document.body, ".coding-dir"));
+    expect(element<HTMLElement>(dialog, ".dialog__title").textContent).toBe("Recent coding chats");
+    const row = element<HTMLButtonElement>(dialog, ".coding-dir__row");
+    expect(row.textContent).toContain("Fix the layout");
+    expect(row.textContent).toContain("Ended");
+    fireEvent.click(row);
+    await waitFor(() => expect(document.body.querySelector(".coding-conv__prompt")).toBeTruthy());
   });
 });

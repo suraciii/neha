@@ -13,7 +13,7 @@ import { BotAvatar, type BotState as BotAvatarState, MemberPictures } from "@/en
 import type { ChatStatus, Commands, RunStatus } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { botStateOf } from "@/shared/lib/bots";
-import { createProcessList } from "@/shared/lib/computers";
+import { createProcessList, type ProcessList } from "@/shared/lib/computers";
 import { canManageGroup } from "@/shared/lib/domain";
 import { dateTimeLabel } from "@/shared/lib/format";
 import type { AudioPlaybackController, AudioPlaybackInstance } from "@/shared/lib/interaction";
@@ -134,6 +134,11 @@ type ChatHeaderProps = Pick<
   // welcome card's language switch up here so the card keeps its room.
   firstRunWelcome?: boolean;
   narrowColumn?: boolean;
+  /** The Chat page's shared process list; a standalone header reads its own. */
+  processList?: ProcessList;
+  /** Whether the scope has any readable coding conversation, running or ended. */
+  codingAvailable?: boolean;
+  onOpenCoding?: () => void;
 };
 
 function subagentStatus(status: RunStatus): string {
@@ -465,9 +470,8 @@ export default function ChatHeader(props: ChatHeaderProps) {
   // this header. Only a running one earns the pill. The Chat header is not the
   // Group Thread surface (the Thread draws its own head), so this stays the
   // Conversation-level read.
-  const processList = createProcessList(props.commands, () => ({
-    chat: props.conversationId,
-  }));
+  const processList =
+    props.processList ?? createProcessList(props.commands, () => ({ chat: props.conversationId }));
   const runningProcessesHere = processList.running;
 
   const phoneViewport = createMediaQuery("(max-width: 560px)");
@@ -477,7 +481,9 @@ export default function ChatHeader(props: ChatHeaderProps) {
     phoneViewport() ||
     (!props.group &&
       props.narrowColumn === true &&
-      (background().length > 0 || runningProcessesHere().length > 0));
+      (background().length > 0 ||
+        runningProcessesHere().length > 0 ||
+        props.codingAvailable === true));
   // The shell hands the Chat the whole viewport below this width, so the
   // welcome's language choice moves into this header through the same band.
   const narrowViewport = createNarrowViewport();
@@ -648,7 +654,8 @@ export default function ChatHeader(props: ChatHeaderProps) {
     !props.group &&
     ((available() && props.bot && screenReady()) ||
       background().length > 0 ||
-      runningProcessesHere().length > 0);
+      runningProcessesHere().length > 0 ||
+      props.codingAvailable === true);
   const menuLabel = () =>
     props.group ? t("group.more", { name: props.group.name }) : t("chat.more");
 
@@ -763,6 +770,17 @@ export default function ChatHeader(props: ChatHeaderProps) {
             onSelect={() => {
               processList.refresh();
               setPhoneProcessesOpen(true);
+            }}
+          />
+        </Show>
+        <Show when={props.codingAvailable === true && props.onOpenCoding}>
+          <MenuItem
+            icon="coding"
+            label={t("chat.coding.entry")}
+            data-phone-action="coding"
+            onSelect={() => {
+              setMoreMenu(false);
+              props.onOpenCoding?.();
             }}
           />
         </Show>

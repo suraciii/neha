@@ -1,0 +1,66 @@
+@layer pages {
+  /* The Chat header's one running-coding line. The whole line is the target,
+     so it keeps the full 44px floor on desktop and grows on a phone. */
+  .coding-summary {
+    display: flex;
+    align-items: center;
+    gap: var(--gap-cluster);
+    width: 100%;
+    min-height: calc(var(--h-ctl-lg) + var(--sp-1));
+    padding: 0 var(--sp-3);
+    border: 0;
+    border-radius: var(--r-lg);
+    background: transparent;
+    color: var(--ink-2);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+    transition: background-color var(--dur-fast) var(--ease-soft);
+  }
+
+  .coding-summary__icon,
+  .coding-summary__chevron {
+    flex: none;
+    color: var(--ink-3);
+  }
+
+  .coding-summary__label {
+    flex: none;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    white-space: nowrap;
+  }
+
+  .coding-summary__title {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--ink);
+    font-size: var(--text-md);
+    font-weight: 500;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .coding-summary__state {
+    flex: none;
+    margin-left: auto;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  @media (hover: hover) {
+    .coding-summary:hover {
+      background: var(--ink-hover-soft);
+    }
+  }
+
+  @media (forced-colors: active) {
+    .coding-summary {
+      border: 1px solid ButtonText;
+    }
+  }
+}

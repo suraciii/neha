@@ -20,3 +20,10 @@
     color: var(--danger);
   }
 }
+
+@layer pages {
+  .thread-view__menu-wrap {
+    display: inline-flex;
+    align-items: center;
+  }
+}

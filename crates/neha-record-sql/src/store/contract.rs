@@ -10295,8 +10295,11 @@ async fn background_conversation_round_trips_and_stitches_one_domain<F: Contract
     let computer = Id::new();
     let other_computer = Id::new();
     let bot = Id::new();
+    let other_bot = Id::new();
     let chat = Id::new();
     let other_chat = Id::new();
+    let thread = Id::new();
+    let other_thread = Id::new();
     let acting = Id::new();
     let other_acting = Id::new();
 
@@ -10308,6 +10311,8 @@ async fn background_conversation_round_trips_and_stitches_one_domain<F: Contract
     first_turn.conversation_snapshot = Some(r#"{"replies":["old"]}"#.to_owned());
     first_turn.created_at = 1_000;
     first_turn.updated_at = 1_000;
+    first_turn.status = BackgroundProcessStatus::Exited;
+    first_turn.exited_at = Some(1_500);
     first
         .store
         .insert_background_process(first_turn.clone())
@@ -10363,6 +10368,8 @@ async fn background_conversation_round_trips_and_stitches_one_domain<F: Contract
         row.conversation_snapshot = Some(format!(r#"{{"replies":["{session}"]}}"#));
         row.created_at = at;
         row.updated_at = at;
+        row.status = BackgroundProcessStatus::Exited;
+        row.exited_at = Some(at + 500);
         first.store.insert_background_process(row).await.unwrap();
     }
     // A same-domain row with no snapshot never answers a stitched turn.
@@ -10403,6 +10410,8 @@ async fn background_conversation_round_trips_and_stitches_one_domain<F: Contract
         row.conversation_snapshot = Some(format!(r#"{{"replies":["{session}"]}}"#));
         row.created_at = at;
         row.updated_at = at;
+        row.status = BackgroundProcessStatus::Exited;
+        row.exited_at = Some(at + 500);
         first.store.insert_background_process(row).await.unwrap();
     }
     // A row recorded before the tool column existed still answers.
@@ -10414,7 +10423,36 @@ async fn background_conversation_round_trips_and_stitches_one_domain<F: Contract
     legacy.conversation_snapshot = Some(r#"{"replies":["turn-10"]}"#.to_owned());
     legacy.created_at = 10_000;
     legacy.updated_at = 10_000;
+    legacy.status = BackgroundProcessStatus::Exited;
+    legacy.exited_at = Some(10_500);
     first.store.insert_background_process(legacy).await.unwrap();
+
+    // The Bot and the Group Thread narrow the domain the same way: a matching
+    // session id under another Bot, in a real Thread, or without one must not
+    // answer, and a `None` Thread must never match a row whose `thread_id` is
+    // set. The newer rows here also sit ahead of the turns above in the newest-
+    // first window, so a limit applied before the narrowing would crowd them
+    // out.
+    for (session, bot_id, thread_id, at) in [
+        ("turn-11", other_bot, None, 11_000_i64),
+        ("turn-12", bot, Some(thread), 12_000),
+        ("turn-13", bot, Some(thread), 13_000),
+        ("turn-14", bot, Some(other_thread), 14_000),
+        ("turn-15", other_bot, Some(thread), 15_000),
+    ] {
+        let mut row = background_row(computer, bot_id, chat, "owner-a");
+        row.session_id = session.to_owned();
+        row.thread_id = thread_id;
+        row.acting_user_id = acting;
+        row.agent_tool = Some("claude".to_owned());
+        row.agent_session_id = Some("session-abc123".to_owned());
+        row.conversation_snapshot = Some(format!(r#"{{"replies":["{session}"]}}"#));
+        row.created_at = at;
+        row.updated_at = at;
+        row.status = BackgroundProcessStatus::Exited;
+        row.exited_at = Some(at + 500);
+        first.store.insert_background_process(row).await.unwrap();
+    }
 
     let domain = first
         .store
@@ -10422,6 +10460,8 @@ async fn background_conversation_round_trips_and_stitches_one_domain<F: Contract
             computer,
             acting,
             chat,
+            bot,
+            None,
             "claude".to_owned(),
             "session-abc123".to_owned(),
             21,
@@ -10432,7 +10472,7 @@ async fn background_conversation_round_trips_and_stitches_one_domain<F: Contract
     assert_eq!(
         sessions,
         vec!["turn-1", "turn-2", "turn-5", "turn-10"],
-        "only this Computer, acting User, Conversation, and coding agent join, oldest first, and only rows with a snapshot"
+        "only this Computer, acting User, Conversation, Bot, Thread, and coding agent join, oldest first, and only rows with a snapshot"
     );
     let codex_turns = first
         .store
@@ -10440,6 +10480,8 @@ async fn background_conversation_round_trips_and_stitches_one_domain<F: Contract
             computer,
             acting,
             chat,
+            bot,
+            None,
             "codex".to_owned(),
             "session-abc123".to_owned(),
             21,
@@ -10454,12 +10496,80 @@ async fn background_conversation_round_trips_and_stitches_one_domain<F: Contract
         vec!["turn-8", "turn-9", "turn-10"],
         "the same session id under another tool answers other turns"
     );
+    let other_bot_turns = first
+        .store
+        .background_processes_for_conversation(
+            computer,
+            acting,
+            chat,
+            other_bot,
+            None,
+            "claude".to_owned(),
+            "session-abc123".to_owned(),
+            21,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        other_bot_turns
+            .iter()
+            .map(|row| row.session_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["turn-11"],
+        "another Bot is another domain, and a Threaded row answers no `None` Thread query"
+    );
+    let threaded_turns = first
+        .store
+        .background_processes_for_conversation(
+            computer,
+            acting,
+            chat,
+            bot,
+            Some(thread),
+            "claude".to_owned(),
+            "session-abc123".to_owned(),
+            21,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        threaded_turns
+            .iter()
+            .map(|row| row.session_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["turn-12", "turn-13"],
+        "a `Some` Thread matches only that Thread, never rows without one"
+    );
+    let other_threaded_turns = first
+        .store
+        .background_processes_for_conversation(
+            computer,
+            acting,
+            chat,
+            bot,
+            Some(other_thread),
+            "claude".to_owned(),
+            "session-abc123".to_owned(),
+            21,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        other_threaded_turns
+            .iter()
+            .map(|row| row.session_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["turn-14"],
+        "a Thread is part of the domain even when the Bot and Conversation match"
+    );
     let limited = first
         .store
         .background_processes_for_conversation(
             computer,
             acting,
             chat,
+            bot,
+            None,
             "claude".to_owned(),
             "session-abc123".to_owned(),
             2,
@@ -10472,7 +10582,7 @@ async fn background_conversation_round_trips_and_stitches_one_domain<F: Contract
             .map(|row| row.session_id.as_str())
             .collect::<Vec<_>>(),
         vec!["turn-5", "turn-10"],
-        "the limit keeps the newest turns in ascending order"
+        "the narrowing applies before the window: the newer other-Bot and Threaded rows do not crowd out this domain's newest turns"
     );
     assert!(
         second
@@ -10481,6 +10591,8 @@ async fn background_conversation_round_trips_and_stitches_one_domain<F: Contract
                 computer,
                 acting,
                 chat,
+                bot,
+                None,
                 "claude".to_owned(),
                 "session-abc123".to_owned(),
                 21,

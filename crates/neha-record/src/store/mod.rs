@@ -492,16 +492,20 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
     /// Returns the recent recorded turns of one coding-agent session inside
     /// one permission domain, oldest first.
     ///
-    /// The domain is the Computer, the acting User, and the Conversation: a
-    /// turn recorded under another User or Conversation never joins the
-    /// stitch, even when the agent's session id is identical. Only rows that
-    /// already carry a scrubbed conversation snapshot answer, and at most
+    /// The domain is the Computer, the acting User, the Conversation, the Bot,
+    /// and the Thread: a turn recorded under another User, Conversation, Bot,
+    /// or Thread never joins the stitch, even when the agent's session id is
+    /// identical, and a `None` Thread matches only rows without one. Only rows
+    /// that already carry a scrubbed conversation snapshot answer, and at most
     /// `limit` of the newest turns are returned.
+    #[allow(clippy::too_many_arguments)]
     fn background_processes_for_conversation(
         &self,
         computer: Id,
         acting_user_id: Id,
         chat_id: Id,
+        bot_id: Id,
+        thread_id: Option<Id>,
         agent_tool: String,
         agent_session_id: String,
         limit: usize,

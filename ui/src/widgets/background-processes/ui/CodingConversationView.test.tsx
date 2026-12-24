@@ -1,10 +1,17 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { createSignal, Show } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CommandResultMap, Commands } from "@/shared/api";
 import { ProtocolError } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
-import { closeShortcutLayer, forgetShortcutLayers, shortcutFor } from "@/shared/lib/interaction";
-import { mockScrollIntoView } from "@/test/readingLayout";
+import { dateTimeLabel } from "@/shared/lib/format";
+import {
+  closeShortcutLayer,
+  forgetShortcutLayers,
+  shortcutFor,
+  shortcutLayerCount,
+} from "@/shared/lib/interaction";
+import { domRect, mockScrollIntoView } from "@/test/readingLayout";
 import CodingConversationView, { ViewConversationButton } from "./CodingConversationView";
 
 type Snapshot = CommandResultMap["process_session_inspect"];
@@ -12,6 +19,8 @@ type Conversation = NonNullable<Snapshot["conversation"]>;
 type Turn = Conversation["turns"][number];
 
 const AT = "2026-05-01T09:00:00.000Z";
+const FIVE_MINUTES_LATER = "2026-05-01T09:05:00.000Z";
+const NINE_MINUTES_LATER = "2026-05-01T09:09:00.000Z";
 
 function turn(overrides: Partial<Turn> = {}): Turn {
   return {
@@ -53,36 +62,54 @@ function snapshot(overrides: Partial<Snapshot> = {}): Snapshot {
   };
 }
 
+function runningSnapshot(overrides: Partial<Snapshot> = {}): Snapshot {
+  return snapshot({
+    status: "running",
+    can_stop: true,
+    exit_code: undefined,
+    conversation: conversation({
+      status: "running",
+      turns: [turn({ status: "running", replies: ["Working."], live_status: "running_command" })],
+    }),
+    ...overrides,
+  });
+}
+
+interface Call {
+  name: string;
+  args: Record<string, unknown> | undefined;
+}
+
 interface Harness {
   view: ReturnType<typeof render>;
   command: ReturnType<typeof vi.fn>;
   commands: Commands;
-  calls: Array<{ name: string; args: Record<string, unknown> | undefined }>;
+  calls: Call[];
   onClose: ReturnType<typeof vi.fn>;
   onBack: ReturnType<typeof vi.fn>;
   onChanged: ReturnType<typeof vi.fn>;
+}
+
+function makeCommands(
+  answer: (name: string, args?: Record<string, unknown>) => unknown | Promise<unknown>,
+) {
+  const calls: Call[] = [];
+  const command = vi.fn(async (name: string, args?: Record<string, unknown>) => {
+    calls.push({ name, args });
+    return (await answer(name, args)) as never;
+  });
+  const commands = { command } as unknown as Commands;
+  return { calls, command, commands };
 }
 
 function setup(
   answer: (name: string, args?: Record<string, unknown>) => unknown | Promise<unknown>,
   props: Partial<Parameters<typeof CodingConversationView>[0]> = {},
 ): Harness {
-  const calls: Harness["calls"] = [];
-  const command = vi.fn(async (name: string, args?: Record<string, unknown>) => {
-    calls.push({ name, args });
-    return (await answer(name, args)) as never;
-  });
-  const commands = { command } as unknown as Commands;
+  const { calls, command, commands } = makeCommands(answer);
   const onClose = vi.fn();
   const onBack = vi.fn();
   const onChanged = vi.fn();
-  const onKeyDown = (event: KeyboardEvent) => {
-    const press = shortcutFor(event);
-    if (press?.id !== "escape" || event.defaultPrevented) return;
-    if (closeShortcutLayer()) event.preventDefault();
-  };
-  keyListeners.add(onKeyDown);
-  document.addEventListener("keydown", onKeyDown);
   const view = render(() => (
     <CodingConversationView
       computer="p1"
@@ -97,7 +124,45 @@ function setup(
   return { view, command, commands, calls, onClose, onBack, onChanged };
 }
 
-const keyListeners = new Set<(event: KeyboardEvent) => void>();
+interface TargetProps {
+  computer: string;
+  sessionId: string;
+  positionKey?: string;
+}
+
+function setupReactive(
+  answer: (name: string, args?: Record<string, unknown>) => unknown | Promise<unknown>,
+  initial: TargetProps,
+  extra: Partial<Parameters<typeof CodingConversationView>[0]> = {},
+) {
+  const { calls, command, commands } = makeCommands(answer);
+  const onClose = vi.fn();
+  const onBack = vi.fn();
+  const onChanged = vi.fn();
+  const [target, setTarget] = createSignal(initial);
+  const view = render(() => (
+    <CodingConversationView
+      computer={target().computer}
+      sessionId={target().sessionId}
+      positionKey={target().positionKey}
+      commands={commands}
+      onClose={onClose}
+      onBack={onBack}
+      onChanged={onChanged}
+      {...extra}
+    />
+  ));
+  return { view, command, commands, calls, onClose, onBack, onChanged, setTarget };
+}
+
+const clipboardDescriptor = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+
+function setClipboard(writeText: ReturnType<typeof vi.fn>) {
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: { writeText },
+  });
+}
 
 function element<T extends Element>(root: ParentNode, selector: string): T {
   const found = root.querySelector<T>(selector);
@@ -105,7 +170,7 @@ function element<T extends Element>(root: ParentNode, selector: string): T {
   return found;
 }
 
-function inspectCalls(calls: Harness["calls"]) {
+function inspectCalls(calls: Call[]) {
   return calls.filter((call) => call.name === "process_session_inspect");
 }
 
@@ -118,39 +183,78 @@ function pressEscape(): void {
   document.activeElement?.dispatchEvent(event) ?? document.dispatchEvent(event);
 }
 
-beforeEach(() => setLocale("en-US"));
+async function openInfo(): Promise<HTMLElement> {
+  fireEvent.click(element<HTMLButtonElement>(document.body, ".coding-conv__more"));
+  return waitFor(() => element<HTMLElement>(document.body, ".coding-conv__info"));
+}
 
-afterEach(() => {
+function infoRowValue(info: HTMLElement, label: string): string | null {
+  for (const row of Array.from(info.querySelectorAll<HTMLElement>(".coding-conv__info-row"))) {
+    if (row.querySelector(".coding-conv__info-label")?.textContent === label) {
+      return row.querySelector(".coding-conv__info-value")?.textContent ?? "";
+    }
+  }
+  return null;
+}
+
+async function armStop(): Promise<HTMLElement> {
+  const info = await openInfo();
+  fireEvent.click(element<HTMLButtonElement>(info, ".coding-conv__info-stop"));
+  return waitFor(() => element<HTMLElement>(document.body, ".coding-conv__stop-confirm"));
+}
+
+function stopButtons(confirm: HTMLElement): {
+  cancel: HTMLButtonElement;
+  confirm: HTMLButtonElement;
+} {
+  const buttons = Array.from(
+    confirm.querySelectorAll<HTMLButtonElement>(".coding-conv__stop-actions .btn"),
+  );
+  const cancel = buttons[0];
+  const confirmButton = buttons[1];
+  if (!cancel || !confirmButton) throw new Error("no stop confirmation buttons");
+  return { cancel, confirm: confirmButton };
+}
+
+async function drainHistory() {
+  for (let turn = 0; turn < 3; turn += 1) {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+  history.replaceState(null, "", "/");
+}
+
+let keydownListener: ((event: KeyboardEvent) => void) | undefined;
+
+beforeEach(() => {
+  setLocale("en-US");
+  keydownListener = (event) => {
+    const press = shortcutFor(event);
+    if (press?.id !== "escape" || event.defaultPrevented) return;
+    if (closeShortcutLayer()) event.preventDefault();
+  };
+  document.addEventListener("keydown", keydownListener);
+});
+
+afterEach(async () => {
   cleanup();
+  if (keydownListener) document.removeEventListener("keydown", keydownListener);
+  keydownListener = undefined;
   forgetShortcutLayers();
-  for (const listener of keyListeners) document.removeEventListener("keydown", listener);
-  keyListeners.clear();
+  if (clipboardDescriptor) {
+    Object.defineProperty(navigator, "clipboard", clipboardDescriptor);
+  } else {
+    Reflect.deleteProperty(navigator, "clipboard");
+  }
   vi.restoreAllMocks();
   vi.useRealTimers();
+  await drainHistory();
   setLocale("en-US");
 });
 
-describe("CodingConversationView", () => {
-  it("shows the scrubbed conversation directory over the recorded command one", async () => {
-    const h = setup(() =>
-      snapshot({
-        cwd: "/elsewhere/recorded",
-        conversation: conversation({ cwd: "/workspace/neha/scrubbed" }),
-      }),
-    );
-    await waitFor(() =>
-      expect(h.view.baseElement.querySelector(".coding-conv__meta")).toBeTruthy(),
-    );
-    const meta = element(h.view.baseElement, ".coding-conv__meta");
-    expect(meta.textContent).toContain("…/neha/scrubbed");
-    expect(meta.textContent).not.toContain("elsewhere");
-  });
-
-  it("reads the conversation, names the tool, and renders the prompt and Markdown reply", async () => {
+describe("CodingConversationView header", () => {
+  it("reads the conversation and renders the safe header, prompt, and Markdown reply", async () => {
     const h = setup(() => snapshot());
-    await waitFor(() =>
-      expect(h.view.baseElement.querySelector(".coding-conv__prompt")).toBeTruthy(),
-    );
+    await waitFor(() => expect(document.body.querySelector(".coding-conv__prompt")).toBeTruthy());
 
     expect(inspectCalls(h.calls)).toEqual([
       {
@@ -158,27 +262,130 @@ describe("CodingConversationView", () => {
         args: { computer: "p1", session_id: "session-1", view: "conversation" },
       },
     ]);
-    expect(element(h.view.baseElement, ".coding-conv__title").textContent).toBe(
-      "Fix the image preview",
-    );
-    expect(element(h.view.baseElement, ".coding-conv__tool").textContent).toBe("dsh");
-    const meta = element(h.view.baseElement, ".coding-conv__meta");
-    expect(meta.textContent).toContain("Completed");
-    expect(meta.textContent).toContain("…/neha/ui");
-    expect(meta.textContent).toContain("session-abc");
-    expect(element(h.view.baseElement, ".coding-conv__prompt").textContent).toBe(
+    expect(element(document.body, ".coding-conv__title").textContent).toBe("Fix the image preview");
+    expect(element(document.body, ".coding-conv__subtitle").textContent).toBe("dsh · Read-only");
+    expect(document.body.querySelector(".coding-conv__meta")).toBeNull();
+    expect(element(document.body, ".coding-conv__prompt").textContent).toBe(
       "Fix the broken image preview after a paste.",
     );
-    // The agent's reply is Markdown: its inline code is a rendered code span.
-    expect(
-      element(h.view.baseElement, ".coding-conv__reply-markdown .md-inline-code").textContent,
-    ).toBe("blob:");
-    expect(h.view.baseElement.textContent).toContain("Bot ·");
-    expect(h.view.baseElement.textContent).toContain("dsh ·");
-    // A read-only view states its one rule at the foot.
-    expect(element(h.view.baseElement, ".coding-conv__foot-text").textContent).toContain(
-      "Read-only view.",
+    expect(element(document.body, ".coding-conv__reply-markdown .md-inline-code").textContent).toBe(
+      "blob:",
     );
+    expect(document.body.textContent).toContain("Bot ·");
+    expect(document.body.textContent).toContain("dsh ·");
+    // No persistent copy or stop actions remain in the header.
+    expect(document.body.querySelector(".coding-conv__copy")).toBeNull();
+    expect(document.body.querySelector(".coding-conv__stop")).toBeNull();
+    const more = element<HTMLButtonElement>(document.body, ".coding-conv__more");
+    expect(more.getAttribute("aria-label")).toBe("Conversation info and actions");
+    expect(more.getAttribute("aria-haspopup")).toBe("dialog");
+    // The read-only note is no longer a permanent footer.
+    expect(document.body.querySelector(".coding-conv__foot")).toBeNull();
+    expect(document.body.querySelector(".coding-conv__foot-text")).toBeNull();
+    // A neutral ending line announces only that the conversation ended.
+    expect(element(document.body, ".coding-conv__ended").textContent).toBe("Ended");
+    expect(document.body.querySelector(".coding-conv__live")).toBeNull();
+  });
+
+  it("never uses the command line, path, or session id as the title", async () => {
+    setup(() =>
+      snapshot({
+        session_id: "session-1",
+        label: undefined,
+        command: "dsh --profile headless --session-id session-1",
+        cwd: "/workspace/neha/ui",
+        conversation: conversation({ agent_session_id: "session-abc" }),
+      }),
+    );
+    await waitFor(() => expect(document.body.querySelector(".coding-conv__prompt")).toBeTruthy());
+    expect(element(document.body, ".coding-conv__title").textContent).toBe("Coding chat");
+    expect(document.body.textContent).not.toContain("dsh --profile headless");
+
+    cleanup();
+    setup(
+      () =>
+        snapshot({
+          label: undefined,
+          command: "dsh --profile headless --session-id session-1",
+        }),
+      {
+        seed: {
+          session_id: "session-1",
+          computer: "p1",
+          bot: "b1",
+          status: "running",
+          pty: true,
+          can_inspect: true,
+          can_stop: true,
+          label: "Seed work",
+          command: "dsh --profile headless",
+        },
+      },
+    );
+    await waitFor(() => expect(document.body.querySelector(".coding-conv__prompt")).toBeTruthy());
+    expect(element(document.body, ".coding-conv__title").textContent).toBe("Seed work");
+
+    cleanup();
+    setup(
+      () =>
+        snapshot({
+          label: undefined,
+          command: "dsh --profile headless --session-id session-1",
+        }),
+      {
+        seed: {
+          session_id: "session-1",
+          computer: "p1",
+          bot: "b1",
+          status: "running",
+          pty: true,
+          can_inspect: true,
+          can_stop: true,
+          command: "dsh --profile headless",
+        },
+      },
+    );
+    await waitFor(() => expect(document.body.querySelector(".coding-conv__prompt")).toBeTruthy());
+    expect(element(document.body, ".coding-conv__title").textContent).toBe("Coding chat");
+  });
+
+  it("prefers the resolved title prop over the snapshot label", async () => {
+    setup(() => snapshot(), { title: "Resolved work" });
+    await waitFor(() => expect(document.body.querySelector(".coding-conv__prompt")).toBeTruthy());
+    expect(element(document.body, ".coding-conv__title").textContent).toBe("Resolved work");
+  });
+
+  it("shows the Bot with the tool in the subline only when the Bot is known", async () => {
+    setup(() => snapshot(), { botName: "Neha Dev" });
+    await waitFor(() => expect(document.body.querySelector(".coding-conv__prompt")).toBeTruthy());
+    expect(element(document.body, ".coding-conv__subtitle").textContent).toBe(
+      "Neha Dev with dsh · Read-only",
+    );
+    cleanup();
+
+    setup(() =>
+      snapshot({ conversation: conversation({ tool: "codex", resume_cmd: "codex resume s" }) }),
+    );
+    await waitFor(() => expect(document.body.querySelector(".coding-conv__prompt")).toBeTruthy());
+    expect(element(document.body, ".coding-conv__subtitle").textContent).toBe("Codex · Read-only");
+  });
+
+  it("keeps the safe session handle out of the header and inside the info popover", async () => {
+    setup(() =>
+      snapshot({
+        cwd: "/elsewhere/recorded",
+        conversation: conversation({ cwd: "/workspace/neha/scrubbed" }),
+      }),
+    );
+    await waitFor(() => expect(document.body.querySelector(".coding-conv__prompt")).toBeTruthy());
+    const header = element(document.body, ".dialog__head");
+    expect(header.textContent).not.toContain("elsewhere");
+    expect(header.textContent).not.toContain("session-abc");
+    const info = await openInfo();
+    expect(element<HTMLElement>(info, ".coding-conv__copy").getAttribute("aria-label")).toBe(
+      "Copy session ID",
+    );
+    expect(element(document.body, ".coding-conv__info-code").textContent).toBe("session-abc");
   });
 
   it("folds a long instruction to twelve lines and expands it again", async () => {
@@ -213,35 +420,197 @@ describe("CodingConversationView", () => {
     expect(h.view.baseElement.querySelector(".coding-conv__fold")).toBeNull();
   });
 
-  it("shows a running status line the moment the turn ends, and stops polling", async () => {
+  it("marks a turn with no prompt as a quiet separator instead of an empty bubble", async () => {
+    const h = setup(() =>
+      snapshot({
+        conversation: conversation({
+          turns: [turn({ prompt: undefined, replies: ["Working on it."] })],
+        }),
+      }),
+    );
+    await waitFor(() =>
+      expect(h.view.baseElement.querySelector(".coding-conv__started")).toBeTruthy(),
+    );
+    const started = element(h.view.baseElement, ".coding-conv__started").textContent ?? "";
+    expect(started).toContain("Bot ·");
+    // The first turn names the task's label, never an empty bubble.
+    expect(started).toContain("Fix the image preview");
+    expect(h.view.baseElement.querySelector(".coding-conv__bubble")).toBeNull();
+  });
+
+  it("localizes the whole view in Chinese", async () => {
+    setLocale("zh-CN");
+    const h = setup(() =>
+      snapshot({
+        conversation: conversation({
+          status: "running",
+          turns: [turn({ status: "running", replies: [], live_status: "reading" })],
+        }),
+        status: "running",
+        can_stop: true,
+        exit_code: undefined,
+      }),
+    );
+    await waitFor(() =>
+      expect(element(h.view.baseElement, ".coding-conv__live-text").textContent).toBe(
+        "正在读取文件…",
+      ),
+    );
+    expect(element(h.view.baseElement, ".coding-conv__subtitle").textContent).toContain("只读");
+    expect(h.view.baseElement.textContent).toContain("进行中");
+    expect(document.body.querySelector(".coding-conv__foot-text")).toBeNull();
+    const info = await openInfo();
+    expect(element(info, ".coding-conv__info-title").textContent).toBe("对话信息");
+  });
+});
+
+describe("CodingConversationView neutral ending", () => {
+  it("renders completed, failed, and stopped endings with the same neutral status", async () => {
+    for (const status of ["completed", "failed", "stopped"] as const) {
+      cleanup();
+      const h = setup(() =>
+        snapshot({
+          conversation: conversation({
+            status,
+            turns: [
+              turn({
+                status,
+                replies: ["The real reply stays."],
+                error: "The change was refused.",
+                exit_code: status === "failed" ? 2 : 0,
+              }),
+            ],
+          }),
+        }),
+      );
+      await waitFor(() => expect(document.body.querySelector(".coding-conv__prompt")).toBeTruthy());
+      expect(element(document.body, ".coding-conv__ended").textContent).toBe("Ended");
+      expect(document.body.querySelector(".coding-conv__turn-error")).toBeNull();
+      expect(document.body.querySelector('[role="alert"]')).toBeNull();
+      expect(document.body.querySelector(".run-status-mark--failed")).toBeNull();
+      expect(document.body.querySelector(".run-status-mark--cancelled")).toBeNull();
+      expect(document.body.querySelector(".run-status-mark--succeeded")).toBeNull();
+      expect(document.body.querySelector(".coding-conv__live")).toBeNull();
+      expect(document.body.textContent).toContain("The real reply stays.");
+      expect(document.body.textContent).not.toContain("The change was refused.");
+      expect(document.body.textContent).not.toContain("Failed");
+      expect(document.body.textContent).not.toContain("Stopped");
+      expect(document.body.textContent).not.toContain("Completed");
+      expect(h.onClose).not.toHaveBeenCalled();
+      // The neutral status region only names the ending.
+      expect(element(document.body, ".sr-only[role='status']").textContent).toBe("Ended");
+    }
+  });
+
+  it("shows an ended duration only from trusted turn times", async () => {
+    setup(() =>
+      snapshot({
+        conversation: conversation({
+          turns: [turn({ started_at: AT, ended_at: NINE_MINUTES_LATER })],
+        }),
+      }),
+    );
+    await waitFor(() => expect(document.body.querySelector(".coding-conv__ended")).toBeTruthy());
+    expect(element(document.body, ".coding-conv__ended").textContent).toBe("Ended · 9m 0s");
+    cleanup();
+
+    setup(() =>
+      snapshot({
+        conversation: conversation({
+          turns: [turn({ started_at: AT, ended_at: "2026-05-01T08:55:00.000Z" })],
+        }),
+      }),
+    );
+    await waitFor(() => expect(document.body.querySelector(".coding-conv__ended")).toBeTruthy());
+    expect(element(document.body, ".coding-conv__ended").textContent).toBe("Ended");
+    cleanup();
+
+    setup(() =>
+      snapshot({
+        conversation: conversation({ turns: [turn({ started_at: AT, ended_at: undefined })] }),
+      }),
+    );
+    await waitFor(() => expect(document.body.querySelector(".coding-conv__ended")).toBeTruthy());
+    expect(element(document.body, ".coding-conv__ended").textContent).toBe("Ended");
+  });
+
+  it("measures the duration of the target turn, or the last turn when it is absent", async () => {
+    setup(
+      () =>
+        snapshot({
+          session_id: "session-2",
+          conversation: conversation({
+            turns: [
+              turn({
+                process_session_id: "session-2",
+                started_at: AT,
+                ended_at: FIVE_MINUTES_LATER,
+              }),
+              turn({
+                process_session_id: "session-3",
+                started_at: "2026-05-01T09:10:00.000Z",
+                ended_at: "2026-05-01T09:30:00.000Z",
+              }),
+            ],
+          }),
+        }),
+      { sessionId: "session-2" },
+    );
+    await waitFor(() => expect(document.body.querySelector(".coding-conv__ended")).toBeTruthy());
+    expect(element(document.body, ".coding-conv__ended").textContent).toBe("Ended · 5m 0s");
+    cleanup();
+
+    setup(
+      () =>
+        snapshot({
+          session_id: "session-missing",
+          conversation: conversation({
+            turns: [
+              turn({
+                process_session_id: "session-2",
+                started_at: AT,
+                ended_at: FIVE_MINUTES_LATER,
+              }),
+              turn({
+                process_session_id: "session-3",
+                started_at: "2026-05-01T09:10:00.000Z",
+                ended_at: "2026-05-01T09:30:00.000Z",
+              }),
+            ],
+          }),
+        }),
+      { sessionId: "session-missing" },
+    );
+    await waitFor(() => expect(document.body.querySelector(".coding-conv__ended")).toBeTruthy());
+    expect(element(document.body, ".coding-conv__ended").textContent).toBe("Ended · 20m 0s");
+  });
+
+  it("renders one activity line at the end while running, then a neutral ending line", async () => {
     vi.useFakeTimers();
-    let current = snapshot({
-      status: "running",
-      can_stop: true,
-      exit_code: undefined,
+    let current = runningSnapshot({
       conversation: conversation({
         status: "running",
         turns: [
           turn({
+            process_session_id: "session-1",
+            status: "completed",
+            replies: ["Earlier reply."],
+          }),
+          turn({
+            process_session_id: "session-2",
             status: "running",
             replies: [],
-            live_status: "running_command",
+            live_status: "editing",
           }),
         ],
       }),
     });
-    let release: (() => void) | undefined;
-    const command = vi.fn(async (name: string) => {
-      if (name !== "process_session_inspect") throw new Error(`unexpected ${name}`);
-      if (release !== undefined) {
-        await new Promise<void>((resolve) => {
-          release = resolve;
-        });
-        release = undefined;
-      }
-      return current;
+    const question = snapshot({
+      session_id: "session-1",
+      conversation: conversation({ turns: [turn()] }),
     });
-    const commands = { command } as unknown as Commands;
+    void question;
+    const { calls, command, commands } = makeCommands(() => current);
     const view = render(() => (
       <CodingConversationView
         computer="p1"
@@ -252,11 +621,14 @@ describe("CodingConversationView", () => {
     ));
     try {
       await vi.advanceTimersByTimeAsync(0);
+      expect(view.baseElement.querySelectorAll(".coding-conv__live")).toHaveLength(1);
+      expect(element(view.baseElement, ".coding-conv__live").getAttribute("role")).toBe("status");
       expect(element(view.baseElement, ".coding-conv__live-text").textContent).toBe(
-        "Running a command…",
+        "Editing files…",
       );
+      expect(document.body.querySelector(".coding-conv__ended")).toBeNull();
+      expect(inspectCalls(calls)).toHaveLength(1);
 
-      // The agent finishes between polls: the next beat reports a terminal turn.
       current = snapshot({
         conversation: conversation({
           status: "completed",
@@ -264,13 +636,14 @@ describe("CodingConversationView", () => {
         }),
       });
       await vi.advanceTimersByTimeAsync(2_500);
-      expect(view.baseElement.querySelector(".coding-conv__live")).toBeNull();
-      expect(view.baseElement.textContent).toContain("Done.");
+      expect(document.body.querySelector(".coding-conv__live")).toBeNull();
+      expect(element(document.body, ".coding-conv__ended").textContent).toBe("Ended");
+      expect(document.body.textContent).toContain("Done.");
 
-      // A finished process no longer asks the Space anything.
-      const calls = command.mock.calls.length;
+      // A finished process no longer asks the Space anything on a timer.
+      const reads = command.mock.calls.length;
       await vi.advanceTimersByTimeAsync(10_000);
-      expect(command).toHaveBeenCalledTimes(calls);
+      expect(command).toHaveBeenCalledTimes(reads);
     } finally {
       view.unmount();
       vi.useRealTimers();
@@ -281,19 +654,13 @@ describe("CodingConversationView", () => {
     vi.useFakeTimers();
     let slow = false;
     let release: (() => void) | undefined;
-    const polling = snapshot({
-      status: "running",
-      can_stop: true,
-      exit_code: undefined,
+    const polling = runningSnapshot({
       conversation: conversation({
         status: "running",
         turns: [turn({ status: "running", replies: ["Working."] })],
       }),
     });
-    const delivered = snapshot({
-      status: "running",
-      can_stop: true,
-      exit_code: undefined,
+    const delivered = runningSnapshot({
       conversation: conversation({
         status: "running",
         turns: [turn({ status: "running", replies: ["Slow answer."] })],
@@ -343,18 +710,27 @@ describe("CodingConversationView", () => {
     }
   });
 
-  it("keeps the rendered conversation when a running refresh fails, and retries inline", async () => {
-    let fail = false;
-    const command = vi.fn(async (name: string) => {
-      if (name !== "process_session_inspect") throw new Error(`unexpected ${name}`);
-      if (fail) throw new ProtocolError("unavailable", "the computer is unreachable");
-      return snapshot({
+  it("waits quietly for the first reply instead of calling it empty", async () => {
+    const h = setup(() =>
+      snapshot({
         status: "running",
         can_stop: true,
-        conversation: conversation({ status: "running", turns: [turn({ status: "running" })] }),
-      });
-    });
-    const commands = { command } as unknown as Commands;
+        exit_code: undefined,
+        conversation: conversation({ status: "running", turns: [] }),
+      }),
+    );
+    await waitFor(() =>
+      expect(element(h.view.baseElement, ".coding-conv__live-text").textContent).toBe(
+        "Waiting for a reply…",
+      ),
+    );
+    expect(h.view.baseElement.querySelector(".coding-conv__quiet")).toBeNull();
+  });
+
+  it("revalidates on a wake after the conversation ended, without a poll timer", async () => {
+    vi.useFakeTimers();
+    let current = snapshot();
+    const { calls, commands } = makeCommands(() => current);
     const view = render(() => (
       <CodingConversationView
         computer="p1"
@@ -363,34 +739,127 @@ describe("CodingConversationView", () => {
         onClose={vi.fn()}
       />
     ));
-    await waitFor(() =>
-      expect(view.baseElement.querySelector(".coding-conv__prompt")).toBeTruthy(),
-    );
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(view.baseElement.textContent).toContain("The root cause was the missing");
+      expect(inspectCalls(calls)).toHaveLength(1);
 
-    fail = true;
-    // A live wake from the Space is the immediate refresh path.
-    await waitFor(() => expect(commands.onBackgroundProcessesChanged).toBeTruthy());
-    commands.onBackgroundProcessesChanged?.("p1");
-    await waitFor(() =>
-      expect(view.baseElement.querySelector(".coding-conv__refresh-error")).toBeTruthy(),
-    );
-    expect(view.baseElement.textContent).toContain("Could not refresh the latest progress.");
-    // The transcript the reader already had stays on screen.
-    expect(view.baseElement.querySelector(".coding-conv__prompt")).toBeTruthy();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(inspectCalls(calls)).toHaveLength(1);
 
-    fail = false;
-    fireEvent.click(
-      element<HTMLButtonElement>(view.baseElement, ".coding-conv__refresh-error .btn"),
+      // The end does not strand the view: a reconnect wake (empty Computer)
+      // revalidates it, while another Computer's wake is left alone.
+      current = snapshot({
+        conversation: conversation({
+          turns: [turn({ replies: ["A later reply."] })],
+        }),
+      });
+      waitFor(() => expect(commands.onBackgroundProcessesChanged).toBeTruthy());
+      await vi.advanceTimersByTimeAsync(0);
+      commands.onBackgroundProcessesChanged?.("p1");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(inspectCalls(calls)).toHaveLength(2);
+      expect(view.baseElement.textContent).toContain("A later reply.");
+
+      commands.onBackgroundProcessesChanged?.("");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(inspectCalls(calls)).toHaveLength(3);
+      commands.onBackgroundProcessesChanged?.("other");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(inspectCalls(calls)).toHaveLength(3);
+    } finally {
+      view.unmount();
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("CodingConversationView transcript states", () => {
+  it("shows the neutral no-text note only when there is no prompt, reply, or activity", async () => {
+    const cases = [
+      {
+        name: "no text at all",
+        snapshot: snapshot({
+          conversation: conversation({
+            turns: [turn({ prompt: undefined, replies: undefined })],
+          }),
+        }),
+        expectNote: true,
+        expectPrompt: false,
+        expectReply: false,
+      },
+      {
+        name: "prompt only",
+        snapshot: snapshot({
+          conversation: conversation({ turns: [turn({ prompt: "Only an input.", replies: [] })] }),
+        }),
+        expectNote: false,
+        expectPrompt: true,
+        expectReply: false,
+      },
+      {
+        name: "reply only",
+        snapshot: snapshot({
+          conversation: conversation({
+            turns: [turn({ prompt: undefined, replies: ["Only a reply."] })],
+          }),
+        }),
+        expectNote: false,
+        expectPrompt: false,
+        expectReply: true,
+      },
+    ] as const;
+    for (const sample of cases) {
+      cleanup();
+      setup(() => sample.snapshot);
+      await waitFor(() => expect(document.body.querySelector(".coding-conv__ended")).toBeTruthy());
+      const note = document.body.querySelector(".coding-conv__quiet");
+      if (sample.expectNote) {
+        expect(note?.textContent, sample.name).toBe("There is no conversation text to show.");
+      } else {
+        expect(note, sample.name).toBeNull();
+      }
+      expect(document.body.querySelector(".coding-conv__prompt") !== null, sample.name).toBe(
+        sample.expectPrompt,
+      );
+      expect(document.body.querySelector(".coding-conv__reply") !== null, sample.name).toBe(
+        sample.expectReply,
+      );
+    }
+  });
+
+  it("keeps the transcript and input when a running turn has no replies yet", async () => {
+    setup(() =>
+      snapshot({
+        status: "running",
+        can_stop: true,
+        exit_code: undefined,
+        conversation: conversation({
+          status: "running",
+          turns: [turn({ status: "running", replies: [] })],
+        }),
+      }),
     );
     await waitFor(() =>
-      expect(view.baseElement.querySelector(".coding-conv__refresh-error")).toBeNull(),
+      expect(document.body.querySelector(".coding-conv__live-text")?.textContent).toBe(
+        "Waiting for a reply…",
+      ),
     );
-    expect(view.baseElement.querySelector(".coding-conv__prompt")).toBeTruthy();
-    view.unmount();
+    expect(document.body.querySelector(".coding-conv__quiet")).toBeNull();
+    expect(document.body.querySelector(".coding-conv__prompt")).not.toBeNull();
+  });
+
+  it("says when earlier turns were trimmed", async () => {
+    setup(() => snapshot({ conversation: conversation({ truncated: true }) }));
+    await waitFor(() =>
+      expect(element(document.body, ".coding-conv__trimmed").textContent).toBe(
+        "Earlier messages were trimmed to keep the view compact.",
+      ),
+    );
   });
 
   it("renders two turns in order with a quiet timestamp between long gaps", async () => {
-    const h = setup(() =>
+    setup(() =>
       snapshot({
         conversation: conversation({
           turns: [
@@ -412,18 +881,16 @@ describe("CodingConversationView", () => {
         }),
       }),
     );
-    await waitFor(() =>
-      expect(h.view.baseElement.querySelector(".coding-conv__time-sep")).toBeTruthy(),
-    );
-    const turns = h.view.baseElement.querySelectorAll(".coding-conv__turn");
+    await waitFor(() => expect(document.body.querySelector(".coding-conv__time-sep")).toBeTruthy());
+    const turns = document.body.querySelectorAll(".coding-conv__turn");
     expect(turns).toHaveLength(2);
     expect(turns[0]?.textContent).toContain("First instruction");
     expect(turns[1]?.textContent).toContain("Second instruction");
-    expect(element(h.view.baseElement, ".coding-conv__time-sep").textContent).toBeTruthy();
+    expect(element(document.body, ".coding-conv__time-sep").textContent).toBeTruthy();
   });
 
   it("omits the timestamp between turns a few minutes apart", async () => {
-    const h = setup(() =>
+    setup(() =>
       snapshot({
         conversation: conversation({
           turns: [
@@ -442,20 +909,19 @@ describe("CodingConversationView", () => {
       }),
     );
     await waitFor(() =>
-      expect(h.view.baseElement.querySelectorAll(".coding-conv__turn")).toHaveLength(2),
+      expect(document.body.querySelectorAll(".coding-conv__turn")).toHaveLength(2),
     );
-    expect(h.view.baseElement.querySelector(".coding-conv__time-sep")).toBeNull();
+    expect(document.body.querySelector(".coding-conv__time-sep")).toBeNull();
   });
 
   it("shows the loading state before the first answer", async () => {
     let resolve: (() => void) | undefined;
-    const command = vi.fn(async () => {
+    const { commands } = makeCommands(async () => {
       await new Promise<void>((done) => {
         resolve = done;
       });
       return snapshot();
     });
-    const commands = { command } as unknown as Commands;
     const view = render(() => (
       <CodingConversationView
         computer="p1"
@@ -464,175 +930,136 @@ describe("CodingConversationView", () => {
         onClose={vi.fn()}
       />
     ));
-    await waitFor(() => expect(view.baseElement.querySelector(".loading-state")).toBeTruthy());
-    expect(view.baseElement.textContent).toContain("Loading…");
+    await waitFor(() => expect(document.body.querySelector(".loading-state")).toBeTruthy());
+    expect(document.body.textContent).toContain("Loading…");
     resolve?.();
-    await waitFor(() =>
-      expect(view.baseElement.querySelector(".coding-conv__prompt")).toBeTruthy(),
-    );
+    await waitFor(() => expect(document.body.querySelector(".coding-conv__prompt")).toBeTruthy());
     view.unmount();
   });
+});
 
-  it("explains a session with no structured conversation instead of an empty transcript", async () => {
-    const h = setup(() =>
-      snapshot({
-        conversation: conversation({
-          status: "completed",
-          turns: [turn({ replies: undefined })],
+describe("CodingConversationView info popover", () => {
+  it("shows verified facts and only the fields the host knows", async () => {
+    setup(
+      () =>
+        snapshot({
+          conversation: conversation({
+            turns: [turn({ started_at: AT, ended_at: NINE_MINUTES_LATER })],
+          }),
         }),
-      }),
+      { title: "Fix image preview", botName: "Neha Dev", computerName: "pluto" },
     );
-    await waitFor(() =>
-      expect(element(h.view.baseElement, ".coding-conv__quiet").textContent).toContain(
-        "No structured conversation was recorded",
-      ),
-    );
-    expect(h.view.baseElement.querySelector(".coding-conv__bubble")).toBeNull();
-    // The resume command stays available from the header.
-    expect(h.view.baseElement.querySelector(".coding-conv__copy")).not.toBeNull();
+    await waitFor(() => expect(document.body.querySelector(".coding-conv__prompt")).toBeTruthy());
+    const info = await openInfo();
+    await waitFor(() => expect(document.activeElement).toBe(info));
+    expect(info.getAttribute("role")).toBe("dialog");
+    expect(info.getAttribute("aria-label")).toBe("Conversation info");
+    expect(element(info, ".coding-conv__info-title").textContent).toBe("Conversation info");
+    expect(infoRowValue(info, "Work")).toBe("Fix image preview");
+    expect(infoRowValue(info, "Bot")).toBe("Neha Dev");
+    expect(infoRowValue(info, "Coding tool")).toBe("dsh");
+    expect(infoRowValue(info, "Computer")).toBe("pluto");
+    expect(infoRowValue(info, "Started")).toBe(dateTimeLabel(AT));
+    expect(infoRowValue(info, "Status")).toBe("Ended");
+    expect(infoRowValue(info, "Ended")).toBe(dateTimeLabel(NINE_MINUTES_LATER));
+    expect(infoRowValue(info, "End reason")).toBeNull();
+    cleanup();
+
+    setup(() => snapshot(), { title: "Bare work" });
+    await waitFor(() => expect(document.body.querySelector(".coding-conv__prompt")).toBeTruthy());
+    const bare = await openInfo();
+    expect(infoRowValue(bare, "Bot")).toBeNull();
+    expect(infoRowValue(bare, "Computer")).toBeNull();
+    expect(infoRowValue(bare, "Ended")).toBeNull();
+    expect(infoRowValue(bare, "End reason")).toBeNull();
   });
 
-  it("offers a retry when the computer is unreachable", async () => {
-    let attempts = 0;
-    const h = setup(() => {
-      attempts += 1;
-      if (attempts === 1) throw new ProtocolError("unavailable", "offline");
-      return snapshot();
-    });
-    await waitFor(() =>
-      expect(element(h.view.baseElement, ".coding-conv__error").textContent).toBe(
-        "The computer running this process is currently unreachable.",
-      ),
-    );
-    fireEvent.click(element<HTMLButtonElement>(h.view.baseElement, ".coding-conv__retry"));
-    await waitFor(() =>
-      expect(h.view.baseElement.querySelector(".coding-conv__prompt")).toBeTruthy(),
-    );
-  });
-
-  it("hides a conversation whose redaction rules cannot be verified", async () => {
-    const h = setup(() => {
-      throw new ProtocolError("redaction_unavailable", "redaction rules are unavailable");
-    });
-    await waitFor(() =>
-      expect(element(h.view.baseElement, ".coding-conv__quiet").textContent).toBe(
-        "Redaction rules for this process could not be verified, so its conversation is hidden.",
-      ),
-    );
-    expect(h.view.baseElement.querySelector(".coding-conv__retry")).toBeNull();
-  });
-
-  it("hides a conversation the reader may not inspect", async () => {
-    const h = setup(() => {
-      throw new ProtocolError("forbidden", "only the owner reads this");
-    });
-    await waitFor(() =>
-      expect(element(h.view.baseElement, ".coding-conv__quiet").textContent).toContain(
-        "Redaction rules for this process could not be verified",
-      ),
-    );
-    expect(h.view.baseElement.querySelector(".coding-conv__retry")).toBeNull();
-  });
-
-  it("explains an expired record without offering a retry", async () => {
-    const h = setup(() => {
-      throw new ProtocolError("not_found", "the record is gone");
-    });
-    await waitFor(() =>
-      expect(element(h.view.baseElement, ".coding-conv__quiet").textContent).toBe(
-        "This process has ended and its conversation record is no longer retained.",
-      ),
-    );
-    expect(h.view.baseElement.querySelector(".coding-conv__retry")).toBeNull();
-  });
-
-  it("says when earlier turns were trimmed", async () => {
-    const h = setup(() => snapshot({ conversation: conversation({ truncated: true }) }));
-    await waitFor(() =>
-      expect(element(h.view.baseElement, ".coding-conv__trimmed").textContent).toBe(
-        "Earlier messages were trimmed to keep the view compact.",
-      ),
-    );
-  });
-
-  it("names a failed turn's reason in the danger ground", async () => {
-    const h = setup(() =>
-      snapshot({
-        conversation: conversation({
+  it("reveals verifiable end reasons only in the info popover", async () => {
+    const cases = [
+      {
+        name: "manual stop",
+        turn: turn({ status: "stopped", replies: ["Stopped mid-way."] }),
+        reason: "Stopped manually",
+        hidden: "Stopped manually",
+      },
+      {
+        name: "known mapped error",
+        turn: turn({
           status: "failed",
-          turns: [turn({ status: "failed", replies: [], error: "The change was refused." })],
+          replies: [],
+          error: "The run ended without a completion event",
         }),
-      }),
-    );
-    await waitFor(() =>
-      expect(element(h.view.baseElement, ".coding-conv__turn-error").textContent).toBe(
-        "The change was refused.",
-      ),
-    );
-  });
-
-  it("states a failed turn that carries only a non-zero exit code", async () => {
-    const h = setup(() =>
-      snapshot({
-        conversation: conversation({
+        reason: "The agent ended without reporting a completed turn.",
+        hidden: "The run ended without a completion event",
+      },
+      {
+        name: "failed with exit code and unknown error",
+        turn: turn({
           status: "failed",
-          turns: [turn({ status: "failed", replies: [], exit_code: 2 })],
+          replies: [],
+          exit_code: 2,
+          error: "The change was refused.",
         }),
-      }),
-    );
-    await waitFor(() =>
-      expect(element(h.view.baseElement, ".coding-conv__turn-error").textContent).toBe(
-        "The process exited with code 2.",
-      ),
-    );
-    // The failure sentence is the explanation, not the quiet empty note.
-    expect(h.view.baseElement.querySelector(".coding-conv__quiet")).toBeNull();
+        reason: "The process exited with code 2.",
+        hidden: "The change was refused.",
+      },
+      {
+        name: "failed with no recorded reason",
+        turn: turn({ status: "failed", replies: [] }),
+        reason: null,
+        hidden: "The run failed",
+      },
+    ] as const;
+    for (const sample of cases) {
+      cleanup();
+      setup(() =>
+        snapshot({
+          conversation: conversation({
+            status: sample.turn.status,
+            turns: [sample.turn],
+          }),
+        }),
+      );
+      await waitFor(() => expect(document.body.querySelector(".coding-conv__ended")).toBeTruthy());
+      expect(document.body.querySelector(".coding-conv__turn-error")).toBeNull();
+      expect(document.body.querySelector('[role="alert"]')).toBeNull();
+      expect(document.body.textContent).not.toContain(sample.hidden);
+      const info = await openInfo();
+      expect(infoRowValue(info, "End reason"), sample.name).toBe(sample.reason);
+      if (sample.reason === null) {
+        expect(info.textContent, sample.name).not.toContain(sample.hidden);
+      }
+    }
   });
 
-  it("keeps the quiet note for an ended turn with no failure and no exit code", async () => {
-    const h = setup(() =>
-      snapshot({
-        conversation: conversation({
-          status: "failed",
-          turns: [turn({ status: "failed", replies: [] })],
-        }),
-      }),
-    );
-    await waitFor(() =>
-      expect(element(h.view.baseElement, ".coding-conv__quiet").textContent).toContain(
-        "No structured conversation was recorded",
-      ),
-    );
-    expect(h.view.baseElement.querySelector(".coding-conv__turn-error")).toBeNull();
-  });
-
-  it("answers a known failure sentence in the reader's language", async () => {
-    setLocale("zh-CN");
-    const h = setup(() =>
+  it("omits an untrusted end time and end reason from the info popover", async () => {
+    setup(() =>
       snapshot({
         conversation: conversation({
           status: "failed",
           turns: [
             turn({
               status: "failed",
-              replies: [],
-              error: "The run ended without a completion event",
+              started_at: AT,
+              ended_at: "2026-05-01T08:55:00.000Z",
+              error: "An unknown raw sentence.",
             }),
           ],
         }),
       }),
     );
-    await waitFor(() =>
-      expect(element(h.view.baseElement, ".coding-conv__turn-error").textContent).toBe(
-        "没有收到完成事件就结束了。",
-      ),
-    );
-    // Every fixed sentence the parser writes is answered in the reader's copy
-    // too, so a Chinese reader never sees an English failure line.
-    for (const [raw, expected] of [
-      // Every literal is copied from `crates/neha/src/coding_conversation.rs`
-      // so a renamed producer shows up here instead of silently staying English.
-      ["The process exited with code 1", "进程以退出码 1 结束。"],
+    await waitFor(() => expect(document.body.querySelector(".coding-conv__ended")).toBeTruthy());
+    const info = await openInfo();
+    expect(infoRowValue(info, "Ended")).toBeNull();
+    expect(infoRowValue(info, "End reason")).toBeNull();
+    expect(info.textContent).not.toContain("An unknown raw sentence.");
+  });
+
+  it("maps every known failure sentence in the reader's language inside info", async () => {
+    setLocale("zh-CN");
+    const cases = [
+      ["The run ended without a completion event", "没有收到完成事件就结束了。"],
+      ["The agent was denied permission for an action", "该动作没有获得授权。"],
       ["The agent reported an error", "该代理报告了错误。"],
       ["The run reported an error", "该代理报告了错误。"],
       ["The run failed", "执行失败。"],
@@ -642,9 +1069,11 @@ describe("CodingConversationView", () => {
       ['The run ended with reason "cancelled"', "该代理因 cancelled 结束。"],
       ["The agent did not report a successful status", "该代理没有报告成功状态。"],
       ["The run ended without a reason", "该代理没有给出原因就结束了。"],
-    ] as const) {
+      ["The process exited with code 1", "进程以退出码 1 结束。"],
+    ] as const;
+    for (const [raw, expected] of cases) {
       cleanup();
-      const localized = setup(() =>
+      setup(() =>
         snapshot({
           conversation: conversation({
             status: "failed",
@@ -652,15 +1081,15 @@ describe("CodingConversationView", () => {
           }),
         }),
       );
-      await waitFor(() =>
-        expect(element(localized.view.baseElement, ".coding-conv__turn-error").textContent).toBe(
-          expected,
-        ),
-      );
+      await waitFor(() => expect(document.body.querySelector(".coding-conv__ended")).toBeTruthy());
+      const info = await openInfo();
+      expect(infoRowValue(info, "结束原因"), raw).toBe(expected);
+      expect(info.textContent, raw).not.toContain(raw);
     }
-    // A reason the view does not know keeps the parser's own wording.
+    // A reason the view does not know keeps the parser's own wording out of
+    // the surface entirely.
     cleanup();
-    const unknown = setup(() =>
+    setup(() =>
       snapshot({
         conversation: conversation({
           status: "failed",
@@ -668,102 +1097,144 @@ describe("CodingConversationView", () => {
         }),
       }),
     );
-    await waitFor(() =>
-      expect(element(unknown.view.baseElement, ".coding-conv__turn-error").textContent).toBe(
-        "The change was refused.",
-      ),
-    );
+    await waitFor(() => expect(document.body.querySelector(".coding-conv__ended")).toBeTruthy());
+    const unknown = await openInfo();
+    expect(infoRowValue(unknown, "结束原因")).toBeNull();
+    expect(unknown.textContent).not.toContain("The change was refused.");
   });
 
-  it("marks a turn with no prompt as a quiet separator instead of an empty bubble", async () => {
-    const h = setup(() =>
+  it("offers safe copy only from verified conversation values", async () => {
+    const writeText = vi.fn(async () => {});
+    setClipboard(writeText);
+    setup(() => snapshot());
+    await waitFor(() => expect(document.body.querySelector(".coding-conv__prompt")).toBeTruthy());
+    let info = await openInfo();
+    let copy = element<HTMLButtonElement>(info, ".coding-conv__copy");
+    expect(copy.getAttribute("aria-label")).toBe("Copy session ID");
+    expect(copy.getAttribute("title")).toBeNull();
+    expect(element(info, ".coding-conv__info-code").textContent).toBe("session-abc");
+    fireEvent.click(copy);
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith("session-abc"));
+    await waitFor(() => expect(copy.getAttribute("aria-label")).toBe("Copied"));
+    cleanup();
+
+    setClipboard(writeText);
+    setup(() =>
+      snapshot({
+        conversation: conversation({ tool: "pi", resume_cmd: "pi --session session-pi" }),
+      }),
+    );
+    await waitFor(() => expect(document.body.querySelector(".coding-conv__prompt")).toBeTruthy());
+    info = await openInfo();
+    copy = element<HTMLButtonElement>(info, ".coding-conv__copy");
+    expect(copy.getAttribute("aria-label")).toBe("Copy resume command");
+    expect(element(info, ".coding-conv__info-code").textContent).toBe("pi --session session-pi");
+    fireEvent.click(copy);
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith("pi --session session-pi"));
+    cleanup();
+
+    // A failed copy reads through the button's own label, never silently.
+    writeText.mockRejectedValueOnce(new Error("clipboard denied"));
+    setClipboard(writeText);
+    setup(() =>
       snapshot({
         conversation: conversation({
-          turns: [turn({ prompt: undefined, replies: ["Working on it."] })],
+          agent_session_id: undefined,
+          resume_cmd: undefined,
         }),
       }),
     );
-    await waitFor(() =>
-      expect(h.view.baseElement.querySelector(".coding-conv__started")).toBeTruthy(),
-    );
-    const started = element(h.view.baseElement, ".coding-conv__started").textContent ?? "";
-    expect(started).toContain("Bot ·");
-    // The first turn names the task's label, never an empty bubble.
-    expect(started).toContain("Fix the image preview");
-    expect(h.view.baseElement.querySelector(".coding-conv__bubble")).toBeNull();
+    await waitFor(() => expect(document.body.querySelector(".coding-conv__prompt")).toBeTruthy());
+    info = await openInfo();
+    expect(info.querySelector(".coding-conv__copy")).toBeNull();
+    cleanup();
+
+    setClipboard(writeText);
+    setup(() => snapshot());
+    await waitFor(() => expect(document.body.querySelector(".coding-conv__prompt")).toBeTruthy());
+    info = await openInfo();
+    copy = element<HTMLButtonElement>(info, ".coding-conv__copy");
+    writeText.mockRejectedValueOnce(new Error("clipboard denied"));
+    fireEvent.click(copy);
+    await waitFor(() => expect(copy.getAttribute("aria-label")).toBe("Copy failed"));
   });
 
-  it("localizes the whole view in Chinese", async () => {
-    setLocale("zh-CN");
-    const h = setup(() =>
-      snapshot({
-        conversation: conversation({
-          status: "running",
-          turns: [turn({ status: "running", replies: [], live_status: "reading" })],
-        }),
-      }),
+  it("shows the stop item only for a running, stoppable snapshot", async () => {
+    setup(() => runningSnapshot());
+    await waitFor(() => expect(document.body.querySelector(".coding-conv__prompt")).toBeTruthy());
+    let info = await openInfo();
+    expect(element<HTMLButtonElement>(info, ".coding-conv__info-stop").textContent).toBe(
+      "Stop this conversation",
     );
+    cleanup();
+
+    setup(() => runningSnapshot({ can_stop: false }));
+    await waitFor(() => expect(document.body.querySelector(".coding-conv__prompt")).toBeTruthy());
+    info = await openInfo();
+    expect(info.querySelector(".coding-conv__info-stop")).toBeNull();
+    cleanup();
+
+    setup(() => snapshot({ can_stop: true }));
+    await waitFor(() => expect(document.body.querySelector(".coding-conv__prompt")).toBeTruthy());
+    info = await openInfo();
+    expect(info.querySelector(".coding-conv__info-stop")).toBeNull();
+  });
+
+  it("closes info on Escape before the reader and returns focus to the trigger", async () => {
+    setup(() => snapshot());
+    await waitFor(() => expect(document.body.querySelector(".coding-conv__prompt")).toBeTruthy());
+    await openInfo();
+    pressEscape();
+    await waitFor(() => expect(document.body.querySelector(".coding-conv__info")).toBeNull());
+    expect(document.body.querySelector(".coding-conv")).not.toBeNull();
     await waitFor(() =>
-      expect(element(h.view.baseElement, ".coding-conv__live-text").textContent).toBe(
-        "正在读取文件…",
-      ),
+      expect(document.activeElement).toBe(element(document.body, ".coding-conv__more")),
     );
-    expect(element(h.view.baseElement, ".coding-conv__foot-text").textContent).toContain("只读");
-    expect(h.view.baseElement.textContent).toContain("运行中");
+    // The trigger toggles the popover as well.
+    const info = await openInfo();
+    expect(info).toBeTruthy();
+    fireEvent.click(element<HTMLButtonElement>(document.body, ".coding-conv__more"));
+    await waitFor(() => expect(document.body.querySelector(".coding-conv__info")).toBeNull());
   });
 });
 
 describe("CodingConversationView stop", () => {
-  function running() {
-    return snapshot({
-      status: "running",
-      can_stop: true,
-      exit_code: undefined,
-      conversation: conversation({
-        status: "running",
-        turns: [turn({ status: "running" })],
-      }),
-    });
-  }
-
-  it("arms the confirmation with focus on Cancel, and Escape only disarms", async () => {
-    const h = setup(() => running());
-    const stop = await waitFor(() =>
-      element<HTMLButtonElement>(h.view.baseElement, ".coding-conv__stop"),
+  it("arms a named confirmation with Cancel focused on the left, and Escape only disarms", async () => {
+    const h = setup(() => runningSnapshot());
+    await waitFor(() => expect(document.body.querySelector(".coding-conv__prompt")).toBeTruthy());
+    const confirm = await armStop();
+    expect(element(confirm, ".coding-conv__stop-question").textContent).toBe(
+      'Stop "Fix the image preview"?',
     );
-    fireEvent.click(stop);
-    const cancel = await waitFor(() =>
-      element<HTMLButtonElement>(h.view.baseElement, ".coding-conv__stop-actions .btn"),
-    );
+    const { cancel, confirm: submit } = stopButtons(confirm);
+    expect(cancel.textContent).toBe("Cancel");
+    expect(submit.textContent).toBe("Stop process");
     await waitFor(() => expect(document.activeElement).toBe(cancel));
+    expect(document.body.querySelector(".coding-conv__info")).toBeNull();
     expect(h.command).not.toHaveBeenCalledWith("process_session_stop", expect.anything());
 
     pressEscape();
     await waitFor(() =>
-      expect(h.view.baseElement.querySelector(".coding-conv__stop-confirm")).toBeNull(),
+      expect(document.body.querySelector(".coding-conv__stop-confirm")).toBeNull(),
     );
     // The dialog is still open: Escape unwound the confirmation, not the view.
-    expect(
-      h.view.baseElement.querySelector(".coding-conv__dialog, .dialog.coding-conv"),
-    ).not.toBeNull();
+    expect(document.body.querySelector(".coding-conv")).not.toBeNull();
     expect(h.onClose).not.toHaveBeenCalled();
     await waitFor(() =>
-      expect(document.activeElement).toBe(element(h.view.baseElement, ".coding-conv__stop")),
+      expect(document.activeElement).toBe(element(document.body, ".coding-conv__more")),
     );
   });
 
-  it("stops the process after confirmation and reads again", async () => {
+  it("stops exactly the confirmed process and waits for the authoritative read", async () => {
+    let current = runningSnapshot();
     const h = setup((name) => {
       if (name === "process_session_stop") return { session_id: "session-1", stopped: true };
-      return running();
+      return current;
     });
-    fireEvent.click(
-      await waitFor(() => element<HTMLButtonElement>(h.view.baseElement, ".coding-conv__stop")),
-    );
-    const confirm = await waitFor(() =>
-      element<HTMLButtonElement>(h.view.baseElement, ".coding-conv__stop-actions .btn--primary"),
-    );
-    fireEvent.click(confirm);
+    await waitFor(() => expect(document.body.querySelector(".coding-conv__prompt")).toBeTruthy());
+    await armStop();
+    const { confirm: submit } = stopButtons(element(document.body, ".coding-conv__stop-confirm"));
+    fireEvent.click(submit);
     await waitFor(() =>
       expect(h.command).toHaveBeenCalledWith("process_session_stop", {
         computer: "p1",
@@ -772,56 +1243,187 @@ describe("CodingConversationView stop", () => {
     );
     await waitFor(() => expect(h.onChanged).toHaveBeenCalled());
     await waitFor(() => expect(inspectCalls(h.calls).length).toBeGreaterThanOrEqual(2));
-  });
-
-  it("takes an armed Stop away when the process ends on its own", async () => {
-    let current = running();
-    const h = setup(() => current);
-    fireEvent.click(
-      await waitFor(() => element<HTMLButtonElement>(h.view.baseElement, ".coding-conv__stop")),
-    );
+    // The request is not treated as exit: the snapshot still reports running.
     await waitFor(() =>
-      expect(h.view.baseElement.querySelector(".coding-conv__stop-confirm")).not.toBeNull(),
+      expect(document.body.querySelector(".coding-conv__stop-confirm")).toBeNull(),
     );
+    expect(document.body.querySelector(".coding-conv__live")).not.toBeNull();
+    expect(document.body.querySelector(".coding-conv__ended")).toBeNull();
 
-    // The agent finished between refreshes: the header loses its Stop, so the
-    // confirmation that described it goes with it and no stop is ever sent.
+    // Only the next authoritative answer turns the view neutral.
     current = snapshot();
     await waitFor(() => expect(h.commands.onBackgroundProcessesChanged).toBeTruthy());
     h.commands.onBackgroundProcessesChanged?.("p1");
     await waitFor(() =>
-      expect(h.view.baseElement.querySelector(".coding-conv__stop-confirm")).toBeNull(),
+      expect(element(document.body, ".coding-conv__ended").textContent).toBe("Ended"),
     );
-    expect(h.view.baseElement.querySelector(".coding-conv__stop")).toBeNull();
-    expect(h.view.baseElement.querySelector(".coding-conv__stop-error")).toBeNull();
-    expect(element(h.view.baseElement, ".coding-conv__status-word").textContent).toContain(
-      "Completed",
+    expect(document.body.querySelector(".coding-conv__live")).toBeNull();
+    expect(h.command.mock.calls.filter(([name]) => name === "process_session_stop")).toHaveLength(
+      1,
+    );
+  });
+
+  it("does not send a stop when the snapshot no longer matches the target", async () => {
+    let current = runningSnapshot();
+    const h = setup(() => current);
+    await waitFor(() => expect(document.body.querySelector(".coding-conv__prompt")).toBeTruthy());
+    await armStop();
+    // A refresh delivers a row whose identity does not match the target this
+    // reader shows: the confirmation must not stop another process.
+    current = runningSnapshot({ session_id: "session-9", label: "Another process" });
+    h.commands.onBackgroundProcessesChanged?.("p1");
+    await waitFor(() =>
+      expect(element(document.body, ".coding-conv__title").textContent).toBe("Another process"),
+    );
+    expect(document.body.querySelector(".coding-conv__stop-confirm")).not.toBeNull();
+    const { confirm: submit } = stopButtons(element(document.body, ".coding-conv__stop-confirm"));
+    fireEvent.click(submit);
+    await waitFor(() =>
+      expect(document.body.querySelector(".coding-conv__stop-confirm")).toBeNull(),
     );
     expect(h.command).not.toHaveBeenCalledWith("process_session_stop", expect.anything());
   });
 
-  it("keeps a failed stop retryable and states it as an alert", async () => {
+  it("takes an armed stop away when the process ends on its own", async () => {
+    let current = runningSnapshot();
+    const h = setup(() => current);
+    await waitFor(() => expect(document.body.querySelector(".coding-conv__prompt")).toBeTruthy());
+    await armStop();
+    current = snapshot();
+    h.commands.onBackgroundProcessesChanged?.("p1");
+    await waitFor(() =>
+      expect(document.body.querySelector(".coding-conv__stop-confirm")).toBeNull(),
+    );
+    expect(document.body.querySelector(".coding-conv__stop-error")).toBeNull();
+    expect(element(document.body, ".coding-conv__ended").textContent).toBe("Ended");
+    expect(h.command).not.toHaveBeenCalledWith("process_session_stop", expect.anything());
+  });
+
+  it("keeps a failed stop retryable and states the operation error as an alert", async () => {
     const h = setup((name) => {
       if (name === "process_session_stop") throw new ProtocolError("unavailable", "offline");
-      return running();
+      return runningSnapshot();
     });
-    fireEvent.click(
-      await waitFor(() => element<HTMLButtonElement>(h.view.baseElement, ".coding-conv__stop")),
-    );
-    const confirm = await waitFor(() =>
-      element<HTMLButtonElement>(h.view.baseElement, ".coding-conv__stop-actions .btn--primary"),
-    );
-    fireEvent.click(confirm);
+    await waitFor(() => expect(document.body.querySelector(".coding-conv__prompt")).toBeTruthy());
+    await armStop();
+    const { confirm: submit } = stopButtons(element(document.body, ".coding-conv__stop-confirm"));
+    fireEvent.click(submit);
     await waitFor(() =>
-      expect(element(h.view.baseElement, ".coding-conv__stop-error").textContent).toBe(
+      expect(element(document.body, ".coding-conv__stop-error").textContent).toBe(
         "This process could not be stopped.",
       ),
     );
-    expect(h.view.baseElement.querySelector(".coding-conv__stop-confirm")).not.toBeNull();
+    expect(element(document.body, ".coding-conv__stop-error").getAttribute("role")).toBe("alert");
+    expect(document.body.querySelector(".coding-conv__stop-confirm")).not.toBeNull();
+    expect(document.body.querySelector(".coding-conv__ended")).toBeNull();
+    fireEvent.click(stopButtons(element(document.body, ".coding-conv__stop-confirm")).cancel);
+    await waitFor(() =>
+      expect(document.body.querySelector(".coding-conv__stop-confirm")).toBeNull(),
+    );
+    expect(document.body.querySelector(".coding-conv__stop-error")).toBeNull();
+    void h;
+  });
+
+  it("disarms before the host opens the switch directory", async () => {
+    const onSwitchConversation = vi.fn();
+    setup(() => runningSnapshot(), { onSwitchConversation });
+    await waitFor(() => expect(document.body.querySelector(".coding-conv__prompt")).toBeTruthy());
+    await armStop();
+    fireEvent.click(element<HTMLButtonElement>(document.body, ".coding-conv__switch"));
+    expect(onSwitchConversation).toHaveBeenCalledOnce();
+    await waitFor(() =>
+      expect(document.body.querySelector(".coding-conv__stop-confirm")).toBeNull(),
+    );
+  });
+
+  it("clears confirmation, stop errors, and info when the target changes", async () => {
+    const current = runningSnapshot();
+    const h = setupReactive(
+      (name, args) => {
+        if (name === "process_session_stop") throw new ProtocolError("unavailable", "offline");
+        if (args?.session_id === "session-1") return current;
+        return snapshot({
+          computer: "p2",
+          session_id: "session-2",
+          label: "Second work",
+          conversation: conversation({ turns: [turn({ process_session_id: "session-2" })] }),
+        });
+      },
+      { computer: "p1", sessionId: "session-1", positionKey: "conversation-a" },
+    );
+    await waitFor(() => expect(document.body.querySelector(".coding-conv__prompt")).toBeTruthy());
+    await armStop();
+    fireEvent.click(stopButtons(element(document.body, ".coding-conv__stop-confirm")).confirm);
+    await waitFor(() =>
+      expect(element(document.body, ".coding-conv__stop-error").textContent).toBe(
+        "This process could not be stopped.",
+      ),
+    );
+    await openInfo();
+    expect(document.body.querySelector(".coding-conv__info")).not.toBeNull();
+
+    h.setTarget({ computer: "p2", sessionId: "session-2", positionKey: "conversation-b" });
+    await waitFor(() =>
+      expect(element(document.body, ".coding-conv__title").textContent).toBe("Second work"),
+    );
+    expect(document.body.querySelector(".coding-conv__stop-confirm")).toBeNull();
+    expect(document.body.querySelector(".coding-conv__stop-error")).toBeNull();
+    expect(document.body.querySelector(".coding-conv__info")).toBeNull();
+    expect(document.body.querySelector(".coding-conv__prompt")).not.toBeNull();
   });
 });
 
-describe("CodingConversationView navigation", () => {
+describe("CodingConversationView footer and navigation", () => {
+  it("renders the footer only for hosts that pass exit callbacks", async () => {
+    setup(() => snapshot());
+    await waitFor(() => expect(document.body.querySelector(".coding-conv__prompt")).toBeTruthy());
+    expect(document.body.querySelector(".coding-conv__foot")).toBeNull();
+    cleanup();
+
+    const onSwitchConversation = vi.fn();
+    setup(() => snapshot(), { onSwitchConversation });
+    await waitFor(() => expect(document.body.querySelector(".coding-conv__prompt")).toBeTruthy());
+    const switchButton = element<HTMLButtonElement>(document.body, ".coding-conv__switch");
+    expect(switchButton.textContent).toBe("Switch conversation");
+    expect(switchButton.querySelector("use")?.getAttribute("href")).toBe("/sprite.svg#i-swap");
+    expect(document.body.querySelector(".coding-conv__return")).toBeNull();
+    fireEvent.click(switchButton);
+    expect(onSwitchConversation).toHaveBeenCalledOnce();
+    cleanup();
+
+    const onReturnToOrigin = vi.fn();
+    setup(() => snapshot(), { onReturnToOrigin, returnLabel: "Back to the group" });
+    await waitFor(() => expect(document.body.querySelector(".coding-conv__prompt")).toBeTruthy());
+    const returnButton = element<HTMLButtonElement>(document.body, ".coding-conv__return");
+    expect(returnButton.textContent).toBe("Back to the group");
+    expect(returnButton.querySelector("use")?.getAttribute("href")).toBe("/sprite.svg#i-source");
+    expect(document.body.querySelector(".coding-conv__switch")).toBeNull();
+    fireEvent.click(returnButton);
+    expect(onReturnToOrigin).toHaveBeenCalledOnce();
+    cleanup();
+
+    const onSwitchBoth = vi.fn();
+    const onReturnBoth = vi.fn();
+    setup(() => snapshot(), {
+      onSwitchConversation: onSwitchBoth,
+      onReturnToOrigin: onReturnBoth,
+    });
+    await waitFor(() => expect(document.body.querySelector(".coding-conv__prompt")).toBeTruthy());
+    expect(element(document.body, ".coding-conv__return").textContent).toBe("Back to message");
+    expect(element(document.body, ".coding-conv__switch").textContent).toBe("Switch conversation");
+  });
+
+  it("gives the entry control a coding glyph and plain words", () => {
+    const onClick = vi.fn();
+    const view = render(() => <ViewConversationButton onClick={onClick} />);
+    const button = element<HTMLButtonElement>(view.container, "button");
+    expect(button.textContent).toBe("Coding chat");
+    expect(button.querySelector("use")?.getAttribute("href")).toBe("/sprite.svg#i-coding");
+    fireEvent.click(button);
+    expect(onClick).toHaveBeenCalledOnce();
+    view.unmount();
+  });
+
   it("steps back to its parent on Back and on Escape, keeping the dialog it covers", async () => {
     const h = setup(() => snapshot(), { hasParent: true });
     const back = await waitFor(() =>
@@ -833,6 +1435,40 @@ describe("CodingConversationView navigation", () => {
     pressEscape();
     await waitFor(() => expect(h.onBack).toHaveBeenCalledTimes(2));
     expect(h.onClose).not.toHaveBeenCalled();
+  });
+
+  it("unwinds Escape in LIFO order: info, then the stop confirmation, then the reader", async () => {
+    const h = setup(() => runningSnapshot(), { hasParent: true });
+    await waitFor(() => expect(document.body.querySelector(".coding-conv__prompt")).toBeTruthy());
+
+    await openInfo();
+    pressEscape();
+    await waitFor(() => expect(document.body.querySelector(".coding-conv__info")).toBeNull());
+    expect(document.body.querySelector(".coding-conv")).not.toBeNull();
+    expect(h.onBack).not.toHaveBeenCalled();
+
+    await armStop();
+    pressEscape();
+    await waitFor(() =>
+      expect(document.body.querySelector(".coding-conv__stop-confirm")).toBeNull(),
+    );
+    expect(document.body.querySelector(".coding-conv")).not.toBeNull();
+    expect(h.onBack).not.toHaveBeenCalled();
+
+    pressEscape();
+    await waitFor(() => expect(h.onBack).toHaveBeenCalledOnce());
+    expect(h.onClose).not.toHaveBeenCalled();
+  });
+
+  it("closes the root reader on Escape once inner layers are gone", async () => {
+    const h = setup(() => snapshot());
+    await waitFor(() => expect(document.body.querySelector(".coding-conv__prompt")).toBeTruthy());
+    await openInfo();
+    pressEscape();
+    await waitFor(() => expect(document.body.querySelector(".coding-conv__info")).toBeNull());
+    expect(h.onClose).not.toHaveBeenCalled();
+    pressEscape();
+    await waitFor(() => expect(h.onClose).toHaveBeenCalledOnce());
   });
 
   it("closes the whole surface from Close", async () => {
@@ -856,15 +1492,249 @@ describe("CodingConversationView navigation", () => {
     }
   });
 
-  it("gives the entry control a message glyph and plain words", () => {
-    const onClick = vi.fn();
-    const view = render(() => <ViewConversationButton onClick={onClick} />);
-    const button = element<HTMLButtonElement>(view.container, "button");
-    expect(button.textContent).toBe("View conversation");
-    expect(button.querySelector("use")?.getAttribute("href")).toBe("/sprite.svg#i-message");
-    fireEvent.click(button);
-    expect(onClick).toHaveBeenCalledOnce();
+  it("exits cleanly on Escape and Close without leaving an escape layer behind", async () => {
+    const onClose = vi.fn();
+    const view = render(() => {
+      const [open, setOpen] = createSignal(true);
+      return (
+        <Show when={open()}>
+          <CodingConversationView
+            computer="p1"
+            sessionId="session-1"
+            commands={makeCommands(() => snapshot()).commands}
+            onClose={() => {
+              setOpen(false);
+              onClose();
+            }}
+            hasParent
+            onBack={() => setOpen(false)}
+          />
+        </Show>
+      );
+    });
+    await waitFor(() => expect(document.body.querySelector(".coding-conv__prompt")).toBeTruthy());
+    pressEscape();
+    await waitFor(() => expect(document.body.querySelector(".coding-conv")).toBeNull());
+    await waitFor(() => expect(shortcutLayerCount()).toBe(0));
+
+    const second = render(() => {
+      const [open, setOpen] = createSignal(true);
+      return (
+        <Show when={open()}>
+          <CodingConversationView
+            computer="p1"
+            sessionId="session-1"
+            commands={makeCommands(() => snapshot()).commands}
+            onClose={() => {
+              setOpen(false);
+              onClose();
+            }}
+          />
+        </Show>
+      );
+    });
+    await waitFor(() => expect(document.body.querySelector(".coding-conv__prompt")).toBeTruthy());
+    fireEvent.click(element<HTMLButtonElement>(document.body, ".dialog__close"));
+    await waitFor(() => expect(document.body.querySelector(".coding-conv")).toBeNull());
+    await waitFor(() => expect(shortcutLayerCount()).toBe(0));
     view.unmount();
+    second.unmount();
+  });
+});
+
+describe("CodingConversationView reading position", () => {
+  function streaming(snapshotValue: Snapshot) {
+    const { commands } = makeCommands(() => snapshotValue);
+    const view = render(() => (
+      <CodingConversationView
+        computer="p1"
+        sessionId="session-1"
+        commands={commands}
+        onClose={vi.fn()}
+      />
+    ));
+    const stream = element<HTMLElement>(view.baseElement, ".coding-conv__stream");
+    let top = 0;
+    Object.defineProperty(stream, "scrollHeight", { configurable: true, value: 1_000 });
+    Object.defineProperty(stream, "clientHeight", { configurable: true, value: 400 });
+    Object.defineProperty(stream, "scrollTop", {
+      configurable: true,
+      get: () => top,
+      set: (value: number) => {
+        top = value;
+      },
+    });
+    return { view, stream, top: () => top };
+  }
+
+  it("opens a running conversation at its latest message", async () => {
+    const { view, top } = streaming(runningSnapshot());
+    await waitFor(() =>
+      expect(view.baseElement.querySelector(".coding-conv__prompt")).toBeTruthy(),
+    );
+    await waitFor(() => expect(top()).toBe(1_000));
+  });
+
+  it("opens an ended conversation at the top without a jump pill", async () => {
+    const { view, top } = streaming(snapshot());
+    await waitFor(() =>
+      expect(view.baseElement.querySelector(".coding-conv__prompt")).toBeTruthy(),
+    );
+    await waitFor(() => expect(document.body.querySelector(".coding-conv__ended")).toBeTruthy());
+    expect(top()).toBe(0);
+    expect(document.body.querySelector(".coding-conv__jump")).toBeNull();
+  });
+
+  it("yields the scrollbar to a reader who scrolls up, then returns them to the tail", async () => {
+    const { view, stream, top } = streaming(runningSnapshot());
+    await waitFor(() => expect(top()).toBe(1_000));
+    // The pill only appears once the reader leaves the bottom band.
+    expect(view.baseElement.querySelector(".coding-conv__jump")).toBeNull();
+
+    stream.scrollTop = 300;
+    fireEvent.scroll(stream);
+    const jump = await waitFor(() =>
+      element<HTMLButtonElement>(view.baseElement, ".coding-conv__jump"),
+    );
+    expect(jump.textContent).toBe("Jump to latest");
+
+    // jsdom has no smooth scrolling; the shared fallback still lands at the tail.
+    Reflect.set(stream, "scrollTo", undefined);
+    fireEvent.click(jump);
+    await waitFor(() => expect(top()).toBe(1_000));
+    await waitFor(() => expect(view.baseElement.querySelector(".coding-conv__jump")).toBeNull());
+  });
+
+  it("does not yank a reader who scrolled up when new content arrives", async () => {
+    let current = runningSnapshot({
+      conversation: conversation({
+        status: "running",
+        turns: [turn({ status: "running", replies: ["First."] })],
+      }),
+    });
+    const { commands } = makeCommands(() => current);
+    const view = render(() => (
+      <CodingConversationView
+        computer="p1"
+        sessionId="session-1"
+        commands={commands}
+        onClose={vi.fn()}
+      />
+    ));
+    const stream = element<HTMLElement>(view.baseElement, ".coding-conv__stream");
+    let top = 0;
+    Object.defineProperty(stream, "scrollHeight", { configurable: true, value: 1_000 });
+    Object.defineProperty(stream, "clientHeight", { configurable: true, value: 400 });
+    Object.defineProperty(stream, "scrollTop", {
+      configurable: true,
+      get: () => top,
+      set: (value: number) => {
+        top = value;
+      },
+    });
+    await waitFor(() => expect(top).toBe(1_000));
+    stream.scrollTop = 250;
+    fireEvent.scroll(stream);
+    await waitFor(() => expect(document.body.querySelector(".coding-conv__jump")).not.toBeNull());
+
+    current = runningSnapshot({
+      conversation: conversation({
+        status: "running",
+        turns: [turn({ status: "running", replies: ["First.", "Second."] })],
+      }),
+    });
+    await waitFor(() => expect(commands.onBackgroundProcessesChanged).toBeTruthy());
+    commands.onBackgroundProcessesChanged?.("p1");
+    await waitFor(() => expect(document.body.textContent).toContain("Second."));
+    expect(top).toBe(250);
+    expect(document.body.querySelector(".coding-conv__jump")).not.toBeNull();
+  });
+
+  it("restores the remembered visible turn and offset when switching back", async () => {
+    const tops: Record<string, number> = {
+      "a-1": 0,
+      "a-2": 200,
+      "a-3": 400,
+      "b-1": 0,
+      "b-2": 150,
+    };
+    const originalRect = HTMLElement.prototype.getBoundingClientRect;
+    HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
+      if (this.classList.contains("coding-conv__stream")) return domRect(0, 400, 600);
+      if (this.dataset.turn !== undefined) {
+        const streamElement = this.closest<HTMLElement>(".coding-conv__stream");
+        const scrollTop = streamElement?.scrollTop ?? 0;
+        const top = (tops[this.dataset.turn] ?? 0) - scrollTop;
+        return domRect(top, 100, 500);
+      }
+      return originalRect.call(this);
+    };
+    const snapshotA = runningSnapshot({
+      computer: "p1",
+      session_id: "session-a",
+      label: "Work A",
+      conversation: conversation({
+        status: "running",
+        turns: [
+          turn({ process_session_id: "a-1", prompt: "A1", replies: ["A1 reply"] }),
+          turn({ process_session_id: "a-2", prompt: "A2", replies: ["A2 reply"] }),
+          turn({ process_session_id: "a-3", prompt: "A3", replies: ["A3 reply"] }),
+        ],
+      }),
+    });
+    const snapshotB = snapshot({
+      computer: "p1",
+      session_id: "session-b",
+      label: "Work B",
+      conversation: conversation({
+        status: "completed",
+        turns: [
+          turn({ process_session_id: "b-1", prompt: "B1", replies: ["B1 reply"] }),
+          turn({ process_session_id: "b-2", prompt: "B2", replies: ["B2 reply"] }),
+        ],
+      }),
+    });
+    const currentA = snapshotA;
+    const h = setupReactive(
+      (_name, args) => (args?.session_id === "session-a" ? currentA : snapshotB),
+      { computer: "p1", sessionId: "session-a", positionKey: "conv-a" },
+    );
+    try {
+      const stream = element<HTMLElement>(h.view.baseElement, ".coding-conv__stream");
+      let top = 0;
+      Object.defineProperty(stream, "scrollHeight", { configurable: true, value: 1_000 });
+      Object.defineProperty(stream, "clientHeight", { configurable: true, value: 400 });
+      Object.defineProperty(stream, "scrollTop", {
+        configurable: true,
+        get: () => top,
+        set: (value: number) => {
+          top = value;
+        },
+      });
+      await waitFor(() => expect(document.body.querySelector(".coding-conv__prompt")).toBeTruthy());
+      // The running A opened at its tail; now the reader scrolls up to A2.
+      await waitFor(() => expect(top).toBe(1_000));
+      stream.scrollTop = 260;
+      fireEvent.scroll(stream);
+      await waitFor(() => expect(document.body.querySelector(".coding-conv__jump")).not.toBeNull());
+
+      // Switch to B: B opens at its top, and A's reading position is kept.
+      h.setTarget({ computer: "p1", sessionId: "session-b", positionKey: "conv-b" });
+      await waitFor(() => expect(document.body.textContent).toContain("B1"));
+      await waitFor(() => expect(top).toBe(0));
+      stream.scrollTop = 80;
+      fireEvent.scroll(stream);
+
+      // Back to A: restore the turn and offset rather than jumping to A's tail
+      // even though A is still running.
+      h.setTarget({ computer: "p1", sessionId: "session-a", positionKey: "conv-a" });
+      await waitFor(() => expect(document.body.textContent).toContain("A2"));
+      await waitFor(() => expect(top).toBe(260));
+      expect(document.body.querySelector(".coding-conv__live")).not.toBeNull();
+      expect(document.body.querySelector(".coding-conv__jump")).not.toBeNull();
+    } finally {
+      HTMLElement.prototype.getBoundingClientRect = originalRect;
+    }
   });
 
   it("positions the scroll on the turn a Run asked for", async () => {
@@ -893,121 +1763,285 @@ describe("CodingConversationView navigation", () => {
   });
 });
 
-describe("CodingConversationView reading position", () => {
-  function streaming(snapshotValue: Snapshot) {
-    const command = vi.fn(async (name: string) => {
-      if (name !== "process_session_inspect") throw new Error(`unexpected ${name}`);
-      return snapshotValue;
+describe("CodingConversationView failures", () => {
+  it("offers a retry when the computer is unreachable", async () => {
+    let attempts = 0;
+    const h = setup(() => {
+      attempts += 1;
+      if (attempts === 1) throw new ProtocolError("unavailable", "offline");
+      return snapshot();
     });
-    const commands = { command } as unknown as Commands;
-    const view = render(() => (
-      <CodingConversationView
-        computer="p1"
-        sessionId="session-1"
-        commands={commands}
-        onClose={vi.fn()}
-      />
-    ));
-    const stream = element<HTMLElement>(view.baseElement, ".coding-conv__stream");
-    let top = 0;
-    Object.defineProperty(stream, "scrollHeight", { configurable: true, value: 1_000 });
-    Object.defineProperty(stream, "clientHeight", { configurable: true, value: 400 });
-    Object.defineProperty(stream, "scrollTop", {
-      configurable: true,
-      get: () => top,
-      set: (value: number) => {
-        top = value;
-      },
-    });
-    return { view, stream, top: () => top };
-  }
-
-  it("opens a running conversation at its latest message", async () => {
-    const { view, top } = streaming(
-      snapshot({
-        status: "running",
-        can_stop: true,
-        conversation: conversation({
-          status: "running",
-          turns: [turn({ status: "running" })],
-        }),
-      }),
-    );
     await waitFor(() =>
-      expect(view.baseElement.querySelector(".coding-conv__prompt")).toBeTruthy(),
-    );
-    await waitFor(() => expect(top()).toBe(1_000));
-  });
-
-  it("yields the scrollbar to a reader who scrolls up, then returns them to the tail", async () => {
-    const { view, stream, top } = streaming(
-      snapshot({
-        status: "running",
-        can_stop: true,
-        conversation: conversation({
-          status: "running",
-          turns: [turn({ status: "running" })],
-        }),
-      }),
-    );
-    await waitFor(() => expect(top()).toBe(1_000));
-    // The pill only appears once the reader leaves the bottom band.
-    expect(view.baseElement.querySelector(".coding-conv__jump")).toBeNull();
-
-    stream.scrollTop = 300;
-    fireEvent.scroll(stream);
-    const jump = await waitFor(() =>
-      element<HTMLButtonElement>(view.baseElement, ".coding-conv__jump"),
-    );
-    expect(jump.textContent).toBe("Jump to latest");
-
-    // jsdom has no smooth scrolling; the shared fallback still lands at the tail.
-    Reflect.set(stream, "scrollTo", undefined);
-    fireEvent.click(jump);
-    await waitFor(() => expect(top()).toBe(1_000));
-    await waitFor(() => expect(view.baseElement.querySelector(".coding-conv__jump")).toBeNull());
-  });
-
-  it("waits quietly for the first reply instead of calling it empty", async () => {
-    const h = setup(() =>
-      snapshot({
-        status: "running",
-        can_stop: true,
-        conversation: conversation({ status: "running", turns: [] }),
-      }),
-    );
-    await waitFor(() =>
-      expect(element(h.view.baseElement, ".coding-conv__live-text").textContent).toBe(
-        "Waiting for a reply…",
+      expect(element(h.view.baseElement, ".coding-conv__error").textContent).toBe(
+        "The computer running this process is currently unreachable.",
       ),
     );
-    expect(h.view.baseElement.querySelector(".coding-conv__quiet")).toBeNull();
+    expect(element(h.view.baseElement, ".coding-conv__error").getAttribute("role")).toBe("status");
+    expect(h.view.baseElement.querySelector('[role="alert"]')).toBeNull();
+    fireEvent.click(element<HTMLButtonElement>(h.view.baseElement, ".coding-conv__retry"));
+    await waitFor(() =>
+      expect(h.view.baseElement.querySelector(".coding-conv__prompt")).toBeTruthy(),
+    );
+  });
+
+  it("hides a conversation whose redaction rules cannot be verified", async () => {
+    const h = setup(
+      () => {
+        throw new ProtocolError("redaction_unavailable", "redaction rules are unavailable");
+      },
+      {
+        title: "Secret work",
+        botName: "Neha Dev",
+        computerName: "pluto",
+        seed: {
+          session_id: "session-1",
+          computer: "p1",
+          bot: "b1",
+          status: "running",
+          pty: true,
+          can_inspect: true,
+          can_stop: true,
+          label: "Seed secret",
+        },
+      },
+    );
+    await waitFor(() =>
+      expect(element(h.view.baseElement, ".coding-conv__quiet").textContent).toBe(
+        "Redaction rules for this process could not be verified, so its conversation is hidden.",
+      ),
+    );
+    expect(element(h.view.baseElement, ".coding-conv__notice").getAttribute("role")).toBe("status");
+    expect(h.view.baseElement.querySelector(".coding-conv__retry")).toBeNull();
+    expect(h.view.baseElement.querySelector(".coding-conv__more")).toBeNull();
+    expect(h.view.baseElement.querySelector(".coding-conv__copy")).toBeNull();
+    expect(h.view.baseElement.querySelector(".coding-conv__stop-confirm")).toBeNull();
+    expect(element(h.view.baseElement, ".coding-conv__title").textContent).toBe("Coding chat");
+    expect(h.view.baseElement.querySelector(".coding-conv__subtitle")).toBeNull();
+  });
+
+  it("hides a conversation the reader may not inspect", async () => {
+    const h = setup(() => {
+      throw new ProtocolError("forbidden", "only the owner reads this");
+    });
+    await waitFor(() =>
+      expect(element(h.view.baseElement, ".coding-conv__quiet").textContent).toContain(
+        "Redaction rules for this process could not be verified",
+      ),
+    );
+    expect(h.view.baseElement.querySelector(".coding-conv__retry")).toBeNull();
+  });
+
+  it("explains an expired record without offering a retry", async () => {
+    for (const code of ["not_found", "expired"] as const) {
+      cleanup();
+      const h = setup(() => {
+        throw new ProtocolError(code, "the record is gone");
+      });
+      await waitFor(() =>
+        expect(element(h.view.baseElement, ".coding-conv__quiet").textContent).toBe(
+          "This process has ended and its conversation record is no longer retained.",
+        ),
+      );
+      expect(h.view.baseElement.querySelector(".coding-conv__retry")).toBeNull();
+    }
+  });
+
+  it("keeps the rendered conversation when a running refresh fails, and retries inline", async () => {
+    let fail = false;
+    const h = setup(() => {
+      if (fail) throw new ProtocolError("unavailable", "the computer is unreachable");
+      return runningSnapshot();
+    });
+    await waitFor(() => expect(document.body.querySelector(".coding-conv__prompt")).toBeTruthy());
+
+    fail = true;
+    // A live wake from the Space is the immediate refresh path.
+    await waitFor(() => expect(h.commands.onBackgroundProcessesChanged).toBeTruthy());
+    h.commands.onBackgroundProcessesChanged?.("p1");
+    await waitFor(() =>
+      expect(document.body.querySelector(".coding-conv__refresh-error")).toBeTruthy(),
+    );
+    const notice = element(document.body, ".coding-conv__refresh-error");
+    expect(notice.textContent).toContain("Could not refresh the latest progress.");
+    expect(notice.getAttribute("role")).toBe("status");
+    expect(document.body.querySelector('[role="alert"]')).toBeNull();
+    // The transcript the reader already had stays on screen.
+    expect(document.body.querySelector(".coding-conv__prompt")).toBeTruthy();
+
+    fail = false;
+    fireEvent.click(element<HTMLButtonElement>(notice, ".btn"));
+    await waitFor(() =>
+      expect(document.body.querySelector(".coding-conv__refresh-error")).toBeNull(),
+    );
+    expect(document.body.querySelector(".coding-conv__prompt")).toBeTruthy();
+  });
+
+  it("clears the snapshot and actions immediately when a refresh is refused or expired", async () => {
+    for (const code of ["forbidden", "redaction_unavailable", "not_found", "expired"] as const) {
+      cleanup();
+      let fail = false;
+      const h = setup(
+        () => {
+          if (fail) throw new ProtocolError(code, "gone");
+          return runningSnapshot({
+            label: "Private work",
+            conversation: conversation({
+              turns: [turn()],
+            }),
+          });
+        },
+        { title: "Host title", botName: "Neha Dev", computerName: "pluto" },
+      );
+      await waitFor(() => expect(document.body.querySelector(".coding-conv__prompt")).toBeTruthy());
+      await openInfo();
+      fail = true;
+      h.commands.onBackgroundProcessesChanged?.("p1");
+      await waitFor(() => expect(document.body.querySelector(".coding-conv__quiet")).toBeTruthy());
+      const quiet = element(document.body, ".coding-conv__quiet");
+      expect(quiet.textContent).toBe(
+        code === "not_found" || code === "expired"
+          ? "This process has ended and its conversation record is no longer retained."
+          : "Redaction rules for this process could not be verified, so its conversation is hidden.",
+      );
+      expect(document.body.querySelector(".coding-conv__prompt")).toBeNull();
+      expect(document.body.querySelector(".coding-conv__info")).toBeNull();
+      expect(document.body.querySelector(".coding-conv__more")).toBeNull();
+      expect(document.body.querySelector(".coding-conv__copy")).toBeNull();
+      expect(document.body.querySelector(".coding-conv__stop-confirm")).toBeNull();
+      expect(document.body.querySelector(".coding-conv__live")).toBeNull();
+      expect(element(document.body, ".coding-conv__title").textContent).toBe("Coding chat");
+      expect(document.body.querySelector(".coding-conv__subtitle")).toBeNull();
+      expect(document.body.querySelector(".coding-conv__retry")).toBeNull();
+    }
+  });
+
+  it("takes an armed stop away when permission is lost", async () => {
+    let fail = false;
+    const h = setup(() => {
+      if (fail) throw new ProtocolError("forbidden", "gone");
+      return runningSnapshot();
+    });
+    await waitFor(() => expect(document.body.querySelector(".coding-conv__prompt")).toBeTruthy());
+    await armStop();
+    fail = true;
+    h.commands.onBackgroundProcessesChanged?.("p1");
+    await waitFor(() => expect(document.body.querySelector(".coding-conv__quiet")).toBeTruthy());
+    expect(document.body.querySelector(".coding-conv__stop-confirm")).toBeNull();
+    expect(document.body.querySelector(".coding-conv__stop-error")).toBeNull();
+    expect(h.command).not.toHaveBeenCalledWith("process_session_stop", expect.anything());
   });
 });
 
-describe("CodingConversationView copy action", () => {
-  it("copies a dsh session id and another agent's resume command", async () => {
-    const dsh = setup(() => snapshot());
+describe("CodingConversationView mobile history", () => {
+  it("keeps one history step and lets Back close the reader", async () => {
+    const h = setup(() => snapshot(), { mobile: true });
+    await waitFor(() => expect(document.body.querySelector(".coding-conv__prompt")).toBeTruthy());
     await waitFor(() =>
-      expect(dsh.view.baseElement.querySelector(".coding-conv__copy")).toBeTruthy(),
-    );
-    expect(element(dsh.view.baseElement, ".coding-conv__copy").getAttribute("aria-label")).toBe(
-      "Copy session ID",
-    );
-    cleanup();
-
-    const pi = setup(() =>
-      snapshot({
-        conversation: conversation({ tool: "pi", resume_cmd: "pi --session session-pi" }),
+      expect(history.state).toMatchObject({
+        nehaDialog: true,
+        nehaCodingConversation: true,
       }),
     );
+    history.back();
+    await waitFor(() => expect(h.onClose).toHaveBeenCalledOnce());
     await waitFor(() =>
-      expect(pi.view.baseElement.querySelector(".coding-conv__copy")).toBeTruthy(),
+      expect(
+        (history.state as Record<string, unknown> | null)?.nehaCodingConversation,
+      ).toBeUndefined(),
     );
-    expect(element(pi.view.baseElement, ".coding-conv__copy").getAttribute("aria-label")).toBe(
-      "Copy resume command",
+  });
+
+  it("returns to its parent layer on Back when it has one", async () => {
+    const h = setup(() => snapshot(), { mobile: true, hasParent: true });
+    await waitFor(() => expect(document.body.querySelector(".coding-conv__prompt")).toBeTruthy());
+    await waitFor(() => expect(history.state).toMatchObject({ nehaCodingConversation: true }));
+    history.back();
+    await waitFor(() => expect(h.onBack).toHaveBeenCalledOnce());
+    expect(h.onClose).not.toHaveBeenCalled();
+  });
+
+  it("consumes Back for the info popover and the stop confirmation first", async () => {
+    const h = setup(() => runningSnapshot(), { mobile: true, hasParent: true });
+    await waitFor(() => expect(document.body.querySelector(".coding-conv__prompt")).toBeTruthy());
+    await waitFor(() => expect(history.state).toMatchObject({ nehaCodingConversation: true }));
+
+    await openInfo();
+    history.back();
+    await waitFor(() => expect(document.body.querySelector(".coding-conv__info")).toBeNull());
+    expect(document.body.querySelector(".coding-conv")).not.toBeNull();
+    expect(h.onBack).not.toHaveBeenCalled();
+    await waitFor(() => expect(history.state).toMatchObject({ nehaCodingConversation: true }));
+
+    await armStop();
+    history.back();
+    await waitFor(() =>
+      expect(document.body.querySelector(".coding-conv__stop-confirm")).toBeNull(),
     );
-    expect(pi.view.baseElement.querySelector(".coding-conv__tool")?.textContent).toBe("pi");
+    expect(document.body.querySelector(".coding-conv")).not.toBeNull();
+    expect(h.onBack).not.toHaveBeenCalled();
+    await waitFor(() => expect(history.state).toMatchObject({ nehaCodingConversation: true }));
+
+    history.back();
+    await waitFor(() => expect(h.onBack).toHaveBeenCalledOnce());
+  });
+
+  it("pops the history step from Close and clears the marker on unmount", async () => {
+    const h = setup(() => snapshot(), { mobile: true, hasParent: true });
+    await waitFor(() => expect(document.body.querySelector(".coding-conv__prompt")).toBeTruthy());
+    await waitFor(() => expect(history.state).toMatchObject({ nehaCodingConversation: true }));
+    fireEvent.click(element<HTMLButtonElement>(document.body, ".dialog__close"));
+    // Close closes the whole surface, not merely the parent step.
+    await waitFor(() => expect(h.onClose).toHaveBeenCalledOnce());
+    expect(h.onBack).not.toHaveBeenCalled();
+    cleanup();
+    await waitFor(() =>
+      expect(
+        (history.state as Record<string, unknown> | null)?.nehaCodingConversation,
+      ).toBeUndefined(),
+    );
+  });
+});
+
+describe("CodingConversationView late responses and cleanup", () => {
+  it("drops a late answer from the previous target", async () => {
+    let releaseA: (() => void) | undefined;
+    const snapshotA = snapshot({
+      session_id: "session-a",
+      label: "Work A",
+      conversation: conversation({
+        turns: [turn({ process_session_id: "session-a", prompt: "A prompt" })],
+      }),
+    });
+    const snapshotB = snapshot({
+      session_id: "session-b",
+      label: "Work B",
+      conversation: conversation({
+        turns: [turn({ process_session_id: "session-b", prompt: "B prompt" })],
+      }),
+    });
+    const h = setupReactive(
+      async (_name, args) => {
+        if (args?.session_id === "session-a") {
+          await new Promise<void>((resolve) => {
+            releaseA = resolve;
+          });
+          return snapshotA;
+        }
+        return snapshotB;
+      },
+      { computer: "p1", sessionId: "session-a", positionKey: "conv-a" },
+    );
+    await waitFor(() =>
+      expect(document.body.querySelectorAll(".loading-state").length).toBeGreaterThan(0),
+    );
+    h.setTarget({ computer: "p1", sessionId: "session-b", positionKey: "conv-b" });
+    await waitFor(() => expect(document.body.textContent).toContain("B prompt"));
+    releaseA?.();
+    await waitFor(() =>
+      expect(element(document.body, ".coding-conv__title").textContent).toBe("Work B"),
+    );
+    expect(document.body.textContent).toContain("B prompt");
+    expect(document.body.textContent).not.toContain("A prompt");
   });
 });
 
@@ -1036,10 +2070,8 @@ describe("CodingConversationView reduced motion", () => {
           onClose={vi.fn()}
         />
       ));
-      await waitFor(() =>
-        expect(view.baseElement.querySelector(".coding-conv__prompt")).toBeTruthy(),
-      );
-      const stream = element<HTMLElement>(view.baseElement, ".coding-conv__stream");
+      await waitFor(() => expect(document.body.querySelector(".coding-conv__prompt")).toBeTruthy());
+      const stream = element<HTMLElement>(document.body, ".coding-conv__stream");
       // The static path never asks the browser for an animated scroll.
       let smoothAsked = false;
       Reflect.set(stream, "scrollTo", (options: ScrollToOptions) => {

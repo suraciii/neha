@@ -249,6 +249,11 @@ type MessageTimelineProps = Pick<
   activeThread?: string | null;
   peopleEvents?: number;
   onOpenAction?: (target: ActionTarget) => Promise<string | null> | string | null;
+  /**
+   * The verified coding-conversation action for one Message, when the host
+   * found readable work related to it (its origin, or its Group topic).
+   */
+  codingAction?: (message: Message) => { ariaLabel: string; onSelect: () => void } | null;
 };
 
 type GroupAvatar =
@@ -1954,6 +1959,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             // the page is retiring hides and closes every app row the same
             // way: the page keeps the frame alive until the app answers.
             const hidden = () => props.retiring === true || props.timeline.retiringRow(row);
+            const codingEntry = () => props.codingAction?.(message) ?? null;
             // Card rows need more space than consecutive text bubbles.
             const rowClass = () => {
               const parts = [
@@ -2374,6 +2380,26 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                         )}
                       </Show>
                     </div>
+                    <Show
+                      when={(!props.group || props.thread !== undefined) && codingEntry() !== null}
+                    >
+                      <div class="msg-links msg-links--message">
+                        <Show when={codingEntry()}>
+                          {(action) => (
+                            <button
+                              class="coding-entry coding-entry--message"
+                              type="button"
+                              aria-label={action().ariaLabel}
+                              onClick={() => action().onSelect()}
+                            >
+                              <Icon name="coding" size="sm" />
+                              <span>{t("chat.coding.entry")}</span>
+                              <Icon name="chevron-right" size="sm" />
+                            </button>
+                          )}
+                        </Show>
+                      </div>
+                    </Show>
                     <Show when={rootTask()}>
                       {(task) => (
                         <TaskCard
@@ -2395,54 +2421,82 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                         />
                       )}
                     </Show>
-                    <Show when={props.group ? summaries().get(message.id) : null}>
-                      {(summary) => (
-                        <Show
-                          when={
-                            summary().thread.reply_count > 0 ||
-                            (props.threadDrafts?.[message.id] ?? "").trim() !== ""
-                          }
-                        >
-                          <button
-                            class="group-thread-root"
-                            type="button"
-                            aria-label={`${replyLabel(summary().thread.reply_count)} · ${t(
-                              "group.threads.openRow",
-                              {
-                                preview: plainPreview(summary().thread.preview),
-                              },
-                            )}`}
-                            onClick={() => props.onOpenThread?.(message.id)}
-                          >
-                            <span class="group-thread-root__reply">
-                              <Show when={groupAvatar(summary().thread.latest?.author)}>
-                                {(avatar) => (
-                                  <span class="group-thread-root__avatar" aria-hidden="true">
-                                    <GroupAvatarFace avatar={avatar()} />
-                                  </span>
+                    <Show when={props.group && props.thread === undefined}>
+                      {(() => {
+                        const summary = () => summaries().get(message.id);
+                        const showReplies = () =>
+                          summary() !== undefined &&
+                          ((summary()?.thread.reply_count ?? 0) > 0 ||
+                            (props.threadDrafts?.[message.id] ?? "").trim() !== "");
+                        const coding = () => codingEntry();
+                        return (
+                          <Show when={showReplies() || coding() !== null}>
+                            <div class="msg-links msg-links--root">
+                              <Show when={showReplies()}>
+                                <Show when={summary()}>
+                                  {(current) => (
+                                    <button
+                                      class="group-thread-root"
+                                      type="button"
+                                      aria-label={`${replyLabel(current().thread.reply_count)} · ${t(
+                                        "group.threads.openRow",
+                                        {
+                                          preview: plainPreview(current().thread.preview),
+                                        },
+                                      )}`}
+                                      onClick={() => props.onOpenThread?.(message.id)}
+                                    >
+                                      <span class="group-thread-root__reply">
+                                        <Show when={groupAvatar(current().thread.latest?.author)}>
+                                          {(avatar) => (
+                                            <span
+                                              class="group-thread-root__avatar"
+                                              aria-hidden="true"
+                                            >
+                                              <GroupAvatarFace avatar={avatar()} />
+                                            </span>
+                                          )}
+                                        </Show>
+                                        <span class="group-thread-root__count">
+                                          {replyLabel(current().thread.reply_count)}
+                                        </span>
+                                      </span>
+                                      <Show when={current().thread.latest}>
+                                        {(latest) => (
+                                          <span class="group-thread-root__preview">
+                                            <b class="group-thread-root__author">
+                                              {latest().author.kind === "bot"
+                                                ? props.identity.botNameOf(latest().author.id)
+                                                : props.identity.userNameOf(latest().author.id)}
+                                            </b>{" "}
+                                            <span class="group-thread-root__text">
+                                              {plainPreview(latest().preview)}
+                                            </span>
+                                          </span>
+                                        )}
+                                      </Show>
+                                    </button>
+                                  )}
+                                </Show>
+                              </Show>
+                              <Show when={coding()}>
+                                {(action) => (
+                                  <button
+                                    class="coding-entry coding-entry--message"
+                                    type="button"
+                                    aria-label={action().ariaLabel}
+                                    onClick={() => action().onSelect()}
+                                  >
+                                    <Icon name="coding" size="sm" />
+                                    <span>{t("chat.coding.entry")}</span>
+                                    <Icon name="chevron-right" size="sm" />
+                                  </button>
                                 )}
                               </Show>
-                              <span class="group-thread-root__count">
-                                {replyLabel(summary().thread.reply_count)}
-                              </span>
-                            </span>
-                            <Show when={summary().thread.latest}>
-                              {(latest) => (
-                                <span class="group-thread-root__preview">
-                                  <b class="group-thread-root__author">
-                                    {latest().author.kind === "bot"
-                                      ? props.identity.botNameOf(latest().author.id)
-                                      : props.identity.userNameOf(latest().author.id)}
-                                  </b>{" "}
-                                  <span class="group-thread-root__text">
-                                    {plainPreview(latest().preview)}
-                                  </span>
-                                </span>
-                              )}
-                            </Show>
-                          </button>
-                        </Show>
-                      )}
+                            </div>
+                          </Show>
+                        );
+                      })()}
                     </Show>
                   </article>
                   <Show when={bubbleMenuable()}>

@@ -529,13 +529,13 @@ describe("BackgroundProcessPeek conversation entry", () => {
     const { dialog } = await openPeek(view);
     const runningChild = await openRow(dialog, "agent-running");
     const entry = element<HTMLButtonElement>(runningChild, ".process-actions .coding-conv-entry");
-    expect(entry.textContent).toBe("View conversation");
+    expect(entry.textContent).toBe("Coding chat");
 
     // The ended row folds under its count while a process still runs.
     fireEvent.click(element<HTMLButtonElement>(dialog, ".process-peek__fold"));
     const endedChild = await openRow(dialog, "agent-ended");
     expect(element<HTMLButtonElement>(endedChild, ".coding-conv-entry").textContent).toBe(
-      "View conversation",
+      "Coding chat",
     );
 
     // A plain process and a row the reader may not inspect have no

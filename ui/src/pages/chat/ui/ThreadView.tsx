@@ -15,17 +15,21 @@ import { unpackMessagePage } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { botStateOf } from "@/shared/lib/bots";
 import { viewCardSummary } from "@/shared/lib/chat";
+import { type CodingScope, createProcessList } from "@/shared/lib/computers";
 import { messageFor } from "@/shared/lib/errors";
 import { compareSeq } from "@/shared/lib/primitives";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import IconButton from "@/shared/ui/IconButton";
-import { BackgroundProcessesPill } from "@/widgets/background-processes";
+import { MenuItem, MenuPanel } from "@/shared/ui/Menu";
+import { BackgroundProcessPill, CodingSummaryBar } from "@/widgets/background-processes";
 import { appContextKey } from "../model/appContext";
 import { canPostGroup } from "../model/groupAuthority";
 import { mergeRefreshedMessages, prependEarlierMessages } from "../model/messages";
 import { SubagentPanel } from "./chat/ChatHeader";
+import CodingOverlays from "./chat/CodingOverlays";
 import Composer from "./chat/Composer";
+import { codingDirectoryOptions, codingMessageAction, createCodingState } from "./chat/coding";
 import { createChatIdentity } from "./chat/identity";
 import MessageTimeline from "./chat/MessageTimeline";
 import type { ChatViewProps } from "./chat/props";
@@ -519,6 +523,101 @@ export default function ThreadView(props: ThreadViewProps) {
     },
   );
 
+  // The Thread's own process list and coding-conversation layers. A reader
+  // opened here keeps the Thread scope for switching and returns to the
+  // Thread's own messages without touching the Group stream behind it.
+  const processList = createProcessList(props.commands, () => ({
+    chat: props.group.id,
+    thread: props.thread,
+  }));
+  const codingOptions = createMemo(() =>
+    codingDirectoryOptions({
+      chat: props.group.id,
+      group: true,
+      bot: null,
+      bots: props.bots,
+      computers: props.computers,
+      messages: messages(),
+      summaries: props.summaries,
+    }),
+  );
+  function focusThreadControl(): HTMLElement | undefined {
+    const root = threadRoot;
+    if (!root) return undefined;
+    return (
+      root.querySelector<HTMLElement>(
+        ".thread-view__back, .thread-view__close, .thread-view__layout, .thread-view__more",
+      ) ?? undefined
+    );
+  }
+  const [threadCodingNote, setThreadCodingNote] = createSignal<string | null>(null);
+  let threadCodingNoteTimer: number | undefined;
+  onCleanup(() => {
+    if (threadCodingNoteTimer !== undefined) window.clearTimeout(threadCodingNoteTimer);
+  });
+  function showThreadCodingNote(text: string) {
+    setThreadCodingNote(text);
+    if (threadCodingNoteTimer !== undefined) window.clearTimeout(threadCodingNoteTimer);
+    threadCodingNoteTimer = window.setTimeout(() => {
+      threadCodingNoteTimer = undefined;
+      setThreadCodingNote(null);
+    }, 2_600);
+  }
+  function revealThreadMessage(messageId: string) {
+    queueMicrotask(() => {
+      const root = threadRoot;
+      if (!root) return;
+      let target: HTMLElement | null = null;
+      for (const article of root.querySelectorAll<HTMLElement>("article[data-message]")) {
+        if (article.dataset.message === messageId && article.isConnected) {
+          target = article;
+          break;
+        }
+      }
+      if (!target) {
+        focusThreadControl()?.focus({ preventScroll: true });
+        return;
+      }
+      if (typeof target.scrollIntoView === "function") target.scrollIntoView({ block: "center" });
+      target.focus({ preventScroll: true });
+      showThreadCodingNote(t("chat.coding.located"));
+    });
+  }
+  const coding = createCodingState({
+    items: () => processList.items(),
+    options: codingOptions,
+    hostScope: () => ({ chat: props.group.id, thread: props.thread }),
+    fallbackLabel: () => t("chat.coding.backToThread"),
+    hasMessage: (origin) => messages().some((message) => message.id === origin),
+    onReturnMessage: revealThreadMessage,
+    onReturnContainer: () => {
+      queueMicrotask(() => focusThreadControl()?.focus({ preventScroll: true }));
+    },
+  });
+  const botPicture = (botId: string) =>
+    props.bots?.find((bot) => bot.id === botId)?.picture ?? null;
+  const codingActionForThreadMessage = (message: Message) => {
+    const hits = coding.hostDirectory().byOrigin.get(message.id) ?? [];
+    if (hits.length === 0) return null;
+    const scope: CodingScope = {
+      chat: props.group.id,
+      thread: props.thread,
+      originMessage: message.id,
+    };
+    const title =
+      codingOptions().messagePreview?.(message.id) ??
+      (hits.length === 1
+        ? (hits[0]?.entry.title ?? t("chat.coding.entry"))
+        : t("chat.coding.entry"));
+    return codingMessageAction(
+      hits.map((hit) => hit.entry),
+      title,
+      () => coding.openMessageHits(hits, scope),
+    );
+  };
+  const [threadMenuOpen, setThreadMenuOpen] = createSignal(false);
+  const [threadMenuTrigger, setThreadMenuTrigger] = createSignal<HTMLButtonElement>();
+
   createEffect(
     () => props.focusRequest ?? 0,
     (request) => {
@@ -591,10 +690,12 @@ export default function ThreadView(props: ThreadViewProps) {
         </Show>
         {/* The Thread's own processes: the Group container plus this Thread, so
             another Thread's command never shows in this head. */}
-        <BackgroundProcessesPill
+        <BackgroundProcessPill
+          items={processList.running()}
           commands={props.commands}
-          chat={props.group.id}
-          thread={props.thread}
+          resetKey={`${props.group.id}/${props.thread}`}
+          onOpen={processList.refresh}
+          onChanged={processList.refresh}
         />
         <Show when={background().length > 0}>
           <SubagentPanel
@@ -603,6 +704,39 @@ export default function ThreadView(props: ThreadViewProps) {
             accountId={props.account.id}
             conversationKey={() => `${props.group.id}/${props.thread}`}
           />
+        </Show>
+        <Show when={coding.hostDirectory().entries.length > 0}>
+          <div class="thread-view__menu-wrap">
+            <IconButton
+              icon="more"
+              label={t("chat.more")}
+              size="sm"
+              class="thread-view__more"
+              ariaHasPopup="menu"
+              ariaExpanded={threadMenuOpen()}
+              ref={(element) => setThreadMenuTrigger(element)}
+              onClick={() => setThreadMenuOpen((open) => !open)}
+            />
+            <MenuPanel
+              anchor={threadMenuTrigger()}
+              open={threadMenuOpen()}
+              onClose={() => setThreadMenuOpen(false)}
+              align="end"
+              minWidth={160}
+              maxWidth={240}
+              label={t("chat.more")}
+            >
+              <MenuItem
+                icon="coding"
+                label={t("chat.coding.entry")}
+                data-thread-action="coding"
+                onSelect={() => {
+                  setThreadMenuOpen(false);
+                  coding.openHostDirectory();
+                }}
+              />
+            </MenuPanel>
+          </div>
         </Show>
         <Show when={!props.mobile}>
           <IconButton
@@ -613,6 +747,15 @@ export default function ThreadView(props: ThreadViewProps) {
           />
         </Show>
       </header>
+      <Show when={coding.hostDirectory().active.length > 0}>
+        <div class="chat__coding-bar">
+          <CodingSummaryBar
+            entries={coding.hostDirectory().active}
+            onOpen={() => coding.openHostDirectory()}
+            onOpenEntry={(entry) => coding.openHostEntry(entry)}
+          />
+        </div>
+      </Show>
       <Show when={error()}>
         {(said) => (
           <div class="group-threads__empty">
@@ -655,6 +798,7 @@ export default function ThreadView(props: ThreadViewProps) {
         }
         onReply={composer.replyTo}
         hideReply={questionWait()}
+        codingAction={codingActionForThreadMessage}
       />
       <div
         class={`thread-view__composer${questionWait() ? " thread-view__composer--hidden" : ""}`}
@@ -714,6 +858,25 @@ export default function ThreadView(props: ThreadViewProps) {
               )
             }
           />
+        )}
+      </Show>
+      <CodingOverlays
+        state={coding}
+        commands={props.commands}
+        group
+        mobile={props.mobile === true}
+        botPicture={botPicture}
+        loading={processList.loading}
+        failure={processList.failure}
+        onRetry={processList.refresh}
+        onChanged={processList.refresh}
+        fallbackFocus={focusThreadControl}
+      />
+      <Show when={threadCodingNote()}>
+        {(text) => (
+          <div class="chat__coding-note" role="status">
+            {text()}
+          </div>
         )}
       </Show>
     </section>
