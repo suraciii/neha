@@ -604,6 +604,7 @@ pub trait StateAccess: StateCollections {
             .map(|run| super::GroupRunSummary {
                 run: run.id,
                 bot: run.bot,
+                thread_id: run.thread_id,
                 status: run.status,
                 plan: (!run.plan.is_empty()).then(|| PlanProgress {
                     done: run

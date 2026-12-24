@@ -334,6 +334,10 @@ where
             if needs_thread {
                 let run = run_mut_at(state, cold, run_id, "a Thread run must exist")?;
                 run.thread_id = Some(tid);
+                let is_active = run.status.is_active();
+                if is_active {
+                    state.follow_run(run_id)?;
+                }
             }
         }
     }
@@ -808,6 +812,13 @@ mod tests {
         )
         .unwrap();
         assert_eq!(state.runs[&run_id].thread_id, Some(card1_msg));
+        assert!(
+            state.groups[&group]
+                .active_runs
+                .iter()
+                .any(|summary| summary.run == run_id && summary.thread_id == Some(card1_msg)),
+            "GroupView.active_runs refreshes thread_id when StandingWork backfills it mid-run"
+        );
 
         apply_event(
             &mut state,

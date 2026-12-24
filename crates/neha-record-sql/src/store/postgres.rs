@@ -6615,6 +6615,7 @@ mod runtime_read_tests {
             ReadRequest::LaneRuns(LaneRunQuery {
                 bot,
                 chat: Some(chat),
+                thread: None,
                 subagent: None,
             }),
         )
@@ -6631,6 +6632,7 @@ mod runtime_read_tests {
             ReadRequest::LaneRuns(LaneRunQuery {
                 bot,
                 chat: None,
+                thread: None,
                 subagent: Some(subagent),
             }),
         )
@@ -6669,6 +6671,7 @@ mod runtime_read_tests {
             ReadRequest::QueuePlace(QueuePlaceQuery {
                 bot,
                 chat,
+                thread: None,
                 before: Seq::from_i64(20).unwrap(),
             }),
         )

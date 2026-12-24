@@ -219,6 +219,19 @@ export default function ThreadView(props: ThreadViewProps) {
         ]),
       ),
   );
+  // Runs anchored directly to this Thread's Messages plus active Group Runs
+  // attributed to this Thread via `GroupRunSummary.thread_id` (covering
+  // ProcessEvent and SubagentDelivery Runs whose anchor Message belongs to
+  // this Thread without listing their Run ID).
+  const threadRunIds = createMemo(() => {
+    const ids = new Set(runIds());
+    for (const summary of props.group.active_runs) {
+      if (summary.thread_id === props.thread) {
+        ids.add(summary.run);
+      }
+    }
+    return ids;
+  });
   // The Runs of the Subagents working in this Thread. A Subagent's Run is no
   // Message's Run, so the Thread's own background read is what places its
   // Approval card here. Remember seen Runs per Thread so a live Approval
@@ -241,7 +254,7 @@ export default function ThreadView(props: ThreadViewProps) {
         if (approval.thread) return approval.thread === props.thread;
         // The Acting User's complete Card belongs to the Thread its Run works
         // in, whether that Run is the parent's own or a Subagent of it.
-        return runIds().has(approval.run) || threadSubagentRuns().has(approval.run);
+        return threadRunIds().has(approval.run) || threadSubagentRuns().has(approval.run);
       }
       const context = approval as unknown as {
         thread?: unknown;
@@ -326,10 +339,10 @@ export default function ThreadView(props: ThreadViewProps) {
   // Thread's background read anchors here.
   const threadCredentials = (): VaultRequest[] =>
     (props.credentials ?? []).filter(
-      (request) => runIds().has(request.run) || threadSubagentRuns().has(request.run),
+      (request) => threadRunIds().has(request.run) || threadSubagentRuns().has(request.run),
     );
   const threadActivities = (): RunActivity[] =>
-    (props.activities ?? []).filter((activity) => runIds().has(activity.run));
+    (props.activities ?? []).filter((activity) => threadRunIds().has(activity.run));
 
   const status = createChatStatus(
     {

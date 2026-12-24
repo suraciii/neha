@@ -194,6 +194,7 @@ pub enum ReadRequest {
     ActiveLaneRunCount {
         bot: Id,
         chat: Id,
+        thread: Option<Id>,
     },
     DeliveryContext(DeliveryContextQuery),
     QueuePlace(QueuePlaceQuery),

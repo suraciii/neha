@@ -366,14 +366,15 @@ async fn fail_stale_runs(server: &CommandPlane, deps: &RunDeps, halt: Option<&St
             continue;
         }
         let parked_behind_capacity = current.subagent.is_none()
-            && (server
-                .runs
-                .active_run(current.bot, current.chat)
-                .is_some_and(|active| active != current.id)
-                || server
+            && (server.state.read().ok().is_some_and(|state| {
+                server
                     .runs
-                    .executing_main_count(current.bot, Some(current.id))
-                    >= server.standing.limits.max_concurrent_runs_per_bot as usize);
+                    .active_run_for_thread(&state, current.bot, current.chat, current.thread_id)
+                    .is_some_and(|active| active != current.id)
+            }) || server
+                .runs
+                .executing_main_count(current.bot, Some(current.id))
+                >= server.standing.limits.max_concurrent_runs_per_bot as usize);
         if parked_behind_capacity {
             // A resumed Main Run legitimately parked behind another active
             // Run in its lane or behind `max_concurrent_runs_per_bot` is not
@@ -422,6 +423,7 @@ async fn fail_stale_runs(server: &CommandPlane, deps: &RunDeps, halt: Option<&St
                 server.runs.clear_active_run(
                     current.bot,
                     current.chat,
+                    current.thread_id,
                     current.id,
                     current.subagent,
                 );

@@ -38,16 +38,17 @@ pub(crate) async fn schedule_container(
     schedule_container_locked(store, state, runs, group, max_concurrent_runs).await
 }
 
-/// Returns `(lane_active, total_active_lanes)` for `bot` in `group`:
+/// Returns `(lane_active, total_active_lanes)` for `bot` on `(group, thread)`:
 /// - `lane_active`: how many `queued` or `running` Main Runs `bot` currently
-///   holds in `group` (`0` means this container's lane is idle).
-/// - `total_active_lanes`: how many distinct Conversations currently hold a
-///   `queued` or `running` Main Run of `bot` (waiting Runs and Subagents are
-///   excluded).
+///   holds in `(group, thread)` (`0` means this Thread's lane is idle).
+/// - `total_active_lanes`: how many distinct `(chat, thread)` Main lanes
+///   currently hold a `queued` or `running` Main Run of `bot` (waiting Runs
+///   and Subagents are excluded).
 async fn bot_main_load(
     store: &neha_record_sql::store::ProjectedStore,
     bot: Id,
     group: Id,
+    thread: Option<Id>,
 ) -> Result<(u64, usize), ApiError> {
     let active = store
         .reader()
@@ -55,39 +56,42 @@ async fn bot_main_load(
         .await
         .map_err(store_error)?;
     let mut lane_active = 0_u64;
-    let mut chats = HashSet::new();
+    let mut lanes = HashSet::new();
     for entry in active {
-        if entry.chat == group {
+        if entry.chat == group && entry.thread == thread {
             lane_active += 1;
         }
-        chats.insert(entry.chat);
+        lanes.insert((entry.chat, entry.thread));
     }
-    Ok((lane_active, chats.len()))
+    Ok((lane_active, lanes.len()))
 }
 
-/// Returns how many distinct Conversations currently hold an active Main Run
-/// of `bot`.
+/// Returns the distinct `(chat, thread)` lanes currently holding an active
+/// Main Run of `bot`.
 async fn bot_active_main_lanes(
     store: &neha_record_sql::store::ProjectedStore,
     bot: Id,
-) -> Result<HashSet<Id>, ApiError> {
+) -> Result<HashSet<(Id, Option<Id>)>, ApiError> {
     let active = store
         .reader()
         .active_main_runs(bot)
         .await
         .map_err(store_error)?;
-    Ok(active.into_iter().map(|entry| entry.chat).collect())
+    Ok(active
+        .into_iter()
+        .map(|entry| (entry.chat, entry.thread))
+        .collect())
 }
 
 /// Offers one Bot the Ready Tasks it may claim whenever a lane or concurrency
 /// slot opens up.
 ///
-/// A Task can turn Ready while its Bot is busy in the same container or at its
+/// A Task can turn Ready while its Bot is busy in the same Thread or at its
 /// per-Bot concurrency cap elsewhere; no later event in the Task's container
-/// wakes it. This pass visits open containers where the Bot's lane is idle and
-/// it is a Ready Task's assignee or a claimant, oldest Ready Task first, until
-/// the Bot reaches `max_concurrent_runs`. Each container is scheduled under its
-/// own lock, never two at once.
+/// wakes it. This pass visits open containers that hold a Ready Task whose
+/// Thread lane is idle for `bot` and where `bot` is the assignee or a claimant,
+/// oldest Ready Task first, until `bot` reaches `max_concurrent_runs`. Each
+/// container is scheduled under its own lock, never two at once.
 pub(crate) async fn schedule_for_bot(
     store: &neha_record_sql::store::ProjectedStore,
     state: neha_record::state::StateRef<'_>,
@@ -114,16 +118,9 @@ pub(crate) async fn schedule_for_bot(
     if active_lanes.len() >= max_concurrent_runs as usize {
         return Ok(Vec::new());
     }
-    let candidate_containers: Vec<Id> = containers
-        .into_iter()
-        .filter(|id| !active_lanes.contains(id))
-        .collect();
-    if candidate_containers.is_empty() {
-        return Ok(Vec::new());
-    }
     let ready = store
         .reader()
-        .tasks_for_groups(&candidate_containers, true)
+        .tasks_for_groups(&containers, true)
         .await
         .map_err(store_error)?;
     let targets = {
@@ -131,6 +128,9 @@ pub(crate) async fn schedule_for_bot(
         let mut seen = HashSet::new();
         let mut targets = Vec::new();
         for task in &ready {
+            if active_lanes.contains(&(task.group, Some(task.thread))) {
+                continue;
+            }
             let candidate = match task.assignee {
                 Some(assignee) => assignee == bot,
                 None => container_board(&state, task.group)
@@ -147,10 +147,13 @@ pub(crate) async fn schedule_for_bot(
     for container in targets {
         let claimed =
             schedule_container(store, state, groups, runs, container, max_concurrent_runs).await?;
-        let mine = claimed.contains(&bot);
+        let mine = claimed
+            .iter()
+            .filter(|&&claimed_bot| claimed_bot == bot)
+            .count();
         queued.extend(claimed);
-        if mine {
-            occupied += 1;
+        if mine > 0 {
+            occupied += mine;
             if occupied >= max_concurrent_runs as usize {
                 break;
             }
@@ -297,7 +300,7 @@ pub(super) async fn schedule_container_locked(
         .map_err(store_error)?;
     let mut candidates = ready_tasks.into_iter().map(Some).collect::<Vec<_>>();
     loop {
-        let (index, task_id, bots) = {
+        let (index, task_id, task_thread, bots) = {
             let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
             // A Board's own Tasks never borrow an attached Group's Grants.
             let (board, standalone) = match state.container_kind(group) {
@@ -350,7 +353,7 @@ pub(super) async fn schedule_container_locked(
                             .is_some_and(|role| role.includes(neha::record::GroupRole::Post))
                 });
                 if !bots.is_empty() {
-                    candidate = Some((index, task.task, bots));
+                    candidate = Some((index, task.task, task.thread, bots));
                     break;
                 }
             }
@@ -359,31 +362,33 @@ pub(super) async fn schedule_container_locked(
                 None => break,
             }
         };
-        // A Bot is eligible for this container when its lane in `group` is
-        // idle and its total active Main lanes are below `max_concurrent_runs`.
+        // A Bot is eligible for this Task when its Thread lane `(group, thread)`
+        // is idle and its total active Main lanes are below `max_concurrent_runs`.
         // Spread work across multiple claimants by trying eligible Bots in
         // ascending `(total_lanes, bot)` order; if the top claimant concurrently
         // became busy before `admit`, try the next idle eligible claimant
         // instead of abandoning the Task for this pass.
         let mut ranked: Vec<(usize, Id)> = Vec::new();
         for bot in bots {
-            let (lane_active, total_lanes) = bot_main_load(store, bot, group).await?;
+            let (lane_active, total_lanes) =
+                bot_main_load(store, bot, group, Some(task_thread)).await?;
             if lane_active == 0 && total_lanes < max_concurrent_runs as usize {
                 ranked.push((total_lanes, bot));
             }
         }
         ranked.sort_unstable();
         if ranked.is_empty() {
-            // Every eligible Bot either holds this container's lane or is at
-            // its concurrency limit; try the next ready Task and let a later
-            // pass claim this one.
+            // Every eligible Bot either holds this Thread's lane or is at its
+            // concurrency limit; try the next ready Task and let a later pass
+            // claim this one.
             candidates[index] = None;
             continue;
         }
         let mut claimed = false;
         for (_, bot) in ranked {
             let _admit = runs.admit(bot).await;
-            let (lane_active, total_lanes) = bot_main_load(store, bot, group).await?;
+            let (lane_active, total_lanes) =
+                bot_main_load(store, bot, group, Some(task_thread)).await?;
             let current_task = store
                 .reader()
                 .task_by_id(task_id)

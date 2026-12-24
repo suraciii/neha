@@ -2145,7 +2145,8 @@ async fn a_released_task_goes_to_an_idle_claimant_while_its_run_continues() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn deleting_an_assigned_bot_clears_its_board_task_for_a_claimant() {
-    let (_dir, running, invite) = running().await;
+    let (_dir, running, invite) =
+        running_with_config("[limits]\nmax_concurrent_runs_per_bot = 1\n").await;
     let (mut socket, _owner) = admin(&running, &invite).await;
     // Both Bots use the Space's Model, so one scripted Provider answers both.
     let (base, provider, gates, recorded) =
@@ -2159,8 +2160,9 @@ async fn deleting_an_assigned_bot_clears_its_board_task_for_a_claimant() {
         vec![],
     )
     .await;
-    // A Bot already working a Task on this Board cannot claim a second Task on
-    // the same Board, so its second assigned Task waits on it.
+    // With `max_concurrent_runs_per_bot = 1`, a Bot already working a Task on
+    // this Board cannot claim a second Task, so its second assigned Task waits
+    // on it.
     let (_, _, busy) = create_task_claimed(&mut socket, board, Some(victim), "hold").await;
     wait_status(&mut socket, busy, "running").await;
     wait_for_requests(&recorded, 1).await;
@@ -2224,7 +2226,8 @@ async fn deleting_an_assigned_bot_clears_its_board_task_for_a_claimant() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_replayed_bot_deletion_still_wakes_its_board() {
-    let (_dir, running, invite) = running().await;
+    let (_dir, running, invite) =
+        running_with_config("[limits]\nmax_concurrent_runs_per_bot = 1\n").await;
     let (mut socket, _owner) = admin(&running, &invite).await;
     let (base, provider, gates, recorded) =
         gated_provider(vec![hold("victim"), hold("rescuer"), text("rescued")]).await;
@@ -2237,8 +2240,8 @@ async fn a_replayed_bot_deletion_still_wakes_its_board() {
         vec![],
     )
     .await;
-    // Both Bots already hold a Task on this Board, so a third assigned Task
-    // has no idle Bot on this Board and stays ready.
+    // With `max_concurrent_runs_per_bot = 1`, both Bots hold their single
+    // slot, so a third assigned Task has no eligible Bot and stays ready.
     // Wait for the victim to take gates[0] before starting the rescuer on gates[1].
     let (_, _, victim_run) =
         create_task_claimed(&mut socket, board, Some(victim), "hold victim").await;
@@ -5831,6 +5834,103 @@ async fn fail_stale_runs_preserves_resumable_run_parked_at_concurrency_cap() {
     gates[0].open();
     wait_task_state(&mut socket, board_task, "completed").await;
     wait_status(&mut socket, chat_run, "succeeded").await;
+
+    provider.abort();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn solo_board_bot_runs_parallel_tasks_up_to_concurrency_limit_and_multi_bot_spreads() {
+    let (_dir, running, invite) =
+        running_with_config("[limits]\nmax_concurrent_runs_per_bot = 2\n").await;
+    let (mut socket, _owner) = admin(&running, &invite).await;
+    // Script:
+    // 0: solo Task 1 holds
+    // 1: solo Task 2 holds concurrently on the same solo Bot
+    // 2: solo Task 3 completes after Task 1 frees a slot
+    // 3: multi-Bot Task A holds on bot_a
+    // 4: multi-Bot Task B spreads to idle bot_b
+    let (base, provider, gates, recorded) = gated_provider(vec![
+        hold("solo-1"),
+        hold("solo-2"),
+        text("solo-3"),
+        hold("multi-a"),
+        text("multi-b"),
+    ])
+    .await;
+    let (solo_bot, _, _) = tool_bot(&mut socket, base).await;
+    let solo_board = standalone_board(&mut socket, vec![solo_bot], vec![solo_bot], vec![]).await;
+
+    let (t1, _, r1) = create_task_claimed(&mut socket, solo_board, None, "task 1").await;
+    wait_status(&mut socket, r1, "running").await;
+    wait_for_requests(&recorded, 1).await;
+
+    // A second ready Task on the same solo Board is claimed in parallel.
+    let (t2, _, r2) = create_task_claimed(&mut socket, solo_board, None, "task 2").await;
+    wait_status(&mut socket, r2, "running").await;
+    wait_for_requests(&recorded, 2).await;
+
+    // A third ready Task waits because `max_concurrent_runs_per_bot = 2`.
+    let created_t3 = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::TaskCreate {
+            group: solo_board,
+            text: "task 3".to_owned(),
+            assignee: None,
+            tags: Vec::new(),
+            needs: Vec::new(),
+        },
+    )
+    .await;
+    let t3 = id_of(&created_t3["task"]);
+    assert_eq!(task_show(&mut socket, t3).await["state"], "ready");
+
+    // Releasing Task 1 settles its slot and wakes Task 3 automatically.
+    gates[0].open();
+    wait_task_state(&mut socket, t1, "completed").await;
+    wait_task_state(&mut socket, t3, "completed").await;
+    gates[1].open();
+    wait_task_state(&mut socket, t2, "completed").await;
+
+    // On a multi-Bot Board, unassigned work still prefers an idle claimant
+    // (`total_lanes == 0`) over stacking a second Task on a busy claimant.
+    let (bot_b, _, _) = hosted_bot(&mut socket).await;
+    let multi_board = standalone_board(
+        &mut socket,
+        vec![solo_bot, bot_b],
+        vec![solo_bot, bot_b],
+        vec![],
+    )
+    .await;
+    let (ta, _, ra) = create_task_claimed(&mut socket, multi_board, Some(solo_bot), "hold a").await;
+    wait_status(&mut socket, ra, "running").await;
+    wait_for_requests(&recorded, 4).await;
+
+    let created_tb = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::TaskCreate {
+            group: multi_board,
+            text: "spread b".to_owned(),
+            assignee: None,
+            tags: Vec::new(),
+            needs: Vec::new(),
+        },
+    )
+    .await;
+    let tb = id_of(&created_tb["task"]);
+    wait_task_state(&mut socket, tb, "completed").await;
+    assert!(
+        task_state_events(&running, tb).await.iter().any(|event| {
+            event.data["state"] == json!("claimed") && event.data["bot"] == json!(bot_b)
+        }),
+        "unassigned Task spreads to the idle claimant instead of stacking on solo_bot"
+    );
+
+    gates[2].open();
+    wait_task_state(&mut socket, ta, "completed").await;
 
     provider.abort();
     socket.close(None).await.unwrap();

@@ -1024,6 +1024,10 @@ run: string,
  */
 bot: string,
 /**
+ * The Thread the Run works in, when it belongs to one.
+ */
+thread_id?: string,
+/**
  * The Run's state.
  */
 status: RunStatus,

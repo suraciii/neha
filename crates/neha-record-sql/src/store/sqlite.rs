@@ -3085,6 +3085,7 @@ mod runtime_read_tests {
             ReadRequest::LaneRuns(LaneRunQuery {
                 bot,
                 chat: Some(chat),
+                thread: None,
                 subagent: None,
             }),
         )
@@ -3103,6 +3104,7 @@ mod runtime_read_tests {
             ReadRequest::LaneRuns(LaneRunQuery {
                 bot,
                 chat: Some(other_chat),
+                thread: None,
                 subagent: None,
             }),
         )
@@ -3113,11 +3115,18 @@ mod runtime_read_tests {
         assert_eq!(main_other_chat.queued, Some(other_chat_run));
 
         assert_eq!(
-            read_projection(&pool, ReadRequest::ActiveLaneRunCount { bot, chat })
-                .await
-                .unwrap()
-                .active_run_count()
-                .unwrap(),
+            read_projection(
+                &pool,
+                ReadRequest::ActiveLaneRunCount {
+                    bot,
+                    chat,
+                    thread: None,
+                },
+            )
+            .await
+            .unwrap()
+            .active_run_count()
+            .unwrap(),
             3
         );
         assert_eq!(
@@ -3126,6 +3135,7 @@ mod runtime_read_tests {
                 ReadRequest::ActiveLaneRunCount {
                     bot,
                     chat: other_chat,
+                    thread: None,
                 },
             )
             .await
@@ -3157,6 +3167,7 @@ mod runtime_read_tests {
             ReadRequest::LaneRuns(LaneRunQuery {
                 bot,
                 chat: None,
+                thread: None,
                 subagent: Some(other_subagent),
             }),
         )
@@ -3190,6 +3201,7 @@ mod runtime_read_tests {
             ReadRequest::LaneRuns(LaneRunQuery {
                 bot,
                 chat: None,
+                thread: None,
                 subagent: Some(subagent),
             }),
         )
@@ -3226,6 +3238,7 @@ mod runtime_read_tests {
             ReadRequest::LaneRuns(LaneRunQuery {
                 bot: Id::new(),
                 chat: Some(chat),
+                thread: None,
                 subagent: None,
             }),
         )
@@ -3291,6 +3304,7 @@ mod runtime_read_tests {
                 ReadRequest::QueuePlace(QueuePlaceQuery {
                     bot,
                     chat,
+                    thread: None,
                     before: Seq::from_i64(before).unwrap(),
                 }),
             )
@@ -3490,14 +3504,15 @@ mod runtime_read_tests {
         assert_eq!(pre_lock.deliveries_since_user, 0);
         let mut active = pre_lock.active_runs.clone();
         active.sort_unstable();
-        let mut expected_active = vec![
-            working_in_thread,
-            working_other_thread,
-            queued_delivery,
-            queued_user,
-        ];
+        let mut expected_active = vec![working_in_thread, queued_delivery, queued_user];
         expected_active.sort_unstable();
         assert_eq!(active, expected_active);
+        let other_thread_ctx = context(Some(other_thread), false)
+            .await
+            .unwrap()
+            .delivery_context()
+            .unwrap();
+        assert_eq!(other_thread_ctx.active_runs, [working_other_thread]);
 
         let in_thread = context(Some(thread), true)
             .await
@@ -3574,6 +3589,180 @@ mod runtime_read_tests {
                 "a claim opened at {since:?} counts the deliveries after the later cursor"
             );
         }
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn thread_scoped_lane_queries_isolate_sibling_threads_in_one_group() {
+        let pool = pool().await;
+        let (bot, group, chat, acting) = (Id::new(), Id::new(), Id::new(), Id::new());
+        let (thread_a, thread_b) = (Id::new(), Id::new());
+        let (run_a1, run_a2, run_b1, run_b2, run_chat) =
+            (Id::new(), Id::new(), Id::new(), Id::new(), Id::new());
+
+        insert_run(
+            &pool,
+            run_a1,
+            &RunSeed {
+                status: "running",
+                ..RunSeed::main(group, Some(thread_a), bot, acting, 1)
+            },
+        )
+        .await;
+        insert_run(
+            &pool,
+            run_a2,
+            &RunSeed {
+                status: "queued",
+                ..RunSeed::main(group, Some(thread_a), bot, acting, 2)
+            },
+        )
+        .await;
+        insert_run(
+            &pool,
+            run_b1,
+            &RunSeed {
+                status: "running",
+                ..RunSeed::main(group, Some(thread_b), bot, acting, 3)
+            },
+        )
+        .await;
+        insert_run(
+            &pool,
+            run_b2,
+            &RunSeed {
+                status: "queued",
+                ..RunSeed::main(group, Some(thread_b), bot, acting, 4)
+            },
+        )
+        .await;
+        insert_run(
+            &pool,
+            run_chat,
+            &RunSeed {
+                status: "running",
+                ..RunSeed::main(chat, None, bot, acting, 5)
+            },
+        )
+        .await;
+
+        let lane_a = read_projection(
+            &pool,
+            ReadRequest::LaneRuns(LaneRunQuery {
+                bot,
+                chat: Some(group),
+                thread: Some(thread_a),
+                subagent: None,
+            }),
+        )
+        .await
+        .unwrap()
+        .lane_runs()
+        .unwrap();
+        assert_eq!(lane_a.active_run, None);
+        assert_eq!(lane_a.queued, Some(run_a2));
+
+        let lane_b = read_projection(
+            &pool,
+            ReadRequest::LaneRuns(LaneRunQuery {
+                bot,
+                chat: Some(group),
+                thread: Some(thread_b),
+                subagent: None,
+            }),
+        )
+        .await
+        .unwrap()
+        .lane_runs()
+        .unwrap();
+        assert_eq!(lane_b.active_run, None);
+        assert_eq!(lane_b.queued, Some(run_b2));
+
+        assert_eq!(
+            read_projection(
+                &pool,
+                ReadRequest::ActiveLaneRunCount {
+                    bot,
+                    chat: group,
+                    thread: Some(thread_a),
+                },
+            )
+            .await
+            .unwrap()
+            .active_run_count()
+            .unwrap(),
+            2
+        );
+        assert_eq!(
+            read_projection(
+                &pool,
+                ReadRequest::ActiveLaneRunCount {
+                    bot,
+                    chat: group,
+                    thread: Some(thread_b),
+                },
+            )
+            .await
+            .unwrap()
+            .active_run_count()
+            .unwrap(),
+            2
+        );
+        assert_eq!(
+            read_projection(
+                &pool,
+                ReadRequest::ActiveLaneRunCount {
+                    bot,
+                    chat: group,
+                    thread: None,
+                },
+            )
+            .await
+            .unwrap()
+            .active_run_count()
+            .unwrap(),
+            0
+        );
+
+        let place_a2 = read_projection(
+            &pool,
+            ReadRequest::QueuePlace(QueuePlaceQuery {
+                bot,
+                chat: group,
+                thread: Some(thread_a),
+                before: Seq::from_i64(2).unwrap(),
+            }),
+        )
+        .await
+        .unwrap()
+        .queue_place()
+        .unwrap();
+        assert_eq!(place_a2, 2);
+        let place_b1 = read_projection(
+            &pool,
+            ReadRequest::QueuePlace(QueuePlaceQuery {
+                bot,
+                chat: group,
+                thread: Some(thread_b),
+                before: Seq::from_i64(3).unwrap(),
+            }),
+        )
+        .await
+        .unwrap()
+        .queue_place()
+        .unwrap();
+        assert_eq!(place_b1, 1);
+
+        let mains = read_projection(&pool, ReadRequest::ActiveMainRuns { bot })
+            .await
+            .unwrap()
+            .active_main_runs()
+            .unwrap();
+        let pairs: Vec<(Id, Option<Id>)> = mains.into_iter().map(|m| (m.chat, m.thread)).collect();
+        assert!(pairs.contains(&(group, Some(thread_a))));
+        assert!(pairs.contains(&(group, Some(thread_b))));
+        assert!(pairs.contains(&(chat, None)));
+
         pool.close().await;
     }
 
@@ -3768,6 +3957,7 @@ mod runtime_read_tests {
             ReadRequest::LaneRuns(LaneRunQuery {
                 bot,
                 chat: Some(chat),
+                thread: None,
                 subagent: None,
             }),
         )
@@ -3782,6 +3972,7 @@ mod runtime_read_tests {
             ReadRequest::LaneRuns(LaneRunQuery {
                 bot,
                 chat: None,
+                thread: None,
                 subagent: Some(active_subagent),
             }),
         )
@@ -3817,6 +4008,7 @@ mod runtime_read_tests {
                 ReadRequest::QueuePlace(QueuePlaceQuery {
                     bot,
                     chat,
+                    thread: None,
                     before: Seq::from_i64(3).unwrap(),
                 }),
             )
@@ -3913,6 +4105,46 @@ mod runtime_read_tests {
         .await;
         assert!(lane.contains("runs_active_bot"), "{lane}");
         assert!(!lane.contains("TEMP B-TREE"), "{lane}");
+        let thread_lane = plan(
+            &mut connection,
+            "EXPLAIN QUERY PLAN SELECT run_id FROM runs \
+             INDEXED BY runs_active_bot_chat \
+             WHERE bot_id = 'bot' AND chat_id = 'group' AND thread_id = 'thread' \
+               AND subagent IS NULL \
+               AND status IN ('queued', 'running') AND status = 'queued' \
+             ORDER BY seq ASC LIMIT 1",
+        )
+        .await;
+        assert!(
+            thread_lane.contains("runs_active_bot_chat"),
+            "{thread_lane}"
+        );
+        assert!(!thread_lane.contains("TEMP B-TREE"), "{thread_lane}");
+        let chat_lane = plan(
+            &mut connection,
+            "EXPLAIN QUERY PLAN SELECT run_id FROM runs \
+             INDEXED BY runs_active_bot_chat \
+             WHERE bot_id = 'bot' AND chat_id = 'chat' AND thread_id IS NULL \
+               AND subagent IS NULL \
+               AND status IN ('queued', 'running') AND status = 'queued' \
+             ORDER BY seq ASC LIMIT 1",
+        )
+        .await;
+        assert!(chat_lane.contains("runs_active_bot_chat"), "{chat_lane}");
+        assert!(!chat_lane.contains("TEMP B-TREE"), "{chat_lane}");
+        let thread_place = plan(
+            &mut connection,
+            "EXPLAIN QUERY PLAN SELECT COUNT(*) FROM runs \
+             INDEXED BY runs_active_bot_chat \
+             WHERE bot_id = 'bot' AND chat_id = 'group' AND thread_id = 'thread' \
+               AND subagent IS NULL \
+               AND status IN ('queued', 'running') AND seq < 5",
+        )
+        .await;
+        assert!(
+            thread_place.contains("runs_active_bot_chat"),
+            "{thread_place}"
+        );
         let subagent_lane = plan(
             &mut connection,
             "EXPLAIN QUERY PLAN SELECT run_id FROM runs \

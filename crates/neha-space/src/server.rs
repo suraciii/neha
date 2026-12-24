@@ -1707,7 +1707,7 @@ pub mod test_support {
         bot: neha::id::Id,
         run: neha::id::Id,
     ) {
-        let chat = server
+        let (chat, thread) = server
             .state
             .read()
             .ok()
@@ -1715,11 +1715,11 @@ pub mod test_support {
                 state
                     .runs
                     .get(&run)
-                    .map(|view| view.chat)
-                    .or_else(|| state.bots.get(&bot).map(|view| view.chat))
+                    .map(|view| (view.chat, view.thread_id))
+                    .or_else(|| state.bots.get(&bot).map(|view| (view.chat, None)))
             })
-            .unwrap_or(bot);
-        server.runs.set_active_run(bot, chat, run, None);
+            .unwrap_or((bot, None));
+        server.runs.set_active_run(bot, chat, thread, run, None);
         server.runs.enqueue_deps(&server.run_deps(), bot);
     }
 
