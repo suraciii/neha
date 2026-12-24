@@ -981,6 +981,39 @@ describe("ComputersSection confirmations", () => {
     expect(detail.querySelector(".computer-mcp__empty")).toBeNull();
   });
 
+  it("keeps the working directory editable while a folded MCP table starts reporting", async () => {
+    const studio = () =>
+      makeComputer({ id: "c1", kind: "local", name: "Studio", mcp_servers: [] });
+    const [computers, setComputers] = createSignal<Computer[]>([studio()]);
+    const props = defaults();
+    const view = render(() => <ComputersSection {...props} computers={computers()} />);
+    const detail = openDetail(view, "Studio");
+    openAdvanced(detail);
+    press(within(detail).getByRole("button", { name: "Change" }));
+    const input = detail.querySelector<HTMLInputElement>('input[name="computer_workspace"]');
+    if (!input) throw new Error("no working directory field");
+    flush(() => fireEvent.input(input, { target: { value: "/projects/new" } }));
+
+    // The daemon reports its first server while the folder is being edited.
+    // The MCP table earns the first screen, yet the same editor keeps the
+    // reader's draft instead of being unmounted by the move.
+    flush(() =>
+      setComputers([
+        makeComputer({
+          id: "c1",
+          kind: "local",
+          name: "Studio",
+          mcp_servers: [{ name: "alpha", state: "running", tool_count: 1 }],
+        }),
+      ]),
+    );
+    expect(detail.querySelector(".computer-mcp")?.textContent).toContain("alpha");
+    expect(detail.querySelector('input[name="computer_workspace"]')).toBe(input);
+    expect(input.value).toBe("/projects/new");
+    // The promoted table is never rendered a second time inside the fold.
+    expect(detail.querySelectorAll(".computer-mcp")).toHaveLength(1);
+  });
+
   it("opens the Computer a navigation request names", async () => {
     requestComputerDetail("p9");
     const view = renderSection({
@@ -2370,6 +2403,34 @@ describe("ComputersSection Computer Grants", () => {
     await waitFor(() => expect(onNote).toHaveBeenCalledWith("settingsGrants.grant.done"));
     expect(view.queryByRole("button", { name: "Allow Nova to use Studio" })).toBeNull();
     expect(view.getByRole("button", { name: /Choose a Bot/ })).toBeTruthy();
+  });
+
+  it("keeps a granted Bot and its confirmation when the Space refuses the revoke", async () => {
+    const onRevokeBotGrant = vi.fn(async () => false);
+    const view = renderSection({
+      computers: [studio({ sharing: "shared", home_bots: [], granted_bots: ["b2"] })],
+      bots: [nova],
+      onRevokeBotGrant,
+    });
+    const row = openDetail(view, "Studio");
+    expandBot(view, "Nova");
+    press(within(row).getByRole("button", { name: "Revoke Nova's access to Studio" }));
+    press(within(row).getByRole("button", { name: "Revoke access" }));
+    await waitFor(() =>
+      expect(within(row).getByRole("alert").textContent).toBe(
+        "Access could not be revoked. Try again.",
+      ),
+    );
+    // The access is still there and the confirmation stays open, so the same
+    // press can be retried; cancelling returns the row to its resting state.
+    expect(row.textContent).toContain("Also allowed here");
+    expect(within(row).getByRole("button", { name: "Revoke access" })).toBeTruthy();
+    press(within(row).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(within(row).queryByRole("alert")).toBeNull());
+    expect(
+      within(row).getByRole("button", { name: "Revoke Nova's access to Studio" }),
+    ).toBeTruthy();
+    expect(onRevokeBotGrant).toHaveBeenCalledWith("c1", "b2");
   });
 
   it("shows no grant action when no Bot can be added", () => {
@@ -3796,6 +3857,29 @@ describe("ComputersSection execution policy", () => {
     await waitFor(() => expect(onSetExecutionPolicy).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(checkedPolicy(detail)).toBe("ask_first"));
     expect(onNote).not.toHaveBeenCalledWith("settings.computers.policy.saved");
+  });
+
+  it("shows the Space's reason in place and keeps the confirmed choice", async () => {
+    const onSetExecutionPolicy = vi.fn(async () => false);
+    const view = renderSection({
+      computers: [localComputer({ execution_policy: "ask_first" })],
+      onSetExecutionPolicy,
+    });
+    const detail = openDetail(view, "Work");
+    press(within(policyGroup(detail)).getByRole("radio", { name: /Run directly/ }));
+    const policyFold = () => {
+      const fold = detail.querySelector<HTMLElement>("details.computer-policy");
+      if (!fold) throw new Error("no execution-policy fold");
+      return fold;
+    };
+    await waitFor(() =>
+      expect(within(policyFold()).getByRole("alert").textContent).toBe(
+        "The execution policy was not saved. Try again.",
+      ),
+    );
+    // A refusal never leaves the row claiming a choice the Space did not take.
+    expect(checkedPolicy(detail)).toBe("ask_first");
+    expect(within(policyGroup(detail)).getByRole("radio", { name: /Run directly/ })).toBeTruthy();
   });
 
   it("keeps the control out of Hosted Computers", () => {

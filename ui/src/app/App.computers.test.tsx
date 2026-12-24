@@ -318,7 +318,7 @@ describe("App computer management", () => {
     // An unfenced machine states its one execution identity once, in Device
     // permissions; each Bot row then names only its relation to the Computer.
     expect(detailText(view)).toContain("Runs as your user");
-    expect(detailText(view)).toContain("Also allowed here");
+    expect(detailText(view)).toContain("Runs here");
     expect(detailText(view)).not.toContain("Shell runs as the machine user");
     // The Bot's own details panel names the folder it works in and the policy
     // that decides what asks, not the retired grant and full-access panels.
@@ -368,9 +368,7 @@ describe("App computer management", () => {
     await openComputer(view, "p1");
     // The path lives in the one Advanced fold, with a single change control.
     expect(detailText(view)).not.toContain("/w");
-    flush(() =>
-      fireEvent.click(element<HTMLElement>(view, ".computer-advanced > summary")),
-    );
+    flush(() => fireEvent.click(element<HTMLElement>(view, ".computer-advanced > summary")));
     expect(detailText(view)).toContain("/w");
     press(view, "Change");
     type(view, "computer_workspace", "/projects/tickets");
@@ -1258,7 +1256,11 @@ describe("terminal sign-in", () => {
     const detail = element<HTMLElement>(view, '.computers-detail[data-computer="p1"]');
     // The policy states its confirmed value first; the choices open on demand.
     expect(within(detail).getByText("Execution policy")).toBeTruthy();
-    flush(() => fireEvent.click(detail.querySelector<HTMLElement>("details.computer-policy > summary") as HTMLElement));
+    flush(() =>
+      fireEvent.click(
+        detail.querySelector<HTMLElement>("details.computer-policy > summary") as HTMLElement,
+      ),
+    );
     const group = within(detail).getByRole("radiogroup", { name: "Execution policy" });
     const current = group.querySelector<HTMLInputElement>('input[type="radio"]:checked');
     expect(current?.value).toBe("ask_first");

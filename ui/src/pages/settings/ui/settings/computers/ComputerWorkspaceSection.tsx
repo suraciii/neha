@@ -132,7 +132,9 @@ export default function ComputerWorkspaceSection(props: ComputerWorkspaceSection
           when={editingWorkspace(computer())}
           fallback={
             <div class="computer-advanced__line">
-              <span class="computer-advanced__label">{t("settings.computers.workspace.title")}</span>
+              <span class="computer-advanced__label">
+                {t("settings.computers.workspace.title")}
+              </span>
               <span
                 class="mono computer-working-dir__path"
                 title={computer().workspace === "" ? undefined : computer().workspace}
@@ -178,9 +180,7 @@ export default function ComputerWorkspaceSection(props: ComputerWorkspaceSection
               disabled={props.busy || workspaceSaving()}
               onInput={(value) => patchWorkspaceDraft(computer(), value)}
             />
-            <p class="computer-working-dir__hint">
-              {t("settings.computers.workspace.changeHint")}
-            </p>
+            <p class="computer-working-dir__hint">{t("settings.computers.workspace.changeHint")}</p>
             <div class="field-row">
               <Button
                 variant="quiet"

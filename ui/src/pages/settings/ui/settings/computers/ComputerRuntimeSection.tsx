@@ -113,11 +113,7 @@ export function ComputerPolicySection(props: ComputerPolicySectionProps) {
                 computer: props.computerName ?? computer().name,
               })}
             </p>
-            <div
-              class="rows"
-              role="radiogroup"
-              aria-label={t("settings.computers.policy.title")}
-            >
+            <div class="rows" role="radiogroup" aria-label={t("settings.computers.policy.title")}>
               <For each={policyOrderFor(computer())}>
                 {(policy) => (
                   <Radio

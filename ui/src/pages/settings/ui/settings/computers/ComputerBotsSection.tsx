@@ -112,7 +112,8 @@ export default function ComputerBotsSection(props: {
   // moves the relation under the name.
   const sharedIdentity = () => sharesExecutionIdentity(props.computer());
   const relationUnderName = (granted: boolean) =>
-    !sharedIdentity() && (granted || homeBotsOf(props.computer()).length + grantedBotsOf(props.computer()).length > 1);
+    !sharedIdentity() &&
+    (granted || homeBotsOf(props.computer()).length + grantedBotsOf(props.computer()).length > 1);
   const trailingOf = (known: Bot, granted: boolean) =>
     sharedIdentity() ? rosterLabelOf(granted) : botAccessOf(known, props.computer());
 
@@ -132,7 +133,7 @@ export default function ComputerBotsSection(props: {
       );
     };
     const open = () => armed() || expandedBots().includes(key);
-    const access = () => trailingOf(known, computer());
+    const access = () => trailingOf(known, granted);
     const facts = () => accessFactsOf(known, computer());
     const name = () => botName(known);
     const body = (
@@ -236,7 +237,10 @@ export default function ComputerBotsSection(props: {
                       );
                       setArmedBotGrantRevoke({ computer: computer().id, bot: known.id });
                     }}
-                    onCancel={() => setArmedBotGrantRevoke(null)}
+                    onCancel={() => {
+                      setRevokeError(null);
+                      setArmedBotGrantRevoke(null);
+                    }}
                     onConfirm={() => revokeBotGrant(computer().id, known.id)}
                   />
                 </Show>

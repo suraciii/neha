@@ -3015,8 +3015,7 @@ const app = {
   "settings.computers.policy.askEvery.hint":
     "Reads run directly; each command and file write asks first.",
   "settings.computers.policy.askFirst": "Ask once",
-  "settings.computers.policy.applies":
-    "Applies to every Bot that acts for you on {computer}.",
+  "settings.computers.policy.applies": "Applies to every Bot that acts for you on {computer}.",
   "settings.computers.policy.error": "The execution policy was not saved. Try again.",
   "settings.computers.policy.askFirst.hint":
     "One confirmation for each Bot on this computer, then that Bot runs directly.",

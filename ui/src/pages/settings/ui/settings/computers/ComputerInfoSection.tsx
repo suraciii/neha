@@ -3,8 +3,9 @@
 // the fold has content and whether the MCP table moves to the first screen are
 // separate decisions: a configured or refused MCP table leaves the fold in
 // place for the working directory, while an empty one stays folded.
+
+import type { JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, Show } from "solid-js";
-import type { JSX } from "solid-js";
 import type { Computer, ComputerMcpConfigResult, ComputerMcpServerConfig } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import DetailRow from "@/shared/ui/DetailRow";
