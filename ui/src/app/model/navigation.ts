@@ -3,7 +3,7 @@
 // Settings, and the small derived facts those surfaces read (delete copy,
 // primary replacement, management error, creation eligibility, Plugins).
 import { createSignal } from "solid-js";
-import type { BotPanelEntry, ChatState, createChatRuntime } from "@/pages/chat";
+import type { BotPanelEntry, BotPanelIntent, ChatState, createChatRuntime } from "@/pages/chat";
 import { canCreateBotWith, personalBotModel } from "@/pages/chat";
 import { requestPluginFocus } from "@/pages/library";
 import type { SettingsState } from "@/pages/settings";
@@ -119,17 +119,33 @@ export function createAppNavigation(inputs: AppNavigationInputs) {
   }
 
   const [botEntry, setBotEntry] = createSignal<BotPanelEntry>("info");
-  function openBotPanel(bot: Bot, tab: BotPanelEntry = "info") {
+  // A profile's picture or pencil asks the settings home for one thing when it
+  // opens. The request names its Bot, so the panel may apply it only to that
+  // Bot's page, and it is spent once: a refresh, a closed panel, or another
+  // Bot never reopens an editor the User did not ask for.
+  const [botIntent, setBotIntent] = createSignal<{
+    bot: string;
+    kind: BotPanelIntent;
+  } | null>(null);
+  function openBotPanel(bot: Bot, tab: BotPanelEntry = "info", intent?: BotPanelIntent) {
     route.rememberBotOrigin();
     setBotEntry(tab);
+    setBotIntent(intent === undefined ? null : { bot: bot.id, kind: intent });
     chatRuntime.openBotPanel(bot);
+  }
+  function clearBotIntent() {
+    setBotIntent(null);
   }
 
   // Explicit management entry points open the Bot's Chat before its settings.
-  async function openBotDetails(bot: Bot, tab: BotPanelEntry = "info"): Promise<void> {
+  async function openBotDetails(
+    bot: Bot,
+    tab: BotPanelEntry = "info",
+    intent?: BotPanelIntent,
+  ): Promise<void> {
     route.setView("chats");
     await chatRuntime.openBotChat(bot);
-    if (chatState.activeChat?.bot === bot.id) openBotPanel(chatState.activeBot ?? bot, tab);
+    if (chatState.activeChat?.bot === bot.id) openBotPanel(chatState.activeBot ?? bot, tab, intent);
   }
 
   function requestDelete(bot: Bot): void {
@@ -406,7 +422,9 @@ export function createAppNavigation(inputs: AppNavigationInputs) {
   // A new Bot opens where the reader asked for it; a Board Task opens the
   // Board and then its Task.
   function openCreatedBot(bot: Bot, destination: "chat" | "settings") {
-    if (destination === "settings") void openBotDetails(bot);
+    // The recovery entry exists to set the working instructions, so it opens
+    // the settings home with that editor ready rather than on a folded row.
+    if (destination === "settings") void openBotDetails(bot, "info", "instructions");
     else void chatRuntime.openBotChat(bot);
   }
 
@@ -470,6 +488,8 @@ export function createAppNavigation(inputs: AppNavigationInputs) {
     dispose: disposeNavigation,
     openDesktop,
     botEntry,
+    botIntent,
+    clearBotIntent,
     openBotPanel,
     openBotDetails,
     requestDelete,

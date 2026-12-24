@@ -60,7 +60,10 @@
     background: transparent;
   }
 
-  .computer__head--identity .icon-btn {
+  /* Only the head's own corner controls (gear, close, Back) leave the flow:
+     the pencil lives inside the identity row, where an absolute position would
+     both stop it centring the name and lift it over the header. */
+  .computer__head--identity > .icon-btn {
     position: absolute;
     top: var(--sp-3);
     width: var(--h-ctl-md);
@@ -70,7 +73,7 @@
     background: var(--raised);
   }
 
-  .computer__head--identity .icon-btn:hover:not(:disabled) {
+  .computer__head--identity > .icon-btn:hover:not(:disabled) {
     border-color: var(--line-strong);
   }
 
@@ -105,6 +108,120 @@
     --bav-size: 76px;
   }
 
+  /* The picture is the owner's change-picture entry: the whole avatar is one
+     44px-or-bigger target, and the veil over it appears on hover or keyboard
+   focus. A reader shared the Bot keeps the plain picture. */
+
+  .computer__avatar-button {
+    position: relative;
+    display: grid;
+    place-items: center;
+    padding: 0;
+    border: 0;
+    border-radius: var(--r-lg);
+    background: transparent;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  .computer__avatar-button:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+  }
+
+  .computer__avatar-veil {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    border-radius: inherit;
+    background: var(--scrim);
+    color: var(--ink);
+    opacity: 0;
+    transition: opacity var(--dur-fast) var(--ease-soft);
+  }
+
+  /* The mark over the darkened picture sits on the same raised chip the
+     settings page uses, so a change-picture target reads the same in both
+     places. */
+
+  .computer__avatar-veil .icon {
+    display: grid;
+    place-items: center;
+    width: 24px;
+    height: 24px;
+    padding: 4px;
+    border-radius: 50%;
+    background: var(--raised);
+  }
+
+  @media (hover: hover) {
+    .computer__avatar-button:hover .computer__avatar-veil {
+      opacity: 1;
+    }
+  }
+
+  .computer__avatar-button:focus-visible .computer__avatar-veil {
+    opacity: 1;
+  }
+
+  /* A touch screen has no hover to reveal the veil, so the mark stays visible;
+     the press itself opens the chooser. */
+  @media (hover: none) {
+    .computer__avatar-veil {
+      inset: auto 0 0 auto;
+      width: 28px;
+      height: 28px;
+      padding: 0;
+      background: transparent;
+      color: var(--ink);
+    }
+
+    .computer__avatar-veil .icon {
+      border: 1px solid var(--line);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .computer__avatar-veil {
+      transition: none;
+    }
+  }
+
+  /* The name is centred on its own, and the pencil sits right after it. The
+     empty mirror on the other side is the pencil's width, so the two balance
+     and the control never moves the name off centre; a long name shortens in
+     place rather than growing over the pencil. */
+
+  .computer__name-row {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--sp-1);
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+  }
+
+  .computer__name-space {
+    flex: none;
+    width: var(--h-ctl-lg);
+  }
+
+  .computer__name-edit {
+    /* A pencil is a 40px target of its own (44 on touch), separate from the
+       picture's, with a 16px mark inside it. */
+    flex: none;
+    width: var(--h-ctl-lg);
+    height: var(--h-ctl-lg);
+    color: var(--ink-3);
+  }
+
+  .computer__name-edit .icon {
+    width: 16px;
+    height: 16px;
+  }
+
   .computer__bot-name {
     max-width: 100%;
     overflow: hidden;
@@ -115,6 +232,45 @@
     letter-spacing: var(--tracking-tight);
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  /* The Bot's own words, when it has any: four lines in the overview, with the
+     rest behind one in-place expand. An empty description leaves no section. */
+
+  .computer__about {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .computer__about-text {
+    display: -webkit-box;
+    overflow: hidden;
+    color: var(--ink-2);
+    font-size: var(--text-md);
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 4;
+    line-clamp: 4;
+  }
+
+  .computer__about-text[data-expanded] {
+    display: block;
+    overflow: visible;
+    -webkit-line-clamp: unset;
+    line-clamp: unset;
+  }
+
+  .computer__about-toggle {
+    align-self: flex-start;
+    min-height: var(--h-ctl-sm);
+    padding: 0;
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    text-decoration: underline;
+    text-underline-offset: 3px;
   }
 
   .computer__tabs {

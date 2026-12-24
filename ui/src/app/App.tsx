@@ -968,6 +968,8 @@ export default function App() {
   const {
     openDesktop,
     botEntry,
+    botIntent,
+    clearBotIntent,
     openBotPanel,
     openBotDetails,
     requestDelete,
@@ -987,6 +989,16 @@ export default function App() {
     openBoardTaskFromChat,
     openBoardRequest,
   } = navigation;
+
+  // A profile request belongs to the settings surface it opened: leaving the
+  // panel, a phone's Back, or any other surface drops it, so reopening the
+  // same Bot's settings later never reopens an editor nobody asked for.
+  createEffect(
+    () => view() === "bots",
+    (open) => {
+      if (!open) clearBotIntent();
+    },
+  );
   const accountActions = createAccountActions({
     commands,
     chatState,
@@ -1945,6 +1957,8 @@ export default function App() {
                               <Loading fallback={null}>
                                 <BotPanel
                                   initialTab={botEntry()}
+                                  intent={botIntent()}
+                                  onIntentHandled={clearBotIntent}
                                   soloLocal={soloLocal()}
                                   mobile={isMobile()}
                                   publicPagesEnabled={publicPagesEnabled()}

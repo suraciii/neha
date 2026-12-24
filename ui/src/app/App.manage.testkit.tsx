@@ -148,6 +148,16 @@ function settingsScope(view: View) {
 
 export function field<T extends HTMLElement>(view: View, name: string): T {
   const scope = settingsScope(view);
+  // The identity fields live behind the name's pencil and the instructions
+  // behind their row, so reading or typing in one opens its fold the way the
+  // owner does.
+  const open = (selector: string) => {
+    const toggle = scope.querySelector<HTMLButtonElement>(selector);
+    if (!toggle || toggle.getAttribute("aria-expanded") === "true") return;
+    flush(() => fireEvent.click(toggle));
+  };
+  if (name === "bot_name" || name === "bot_description") open("[data-bot-identity-edit]");
+  if (name === "bot_instructions") open("[data-bot-instructions]");
   const found = scope.querySelector<T>(`[name="${name}"]`);
   if (!found) throw new Error(`no [name="${name}"] in the view`);
   return found;

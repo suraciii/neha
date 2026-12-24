@@ -400,9 +400,13 @@ describe("who may use a Bot", () => {
     // The name is text, not a form, and the access is the owner's answer.
     expect(view.container.querySelector('input[name="bot_name"]')).toBeNull();
     expect(element(view, ".bot-settings__name-text").textContent).toBe("Aria");
+    expect(view.container.querySelector("[data-bot-identity-edit]")).toBeNull();
     expect(view.container.querySelector('input[name="bot_manage_bots"]')).toBeNull();
     expect(element(view, ".bot-settings").textContent).not.toContain("Primary Bot");
     expect(element(view, ".bot-settings").textContent).not.toContain("Manage Bots & Groups");
+    // The reader opens the instructions row to read the same words the owner
+    // edits, and the row holds no editor for them.
+    flush(() => fireEvent.click(element(view, "[data-bot-instructions]")));
     expect(element(view, ".bot-settings").textContent).toContain("Answer in short paragraphs.");
     expect(view.container.querySelector('textarea[name="bot_instructions"]')).toBeNull();
     expect(() => button(view, "Save instructions")).toThrow();
@@ -458,6 +462,7 @@ describe("who may use a Bot", () => {
     flush(() => fireEvent.click(rosterRow(view, "Aria")));
     await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Aria"));
     await openBotPanel(view);
+    flush(() => fireEvent.click(element(view, "[data-bot-instructions]")));
     expect(element(view, ".bot-settings").textContent).toContain("No instructions.");
     expect(view.container.querySelector('textarea[name="bot_instructions"]')).toBeNull();
     expect(element(view, '[data-bot-row="model"]').textContent).toContain("Atlas");

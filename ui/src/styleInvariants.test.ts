@@ -4217,3 +4217,50 @@ describe("the stylesheet invariants", () => {
     }
   });
 });
+
+describe("the Bot overview's identity head", () => {
+  // The gear, close, and Back controls are the head's own children and leave
+  // the flow to sit in its corners. The name's pencil is a descendant inside
+  // the identity row: a descendant selector that absolutely positions icon
+  // buttons lifts it over the header and pulls the name off centre. This gate
+  // keeps the corner rule on direct children only.
+  it("positions only the head's own corner buttons, never the name row's pencil", () => {
+    const sheet = "pages/chat/ui/ComputerPanel.css";
+    const rules = readAllSheets()
+      .filter((known) => known.path === sheet)
+      .flatMap((known) => flatten(known));
+    const headIconButton = (selector: string) =>
+      /\.icon-btn\b/.test(selector) && /computer__head--identity/.test(selector);
+    const positioned: { selector: string; position?: string }[] = [];
+    for (const entry of rules) {
+      const matches = entry.selectors.filter(headIconButton);
+      if (matches.length === 0) continue;
+      const position = entry.declarations.find((decl) => decl.prop === "position")?.value;
+      for (const selector of matches) positioned.push({ selector, position });
+    }
+    expect(positioned.length).toBeGreaterThan(0);
+    for (const { selector, position } of positioned) {
+      if (position !== "absolute") continue;
+      expect(selector).toMatch(
+        /^\.computer__head--identity\s*>\s*\.icon-btn(?::[a-z-]+(?:\([^)]*\))?)*$/,
+      );
+    }
+    // The row's own pencil keeps its explicit 40px target (44 on touch) and a
+    // 16px mark, the same width as its mirror spacer.
+    const edit = rules
+      .filter((entry) => entry.selectors.includes(".computer__name-edit"))
+      .flatMap((entry) => entry.declarations);
+    expect(edit.find((decl) => decl.prop === "width")?.value).toBe("var(--h-ctl-lg)");
+    expect(edit.find((decl) => decl.prop === "height")?.value).toBe("var(--h-ctl-lg)");
+    const mark = rules
+      .filter((entry) =>
+        entry.selectors.some((selector) => /\.computer__name-edit\s+\.icon\b/.test(selector)),
+      )
+      .flatMap((entry) => entry.declarations);
+    expect(mark.find((decl) => decl.prop === "width")?.value).toBe("16px");
+    const spacer = rules
+      .filter((entry) => entry.selectors.includes(".computer__name-space"))
+      .flatMap((entry) => entry.declarations);
+    expect(spacer.find((decl) => decl.prop === "width")?.value).toBe("var(--h-ctl-lg)");
+  });
+});

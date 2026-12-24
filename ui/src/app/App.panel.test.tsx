@@ -73,6 +73,18 @@ function more(view: View) {
   flush(() => fireEvent.click(element(view, "button[data-bot-more], [data-bot-more] button")));
 }
 
+// The identity fields and the instructions live behind their own folds, so a
+// test opens the fold the owner opens before reading or typing in it.
+function identity(view: View) {
+  const toggle = element(view, "[data-bot-identity-edit]");
+  if (toggle.getAttribute("aria-expanded") !== "true") flush(() => fireEvent.click(toggle));
+}
+
+function instructions(view: View) {
+  const row = element(view, "[data-bot-instructions]");
+  if (row.getAttribute("aria-expanded") !== "true") flush(() => fireEvent.click(row));
+}
+
 function advanced(view: View) {
   const trigger = element(view, "[data-bot-advanced]");
   if (trigger.getAttribute("aria-expanded") !== "true") flush(() => fireEvent.click(trigger));
@@ -149,8 +161,10 @@ describe("the Bot details panel", () => {
       space.releaseBotShow();
     }
     await waitFor(() =>
-      expect(element<HTMLInputElement>(view, '[name="bot_name"]').value).toBe("Scout"),
+      expect(element(view, ".bot-settings__name-text").textContent).toBe("Scout"),
     );
+    identity(view);
+    expect(element<HTMLInputElement>(view, '[name="bot_name"]').value).toBe("Scout");
   });
 
   it("keeps the Bot's picture inside the same control as the name", async () => {
@@ -170,7 +184,7 @@ describe("the Bot details panel", () => {
     await openBotPanel(view);
     expect(element(view, "[data-bot-advanced]").getAttribute("aria-expanded")).toBe("false");
     expect(element(view, '[data-bot-tab="memory"]')).toBeTruthy();
-    expect(element(view, "[data-bot-share]").textContent).toContain("Share");
+    expect(element(view, "[data-bot-share]").getAttribute("aria-label")).toContain("Share");
     expect(view.queryByText("Usage & runs")).toBeTruthy();
     expect(element(view, '[data-bot-tab="standing"]')).toBeTruthy();
     expect(view.container.querySelector(".bot-usage")).toBeNull();
@@ -185,6 +199,8 @@ describe("the Bot details panel", () => {
     const view = await openChat();
     await openBotPanel(view);
     const release = space.holdCommand("bot_update");
+    identity(view);
+    instructions(view);
     const field = element<HTMLTextAreaElement>(view, '[name="bot_instructions"]');
     try {
       flush(() => fireEvent.input(field, { target: { value: "Ask before sharing the report." } }));
@@ -206,6 +222,8 @@ describe("the Bot details panel", () => {
     const view = await openChat();
     await openBotPanel(view);
     const release = space.holdCommand("bot_list");
+    identity(view);
+    instructions(view);
     const field = element<HTMLTextAreaElement>(view, '[name="bot_instructions"]');
     const name = element<HTMLInputElement>(view, '[name="bot_name"]');
     try {
@@ -340,6 +358,8 @@ describe("the Bot details panel", () => {
   it("names the Bot and puts the enabled tools on their own page", async () => {
     const view = await openChat();
     await openBotPanel(view);
+    expect(element(view, ".bot-settings__name-text").textContent).toBe("Scout");
+    identity(view);
     expect(element<HTMLInputElement>(view, '[name="bot_name"]').value).toBe("Scout");
     expect(element(view, "[data-bot-home]").textContent).toContain("Space default");
     await openBotTab(view, "tools");
@@ -516,8 +536,10 @@ describe("the Bot details panel", () => {
     }
 
     await waitFor(() =>
-      expect(element<HTMLInputElement>(view, '[name="bot_name"]').value).toBe("Quill"),
+      expect(element(view, ".bot-settings__name-text").textContent).toBe("Quill"),
     );
+    identity(view);
+    expect(element<HTMLInputElement>(view, '[name="bot_name"]').value).toBe("Quill");
     // The newer read named Quill the Primary Bot; the held older answer did
     // not, so its safe replacement must not erase the Primary note.
     expect(view.container.querySelector("[data-bot-primary-note]")).toBeTruthy();
@@ -580,5 +602,74 @@ describe("the Bot details panel on a phone", () => {
     await waitFor(() => expect(view.baseElement.querySelector(".bot-panel")).toBeNull());
     expect(element(view, ".chat__name-text").textContent).toBe("Scout");
     await waitFor(() => expect(document.activeElement).toBe(element(view, ".computer__settings")));
+  });
+});
+
+describe("the profile's editing entries reach the settings home", () => {
+  // Every test in this file starts from the same browser, so the suite's own
+  // viewport, Space, storage, and address-bar hooks apply here too. Without
+  // them a previous test's open overview and remembered column choice would
+  // make the next press act on the surface the reader already had.
+  useView();
+
+  // The sidebar owns no settings read: its pencil and picture send a one-time
+  // request through the Chat page, the app navigation, and the shell, and the
+  // settings home applies it once its own read of that Bot is ready.
+  it("opens the identity editor and focuses the name from the sidebar's pencil", async () => {
+    const view = await openChat();
+    const reads = space.asked.filter((name) => name === "bot_show").length;
+    flush(() => fireEvent.click(element(view, ".chat__name")));
+    await waitFor(() => expect(element(view, "[data-bot-profile-edit]")).toBeTruthy());
+    // Opening the overview alone never reads a settings snapshot.
+    expect(space.asked.filter((name) => name === "bot_show")).toHaveLength(reads);
+
+    flush(() => fireEvent.click(element(view, "[data-bot-profile-edit]")));
+    await waitFor(() => expect(element(view, "[data-bot-home]")).toBeTruthy());
+    await waitFor(() =>
+      expect(document.activeElement).toBe(element(view, '.bot-panel [name="bot_name"]')),
+    );
+    expect(element(view, '[name="bot_name"]').closest("[data-bot-identity-fields]")).toBeTruthy();
+    expect(element(view, "[data-bot-identity-edit]").getAttribute("aria-expanded")).toBe("true");
+    // The pencil is one request: coming back to the home later reads as words.
+    flush(() => fireEvent.click(element(view, ".bot-panel .page__back")));
+    await waitFor(() => expect(view.baseElement.querySelector(".bot-panel")).toBeNull());
+    await openBotPanel(view);
+    expect(view.baseElement.querySelector("[data-bot-identity-fields]")).toBeNull();
+    expect(view.baseElement.querySelector(".bot-settings__name-text")?.textContent).toBe("Scout");
+    await drain();
+  });
+
+  it("opens the picture chooser from the sidebar's picture", async () => {
+    const view = await openChat();
+    flush(() => fireEvent.click(element(view, ".chat__name")));
+    await waitFor(() => expect(element(view, "[data-bot-profile-picture]")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, "[data-bot-profile-picture]")));
+    await waitFor(() => expect(document.querySelector("[data-avatar-series]")).toBeTruthy());
+    await drain();
+  });
+
+  it("drops the request when another surface leaves the Bot's settings", async () => {
+    const view = await openChat();
+    flush(() => fireEvent.click(element(view, ".chat__name")));
+    await waitFor(() => expect(element(view, "[data-bot-profile-edit]")).toBeTruthy());
+
+    // The request is issued and the panel read is held, so the surface is left
+    // before its Bot arrives.
+    space.holdBotShow();
+    try {
+      flush(() => fireEvent.click(element(view, "[data-bot-profile-edit]")));
+      await waitFor(() => expect(element(view, ".bot-panel .bot-panel__loading")).toBeTruthy());
+      flush(() => fireEvent.click(element(view, ".bot-panel .page__back")));
+      await waitFor(() => expect(view.baseElement.querySelector(".bot-panel")).toBeNull());
+    } finally {
+      space.releaseBotShow();
+    }
+    await drain();
+
+    // Reopening the same Bot's settings reads as words: the request is gone.
+    await openBotPanel(view);
+    expect(view.baseElement.querySelector("[data-bot-identity-fields]")).toBeNull();
+    expect(view.baseElement.querySelector(".bot-settings__name-text")?.textContent).toBe("Scout");
+    await drain();
   });
 });

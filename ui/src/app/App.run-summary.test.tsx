@@ -81,11 +81,14 @@ describe("the finished Run's action count and Automation mark", () => {
     const setup = await view.findByRole("button", { name: "Set working instructions for Quill" });
     expect(view.getByRole("button", { name: "Open Chat with Quill" })).toBeTruthy();
     flush(() => fireEvent.click(setup));
+    // The recovery entry opens the settings home with the instructions editor
+    // ready, so the reader lands where the missing words belong.
     await waitFor(() =>
       expect(
-        view.baseElement.querySelector<HTMLInputElement>('.bot-panel [name="bot_name"]')?.value,
-      ).toBe("Quill"),
+        view.baseElement.querySelector<HTMLTextAreaElement>('.bot-panel [name="bot_instructions"]'),
+      ).toBeTruthy(),
     );
+    expect(view.baseElement.querySelector(".bot-settings__name-text")?.textContent).toBe("Quill");
     expect(space.frames.some(({ name }) => name === "bot_update" || name === "bot_create")).toBe(
       false,
     );

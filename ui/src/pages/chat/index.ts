@@ -86,6 +86,7 @@ export {
 } from "./model/templateLinks";
 // The cold surfaces below load their views and styles when first opened.
 export const AutomationsPage = lazy(() => import("./ui/AutomationsPage"));
+export type { BotPanelIntent } from "./model/panels";
 export type { BotPanelEntry } from "./ui/BotPanel";
 export const BotPanel = lazy(() => import("./ui/BotPanel"));
 // The plan quick look shares the one Run details overlay; the shell imports

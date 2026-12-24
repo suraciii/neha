@@ -57,6 +57,7 @@ import Row from "@/shared/ui/DetailRow";
 import EmptyState from "@/shared/ui/EmptyState";
 import { Field, Input, Select, Textarea } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
+import IconButton from "@/shared/ui/IconButton";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import PageHeader from "@/shared/ui/PageHeader";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
@@ -81,7 +82,7 @@ import {
   templateLinkIsRevoked,
 } from "../model/botTemplate";
 import { createNotificationMuteToggle } from "../model/notifications";
-import type { BotPanelEntry } from "../model/panels";
+import type { BotPanelEntry, BotPanelIntent } from "../model/panels";
 import type { StandingWorkState } from "../model/standing";
 import BotModelPicker from "./BotModelPicker";
 import BotStandingWork from "./BotStandingWork";
@@ -112,7 +113,7 @@ type Section = (typeof SECTIONS)[number];
 
 // The sections the home folds behind Advanced settings, and the entry a caller
 // may deep-link to. `info` is the home; `activity` is the usage and runs page.
-export type { BotPanelEntry };
+export type { BotPanelEntry, BotPanelIntent };
 
 const ADVANCED = new Set<Section>(["computer", "tools", "rules"]);
 
@@ -197,6 +198,11 @@ interface BotPanelProps {
   // A caller may deep-link the access page by name even though the public
   // entries never include it; a personal Local Deployment sends it home.
   initialTab?: BotPanelEntry | "share";
+  // A one-time request from the Bot's profile: expand the identity editor, or
+  // open the picture chooser. It names its Bot, so a page that shows another
+  // Bot never runs it.
+  intent?: { bot: string; kind: BotPanelIntent } | null;
+  onIntentHandled?: () => void;
   // A one-person Local Deployment drops who-may-use-it and keeps the Group
   // response mode on the settings home instead of a hidden access page.
   soloLocal?: boolean;
@@ -412,6 +418,14 @@ export default function BotPanel(props: BotPanelProps) {
   // Advanced settings start folded, so the home stays the short page the
   // everyday owner needs; opening another Bot folds them again.
   const [advanced, setAdvanced] = createSignal(false);
+  // The identity rows read as words until the owner asks to change them: one
+  // pencil expands the name and the description together, and one press folds
+  // them again after the write in flight settles.
+  const [identityOpen, setIdentityOpen] = createSignal(false);
+  // The working instructions are a row of their own that opens in place; the
+  // editor inside is the same one the page always had.
+  const [instructionsOpen, setInstructionsOpen] = createSignal(false);
+  let nameInput: HTMLInputElement | undefined;
   const [editingPicture, setEditingPicture] = createSignal(false);
   const [defaultThinking, setDefaultThinking] = createSignal<ThinkingLevel | null>(null);
   // Whether an external channel posts to this Bot. A quiet read follows the
@@ -572,6 +586,10 @@ export default function BotPanel(props: BotPanelProps) {
   // the Bot's own id moves the draft and the page: a Bot the Space read again
   // keeps what the User has typed since.
   let shown = untrack(() => props.bot?.id ?? null);
+  // The one profile request this page already honoured, by identity. The same
+  // request never reopens an editor the reader closed; a reset for a fresh Bot
+  // forgets it, so that Bot's own request can still land.
+  let honouredProfileRequest: object | null = null;
   // The Group reply mode the page last read or saved. The draft may run ahead
   // of it while its own write is on the way; a fresh read that still matches
   // this mark follows the Space.
@@ -620,6 +638,8 @@ export default function BotPanel(props: BotPanelProps) {
     setDraft(draftOf(props.bot));
     setSection(untrack(entryValue));
     setAdvanced(false);
+    setIdentityOpen(false);
+    setInstructionsOpen(false);
     setEditingPicture(false);
     setInstructionSaved(props.bot?.instructions ?? "");
     setInstructionUndo(null);
@@ -628,7 +648,52 @@ export default function BotPanel(props: BotPanelProps) {
     setInstructionError(false);
     setDescriptionError(false);
     stopSavedTimer();
+    honouredProfileRequest = null;
+    // The page has just reset for this Bot, so a profile request that names it
+    // is applied here, in the same run: an effect that fired earlier in the
+    // same flush would be undone by this reset. The request is read untracked,
+    // so spending it never re-runs this reset.
+    untrack(applyProfileRequest);
   });
+
+  // A profile entry's one-time request, applied only where it belongs: the
+  // Bot it names, while the reader owns it, on the settings home. A request for
+  // another Bot, or one the reader no longer owns, is spent instead of being
+  // carried to whichever Bot opens next.
+  function applyProfileRequest(): void {
+    const request = props.intent ?? null;
+    const bot = props.bot;
+    // The page has read no Bot yet: the request waits for that same read.
+    if (request === null || bot === null) return;
+    // A read for a Bot this page has not reset for yet: the reset runs at the
+    // end of its own branch and applies the request there, so applying it now
+    // would be undone by that reset in the same flush.
+    if (bot.id !== shown) return;
+    if (honouredProfileRequest === request) return;
+    const ready = bot.id === request.bot && bot.owner === props.account.id && section() === "info";
+    if (!ready) {
+      props.onIntentHandled?.();
+      return;
+    }
+    honouredProfileRequest = request;
+    props.onIntentHandled?.();
+    if (request.kind === "picture") {
+      setEditingPicture(true);
+      return;
+    }
+    if (request.kind === "instructions") {
+      setInstructionsOpen(true);
+      queueMicrotask(() =>
+        root?.querySelector<HTMLTextAreaElement>(".bot-settings__instructions")?.focus(),
+      );
+      return;
+    }
+    setIdentityOpen(true);
+    queueMicrotask(() => {
+      nameInput?.focus();
+      nameInput?.select();
+    });
+  }
 
   // The Space resolves the thinking level a following Bot actually uses. The
   // panel reads it with the default Model so it can say "runs at Low" without
@@ -774,6 +839,20 @@ export default function BotPanel(props: BotPanelProps) {
   // Whether the reader owns the Bot. Only the owner changes it; another User
   // the Bot is shared with reads the same page read-only.
   const isOwner = () => props.bot !== null && props.bot.owner === props.account.id;
+
+  // A request that arrives while this page already shows its Bot (another
+  // surface handing one over) is applied here. This effect is created after
+  // the reset above, so a read that lands with a request applies it after the
+  // reset rather than before it.
+  createEffect(
+    () => ({
+      intent: props.intent ?? null,
+      bot: props.bot?.id ?? null,
+      owner: isOwner(),
+      page: section(),
+    }),
+    () => untrack(applyProfileRequest),
+  );
 
   // The name the Space gives one User. The signed-in Account still names itself
   // when the People list is unavailable; only another unknown User falls back
@@ -1039,6 +1118,36 @@ export default function BotPanel(props: BotPanelProps) {
     void request.then((saved) => {
       if (saved && root?.isConnected && props.bot?.id === id) move();
     });
+  }
+
+  // The identity editor opens on the name, so the owner can type at once. It
+  // folds again only once the write it started has been answered: a refusal
+  // keeps the editor open on the refused words.
+  function toggleIdentity() {
+    if (identityOpen()) {
+      afterSave(() => setIdentityOpen(false));
+      return;
+    }
+    setIdentityOpen(true);
+    queueMicrotask(() => {
+      nameInput?.focus();
+      nameInput?.select();
+    });
+  }
+
+  // The instructions row opens the editor that was already there; it folds
+  // only after the save it started has landed.
+  function toggleInstructions() {
+    if (instructionsOpen()) {
+      afterSave(() => setInstructionsOpen(false));
+      return;
+    }
+    setInstructionsOpen(true);
+    queueMicrotask(() =>
+      root
+        ?.querySelector<HTMLTextAreaElement>(".bot-settings__instructions")
+        ?.focus({ preventScroll: true }),
+    );
   }
 
   async function saveName() {
@@ -1408,7 +1517,11 @@ export default function BotPanel(props: BotPanelProps) {
               when={section() !== "info"}
               fallback={
                 <div class="bot-settings" data-bot-home>
-                  <div class="bot-settings__who">
+                  {/* Who the Bot is: picture, name, the one pencil that opens
+                      the name and description, and the Share entry at the end
+                      of the row. A reader shared the Bot sees the same words
+                      without the controls. */}
+                  <div class="bot-settings__who" data-bot-identity>
                     <div class="bot-settings__photo">
                       <BotAvatar
                         name={bot().name}
@@ -1427,41 +1540,27 @@ export default function BotPanel(props: BotPanelProps) {
                         />
                       </Show>
                     </div>
-                    <Show
-                      when={isOwner()}
-                      fallback={<h2 class="bot-settings__name-text">{bot().name}</h2>}
-                    >
-                      <Input
-                        class="bot-settings__name"
-                        name="bot_name"
-                        type="text"
-                        ariaLabel={t("bot.section.name")}
-                        ariaInvalid={draft().name.trim() === ""}
-                        maxlength={64}
-                        autocomplete="off"
-                        value={draft().name}
-                        onInput={(event) => patch({ name: event.currentTarget.value })}
-                        disabled={editingBusy()}
-                        onBlur={() => {
-                          const name = draft().name.trim();
-                          if (name && name !== nameBaseline) saveInline(saveName);
-                        }}
-                        onKeyDown={(event) => {
-                          if (event.isComposing || event.keyCode === 229) return;
-                          if (event.key === "Enter") {
-                            event.preventDefault();
-                            event.currentTarget.blur();
-                          } else if (event.key === "Escape") {
-                            event.preventDefault();
-                            patch({ name: bot().name });
-                            event.currentTarget.blur();
+                    <div class="bot-settings__identity">
+                      <h2 class="bot-settings__name-text" title={bot().name}>
+                        {bot().name}
+                      </h2>
+                      <Show when={isOwner()}>
+                        <IconButton
+                          icon={identityOpen() ? "chevron-up" : "edit"}
+                          size="sm"
+                          class="bot-settings__identity-toggle"
+                          label={
+                            identityOpen()
+                              ? t("bot.settings.identity.done")
+                              : t("bot.settings.identity.edit")
                           }
-                        }}
-                      />
-                    </Show>
-                    <Show when={isOwner() && draft().name.trim() === ""}>
-                      <span class="field__hint field__hint--warn">{t("bot.name.required")}</span>
-                    </Show>
+                          ariaExpanded={identityOpen()}
+                          ariaControls="bot-identity-fields"
+                          data-bot-identity-edit
+                          onClick={toggleIdentity}
+                        />
+                      </Show>
+                    </div>
                     <Show
                       when={
                         isOwner() &&
@@ -1470,16 +1569,17 @@ export default function BotPanel(props: BotPanelProps) {
                       }
                     >
                       <button
-                        class="bot-settings__share"
+                        class={`bot-settings__share${
+                          bot().access.kind === "owner_only" ? "" : " bot-settings__share--badged"
+                        }`}
                         type="button"
                         data-bot-share
                         aria-haspopup="dialog"
                         aria-label={t("bot.share.action.aria", { name: bot().name })}
                         disabled={props.busy}
-                        onClick={() => setShareOpen(true)}
+                        onClick={() => afterSave(() => setShareOpen(true))}
                       >
                         <Icon name="share" size="sm" />
-                        <span>{t("bot.share.action")}</span>
                         <Show when={bot().access.kind === "everyone"}>
                           <span class="bot-settings__share-badge" aria-hidden="true">
                             <Icon name="users" size="sm" />
@@ -1509,12 +1609,103 @@ export default function BotPanel(props: BotPanelProps) {
                         </Show>
                       </button>
                     </Show>
-                    <Show when={props.bot?.primary === true}>
-                      <p class="bot-settings__primary-note" data-bot-primary-note>
-                        {t("bot.primary.note")}
-                      </p>
-                    </Show>
                   </div>
+
+                  {/* The pencil opens the one editor the name and the
+                      description share; leaving a field saves it, and a
+                      refusal stays beside the field it belongs to. */}
+                  <Show when={isOwner() && identityOpen()}>
+                    <div
+                      class="bot-settings__identity-fields"
+                      id="bot-identity-fields"
+                      data-bot-identity-fields
+                    >
+                      <Field label={t("bot.section.name")}>
+                        <Input
+                          ref={(element) => {
+                            nameInput = element;
+                          }}
+                          class="bot-settings__name"
+                          name="bot_name"
+                          type="text"
+                          ariaInvalid={draft().name.trim() === ""}
+                          maxlength={64}
+                          autocomplete="off"
+                          value={draft().name}
+                          onInput={(event) => patch({ name: event.currentTarget.value })}
+                          disabled={editingBusy()}
+                          onBlur={() => {
+                            const name = draft().name.trim();
+                            if (name && name !== nameBaseline) saveInline(saveName);
+                          }}
+                          onKeyDown={(event) => {
+                            if (event.isComposing || event.keyCode === 229) return;
+                            if (event.key === "Enter") {
+                              event.preventDefault();
+                              event.currentTarget.blur();
+                            } else if (event.key === "Escape") {
+                              event.preventDefault();
+                              patch({ name: bot().name });
+                              event.currentTarget.blur();
+                            }
+                          }}
+                        />
+                      </Field>
+                      <Show when={draft().name.trim() === ""}>
+                        <span class="field__hint field__hint--warn">{t("bot.name.required")}</span>
+                      </Show>
+                      <Field label={t("bot.settings.description")}>
+                        <Input
+                          name="bot_description"
+                          type="text"
+                          maxlength={280}
+                          autocomplete="off"
+                          value={draft().description}
+                          placeholder={t("bot.settings.description.placeholder")}
+                          disabled={editingBusy()}
+                          onInput={(event) => {
+                            patch({ description: event.currentTarget.value });
+                            setDescriptionError(false);
+                          }}
+                          onBlur={() => {
+                            if (draft().description.trim() !== (bot().description ?? "")) {
+                              saveInline(saveDescription);
+                            }
+                          }}
+                          onKeyDown={(event) => {
+                            if (event.isComposing || event.keyCode === 229) return;
+                            if (event.key === "Enter") {
+                              event.preventDefault();
+                              event.currentTarget.blur();
+                            } else if (event.key === "Escape") {
+                              event.preventDefault();
+                              patch({ description: bot().description ?? "" });
+                              event.currentTarget.blur();
+                            }
+                          }}
+                        />
+                      </Field>
+                      <Show when={descriptionError()}>
+                        <p class="field__error" role="alert" data-bot-description-error>
+                          {t("bot.settings.description.error")}
+                        </p>
+                      </Show>
+                    </div>
+                  </Show>
+
+                  {/* The reading state shows the description only when it has
+                      words of its own; an empty one adds no blank note. */}
+                  <Show when={!(isOwner() && identityOpen()) && (bot().description ?? "") !== ""}>
+                    <p class="bot-settings__about-read" data-bot-description>
+                      {bot().description}
+                    </p>
+                  </Show>
+
+                  <Show when={props.bot?.primary === true}>
+                    <p class="bot-settings__primary-note" data-bot-primary-note>
+                      {t("bot.primary.note")}
+                    </p>
+                  </Show>
 
                   <Show when={unpairedHome()}>
                     <Banner
@@ -1538,152 +1729,115 @@ export default function BotPanel(props: BotPanelProps) {
                     </Banner>
                   </Show>
 
-                  <div class="bot-settings__form">
-                    <div class="bot-settings__about">
-                      <Show
-                        when={isOwner()}
-                        fallback={
-                          <Show when={bot().description}>
-                            {(description) => (
-                              <p class="bot-settings__about-read" data-bot-description>
-                                {description()}
-                              </p>
-                            )}
-                          </Show>
-                        }
+                  {/* The everyday settings: the instructions open in place,
+                      Memory and Automations are the pages they always were. */}
+                  <div class="bot-settings__group">
+                    <button
+                      class="bot-settings__row bot-settings__row--fold"
+                      type="button"
+                      data-bot-row="instructions"
+                      data-bot-instructions
+                      aria-expanded={instructionsOpen() ? "true" : "false"}
+                      aria-controls="bot-instructions-panel"
+                      onClick={toggleInstructions}
+                    >
+                      <Icon name="clipboard" size="lg" />
+                      <span class="bot-settings__row-label">{t("bot.settings.instructions")}</span>
+                      <Icon name="chevron-down" class="bot-settings__chevron" />
+                    </button>
+                    <Show when={instructionsOpen()}>
+                      <div
+                        class="bot-settings__note"
+                        id="bot-instructions-panel"
+                        data-bot-instructions-panel
                       >
-                        <Field label={t("bot.settings.description")}>
-                          <Input
-                            name="bot_description"
-                            type="text"
-                            maxlength={280}
-                            autocomplete="off"
-                            value={draft().description}
-                            placeholder={t("bot.settings.description.placeholder")}
-                            disabled={editingBusy()}
-                            onInput={(event) => {
-                              patch({ description: event.currentTarget.value });
-                              setDescriptionError(false);
-                            }}
-                            onBlur={() => {
-                              if (draft().description.trim() !== (bot().description ?? "")) {
-                                saveInline(saveDescription);
-                              }
-                            }}
-                            onKeyDown={(event) => {
-                              if (event.isComposing || event.keyCode === 229) return;
-                              if (event.key === "Enter") {
-                                event.preventDefault();
-                                event.currentTarget.blur();
-                              } else if (event.key === "Escape") {
-                                event.preventDefault();
-                                patch({ description: bot().description ?? "" });
-                                event.currentTarget.blur();
-                              }
-                            }}
-                          />
-                        </Field>
-                      </Show>
-                      <Show when={descriptionError()}>
-                        <p class="field__error" role="alert" data-bot-description-error>
-                          {t("bot.settings.description.error")}
-                        </p>
-                      </Show>
-                    </div>
-
-                    <div class="bot-settings__note">
-                      <div class="bot-settings__note-head">
-                        <label class="field__label" for="bot-instructions">
-                          {t("bot.settings.instructions")}
-                        </label>
-                        <span class="bot-settings__feedback">
-                          <span
-                            class="bot-settings__saved"
-                            role="status"
-                            aria-live="polite"
-                            data-bot-instructions-saved
-                          >
-                            <Show when={instructionFlash()}>
-                              <Icon name="check" size="sm" />
-                              {t("bot.settings.instructions.saved")}
-                            </Show>
-                            <Show when={instructionError()}>
-                              <span class="field__error" role="alert" data-bot-instructions-error>
-                                {t("bot.settings.instructions.error")}
-                              </span>
+                        <div class="bot-settings__note-head">
+                          <span class="bot-settings__feedback">
+                            <span
+                              class="bot-settings__saved"
+                              role="status"
+                              aria-live="polite"
+                              data-bot-instructions-saved
+                            >
+                              <Show when={instructionFlash()}>
+                                <Icon name="check" size="sm" />
+                                {t("bot.settings.instructions.saved")}
+                              </Show>
+                              <Show when={instructionError()}>
+                                <span class="field__error" role="alert" data-bot-instructions-error>
+                                  {t("bot.settings.instructions.error")}
+                                </span>
+                              </Show>
+                            </span>
+                            <Show when={instructionUndo() !== null}>
+                              <button
+                                class="bot-settings__undo"
+                                type="button"
+                                data-bot-instructions-undo
+                                disabled={editingBusy()}
+                                onClick={() => saveInline(undoInstructions)}
+                              >
+                                {instructionRedo()
+                                  ? t("bot.settings.instructions.redo")
+                                  : t("bot.settings.instructions.undo")}
+                              </button>
                             </Show>
                           </span>
-                          <Show when={instructionUndo() !== null}>
-                            <button
-                              class="bot-settings__undo"
-                              type="button"
-                              data-bot-instructions-undo
-                              disabled={editingBusy()}
-                              onClick={() => saveInline(undoInstructions)}
-                            >
-                              {instructionRedo()
-                                ? t("bot.settings.instructions.redo")
-                                : t("bot.settings.instructions.undo")}
-                            </button>
-                          </Show>
-                        </span>
-                      </div>
-                      <Show
-                        when={isOwner()}
-                        fallback={
-                          <Show
-                            when={bot().instructions}
-                            fallback={
-                              <p class="bot-settings__read">{t("bot.info.instructions.none")}</p>
-                            }
-                          >
-                            {(instructions) => (
-                              <div class="bot-settings__read">{instructions()}</div>
-                            )}
-                          </Show>
-                        }
-                      >
-                        <div class="bot-settings__edit-note">
-                          <Textarea
-                            class="bot-settings__instructions"
-                            id="bot-instructions"
-                            name="bot_instructions"
-                            ariaLabel={t("bot.settings.instructions")}
-                            placeholder={t("bot.settings.instructions.placeholder")}
-                            rows={2}
-                            value={draft().instructions}
-                            disabled={editingBusy()}
-                            onInput={(event) => {
-                              patch({ instructions: event.currentTarget.value });
-                              setInstructionFlash(false);
-                              setInstructionError(false);
-                            }}
-                            onBlur={() => {
-                              if (draft().instructions.trim() !== instructionSaved().trim()) {
-                                saveInline(commitInstructions);
-                              }
-                            }}
-                            onKeyDown={(event) => {
-                              if (event.isComposing || event.keyCode === 229) return;
-                              if (event.key === "Escape") {
-                                event.preventDefault();
-                                event.currentTarget.blur();
-                              }
-                            }}
-                          />
-                          <label
-                            class="bot-settings__pencil"
-                            for="bot-instructions"
-                            aria-hidden="true"
-                          >
-                            <Icon name="edit" size="sm" />
-                          </label>
                         </div>
-                      </Show>
-                    </div>
-                  </div>
-
-                  <div class="bot-settings__group">
+                        <Show
+                          when={isOwner()}
+                          fallback={
+                            <Show
+                              when={bot().instructions}
+                              fallback={
+                                <p class="bot-settings__read">{t("bot.info.instructions.none")}</p>
+                              }
+                            >
+                              {(instructions) => (
+                                <div class="bot-settings__read">{instructions()}</div>
+                              )}
+                            </Show>
+                          }
+                        >
+                          <div class="bot-settings__edit-note">
+                            <Textarea
+                              class="bot-settings__instructions"
+                              id="bot-instructions"
+                              name="bot_instructions"
+                              ariaLabel={t("bot.settings.instructions")}
+                              placeholder={t("bot.settings.instructions.placeholder")}
+                              rows={2}
+                              value={draft().instructions}
+                              disabled={editingBusy()}
+                              onInput={(event) => {
+                                patch({ instructions: event.currentTarget.value });
+                                setInstructionFlash(false);
+                                setInstructionError(false);
+                              }}
+                              onBlur={() => {
+                                if (draft().instructions.trim() !== instructionSaved().trim()) {
+                                  saveInline(commitInstructions);
+                                }
+                              }}
+                              onKeyDown={(event) => {
+                                if (event.isComposing || event.keyCode === 229) return;
+                                if (event.key === "Escape") {
+                                  event.preventDefault();
+                                  event.currentTarget.blur();
+                                }
+                              }}
+                            />
+                            <label
+                              class="bot-settings__pencil"
+                              for="bot-instructions"
+                              aria-hidden="true"
+                            >
+                              <Icon name="edit" size="sm" />
+                            </label>
+                          </div>
+                        </Show>
+                      </div>
+                    </Show>
                     <button
                       class="bot-settings__row"
                       type="button"
@@ -1695,6 +1849,24 @@ export default function BotPanel(props: BotPanelProps) {
                       <span class="bot-settings__row-value">{memoryValue()}</span>
                       <Icon name="chevron-right" class="bot-settings__chevron" />
                     </button>
+                    <Show when={props.standing.supported}>
+                      <button
+                        class="bot-settings__row"
+                        type="button"
+                        data-bot-tab="standing"
+                        onClick={() => openSection("standing")}
+                      >
+                        <Icon name="repeat" size="lg" />
+                        <span class="bot-settings__row-label">{t("bot.tab.standing")}</span>
+                        <Icon name="chevron-right" class="bot-settings__chevron" />
+                      </button>
+                    </Show>
+                  </div>
+
+                  {/* How the Bot thinks and how its replies sound on this
+                      device. The voice choice stays once, beside the Model,
+                      and never travels to the Space. */}
+                  <div class="bot-settings__group">
                     <div class="bot-settings__row" data-bot-row="model">
                       <Icon name="cpu" size="lg" />
                       <span class="bot-settings__row-label">{t("bot.section.model")}</span>
@@ -1729,35 +1901,23 @@ export default function BotPanel(props: BotPanelProps) {
                         </Show>
                       </div>
                     </div>
-                    <div
-                      class="bot-settings__row bot-settings__row--stack bot-settings__row--voice"
-                      data-bot-row="voice"
-                    >
-                      <Icon name="play" size="lg" />
-                      <div class="bot-settings__stack">
-                        <Show
-                          when={isOwner()}
-                          fallback={
+                    <div class="bot-settings__row" data-bot-row="voice">
+                      <Icon name="volume" size="lg" />
+                      <Show
+                        when={isOwner()}
+                        fallback={
+                          <>
                             <span class="bot-settings__row-label">{t("bot.settings.voice")}</span>
-                          }
-                        >
-                          <label class="bot-settings__row-label" for="bot-voice">
-                            {t("bot.settings.voice")}
-                          </label>
-                        </Show>
-                        <p class="bot-settings__row-help" data-bot-voice-note>
-                          {t("bot.settings.voice.note")}
-                        </p>
-                      </div>
-                      <div class="bot-settings__row-value bot-settings__voice">
-                        <Show
-                          when={isOwner()}
-                          fallback={
-                            <span>
+                            <span class="bot-settings__row-value">
                               {voice() === "" ? t("bot.settings.voice.default") : voice()}
                             </span>
-                          }
-                        >
+                          </>
+                        }
+                      >
+                        <label class="bot-settings__row-label" for="bot-voice">
+                          {t("bot.settings.voice")}
+                        </label>
+                        <div class="bot-settings__row-value bot-settings__voice">
                           <Select
                             id="bot-voice"
                             name="bot_voice"
@@ -1776,8 +1936,8 @@ export default function BotPanel(props: BotPanelProps) {
                             </Show>
                             <option value={CUSTOM_VOICE}>{t("bot.settings.voice.custom")}</option>
                           </Select>
-                        </Show>
-                      </div>
+                        </div>
+                      </Show>
                     </div>
                     <Show when={isOwner() && voiceCustom()}>
                       <div class="bot-settings__custom">
@@ -1794,18 +1954,6 @@ export default function BotPanel(props: BotPanelProps) {
                           onChange={(event) => editCustomVoice(event.currentTarget.value)}
                         />
                       </div>
-                    </Show>
-                    <Show when={props.standing.supported}>
-                      <button
-                        class="bot-settings__row"
-                        type="button"
-                        data-bot-tab="standing"
-                        onClick={() => openSection("standing")}
-                      >
-                        <Icon name="repeat" size="lg" />
-                        <span class="bot-settings__row-label">{t("bot.tab.standing")}</span>
-                        <Icon name="chevron-right" class="bot-settings__chevron" />
-                      </button>
                     </Show>
                   </div>
                   <Show when={isOwner() && props.models.length === 0}>
@@ -1834,11 +1982,11 @@ export default function BotPanel(props: BotPanelProps) {
                     )}
                   </Show>
 
-                  {/* A reader who is not the owner has no Share sheet; the
-                      existing read-only access summary stays their way to see
-                      who may use the Bot. */}
-                  <Show when={!isOwner() && !props.soloLocal && bot().primary !== true}>
-                    <div class="bot-settings__group">
+                  {/* What reaches the Bot, and what the reader hears about it.
+                      A reader who is not the owner has no Share sheet, so the
+                      access summary stays a row they can open. */}
+                  <div class="bot-settings__group">
+                    <Show when={!isOwner() && !props.soloLocal && bot().primary !== true}>
                       <button
                         class="bot-settings__row"
                         type="button"
@@ -1850,8 +1998,76 @@ export default function BotPanel(props: BotPanelProps) {
                         <span class="bot-settings__row-value">{accessRowLabel()}</span>
                         <Icon name="chevron-right" class="bot-settings__chevron" />
                       </button>
+                    </Show>
+                    <Show when={channelRowVisible()}>
+                      <button
+                        class="bot-settings__row bot-settings__row--stack"
+                        type="button"
+                        data-bot-row="channels"
+                        onClick={() => props.onOpenChannels?.()}
+                      >
+                        <Icon name="message" size="lg" />
+                        <span class="bot-settings__stack">
+                          <span class="bot-settings__row-label">
+                            {t("settings.section.channels")}
+                          </span>
+                          <span class="bot-settings__row-help">{channelRowText()}</span>
+                        </span>
+                        <Icon name="chevron-right" class="bot-settings__chevron" />
+                      </button>
+                    </Show>
+                    <div class="bot-settings__row bot-settings__row--switch">
+                      <Icon name="bell" size="lg" />
+                      <label class="bot-settings__row-label" for="bot-notifications">
+                        {t("bot.settings.notifications", { name: bot().name })}
+                      </label>
+                      <SwitchControl
+                        embedded
+                        id="bot-notifications"
+                        name="bot_notifications"
+                        ariaLabel={t("notify.bot.switch", { name: bot().name })}
+                        checked={!botNotifications.muted()}
+                        disabled={botNotifications.busy()}
+                        onChange={() => void botNotifications.toggle()}
+                      />
                     </div>
-                  </Show>
+                    <Show when={botNotifications.errorText()}>
+                      {(message) => (
+                        <p class="field__error bot-settings__error" role="alert">
+                          {message()}
+                        </p>
+                      )}
+                    </Show>
+                    <div
+                      class={[
+                        "bot-settings__row",
+                        {
+                          "bot-settings__row--stack": isOwner(),
+                          "bot-settings__row--response": isOwner(),
+                        },
+                      ]}
+                      data-bot-row="response"
+                    >
+                      <Icon name="users" size="lg" />
+                      <Show
+                        when={isOwner()}
+                        fallback={
+                          <>
+                            <span class="bot-settings__row-label">{t("bot.response.group")}</span>
+                            <span class="bot-settings__row-value">
+                              {responseLabel(props.bot?.response_mode ?? "mentions")}
+                            </span>
+                          </>
+                        }
+                      >
+                        <div class="bot-settings__stack">
+                          <span class="bot-settings__row-label">{t("bot.response.group")}</span>
+                          <p class="bot-settings__row-help">{t("bot.response.note")}</p>
+                        </div>
+                        {responseModeControl()}
+                      </Show>
+                    </div>
+                  </div>
 
                   {/* The live public link of this Bot's template: the owner
                       copies it or shows its QR code, updates it through the
@@ -1965,77 +2181,6 @@ export default function BotPanel(props: BotPanelProps) {
                     </div>
                   </Show>
 
-                  <div class="bot-settings__group">
-                    <Show when={channelRowVisible()}>
-                      <button
-                        class="bot-settings__row bot-settings__row--stack"
-                        type="button"
-                        data-bot-row="channels"
-                        onClick={() => props.onOpenChannels?.()}
-                      >
-                        <Icon name="message" size="lg" />
-                        <span class="bot-settings__stack">
-                          <span class="bot-settings__row-label">
-                            {t("settings.section.channels")}
-                          </span>
-                          <span class="bot-settings__row-help">{channelRowText()}</span>
-                        </span>
-                        <Icon name="chevron-right" class="bot-settings__chevron" />
-                      </button>
-                    </Show>
-                    <div class="bot-settings__row bot-settings__row--switch">
-                      <Icon name="bell" size="lg" />
-                      <label class="bot-settings__row-label" for="bot-notifications">
-                        {t("bot.settings.notifications")}
-                      </label>
-                      <SwitchControl
-                        embedded
-                        id="bot-notifications"
-                        name="bot_notifications"
-                        ariaLabel={t("notify.bot.switch", { name: bot().name })}
-                        checked={!botNotifications.muted()}
-                        disabled={botNotifications.busy()}
-                        onChange={() => void botNotifications.toggle()}
-                      />
-                    </div>
-                    <Show when={botNotifications.errorText()}>
-                      {(message) => (
-                        <p class="field__error bot-settings__error" role="alert">
-                          {message()}
-                        </p>
-                      )}
-                    </Show>
-                    <div
-                      class={[
-                        "bot-settings__row",
-                        {
-                          "bot-settings__row--stack": isOwner(),
-                          "bot-settings__row--response": isOwner(),
-                        },
-                      ]}
-                      data-bot-row="response"
-                    >
-                      <Icon name="users" size="lg" />
-                      <Show
-                        when={isOwner()}
-                        fallback={
-                          <>
-                            <span class="bot-settings__row-label">{t("bot.response.group")}</span>
-                            <span class="bot-settings__row-value">
-                              {responseLabel(props.bot?.response_mode ?? "mentions")}
-                            </span>
-                          </>
-                        }
-                      >
-                        <div class="bot-settings__stack">
-                          <span class="bot-settings__row-label">{t("bot.response.group")}</span>
-                          <p class="bot-settings__row-help">{t("bot.response.note")}</p>
-                        </div>
-                        {responseModeControl()}
-                      </Show>
-                    </div>
-                  </div>
-
                   {/* A Primary Bot shared before the built-in rule stays usable
                       as its owner's own: one gentle note and one press makes it
                       private again. */}
@@ -2073,6 +2218,9 @@ export default function BotPanel(props: BotPanelProps) {
                     </div>
                   </Show>
 
+                  {/* The low-frequency controls fold away by default: the
+                      Computer it runs on, the tools it may use, its approval
+                      rules. Usage & runs stays a row of its own. */}
                   <div class="bot-settings__group">
                     <button
                       class="bot-settings__row bot-settings__row--fold"

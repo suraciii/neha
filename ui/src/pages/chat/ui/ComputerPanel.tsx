@@ -200,6 +200,87 @@ function OngoingRow(props: {
   );
 }
 
+// The Bot's description as the profile reads it: the words the owner wrote,
+// four lines at most, with an in-place expand when they run longer. An empty
+// description leaves the whole block out; the working instructions never fill
+// in for it, because those are the Bot's rules, not what the Bot is for.
+function About(props: { description: string }) {
+  const [expanded, setExpanded] = createSignal(false);
+  const [overflows, setOverflows] = createSignal(false);
+  let body: HTMLParagraphElement | undefined;
+  let observer: ResizeObserver | undefined;
+  // Read the clamp only while the text is clamped: an expanded paragraph has
+  // no overflow, so it would always look short.
+  function measure() {
+    const element = body;
+    // A detached paragraph (the description cleared while it was open) has no
+    // box to measure; its own absence is what the reader sees.
+    if (element === undefined || expanded() || !element.isConnected) return;
+    setOverflows(element.scrollHeight > element.clientHeight + 1);
+  }
+  // The paragraph owns its observer, because its box is the thing that changes:
+  // the ref callback runs once the element exists, so this is the only place
+  // that can both create the observer and hand it the element. The activity
+  // column is resizable, and a drag changes only a CSS variable, so a window
+  // resize never fires; the observer is what keeps the four-line decision
+  // current when the column is dragged narrower or wider.
+  function bind(element: HTMLParagraphElement) {
+    body = element;
+    observer?.disconnect();
+    queueMicrotask(measure);
+    if (typeof ResizeObserver === "undefined") return;
+    observer = new ResizeObserver(measure);
+    observer.observe(element);
+  }
+  // A browser without a ResizeObserver still follows the viewport, which is
+  // where the column's width comes from when it is not being dragged.
+  const onResize = () => measure();
+  window.addEventListener("resize", onResize);
+  onCleanup(() => {
+    window.removeEventListener("resize", onResize);
+    observer?.disconnect();
+  });
+  createEffect(
+    () => props.description,
+    () => {
+      setExpanded(false);
+      setOverflows(false);
+      queueMicrotask(measure);
+    },
+  );
+  return (
+    <Show when={props.description.trim() !== ""}>
+      <section class="computer__about" data-bot-about aria-labelledby="computer-about-title">
+        <h3 class="computer__work-title" id="computer-about-title">
+          {t("bot.sidebar.about")}
+        </h3>
+        <p
+          ref={bind}
+          class="computer__about-text"
+          data-bot-about-text
+          data-expanded={expanded() ? "true" : undefined}
+        >
+          {props.description}
+        </p>
+        <Show when={overflows() || expanded()}>
+          <button
+            type="button"
+            class="computer__about-toggle"
+            data-bot-about-toggle
+            aria-expanded={expanded() ? "true" : "false"}
+            onClick={() => {
+              setExpanded(!expanded());
+              if (!expanded()) queueMicrotask(measure);
+            }}
+          >
+            {expanded() ? t("bot.sidebar.about.less") : t("bot.sidebar.about.more")}
+          </button>
+        </Show>
+      </section>
+    </Show>
+  );
+}
+
 // The Computer a Bot works on, as the Chat shows it beside the roster: its
 // name, kind, status, sharing, and the Workspace the Space names. This machine's
 // Local screen is status-only; another browser may open a read-only viewer.
@@ -958,6 +1039,10 @@ export default function ComputerPanel(props: ComputerPanelProps) {
           />
         </section>
       </Show>
+
+      {/* The overview reads its own Bot first: while a Run is on screen, its
+          work stays above the words that describe the Bot. */}
+      <About description={props.bot?.description ?? ""} />
 
       <Show when={!activeWork() && recentRun()}>
         {(entry) => (

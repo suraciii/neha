@@ -27,6 +27,9 @@ const memories = (): MemoryList => ({ entries: [], used: {}, limits: {} });
 
 interface Options {
   bot?: Bot;
+  intent?: { bot: string; kind: "identity" | "picture" | "instructions" } | null;
+  onIntentHandled?: () => void;
+  onDescription?: (text: string) => Promise<boolean>;
   getBot?: () => Bot;
   getUsers?: () => User[];
   users?: User[];
@@ -107,6 +110,8 @@ function renderPanel(options: Options = {}) {
   return render(() => (
     <BotPanel
       initialTab={options.initialTab}
+      intent={options.intent ?? null}
+      onIntentHandled={options.onIntentHandled ?? (() => {})}
       soloLocal={options.getSoloLocal ? options.getSoloLocal() : options.soloLocal}
       mobile={options.mobile}
       account={space.account}
@@ -129,7 +134,7 @@ function renderPanel(options: Options = {}) {
       error={null}
       onClose={() => {}}
       onRename={options.onRename ?? answer}
-      onDescription={answer}
+      onDescription={options.onDescription ?? answer}
       onInstructions={options.onInstructions ?? answer}
       onPicture={answer}
       onAccess={options.onAccess ?? accessAnswer}
@@ -187,11 +192,32 @@ function field(
   return element;
 }
 
+// The identity editor folds behind the name's pencil; the instructions behind
+// their own row. A test that reads or types in either opens it first, the way
+// the owner does, then reads the field.
+function openIdentity(view: { container: HTMLElement }): void {
+  const toggle = view.container.querySelector<HTMLButtonElement>("[data-bot-identity-edit]");
+  if (!toggle) throw new Error("no identity pencil");
+  if (toggle.getAttribute("aria-expanded") === "true") return;
+  flush(() => fireEvent.click(toggle));
+}
+
+function openInstructions(view: { container: HTMLElement }): void {
+  const row = view.container.querySelector<HTMLButtonElement>("[data-bot-instructions]");
+  if (!row) throw new Error("no instructions row");
+  if (row.getAttribute("aria-expanded") === "true") return;
+  flush(() => fireEvent.click(row));
+}
+
 function type(view: { container: HTMLElement }, name: string, value: string): void {
+  if (name === "bot_name" || name === "bot_description") openIdentity(view);
+  if (name === "bot_instructions") openInstructions(view);
   flush(() => fireEvent.input(field(view, name), { target: { value } }));
 }
 
 function leave(view: { container: HTMLElement }, name: string): void {
+  if (name === "bot_name" || name === "bot_description") openIdentity(view);
+  if (name === "bot_instructions") openInstructions(view);
   flush(() => fireEvent.blur(field(view, name)));
 }
 
@@ -343,13 +369,23 @@ describe("the Bot settings home", () => {
 
     expect(panel(view).getAttribute("data-bot-section")).toBe("info");
     expect(view.container.querySelector(".page__titles h1")?.textContent).toBe("Bot settings");
+    // The identity and the instructions read as words until the owner asks to
+    // change them; the pencil and the row are how the owner asks.
+    expect(view.container.textContent).toContain("Scout");
+    expect(view.container.querySelector("[data-bot-identity-edit]")).toBeTruthy();
+    expect(view.container.querySelector("[data-bot-instructions]")).toBeTruthy();
+    expect(view.container.querySelector('[name="bot_name"]')).toBeNull();
+    openIdentity(view);
     expect(field(view, "bot_name").value).toBe("Scout");
+    openInstructions(view);
     expect((field(view, "bot_instructions") as HTMLTextAreaElement).value).toBe(
       "Keep answers brief.",
     );
     expect(view.container.textContent).toContain("Memory");
     expect(view.container.textContent).toContain("Model");
-    expect(view.container.textContent).toContain("My notifications");
+    expect(view.container.textContent).toContain(
+      t("bot.settings.notifications", { name: "Scout" }),
+    );
     expect(shareButton(view)).toBeTruthy();
     expect(view.container.querySelector('[data-bot-tab="share"]')).toBeNull();
     expect(view.container.querySelector("[data-bot-share-template]")).toBeNull();
@@ -501,20 +537,40 @@ describe("the Bot settings home", () => {
   it("keeps the home's labels, notes, and rows with the things they describe", async () => {
     const view = renderPanel({ bot: { ...space.bot, primary: true } });
 
-    // The Primary note reads as part of the centred profile.
+    // The Primary note reads directly under the identity row, before the
+    // settings cards, so it explains the Bot it belongs to.
     const who = view.container.querySelector<HTMLElement>(".bot-settings__who");
-    expect(who?.querySelector("[data-bot-primary-note]")?.textContent).toBe(t("bot.primary.note"));
+    const note = view.container.querySelector<HTMLElement>("[data-bot-primary-note]");
+    expect(note?.textContent).toBe(t("bot.primary.note"));
+    if (!who || !note) throw new Error("no identity row or Primary note");
+    expect(who.compareDocumentPosition(note) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+    // A Primary Bot carries the identity row without the Share entry.
+    expect(who?.querySelector("[data-bot-share]")).toBeNull();
+    expect(who?.querySelector("[data-bot-identity-edit]")).toBeTruthy();
 
-    // Both form labels use the shared label and sit in the form above the cards.
-    const form = view.container.querySelector<HTMLElement>(".bot-settings__form");
+    // An ordinary Bot carries the picture, the name with its pencil, and the
+    // Share entry at the end of the same row; no field is on screen until the
+    // pencil opens one.
+    const ordinary = renderPanel();
+    const row = ordinary.container.querySelector<HTMLElement>(".bot-settings__who");
+    expect(row?.querySelector("[data-bot-identity-edit]")).toBeTruthy();
+    expect(row?.querySelector("[data-bot-share]")).toBeTruthy();
+    ordinary.unmount();
+    openIdentity(view);
     expect(
-      [...(form?.querySelectorAll(".field__label") ?? [])].map((label) => label.textContent),
-    ).toEqual([t("bot.settings.description"), t("bot.settings.instructions")]);
+      [...view.container.querySelectorAll(".bot-settings__identity-fields .field__label")].map(
+        (label) => label.textContent,
+      ),
+    ).toEqual([t("bot.section.name"), t("bot.settings.description")]);
 
-    // The reading-voice explanation belongs to the voice row.
-    expect(
-      view.container.querySelector('[data-bot-row="voice"] [data-bot-voice-note]')?.textContent,
-    ).toBe(t("bot.settings.voice.note"));
+    // The voice row names the device preference and adds no small note; the
+    // choice itself is the only control.
+    const voiceRow = view.container.querySelector<HTMLElement>('[data-bot-row="voice"]');
+    expect(voiceRow?.textContent).toContain(t("bot.settings.voice"));
+    expect(voiceRow?.querySelector("[data-bot-voice-note]")).toBeNull();
+    expect(voiceRow?.querySelector("select")).toBeTruthy();
 
     // Tools & permissions is one full-width row in the same card as usage.
     const advanced = view.container.querySelector<HTMLButtonElement>("[data-bot-advanced]");
@@ -667,6 +723,7 @@ describe("the Bot settings home", () => {
     const onInstructions = vi.fn(async () => true);
     const view = renderPanel({ onInstructions });
 
+    openInstructions(view);
     const instructions = field(view, "bot_instructions") as HTMLTextAreaElement;
     type(view, "bot_instructions", "Keep answers brief.\nUse one example.");
     leave(view, "bot_instructions");
@@ -711,6 +768,7 @@ describe("the Bot settings home", () => {
     const onInstructions = vi.fn(async () => false);
     const view = renderPanel({ onInstructions });
 
+    openInstructions(view);
     const instructions = field(view, "bot_instructions") as HTMLTextAreaElement;
     type(view, "bot_instructions", "Say less.");
     leave(view, "bot_instructions");
@@ -773,7 +831,11 @@ describe("the Bot settings home", () => {
     expect(view.container.querySelector('[name="bot_name"]')).toBeNull();
     expect(view.container.querySelector("[data-bot-picture]")).toBeNull();
     expect(view.container.querySelector("[data-bot-more]")).toBeNull();
+    expect(view.container.querySelector("[data-bot-identity-edit]")).toBeNull();
+    // The instructions row opens the same words for a reader, without an editor.
+    openInstructions(view);
     expect(view.container.textContent).toContain("No instructions.");
+    expect(view.container.querySelector('[name="bot_instructions"]')).toBeNull();
   });
 
   it("opens a detail page and steps back to the home", async () => {
@@ -880,14 +942,17 @@ describe("the Bot settings home", () => {
     expect(labels).not.toContain("Primary Bot");
   });
 
-  it("offers one Share button below the name and no duplicate template row or menu item", async () => {
+  it("offers one Share entry at the end of the identity row and no duplicate template row", async () => {
     const onShareAsTemplate = vi.fn();
     const view = renderPanel({
       onShareAsTemplate,
       users: spaceUsers(member("u2", "Grace")),
     });
     const share = shareButton(view);
-    expect(share.textContent).toContain(t("bot.share.action"));
+    expect(share.getAttribute("aria-label")).toBe(
+      t("bot.share.action.aria", { name: space.bot.name }),
+    );
+    expect(share.closest(".bot-settings__who")).toBeTruthy();
     expect(view.container.querySelector("[data-bot-share-template]")).toBeNull();
     expect(view.container.querySelector('[data-bot-tab="share"]')).toBeNull();
     openShare(view);
@@ -1467,12 +1532,14 @@ describe("sharing a Bot", () => {
     };
   }
 
-  it("offers one Share button below the name and keeps only the read-only access page for other readers", async () => {
+  it("offers one Share entry in the identity row and keeps only the read-only access page for other readers", async () => {
     const live = renderLive({
       users: spaceUsers(member("u2", "Grace")),
       onShareAsTemplate: vi.fn(),
     });
-    expect(shareButton(live.view).textContent).toContain(t("bot.share.action"));
+    expect(shareButton(live.view).getAttribute("aria-label")).toBe(
+      t("bot.share.action.aria", { name: space.bot.name }),
+    );
     expect(live.view.container.querySelector("[data-bot-share-template]")).toBeNull();
     expect(live.view.container.querySelector('[data-bot-tab="share"]')).toBeNull();
     live.view.unmount();
@@ -2086,10 +2153,9 @@ describe("the Bot's reading voice", () => {
   it("offers the default voice and the shared voices, saved on this device", () => {
     const view = renderPanel();
     const row = view.container.querySelector<HTMLElement>('[data-bot-row="voice"]');
-    expect(row?.textContent).toContain("Reading voice");
-    expect(view.container.textContent).toContain(
-      "Used when this Bot's replies are read aloud on this device.",
-    );
+    expect(row?.textContent).toContain(t("bot.settings.voice"));
+    // The voice appears once, with no visible note: the row itself says it.
+    expect(view.container.querySelector("[data-bot-voice-note]")).toBeNull();
     const select = voiceSelect(view);
     expect(select.value).toBe("");
     expect(Array.from(select.options).map((option) => option.value)).toEqual([
@@ -2098,9 +2164,9 @@ describe("the Bot's reading voice", () => {
       "__custom__",
     ]);
     expect(Array.from(select.options).map((option) => option.textContent)).toEqual([
-      "Default voice",
+      t("bot.settings.voice.default"),
       ...SPEECH_VOICES,
-      "Custom voice…",
+      t("bot.settings.voice.custom"),
     ]);
 
     flush(() => fireEvent.change(select, { target: { value: "nova" } }));
@@ -2150,7 +2216,224 @@ describe("the Bot's reading voice", () => {
     setBotVoiceChoice(space.bot.id, null);
     const defaults = renderPanel({ bot: { ...space.bot, owner: "u2" } });
     expect(defaults.container.querySelector('[data-bot-row="voice"]')?.textContent).toContain(
-      "Default voice",
+      t("bot.settings.voice.default"),
     );
+  });
+});
+
+describe("the identity editor and the profile's one-time request", () => {
+  it("opens the name and description together from the pencil and focuses the name", async () => {
+    const view = renderPanel();
+    expect(view.container.querySelector("[data-bot-identity-fields]")).toBeNull();
+    expect(view.container.querySelector(".bot-settings__name-text")?.textContent).toBe("Scout");
+    expect(view.container.querySelector("[data-bot-description]")).toBeNull();
+
+    flush(() =>
+      fireEvent.click(
+        view.container.querySelector("[data-bot-identity-edit]") as HTMLButtonElement,
+      ),
+    );
+    await waitFor(() => expect(document.activeElement).toBe(field(view, "bot_name")));
+    const toggle = view.container.querySelector<HTMLButtonElement>("[data-bot-identity-edit]");
+    expect(toggle?.getAttribute("aria-expanded")).toBe("true");
+    expect(toggle?.getAttribute("aria-label")).toBe(t("bot.settings.identity.done"));
+    expect(field(view, "bot_description")).toBeTruthy();
+
+    // Each field saves only its own change, and the description may be cleared.
+    const rename = vi.fn(async () => true);
+    const describe = vi.fn(async () => true);
+    const saving = renderPanel({ onRename: rename, onDescription: describe });
+    flush(() =>
+      fireEvent.click(
+        saving.container.querySelector("[data-bot-identity-edit]") as HTMLButtonElement,
+      ),
+    );
+    type(saving, "bot_name", "Nova");
+    leave(saving, "bot_name");
+    await waitFor(() => expect(rename).toHaveBeenCalledWith("Nova"));
+    expect(describe).not.toHaveBeenCalled();
+    await waitFor(() => expect(field(saving, "bot_description").disabled).toBe(false));
+    type(saving, "bot_description", "Drafts launch notes.");
+    leave(saving, "bot_description");
+    await waitFor(() => expect(describe).toHaveBeenCalledWith("Drafts launch notes."));
+  });
+
+  it("runs a profile request once, on the Bot it names, and opens the picture chooser", async () => {
+    const handled = vi.fn();
+    const identity = renderPanel({
+      intent: { bot: space.bot.id, kind: "identity" },
+      onIntentHandled: handled,
+    });
+    await waitFor(() =>
+      expect(identity.container.querySelector("[data-bot-identity-fields]")).toBeTruthy(),
+    );
+    expect(handled).toHaveBeenCalledTimes(1);
+    identity.unmount();
+
+    const picture = renderPanel({
+      intent: { bot: space.bot.id, kind: "picture" },
+      onIntentHandled: vi.fn(),
+    });
+    await waitFor(() => expect(document.querySelector("[data-avatar-series]")).toBeTruthy());
+  });
+
+  it("drops a request for another Bot instead of editing whatever opened", () => {
+    const handled = vi.fn();
+    const view = renderPanel({
+      intent: { bot: "b2", kind: "identity" },
+      onIntentHandled: handled,
+    });
+    expect(view.container.querySelector("[data-bot-identity-fields]")).toBeNull();
+    expect(handled).toHaveBeenCalled();
+  });
+
+  it("opens the existing instructions editor in place from its own row", async () => {
+    space.bot.instructions = "Keep answers brief.";
+    const view = renderPanel();
+    expect(view.container.querySelector('[name="bot_instructions"]')).toBeNull();
+    openInstructions(view);
+    await waitFor(() => expect(document.activeElement).toBe(field(view, "bot_instructions")));
+    expect((field(view, "bot_instructions") as HTMLTextAreaElement).value).toBe(
+      "Keep answers brief.",
+    );
+  });
+});
+
+describe("the Bot settings home in Chinese", () => {
+  it("names the Bot inside the notification row instead of a fixed word", async () => {
+    flush(() => setLocale("zh-CN"));
+    try {
+      const view = renderPanel({ bot: { ...space.bot, name: "小明" } });
+      const row = view.container
+        .querySelector<HTMLElement>('[name="bot_notifications"]')
+        ?.closest(".bot-settings__row");
+      expect(row?.textContent).toContain(t("bot.settings.notifications", { name: "小明" }));
+      expect(row?.textContent).toContain("小明");
+      // The voice row keeps the one label and no visible note.
+      const voice = view.container.querySelector<HTMLElement>('[data-bot-row="voice"]');
+      expect(voice?.textContent).toContain("语音");
+      expect(voice?.querySelector("[data-bot-voice-note]")).toBeNull();
+    } finally {
+      flush(() => setLocale("en-US"));
+    }
+  });
+});
+
+describe("the settings home's reading order", () => {
+  it("reads identity, then the everyday settings, then what reaches the Bot, then Tools", () => {
+    const view = renderPanel({ bot: { ...space.bot, description: "Compares prices." } });
+    const text = (selector: string) =>
+      view.container.querySelector<HTMLElement>(selector)?.textContent ?? "";
+    const marks = [
+      "[data-bot-identity]",
+      "[data-bot-description]",
+      "[data-bot-instructions]",
+      '[data-bot-tab="memory"]',
+      '[data-bot-tab="standing"]',
+      '[data-bot-row="model"]',
+      '[data-bot-row="voice"]',
+      '[name="bot_notifications"]',
+      '[data-bot-row="response"]',
+      "[data-bot-advanced]",
+      '[data-bot-tab="activity"]',
+    ];
+    const found = marks.map((selector) => {
+      const node = view.container.querySelector(selector);
+      if (!node) throw new Error(`no ${selector} on the settings home`);
+      return { selector, node };
+    });
+    for (let index = 1; index < found.length; index += 1) {
+      const previous = found[index - 1];
+      const current = found[index];
+      if (!previous || !current) continue;
+      expect(
+        previous.node.compareDocumentPosition(current.node) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    }
+    // The Model and Voice share one card; the channels, notifications, and
+    // Group replies share the next; Tools and Usage share the last.
+    expect(text('[data-bot-row="voice"]')).toContain(t("bot.settings.voice"));
+    expect(
+      view.container.querySelector('[data-bot-row="voice"]')?.closest(".bot-settings__group"),
+    ).toBe(view.container.querySelector('[data-bot-row="model"]')?.closest(".bot-settings__group"));
+  });
+});
+
+describe("a profile request that arrives with the Bot's own read", () => {
+  // The settings panel mounts before its read lands: bot is null first, and the
+  // same flush that delivers the Bot also delivers the request. The request
+  // must win over the reset that same read runs, or the editor it asked for is
+  // folded straight back up.
+  function mounting(
+    shownBot: Bot | null,
+    intent: { bot: string; kind: "identity" | "picture" | "instructions" },
+  ) {
+    const [bot, setBot] = createSignal<Bot | null>(shownBot);
+    const handled = vi.fn();
+    const view = renderPanel({
+      getBot: () => bot() as Bot,
+      bot: shownBot ?? undefined,
+      intent,
+      onIntentHandled: handled,
+    });
+    return { view, setBot, handled };
+  }
+
+  it("opens the identity editor and focuses the name when the read lands with the request", async () => {
+    const { view, setBot, handled } = mounting(null, {
+      bot: space.bot.id,
+      kind: "identity",
+    });
+    expect(view.container.querySelector("[data-bot-identity-fields]")).toBeNull();
+
+    // The read lands: the Bot arrives and the reset for it runs in this flush.
+    flush(() => setBot(space.bot));
+    await waitFor(() =>
+      expect(view.container.querySelector("[data-bot-identity-fields]")).toBeTruthy(),
+    );
+    expect(
+      view.container.querySelector("[data-bot-identity-edit]")?.getAttribute("aria-expanded"),
+    ).toBe("true");
+    // The focus lands in a microtask after the render, so wait for it rather
+    // than reading the document at whichever moment the scheduler allows.
+    await waitFor(() => expect(document.activeElement).toBe(field(view, "bot_name")));
+    expect(handled).toHaveBeenCalledTimes(1);
+  });
+
+  it("opens the picture chooser when the read lands with a picture request", async () => {
+    const { setBot } = mounting(null, { bot: space.bot.id, kind: "picture" });
+    flush(() => setBot(space.bot));
+    await waitFor(() => expect(document.querySelector("[data-avatar-series]")).toBeTruthy());
+  });
+
+  it("opens the instructions editor when the read lands with an instructions request", async () => {
+    space.bot.instructions = "Keep answers brief.";
+    const { view, setBot } = mounting(null, {
+      bot: space.bot.id,
+      kind: "instructions",
+    });
+    flush(() => setBot(space.bot));
+    await waitFor(() =>
+      expect(view.container.querySelector('[name="bot_instructions"]')).toBeTruthy(),
+    );
+    await waitFor(() => expect(document.activeElement).toBe(field(view, "bot_instructions")));
+  });
+
+  it("reads as words again when the reader reopens the settings with no request", async () => {
+    const { view, setBot, handled } = mounting(null, {
+      bot: space.bot.id,
+      kind: "identity",
+    });
+    flush(() => setBot(space.bot));
+    await waitFor(() =>
+      expect(view.container.querySelector("[data-bot-identity-fields]")).toBeTruthy(),
+    );
+    // The request is spent once, so a fresh page with no request opens folded.
+    expect(handled).toHaveBeenCalledTimes(1);
+    view.unmount();
+    cleanup();
+    const reopened = renderPanel({ intent: null });
+    expect(reopened.container.querySelector("[data-bot-identity-fields]")).toBeNull();
+    expect(reopened.container.querySelector(".bot-settings__name-text")?.textContent).toBe("Scout");
   });
 });

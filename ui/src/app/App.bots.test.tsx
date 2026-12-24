@@ -339,6 +339,8 @@ describe("App bots", () => {
   it("saves and clears a Bot's description from its settings", async () => {
     const view = await openBotsList();
     await openBotPanel(view);
+    // The pencil opens the identity editor the name and description share.
+    flush(() => fireEvent.click(element(view, "[data-bot-identity-edit]")));
     const input = element<HTMLInputElement>(view, '[name="bot_description"]');
     flush(() => fireEvent.input(input, { target: { value: "Keeps the launch notes." } }));
     flush(() => fireEvent.blur(input));

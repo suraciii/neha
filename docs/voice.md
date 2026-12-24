@@ -174,9 +174,9 @@ is also stored on this device only and falls back to Auto when it is no longer
 available. The **Preview** button in the same section plays a short sample
 through the same player.
 
-### Reading voice for a Bot
+### Voice for a Bot
 
-Open a Bot's settings in a Chat and choose **Reading voice** beside its Model.
+Open a Bot's settings in a Chat and choose **Voice** beside its Model.
 The default follows the speech synthesis Model's own default; OpenAI's TTS
 family uses `alloy` because that endpoint requires a voice. You can pick one
 of the common OpenAI-compatible voices or choose **Custom voice…** and enter a
