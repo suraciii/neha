@@ -3821,6 +3821,101 @@ mod approval {
         assert!(card.auto_review);
         // A watched Run may offer a lasting scope; the card is what matters.
 
+        // The User's own answer to that card — a lasting rule for this exact
+        // skill and script — is what makes the same script silent again under
+        // `Ask every time`, wherever the Run runs.
+        asked
+            .space
+            .state
+            .write()
+            .expect("the Space state")
+            .rules
+            .push(neha_record::state::RuleView {
+                rule: Id::new(),
+                bot: asked.bot.id,
+                user: asked.bot.owner,
+                effect: RuleEffect::Allow,
+                tool: neha_loop::tools::RUN_SKILL_SCRIPT.to_owned(),
+                command_prefix: None,
+                path_prefix: None,
+                server: None,
+                skill: Some(asked_skill),
+                script: Some("mail-read.sh".to_owned()),
+                screen: false,
+                app_computer: None,
+                computer: Some(asked.computer),
+                seq: neha::seq::Seq::from_i64(3).unwrap(),
+            });
+        assert!(
+            matches!(
+                asked.plan("run_skill_script", mail_read_arguments()),
+                ApprovalPlan::Allow(_)
+            ),
+            "an allow rule answers Ask every time for this exact script"
+        );
+        {
+            let mut state = asked.space.state.write().expect("the Space state");
+            state.runs.get_mut(&asked.run.id).expect("the Run").origin =
+                neha::record::RunOrigin::StandingWork;
+        }
+        assert!(
+            matches!(
+                asked.plan("run_skill_script", mail_read_arguments()),
+                ApprovalPlan::Allow(_)
+            ),
+            "the same rule keeps the script silent for an unattended Run"
+        );
+        let scheduled_with_rule = panel_with("local", false, None).await;
+        make_owner_schedule(&scheduled_with_rule);
+        scheduled_with_rule.set_policy(LocalExecutionPolicy::AskEvery);
+        scheduled_with_rule.allow_first_use();
+        let ruled_skill = add_script_skill(
+            &scheduled_with_rule,
+            "email",
+            "mail-read.sh",
+            false,
+            true,
+            false,
+            true,
+        );
+        {
+            let mut state = scheduled_with_rule
+                .space
+                .state
+                .write()
+                .expect("the Space state");
+            state.insert_script_run((
+                scheduled_with_rule.bot.id,
+                scheduled_with_rule.acting,
+                ruled_skill,
+                "mail-read.sh".to_owned(),
+            ));
+            state.rules.push(neha_record::state::RuleView {
+                rule: Id::new(),
+                bot: scheduled_with_rule.bot.id,
+                user: scheduled_with_rule.bot.owner,
+                effect: RuleEffect::Allow,
+                tool: neha_loop::tools::RUN_SKILL_SCRIPT.to_owned(),
+                command_prefix: None,
+                path_prefix: None,
+                server: None,
+                skill: Some(ruled_skill),
+                script: Some("mail-read.sh".to_owned()),
+                screen: false,
+                app_computer: None,
+                computer: Some(scheduled_with_rule.computer),
+                seq: neha::seq::Seq::from_i64(3).unwrap(),
+            });
+        }
+        set_mode(&scheduled_with_rule, ApprovalMode::Auto);
+        assert!(
+            matches!(
+                scheduled_with_rule.plan("run_skill_script", mail_read_arguments()),
+                ApprovalPlan::Allow(_)
+            ),
+            "a schedule under Auto review runs the ruled script without a card"
+        );
+
         // A shared container keeps its boundary card even though the script
         // is read-only: only the taint dimension relaxed.
         let shared = panel_with("local", false, None).await;
