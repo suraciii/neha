@@ -272,7 +272,7 @@ In **Settings → Computers**, each row names the Computer with its kind and sha
 
 Choose **Remove from {space}** or run `neha computer revoke <computer-id>` as its owner. The confirmation states that the connection ends and any Bot that ran on the computer needs another computer; when Bots still run on it, the confirmation names them and says to move them to another computer before their computer actions work again. This applies to a machine paired to a Hosted Space, or a second Local Computer the owner added. The Local Space's own machine is its execution environment and has no Remove action. The machine leaves the Computers list and can no longer be selected for a new Bot or grant. Its daemon drops that Space's connection and stops retrying when its next reconnect is refused. The daemon keeps serving the machine's other Spaces. Existing Bots keep chatting, but tools on that machine answer offline, and each such Bot's settings page shows a warning with a way to move it; [Moving a Bot](#moving-a-bot) covers it.
 
-Revocation is not deletion. The Computer record, its working directory, and Bot assignments remain; `neha computer list` still includes the offline record. To withdraw an existing additional grant, open the Bot's **Advanced settings → Computer & permissions**. A saved approval rule does not grant access to a Computer by itself. If the selected Computer loses its pairing or the Bot loses access while you are writing a rule, choose a target again before saving.
+Revocation is not deletion. The Computer record, its working directory, and Bot assignments remain; `neha computer list` still includes the offline record. To withdraw an existing additional grant, open the Bot's **Tools & permissions → Run Computer**. A saved approval rule does not grant access to a Computer by itself. If the selected Computer loses its pairing or the Bot loses access while you are writing a rule, choose a target again before saving.
 
 An older Neha kept its pairing in `~/.neha/computer.json` and its working directories in `~/Neha`. While that file exists, `computer pair` and `computer run` refuse; the old file and the old working directories are not read or moved. Delete the old file, or move it into storage that the machine's Bots cannot read, then pair again; the old working directories stay where they are. Storage outside the machine is the safe place for a copy.
 
@@ -545,7 +545,7 @@ Each Bot works in its own `<bot-folder>` inside the root, named from the Bot's n
 
 The working directory is created when you set it; the Bot's folder is created before the Bot's first action there. Every action of the Bot starts in its own folder, or in the directory `neha chat send --cwd` names for that Run. A relative path in an action names a file inside that directory, and `pwd` prints it. The `Working directory:` line from `neha computer run` names the root the daemon actually serves.
 
-The Bot's settings show its folder read-only under **Advanced settings → Computer & permissions**. For a Local Computer that is this machine's paired Computer, the desktop app adds **Open folder** beside the path to open it in the file manager; a browser, another Computer, and a Hosted or SSH Computer show no such button. A failed open leaves **The folder could not be opened. Open it from your file manager instead.** on the row.
+The Bot's settings show its folder read-only under **Tools & permissions → Run Computer**. For a Local Computer that is this machine's paired Computer, the desktop app adds **Open folder** beside the path to open it in the file manager; a browser, another Computer, and a Hosted or SSH Computer show no such button. A failed open leaves **The folder could not be opened. Open it from your file manager instead.** on the row.
 
 A Local Computer carries no operating-system sandbox. After the owner consents, the Bot's shell and file tools run as the machine's own user with the machine's real `PATH` and installed tools. Any directory depth works, and symlinks, junctions, and hard links work as they do for your own terminal. Naming another absolute path in your message is enough; the Bot's own folder is only where runs start by default. In the desktop app, drag a folder into the message box to insert its path as plain text; in a browser, paste the path instead. [Send and receive Files](files.md#reference-a-folder-by-path) covers the hint and behavior.
 
@@ -571,7 +571,7 @@ A relative `transfer_file` destination uses the Run's directory. An absolute des
 
 ### The execution policy
 
-Each Local Computer has one execution policy, which only its owner sets on the Computer's page in **Settings → Computers**, inline in **Settings → Approvals**, or with `neha computer policy`:
+Each Local Computer has one execution policy, which only its owner sets on the Computer's page in **Settings → Computers**, inline under **Settings → Permissions → My computers**, or with `neha computer policy`:
 
 | Policy | What happens |
 | --- | --- |
@@ -581,7 +581,7 @@ Each Local Computer has one execution policy, which only its owner sets on the C
 
 An SSH Computer has a two-tier policy instead: **Ask every time** (the default) or **Run directly**. Changing its host, port, user, or host key resets it to Ask every time. An SSH Computer never accepts Ask once, and its Run directly applies only to the owner's watched solo work or own clean Automations.
 
-A machine that has not been allowed starts at Ask once, so its first action asks once; **Only {Bot}** on that card lets that Bot use the machine, **Allow all Bots on {Computer}** records the owner's consent for every Bot (setting the policy to Run directly), and the policy control on the Computer's page in **Settings → Computers** changes it later. On a desktop Local Space there is no startup dialog: the confirmation appears in the Chat where the Bot first reaches the machine, and the owner can change the working directory there too. **Settings → Approvals** lists each machine's policy with an inline selector and a link to that page. A machine paired to a Hosted Space also starts at Ask once; pairing a Local Computer from a remote Space does not change its policy, so a new or upgraded Space never gains silent access to the machine. Change the policy on the Computer's page, or from the CLI:
+A machine that has not been allowed starts at Ask once, so its first action asks once; **Only {Bot}** on that card lets that Bot use the machine, **Allow all Bots on {Computer}** records the owner's consent for every Bot (setting the policy to Run directly), and the policy control on the Computer's page in **Settings → Computers** changes it later. On a desktop Local Space there is no startup dialog: the confirmation appears in the Chat where the Bot first reaches the machine, and the owner can change the working directory there too. **Settings → Permissions → My computers** lists each Local and SSH Computer you own with an inline execution-policy selector; the Computer's name or the more (**…**) button opens its page in **Settings → Computers**, which also holds its working directory and the Bots that can use it. A machine paired to a Hosted Space also starts at Ask once; pairing a Local Computer from a remote Space does not change its policy, so a new or upgraded Space never gains silent access to the machine. Change the policy on the Computer's page, or from the CLI:
 
 ```bash
 neha computer policy <computer-id> allow
@@ -884,7 +884,7 @@ LAPTOP_ID="<the Local Computer>"
 neha computer grant "$LAPTOP_ID" "$BOT_ID"
 ```
 
-In the app, open the Bot's settings, expand **Advanced settings**, and choose **Computer & permissions**: **Granted computers** lists each machine you let it use, with that machine's kind and status. Under **Add computer**, choose another Local or SSH Computer, then choose **Grant access**; the remove action revokes one and stops the background processes the Bot kept on that Computer.
+In the app, open the Bot's settings, expand **Tools & permissions**, and choose **Run Computer**: **Granted computers** lists each machine you let it use, with that machine's kind and status. Under **Add computer**, choose another Local or SSH Computer, then choose **Grant access**; the remove action revokes one and stops the background processes the Bot kept on that Computer.
 
 An SSH Computer has no folders and no Local execution policy; it has its own two-tier policy, Ask every time or Run directly, and offers no Screen or app control because the Space reaches it over SSH alone.
 

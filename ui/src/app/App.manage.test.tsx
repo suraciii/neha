@@ -610,7 +610,7 @@ describe("App management", () => {
     await waitFor(() => expect(space.moves).toEqual([{ bot: "b1", computer: "p9" }]));
   });
 
-  it("lists a Bot's rule read-only, removes it, and links rule editing to Approvals", async () => {
+  it("lists a Bot's rule read-only, removes it, and links rule editing to Permissions", async () => {
     space.rules = [{ ...askRule(), command_prefix: null, effect: "allow" }];
     const view = await openBots();
     await openBotTab(view, "rules");
@@ -621,8 +621,7 @@ describe("App management", () => {
     // every-action line.
     expect(element(view, ".rows .row__name").textContent).toBe("Shell command");
     expect(view.baseElement.querySelector(".rows .row__meta")).toBeNull();
-    // Rule creation lives in Settings → Approvals now, so the Bot page offers
-    // no form and no effect picker.
+    // Rule creation belongs to Permissions, not the Bot page.
     expect(view.baseElement.querySelector('fieldset[aria-label="Effect"]')).toBeNull();
     expect(view.baseElement.querySelector('[name="rule_tool"]')).toBeNull();
 
@@ -630,9 +629,9 @@ describe("App management", () => {
     await waitFor(() => expect(space.ruleRemoves).toEqual(["rule1"]));
     await waitFor(() => expect(anyPanelText(view, "Approval rules")).toContain("No rule is set."));
 
-    flush(() => fireEvent.click(button(view, "Manage in Approvals")));
+    flush(() => fireEvent.click(button(view, "Manage in Permissions")));
     await waitFor(() =>
-      expect(element(view, ".settings__pane").getAttribute("aria-label")).toBe("Approvals"),
+      expect(element(view, ".settings__pane").getAttribute("aria-label")).toBe("Permissions"),
     );
   });
 
@@ -2696,10 +2695,10 @@ describe("App management", () => {
     // The rules the Bot still holds are listed, and can be taken away.
     expect(anyPanelText(view, "Approval rules")).toContain("Shell command");
 
-    // The Bot page keeps no form; the one rule form lives in Approvals.
+    // The Bot page keeps no form; the one rule form lives in Permissions.
     expect(view.baseElement.querySelector('fieldset[aria-label="Effect"]')).toBeNull();
     expect(view.baseElement.querySelector('[name="rule_tool"]')).toBeNull();
-    expect(button(view, "Manage in Approvals")).toBeTruthy();
+    expect(button(view, "Manage in Permissions")).toBeTruthy();
   });
 
   it("offers no grant or full access a Computer's daemon refuses", async () => {

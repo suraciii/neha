@@ -1747,7 +1747,7 @@ describe("ApprovalCard", () => {
         }}
       />
     ));
-    const settingsBtn = withLink.getByRole("button", { name: "Approval settings" });
+    const settingsBtn = withLink.getByRole("button", { name: "Permission settings" });
     flush(() => fireEvent.click(settingsBtn));
     expect(opened).toBe(1);
     // The shortcut answers nothing: the waiting card keeps its actions.

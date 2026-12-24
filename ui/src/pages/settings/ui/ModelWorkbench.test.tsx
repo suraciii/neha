@@ -134,7 +134,7 @@ describe("ModelWorkbench personal Provider policy", () => {
 });
 
 describe("ModelWorkbench approval model boundary", () => {
-  it("leaves the Space review model picker to Approvals, even for an Admin", () => {
+  it("leaves the Space review model picker to Permissions, even for an Admin", () => {
     const model = {
       id: "m1",
       provider: "v1",
@@ -161,7 +161,7 @@ describe("ModelWorkbench approval model boundary", () => {
       providers: [provider],
     });
     expect(view.queryByText("Approval model")).toBeNull();
-    expect(view.queryByRole("combobox", { name: "Review model" })).toBeNull();
+    expect(view.queryByRole("button", { name: /Approval model/ })).toBeNull();
   });
 
   it("routes scoped and personal-only Model config requests to the Personal scope without swallowing them", async () => {

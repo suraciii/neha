@@ -30,7 +30,7 @@ For product vision and architectural contracts, see [specs/](../specs/) and [CON
 - [Let a Bot work on its Computer](tools.md) — Understand shell and file tools, per-Bot folders, and execution limits.
 - [Web search and page reading](web-search.md) — Let Bots search the web and read pages, choose Automatic, a dedicated backend (DeepSeek Search, Tavily, Brave, or SearXNG), built-in search, or Off, configure Deployment hosted search, and understand the costs, approvals, and limits.
 - [Watch and control a Bot's Screen](screen.md) — Watch a Computer's screen live, take control with mouse, keyboard, or touch, and inspect running processes.
-- [Approvals](approvals.md) — Review actions before a Bot runs them, set up Auto review, and manage Ask and Allow rules.
+- [Approvals](approvals.md) — Review actions before a Bot runs them, set the approval mode and payment confirmation, manage exception rules and tool permissions, and choose each computer's execution policy.
 - [Vault](vault.md) — Store credentials safely outside model context, answer Credential requests, and manage MCP server secrets.
 
 ## Automation and integrations

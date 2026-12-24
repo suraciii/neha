@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   Account,
   ApprovalExceptionView,
+  ApprovalMode,
   Bot,
   Computer,
   Model,
@@ -68,6 +69,8 @@ function computer(overrides: Partial<Computer> = {}): Computer {
     supports_full_access: false,
     supports_cwd: true,
     path_style: "posix",
+    paired: true,
+    execution_policy: "ask_first",
     ...overrides,
   };
 }
@@ -160,6 +163,8 @@ function defaults(overrides: Partial<Props> = {}): Props {
     onRefreshRules: async () => {},
     onRemoveRules: async () => true,
     onAddRule: async () => true,
+    toolsOpen: false,
+    onOpenTools: () => {},
     ...overrides,
   };
 }
@@ -168,11 +173,39 @@ function renderSection(overrides: Partial<Props> = {}) {
   return render(() => <ApprovalsSection {...defaults(overrides)} />);
 }
 
-function settingsGroup(view: ReturnType<typeof renderSection>, title: string): HTMLElement {
-  const heading = view.getByRole("heading", { name: title });
-  const group = heading.closest<HTMLElement>(".settings-group");
-  if (!group) throw new Error(`no "${title}" settings group`);
-  return group;
+function boxWithTitle(view: ReturnType<typeof renderSection>, title: string): HTMLElement {
+  const heading = view.getByText(title, { selector: ".approvals-box__title" });
+  const box = heading.closest<HTMLElement>(".approvals-box");
+  if (!box) throw new Error(`no "${title}" box`);
+  return box;
+}
+
+function modeButton(view: ReturnType<typeof renderSection>, label: string) {
+  return view.getByRole("button", { name: `Approval mode: ${label}` });
+}
+
+function openDialog(): HTMLElement {
+  return within(document.body).getByRole("alertdialog");
+}
+
+async function openMenu(view: ReturnType<typeof renderSection>, trigger: RegExp | string) {
+  flush(() => fireEvent.click(view.getByRole("button", { name: trigger })));
+  await waitFor(() =>
+    expect(within(document.body).getAllByRole("menuitemradio").length).toBeGreaterThan(0),
+  );
+}
+
+async function pick(
+  view: ReturnType<typeof renderSection>,
+  trigger: RegExp | string,
+  option: string,
+) {
+  await openMenu(view, trigger);
+  flush(() => fireEvent.click(within(document.body).getByRole("menuitemradio", { name: option })));
+}
+
+async function chooseMode(view: ReturnType<typeof renderSection>, label: string) {
+  await pick(view, /^Approval mode: /, label);
 }
 
 beforeEach(() => {
@@ -183,221 +216,45 @@ afterEach(() => {
   cleanup();
 });
 
-describe("ApprovalsSection approval mode", () => {
-  it("writes the chosen mode and puts the confirmed one back when refused", async () => {
-    const onApprovalMode = vi.fn(async () => false);
-    const view = renderSection({ approvalMode: "never_ask", onApprovalMode });
-    const standard = view.getByRole("radio", { name: /Standard/ }) as HTMLInputElement;
-    const minimal = view.getByRole("radio", { name: /Minimal prompts/ }) as HTMLInputElement;
-    expect(standard.checked).toBe(false);
-    expect(minimal.checked).toBe(true);
-
-    flush(() => fireEvent.change(standard, { target: { checked: true } }));
-    await waitFor(() => expect(onApprovalMode).toHaveBeenCalledWith("standard"));
-    await waitFor(() => expect(standard.checked).toBe(false));
-    expect(minimal.checked).toBe(true);
-    expect(view.getByRole("alert").textContent).toBe("The approval mode was not saved.");
-  });
-
-  it("names what Auto review does instead when the Space has no review model", () => {
-    const unavailable = renderSection({ approvalMode: "standard", autoReviewAvailable: false });
-    expect(
-      unavailable.getByRole("radio", { name: /Auto review/ }).closest("label")?.textContent,
-    ).toContain("no usable review model right now; standard rules apply for now");
-    unavailable.unmount();
-
-    const available = renderSection({ approvalMode: "standard", autoReviewAvailable: true });
-    expect(
-      available.getByRole("radio", { name: /Auto review/ }).closest("label")?.textContent,
-    ).toContain("AI checks routine work; asks when unsure");
-    expect(available.queryByText(/no usable review model right now/)).toBeNull();
-    available.unmount();
-
-    // Selecting Auto when it cannot run still explains the fallback under the
-    // mode, before the next visit has to tell the reader.
-    const selected = renderSection({ approvalMode: "auto", autoReviewAvailable: false });
-    expect(
-      selected.getByRole("radio", { name: /Auto review/ }).closest("label")?.textContent,
-    ).toContain("standard rules apply for now");
-    expect(selected.getByText("No usable review model")).toBeTruthy();
-  });
-
-  it("orders modes monotonically and explains each in one short line", () => {
-    const view = renderSection({ approvalMode: "standard", autoReviewAvailable: true });
-    const radios = view.getAllByRole("radio") as HTMLInputElement[];
-    expect(radios.map((radio) => radio.value)).toEqual(["standard", "auto", "never_ask"]);
-    const label = (name: RegExp) =>
-      view.getByRole("radio", { name }).closest("label")?.textContent ?? "";
-    expect(label(/Standard/)).toContain("Ask before external or risky actions");
-    expect(label(/Auto review/)).toContain("AI checks routine work; asks when unsure");
-    expect(label(/Minimal prompts/)).toContain("Run routine work directly; keep key safeguards");
-    expect(view.container.textContent).not.toContain("config.toml");
-    expect(view.container.textContent).not.toContain("Plugins & tools");
-    // Approval modes use a fieldset + native radios rather than role="radiogroup"
-    // wrapping nested selects or buttons.
-    expect(view.container.querySelector('[role="radiogroup"]')).toBeNull();
-  });
-});
-
-describe("ApprovalsSection approval model", () => {
-  it("keeps the review model out of Standard and selects it inline under Auto review", async () => {
-    const standard = renderSection({
-      approvalMode: "standard",
-      autoReviewAvailable: true,
-      reviewModelConfigured: "m1",
-      reviewModelEffective: { id: "m1", name: "Atlas", source: "default" },
+describe("ApprovalsSection mode and payment", () => {
+  it("orders the three modes and writes the chosen one", async () => {
+    const [mode, setMode] = createSignal<ApprovalMode>("standard");
+    const onApprovalMode = vi.fn(async (next: ApprovalMode) => {
+      setMode(next);
+      return true;
     });
-    expect(standard.queryByText("Approval model")).toBeNull();
-    expect(standard.queryByRole("combobox", { name: "Review model" })).toBeNull();
-    standard.unmount();
+    const view = render(() => (
+      <ApprovalsSection {...defaults({ approvalMode: mode(), onApprovalMode })} />
+    ));
+    expect(view.getByText("Permissions")).toBeTruthy();
+    expect(view.getByRole("heading", { name: "Approvals" })).toBeTruthy();
 
-    const onReviewModel = vi.fn(async () => true);
-    const auto = renderSection({
-      approvalMode: "auto",
-      models: [
-        model({ id: "m1", name: "Atlas", display_name: "Atlas" }),
-        model({ id: "m2", name: "mini", display_name: "Mini" }),
-      ],
-      providers: [provider()],
-      reviewModelEffective: { id: "m1", name: "Atlas", source: "default" },
-      onReviewModel,
-    });
-    expect(auto.getByText("Approval model")).toBeTruthy();
-    expect(auto.getByText("Space-wide")).toBeTruthy();
-    expect(auto.getByText("Current: Atlas · Default model")).toBeTruthy();
-    const select = auto.getByRole("combobox", { name: "Review model" }) as HTMLSelectElement;
-    expect([...select.options].map((option) => option.value)).toEqual(["", "m1", "m2"]);
-    flush(() => fireEvent.change(select, { target: { value: "m2" } }));
-    await waitFor(() => expect(onReviewModel).toHaveBeenCalledWith("m2"));
-  });
-
-  it("restores the confirmed review model and says so when saving is refused", async () => {
-    const onReviewModel = vi.fn(async () => false);
-    const view = renderSection({
-      approvalMode: "auto",
-      models: [model({ id: "m2", name: "mini", display_name: "Mini" })],
-      providers: [provider()],
-      reviewModelConfigured: "m2",
-      reviewModelEffective: { id: "m2", name: "Mini", source: "space" },
-      onReviewModel,
-    });
-    const select = view.getByRole("combobox", { name: "Review model" }) as HTMLSelectElement;
-    expect(select.value).toBe("m2");
-    flush(() => fireEvent.change(select, { target: { value: "" } }));
-    await waitFor(() =>
-      expect(view.getByRole("alert").textContent).toBe("The review model was not saved."),
+    flush(() => fireEvent.click(view.getByRole("button", { name: /^Approval mode: / })));
+    await waitFor(() => expect(within(document.body).getAllByRole("menuitemradio").length).toBe(3));
+    const options = within(document.body).getAllByRole("menuitemradio") as HTMLElement[];
+    expect(options.map((option) => option.textContent?.trim())).toEqual([
+      "Standard",
+      "Auto review",
+      "Minimal prompts",
+    ]);
+    flush(() =>
+      fireEvent.click(within(document.body).getByRole("menuitemradio", { name: "Auto review" })),
     );
-    expect(select.value).toBe("m2");
+    await waitFor(() => expect(onApprovalMode).toHaveBeenCalledWith("auto"));
+    await waitFor(() => expect(modeButton(view, "Auto review")).toBeTruthy());
+    expect(view.getByText("Neha decides whether to confirm.")).toBeTruthy();
   });
 
-  it("keeps a configured review Model that is no longer usable in the picker", () => {
-    const view = renderSection({
-      approvalMode: "auto",
-      models: [model({ id: "m1", name: "Atlas" })],
-      providers: [provider()],
-      reviewModelConfigured: "retired-model",
-      reviewModelEffective: { id: "m1", name: "Atlas", source: "space" },
-    });
-    const select = view.getByRole("combobox", { name: "Review model" }) as HTMLSelectElement;
-    expect(select.value).toBe("retired-model");
-    expect(
-      [...select.options].some(
-        (option) => option.textContent === "Configured model: retired-model (not usable now)",
-      ),
-    ).toBe(true);
-    expect(
-      view.getAllByText("Configured model: retired-model (not usable now)").length,
-    ).toBeGreaterThan(0);
+  it("keeps the confirmed mode and explains a refused write", async () => {
+    const onApprovalMode = vi.fn(async () => false);
+    const view = renderSection({ approvalMode: "standard", onApprovalMode });
+    await pick(view, /^Approval mode: /, "Minimal prompts");
+    await waitFor(() => expect(onApprovalMode).toHaveBeenCalledWith("never_ask"));
+    await waitFor(() => expect(view.getByText("The approval mode was not saved.")).toBeTruthy());
+    expect(view.getByRole("button", { name: "Approval mode: Standard" })).toBeTruthy();
   });
 
-  it("omits the Space-wide badge in a solo Local Space", () => {
-    const view = renderSection({
-      approvalMode: "auto",
-      soloLocal: true,
-      models: [model()],
-      providers: [provider()],
-    });
-    expect(view.getByRole("combobox", { name: "Review model" })).toBeTruthy();
-    expect(view.queryByText("Space-wide")).toBeNull();
-  });
-
-  it.each<[ReviewModelSource, string]>([
-    ["space", "Space model"],
-    ["config", "Deployment config"],
-    ["default", "Default model"],
-    ["personal", "your personal model"],
-  ])("shows everyone the effective review model and its %s source", (source, label) => {
-    const view = renderSection({
-      account: member,
-      approvalMode: "auto",
-      reviewModelEffective: { id: "m1", name: "Claude Haiku", source },
-    });
-    expect(view.queryByRole("combobox", { name: "Review model" })).toBeNull();
-    expect(view.container.textContent).toContain(`Current: Claude Haiku · ${label}`);
-    // The Space's choice is not a Member's to change, and the pane does not
-    // rub that in: the row simply reports and offers no way out.
-    expect(view.container.textContent).not.toContain("Only an Admin can change this");
-    expect(view.queryByRole("button", { name: "Open model settings" })).toBeNull();
-    expect(view.container.textContent).not.toContain("config.toml");
-  });
-
-  it("does not call an older Space's unreported review model absent", () => {
-    const view = renderSection({
-      account: member,
-      approvalMode: "auto",
-      autoReviewAvailable: null,
-      reviewModelEffective: null,
-    });
-    expect(view.container.textContent).toContain("This Space does not report its review model.");
-    expect(view.queryByText("No usable review model")).toBeNull();
-  });
-
-  it("names the effective review Model by its display name", () => {
-    const view = renderSection({
-      account: member,
-      approvalMode: "auto",
-      models: [model({ id: "m1", name: "mini-model", display_name: "Mini" })],
-      reviewModelEffective: { id: "m1", name: "mini-model", source: "space" },
-    });
-    expect(view.container.textContent).toContain("Current: Mini · Space model");
-  });
-
-  it("says when the effective review model cannot be called", () => {
-    const view = renderSection({
-      approvalMode: "auto",
-      autoReviewAvailable: false,
-      reviewModelEffective: { id: "m1", name: "Atlas", source: "default" },
-    });
-    expect(view.getByText("Current: Atlas · Default model")).toBeTruthy();
-    expect(
-      view.getByText(
-        "This review model cannot be called right now: its Provider key or runtime is unavailable.",
-      ),
-    ).toBeTruthy();
-  });
-
-  it("names the configured review Model when it is not the effective one", () => {
-    const differs = renderSection({
-      account: member,
-      approvalMode: "auto",
-      reviewModelConfigured: "retired-model",
-      reviewModelEffective: { id: "m1", name: "Atlas", source: "space" },
-    });
-    expect(differs.getByText("Configured model: retired-model (not usable now)")).toBeTruthy();
-    differs.unmount();
-
-    const same = renderSection({
-      account: member,
-      approvalMode: "auto",
-      reviewModelConfigured: "m1",
-      reviewModelEffective: { id: "m1", name: "Atlas", source: "space" },
-    });
-    expect(same.queryByText(/Configured model:/)).toBeNull();
-  });
-});
-
-describe("ApprovalsSection exceptions", () => {
-  it("toggles the built-in payment confirmation through the Space", async () => {
+  it("asks before enabling follow-payment and only then disables the built-in exception", async () => {
     const [exceptions, setExceptions] = createSignal([exception()]);
     const onToggleException = vi.fn(async (id: string, enabled: boolean) => {
       setExceptions((current) =>
@@ -408,518 +265,703 @@ describe("ApprovalsSection exceptions", () => {
     const view = render(() => (
       <ApprovalsSection {...defaults({ approvalExceptions: exceptions(), onToggleException })} />
     ));
-    const payments = view.getByRole("switch", {
-      name: "Payments, orders, or transfers",
-    }) as HTMLInputElement;
-    expect(payments.checked).toBe(true);
-    flush(() => fireEvent.click(payments));
+    expect(view.getByText("Asks before orders, payments, or transfers.")).toBeTruthy();
+    await pick(view, /^Payment confirmation: /, "Follow approval mode");
+    expect(onToggleException).not.toHaveBeenCalled();
+    await waitFor(() => openDialog());
+    expect(
+      within(openDialog()).getByRole("heading", { name: "Stop confirming each payment?" }),
+    ).toBeTruthy();
+    expect(
+      within(openDialog()).getByText(
+        "Orders, payments, and transfers will follow the approval rules and may no longer ask you separately.",
+      ),
+    ).toBeTruthy();
+    flush(() =>
+      fireEvent.click(
+        within(openDialog()).getByRole("button", {
+          name: "Follow approval mode",
+        }),
+      ),
+    );
     await waitFor(() => expect(onToggleException).toHaveBeenCalledWith("builtin:payments", false));
-    await waitFor(() => expect(payments.checked).toBe(false));
+    await waitFor(() =>
+      expect(
+        view.getByRole("button", { name: "Payment confirmation: Follow approval mode" }),
+      ).toBeTruthy(),
+    );
   });
 
-  it("adds a custom Always ask me rule inline with Enter and a 200-character limit", async () => {
+  it("rolls payment back and reports a refused write", async () => {
+    const onToggleException = vi.fn(async () => false);
+    const view = renderSection({ onToggleException });
+    await pick(view, /^Payment confirmation: /, "Follow approval mode");
+    await waitFor(() => openDialog());
+    flush(() =>
+      fireEvent.click(
+        within(openDialog()).getByRole("button", {
+          name: "Follow approval mode",
+        }),
+      ),
+    );
+    await waitFor(() =>
+      expect(view.getByText("The payment confirmation was not saved.")).toBeTruthy(),
+    );
+    expect(view.getByRole("button", { name: "Payment confirmation: Ask every time" })).toBeTruthy();
+  });
+});
+
+describe("ApprovalsSection approval model", () => {
+  it("shows the model only under Auto review", () => {
+    const standard = renderSection({ approvalMode: "standard" });
+    expect(standard.queryByText("Approval model")).toBeNull();
+    standard.unmount();
+
+    const auto = renderSection({ approvalMode: "auto", autoReviewAvailable: true });
+    expect(view_text(auto)).toContain("Approval model");
+  });
+
+  it("lets an Admin change the model after naming the Space-wide effect", async () => {
+    const onReviewModel = vi.fn(async () => true);
+    const view = renderSection({
+      approvalMode: "auto",
+      autoReviewAvailable: true,
+      models: [
+        model({ id: "m1", name: "Atlas", display_name: "Atlas" }),
+        model({ id: "m2", name: "Mini" }),
+      ],
+      providers: [provider()],
+      reviewModelEffective: { id: "m1", name: "Atlas", source: "default" },
+      onReviewModel,
+    });
+    expect(view.getByText("Currently using Atlas.")).toBeTruthy();
+    await pick(view, /^Approval model: /, "Mini");
+    expect(onReviewModel).not.toHaveBeenCalled();
+    await waitFor(() => openDialog());
+    expect(
+      within(openDialog()).getByRole("heading", { name: "Change the approval model?" }),
+    ).toBeTruthy();
+    expect(
+      within(openDialog()).getByText("Everyone in this Space will use Mini for Auto review."),
+    ).toBeTruthy();
+    flush(() => fireEvent.click(within(openDialog()).getByRole("button", { name: "Change" })));
+    await waitFor(() => expect(onReviewModel).toHaveBeenCalledWith("m2"));
+  });
+
+  it("keeps a Member read-only and keeps the effective source visible", () => {
+    const view = renderSection({
+      account: member,
+      approvalMode: "auto",
+      autoReviewAvailable: true,
+      reviewModelConfigured: "m1",
+      reviewModelEffective: { id: "m1", name: "Atlas", source: "space" },
+    });
+    expect(view.queryByRole("button", { name: /^Approval model: / })).toBeNull();
+    expect(view.getByText("Everyone in this Space shares it.")).toBeTruthy();
+  });
+
+  it.each<[ReviewModelSource, string]>([
+    ["config", "Current: Atlas · Deployment config"],
+    ["personal", "Current: Atlas · your personal model"],
+    ["default", "Currently using Atlas."],
+  ])("names the %s source", (source, line) => {
+    const view = renderSection({
+      account: member,
+      approvalMode: "auto",
+      autoReviewAvailable: true,
+      reviewModelEffective: { id: "m1", name: "Atlas", source },
+    });
+    expect(view_text(view)).toContain(line);
+  });
+
+  it("does not report an approval-model warning outside Auto review", () => {
+    const view = renderSection({
+      approvalMode: "standard",
+      autoReviewAvailable: false,
+      reviewModelEffective: { id: "m1", name: "Atlas", source: "default" },
+    });
+    expect(view_text(view)).not.toContain("This approval model cannot be called right now");
+  });
+
+  it("does not show the no-model warning outside Auto review", () => {
+    const view = renderSection({
+      approvalMode: "standard",
+      autoReviewAvailable: false,
+      reviewModelEffective: null,
+    });
+    expect(view_text(view)).not.toContain("No usable approval model");
+  });
+
+  it("warns only under Auto review when the effective model cannot be called", () => {
+    const view = renderSection({
+      approvalMode: "auto",
+      autoReviewAvailable: false,
+      reviewModelEffective: { id: "m1", name: "Atlas", source: "default" },
+    });
+    expect(
+      view.getByText(
+        "This approval model cannot be called right now: its Provider key or runtime is unavailable.",
+      ),
+    ).toBeTruthy();
+  });
+});
+
+function view_text(view: ReturnType<typeof renderSection>): string {
+  return view.container.textContent ?? "";
+}
+
+describe("ApprovalsSection exception rules", () => {
+  it("adds an Ask rule inline with Enter", async () => {
     const onAddException = vi.fn(async () => true);
     const view = renderSection({ onAddException });
-    const ask = settingsGroup(view, "Always ask me");
-    expect(ask.textContent).toContain("Payments, orders, or transfers");
-
-    flush(() => fireEvent.click(within(ask).getByRole("button", { name: "+ Add" })));
-    const input = ask.querySelector<HTMLInputElement>('input[name="approval_exception_ask"]');
-    if (!input) throw new Error("no Always ask me input");
-    expect(input.maxLength).toBe(200);
-    expect(ask.textContent).toContain("Up to 200 characters.");
-    fireEvent.input(input, { target: { value: "  Ask before emailing clients  " } });
+    const ask = boxWithTitle(view, "Always ask me");
+    flush(() =>
+      fireEvent.click(within(ask).getByRole("button", { name: "Add rule: Always ask me" })),
+    );
+    const input = ask.querySelector<HTMLTextAreaElement>('textarea[name="approval_exception_ask"]');
+    if (!input) throw new Error("no Ask draft");
+    expect(ask.textContent).toContain("Asks you first in every mode.");
+    fireEvent.input(input, { target: { value: "  Email clients  " } });
     flush();
     flush(() => fireEvent.keyDown(input, { key: "Enter" }));
-    await waitFor(() =>
-      expect(onAddException).toHaveBeenCalledWith("ask", "Ask before emailing clients"),
-    );
-    await waitFor(() =>
-      expect(ask.querySelector('input[name="approval_exception_ask"]')).toBeNull(),
-    );
+    await waitFor(() => expect(onAddException).toHaveBeenCalledWith("ask", "Email clients"));
   });
 
-  it("refuses a rule longer than 200 characters and keeps the draft on refusal", async () => {
+  it("counts characters as code points, refuses duplicates and keeps the draft", async () => {
     const onAddException = vi.fn(async () => false);
-    const view = renderSection({ onAddException });
-    const ask = settingsGroup(view, "Always ask me");
-    flush(() => fireEvent.click(within(ask).getByRole("button", { name: "+ Add" })));
-    const input = ask.querySelector<HTMLInputElement>('input[name="approval_exception_ask"]');
-    if (!input) throw new Error("no Always ask me input");
-
-    fireEvent.input(input, { target: { value: "a".repeat(201) } });
-    flush();
-    flush(() => fireEvent.keyDown(input, { key: "Enter" }));
-    expect(onAddException).not.toHaveBeenCalled();
-    expect(view.getByRole("alert").textContent).toBe("Keep it to 200 characters or fewer.");
-
-    fireEvent.input(input, { target: { value: "Ask before sending files" } });
-    flush();
-    flush(() => fireEvent.click(within(ask).getByRole("button", { name: "Save" })));
-    await waitFor(() =>
-      expect(onAddException).toHaveBeenCalledWith("ask", "Ask before sending files"),
+    const view = renderSection({
+      approvalMode: "auto",
+      approvalExceptions: [
+        exception(),
+        exception({ id: "e1", effect: "ask", text: "Delete photos", created_at: 1 }),
+        exception({ id: "e2", effect: "allow", text: "Tidy downloads", created_at: 2 }),
+      ],
+      onAddException,
+    });
+    const ask = boxWithTitle(view, "Always ask me");
+    flush(() =>
+      fireEvent.click(within(ask).getByRole("button", { name: "Add rule: Always ask me" })),
     );
-    await waitFor(() =>
-      expect(view.getByRole("alert").textContent).toBe("The rule was not saved."),
+    const input = ask.querySelector<HTMLTextAreaElement>('textarea[name="approval_exception_ask"]');
+    if (!input) throw new Error("no Ask draft");
+
+    // 200 emoji are 200 characters even though they are 400 UTF-16 units.
+    fireEvent.input(input, { target: { value: "😀".repeat(200) } });
+    flush();
+    expect((within(ask).getByRole("button", { name: "Add" }) as HTMLButtonElement).disabled).toBe(
+      false,
     );
-    expect(input.value).toBe("Ask before sending files");
+    fireEvent.input(input, { target: { value: "😀".repeat(201) } });
+    flush();
+    expect(ask.textContent).toContain("Keep it to 200 characters or fewer.");
+    expect((within(ask).getByRole("button", { name: "Add" }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+
+    fireEvent.input(input, { target: { value: "Delete photos" } });
+    flush();
+    expect(ask.textContent).toContain("This rule already exists.");
+    expect((within(ask).getByRole("button", { name: "Add" }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+
+    fireEvent.input(input, { target: { value: "Send invoices" } });
+    flush();
+    flush(() => fireEvent.click(within(ask).getByRole("button", { name: "Add" })));
+    await waitFor(() => expect(onAddException).toHaveBeenCalledWith("ask", "Send invoices"));
+    await waitFor(() => expect(view.getByText("The rule was not saved.")).toBeTruthy());
+    expect(input.value).toBe("Send invoices");
   });
 
-  it("nests Extra allow rules inside Auto review and hides the empty add control in other modes", async () => {
-    const standardEmpty = renderSection({ approvalMode: "standard" });
-    expect(standardEmpty.queryByText("Extra allow rules")).toBeNull();
-    expect(standardEmpty.queryByRole("button", { name: "Switch to Auto review" })).toBeNull();
-    standardEmpty.unmount();
+  it("refuses an Allow rule that duplicates an Ask rule", () => {
+    const view = renderSection({
+      approvalMode: "auto",
+      approvalExceptions: [
+        exception(),
+        exception({ id: "e1", effect: "ask", text: "Delete photos", created_at: 1 }),
+      ],
+    });
+    const allow = boxWithTitle(view, "Can be auto-approved");
+    flush(() =>
+      fireEvent.click(
+        within(allow).getByRole("button", { name: "Add rule: Can be auto-approved" }),
+      ),
+    );
+    const input = allow.querySelector<HTMLTextAreaElement>(
+      'textarea[name="approval_exception_allow"]',
+    );
+    if (!input) throw new Error("no Allow draft");
+    fireEvent.input(input, { target: { value: "Delete photos" } });
+    flush();
+    expect(allow.textContent).toContain("This rule is already under Always ask me.");
+    expect((within(allow).getByRole("button", { name: "Add" }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+  });
 
-    const [exceptions, setExceptions] = createSignal([exception()]);
-    const onAddException = vi.fn(async (effect: "ask" | "allow", text: string) => {
-      setExceptions((current) => [
-        ...current,
-        exception({ id: "e1", effect, text, created_at: 1 }),
-      ]);
+  it("pauses Allow rules outside Auto review and keeps a typed draft", async () => {
+    const [mode, setMode] = createSignal<ApprovalMode>("auto");
+    const onApprovalMode = vi.fn(async (next: ApprovalMode) => {
+      setMode(next);
       return true;
     });
-    const autoView = render(() => (
+    const view = render(() => (
       <ApprovalsSection
         {...defaults({
-          approvalMode: "auto",
-          approvalExceptions: exceptions(),
-          onAddException,
+          approvalMode: mode(),
+          onApprovalMode,
+          approvalExceptions: [exception()],
         })}
       />
     ));
-    const nested = autoView.container.querySelector<HTMLElement>(".approvals-auto-allow");
-    if (!nested) throw new Error("no Extra allow rules block inside Auto review");
-    flush(() => fireEvent.click(within(nested).getByRole("button", { name: "+ Add" })));
-    const input = nested.querySelector<HTMLInputElement>('input[name="approval_exception_allow"]');
-    if (!input) throw new Error("no Extra allow input");
-    fireEvent.input(input, { target: { value: "Routine status updates" } });
-    flush();
-    flush(() => fireEvent.keyDown(input, { key: "Enter" }));
-    await waitFor(() =>
-      expect(onAddException).toHaveBeenCalledWith("allow", "Routine status updates"),
+    const allow = boxWithTitle(view, "Can be auto-approved");
+    flush(() =>
+      fireEvent.click(
+        within(allow).getByRole("button", { name: "Add rule: Can be auto-approved" }),
+      ),
     );
-    await waitFor(() => expect(nested.textContent).toContain("Routine status updates"));
+    const input = allow.querySelector<HTMLTextAreaElement>(
+      'textarea[name="approval_exception_allow"]',
+    );
+    if (!input) throw new Error("no Allow draft");
+    fireEvent.input(input, { target: { value: "Tidy downloads" } });
+    flush();
+
+    await chooseMode(view, "Standard");
+    await waitFor(() => expect(mode()).toBe("standard"));
+    const paused = boxWithTitle(view, "Can be auto-approved");
+    expect(paused.textContent).toContain("Paused");
+    expect(paused.textContent).toContain("Takes effect after you switch back to Auto review.");
+    expect(paused.textContent).toContain("Tidy downloads");
+    expect(paused.textContent).toContain("Draft, not saved");
+
+    await chooseMode(view, "Auto review");
+    await waitFor(() => expect(mode()).toBe("auto"));
+    const restored = boxWithTitle(view, "Can be auto-approved");
+    const restoredInput = restored.querySelector<HTMLTextAreaElement>(
+      'textarea[name="approval_exception_allow"]',
+    );
+    expect(restoredInput?.value).toBe("Tidy downloads");
   });
 
-  it("keeps saved Extra allow rules visible with a Switch to Auto review button outside Auto review", async () => {
-    const existing = [
-      exception(),
-      exception({ id: "e1", effect: "allow", text: "Send routine status updates", created_at: 1 }),
-    ];
-    const onApprovalMode = vi.fn(async () => true);
-    const standard = renderSection({
-      approvalMode: "standard",
-      approvalExceptions: existing,
-      onApprovalMode,
-    });
-    expect(standard.getByText("Send routine status updates")).toBeTruthy();
-    flush(() => fireEvent.click(standard.getByRole("button", { name: "Switch to Auto review" })));
-    await waitFor(() => expect(onApprovalMode).toHaveBeenCalledWith("auto"));
-    standard.unmount();
+  it("keeps a draft when the other exception editor opens", () => {
+    const view = renderSection({ approvalMode: "auto" });
+    const allow = boxWithTitle(view, "Can be auto-approved");
+    flush(() =>
+      fireEvent.click(
+        within(allow).getByRole("button", { name: "Add rule: Can be auto-approved" }),
+      ),
+    );
+    const allowInput = allow.querySelector<HTMLTextAreaElement>(
+      'textarea[name="approval_exception_allow"]',
+    );
+    if (!allowInput) throw new Error("no Allow draft");
+    fireEvent.input(allowInput, { target: { value: "Tidy downloads" } });
+    flush();
 
-    const auto = renderSection({ approvalMode: "auto", approvalExceptions: existing });
-    expect(auto.queryByRole("button", { name: "Switch to Auto review" })).toBeNull();
+    const ask = boxWithTitle(view, "Always ask me");
+    flush(() =>
+      fireEvent.click(within(ask).getByRole("button", { name: "Add rule: Always ask me" })),
+    );
+    expect(boxWithTitle(view, "Can be auto-approved").textContent).toContain("Tidy downloads");
+    expect(boxWithTitle(view, "Can be auto-approved").textContent).toContain("Draft, not saved");
+    expect(
+      boxWithTitle(view, "Can be auto-approved").querySelector(
+        'textarea[name="approval_exception_allow"]',
+      ),
+    ).toBeNull();
   });
 
-  it("removes custom exceptions and keeps the row when the Space refuses", async () => {
-    const exceptions = [
-      exception(),
-      exception({ id: "e1", effect: "ask", text: "Ask before deleting files", created_at: 1 }),
-      exception({
-        id: "e2",
-        effect: "allow",
-        text: "Allow routine status messages",
-        created_at: 2,
-      }),
-    ];
-    const onRemoveException = vi.fn(async () => false);
+  it("removes an exception only after the inline confirmation", async () => {
+    const onRemoveException = vi.fn(async () => true);
     const view = renderSection({
-      approvalMode: "auto",
-      approvalExceptions: exceptions,
+      approvalExceptions: [
+        exception(),
+        exception({ id: "e1", effect: "ask", text: "Delete photos", created_at: 1 }),
+      ],
       onRemoveException,
     });
-    const ask = settingsGroup(view, "Always ask me");
-    const askRow = within(ask).getByText("Ask before deleting files").closest<HTMLElement>(".row");
-    if (!askRow) throw new Error("no custom ask row");
-    flush(() => fireEvent.click(within(askRow).getByRole("button", { name: "Remove rule" })));
+    const ask = boxWithTitle(view, "Always ask me");
+    const row = within(ask).getByText("Delete photos").closest<HTMLElement>(".approvals-rule-row");
+    if (!row) throw new Error("no custom Ask row");
+    flush(() => fireEvent.click(within(row).getByRole("button", { name: "Remove rule" })));
+    expect(onRemoveException).not.toHaveBeenCalled();
+    flush(() => fireEvent.click(within(row).getByRole("button", { name: "Remove" })));
     await waitFor(() => expect(onRemoveException).toHaveBeenCalledWith("e1"));
-    await waitFor(() =>
-      expect(view.getByRole("alert").textContent).toBe("The rule was not removed."),
-    );
-    expect(within(ask).getByText("Ask before deleting files")).toBeTruthy();
-
-    expect(view.getByText("Allow routine status messages")).toBeTruthy();
   });
 
-  it("shows Remembered allowances only when deterministic allow rules exist and removes rules with confirmation", async () => {
-    const empty = renderSection({ rules: [] });
-    expect(empty.queryByRole("heading", { name: "Remembered allowances" })).toBeNull();
-    empty.unmount();
-
-    let settle!: (removed: boolean) => void;
-    const onRemoveRules = vi.fn(
-      () =>
-        new Promise<boolean>((resolve) => {
-          settle = resolve;
-        }),
+  it("clears drafts when the shell confirms a discard", () => {
+    const [token, setToken] = createSignal(0);
+    const view = render(() => <ApprovalsSection {...defaults({ discardToken: token() })} />);
+    const ask = boxWithTitle(view, "Always ask me");
+    flush(() =>
+      fireEvent.click(within(ask).getByRole("button", { name: "Add rule: Always ask me" })),
     );
+    const input = ask.querySelector<HTMLTextAreaElement>('textarea[name="approval_exception_ask"]');
+    if (!input) throw new Error("no Ask draft");
+    fireEvent.input(input, { target: { value: "Draft" } });
+    flush();
+    flush(() => setToken(1));
+    expect(boxWithTitle(view, "Always ask me").querySelector("textarea")).toBeNull();
+  });
+});
+
+describe("ApprovalsSection tool permissions", () => {
+  function toolsRender(overrides: Partial<Props> = {}) {
+    return renderSection({ toolsOpen: true, ...overrides });
+  }
+
+  it("only treats the same author's rule bound to the same Computer as a duplicate", () => {
+    const match = rule({ effect: "ask", tool: "read_file", command_prefix: null });
+    const view = toolsRender({
+      bots: [bot()],
+      computers: [computer({ kind: "ssh" })],
+      rules: [
+        match,
+        { ...match, rule: "r2", computer: "p1", user: "u2" },
+        { ...match, rule: "r3", computer: "p1", path_prefix: "/photos", server: null },
+      ],
+    });
+    const add = view.getByRole("button", { name: "Add rule" }) as HTMLButtonElement;
+    expect(add.disabled).toBe(false);
+    const input = view.getByRole("textbox", { name: "Path prefix" });
+    flush(() => fireEvent.input(input, { target: { value: "/photos" } }));
+    expect(view.getByText("This rule already exists.")).toBeTruthy();
+    expect(add.disabled).toBe(true);
+  });
+
+  it("keeps a command prefix and a path prefix apart when switching back", async () => {
+    const view = toolsRender({
+      bots: [bot({ id: "b1", name: "Scout", computer: "p1" })],
+      computers: [computer({ id: "p1", name: "Workstation" })],
+    });
+    await pick(view, /^Action: /, "Run commands");
+    const command = view.getByRole("textbox", { name: "Command prefix" });
+    fireEvent.input(command, { target: { value: "git status" } });
+    flush();
+    await pick(view, /^Action: /, "Read files");
+    const path = view.getByRole("textbox", { name: "Path prefix" });
+    fireEvent.input(path, { target: { value: "/photos/" } });
+    flush();
+    await pick(view, /^Action: /, "Run commands");
+    expect((view.getByRole("textbox", { name: "Command prefix" }) as HTMLInputElement).value).toBe(
+      "git status",
+    );
+    await pick(view, /^Action: /, "Read files");
+    expect((view.getByRole("textbox", { name: "Path prefix" }) as HTMLInputElement).value).toBe(
+      "/photos/",
+    );
+  });
+
+  it("enters the tool page from the entry row and reports the rule count", () => {
+    const onOpenTools = vi.fn();
     const view = renderSection({
+      rules: [rule(), rule({ rule: "r2", tool: "read_file", command_prefix: null })],
+      onOpenTools,
+    });
+    expect(view.getByText("2 rules set.")).toBeTruthy();
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Manage rules" })));
+    expect(onOpenTools).toHaveBeenCalledOnce();
+  });
+
+  it("lists saved rules with their effect, action, prefix, Bot, Computer and author", () => {
+    const view = toolsRender({
       bots: [bot({ id: "b1", name: "Scout", computer: "p1" })],
       computers: [computer({ id: "p1", name: "Workstation" })],
       rules: [
         rule({
           rule: "r1",
+          bot: "b1",
           user: "u2",
           effect: "allow",
           tool: "shell",
-          command_prefix: "git",
-          computer: "p2",
-        }),
-        rule({
-          rule: "r2",
-          effect: "ask",
-          tool: "shell",
-          command_prefix: "docker",
+          command_prefix: "git status",
         }),
       ],
-      onRemoveRules,
     });
-    const ask = settingsGroup(view, "Always ask me");
-    const remembered = settingsGroup(view, "Remembered allowances");
-    expect(within(ask).getByText("Shell command · docker")).toBeTruthy();
-    expect(within(remembered).getByText("Shell command · git · Removed Computer")).toBeTruthy();
-    expect(within(remembered).getByText("Scout")).toBeTruthy();
-    expect(within(remembered).getByText("Made by Grace")).toBeTruthy();
-    expect(within(remembered).getByText("Target Computer removed · not in effect")).toBeTruthy();
-
-    const remove = within(remembered).getByRole("button", {
-      name: "Remove the rule for Shell command · git · Removed Computer",
-    }) as HTMLButtonElement;
-    flush(() => fireEvent.click(remove));
-    expect(onRemoveRules).not.toHaveBeenCalled();
-    const confirm = within(remembered).getByRole("button", { name: "Remove rule" });
-    flush(() => fireEvent.click(confirm));
-    await waitFor(() => expect(onRemoveRules).toHaveBeenCalledWith(["r1"]));
-    expect(remembered.querySelector(".row[aria-busy='true']")).toBeTruthy();
-    expect(within(remembered).getByText("Removing…")).toBeTruthy();
-    settle(true);
-    await waitFor(() =>
-      expect(
-        within(remembered).getByRole("button", {
-          name: "Remove the rule for Shell command · git · Removed Computer",
-        }),
-      ).toBeTruthy(),
-    );
-    expect(within(remembered).queryByText("Removing…")).toBeNull();
+    const saved = view.getByRole("heading", { name: "Saved rules" }).closest(".approvals-group");
+    if (!saved) throw new Error("no Saved rules group");
+    expect(saved.textContent).toContain("Allow · Run commands");
+    expect(saved.textContent).toContain("git status");
+    expect(saved.textContent).toContain("Scout · Workstation");
+    expect(saved.textContent).toContain("Made by Grace");
+    expect(saved.querySelector("code")?.textContent).toBe("git status");
   });
 
-  it("folds a screen-rule family and reports a refused removal", async () => {
-    const onRemoveRules = vi.fn(async () => false);
-    const view = renderSection({
-      bots: [bot({ id: "b1", name: "Scout", computer: "p1" })],
-      computers: [computer({ id: "p1", name: "Workstation" })],
-      rules: [
-        rule({ rule: "r1", tool: "left_click", screen: true, command_prefix: null }),
-        rule({ rule: "r2", tool: "double_click", screen: true, command_prefix: null }),
-      ],
-      onRemoveRules,
-    });
-    const remembered = settingsGroup(view, "Remembered allowances");
-    expect(within(remembered).getByText("Screen control")).toBeTruthy();
-    const remove = within(remembered).getByRole("button", {
-      name: "Remove the rules for Screen control",
-    });
-    flush(() => fireEvent.click(remove));
-    flush(() => fireEvent.click(within(remembered).getByRole("button", { name: "Remove rules" })));
-    await waitFor(() => expect(onRemoveRules).toHaveBeenCalledWith(["r1", "r2"]));
-    await waitFor(() =>
-      expect(view.getByRole("alert").textContent).toBe("The rule was not removed."),
-    );
-    expect(within(remembered).getByText("Screen control")).toBeTruthy();
-  });
-});
-
-describe("ApprovalsSection Advanced rules", () => {
-  function advancedSummary(view: ReturnType<typeof renderSection>): HTMLElement {
-    const summary = Array.from(
-      view.container.querySelectorAll<HTMLElement>("summary.disclosure__trigger"),
-    ).find((element) => /Advanced/.test(element.textContent ?? ""));
-    if (!summary) throw new Error("no Advanced disclosure summary");
-    return summary;
-  }
-
-  it("adds a deterministic shell rule for a Bot and tool", async () => {
+  it("creates a deterministic rule bound to the selected Computer", async () => {
     const onAddRule = vi.fn(async () => true);
-    const view = renderSection({
-      bots: [bot({ id: "b1", name: "Scout", owner: "u1" })],
-      onAddRule,
-    });
-    const summary = advancedSummary(view);
-    expect(summary.getAttribute("aria-expanded")).toBe("false");
-    flush(() => fireEvent.click(summary));
-    expect(summary.getAttribute("aria-expanded")).toBe("true");
-    const form = view.container.querySelector<HTMLFormElement>("form.approvals-rule-form");
-    if (!form) throw new Error("no Advanced rule form");
-    expect(form.querySelector<HTMLSelectElement>('select[name="rule_bot"]')?.value).toBe("b1");
-    flush(() =>
-      fireEvent.click(within(form).getByRole("button", { name: "Allow", pressed: false })),
-    );
-    flush(() =>
-      fireEvent.change(form.querySelector('select[name="rule_tool"]') as HTMLSelectElement, {
-        target: { value: "shell" },
-      }),
-    );
-    const command = form.querySelector<HTMLInputElement>('input[name="rule_command"]');
-    if (!command) throw new Error("no command prefix input");
-    fireEvent.input(command, { target: { value: "  git  " } });
-    flush();
-    fireEvent.submit(form);
-    await waitFor(() =>
-      expect(onAddRule).toHaveBeenCalledWith({
-        bot: "b1",
-        effect: "allow",
-        tool: "shell",
-        command_prefix: "git",
-        path_prefix: null,
-      }),
-    );
-  });
-
-  it("shows the scope one tool reads and keeps a refused rule for another try", async () => {
-    const onAddRule = vi.fn(async () => false);
-    const view = renderSection({
-      bots: [bot({ id: "b1", name: "Scout", owner: "u1" })],
-      onAddRule,
-    });
-    flush(() => fireEvent.click(advancedSummary(view)));
-    const form = view.container.querySelector<HTMLFormElement>("form.approvals-rule-form");
-    if (!form) throw new Error("no Advanced rule form");
-    const tool = form.querySelector<HTMLSelectElement>('select[name="rule_tool"]');
-    if (!tool) throw new Error("no tool select");
-    flush(() => fireEvent.change(tool, { target: { value: "write_file" } }));
-    expect(form.querySelector('input[name="rule_command"]')).toBeNull();
-    const path = form.querySelector<HTMLInputElement>('input[name="rule_path"]');
-    if (!path) throw new Error("no path prefix input");
-    fireEvent.input(path, { target: { value: "/data" } });
-    flush();
-    fireEvent.submit(form);
-    await waitFor(() =>
-      expect(onAddRule).toHaveBeenCalledWith({
-        bot: "b1",
-        effect: "ask",
-        tool: "write_file",
-        command_prefix: null,
-        path_prefix: "/data",
-      }),
-    );
-    await waitFor(() =>
-      expect(form.querySelector('[role="alert"]')?.textContent).toBe("The rule was not saved."),
-    );
-    expect(form.querySelector<HTMLInputElement>('input[name="rule_path"]')?.value).toBe("/data");
-  });
-
-  it("offers a Computer picker for a Bot with granted Computers and submits the chosen target", async () => {
-    const onAddRule = vi.fn(async () => true);
-    const view = renderSection({
-      computers: [
-        computer({ id: "h1", name: "Cloud", kind: "hosted", owner: "u1" }),
-        computer({ id: "l1", name: "Desk Mac", kind: "local", owner: "u1" }),
-        computer({ id: "s1", name: "Prod SSH", kind: "ssh", owner: "u1" }),
-      ],
+    const view = toolsRender({
       bots: [
         bot({
           id: "b1",
-          name: "Cloud Bot",
-          owner: "u1",
-          computer: "h1",
-          granted_computers: ["l1", "s1"],
+          name: "Scout",
+          computer: "p1",
+          granted_computers: ["s1"],
         }),
+      ],
+      computers: [
+        computer({ id: "p1", name: "Workstation" }),
+        computer({ id: "s1", kind: "ssh", name: "Build Box" }),
       ],
       onAddRule,
     });
-    flush(() => fireEvent.click(advancedSummary(view)));
-    const form = view.container.querySelector<HTMLFormElement>("form.approvals-rule-form");
-    if (!form) throw new Error("no Advanced rule form");
-    const target = form.querySelector<HTMLSelectElement>('select[name="rule_computer"]');
-    if (!target) throw new Error("expected Computer selector for granted Computers");
-    expect(target.value).toBe("l1");
-    flush(() => fireEvent.change(target, { target: { value: "s1" } }));
-    flush(() =>
-      fireEvent.change(form.querySelector('select[name="rule_tool"]') as HTMLSelectElement, {
-        target: { value: "shell" },
-      }),
-    );
-    fireEvent.input(form.querySelector('input[name="rule_command"]') as HTMLInputElement, {
-      target: { value: "systemctl" },
-    });
+    expect(view.getByRole("heading", { name: "Add rule" })).toBeTruthy();
+    await pick(view, /^Computer: /, "Build Box");
+    await pick(view, /^Action: /, "Run commands");
+    const prefix = view.getByRole("textbox", { name: "Command prefix" });
+    fireEvent.input(prefix, { target: { value: "  git status  " } });
     flush();
-    fireEvent.submit(form);
+    expect(view.getByText("Only commands starting with “git status”.")).toBeTruthy();
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Add rule" })));
     await waitFor(() =>
       expect(onAddRule).toHaveBeenCalledWith({
         bot: "b1",
         effect: "ask",
         tool: "shell",
-        command_prefix: "systemctl",
+        command_prefix: "git status",
         path_prefix: null,
         computer: "s1",
       }),
     );
   });
 
-  it("renders the error banner and retries when loading saved rules fails", async () => {
-    const onRefreshRules = vi.fn(async () => {});
-    const view = renderSection({
-      rulesStatus: "error",
-      onRefreshRules,
+  it("asks once more before writing an unprefixed Allow for every match", async () => {
+    const onAddRule = vi.fn(async () => true);
+    const view = toolsRender({
+      bots: [bot({ id: "b1", name: "Scout", computer: "p1" })],
+      computers: [computer({ id: "p1", name: "Workstation" })],
+      onAddRule,
     });
+    await pick(view, /^Handling: /, "Allow");
+    expect(view.getByText("Applies to every path.")).toBeTruthy();
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Add rule" })));
+    expect(onAddRule).not.toHaveBeenCalled();
+    await waitFor(() => openDialog());
+    const dialog = openDialog();
+    expect(within(dialog).getByRole("heading", { name: "Allow reading every file?" })).toBeTruthy();
+    expect(
+      within(dialog).getByText(
+        "Without a path prefix, this rule covers every matching action for Scout on “Workstation”.",
+      ),
+    ).toBeTruthy();
+    flush(() => fireEvent.click(within(dialog).getByRole("button", { name: "Add rule" })));
+    await waitFor(() =>
+      expect(onAddRule).toHaveBeenCalledWith({
+        bot: "b1",
+        effect: "allow",
+        tool: "read_file",
+        command_prefix: null,
+        path_prefix: null,
+        computer: "p1",
+      }),
+    );
+  });
+
+  it("does not silently retarget a draft whose Bot disappears", async () => {
+    const [bots, setBots] = createSignal([
+      bot({ id: "b1", name: "Scout", computer: "p1" }),
+      bot({ id: "b2", name: "Quill", computer: "p1" }),
+    ]);
+    const onAddRule = vi.fn(async () => true);
+    const view = render(() => (
+      <ApprovalsSection
+        {...defaults({
+          toolsOpen: true,
+          bots: bots(),
+          computers: [computer({ id: "p1", name: "Workstation" })],
+          onAddRule,
+        })}
+      />
+    ));
+    await pick(view, /^Bot: /, "Quill");
+    await waitFor(() => expect(view.getByRole("button", { name: "Bot: Quill" })).toBeTruthy());
+    flush(() => setBots([bot({ id: "b1", name: "Scout", computer: "p1" })]));
+    await waitFor(() =>
+      expect(view.getByText("This Bot is no longer available. Choose another.")).toBeTruthy(),
+    );
+    expect((view.getByRole("button", { name: "Add rule" }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+    expect(onAddRule).not.toHaveBeenCalled();
+  });
+
+  it("keeps an unpaired Home Computer's saved rule visible and removable", async () => {
+    const onRemoveRules = vi.fn(async () => true);
+    const view = toolsRender({
+      bots: [bot({ id: "b1", name: "Scout", computer: "p1" })],
+      computers: [computer({ id: "p1", name: "Workstation", paired: false })],
+      rules: [rule({ rule: "r1", tool: "read_file", command_prefix: null, path_prefix: null })],
+      onRemoveRules,
+    });
+    expect(view.getByRole("heading", { name: "Saved rules" })).toBeTruthy();
+    expect(view.getByText("Target Computer not paired · not in effect")).toBeTruthy();
+    flush(() =>
+      fireEvent.click(view.getByRole("button", { name: "Remove the rule for Read file" })),
+    );
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Remove rule" })));
+    await waitFor(() => expect(onRemoveRules).toHaveBeenCalledWith(["r1"]));
+  });
+
+  it("removes a saved rule after confirmation and reports a refusal", async () => {
+    const onRemoveRules = vi.fn(async () => false);
+    const view = toolsRender({
+      bots: [bot({ id: "b1", name: "Scout", computer: "p1" })],
+      computers: [computer({ id: "p1", name: "Workstation" })],
+      rules: [rule({ rule: "r1", tool: "shell", command_prefix: "git" })],
+      onRemoveRules,
+    });
+    const remove = view.getByRole("button", {
+      name: "Remove the rule for Shell command · git",
+    });
+    flush(() => fireEvent.click(remove));
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Remove rule" })));
+    await waitFor(() => expect(onRemoveRules).toHaveBeenCalledWith(["r1"]));
+    await waitFor(() => expect(view.getByText("The rule was not removed.")).toBeTruthy());
+  });
+
+  it("shows a load error with retry", async () => {
+    const onRefreshRules = vi.fn(async () => {});
+    const view = toolsRender({ rulesStatus: "error", onRefreshRules });
     expect(view.getByText("This could not be read.")).toBeTruthy();
     flush(() => fireEvent.click(view.getByRole("button", { name: "Try again" })));
     await waitFor(() => expect(onRefreshRules).toHaveBeenCalledOnce());
   });
 });
 
-describe("ApprovalsSection Personal computers", () => {
-  it("lists personal Local and SSH Computers with Run directly switches and quiet computer settings buttons", async () => {
-    const laptop = computer({ id: "p2", name: "Laptop", execution_policy: "ask_first" });
-    const buildBox = computer({
-      id: "s1",
-      kind: "ssh",
-      name: "Build Box",
-      execution_policy: "ask_every",
-    });
-    const onOpenComputer = vi.fn();
+describe("ApprovalsSection computers", () => {
+  it("offers three Local policies and two SSH policies", async () => {
     const view = renderSection({
-      account: member,
       computers: [
-        computer({ id: "p1", name: "Workstation", execution_policy: "allow" }),
-        laptop,
-        buildBox,
-        computer({ id: "h1", kind: "hosted", name: "Hosted Box" }),
-        computer({ id: "p9", owner: "u2", name: "Other Box" }),
+        computer({ id: "p1", name: "Workstation", execution_policy: "ask_first" }),
+        computer({ id: "s1", kind: "ssh", name: "Build Box", execution_policy: "ask_every" }),
       ],
-      onOpenComputer,
     });
-
-    expect(view.getByRole("heading", { name: "Personal Computers" })).toBeTruthy();
-    const workstationSwitch = view.getByRole("switch", {
-      name: "Run directly on Workstation",
-    }) as HTMLInputElement;
-    expect(workstationSwitch.checked).toBe(true);
-    const laptopSwitch = view.getByRole("switch", {
-      name: "Run directly on Laptop",
-    }) as HTMLInputElement;
-    expect(laptopSwitch.checked).toBe(false);
-    expect(laptopSwitch.closest(".row")?.textContent).toContain("Ask once");
-    const sshSwitch = view.getByRole("switch", {
-      name: "Run directly on Build Box",
-    }) as HTMLInputElement;
-    expect(sshSwitch.checked).toBe(false);
-    expect(view.queryByRole("switch", { name: "Run directly on Hosted Box" })).toBeNull();
-    expect(view.queryByRole("switch", { name: "Run directly on Other Box" })).toBeNull();
-
-    const rowName = view.container.querySelector(".approvals-computer__name")?.textContent;
-    expect(rowName).toContain("Workstation");
-    expect(rowName).toContain("Online");
-    const workstationRow = workstationSwitch.closest<HTMLElement>(".row");
-    if (!workstationRow) throw new Error("no Workstation row");
-    const settingsBtn = within(workstationRow).getByRole("button", { name: "Computer settings" });
-    expect(settingsBtn.querySelector("use")?.getAttribute("href")).toBe("/sprite.svg#i-gear");
-    flush(() => fireEvent.click(settingsBtn));
-    expect(onOpenComputer).toHaveBeenCalledWith("p1");
-  });
-
-  it("keeps Local computer switches honest and interactive under Minimal prompts while noting personal chat behavior", async () => {
-    const pcAskEvery = computer({ id: "p1", name: "Workstation", execution_policy: "ask_every" });
-    const pcAskFirst = computer({ id: "p2", name: "Laptop", execution_policy: "ask_first" });
-    const pcAllow = computer({ id: "p3", name: "Studio", execution_policy: "allow" });
-    const ssh = computer({
-      id: "s1",
-      kind: "ssh",
-      name: "Build Box",
-      execution_policy: "ask_every",
-    });
-    const onSetExecutionPolicy = vi.fn(async () => true);
-    const view = renderSection({
-      approvalMode: "never_ask",
-      computers: [pcAskEvery, pcAskFirst, pcAllow, ssh],
-      onSetExecutionPolicy,
-    });
-
-    const localSwitch = view.getByRole("switch", {
-      name: "Run directly on Workstation",
-    }) as HTMLInputElement;
-    expect(localSwitch.checked).toBe(false);
-    expect(localSwitch.disabled).toBe(false);
-    expect(localSwitch.closest(".row")?.textContent).toContain("Direct in personal chats");
-    flush(() => fireEvent.click(localSwitch));
-    await waitFor(() => expect(onSetExecutionPolicy).toHaveBeenCalledWith(pcAskEvery, "allow"));
-
-    const askFirstSwitch = view.getByRole("switch", {
-      name: "Run directly on Laptop",
-    }) as HTMLInputElement;
-    expect(askFirstSwitch.checked).toBe(false);
-    expect(askFirstSwitch.disabled).toBe(false);
-    expect(askFirstSwitch.closest(".row")?.textContent).toContain(
-      "Ask once · Direct in personal chats",
+    expect(view.getByRole("button", { name: "Execution for Workstation: Ask once" })).toBeTruthy();
+    expect(
+      view.getByRole("button", { name: "Execution for Build Box: Ask every time" }),
+    ).toBeTruthy();
+    await openMenu(view, /^Execution for Workstation: /);
+    expect(
+      within(document.body)
+        .getAllByRole("menuitemradio")
+        .map((item) => item.textContent?.trim()),
+    ).toEqual(["Ask every time", "Ask once", "Run directly"]);
+    flush(() =>
+      fireEvent.click(view.getByRole("button", { name: /^Execution for Workstation: / })),
+    );
+    await waitFor(() =>
+      expect(within(document.body).queryAllByRole("menuitemradio")).toHaveLength(0),
     );
 
-    const allowSwitch = view.getByRole("switch", {
-      name: "Run directly on Studio",
-    }) as HTMLInputElement;
-    expect(allowSwitch.checked).toBe(true);
-    expect(allowSwitch.disabled).toBe(false);
-    expect(allowSwitch.closest(".row")?.textContent).not.toContain("Direct in personal chats");
-    flush(() => fireEvent.click(allowSwitch));
-    await waitFor(() => expect(onSetExecutionPolicy).toHaveBeenCalledWith(pcAllow, "ask_every"));
-
-    const sshSwitch = view.getByRole("switch", {
-      name: "Run directly on Build Box",
-    }) as HTMLInputElement;
-    expect(sshSwitch.checked).toBe(false);
-    expect(sshSwitch.disabled).toBe(false);
-    expect(sshSwitch.closest(".row")?.textContent).not.toContain("Direct in personal chats");
-    flush(() => fireEvent.click(sshSwitch));
-    await waitFor(() => expect(onSetExecutionPolicy).toHaveBeenCalledWith(ssh, "allow"));
+    await openMenu(view, /^Execution for Build Box: /);
+    expect(
+      within(document.body)
+        .getAllByRole("menuitemradio")
+        .map((item) => item.textContent?.trim()),
+    ).toEqual(["Ask every time", "Run directly"]);
   });
 
-  it("applies a Run directly toggle optimistically and rolls it back when refused", async () => {
-    const pc = computer({ id: "p1", name: "Workstation", execution_policy: "ask_first" });
-    let settle!: (saved: boolean) => void;
-    const onSetExecutionPolicy = vi.fn(
-      () =>
+  it("writes a policy and rolls it back when refused", async () => {
+    const workstation = computer({ id: "p1", name: "Workstation", execution_policy: "ask_first" });
+    const onSetExecutionPolicy = vi.fn(async () => false);
+    const view = renderSection({
+      computers: [workstation],
+      onSetExecutionPolicy,
+    });
+    await pick(view, /^Execution for Workstation: /, "Run directly");
+    await waitFor(() => expect(onSetExecutionPolicy).toHaveBeenCalledWith(workstation, "allow"));
+    await waitFor(() => expect(view.getByText("The execution policy was not saved.")).toBeTruthy());
+    expect(view.getByRole("button", { name: "Execution for Workstation: Ask once" })).toBeTruthy();
+  });
+
+  it("hides unpaired Local Computers and keeps offline paired ones", () => {
+    const view = renderSection({
+      computers: [
+        computer({ id: "p1", name: "Unpaired", paired: false }),
+        computer({ id: "p2", name: "Offline", paired: true, online: false }),
+      ],
+    });
+    expect(view.queryByText("Unpaired")).toBeNull();
+    expect(view.getByText("Offline")).toBeTruthy();
+  });
+
+  it("explains Minimal prompts only while a Local Computer still asks", () => {
+    const asking = renderSection({
+      approvalMode: "never_ask",
+      computers: [computer({ id: "p1", execution_policy: "ask_first" })],
+    });
+    expect(
+      asking.getByText(
+        "With Minimal prompts, routine actions in personal chats skip this computer's confirmation.",
+      ),
+    ).toBeTruthy();
+    asking.unmount();
+
+    const direct = renderSection({
+      approvalMode: "never_ask",
+      computers: [computer({ id: "p1", execution_policy: "allow" })],
+    });
+    expect(
+      direct.queryByText(
+        "With Minimal prompts, routine actions in personal chats skip this computer's confirmation.",
+      ),
+    ).toBeNull();
+  });
+
+  it("opens the real Computer detail from both the name and the settings control", () => {
+    const onOpenComputer = vi.fn();
+    const view = renderSection({
+      computers: [computer({ id: "p1", name: "Workstation" })],
+      onOpenComputer,
+    });
+    flush(() => fireEvent.click(view.getByRole("button", { name: /^Workstation/ })));
+    expect(onOpenComputer).toHaveBeenLastCalledWith("p1");
+    flush(() =>
+      fireEvent.click(view.getByRole("button", { name: "Computer settings: Workstation" })),
+    );
+    expect(onOpenComputer).toHaveBeenLastCalledWith("p1");
+  });
+});
+
+describe("ApprovalsSection shell contract", () => {
+  it("reports drafts, layers, and waiting writes", async () => {
+    const onDraftChange = vi.fn();
+    const onLayerChange = vi.fn();
+    let settle: ((saved: boolean) => void) | undefined;
+    const view = renderSection({
+      onDraftChange,
+      onLayerChange,
+      onAddException: () =>
         new Promise<boolean>((resolve) => {
           settle = resolve;
         }),
-    );
-    const view = renderSection({
-      computers: [pc],
-      onSetExecutionPolicy,
     });
-    const toggle = view.getByRole("switch", {
-      name: "Run directly on Workstation",
-    }) as HTMLInputElement;
-    expect(toggle.checked).toBe(false);
-    flush(() => fireEvent.click(toggle));
-    expect(onSetExecutionPolicy).toHaveBeenCalledWith(pc, "allow");
-    expect(toggle.checked).toBe(true);
-    expect(toggle.disabled).toBe(true);
-    settle(false);
-    await waitFor(() => expect(toggle.checked).toBe(false));
-    await waitFor(() =>
-      expect(view.getByRole("alert").textContent).toBe("The execution policy was not saved."),
-    );
-    expect(toggle.disabled).toBe(false);
-  });
+    expect(onDraftChange).toHaveBeenCalledWith({ dirty: false, saving: false });
 
-  it("hides the whole Personal computers block when the reader has none", () => {
-    const view = renderSection({
-      account: member,
-      computers: [
-        computer({ id: "h1", kind: "hosted", name: "Hosted Box" }),
-        computer({ id: "p2", owner: "u2", name: "Other Box" }),
-      ],
-    });
-    expect(view.queryByText("Personal Computers")).toBeNull();
+    await openMenu(view, /^Approval mode: /);
+    await waitFor(() => expect(onLayerChange).toHaveBeenLastCalledWith(true));
+    flush(() => fireEvent.click(view.getByRole("button", { name: /^Approval mode: / })));
+    await waitFor(() => expect(onLayerChange).toHaveBeenLastCalledWith(false));
+
+    const ask = boxWithTitle(view, "Always ask me");
+    flush(() =>
+      fireEvent.click(within(ask).getByRole("button", { name: "Add rule: Always ask me" })),
+    );
+    const input = ask.querySelector<HTMLTextAreaElement>('textarea[name="approval_exception_ask"]');
+    if (!input) throw new Error("no Ask draft");
+    fireEvent.input(input, { target: { value: "Draft" } });
+    flush();
+    await waitFor(() =>
+      expect(onDraftChange).toHaveBeenLastCalledWith({ dirty: true, saving: false }),
+    );
+    flush(() => fireEvent.keyDown(input, { key: "Enter" }));
+    await waitFor(() =>
+      expect(onDraftChange).toHaveBeenLastCalledWith({ dirty: true, saving: true }),
+    );
+    settle?.(true);
+    await waitFor(() =>
+      expect(onDraftChange).toHaveBeenLastCalledWith({ dirty: false, saving: false }),
+    );
+    expect(onLayerChange).toHaveBeenCalled();
   });
 });

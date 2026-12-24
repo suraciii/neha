@@ -334,7 +334,7 @@ describe("App computer management", () => {
     await drain();
   });
 
-  it("shows a native Local Bot's folder read-only and opens Approvals", async () => {
+  it("shows a native Local Bot's folder read-only and opens Permissions", async () => {
     space.computer.sandboxed = false;
     space.computer.supports_grants = false;
     space.computer.supports_full_access = false;
@@ -349,14 +349,14 @@ describe("App computer management", () => {
     expect(panel.querySelector('input[name="bot_working_dir"]')).toBeNull();
     expect(within(panel).queryByRole("button", { name: "Save folder" })).toBeNull();
 
-    // The policy row's link lands on Settings → Approvals over the open Chat.
+    // The policy row's link lands on Settings → Permissions over the open Chat.
     flush(() =>
       fireEvent.click(
-        within(panel).getByRole("button", { name: "Change in Settings → Approvals" }),
+        within(panel).getByRole("button", { name: "Change in Settings → Permissions" }),
       ),
     );
     await waitFor(() => expect(element(view, ".settings")).toBeTruthy());
-    expect(element(view, ".settings__pane").getAttribute("aria-label")).toBe("Approvals");
+    expect(element(view, ".settings__pane").getAttribute("aria-label")).toBe("Permissions");
   });
 
   it("changes a Local Computer's working directory and says where new files go", async () => {
@@ -1238,14 +1238,11 @@ describe("terminal sign-in", () => {
     expect(location.search).toBe("");
   });
 
-  it("changes a Local Computer's execution policy from the Computer page linked by Approvals", async () => {
-    const view = await openSettings("Approvals", "approvals");
-    const workstationRow = within(element<HTMLElement>(view, ".settings"))
-      .getByRole("switch", { name: "Run directly on Workstation" })
-      .closest<HTMLElement>(".row");
-    if (!workstationRow) throw new Error("no Workstation row");
+  it("changes a Local Computer's execution policy from the Computer page linked by Permissions", async () => {
+    const view = await openSettings("Permissions", "approvals");
+    const pane = within(element<HTMLElement>(view, ".settings__pane"));
     flush(() =>
-      fireEvent.click(within(workstationRow).getByRole("button", { name: "Computer settings" })),
+      fireEvent.click(pane.getByRole("button", { name: /Computer settings.*Workstation/ })),
     );
     await waitFor(() =>
       expect(view.baseElement.querySelector('.computers-detail[data-computer="p1"]')).toBeTruthy(),

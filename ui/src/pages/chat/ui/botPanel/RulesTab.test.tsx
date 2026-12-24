@@ -84,16 +84,16 @@ beforeEach(() => setLocale("en-US"));
 afterEach(cleanup);
 
 describe("RulesTab rule list", () => {
-  it("renders current Bot rules read-only with a manage link to Approvals", () => {
+  it("renders current Bot rules read-only with a manage link to Permissions", () => {
     const view = renderTab([rule()], { parts: "rules" });
     expect(view.getByRole("heading", { name: "Approval rules" })).toBeTruthy();
     expect(view.container.textContent).toContain("Create automation");
     expect(view.container.querySelector(".badge")?.textContent).toBe("Ask");
-    // The rules page no longer edits rules; Settings → Approvals owns that.
+    // Settings → Permissions owns rule creation.
     expect(view.container.querySelector("form")).toBeNull();
     expect(view.container.querySelector('select[name="rule_tool"]')).toBeNull();
     expect(view.container.querySelector('input[name="rule_command"]')).toBeNull();
-    flush(() => fireEvent.click(view.getByRole("button", { name: "Manage in Approvals" })));
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Manage in Permissions" })));
     expect(view.onOpenApprovals).toHaveBeenCalledOnce();
   });
 
@@ -101,7 +101,7 @@ describe("RulesTab rule list", () => {
     const view = renderTab([], { parts: "rules" });
     expect(view.getByText("No rule is set.")).toBeTruthy();
     expect(view.container.querySelector("form")).toBeNull();
-    expect(view.getByRole("button", { name: "Manage in Approvals" })).toBeTruthy();
+    expect(view.getByRole("button", { name: "Manage in Permissions" })).toBeTruthy();
   });
 
   it("names a rule's built-in tool in the reader's language", () => {

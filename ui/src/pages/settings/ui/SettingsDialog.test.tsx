@@ -572,11 +572,11 @@ describe("SettingsDialog section boundaries", () => {
         ],
       },
     });
-    expect(view.baseElement.querySelector('select[name="space_review_model"]')).toBeTruthy();
+    expect(view.baseElement.querySelector("#permission-choice-review_model")).toBeTruthy();
     expect(view.baseElement.textContent).not.toContain("Plugins & tools");
 
     view.open("models");
-    expect(view.baseElement.querySelector('select[name="space_review_model"]')).toBeNull();
+    expect(view.baseElement.querySelector("#permission-choice-review_model")).toBeNull();
   });
 
   it("shows the policy read failure with a policies-only Retry", async () => {
@@ -2201,5 +2201,93 @@ describe("SettingsDialog personal Model focus", () => {
     expect(solo.baseElement.querySelector('[data-section="space-labs"]')).toBeNull();
     expect(solo.baseElement.querySelector('input[name="lab_test_user_lab"]')).toBeTruthy();
     expect(solo.baseElement.querySelector('input[name="lab_test_space_lab"]')).toBeTruthy();
+  });
+});
+
+describe("SettingsDialog Permissions shell", () => {
+  it("opens the tool rules as its own wide page and returns to Permissions", () => {
+    const view = renderDialog("approvals");
+
+    flush(() => fireEvent.click(button(view.baseElement, "Manage rules")));
+    expect(view.baseElement.querySelector(".settings__heading")?.textContent).toBe(
+      "Tool permissions",
+    );
+    expect(view.baseElement.querySelector(".approvals-tools")).toBeTruthy();
+    expect(view.baseElement.querySelector(".settings__page-title")).toBeNull();
+
+    flush(() => fireEvent.click(element(view.baseElement, ".settings__back")));
+    expect(view.baseElement.querySelector(".settings__heading")).toBeNull();
+    expect(view.baseElement.querySelector(".settings__permissions-head")?.textContent).toBe(
+      "Permissions",
+    );
+    expect(view.baseElement.querySelector(".settings__page-title")?.textContent).toBe(
+      "Permissions",
+    );
+  });
+
+  it("pins the wide Permissions title only after the page scrolls", () => {
+    const view = renderDialog("approvals");
+    expect(view.baseElement.querySelector(".settings__permissions-head")?.textContent).toBe(
+      "Permissions",
+    );
+    expect(view.baseElement.querySelector(".settings__permissions-head--lifted")).toBeNull();
+
+    const pane = element<HTMLElement>(view.baseElement, ".settings__pane");
+    pane.scrollTop = 120;
+    flush(() => fireEvent.scroll(pane));
+    expect(view.baseElement.querySelector(".settings__permissions-head--lifted")).toBeTruthy();
+    expect(view.baseElement.querySelector(".settings--lifted")).toBeTruthy();
+  });
+
+  it("returns the keyboard to a typed rule after Keep editing", async () => {
+    const view = renderDialog("approvals");
+    flush(() => fireEvent.click(button(view.baseElement, "Add rule: Always ask me")));
+    const input = view.baseElement.querySelector<HTMLTextAreaElement>(
+      '[name="approval_exception_ask"]',
+    );
+    if (!input) throw new Error("no exception rule field");
+    fireEvent.input(input, { target: { value: "Ask before sending invoices" } });
+    flush(() => input.focus());
+
+    flush(() =>
+      fireEvent.click(
+        view.baseElement.querySelector<HTMLButtonElement>('[data-section="models"]') as HTMLElement,
+      ),
+    );
+    expect(screen.getByText("Discard this rule?")).toBeTruthy();
+
+    const confirm = view.baseElement.querySelector(".dialog--sm");
+    if (!confirm) throw new Error("no discard confirmation");
+    const keepEditing = Array.from(
+      confirm.querySelectorAll<HTMLButtonElement>(".dialog__foot button"),
+    )[0];
+    flush(() => fireEvent.click(keepEditing as HTMLButtonElement));
+
+    const kept = view.baseElement.querySelector<HTMLTextAreaElement>(
+      '[name="approval_exception_ask"]',
+    );
+    expect(kept?.value).toBe("Ask before sending invoices");
+    await waitFor(() => expect(document.activeElement).toBe(kept));
+  });
+
+  it("returns from a Computer opened on Permissions to the Permissions page", () => {
+    const localComputer = {
+      ...computer,
+      kind: "local",
+      workspace: "/home/ada",
+    } as Computer;
+    const view = renderDialog("approvals", { state: { computers: [localComputer] } });
+
+    flush(() => fireEvent.click(button(view.baseElement, "Computer settings: Nova's Computer")));
+    expect(view.baseElement.querySelector(".computers-detail")).toBeTruthy();
+    expect(view.baseElement.querySelector(".settings__back")?.getAttribute("aria-label")).toBe(
+      "Back to permissions",
+    );
+
+    flush(() => fireEvent.click(element(view.baseElement, ".settings__back")));
+    expect(view.baseElement.querySelector(".settings__pane")?.getAttribute("aria-label")).toBe(
+      "Permissions",
+    );
+    expect(view.baseElement.querySelector(".computers-detail")).toBeNull();
   });
 });

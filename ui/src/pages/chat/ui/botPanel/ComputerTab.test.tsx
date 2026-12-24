@@ -187,7 +187,7 @@ describe("ComputerTab Computer Grants", () => {
     const { view } = renderTab(grantedBot, [home, nativeLaptop, travel]);
     await waitFor(() =>
       expect(view.container.textContent).toContain(
-        "This Bot runs natively on this computer. The execution policy in Settings → Approvals decides what asks.",
+        "This Bot runs natively on this computer. The execution policy in Settings → Permissions decides what asks.",
       ),
     );
     expect(view.container.textContent).not.toContain("Full access is on.");
@@ -372,10 +372,10 @@ describe("ComputerTab native Local Computer", () => {
     expect(text).not.toContain("Allow writes everywhere");
     expect(text).not.toContain("Full access is on.");
     expect(text).not.toContain(
-      "This Bot runs natively on this computer. The execution policy in Settings → Approvals decides what asks.",
+      "This Bot runs natively on this computer. The execution policy in Settings → Permissions decides what asks.",
     );
 
-    fireEvent.click(view.getByRole("button", { name: "Change in Settings → Approvals" }));
+    fireEvent.click(view.getByRole("button", { name: "Change in Settings → Permissions" }));
     expect(onOpenApprovals).toHaveBeenCalledTimes(1);
   });
 
@@ -559,7 +559,7 @@ describe("ComputerTab native Local Computer", () => {
     expect(legacy.view.container.textContent).toContain("Read & write folders");
     expect(legacy.view.container.textContent).toContain("Allow writes everywhere");
     expect(
-      legacy.view.queryByRole("button", { name: "Change in Settings → Approvals" }),
+      legacy.view.queryByRole("button", { name: "Change in Settings → Permissions" }),
     ).toBeNull();
     cleanup();
 

@@ -148,12 +148,12 @@ describe("PreferencesSection", () => {
     expect(view.getAllByRole("radio")).toHaveLength(2);
   });
 
-  it("leaves approval mode in Settings → Approvals", () => {
+  it("leaves approval mode in Settings → Permissions", () => {
     const view = renderSection();
-    expect(view.container.querySelector('input[name="approval_mode"]')).toBeNull();
+    expect(view.queryByRole("button", { name: /Approval mode/ })).toBeNull();
     expect(view.container.querySelector('input[name="run_details"]')).toBeNull();
     expect(foldSummary(view, /While a Bot is working/)).toBeTruthy();
-    expect(view.queryByRole("button", { name: /Approvals/ })).toBeNull();
+    expect(view.queryByRole("button", { name: /Permissions/ })).toBeNull();
   });
 
   it("keeps the Automations pause off Preferences: the Automations page owns it", () => {

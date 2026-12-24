@@ -261,9 +261,45 @@ export function createLabsSectionState() {
   return { armedDisable, setArmedDisable };
 }
 
+// The permissions page owns one subpage (tool rules) and the drafts that a
+// Back, Escape, Close, or a section switch must not throw away. Both live at
+// the dialog's lifetime because a phone's Back unmounts the pane.
+export function createApprovalsSectionState() {
+  const [toolsOpen, setToolsOpen] = createSignal(false);
+  // A typed exception rule, or a tool rule the User has started filling in.
+  const [dirty, setDirty] = createSignal(false);
+  // A page write is on its way: Back waits instead of leaving the page.
+  const [saving, setSaving] = createSignal(false);
+  // A choice sheet, a confirmation, or another layer above the page owns the
+  // next phone Back step, exactly like a subpage does.
+  const [layerOpen, setLayerOpen] = createSignal(false);
+  // Bumped after the User confirms discarding, so the section clears what it
+  // held without the dialog having to know which fields were open.
+  const [discardToken, setDiscardToken] = createSignal(0);
+  function discardDrafts() {
+    setDirty(false);
+    setSaving(false);
+    setLayerOpen(false);
+    setDiscardToken((count) => count + 1);
+  }
+  return {
+    toolsOpen,
+    setToolsOpen,
+    dirty,
+    setDirty,
+    saving,
+    setSaving,
+    layerOpen,
+    setLayerOpen,
+    discardToken,
+    discardDrafts,
+  };
+}
+
 export function createSettingsSectionState() {
   return {
     account: createAccountSectionState(),
+    approvals: createApprovalsSectionState(),
     models: createModelSectionState(),
     computers: createComputersSectionState(),
     spaceComputers: createSpaceComputersSectionState(),
@@ -277,6 +313,7 @@ export function createSettingsSectionState() {
 export function disarmSettingsConfirmations(state: ReturnType<typeof createSettingsSectionState>) {
   state.account.setArmedSignOutEverywhere(false);
   state.account.setArmedPasskeyRemove(null);
+  state.approvals.setLayerOpen(false);
   state.models.setArmedRemove(null);
   state.computers.setArmedReset(null);
   state.computers.setArmedDesktopDelete(null);
