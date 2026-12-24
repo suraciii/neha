@@ -49,12 +49,13 @@ pub(super) struct SessionState {
     pub(super) watch_dirty: bool,
 }
 
-/// The opening standard input a session took before its first output.
+/// The opening standard input a session took before its first standard output.
 ///
 /// A coding agent's stream protocol does not echo the instruction it was given
 /// on standard input, so the session keeps the start of that input to show as
 /// the turn's prompt. The capture is bounded, never rewrites what it already
-/// kept, and closes as soon as the bound or output ends it.
+/// kept, and closes as soon as the bound or standard output ends it; a startup
+/// warning on standard error is not an answer and leaves it open.
 #[derive(Default)]
 pub(super) struct StdinHead {
     text: String,
@@ -106,7 +107,8 @@ pub(super) struct Session {
     /// Recognition is a property of the command and never changes, so the
     /// write path can skip capturing standard input for every other program.
     pub(super) agent: Option<CodingAgentKind>,
-    /// The bounded opening standard input taken before the first output.
+    /// The bounded opening standard input taken before the first standard
+    /// output.
     pub(super) stdin_head: Mutex<StdinHead>,
     pub(super) pty: bool,
     /// Serializes one session's read and stop protocol.
@@ -451,19 +453,21 @@ pub(super) fn push_offline_front(queue: &mut VecDeque<SessionEvent>, event: Sess
     queue.push_front(event);
 }
 
-/// Remembers one write's opening bytes while the session has produced none.
+/// Remembers one write's opening bytes while the session has produced no
+/// standard output.
 ///
 /// Only a recognized coding agent keeps a head: a program that reads its input
-/// has no use for its opening keystrokes being retained. The caller holds both
-/// guards, state before head, as the capture and the conversation read both
-/// take them in that order.
+/// has no use for its opening keystrokes being retained. A startup warning on
+/// standard error does not mean the prompt has been answered, so it leaves the
+/// head open. The caller holds both guards, state before head, as the capture
+/// and the conversation read both take them in that order.
 fn capture_stdin_head(
     agent: Option<CodingAgentKind>,
     state: &SessionState,
     head: &mut StdinHead,
     text: &str,
 ) {
-    if agent.is_none() || state.stdout.total > 0 || state.stderr.total > 0 {
+    if agent.is_none() || state.stdout.total > 0 {
         return;
     }
     head.capture(text);
@@ -472,7 +476,8 @@ fn capture_stdin_head(
 /// The retained state one conversation turn is reduced from.
 ///
 /// It owns copies of the two rings so the parse runs after the state lock is
-/// released, and carries the bounded head the session captured before output.
+/// released, and carries the bounded head the session captured before any
+/// standard output.
 struct ConversationSnapshot {
     stdin_head: String,
     stdout: Vec<u8>,
@@ -1126,10 +1131,10 @@ impl Session {
         let Some(input) = guard.as_mut() else {
             return Err("the session no longer accepts input".to_owned());
         };
-        // Remember the opening input before the agent's first output can close
-        // the window: a coding agent's stream protocol never echoes the
-        // prompt, so this bounded copy is the only record of it. The state is
-        // taken before the head, matching the conversation read's order.
+        // Remember the opening input before the agent's first standard output
+        // can close the window: a coding agent's stream protocol never echoes
+        // the prompt, so this bounded copy is the only record of it. The state
+        // is taken before the head, matching the conversation read's order.
         self.remember_stdin_head(text);
         let result = match input {
             SessionInput::Pipe(stdin) => {
@@ -1166,7 +1171,8 @@ impl Session {
         }
     }
 
-    /// Records one write's opening bytes until the first output or the bound.
+    /// Records one write's opening bytes until the first standard output or the
+    /// bound.
     fn remember_stdin_head(&self, text: &str) {
         if text.is_empty() {
             return;
@@ -2167,20 +2173,19 @@ mod tests {
     }
 
     #[test]
-    fn a_session_keeps_only_the_stdin_head_before_its_first_output() {
+    fn a_session_keeps_only_the_stdin_head_before_its_first_stdout() {
         let mut state = SessionState::default();
         let mut head = StdinHead::default();
         capture_stdin_head(Some(CodingAgentKind::Dsh), &state, &mut head, "fix it");
         assert_eq!(head.as_str(), "fix it");
-        state.stdout.push(b"{\"type\":\"text\"}\n");
-        capture_stdin_head(Some(CodingAgentKind::Dsh), &state, &mut head, " and more");
-        assert_eq!(head.as_str(), "fix it");
-
-        let mut state = SessionState::default();
-        let mut head = StdinHead::default();
+        // A startup warning on standard error is not an answer: the prompt is
+        // still on its way through standard input.
         state.stderr.push(b"warning\n");
+        capture_stdin_head(Some(CodingAgentKind::Dsh), &state, &mut head, " and more");
+        assert_eq!(head.as_str(), "fix it and more");
+        state.stdout.push(b"{\"type\":\"text\"}\n");
         capture_stdin_head(Some(CodingAgentKind::Dsh), &state, &mut head, "ignored");
-        assert_eq!(head.as_str(), "");
+        assert_eq!(head.as_str(), "fix it and more");
 
         let state = SessionState::default();
         let mut head = StdinHead::default();
