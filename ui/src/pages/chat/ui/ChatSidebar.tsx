@@ -1,18 +1,24 @@
 import type { JSX } from "@solidjs/web";
-import { For, Show } from "solid-js";
+import { createSignal, For, Show } from "solid-js";
 import { BotAvatar } from "@/entities/bot";
 import type { Account, BoardView, Bot, Commands, Group, Message, User } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
 import TabBar, { Tab, TabPanel } from "@/shared/ui/TabBar";
+import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
 import type { LibraryOrigin } from "../model/libraryOrigin";
+import type { BotPanelEntry, BotPanelIntent } from "../model/panels";
 import BotLibrary from "./BotLibrary";
-import type { BotPanelEntry } from "./BotPanel";
 
 const tabs = ["activity", "library"] as const;
 
 export type SidebarTab = (typeof tabs)[number];
 
+// The Bot's picture is the owner's way into the picture chooser, and the name's
+// pencil into the reading page's identity editor. Both are one-time requests:
+// the page they open decides whether the settings it needs are ready, so the
+// sidebar never reads a settings snapshot or writes one itself.
 export default function ChatSidebar(props: {
   bot: Bot;
   soloLocal?: boolean;
@@ -30,7 +36,8 @@ export default function ChatSidebar(props: {
   // so Back must restore the tab the reader left instead of remounting Activity.
   tab: SidebarTab;
   onTab: (tab: SidebarTab) => void;
-  onBot: (tab: BotPanelEntry) => void;
+  // `intent` names the editing state the settings home should open in, once.
+  onBot: (tab: BotPanelEntry, intent?: BotPanelIntent) => void;
   onClose: () => void;
   /** The phone's full-page details use Back and put settings in the corner. */
   fullPage?: boolean;
@@ -42,6 +49,16 @@ export default function ChatSidebar(props: {
   children: JSX.Element;
 }) {
   const select = (name: SidebarTab) => props.onTab(name);
+  // Only the owner edits the picture, changes the name, or opens the Share
+  // sheet. A reader shared the Bot still reads the same page.
+  const isOwner = () => props.bot.owner === props.account.id;
+  const [pictureAnchor, setPictureAnchor] = createSignal<HTMLButtonElement>();
+  const pictureTip = useTooltip({
+    content: () => t("bot.settings.picture"),
+    anchor: pictureAnchor,
+    describe: () => false,
+    keyboardFocusOnly: true,
+  });
 
   return (
     <aside
@@ -86,13 +103,54 @@ export default function ChatSidebar(props: {
             onClick={() => props.onBot("info")}
           />
         </Show>
-        <div class="computer__identity">
-          <BotAvatar name={props.bot.name} size="xl" picture={props.bot.picture} />
-          <h2 class="computer__bot-name" title={props.bot.name}>
-            {props.bot.name}
-          </h2>
+        <div class="computer__identity" data-bot-profile>
+          <Show
+            when={isOwner()}
+            fallback={<BotAvatar name={props.bot.name} size="xl" picture={props.bot.picture} />}
+          >
+            <button
+              ref={setPictureAnchor}
+              type="button"
+              class="computer__avatar-button"
+              data-bot-profile-picture
+              aria-label={t("bot.settings.picture")}
+              onMouseEnter={pictureTip.onMouseEnter}
+              onMouseLeave={pictureTip.onMouseLeave}
+              onPointerDown={pictureTip.onPointerDown}
+              onFocus={pictureTip.onFocusIn}
+              onBlur={pictureTip.onFocusOut}
+              onClick={() => props.onBot("info", "picture")}
+            >
+              <BotAvatar name={props.bot.name} size="xl" picture={props.bot.picture} />
+              <span class="computer__avatar-veil" aria-hidden="true">
+                <Icon name="edit" size="sm" />
+              </span>
+            </button>
+          </Show>
+          <div class="computer__name-row">
+            <h2 class="computer__bot-name" title={props.bot.name}>
+              {props.bot.name}
+            </h2>
+            <Show when={isOwner()}>
+              <IconButton
+                icon="edit"
+                size="sm"
+                label={t("bot.settings.identity.edit")}
+                class="computer__name-edit"
+                data-bot-profile-edit
+                onClick={() => props.onBot("info", "identity")}
+              />
+            </Show>
+          </div>
         </div>
       </header>
+      <TooltipPopover
+        anchor={pictureAnchor()}
+        open={pictureTip.open()}
+        tooltipId={pictureTip.tooltipId}
+        content={t("bot.settings.picture")}
+        onClose={pictureTip.hide}
+      />
       <TabBar class="computer__tabs" label={t("bot.tabs")}>
         <For each={tabs}>
           {(name) => (

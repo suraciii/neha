@@ -16,7 +16,7 @@ import {
 import { computerCanControl } from "../model/computer";
 import { primaryBotChatId } from "../model/digest";
 import type { ChatLocateRequest, LibraryOrigin } from "../model/libraryOrigin";
-import type { BotPanelEntry } from "../model/panels";
+import type { BotPanelEntry, BotPanelIntent } from "../model/panels";
 import type { FrozenChat } from "../model/panes";
 import type { PlanPeekSource } from "../model/planPeek";
 import { canReadRun } from "../model/runAccess";
@@ -1011,7 +1011,7 @@ export default function ChatPage(props: ChatPageProps) {
             fileEvents={fileEvents()}
             tab={sidebarTab()}
             onTab={(tab) => setLibraryBot(tab === "library" ? bot().id : null)}
-            onBot={(tab) => openBotPanel(bot(), tab)}
+            onBot={(tab, intent?: BotPanelIntent) => openBotPanel(bot(), tab, intent)}
             onClose={closeSidebar}
             fullPage={fullDetail()}
             chatId={chat.activeGroup ? null : (chat.activeChat?.id ?? null)}

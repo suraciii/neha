@@ -200,6 +200,67 @@ function OngoingRow(props: {
   );
 }
 
+// The Bot's description as the profile reads it: the words the owner wrote,
+// four lines at most, with an in-place expand when they run longer. An empty
+// description leaves the whole block out; the working instructions never fill
+// in for it, because those are the Bot's rules, not what the Bot is for.
+function About(props: { description: string }) {
+  const [expanded, setExpanded] = createSignal(false);
+  const [overflows, setOverflows] = createSignal(false);
+  let body: HTMLParagraphElement | undefined;
+  // Read the clamp only while the text is clamped: an expanded paragraph has
+  // no overflow, so it would always look short.
+  function measure() {
+    const element = body;
+    if (element === undefined || expanded()) return;
+    setOverflows(element.scrollHeight > element.clientHeight + 1);
+  }
+  createEffect(
+    () => props.description,
+    () => {
+      setExpanded(false);
+      setOverflows(false);
+      queueMicrotask(measure);
+    },
+  );
+  // The activity column is resizable, so a wider column may fit the text in
+  // four lines, and a narrower one may not.
+  const onResize = () => measure();
+  window.addEventListener("resize", onResize);
+  onCleanup(() => window.removeEventListener("resize", onResize));
+  return (
+    <Show when={props.description.trim() !== ""}>
+      <section class="computer__about" data-bot-about aria-labelledby="computer-about-title">
+        <h3 class="computer__work-title" id="computer-about-title">
+          {t("bot.sidebar.about")}
+        </h3>
+        <p
+          ref={body}
+          class="computer__about-text"
+          data-bot-about-text
+          data-expanded={expanded() ? "true" : undefined}
+        >
+          {props.description}
+        </p>
+        <Show when={overflows() || expanded()}>
+          <button
+            type="button"
+            class="computer__about-toggle"
+            data-bot-about-toggle
+            aria-expanded={expanded() ? "true" : "false"}
+            onClick={() => {
+              setExpanded(!expanded());
+              if (!expanded()) queueMicrotask(measure);
+            }}
+          >
+            {expanded() ? t("bot.sidebar.about.less") : t("bot.sidebar.about.more")}
+          </button>
+        </Show>
+      </section>
+    </Show>
+  );
+}
+
 // The Computer a Bot works on, as the Chat shows it beside the roster: its
 // name, kind, status, sharing, and the Workspace the Space names. This machine's
 // Local screen is status-only; another browser may open a read-only viewer.
@@ -958,6 +1019,10 @@ export default function ComputerPanel(props: ComputerPanelProps) {
           />
         </section>
       </Show>
+
+      {/* The overview reads its own Bot first: while a Run is on screen, its
+          work stays above the words that describe the Bot. */}
+      <About description={props.bot?.description ?? ""} />
 
       <Show when={!activeWork() && recentRun()}>
         {(entry) => (

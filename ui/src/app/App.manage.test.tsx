@@ -2104,7 +2104,9 @@ describe("App management", () => {
     // The write the first page asked for never reaches the page now open: its
     // name is the one the second Bot's page holds.
     expect(settingsName(view)).toBe(space.otherBot.name);
-    expect(view.baseElement.querySelector('[name="bot_name"]')).toHaveProperty(
+    // The second Bot's editor opens on its own confirmed name, not the first
+    // page's late write.
+    expect(field<HTMLInputElement>(view, "bot_name")).toHaveProperty(
       "value",
       space.otherBot.name,
     );

@@ -3,7 +3,7 @@
 // Settings, and the small derived facts those surfaces read (delete copy,
 // primary replacement, management error, creation eligibility, Plugins).
 import { createSignal } from "solid-js";
-import type { BotPanelEntry, ChatState, createChatRuntime } from "@/pages/chat";
+import type { BotPanelEntry, BotPanelIntent, ChatState, createChatRuntime } from "@/pages/chat";
 import { canCreateBotWith, personalBotModel } from "@/pages/chat";
 import { requestPluginFocus } from "@/pages/library";
 import type { SettingsState } from "@/pages/settings";
@@ -119,10 +119,22 @@ export function createAppNavigation(inputs: AppNavigationInputs) {
   }
 
   const [botEntry, setBotEntry] = createSignal<BotPanelEntry>("info");
-  function openBotPanel(bot: Bot, tab: BotPanelEntry = "info") {
+  // A profile's picture or pencil asks the settings home for one thing when it
+  // opens. The request names its Bot, so the panel may apply it only to that
+  // Bot's page, and it is spent once: a refresh, a closed panel, or another
+  // Bot never reopens an editor the User did not ask for.
+  const [botIntent, setBotIntent] = createSignal<{
+    bot: string;
+    kind: BotPanelIntent;
+  } | null>(null);
+  function openBotPanel(bot: Bot, tab: BotPanelEntry = "info", intent?: BotPanelIntent) {
     route.rememberBotOrigin();
     setBotEntry(tab);
+    setBotIntent(intent === undefined ? null : { bot: bot.id, kind: intent });
     chatRuntime.openBotPanel(bot);
+  }
+  function clearBotIntent() {
+    setBotIntent(null);
   }
 
   // Explicit management entry points open the Bot's Chat before its settings.
@@ -470,6 +482,8 @@ export function createAppNavigation(inputs: AppNavigationInputs) {
     dispose: disposeNavigation,
     openDesktop,
     botEntry,
+    botIntent,
+    clearBotIntent,
     openBotPanel,
     openBotDetails,
     requestDelete,

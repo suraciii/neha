@@ -177,18 +177,48 @@
     min-width: 0;
   }
 
-  /* The Bot's centred identity: a large picture with the owner's edit mark,
-   and the name itself as an invisible field that only shows its border while
-   it takes the keyboard. A reader shared the Bot sees the name as text. */
+  /* The Bot's identity is one reading row: the picture with its change mark,
+   the name with the pencil that opens the name and description, and the Share
+   entry at the row's end. Nothing here is a field until the owner opens one. */
 
   .bot-settings__who {
-    display: grid;
-    justify-items: center;
-    gap: var(--sp-2);
-    margin: 0 auto var(--sp-6);
+    display: flex;
+    align-items: center;
+    gap: var(--sp-4);
+    margin: 0 0 var(--sp-5);
     max-width: 100%;
-    border-radius: var(--r-xl);
-    text-align: center;
+    min-width: 0;
+    text-align: start;
+  }
+
+  /* The name keeps its own line inside the row, and the pencil sits right after
+   it: a long name shortens with an ellipsis instead of pushing the control
+   away, and the reading row never wraps the name under the picture. */
+
+  .bot-settings__identity {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    gap: var(--sp-2);
+    min-width: 0;
+  }
+
+  .bot-settings__identity-toggle {
+    flex: none;
+    color: var(--ink-3);
+  }
+
+  /* The name and the description share one editor, opened by the pencil; the
+   fields sit under the identity row rather than replacing it. */
+
+  .bot-settings__identity-fields {
+    display: grid;
+    gap: var(--sp-3);
+    margin: 0 0 var(--sp-5);
+  }
+
+  .bot-settings__identity-fields .field {
+    gap: var(--gap-cluster);
   }
 
   .bot-settings__primary-note {
@@ -239,7 +269,8 @@
 
   .bot-settings__name,
   .bot-settings__name-text {
-    width: min(100%, 240px);
+    flex: 0 1 auto;
+    min-width: 0;
     height: auto;
     margin: 0;
     padding: 2px 10px;
@@ -251,7 +282,10 @@
     font-weight: 600;
     letter-spacing: var(--tracking-tight);
     line-height: 1.35;
-    text-align: center;
+    text-align: start;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .bot-settings__name {
@@ -272,18 +306,21 @@
     background: var(--raised);
   }
 
-  /* The one Share entry sits under the Bot's name: a quiet pill that opens the
-     Share sheet, with a small badge once other people may use the Bot. */
+  /* The one Share entry sits at the end of the identity row: a quiet circle
+     that opens the Share sheet, with a small badge once other people may use
+     the Bot. It never takes the header's More actions. */
 
   .bot-settings__share {
     display: inline-flex;
+    flex: none;
     align-items: center;
+    justify-content: center;
     gap: var(--gap-cluster);
     height: var(--h-ctl-md);
-    max-width: 100%;
-    padding: 0 var(--sp-4);
+    width: var(--h-ctl-md);
+    padding: 0;
     border: 1px solid var(--line);
-    border-radius: var(--r-pill);
+    border-radius: 50%;
     background: var(--raised);
     color: var(--ink);
     font: inherit;
@@ -293,6 +330,16 @@
     transition:
       background-color var(--dur-fast) var(--ease-soft),
       border-color var(--dur-fast) var(--ease-soft);
+  }
+
+  /* A shared Bot keeps its badge inside the same entry: the circle grows into a
+     short pill so the faces stay readable, never a second control. */
+
+  .bot-settings__share--badged {
+    width: auto;
+    min-width: var(--h-ctl-md);
+    padding: 0 var(--sp-2) 0 var(--sp-3);
+    border-radius: var(--r-pill);
   }
 
   .bot-settings__share .icon {

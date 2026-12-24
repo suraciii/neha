@@ -38,7 +38,7 @@ import type { ActionTarget } from "@/shared/lib/navigation";
 import type { ProviderPreviewInput } from "@/widgets/provider-connect";
 import type { BotTemplateImportResult } from "./botTemplate";
 import type { GroupMembersRequest } from "./groupView";
-import type { BotPanelEntry } from "./panels";
+import type { BotPanelEntry, BotPanelIntent } from "./panels";
 import type { PlanPeekSource } from "./planPeek";
 import type { ChatRuntime } from "./runtime";
 import type { ChatSetter, ChatState, DigestCardState } from "./store";
@@ -133,7 +133,9 @@ export interface ChatShellPorts {
   };
 
   navigate: {
-    openBotPanel: (bot: Bot, tab?: BotPanelEntry) => void;
+    // `intent` is a one-time request from the Bot's profile: the settings home
+    // opens on the identity editor or the picture chooser once it is ready.
+    openBotPanel: (bot: Bot, tab?: BotPanelEntry, intent?: BotPanelIntent) => void;
     onCreatedBot: (bot: Bot, destination: "chat" | "settings") => void;
     onCreateBoard: (onFinished: (created: string | null) => void) => void;
     onOpenBoardTask: (board: string, task: string) => void;
