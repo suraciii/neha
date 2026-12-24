@@ -2,7 +2,7 @@
 // frame. This shell owns the list/detail/add navigation, the phone head, the
 // Escape layers, and the shared process-watch state; the Computer views own the
 // pages themselves, and the model and pairing modules own the derived state.
-import { createEffect, createMemo, createSignal, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, onCleanup, Show } from "solid-js";
 import type { Computer } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { openShortcutLayer } from "@/shared/lib/interaction";
@@ -345,22 +345,24 @@ export default function ComputersSection(props: ComputersSectionProps) {
   // A navigation target asked for the add flow. The request is consumed the
   // moment this section shows it, so closing the flow never reopens it.
   //
-  // Whether the Space already lists this machine arrives from the shell after
-  // mount, and consuming is one-shot: deciding before that read settles would
-  // reopen the add flow for a machine that is already added. The effect holds
-  // the request until the id read settles, then opens this machine's page
-  // instead of asking to add it again.
+  // Whether the Space already lists this machine arrives after mount, from the
+  // shell's id answer and from the Computer list itself, and consuming is
+  // one-shot: deciding before either lands would reopen the add flow for a
+  // machine that is already added. The effect holds the request until both are
+  // known, then opens this machine's page instead of asking to add it again.
   createEffect(
     () => {
       const settled = pairing.idSettled();
       const mine = pairing.thisComputer();
       const id = mine?.id ?? null;
       const listed = id !== null && model.managed().some((known) => known.id === id);
-      return [props.shown, computerAddRequest(), settled, listed ? id : null] as const;
+      // A list still landing cannot say whether this machine is on it yet.
+      const ready = settled && props.status !== "idle" && props.status !== "loading";
+      return [props.shown, computerAddRequest(), ready, listed ? id : null] as const;
     },
-    ([shown, requested, settled, alreadyAdded]) => {
+    ([shown, requested, ready, alreadyAdded]) => {
       if (!shown) return;
-      if (!settled) return;
+      if (!ready) return;
       if (!consumeComputerAdd(requested)) return;
       if (alreadyAdded !== null) {
         showComputer(alreadyAdded);
@@ -369,6 +371,11 @@ export default function ComputersSection(props: ComputersSectionProps) {
       openAdd();
     },
   );
+  // A request still held when the section leaves dies with it, so leaving
+  // Settings inside the hold window cannot reopen it on the next visit.
+  onCleanup(() => {
+    consumeComputerAdd(computerAddRequest());
+  });
 
   // A navigation target asked for one Computer's detail page. The request is
   // consumed the moment this section shows it, so closing the page or leaving

@@ -1381,6 +1381,75 @@ describe("ComputersSection confirmations", () => {
     expect(view.queryByText("Add your computer to \u201cCore Space\u201d")).toBeNull();
   });
 
+  it("holds the add request until the Computer list lands", async () => {
+    const id = deferred<string | null>();
+    Object.defineProperty(window, "nehaDesktop", {
+      configurable: true,
+      value: desktopBridge({ localComputerId: () => id.promise }),
+    });
+    const mine = makeComputer({ id: "mine", kind: "local", name: "Workstation", paired: true });
+    const [status, setStatus] = createSignal<Props["status"]>("loading");
+    const [computers, setComputers] = createSignal<Computer[]>([]);
+    const props = defaults({ spaceName: "Core Space" });
+    requestComputerAdd();
+    const view = render(() => (
+      <ComputersSection {...props} status={status()} computers={computers()} />
+    ));
+
+    // The shell answers which Computer is this machine before the list lands,
+    // and the list is still loading: neither can say it is already added, so
+    // the one-shot request waits instead of reopening the add flow.
+    id.resolve("mine");
+    await waitFor(async () => {
+      await Promise.resolve();
+      flush();
+    });
+    expect(view.container.querySelector(".computers-add")).toBeNull();
+
+    flush(() => {
+      setComputers([mine]);
+      setStatus("ready");
+    });
+    await waitFor(() =>
+      expect(view.container.querySelector(".computers-detail")?.textContent).toContain(
+        "Workstation",
+      ),
+    );
+    expect(view.container.querySelector(".computers-add")).toBeNull();
+  });
+
+  it("drops a held add request when the section leaves", async () => {
+    const id = deferred<string | null>();
+    Object.defineProperty(window, "nehaDesktop", {
+      configurable: true,
+      value: desktopBridge({ localComputerId: () => id.promise }),
+    });
+    const mine = makeComputer({ id: "mine", kind: "local", name: "Workstation", paired: true });
+    requestComputerAdd();
+    const first = renderSection({ computers: [], status: "loading", spaceName: "Core Space" });
+    await waitFor(async () => {
+      await Promise.resolve();
+      flush();
+    });
+    expect(first.container.querySelector(".computers-add")).toBeNull();
+
+    // Leaving Settings inside the hold window drops the request, so returning
+    // later does not reopen a flow the reader never reached.
+    first.unmount();
+    id.resolve("mine");
+    const second = renderSection({
+      computers: [mine],
+      status: "ready",
+      spaceName: "Core Space",
+    });
+    await waitFor(async () => {
+      await Promise.resolve();
+      flush();
+    });
+    expect(second.container.querySelector(".computers-add")).toBeNull();
+    expect(second.container.querySelector(".computers-detail")).toBeNull();
+  });
+
   it("starts with a short code and makes the Linux service opt-in", async () => {
     const onCreatePairToken = vi.fn(async () => null),
       onAdd = vi.fn(async () => null);
