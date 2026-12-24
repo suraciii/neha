@@ -68,6 +68,9 @@ export interface PermissionDetailState {
 export interface RuntimeDetailState {
   policyDraft: Accessor<PolicyDraft | null>;
   setPolicyDraft: Setter<PolicyDraft | null>;
+  /** Why the Space refused the last execution-policy write, kept on the row. */
+  policyError: Accessor<string | null>;
+  setPolicyError: Setter<string | null>;
   screenGeometryDraft: Accessor<ScreenGeometryDraft | null>;
   setScreenGeometryDraft: Setter<ScreenGeometryDraft | null>;
 }

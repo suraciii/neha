@@ -4,6 +4,10 @@ const settingsGrants = {
   // and the Bots a Computer Grant lets in.
   "settingsGrants.home": "Bots running here",
   "settingsGrants.granted": "Also allowed here",
+  // The same two rosters as each Bot row's trailing label: the row says its
+  // relation to the Computer, so the card needs no second column header.
+  "settingsGrants.row.home": "Runs here",
+  "settingsGrants.row.granted": "Also allowed here",
   // Letting another of the owner's Bots use this Local Computer.
   "settingsGrants.grant.choose": "Choose a Bot to allow",
   "settingsGrants.grant.label": "Allow {name} to use {computer}",
@@ -12,7 +16,10 @@ const settingsGrants = {
   "settingsGrants.revoke.label": "Revoke {name}'s access to {computer}",
   "settingsGrants.revoke.hint": "{name} will no longer be able to use {computer}.",
   "settingsGrants.revoke.confirm": "Revoke access",
+  "settingsGrants.revoke.consequence":
+    "{name} will no longer be able to use {computer}. Any background processes it started there also stop.",
   "settingsGrants.revoke.done": "Access revoked",
+  "settingsGrants.revoke.failed": "Access could not be revoked. Try again.",
   // Voice input and read-aloud: optional Model overrides kept on this device,
   // and the on-by-default tidy-up switch for spoken input.
   "settings.voice.title": "Voice models",

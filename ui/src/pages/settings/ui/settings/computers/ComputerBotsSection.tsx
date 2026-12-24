@@ -1,6 +1,9 @@
-// The Bots a Computer serves and the picker that lets one more in. The section
-// owns the Computer page; this view owns the grant flow, its inline
-// confirmations, and the focus those controls return to the section's menus.
+// The Bots a Computer serves and the picker that lets one more in. The rows
+// carry the relation ("Runs here" / "Also allowed here") at the end, except on
+// a fenced machine where each Bot's own file access differs: there the access
+// stays on the row and the relation sits under the Bot's name. The section owns
+// the grant flow, its inline confirmations, and the focus those controls
+// return to the section's menus.
 import { createSignal, For, Show, untrack } from "solid-js";
 import { BotAvatar } from "@/entities/bot";
 import { type Bot, type Computer, computerOffersScreen } from "@/shared/api";
@@ -8,7 +11,7 @@ import { t } from "@/shared/i18n";
 import Button from "@/shared/ui/Button";
 import Icon from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
-import { rowActionLabel } from "./presentation";
+import { rosterLabelOf, rowActionLabel, sharesExecutionIdentity } from "./presentation";
 import type { ComputersViewContext } from "./types";
 
 export default function ComputerBotsSection(props: {
@@ -20,7 +23,7 @@ export default function ComputerBotsSection(props: {
   const { model, state } = ctx;
   const {
     botHasDetail,
-    accessOf,
+    accessOf: botAccessOf,
     accessFactsOf,
     botName,
     homeBotsOf,
@@ -32,6 +35,7 @@ export default function ComputerBotsSection(props: {
   const { armedBotGrantRevoke, setArmedBotGrantRevoke } = state;
   const [expandedBots, setExpandedBots] = createSignal<string[]>([]);
   const [grantComputer, setGrantComputer] = createSignal<string | null>(null);
+  const [revokeError, setRevokeError] = createSignal<string | null>(null);
   const botRows = new Map<string, HTMLButtonElement>();
   const grantTriggers = new Map<string, HTMLButtonElement>();
   let firstGrant: HTMLButtonElement | undefined;
@@ -78,6 +82,7 @@ export default function ComputerBotsSection(props: {
   async function revokeBotGrant(computer: string, bot: string) {
     if (sectionProps.busy) return;
     sectionProps.onNote(null);
+    setRevokeError(null);
     if (await sectionProps.onRevokeBotGrant(computer, bot)) {
       setArmedBotGrantRevoke(null);
       sectionProps.onNote("settingsGrants.revoke.done");
@@ -88,7 +93,11 @@ export default function ComputerBotsSection(props: {
         if (trigger?.isConnected && !trigger.disabled) trigger.focus();
         else ctx.focusDialogClose();
       });
+      return;
     }
+    // A refused write leaves the access in place; keep the confirmation and
+    // show the refusal where the reader acted.
+    setRevokeError(t("settingsGrants.revoke.failed"));
   }
 
   function toggleBot(key: string) {
@@ -96,6 +105,16 @@ export default function ComputerBotsSection(props: {
       current.includes(key) ? current.filter((known) => known !== key) : [...current, key],
     );
   }
+
+  // A plain Local Computer runs every Bot as the machine user, so the row says
+  // which roster it belongs to; the identity itself is stated once in Device
+  // permissions. A fenced machine keeps the Bot's own access on the row and
+  // moves the relation under the name.
+  const sharedIdentity = () => sharesExecutionIdentity(props.computer());
+  const relationUnderName = (granted: boolean) =>
+    !sharedIdentity() && (granted || homeBotsOf(props.computer()).length + grantedBotsOf(props.computer()).length > 1);
+  const trailingOf = (known: Bot, granted: boolean) =>
+    sharedIdentity() ? rosterLabelOf(granted) : botAccessOf(known, props.computer());
 
   function renderBotRow(computer: () => Computer, known: Bot, granted: boolean) {
     // The keyed row owns this identity for its lifetime. Names, pictures and
@@ -113,13 +132,18 @@ export default function ComputerBotsSection(props: {
       );
     };
     const open = () => armed() || expandedBots().includes(key);
-    const access = () => accessOf(known, computer());
+    const access = () => trailingOf(known, computer());
     const facts = () => accessFactsOf(known, computer());
     const name = () => botName(known);
     const body = (
       <>
         <BotAvatar name={known.name} picture={known.picture} size="md" />
-        <span class="computer-bot__name">{name()}</span>
+        <span class="computer-bot__text">
+          <span class="computer-bot__name">{name()}</span>
+          <Show when={relationUnderName(granted)}>
+            <span class="computer-bot__relation">{rosterLabelOf(granted)}</span>
+          </Show>
+        </span>
         <span class="computer-bot__access">{access()}</span>
       </>
     );
@@ -199,13 +223,14 @@ export default function ComputerBotsSection(props: {
                       computer: displayName(computer()),
                     })}
                     confirmLabel={t("settingsGrants.revoke.confirm")}
-                    hint={t("settingsGrants.revoke.hint", {
+                    hint={t("settingsGrants.revoke.consequence", {
                       name: name(),
                       computer: displayName(computer()),
                     })}
                     disabled={sectionProps.busy}
                     fallback={() => botRows.get(key) ?? ctx.menuTriggers.get(computer().id)}
                     onArm={() => {
+                      setRevokeError(null);
                       setExpandedBots((current) =>
                         current.includes(key) ? current : [...current, key],
                       );
@@ -225,6 +250,7 @@ export default function ComputerBotsSection(props: {
 
   const home = () => homeBotsOf(props.computer());
   const granted = () => grantedBotsOf(props.computer());
+  const total = () => home().length + granted().length;
 
   return (
     <div class="computer-bots">
@@ -250,23 +276,22 @@ export default function ComputerBotsSection(props: {
       </div>
 
       <Show
-        when={home().length + granted().length > 0}
+        when={total() > 0}
         fallback={<p class="computer-bots__empty">{t("settings.computers.bots.none")}</p>}
       >
-        <Show when={granted().length > 0 && home().length > 0}>
-          <div class="computer-bots__head">
-            <span>{t("settingsGrants.home")}</span>
-            <span>{t("settings.computers.access.heading")}</span>
-          </div>
-        </Show>
         <For each={home()}>{(known) => renderBotRow(props.computer, known, false)}</For>
-        <Show when={granted().length > 0}>
-          <div class="computer-bots__head computer-bots__head--sub">
-            <span>{t("settingsGrants.granted")}</span>
-            <span>{t("settings.computers.access.heading")}</span>
-          </div>
-          <For each={granted()}>{(known) => renderBotRow(props.computer, known, true)}</For>
-        </Show>
+        <For each={granted()}>{(known) => renderBotRow(props.computer, known, true)}</For>
+      </Show>
+
+      <Show when={props.computer().sharing === "exclusive" && !canGrant(props.computer())}>
+        <p class="computer-bots__note">{t("settings.computers.bots.exclusive")}</p>
+      </Show>
+      <Show when={revokeError()}>
+        {(message) => (
+          <p class="computer-bots__error" role="alert">
+            {message()}
+          </p>
+        )}
       </Show>
 
       <Show when={canGrant(props.computer()) && grantComputer() === props.computer().id}>

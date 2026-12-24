@@ -79,10 +79,18 @@ function createWorkspaceState(): WorkspaceDetailState {
 
 function createRuntimeState(): RuntimeDetailState {
   const [policyDraft, setPolicyDraft] = createSignal<PolicyDraft | null>(null);
+  const [policyError, setPolicyError] = createSignal<string | null>(null);
   const [screenGeometryDraft, setScreenGeometryDraft] = createSignal<ScreenGeometryDraft | null>(
     null,
   );
-  return { policyDraft, setPolicyDraft, screenGeometryDraft, setScreenGeometryDraft };
+  return {
+    policyDraft,
+    setPolicyDraft,
+    policyError,
+    setPolicyError,
+    screenGeometryDraft,
+    setScreenGeometryDraft,
+  };
 }
 
 // The Computer detail sections receive one Computer object from the section's
@@ -235,6 +243,7 @@ describe("Computer detail sections", () => {
       />
     ));
 
+    openPolicy(view.container);
     const chosenPolicies = () =>
       Array.from(
         view.container.querySelectorAll<HTMLInputElement>(
@@ -279,6 +288,7 @@ describe("Computer detail sections", () => {
         onNote={() => {}}
       />
     ));
+    openPolicy(view.container);
     const policyInputs = () =>
       Array.from(
         view.container.querySelectorAll<HTMLInputElement>(
@@ -367,6 +377,13 @@ function openAdvanced(container: HTMLElement) {
   flush();
 }
 
+function openPolicy(container: HTMLElement) {
+  const summary = container.querySelector<HTMLElement>("details.computer-policy > summary");
+  if (!summary) throw new Error("no execution-policy fold");
+  fireEvent.click(summary);
+  flush();
+}
+
 function enter(element: Element | null, value: string) {
   if (!element) throw new Error("no field to type in");
   fireEvent.input(element, { target: { value } });
@@ -432,16 +449,22 @@ describe("Computer MCP section", () => {
     ).toBeTruthy();
   });
 
-  it("shows no MCP section or Advanced fold for an SSH Computer", () => {
+  it("keeps an SSH Computer's facts behind Advanced and never offers it MCP", () => {
     const ssh = renderInfo(
       makeComputer({
         kind: "ssh",
         name: "Build",
+        workspace: "/srv/app",
         mcp_servers: [{ name: "alpha", state: "idle" }],
       }),
     );
     expect(ssh.view.container.querySelector(".computer-mcp")).toBeNull();
-    expect(ssh.view.container.querySelector(".computer-advanced")).toBeNull();
+    const summary = ssh.view.container.querySelector<HTMLElement>(".computer-advanced > summary");
+    if (!summary) throw new Error("no Advanced fold");
+    fireEvent.click(summary);
+    flush();
+    expect(ssh.view.container.textContent).toContain("/srv/app");
+    expect(ssh.view.container.textContent).toContain("Read-write");
   });
 
   it("cleans a bracketed configuration path and timeout file name from a refusal", () => {

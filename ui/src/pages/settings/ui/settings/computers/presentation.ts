@@ -64,6 +64,11 @@ export function policyOrderFor(computer: Computer): LocalExecutionPolicy[] {
   return computer.kind === "ssh" ? SSH_POLICY_ORDER : POLICY_ORDER;
 }
 
+// The confirmed choice as one short word for the closed execution-policy row.
+export function policyLabelOf(computer: Computer): string {
+  return t(POLICY_CHOICES[recordedExecutionPolicy(computer)].label);
+}
+
 // The policy a Computer's record reads as while no draft is in flight. A
 // Local record without a choice starts at Ask once; an SSH record without one
 // asks every time, and an SSH record can never select Ask once.
@@ -183,6 +188,30 @@ export async function testSshConnection(
       ? "settings.computers.ssh.test.ok"
       : "settings.computers.ssh.test.failed",
   );
+}
+
+// A Computer whose daemon serves no fence runs Bots as the machine user, so
+// every Bot shares one execution identity. The page states that identity once
+// in Device permissions instead of repeating it on every Bot row.
+export function sharesExecutionIdentity(computer: Computer): boolean {
+  return computer.kind === "local" && computer.sandboxed === false;
+}
+
+// The roster a Bot holds on one Computer, in the words the row's trailing
+// label and the relation line under the Bot's name use.
+export function rosterLabelOf(granted: boolean): string {
+  return t(granted ? "settingsGrants.row.granted" : "settingsGrants.row.home");
+}
+
+// The MCP table belongs on the first screen as soon as there is something to
+// read: a reported table, a refused configuration, or a Machine whose Neha
+// predates Computer MCP. An empty or unreported table stays folded in
+// Advanced until its owner asks for it.
+export function mcpOnFirstScreen(computer: Computer): boolean {
+  if (computer.kind === "ssh") return false;
+  if ((computer.missing_capabilities ?? []).includes("computer_mcp")) return true;
+  if ((computer.mcp_error ?? "") !== "") return true;
+  return (computer.mcp_servers?.length ?? 0) > 0;
 }
 
 // A row repeats the same action for several Computers. The visible words stay

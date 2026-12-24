@@ -2857,6 +2857,7 @@ const app = {
   "settings.computers.bot.openScreen": "Open {name}'s screen",
   "settings.computers.bot.show": "Show what {name} can access",
   "settings.computers.bots.none": "No Bot runs here",
+  "settings.computers.bots.exclusive": "This computer takes one Bot only.",
   "settings.computers.bots.title": "Which Bots can use this computer?",
   "settings.computers.compute.free": "Hosted Compute: Free ($0/hr)",
   "settings.computers.compute.draining": "Draining: {reason}",
@@ -2950,7 +2951,7 @@ const app = {
   "settings.computers.mcp.toolsUnknown": "Tool count unavailable",
   "settings.computers.mcp.unknown":
     "Not reported. This Computer may be offline, use an older Neha version, run inside the Space, or belong to another owner. Update Neha on the Computer to change its MCP servers.",
-  "settings.computers.detail.recovery.title": "Bring {name} online",
+  "settings.computers.detail.recovery.title": "Reconnect {name}",
   "settings.computers.detail.recovery.desktop":
     "If you paired in Neha Desktop, open it on that computer and leave it running.",
   "settings.computers.detail.recovery.cli": "Using the command line",
@@ -3014,6 +3015,9 @@ const app = {
   "settings.computers.policy.askEvery.hint":
     "Reads run directly; each command and file write asks first.",
   "settings.computers.policy.askFirst": "Ask once",
+  "settings.computers.policy.applies":
+    "Applies to every Bot that acts for you on {computer}.",
+  "settings.computers.policy.error": "The execution policy was not saved. Try again.",
   "settings.computers.policy.askFirst.hint":
     "One confirmation for each Bot on this computer, then that Bot runs directly.",
   "settings.computers.policy.hint":
@@ -3021,6 +3025,7 @@ const app = {
   "settings.computers.policy.saved": "Execution policy saved",
   "settings.computers.updatePolicy.saved": "Update policy saved",
   "settings.computers.policy.title": "Execution policy",
+  "settings.computers.permissions.title": "Permissions",
   "settings.computers.quotas.change": "Change limits",
   "settings.computers.quotas.compute.free": "Free",
   "settings.computers.quotas.compute.paused": "Paused",
@@ -3172,6 +3177,7 @@ const app = {
   "settings.computers.ssh.workspace.hint":
     "An absolute path such as /srv/app. Leave it empty to use the login directory.",
   "settings.computers.workspace.change": "Change",
+  "settings.computers.workspace.changeHint": "Changing the location does not move existing files.",
   "settings.computers.workspace.error":
     "The working directory was not saved. Check the path and try again.",
   "settings.computers.workspace.hint":

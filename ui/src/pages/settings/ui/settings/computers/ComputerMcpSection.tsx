@@ -28,6 +28,9 @@ export interface ComputerMcpSectionProps {
   accountId?: string;
   busy?: boolean;
   computeSupported?: boolean;
+  /** Whether this section is holding an unsaved edit, so its host can keep it
+   *  where the reader is working instead of moving it between folds. */
+  onEditingChange?: (editing: boolean) => void;
   onGetMcpConfig?: (computer: Computer) => Promise<ComputerMcpConfigResult>;
   onSetMcpConfig?: (
     computer: Computer,
@@ -103,6 +106,15 @@ export default function ComputerMcpSection(props: ComputerMcpSectionProps) {
     hasDaemon() &&
     props.onGetMcpConfig !== undefined &&
     props.onSetMcpConfig !== undefined;
+
+  // An open editor owns the reader's unfinished input. Tell the section's host
+  // while it is open so a table that starts reporting cannot move the form.
+  createEffect(
+    () => editor() !== null,
+    (editing) => {
+      props.onEditingChange?.(editing);
+    },
+  );
 
   const recordServers = (): McpServerInfo[] => computer().mcp_servers ?? [];
   const appliedHere = () => {

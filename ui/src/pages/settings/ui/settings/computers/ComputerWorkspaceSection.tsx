@@ -1,5 +1,7 @@
 // A Local Computer's working directory: the confirmed path, the owner's edit
-// form, and the shell action that opens that folder on this machine.
+// form, and the shell action that opens that folder on this machine. It sits
+// inside the page's one Advanced fold, so a reader who never changes the folder
+// never meets a path on the first screen.
 import { Show } from "solid-js";
 import type { Computer } from "@/shared/api";
 import { openLocalWorkspaceOnThisComputer } from "@/shared/desktop";
@@ -123,111 +125,112 @@ export default function ComputerWorkspaceSection(props: ComputerWorkspaceSection
     setWorkspaceOpenError(reason !== "" ? reason : t("settings.computers.workspace.openFailed"));
   }
 
-  function renderWorkspace() {
-    return (
-      <Show when={computer().kind === "local" && ownsComputer(computer())}>
-        <div class="computer-working-dir">
-          <h3 class="computer-bots__title">{t("settings.computers.workspace.title")}</h3>
-          <Show
-            when={editingWorkspace(computer())}
-            fallback={
-              <div class="computer-working-dir__row">
-                <span
-                  class="mono computer-working-dir__path"
-                  title={computer().workspace === "" ? undefined : computer().workspace}
-                >
-                  {computer().workspace.trim() === "" ? "—" : computer().workspace}
-                </span>
-                <Show when={props.canOpenWorkspace}>
-                  <Button
-                    variant="quiet"
-                    size="sm"
-                    disabled={props.busy || workspaceOpening()}
-                    onClick={() => void openWorkspace()}
-                  >
-                    {t("settings.computers.workspace.open")}
-                  </Button>
-                </Show>
-                <Show when={!missingWorkspace()}>
-                  <Button
-                    variant="quiet"
-                    size="sm"
-                    disabled={props.busy || computer().online !== true}
-                    onClick={() => beginWorkspaceEdit(computer())}
-                  >
-                    {t("settings.computers.workspace.change")}
-                  </Button>
-                </Show>
-              </div>
-            }
-          >
-            <form
-              class="computer-working-dir__edit"
-              onSubmit={(event) => {
-                event.preventDefault();
-                void saveWorkspace(computer());
-              }}
-            >
-              <FolderField
-                id={`computer-workspace-${computer().id}`}
-                name="computer_workspace"
-                ariaLabel={t("settings.computers.workspace.title")}
-                computerId={computer().id}
-                value={workspaceDraftOf(computer())}
-                disabled={props.busy || workspaceSaving()}
-                onInput={(value) => patchWorkspaceDraft(computer(), value)}
-              />
-              <div class="field-row">
+  return (
+    <Show when={computer().kind === "local" && ownsComputer(computer())}>
+      <div class="computer-working-dir computer-advanced__row">
+        <Show
+          when={editingWorkspace(computer())}
+          fallback={
+            <div class="computer-advanced__line">
+              <span class="computer-advanced__label">{t("settings.computers.workspace.title")}</span>
+              <span
+                class="mono computer-working-dir__path"
+                title={computer().workspace === "" ? undefined : computer().workspace}
+              >
+                {computer().workspace.trim() === "" ? "—" : computer().workspace}
+              </span>
+              <Show when={props.canOpenWorkspace}>
                 <Button
                   variant="quiet"
-                  disabled={props.busy || workspaceSaving()}
-                  onClick={cancelWorkspaceEdit}
+                  size="sm"
+                  disabled={props.busy || workspaceOpening()}
+                  onClick={() => void openWorkspace()}
                 >
-                  {t("common.cancel")}
+                  {t("settings.computers.workspace.open")}
                 </Button>
+              </Show>
+              <Show when={!missingWorkspace()}>
                 <Button
-                  type="submit"
-                  disabled={
-                    props.busy ||
-                    workspaceSaving() ||
-                    workspaceDraftOf(computer()).trim() === "" ||
-                    workspaceDraftOf(computer()).trim() === computer().workspace
-                  }
+                  variant="quiet"
+                  size="sm"
+                  disabled={props.busy || computer().online !== true}
+                  onClick={() => beginWorkspaceEdit(computer())}
                 >
-                  {t("common.save")}
+                  {t("settings.computers.workspace.change")}
                 </Button>
-              </div>
-            </form>
-          </Show>
-          <Show when={computer().online !== true && !missingWorkspace()}>
-            <p class="computer-working-dir__offline" role="status">
-              {t("settings.computers.workspace.offline")}
+              </Show>
+            </div>
+          }
+        >
+          <form
+            class="computer-working-dir__edit"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void saveWorkspace(computer());
+            }}
+          >
+            <FolderField
+              id={`computer-workspace-${computer().id}`}
+              name="computer_workspace"
+              ariaLabel={t("settings.computers.workspace.title")}
+              computerId={computer().id}
+              value={workspaceDraftOf(computer())}
+              disabled={props.busy || workspaceSaving()}
+              onInput={(value) => patchWorkspaceDraft(computer(), value)}
+            />
+            <p class="computer-working-dir__hint">
+              {t("settings.computers.workspace.changeHint")}
             </p>
-          </Show>
-          <Show when={missingWorkspace()}>
-            <p class="computer-working-dir__offline" role="status">
-              {missingCapabilityExplanation("workspace_management")}
+            <div class="field-row">
+              <Button
+                variant="quiet"
+                disabled={props.busy || workspaceSaving()}
+                onClick={cancelWorkspaceEdit}
+              >
+                {t("common.cancel")}
+              </Button>
+              <Button
+                type="submit"
+                disabled={
+                  props.busy ||
+                  workspaceSaving() ||
+                  workspaceDraftOf(computer()).trim() === "" ||
+                  workspaceDraftOf(computer()).trim() === computer().workspace
+                }
+              >
+                {t("common.save")}
+              </Button>
+            </div>
+          </form>
+        </Show>
+        <Show when={computer().online !== true && !missingWorkspace()}>
+          <p class="computer-working-dir__offline" role="status">
+            {t("settings.computers.workspace.offline")}
+          </p>
+        </Show>
+        <Show when={missingWorkspace()}>
+          <p class="computer-working-dir__offline" role="status">
+            {missingCapabilityExplanation("workspace_management")}
+          </p>
+        </Show>
+        <Show when={workspaceOpenError()}>
+          {(message) => (
+            <p class="computer-working-dir__open-error" role="status">
+              {message()}
             </p>
-          </Show>
-          <Show when={workspaceOpenError()}>
-            {(message) => (
-              <p class="computer-working-dir__open-error" role="status">
-                {message()}
-              </p>
-            )}
-          </Show>
-          <Show when={workspaceError()}>
-            {(message) => (
-              <p class="field__error" role="alert">
-                {message()}
-              </p>
-            )}
-          </Show>
+          )}
+        </Show>
+        <Show when={workspaceError()}>
+          {(message) => (
+            <p class="field__error" role="alert">
+              {message()}
+            </p>
+          )}
+        </Show>
+        <Show when={!editingWorkspace(computer()) && computer().workspace.trim() !== ""}>
           <p class="computer-working-dir__hint">{t("settings.computers.workspace.hint")}</p>
-        </div>
-      </Show>
-    );
-  }
-
-  return renderWorkspace();
+        </Show>
+      </div>
+    </Show>
+  );
 }

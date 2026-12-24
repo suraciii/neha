@@ -5,6 +5,9 @@ const settingsGrants: Record<SettingsGrantsKey, string> = {
   // 电脑卡片上分开列出的两份名单：运行于此的 Bot，以及获授权可用的 Bot。
   "settingsGrants.home": "在此运行的 Bot",
   "settingsGrants.granted": "额外授权",
+  // 每个 Bot 行尾的关系文案：名单不再重复两列表头。
+  "settingsGrants.row.home": "在此运行",
+  "settingsGrants.row.granted": "额外授权",
   // 让所有者名下的另一个 Bot 使用这台本地电脑。
   "settingsGrants.grant.choose": "选择要允许的 Bot",
   "settingsGrants.grant.label": "允许 {name} 使用 {computer}",
@@ -13,7 +16,10 @@ const settingsGrants: Record<SettingsGrantsKey, string> = {
   "settingsGrants.revoke.label": "撤销 {name} 对 {computer} 的访问",
   "settingsGrants.revoke.hint": "{name} 将无法再使用 {computer}。",
   "settingsGrants.revoke.confirm": "撤销访问",
+  "settingsGrants.revoke.consequence":
+    "{name} 将无法再使用 {computer}。它在这台电脑上启动的后台进程也会停止。",
   "settingsGrants.revoke.done": "已撤销访问",
+  "settingsGrants.revoke.failed": "没能撤销访问，请重试。",
   // 语音听写与朗读：仅在这台设备上生效的可选模型覆盖，以及默认开启的口语整理开关。
   "settings.voice.title": "语音模型",
   "settings.voice.device": "仅本机",
