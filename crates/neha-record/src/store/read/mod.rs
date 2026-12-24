@@ -31,7 +31,7 @@ pub use decode::{
 pub use history::{
     BotReplyQuery, HandoffBudgetRequest, HistoryAuthor, HistoryRequest, HistorySearchRequest,
     HistorySnapshot, HistoryWindowRequest, StandingBaselineRequest, StandingOccurrence,
-    SteerMessages, WakeupHydrationRequest,
+    SteerMessages, WakeupHydrationRequest, user_message_cutoff_for_run,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use history::{
@@ -47,9 +47,11 @@ pub use queries::{
     PushMessage, PushNotificationRequest, PushNotifications, PushRun, QueuePlaceQuery,
     READ_BATCH_ROWS, RunActionTool, RunChildrenQuery, RunIdentity, RunListQuery, RunSnapshot,
     RunSnapshotBatch, RunStatusCounts, SubagentBatch, SubagentQuery, SubagentRun, TaskAssignment,
-    ThreadActivity, ThreadActivityRequest, ThreadSnapshot, history_list_limit,
-    truncate_preview_text,
+    ThreadActivity, ThreadActivityRequest, ThreadSnapshot, effective_read_batch_rows,
+    history_list_limit, truncate_preview_text,
 };
+#[cfg(any(test, feature = "test-support"))]
+pub use queries::{ReadBatchRowsGuard, set_read_batch_rows_for_test};
 
 #[derive(Clone, Debug)]
 pub enum ReadRequest {
@@ -192,6 +194,7 @@ pub enum ReadRequest {
     ActiveLaneRunCount {
         bot: Id,
         chat: Id,
+        thread: Option<Id>,
     },
     DeliveryContext(DeliveryContextQuery),
     QueuePlace(QueuePlaceQuery),

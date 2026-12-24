@@ -2159,11 +2159,17 @@ fn history_parts(
         view.bot == snapshot.bot && view.thread == thread && view.up_to_seq < snapshot.cutoff
     });
     let after = summary.map_or(Seq::ZERO, |view| view.up_to_seq);
+    let user_cutoff = snapshot.user_message_cutoff();
     let messages = snapshot
         .messages
         .iter()
         .filter(|message| {
             message.chat == snapshot.chat && message.seq > after && message.seq <= snapshot.cutoff
+        })
+        .filter(|message| {
+            user_cutoff.is_none_or(|limit| {
+                message.seq <= limit || !matches!(message.author, neha::record::Author::User(_))
+            })
         })
         .filter(|message| !snapshot.group || message.thread_id == thread)
         .filter(|message| neha_record::state::speaks_to_the_model(message))
@@ -2836,6 +2842,14 @@ pub fn compaction_span_from_snapshot(
             break;
         }
     }
+    // Never advance a compaction cursor past `user_message_cutoff`: a queued
+    // User Message excluded from this unattended Run could otherwise sit below
+    // `up_to_seq` and vanish permanently from its own attended Run.
+    if let Some(limit) = snapshot.user_message_cutoff() {
+        while cut > first && messages[cut - first - 1].seq > limit {
+            cut -= 1;
+        }
+    }
     // The span must cover at least one Chat Message: a cut on the summary
     // alone advances no boundary.
     if cut <= first {
@@ -3053,6 +3067,15 @@ pub fn append_interrupted_handoff(history: &mut [LoopMessage], handoff: Option<&
     let Some(handoff) = handoff else {
         return;
     };
+    if history.iter().any(|entry| {
+        entry.role == LoopRole::User
+            && entry
+                .content
+                .as_deref()
+                .is_some_and(|content| content.contains(INTERRUPTED_HANDOFF_PREFIX))
+    }) {
+        return;
+    }
     let Some(last_user) = history
         .iter_mut()
         .rev()
@@ -3061,13 +3084,193 @@ pub fn append_interrupted_handoff(history: &mut [LoopMessage], handoff: Option<&
         return;
     };
     let content = last_user.content.get_or_insert_default();
-    if content.contains(INTERRUPTED_HANDOFF_PREFIX) {
-        return;
-    }
     if !content.is_empty() {
         content.push_str("\n\n");
     }
     content.push_str(handoff);
+}
+
+const BACKGROUND_SESSIONS_PREFIX: &str =
+    "[Background processes & coding sessions in this conversation]";
+const MAX_BACKGROUND_SESSIONS_EXITED: usize = 4;
+const MAX_BACKGROUND_SESSIONS_CHARS: usize = 1_500;
+
+/// Builds a bounded, conversation-scoped pointer note of running and recent
+/// exited background processes (including coding-agent session anchors and
+/// working directories) so Runs stay oriented across turns and compactions.
+pub async fn load_background_sessions(
+    store: &dyn neha_record::store::RecordBackend,
+    state: neha_record::state::StateRef<'_>,
+    snapshot: &HistorySnapshot,
+) -> Option<String> {
+    let run = snapshot.run(snapshot.run)?;
+    if run.subagent.is_some() {
+        return None;
+    }
+    // Match `derived_owner_key()` verbatim: read `run.thread_id` from the
+    // snapshot's Run row rather than the anchor Message (which may have been
+    // removed after a ProcessEvent was queued).
+    let thread = run.thread_id.or_else(|| {
+        snapshot
+            .message(run.message)
+            .and_then(|message| message.thread_id)
+    });
+    // Fail closed in threaded containers so sibling Threads never share rows.
+    if snapshot.group && thread.is_none() {
+        return None;
+    }
+    let owner = crate::process_events::owner_key(snapshot.chat, thread, snapshot.acting);
+    let mut rows = store
+        .background_processes_for_owner(snapshot.bot, owner)
+        .await
+        .ok()?;
+    if rows.is_empty() {
+        return None;
+    }
+    // SQL returns rows in ascending `created_at` order; sort newest-first so
+    // the exited cap keeps the most recent sessions.
+    rows.sort_by(|left, right| {
+        right
+            .updated_at
+            .cmp(&left.updated_at)
+            .then_with(|| right.session_id.cmp(&left.session_id))
+    });
+    let (home_computer, computer_names) = state
+        .read()
+        .ok()
+        .map(|guard| {
+            let home = guard.bots.get(&snapshot.bot).map(|bot| bot.computer);
+            let names: HashMap<Id, String> = guard
+                .computers
+                .iter()
+                .map(|(id, computer)| (*id, computer.name.clone()))
+                .collect();
+            (home, names)
+        })
+        .unwrap_or_default();
+    format_background_sessions(&rows, home_computer, &computer_names)
+}
+
+/// Attaches the background-sessions note onto the trailing User turn when one
+/// already ends `history`, or pushes a new trailing User turn so an older
+/// mid-prefix User message is never mutated (preserving KV prefix caching).
+pub fn append_background_sessions(history: &mut Vec<LoopMessage>, note: Option<&str>) {
+    let Some(note) = note else {
+        return;
+    };
+    if history.last().is_some_and(|entry| {
+        entry.role == LoopRole::User
+            && entry
+                .content
+                .as_deref()
+                .is_some_and(|content| content.contains(BACKGROUND_SESSIONS_PREFIX))
+    }) {
+        return;
+    }
+    if let Some(last) = history
+        .last_mut()
+        .filter(|entry| entry.role == LoopRole::User)
+    {
+        let content = last.content.get_or_insert_default();
+        if !content.is_empty() {
+            content.push_str("\n\n");
+        }
+        content.push_str(note);
+    } else {
+        history.push(LoopMessage::user(note.to_owned()));
+    }
+}
+
+fn format_background_sessions(
+    rows: &[neha_record::store::background::BackgroundProcessRow],
+    home_computer: Option<Id>,
+    computer_names: &HashMap<Id, String>,
+) -> Option<String> {
+    use std::collections::HashSet;
+
+    use neha_record::store::background::BackgroundProcessStatus;
+
+    let mut selected = Vec::new();
+    let mut seen_agents: HashSet<(&str, &str)> = HashSet::new();
+    let mut exited_count = 0usize;
+
+    for row in rows {
+        if row.status == BackgroundProcessStatus::Running {
+            if let (Some(tool), Some(agent_session)) = (
+                row.agent_tool.as_deref().filter(|s| !s.is_empty()),
+                row.agent_session_id.as_deref().filter(|s| !s.is_empty()),
+            ) {
+                seen_agents.insert((tool, agent_session));
+            }
+            selected.push(row);
+        }
+    }
+    for row in rows {
+        if row.status != BackgroundProcessStatus::Exited {
+            continue;
+        }
+        if exited_count >= MAX_BACKGROUND_SESSIONS_EXITED {
+            break;
+        }
+        if let (Some(tool), Some(agent_session)) = (
+            row.agent_tool.as_deref().filter(|s| !s.is_empty()),
+            row.agent_session_id.as_deref().filter(|s| !s.is_empty()),
+        ) && !seen_agents.insert((tool, agent_session))
+        {
+            continue;
+        }
+        selected.push(row);
+        exited_count += 1;
+    }
+    if selected.is_empty() {
+        return None;
+    }
+
+    let mut out = String::from(BACKGROUND_SESSIONS_PREFIX);
+    for row in selected {
+        let mut line = String::from("\n- ");
+        match row.status {
+            BackgroundProcessStatus::Running => line.push_str("running"),
+            BackgroundProcessStatus::Exited => match row.exit_code {
+                Some(code) => line.push_str(&format!("exited({code})")),
+                None => line.push_str("exited"),
+            },
+        }
+        line.push_str(" | session: ");
+        line.push_str(&trim_inline(&row.session_id, 64));
+        if home_computer != Some(row.computer_id) {
+            let name = computer_names
+                .get(&row.computer_id)
+                .map_or_else(|| row.computer_id.to_string(), |n| trim_inline(n, 48));
+            line.push_str(" | computer: ");
+            line.push_str(&name);
+        }
+        if !row.label.trim().is_empty() {
+            line.push_str(" | label: ");
+            line.push_str(&trim_inline(&row.label, 64));
+        }
+        if let Some(tool) = row.agent_tool.as_deref().filter(|s| !s.trim().is_empty()) {
+            line.push_str(" | agent: ");
+            line.push_str(&trim_inline(tool, 32));
+        }
+        if let Some(agent_session) = row
+            .agent_session_id
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+        {
+            line.push_str(" | agent_session: ");
+            line.push_str(&trim_inline(agent_session, 80));
+        }
+        if !row.cwd.trim().is_empty() {
+            line.push_str(" | cwd: ");
+            line.push_str(&trim_inline(&row.cwd, 120));
+        }
+        if out.len() + line.len() > MAX_BACKGROUND_SESSIONS_CHARS {
+            break;
+        }
+        out.push_str(&line);
+    }
+    (out.len() > BACKGROUND_SESSIONS_PREFIX.len()).then_some(out)
 }
 
 fn delivered_by_run(snapshot: &HistorySnapshot, run_id: Id) -> Vec<String> {
@@ -5987,6 +6190,7 @@ mod tests {
             let run = fixture.state.runs.get_mut(&fixture.run).unwrap();
             run.origin = neha::record::RunOrigin::ProcessEvent;
             run.message = anchor;
+            run.seq = Seq::from_i64(20).unwrap();
             run.input = Some("[background process s1]\nIt exited.".to_owned());
         }
         let request = HistoryRequest {
@@ -9335,5 +9539,229 @@ mod tests {
         assert!(!subagent.contains("Accuracy & boundaries:"));
         assert!(!subagent.contains(CHANNEL_PLAIN_TEXT_PROMPT));
         assert!(!subagent.contains("Tool priority:"));
+    }
+
+    #[test]
+    fn background_sessions_format_sorts_deduplicates_and_appends_without_mutating_prefix() {
+        use neha_record::store::background::{BackgroundProcessRow, BackgroundProcessStatus};
+
+        let home = Id::new();
+        let granted = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let acting = Id::new();
+        let mk_row = |session_id: &str,
+                      computer_id: Id,
+                      status: BackgroundProcessStatus,
+                      updated_at: i64,
+                      agent_tool: Option<&str>,
+                      agent_session_id: Option<&str>,
+                      cwd: &str| BackgroundProcessRow {
+            computer_id,
+            session_id: session_id.to_owned(),
+            bot_id: bot,
+            chat_id: chat,
+            thread_id: None,
+            origin_message_id: Id::new(),
+            acting_user_id: acting,
+            owner_key: "k".to_owned(),
+            label: format!("job {session_id}"),
+            command_summary: "agy".to_owned(),
+            cwd: cwd.to_owned(),
+            pty: false,
+            notify_on_exit: true,
+            watch_id: None,
+            watch_idle_secs: None,
+            watch_max_secs: None,
+            consecutive_auto_wakes: 0,
+            status,
+            exit_code: (status == BackgroundProcessStatus::Exited).then_some(0),
+            created_at: updated_at,
+            updated_at,
+            exited_at: (status == BackgroundProcessStatus::Exited).then_some(updated_at),
+            expires_at: None,
+            agent_tool: agent_tool.map(str::to_owned),
+            agent_session_id: agent_session_id.map(str::to_owned),
+            conversation_snapshot: None,
+        };
+
+        let mut rows = vec![
+            mk_row(
+                "proc-old-agy",
+                granted,
+                BackgroundProcessStatus::Exited,
+                100,
+                Some("agy"),
+                Some("conv-1"),
+                "/data/repos/neha",
+            ),
+            mk_row(
+                "proc-new-agy",
+                granted,
+                BackgroundProcessStatus::Exited,
+                300,
+                Some("agy"),
+                Some("conv-1"),
+                "/data/repos/neha",
+            ),
+            mk_row(
+                "proc-dsh",
+                home,
+                BackgroundProcessStatus::Exited,
+                200,
+                Some("dsh"),
+                Some("sess-dsh"),
+                "/data/repos/neha",
+            ),
+            mk_row(
+                "proc-live",
+                granted,
+                BackgroundProcessStatus::Running,
+                250,
+                Some("agy"),
+                Some("conv-live"),
+                "/data/repos/neha",
+            ),
+            mk_row(
+                "proc-superseded-live",
+                granted,
+                BackgroundProcessStatus::Exited,
+                240,
+                Some("agy"),
+                Some("conv-live"),
+                "/data/repos/neha",
+            ),
+        ];
+        rows.sort_by(|a, b| {
+            b.updated_at
+                .cmp(&a.updated_at)
+                .then_with(|| b.session_id.cmp(&a.session_id))
+        });
+        let names = HashMap::from([(granted, "pluto".to_owned())]);
+        let note = format_background_sessions(&rows, Some(home), &names).expect("note");
+
+        // Running row comes first, non-Home computer name included, duplicate exited
+        // (agy, conv-1) keeps only the newest row (`proc-new-agy`), superseded exited
+        // row for running `conv-live` is omitted, and `proc-dsh` survives.
+        assert!(note.contains("running | session: proc-live | computer: pluto"));
+        assert!(note.contains("agent: agy | agent_session: conv-live"));
+        assert!(!note.contains("proc-superseded-live"));
+        assert!(note.contains("exited(0) | session: proc-new-agy | computer: pluto"));
+        assert!(!note.contains("proc-old-agy"));
+        assert!(note.contains("exited(0) | session: proc-dsh | label: job proc-dsh | agent: dsh"));
+        assert!(note.len() <= MAX_BACKGROUND_SESSIONS_CHARS);
+
+        // Appending background_sessions before interrupted_handoff on an Assistant-ending
+        // history pushes one trailing User turn and never duplicates interrupted_handoff.
+        let mut assistant_tail = vec![
+            LoopMessage::user("older".to_owned()),
+            LoopMessage::assistant("reply".to_owned()),
+        ];
+        let handoff = format!("{INTERRUPTED_HANDOFF_PREFIX}\n- Status: failed");
+        append_background_sessions(&mut assistant_tail, Some(&note));
+        append_interrupted_handoff(&mut assistant_tail, Some(&handoff));
+        append_background_sessions(&mut assistant_tail, Some(&note));
+        append_interrupted_handoff(&mut assistant_tail, Some(&handoff));
+        assert_eq!(assistant_tail.len(), 3);
+        assert_eq!(assistant_tail[0].content.as_deref(), Some("older"));
+        assert_eq!(assistant_tail[2].role, LoopRole::User);
+        let tail_text = assistant_tail[2].content.as_deref().unwrap();
+        assert_eq!(tail_text.matches(BACKGROUND_SESSIONS_PREFIX).count(), 1);
+        assert_eq!(tail_text.matches(INTERRUPTED_HANDOFF_PREFIX).count(), 1);
+    }
+
+    #[test]
+    fn unattended_run_excludes_later_queued_user_messages_and_caps_compaction_cursor() {
+        let mut base = fixture(false, false);
+        let m_old = Id::new();
+        let m_user_later = Id::new();
+        let m_bot_later = Id::new();
+        let r_proc = Id::new();
+
+        // Older User message at seq 90 (anchor).
+        apply(
+            &mut base.state,
+            EventKind::MessageAdded,
+            Author::User(base.owner),
+            None,
+            json!({
+                "message": m_old,
+                "chat": base.chat,
+                "text": "earlier context ".repeat(40),
+            }),
+            90,
+        );
+        // ProcessEvent Run queued at seq 100, started later at seq 103.
+        let mut proc_run = base.state.runs.get(&base.run).unwrap().clone();
+        proc_run.id = r_proc;
+        proc_run.origin = RunOrigin::ProcessEvent;
+        proc_run.message = m_old;
+        proc_run.seq = Seq::from_i64(100).unwrap();
+        proc_run.started = Some(Seq::from_i64(103).unwrap());
+        base.state.runs.insert(r_proc, proc_run);
+
+        // Newer User message queued after R_proc at seq 101.
+        apply(
+            &mut base.state,
+            EventKind::MessageAdded,
+            Author::User(base.owner),
+            None,
+            json!({
+                "message": m_user_later,
+                "chat": base.chat,
+                "text": "new user request queued after process event",
+            }),
+            101,
+        );
+        // Bot reply from an earlier Run committed at seq 102 before R_proc started.
+        apply(
+            &mut base.state,
+            EventKind::MessageAdded,
+            Author::Bot(base.bot),
+            None,
+            json!({
+                "message": m_bot_later,
+                "chat": base.chat,
+                "text": "prior bot reply ".repeat(40),
+                "run": base.run,
+            }),
+            102,
+        );
+
+        let request = HistoryRequest {
+            run: r_proc,
+            chat: base.chat,
+            thread: None,
+            group: false,
+            bot: base.bot,
+            acting: base.owner,
+            after: Seq::ZERO,
+            cutoff: Seq::from_i64(103).unwrap(),
+            run_seq: Seq::from_i64(100).unwrap(),
+            subagent: None,
+            message_ids: Vec::new(),
+            run_ids: Vec::new(),
+            include_subagent_catalog: false,
+        };
+        let snapshot = HistorySnapshot::from_state(request, &base.state);
+        let (_, visible) = history_parts(&snapshot, None);
+        let visible_ids: Vec<Id> = visible.iter().map(|m| m.id).collect();
+        assert!(visible_ids.contains(&m_old));
+        assert!(visible_ids.contains(&m_bot_later));
+        assert!(
+            !visible_ids.contains(&m_user_later),
+            "ProcessEvent Run must not hijack User Message queued after run.seq"
+        );
+
+        // Even with retain_tokens = 1 (which would otherwise compact through m_bot_later at 102),
+        // compaction must cap up_to_seq <= 100 so m_user_later (seq 101) is never erased.
+        let span = compaction_span_from_snapshot(&snapshot, base.state.hot(), Some(m_old), true, 1)
+            .expect("compaction span up to m_old");
+        assert!(
+            span.up_to_seq <= Seq::from_i64(100).unwrap(),
+            "compaction cursor {} must not pass excluded User Message at seq 101",
+            span.up_to_seq
+        );
+        assert_eq!(span.up_to_seq, Seq::from_i64(90).unwrap());
     }
 }

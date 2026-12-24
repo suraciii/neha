@@ -1084,25 +1084,44 @@ test("a stalled download is a transport failure that moves to the other source",
   const home = path.join(base, "home");
   const runtimeRoot = path.join(base, "runtime");
   const fixture = await writeFixture(base);
-  const pathname = `/${fixture.artifact.archive}`;
+  const officialUrl = `https://official.invalid/${fixture.artifact.archive}`;
+  const mirrorUrl = `https://mirror.invalid/${fixture.artifact.archive}`;
   const logs = [];
-  const stalled = await stalledServer(t, fixture.archive);
-  const mirror = await bytesServer(t, fixture.archive);
+  const fetched = [];
+  // Stream a partial official body that stalls until the real `stallTimeoutMs`
+  // watchdog aborts `pipeline` (cleaning up the partial tarball), then serve
+  // the mirror in-memory so the healthy retry never races loopback I/O.
   assert.deepEqual(
     await ensureOfficeEngine({
       ...baseOptions(fixture, runtimeRoot, home),
-      url: stalled.url(pathname),
-      mirror: mirror.url(pathname),
-      // Generous enough that the healthy loopback fallback never hits the
-      // stall watchdog under parallel test load while still tripping quickly
-      // on the permanently stalled primary source.
-      stallTimeoutMs: 500,
+      allowInsecureHttp: false,
+      url: officialUrl,
+      mirror: mirrorUrl,
+      stallTimeoutMs: 150,
+      fetch: async (url, init) => {
+        fetched.push(url);
+        if (url === officialUrl) {
+          return new Response(
+            new ReadableStream({
+              start(controller) {
+                controller.enqueue(fixture.archive.subarray(0, 64));
+                init?.signal?.addEventListener(
+                  "abort",
+                  () => controller.error(init.signal.reason),
+                  { once: true },
+                );
+              },
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(fixture.archive, { status: 200 });
+      },
       log: (...args) => logs.push(args.join(" ")),
     }),
     { changed: true },
   );
-  assert.deepEqual(stalled.requests, [pathname]);
-  assert.deepEqual(mirror.requests, [pathname]);
+  assert.deepEqual(fetched, [officialUrl, mirrorUrl]);
   assert.match(
     logs.at(-1),
     /the official download failed \(timed out\); retrying with the mirror source/,

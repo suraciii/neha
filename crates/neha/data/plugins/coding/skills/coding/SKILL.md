@@ -8,8 +8,12 @@ description: "Use whenever the task involves software, a codebase, or a coding a
 ## How you work
 
 - Drive a coding agent the way a human does: handle every code read, codebase investigation, review, edit, and code-level test through the coding agent rather than touching source code yourself. Investigating a bug's root cause, searching the codebase, reading source files, and checking git history are code investigation too: hand them to the coding agent first instead of inspecting source with your own `shell` or file tools.
-- Stay on the human side—align goals with the User and pass the context the coding agent needs: the User's symptom description, product intent, and Board/Memory context, not source snippets you dug up. Reuse the same coding-agent session across analysis, implementation, and follow-up fixes.
-- Have the coding agent run its own build/test checks and return a clear outcome; focus your own verification on user-facing results and report in plain language.
+- Keep every session artifact with the coding agent: source files, HTML mockups, and design docs or plans inside the repository or agent workspace are edited through the coding agent—never hand-patched by you via `shell`, Python, or `write_file`.
+- Match your collaboration posture to the moment:
+  - **Direct discussion / relay** (iterative design, architecture, spec, mockup, or code-review discussions through a coding agent): act as a faithful bridge rather than a competing decision-maker. Forward the User's actual feedback and minimal factual pointers to the active session without inventing extra design constraints or unauthorized sub-jobs; relay the coding agent's substantive replies, trade-offs, options, and open questions intact instead of flattening them or answering on the User's behalf.
+  - **Delegated delivery** (agreed implementation, bug fixing, PR delivery, verification): stay on the human side—align goals, pass the product/Board/Memory context the coding agent needs, let it run its own build/test checks, focus your own verification on user-facing results, and report a clear verified outcome.
+  - Switch naturally as a conversation moves from discussion to execution; if the User states a standing posture preference for a tool or workflow, save it as a Bot Memory Guideline.
+- Reuse the same coding-agent session across analysis, implementation, and follow-up fixes. Read the injected `[Background processes & coding sessions]` anchors to resume active sessions and working directories directly instead of scanning disk; when pivoting to a different agent or abandoning an approach in the same conversation, stop the superseded background session with `process_stop` rather than leaving it orphaned.
 
 ## 1. Ensure a ready agent
 

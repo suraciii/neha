@@ -76,6 +76,103 @@ pub(crate) const HOST_SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS host_mcp_oauth_clients (id TEXT PRIMARY KEY, url TEXT NOT NULL UNIQUE, label TEXT, client_id TEXT NOT NULL, sealed_client_secret BYTEA, auth_method TEXT NOT NULL, scopes TEXT, send_resource BIGINT NOT NULL DEFAULT 1, created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL)",
 ];
 
+/// Sorted, deduplicated Host table and index names derived from [`HOST_SCHEMA`].
+static HOST_SCHEMA_OBJECTS: LazyLock<(Vec<String>, Vec<String>)> = LazyLock::new(|| {
+    let mut tables = std::collections::BTreeSet::new();
+    let mut indexes = std::collections::BTreeSet::new();
+    for statement in HOST_SCHEMA {
+        let trimmed = statement.trim();
+        if let Some(rest) = trimmed.strip_prefix("CREATE TABLE IF NOT EXISTS ") {
+            if let Some(name) = rest.split(|c: char| c.is_whitespace() || c == '(').next() {
+                tables.insert(name.to_owned());
+            }
+        } else if let Some(rest) = trimmed
+            .strip_prefix("CREATE INDEX IF NOT EXISTS ")
+            .or_else(|| trimmed.strip_prefix("CREATE UNIQUE INDEX IF NOT EXISTS "))
+            && let Some(name) = rest.split_whitespace().next()
+        {
+            indexes.insert(name.to_owned());
+        }
+    }
+    (tables.into_iter().collect(), indexes.into_iter().collect())
+});
+
+/// Read-only verification that an already-at-`HOST_SCHEMA_VERSION` Host schema
+/// has every baseline table, valid index, non-null `min_reader_version`, v15..v19
+/// schema contract, and Gateway `host_spaces` grant already converged.
+///
+/// Any discrepancy returns `Ok(false)` so `initialize_connection_with_role`
+/// falls through to full convergence and self-heals the schema.
+async fn current_host_schema_converged_in_tx(
+    connection: &mut PgConnection,
+) -> Result<bool, SchemaError> {
+    let (host_tables, host_indexes) = &*HOST_SCHEMA_OBJECTS;
+    let table_refs: Vec<&str> = host_tables.iter().map(String::as_str).collect();
+    if space_schema::existing_tables(connection, &table_refs)
+        .await?
+        .len()
+        != host_tables.len()
+    {
+        return Ok(false);
+    }
+    if !space_schema::column_exists(connection, "host_schema", "min_reader_version").await? {
+        return Ok(false);
+    }
+    let has_min_reader: Option<bool> =
+        sqlx::query_scalar("SELECT min_reader_version IS NOT NULL FROM host_schema LIMIT 1")
+            .fetch_optional(&mut *connection)
+            .await
+            .map_err(schema_database)?;
+    if has_min_reader != Some(true) {
+        return Ok(false);
+    }
+    let valid_indexes: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) \
+         FROM pg_catalog.pg_index i \
+         JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid \
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = current_schema() \
+           AND c.relname = ANY($1) \
+           AND i.indisvalid",
+    )
+    .bind(host_indexes.as_slice())
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(schema_database)?;
+    if valid_indexes != host_indexes.len() as i64 {
+        return Ok(false);
+    }
+    if !host_v15_schema_present(connection).await?
+        || !host_v16_schema_present(connection).await?
+        || !host_v17_schema_present(connection).await?
+        || !host_v18_schema_present(connection).await?
+        || !host_v19_schema_present(connection).await?
+    {
+        return Ok(false);
+    }
+    if let Some(gw) = space_schema::configured_gateway_role_if_exists(connection).await? {
+        let gw_host_ok: bool = sqlx::query_scalar(
+            "SELECT EXISTS ( \
+               SELECT 1 \
+               FROM pg_catalog.pg_class c \
+               JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+               WHERE n.nspname = current_schema() \
+                 AND c.relname = 'host_spaces' \
+                 AND c.relkind IN ('r', 'p') \
+                 AND pg_catalog.has_table_privilege($1, c.oid, 'SELECT') \
+             )",
+        )
+        .bind(&gw)
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(schema_database)?;
+        if !gw_host_ok {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 static FRESH_HOST_BASELINE_SQL: LazyLock<String> = LazyLock::new(|| {
     let mut sql = String::with_capacity(12 * 1024);
     let mut push = |statement: &str| {
@@ -593,6 +690,13 @@ pub(crate) async fn initialize_connection_with_role(
                 return Ok(());
             }
             space_schema::verify_space_baseline_objects_in_tx(&mut transaction, space).await?;
+            if space_schema::current_space_schema_converged_in_tx(&mut transaction, runtime_role)
+                .await?
+                && current_host_schema_converged_in_tx(&mut transaction).await?
+            {
+                transaction.commit().await.map_err(schema_database)?;
+                return Ok(());
+            }
         }
         (None, None) => {}
         _ => {
@@ -1030,6 +1134,122 @@ mod tests {
         assert_eq!(
             fresh_snap, after_reinit,
             "re-running initialize on a fresh baseline must be idempotent"
+        );
+        // Confirm the read-only fast path accepts the healthy converged baseline
+        // and falls through to self-heal whenever a Space or Host object or
+        // runtime-role ACL is damaged at the current version.
+        {
+            let mut conn = fresh_admin.acquire().await.unwrap();
+            assert!(
+                super::space_schema::current_space_schema_converged_in_tx(&mut conn, None)
+                    .await
+                    .unwrap()
+                    && super::current_host_schema_converged_in_tx(&mut conn)
+                        .await
+                        .unwrap(),
+                "a freshly initialized baseline must satisfy the read-only fast path"
+            );
+            let role = Some("neha_runtime");
+            super::initialize_connection_with_role(&mut conn, role)
+                .await
+                .unwrap();
+            assert!(
+                super::space_schema::current_space_schema_converged_in_tx(&mut conn, role)
+                    .await
+                    .unwrap()
+                    && super::current_host_schema_converged_in_tx(&mut conn)
+                        .await
+                        .unwrap(),
+                "a baseline initialized with runtime_role must satisfy the read-only fast path"
+            );
+            let mutated_guard = format!(
+                "CREATE OR REPLACE FUNCTION neha_purge_space_events(target_space UUID) \
+                 RETURNS BIGINT LANGUAGE plpgsql SECURITY DEFINER \
+                 SET search_path = \"{fresh_schema}\", pg_catalog, pg_temp \
+                 AS $neha$ BEGIN RETURN 0; END $neha$;\n\
+                 REVOKE ALL ON FUNCTION neha_purge_space_events(UUID) FROM PUBLIC;\n\
+                 GRANT EXECUTE ON FUNCTION neha_purge_space_events(UUID) TO neha_runtime;"
+            );
+            let mutated_cross_fn = format!(
+                "CREATE OR REPLACE FUNCTION neha_pending_worker_cleanups() \
+                 RETURNS TABLE(space_id UUID, epoch BIGINT, keep_data BOOLEAN, current_epoch BIGINT) \
+                 LANGUAGE sql STABLE SECURITY DEFINER \
+                 SET search_path = \"{fresh_schema}\", pg_catalog, pg_temp \
+                 SET neha.cross_space_scan = '1' \
+                 AS $neha$ SELECT wc.space_id, wc.epoch, wc.keep_data, 0::BIGINT FROM space_worker_cleanups wc $neha$;\n\
+                 REVOKE ALL ON FUNCTION neha_pending_worker_cleanups() FROM PUBLIC;\n\
+                 GRANT EXECUTE ON FUNCTION neha_pending_worker_cleanups() TO neha_runtime;"
+            );
+            for (label, damage) in [
+                ("dropped Host index", "DROP INDEX host_spaces_custom_host"),
+                (
+                    "dropped Space concurrent index",
+                    "DROP INDEX runs_started_at",
+                ),
+                (
+                    "dropped Space v71 column",
+                    "ALTER TABLE background_processes DROP COLUMN conversation_snapshot",
+                ),
+                (
+                    "dropped event-delete guard",
+                    "DROP FUNCTION neha_purge_space_events(UUID)",
+                ),
+                (
+                    "unlocked event-delete guard search_path",
+                    "ALTER FUNCTION neha_purge_space_events(UUID) RESET search_path",
+                ),
+                ("mutated event-delete guard body", mutated_guard.as_str()),
+                (
+                    "mutated neha_current_space_id body",
+                    "CREATE OR REPLACE FUNCTION neha_current_space_id() RETURNS UUID \
+                     LANGUAGE sql STABLE AS $$ SELECT NULL::UUID $$",
+                ),
+                (
+                    "mutated cross-Space function body",
+                    mutated_cross_fn.as_str(),
+                ),
+                (
+                    "dropped RLS policy",
+                    "DROP POLICY neha_space_isolation ON events",
+                ),
+                (
+                    "re-granted DELETE on finalized events",
+                    "GRANT DELETE ON events TO neha_runtime",
+                ),
+            ] {
+                sqlx::raw_sql(sqlx::AssertSqlSafe(damage))
+                    .execute(&mut *conn)
+                    .await
+                    .unwrap();
+                let converged =
+                    super::space_schema::current_space_schema_converged_in_tx(&mut conn, role)
+                        .await
+                        .unwrap()
+                        && super::current_host_schema_converged_in_tx(&mut conn)
+                            .await
+                            .unwrap();
+                assert!(
+                    !converged,
+                    "read-only fast path must detect {label} and fall through to convergence"
+                );
+                super::initialize_connection_with_role(&mut conn, role)
+                    .await
+                    .unwrap();
+                assert!(
+                    super::space_schema::current_space_schema_converged_in_tx(&mut conn, role)
+                        .await
+                        .unwrap()
+                        && super::current_host_schema_converged_in_tx(&mut conn)
+                            .await
+                            .unwrap(),
+                    "initialize must self-heal {label}"
+                );
+            }
+        }
+        assert_eq!(
+            fresh_snap,
+            snapshot_catalog(&fresh_admin, &fresh_schema).await,
+            "self-healed baseline must match full convergence bit-for-bit"
         );
         verify_schema_versions(&runtime).await.unwrap();
 

@@ -727,15 +727,29 @@ test("Quit cleanup cancels a crash restart that has not fired yet", async (t) =>
   vm.runInContext("startSavedComputerControllers()", main.context);
   await until(() => spawned.calls.length === 1, "the paired remote Space started");
 
-  spawned.children[0].emit("close", 1, null);
-  await until(
-    () => controllerState(main, ACME, "restartTimer") !== undefined,
-    "the crashed daemon queued a restart",
-  );
-  await vm.runInContext("stopAllLocalComputers({ force: true })", main.context);
-  await new Promise((resolve) => setTimeout(resolve, 100));
-  assert.equal(spawned.calls.length, 1, "Quit cleanup leaves no pending restart behind");
-  assert.equal(controllerState(main, ACME, "restartTimer"), undefined);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    spawned.children[0].emit("close", 1, null);
+    for (
+      let attempt = 0;
+      attempt < 50 && controllerState(main, ACME, "restartTimer") === undefined;
+      attempt += 1
+    ) {
+      await flush();
+    }
+    assert.notEqual(
+      controllerState(main, ACME, "restartTimer"),
+      undefined,
+      "the crashed daemon queued a restart",
+    );
+    await vm.runInContext("stopAllLocalComputers({ force: true })", main.context);
+    t.mock.timers.tick(1_000);
+    await flush();
+    assert.equal(spawned.calls.length, 1, "Quit cleanup leaves no pending restart behind");
+    assert.equal(controllerState(main, ACME, "restartTimer"), undefined);
+  } finally {
+    t.mock.timers.reset();
+  }
 });
 
 test("the native consent dialog gates pairing and no renderer URL is accepted", async (t) => {

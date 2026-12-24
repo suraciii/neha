@@ -5540,14 +5540,18 @@ mod background_channel_tests {
             stop,
         );
         // A watch fires while the process keeps running, then the process
-        // exits; both events must survive the broken channel.
+        // exits; both events must survive the broken channel. Gate the exit
+        // behind a marker file created only after the forwarder exits on the
+        // fired watch, so the exit can never overtake the watch under load.
+        let gate = workspace.path().join("exit-now");
+        let command = format!("while [ ! -f '{}' ]; do sleep 0.01; done", gate.display());
         let started = processes
             .start_now(
                 &runtime,
                 crate::local::ProcessStartRequest {
                     bot: &bot,
                     run: "run-1",
-                    command: "sleep 0.4",
+                    command: &command,
                     cwd: None,
                     pty: false,
                     wait: Duration::ZERO,
@@ -5571,7 +5575,8 @@ mod background_channel_tests {
             .await
             .expect("the forwarder gives up on the broken queue")
             .expect("the forwarder task ends");
-        // The process exits after the channel is gone: that event waits too.
+        // Now release the process so it exits while offline: that event waits too.
+        std::fs::write(&gate, b"go").expect("the exit gate file");
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
         while !processes
             .background_sessions()

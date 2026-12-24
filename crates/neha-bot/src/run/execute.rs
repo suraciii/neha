@@ -352,7 +352,7 @@ pub async fn finish_recovered_final(
         return Ok(Finished::Cancelled);
     };
     if current.status != RunStatus::Running {
-        runs.clear_active_run(run.bot, run.chat, run.id, run.subagent);
+        runs.clear_active_run(run.bot, run.chat, run.thread_id, run.id, run.subagent);
         return Ok(Finished::Cancelled);
     }
     if succeeded {
@@ -418,7 +418,7 @@ pub async fn finish_recovered_final(
         .append(request)
         .await
         .map_err(BotError::from_store_error)?;
-    runs.clear_active_run(run.bot, run.chat, run.id, run.subagent);
+    runs.clear_active_run(run.bot, run.chat, run.thread_id, run.id, run.subagent);
     Ok(Finished::Completed(Vec::new()))
 }
 
@@ -501,6 +501,7 @@ pub async fn finish_completion(
             runs.clear_active_run(
                 pending.bot.id,
                 pending.chat.id(),
+                pending.thread_id,
                 pending.run,
                 pending.subagent,
             );
@@ -510,6 +511,7 @@ pub async fn finish_completion(
             runs.clear_active_run(
                 pending.bot.id,
                 pending.chat.id(),
+                pending.thread_id,
                 pending.run,
                 pending.subagent,
             );
@@ -519,6 +521,7 @@ pub async fn finish_completion(
             runs.clear_active_run(
                 pending.bot.id,
                 pending.chat.id(),
+                pending.thread_id,
                 pending.run,
                 pending.subagent,
             );
@@ -528,6 +531,7 @@ pub async fn finish_completion(
             runs.clear_active_run(
                 pending.bot.id,
                 pending.chat.id(),
+                pending.thread_id,
                 pending.run,
                 pending.subagent,
             );
@@ -541,6 +545,7 @@ pub async fn finish_completion(
         runs.clear_active_run(
             pending.bot.id,
             pending.chat.id(),
+            pending.thread_id,
             pending.run,
             pending.subagent,
         );
@@ -599,6 +604,7 @@ pub async fn finish_completion(
     runs.clear_active_run(
         pending.bot.id,
         pending.chat.id(),
+        pending.thread_id,
         pending.run,
         pending.subagent,
     );
@@ -1899,7 +1905,13 @@ pub async fn execute_run<R: RunActionRuntime>(
                 // already recorded this Run's end and every unfinished Action;
                 // drop the loop as it stands instead of waiting for a timeout.
                 _ = cancel.cancelled() => {
-                    runs.clear_active_run(pending.bot.id, pending.chat.id(), pending.run, pending.subagent);
+                    runs.clear_active_run(
+                        pending.bot.id,
+                        pending.chat.id(),
+                        pending.thread_id,
+                        pending.run,
+                        pending.subagent,
+                    );
                     return Ok(Finished::Cancelled);
                 }
             }
@@ -1911,6 +1923,7 @@ pub async fn execute_run<R: RunActionRuntime>(
                 runs.clear_active_run(
                     pending.bot.id,
                     pending.chat.id(),
+                    pending.thread_id,
                     pending.run,
                     pending.subagent,
                 );
@@ -1922,6 +1935,7 @@ pub async fn execute_run<R: RunActionRuntime>(
                 runs.clear_active_run(
                     pending.bot.id,
                     pending.chat.id(),
+                    pending.thread_id,
                     pending.run,
                     pending.subagent,
                 );
@@ -1934,6 +1948,7 @@ pub async fn execute_run<R: RunActionRuntime>(
                 runs.clear_active_run(
                     pending.bot.id,
                     pending.chat.id(),
+                    pending.thread_id,
                     pending.run,
                     pending.subagent,
                 );
@@ -1952,6 +1967,7 @@ pub async fn execute_run<R: RunActionRuntime>(
                 runs.clear_active_run(
                     pending.bot.id,
                     pending.chat.id(),
+                    pending.thread_id,
                     pending.run,
                     pending.subagent,
                 );
@@ -1976,6 +1992,7 @@ pub async fn execute_run<R: RunActionRuntime>(
                 runs.clear_active_run(
                     pending.bot.id,
                     pending.chat.id(),
+                    pending.thread_id,
                     pending.run,
                     pending.subagent,
                 );
@@ -1988,6 +2005,7 @@ pub async fn execute_run<R: RunActionRuntime>(
                 runs.clear_active_run(
                     pending.bot.id,
                     pending.chat.id(),
+                    pending.thread_id,
                     pending.run,
                     pending.subagent,
                 );
@@ -2537,6 +2555,7 @@ mod tests {
             locale: None,
             run: run.id,
             chat: ConversationView::Chat(chat),
+            thread_id: run.thread_id,
             bot: bot.clone(),
             computer,
             acting: bot.owner,

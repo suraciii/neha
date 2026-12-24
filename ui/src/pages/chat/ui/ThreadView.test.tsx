@@ -9,6 +9,7 @@ import type {
   Group,
   Message,
   QuestionView,
+  RunActivity,
   TaskView,
   ThreadSummary,
   VaultRequest,
@@ -80,6 +81,8 @@ function inPanel<T extends Element>(selector: string): T {
 function threadView(
   options: {
     account?: Account;
+    group?: Group;
+    activities?: RunActivity[];
     groupApprovals?: Parameters<typeof ThreadView>[0]["groupApprovals"];
     background?: typeof background;
     credentials?: VaultRequest[];
@@ -154,10 +157,10 @@ function threadView(
     pageEvents: 0,
     bot: null,
     chat: null,
-    group,
+    group: options.group ?? group,
     bots: [bot],
     groupApprovals: options.groupApprovals ?? [],
-    activities: [],
+    activities: options.activities ?? [],
     groupWaitingOn: null,
     computer: null,
     localComputerId: null,
@@ -935,5 +938,127 @@ describe("ThreadView message bubble menu", () => {
     const articleEvent = rightClick(article);
     expect(articleEvent.defaultPrevented).toBe(false);
     expect(document.querySelector("[data-message-menu]")).toBeNull();
+  });
+});
+
+describe("ThreadView active Run attribution via GroupRunSummary.thread_id", () => {
+  it("shows Approvals, Credentials, and Activities for active Runs matching this Thread without leaking sibling Threads", async () => {
+    const groupWithActiveRuns: Group = {
+      ...group,
+      status: "working",
+      active_runs: [
+        { run: "wake-t1", bot: "b1", thread_id: "t1", status: "running" },
+        { run: "wake-t2", bot: "b1", thread_id: "t2", status: "running" },
+      ],
+    };
+    const view = threadView({
+      group: groupWithActiveRuns,
+      background: [],
+      groupApprovals: [
+        {
+          approval: "ap-t1",
+          run: "wake-t1",
+          chat: "g1",
+          bot: "b1",
+          acting: "u1",
+          action: "act-t1",
+          step: 1,
+          tool: "shell",
+          summary: "shell: cargo test thread-1",
+          reason: "rule",
+        },
+        {
+          approval: "ap-t2",
+          run: "wake-t2",
+          chat: "g1",
+          bot: "b1",
+          acting: "u1",
+          action: "act-t2",
+          step: 1,
+          tool: "shell",
+          summary: "shell: cargo check thread-2",
+          reason: "rule",
+        },
+      ],
+      credentials: [
+        {
+          request: "cred-t1",
+          run: "wake-t1",
+          chat: "g1",
+          bot: "b1",
+          kind: "secret",
+          name: "thread-one-token",
+          label: "Thread One Token",
+          purpose: "Needed for Thread 1",
+          saved: false,
+          declined: false,
+        },
+        {
+          request: "cred-t2",
+          run: "wake-t2",
+          chat: "g1",
+          bot: "b1",
+          kind: "secret",
+          name: "thread-two-token",
+          label: "Thread Two Token",
+          purpose: "Needed for Thread 2",
+          saved: false,
+          declined: false,
+        },
+      ],
+      activities: [
+        {
+          run: "wake-t1",
+          bot: "b1",
+          step: 3,
+          actions: [
+            {
+              action: "a1",
+              step: 3,
+              tool: "shell",
+              server: null,
+              computer: null,
+              status: "running",
+              error: null,
+              image: null,
+              summary: "Inspecting Thread 1 logs",
+            } as RunActivity["actions"][number],
+          ],
+          plan: [],
+          files: [],
+          error: null,
+          usage: null,
+        },
+        {
+          run: "wake-t2",
+          bot: "b1",
+          step: 9,
+          actions: [
+            {
+              action: "a2",
+              step: 9,
+              tool: "shell",
+              server: null,
+              computer: null,
+              status: "running",
+              error: null,
+              image: null,
+              summary: "Inspecting Thread 2 logs",
+            } as RunActivity["actions"][number],
+          ],
+          plan: [],
+          files: [],
+          error: null,
+          usage: null,
+        },
+      ],
+    });
+
+    await waitFor(() => expect(view.container.textContent).toContain("Step 3"));
+    expect(view.container.textContent).toContain("cargo test thread-1");
+    expect(view.container.textContent).toContain("Thread One Token");
+    expect(view.container.textContent).not.toContain("Step 9");
+    expect(view.container.textContent).not.toContain("cargo check thread-2");
+    expect(view.container.textContent).not.toContain("Thread Two Token");
   });
 });

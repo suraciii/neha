@@ -24,6 +24,12 @@ pub const PROCESS_NAMES: &[&str] = &[
 pub const MAX_PROCESS_START_WAIT_MS: u64 = 30_000;
 /// The longest one managed session read may wait, in milliseconds.
 pub const MAX_PROCESS_WAIT_MS: u64 = 300_000;
+/// The longest one persistent background `process_read` may wait, in milliseconds.
+///
+/// Background processes outlive the Run and wake the Bot asynchronously via
+/// `notify_on_exit` or `watch_idle_secs`, so reads stay short instead of
+/// holding the conversation lane open.
+pub const MAX_BACKGROUND_PROCESS_WAIT_MS: u64 = 15_000;
 /// The most text one managed session write may deliver.
 pub const MAX_PROCESS_INPUT_BYTES: usize = 16 * 1024;
 /// The longest session id a managed process tool accepts.
@@ -120,8 +126,9 @@ pub(super) fn process_specs(shell: ShellTarget) -> Vec<ToolSpec> {
         ToolSpec {
             name: PROCESS_READ.to_owned(),
             description: format!(
-                "Read output, waiting up to {} ms; `screen` renders terminal.",
-                MAX_PROCESS_WAIT_MS
+                "Read output (up to {} ms; background <= {} ms, no wait_for_exit); `screen` \
+                 renders terminal.",
+                MAX_PROCESS_WAIT_MS, MAX_BACKGROUND_PROCESS_WAIT_MS
             ),
             parameters: json!({
                 "type": "object",

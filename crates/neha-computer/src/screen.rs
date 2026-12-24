@@ -3437,6 +3437,10 @@ pub(crate) mod tests {
     async fn an_input_method_that_never_answers_is_reaped_and_removed() {
         let root = tempfile::tempdir().expect("a temporary root");
         let displays = TestDisplays::new(2);
+        crate::ibus_input::set_next_start_timeout_for_display(
+            *displays.range().start(),
+            Duration::from_millis(200),
+        );
         let ibus_pid_file = root.path().join("ibus.pid");
         let idle = script(root.path(), "sleep 60");
         let ibus = script(
@@ -3747,7 +3751,7 @@ pub(crate) mod tests {
             settings,
             Arc::new(|_, _| true),
         ));
-        desktops.ensure("bot-1").await.expect("the desktop starts");
+        let served = desktops.ensure("bot-1").await.expect("the desktop starts");
         assert!(desktops.input_method_ready("bot-1"));
         let first_pid = desktops
             .input_method_pid("bot-1")
@@ -3756,6 +3760,13 @@ pub(crate) mod tests {
             libc::kill(first_pid as i32, libc::SIGKILL);
         }
         wait_until_exited(first_pid);
+        // Attempt 2 runs `sleep 60` on the original display; shorten only that
+        // stalled repair timeout while attempt 1 and the replacement desktop's
+        // real `ibus-daemon` keep the full `START_TIMEOUT`.
+        crate::ibus_input::set_next_start_timeout_for_display(
+            served.display,
+            Duration::from_millis(300),
+        );
         let repair = tokio::spawn({
             let desktops = Arc::clone(&desktops);
             async move { desktops.ensure("bot-1").await }

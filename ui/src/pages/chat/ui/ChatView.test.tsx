@@ -2344,11 +2344,14 @@ describe("ChatView", () => {
   });
 
   it("keeps a burst of turns under one centred time group", () => {
+    const t0 = new Date(2026, 0, 1, 9, 0, 0).toISOString();
+    const t1 = new Date(2026, 0, 1, 9, 0, 1).toISOString();
+    const t2 = new Date(2026, 0, 1, 9, 0, 2).toISOString();
     const screen = view({
       messages: [
-        message("one", "bot", "2026-01-01T09:00:00.000Z", "m1"),
-        message("two", "bot", "2026-01-01T09:00:01.000Z", "m2"),
-        message("three", "user", "2026-01-01T09:00:02.000Z", "m3"),
+        message("one", "bot", t0, "m1"),
+        message("two", "bot", t1, "m2"),
+        message("three", "user", t2, "m3"),
       ],
     });
 
@@ -2358,14 +2361,12 @@ describe("ChatView", () => {
     expect(texts(screen.container, ".chat__turn > .sr-only")).toEqual(["Scout", "Scout", "Mira"]);
     // The burst sits under the day's one centred label, which states its
     // time; an author change does not open a second group.
-    expect(texts(screen.container, ".chat__day")).toEqual([
-      `Thu, Jan 1 · ${timeOfDay("2026-01-01T09:00:00.000Z")}`,
-    ]);
+    expect(texts(screen.container, ".chat__day")).toEqual([`Thu, Jan 1 · ${timeOfDay(t0)}`]);
     expect(screen.container.querySelectorAll(".chat__time")).toHaveLength(0);
   });
 
   it("uses only the time for a conversation starting today", () => {
-    const at = "2026-06-18T12:00:00.000Z";
+    const at = new Date(2026, 5, 18, 12, 0, 0).toISOString();
     vi.useFakeTimers({ toFake: ["Date"], now: new Date(at) });
     try {
       const screen = view({ messages: [message("today", "bot", at, "m1")] });
@@ -2376,27 +2377,33 @@ describe("ChatView", () => {
   });
 
   it("opens a new centred time group after a lull", () => {
+    const t0 = new Date(2026, 0, 1, 9, 0, 0).toISOString();
+    const t1 = new Date(2026, 0, 1, 9, 0, 1).toISOString();
+    const t2 = new Date(2026, 0, 1, 9, 6, 0).toISOString();
     const screen = view({
       messages: [
-        message("one", "bot", "2026-01-01T09:00:00.000Z", "m1"),
-        message("two", "bot", "2026-01-01T09:00:01.000Z", "m2"),
+        message("one", "bot", t0, "m1"),
+        message("two", "bot", t1, "m2"),
         // Six minutes later the next span starts.
-        message("later", "user", "2026-01-01T09:06:00.000Z", "m3"),
+        message("later", "user", t2, "m3"),
       ],
     });
 
     // The first span opens under the day label; the later one opens under its
     // own centred time.
     expect(texts(screen.container, ".chat__day")).toHaveLength(1);
-    expect(texts(screen.container, ".chat__time")).toEqual([timeOfDay("2026-01-01T09:06:00.000Z")]);
+    expect(texts(screen.container, ".chat__time")).toEqual([timeOfDay(t2)]);
   });
 
   it("separates the days with a centred label that states the time too", () => {
+    const day1 = new Date(2026, 0, 1, 9, 0, 0).toISOString();
+    const day1Next = new Date(2026, 0, 1, 9, 0, 1).toISOString();
+    const day2 = new Date(2026, 0, 2, 9, 0, 0).toISOString();
     const screen = view({
       messages: [
-        message("one", "user", "2026-01-01T09:00:00.000Z", "m1"),
-        message("two", "bot", "2026-01-01T09:00:01.000Z", "m2"),
-        message("three", "user", "2026-01-02T09:00:00.000Z", "m3"),
+        message("one", "user", day1, "m1"),
+        message("two", "bot", day1Next, "m2"),
+        message("three", "user", day2, "m3"),
       ],
     });
 
@@ -2404,13 +2411,15 @@ describe("ChatView", () => {
     // line: the day label is that span's group header.
     expect(screen.container.querySelectorAll(".chat__day")).toHaveLength(2);
     expect(texts(screen.container, ".chat__day")[1]).toContain("Jan 2");
-    expect(texts(screen.container, ".chat__day")[1]).toContain(
-      timeOfDay("2026-01-02T09:00:00.000Z"),
-    );
+    expect(texts(screen.container, ".chat__day")[1]).toContain(timeOfDay(day2));
     expect(screen.container.querySelectorAll(".chat__time")).toHaveLength(0);
   });
 
   it("lays out the Group Stream with outside authors, author times, and a dated divider", () => {
+    const t0 = new Date(2026, 0, 1, 9, 0, 0).toISOString();
+    const t1 = new Date(2026, 0, 1, 9, 0, 1).toISOString();
+    const t2 = new Date(2026, 0, 1, 9, 6, 0).toISOString();
+    const t3 = new Date(2026, 0, 1, 9, 6, 1).toISOString();
     const screen = view({
       conversationId: "g1",
       group: testGroup(),
@@ -2418,13 +2427,13 @@ describe("ChatView", () => {
       users: [{ id: "u3", display_name: "Linus" } as User],
       messages: [
         {
-          ...message("Morning", "user", "2026-01-01T09:00:00.000Z", "m1"),
+          ...message("Morning", "user", t0, "m1"),
           author: { kind: "user", id: "u3" },
         },
-        message("Checked", "bot", "2026-01-01T09:00:01.000Z", "m2"),
-        message("Mine", "user", "2026-01-01T09:06:00.000Z", "m3"),
+        message("Checked", "bot", t1, "m2"),
+        message("Mine", "user", t2, "m3"),
         {
-          ...message("Who", "user", "2026-01-01T09:06:01.000Z", "m4"),
+          ...message("Who", "user", t3, "m4"),
           author: { kind: "user", id: "u-unknown" },
         },
       ],
@@ -2435,15 +2444,15 @@ describe("ChatView", () => {
     const day = element<HTMLElement>(screen.container, ".chat__day-label");
     expect(day.querySelector(".chat__day-calendar")).toBeTruthy();
     expect(day.textContent).toContain("Jan 1");
-    expect(day.textContent).not.toContain(timeOfDay("2026-01-01T09:00:00.000Z"));
+    expect(day.textContent).not.toContain(timeOfDay(t0));
     expect(screen.container.querySelector(".chat__time")).toBeNull();
 
     expect(texts(screen.container, ".chat__author")).toEqual(["Linus", "Scout", "Mira", "Member"]);
     expect(texts(screen.container, ".chat__author-time")).toEqual([
-      timeOfDay("2026-01-01T09:00:00.000Z"),
-      timeOfDay("2026-01-01T09:00:01.000Z"),
-      timeOfDay("2026-01-01T09:06:00.000Z"),
-      timeOfDay("2026-01-01T09:06:01.000Z"),
+      timeOfDay(t0),
+      timeOfDay(t1),
+      timeOfDay(t2),
+      timeOfDay(t3),
     ]);
     expect(screen.container.querySelectorAll(".chat__author-avatar")).toHaveLength(3);
     expect(

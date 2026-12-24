@@ -41,6 +41,7 @@ import BotAvatar, {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -767,20 +768,23 @@ describe("BotAvatar", () => {
 
       // Idle pause timer is cleared cleanly on unmount.
       vi.useFakeTimers();
-      const idleView = render(() => (
-        <BotAvatar
-          name="Mochi"
-          picture={{ engine: "cat_ears", cat: "listen", colour: "violet" }}
-          state="idle"
-          size="xl"
-          pose="front"
-        />
-      ));
-      expect(callbacks.size).toBe(0);
-      idleView.unmount();
-      vi.advanceTimersByTime(20_000);
-      expect(callbacks.size).toBe(0);
-      vi.useRealTimers();
+      try {
+        const idleView = render(() => (
+          <BotAvatar
+            name="Mochi"
+            picture={{ engine: "cat_ears", cat: "listen", colour: "violet" }}
+            state="idle"
+            size="xl"
+            pose="front"
+          />
+        ));
+        expect(callbacks.size).toBe(0);
+        idleView.unmount();
+        vi.advanceTimersByTime(20_000);
+        expect(callbacks.size).toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
 
       // Reduced motion suppresses live animation completely.
       const prevMatchMedia = Object.getOwnPropertyDescriptor(window, "matchMedia");

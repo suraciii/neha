@@ -684,7 +684,14 @@ impl ModelClient {
 
     #[cfg(any(test, feature = "test-support"))]
     pub fn fast_retry() -> Result<Self, ModelError> {
-        let mut client = Self::new(neha_net::net::SecurityPolicy::default())?;
+        Self::fast_retry_with_policy(neha_net::net::SecurityPolicy::default())
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn fast_retry_with_policy(
+        security: neha_net::net::SecurityPolicy,
+    ) -> Result<Self, ModelError> {
+        let mut client = Self::new(security)?;
         client.policy = RetryPolicy {
             max_attempts: MAX_ATTEMPTS,
             base_delay: Duration::from_millis(1),

@@ -813,6 +813,10 @@ pub struct GroupRunSummary {
     pub run: Id,
     /// The Bot.
     pub bot: Id,
+    /// The Thread the Run works in, when it belongs to one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub thread_id: Option<Id>,
     /// The Run's state.
     pub status: RunStatus,
     /// The Run's plan progress, when it holds a plan.

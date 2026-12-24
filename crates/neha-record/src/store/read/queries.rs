@@ -17,6 +17,48 @@ use crate::store::{StoreError, StoredRunMetadata};
 /// Maximum rows one keyset-paginated read fetches per SQL statement.
 pub const READ_BATCH_ROWS: usize = 500;
 
+#[cfg(any(test, feature = "test-support"))]
+static READ_BATCH_ROWS_OVERRIDE: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+/// Effective per-statement row bound for keyset-paginated reads
+/// ([`READ_BATCH_ROWS`] in production; overridable in tests via
+/// `set_read_batch_rows_for_test`).
+#[must_use]
+pub fn effective_read_batch_rows() -> usize {
+    #[cfg(any(test, feature = "test-support"))]
+    {
+        let overridden = READ_BATCH_ROWS_OVERRIDE.load(std::sync::atomic::Ordering::Relaxed);
+        if overridden > 0 {
+            return overridden;
+        }
+    }
+    READ_BATCH_ROWS
+}
+
+/// Restores the previous [`effective_read_batch_rows`] bound on drop.
+#[cfg(any(test, feature = "test-support"))]
+pub struct ReadBatchRowsGuard {
+    previous: usize,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl Drop for ReadBatchRowsGuard {
+    fn drop(&mut self) {
+        READ_BATCH_ROWS_OVERRIDE.store(self.previous, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// Temporarily overrides [`effective_read_batch_rows`] so multi-batch keyset
+/// pagination tests can exercise multiple pages with a small fixture.
+#[cfg(any(test, feature = "test-support"))]
+#[must_use]
+pub fn set_read_batch_rows_for_test(rows: usize) -> ReadBatchRowsGuard {
+    assert!(rows > 0, "read batch rows must be positive");
+    let previous = READ_BATCH_ROWS_OVERRIDE.swap(rows, std::sync::atomic::Ordering::Relaxed);
+    ReadBatchRowsGuard { previous }
+}
+
 /// Default newest rows one bounded Question or Vault-request listing returns.
 pub const DEFAULT_HISTORY_LIST_ROWS: usize = 200;
 
@@ -273,6 +315,9 @@ pub struct LaneRunQuery {
     /// The Conversation (Chat, Group, or Board) for a Main lane; `None` for
     /// Subagent lanes.
     pub chat: Option<Id>,
+    /// The Thread within a Group or Board for a Main lane; `None` for 1:1
+    /// Chats, legacy unthreaded Group Runs, and Subagent lanes.
+    pub thread: Option<Id>,
     /// The Subagent whose lane this is; `None` is a Main lane.
     pub subagent: Option<Id>,
 }
@@ -302,6 +347,7 @@ pub struct ActiveSubagentRun {
 pub struct ActiveMainRun {
     pub run: Id,
     pub chat: Id,
+    pub thread: Option<Id>,
 }
 
 /// The Thread scope one delivery decision reads.
@@ -348,13 +394,15 @@ pub struct DeliveryContext {
     pub deliveries_since_user: u64,
 }
 
-/// The Bot's place in one Conversation's queue for a Run the caller already holds.
+/// The Bot's place in one Conversation/Thread lane for a Run the caller already holds.
 #[derive(Clone, Copy, Debug)]
 pub struct QueuePlaceQuery {
     pub bot: Id,
     /// The Conversation (Chat, Group, or Board) whose lane is queried.
     pub chat: Id,
-    /// The Run's enqueue cursor: only earlier active Runs in this Conversation hold a place.
+    /// The Thread within a Group or Board, or `None` for a 1:1 Chat.
+    pub thread: Option<Id>,
+    /// The Run's enqueue cursor: only earlier active Runs in this lane hold a place.
     pub before: Seq,
 }
 

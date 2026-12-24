@@ -1371,6 +1371,35 @@ fn url_port(url: &str) -> u16 {
         .unwrap_or_else(|| panic!("the server URL has no port: {url}"))
 }
 
+fn replace_url_port(url: &str, new_port: u16) -> String {
+    let mut parsed = reqwest::Url::parse(url).expect("a valid URL");
+    parsed
+        .set_port(Some(new_port))
+        .expect("the URL accepts a port");
+    parsed.to_string().trim_end_matches('/').to_owned()
+}
+
+fn repoint_credential_port(credential: &Path, new_port: u16) {
+    let mut saved: Value =
+        serde_json::from_slice(&fs::read(credential).expect("the saved credential"))
+            .expect("credential JSON");
+    if let Some(url) = saved.get("url").and_then(Value::as_str) {
+        saved["url"] = json!(replace_url_port(url, new_port));
+    }
+    if let Some(spaces) = saved.get_mut("spaces").and_then(Value::as_array_mut) {
+        for space in spaces {
+            if let Some(url) = space.get("url").and_then(Value::as_str) {
+                space["url"] = json!(replace_url_port(url, new_port));
+            }
+        }
+    }
+    fs::write(
+        credential,
+        serde_json::to_vec_pretty(&saved).expect("credential JSON"),
+    )
+    .expect("write repointed credential");
+}
+
 fn cli_as(home: &Path, credential: &Path, password: &str, arguments: &[&str]) -> Output {
     Command::new(BIN)
         .args(arguments)
@@ -1507,7 +1536,7 @@ async fn offline_password_and_authenticator_recovery_revoke_the_old_credentials(
         "a running deployment explains its refusal: {}",
         String::from_utf8_lossy(&refused.stderr)
     );
-    let port = server.stop();
+    server.stop();
 
     // Seed an Authenticator and a pending handoff that only the recovery
     // transactions clear. They stand in for credentials issued before the
@@ -1602,7 +1631,10 @@ async fn offline_password_and_authenticator_recovery_revoke_the_old_credentials(
 
     // The old password and the saved Session no longer admit the Account. The
     // new password does, but the kept Authenticator still asks for its code.
-    let (server, _) = DeploymentServer::start(&home, port).await;
+    let (server, _) = DeploymentServer::start(&home, 0).await;
+    let restarted_port = url_port(&server.url);
+    let url = replace_url_port(&url, restarted_port);
+    repoint_credential_port(&credential, restarted_port);
     let old = cli_as(
         &home,
         &root.path().join("old.json"),
@@ -1637,7 +1669,8 @@ async fn offline_password_and_authenticator_recovery_revoke_the_old_credentials(
     assert_eq!(scalar(&home, "SELECT COUNT(*) FROM host_sessions").await, 0);
 
     // With both credentials recovered, the password alone signs in.
-    let (server, _) = DeploymentServer::start(&home, port).await;
+    let (server, _) = DeploymentServer::start(&home, 0).await;
+    let url = replace_url_port(&url, url_port(&server.url));
     assert_success(&cli_as(
         &home,
         &root.path().join("fresh.json"),

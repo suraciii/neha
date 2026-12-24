@@ -128,6 +128,7 @@ function installFetch(plan: Plan = {}) {
   return { fetchMock, calls };
 }
 
+const originalFetch = globalThis.fetch;
 const originalCreateObjectURL = Object.getOwnPropertyDescriptor(URL, "createObjectURL");
 const originalRevokeObjectURL = Object.getOwnPropertyDescriptor(URL, "revokeObjectURL");
 const createObjectURL = vi.fn(() => "blob:template");
@@ -163,6 +164,7 @@ afterEach(() => {
   cleanup();
   document.body.replaceChildren();
   clickSpy.mockRestore();
+  globalThis.fetch = originalFetch;
 });
 
 afterAll(() => {

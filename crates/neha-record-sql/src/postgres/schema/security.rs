@@ -8,7 +8,10 @@ use sqlx::postgres::PgPool;
 use crate::schema::{EVENT_RETENTION_SCHEMA_VERSION, SchemaError};
 
 use super::catalog::{column_exists, current_schema_name, existing_tables, table_exists};
-use super::ddl::{CREATE_CURRENT_SPACE_ID_FUNCTION_SQL, RETIRED_SPACE_TABLES, SPACE_TABLES};
+use super::ddl::{
+    CREATE_CURRENT_SPACE_ID_FUNCTION_SQL, RETIRED_SPACE_TABLES, SPACE_TABLES,
+    current_space_id_function_body,
+};
 
 /// Canonical PostgreSQL `to_regprocedure` signatures of the owner-owned
 /// `SECURITY DEFINER` functions that guard all `events` deletions.
@@ -380,26 +383,12 @@ async fn revoke_runtime_event_mutation(
 /// directly and no longer needs any runtime GUC bypass. Every function
 /// re-checks the transaction's `neha.space_id` scope against `target_space`
 /// and locks `search_path` to `{schema}, pg_catalog, pg_temp`.
-pub async fn ensure_event_delete_guard(connection: &mut PgConnection) -> Result<(), SchemaError> {
-    let schema: String = sqlx::query_scalar("SELECT current_schema()")
-        .fetch_one(&mut *connection)
-        .await
-        .map_err(crate::schema::schema_database)?;
-    let schema = quote_pg_identifier(&schema);
-    let purge_guard_check = "IF NOT draining THEN \
-           RAISE EXCEPTION \
-             'neha_purge_space_events: the Space is not draining'; \
-         END IF;";
-    let purge_batch_guard_check = "IF NOT draining THEN \
-           RAISE EXCEPTION \
-             'neha_purge_space_events_batch: the Space is not draining'; \
-         END IF;";
-    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-        "CREATE OR REPLACE FUNCTION {schema}.neha_purge_space_events(target_space UUID) \
-         RETURNS BIGINT LANGUAGE plpgsql SECURITY DEFINER \
-         SET search_path = {schema}, pg_catalog, pg_temp \
-         AS $neha$ \
-         DECLARE \
+/// Canonical `(signature, body)` definitions for the three strict event-delete
+/// guard functions. Both [`ensure_event_delete_guard`] and
+/// [`space_security_and_grants_converged`] consume this single source of truth
+/// so any body change automatically invalidates the read-only fast path.
+fn event_delete_guard_bodies() -> [(&'static str, String); 3] {
+    let purge = "DECLARE \
            scoped UUID := NULLIF(current_setting('neha.space_id', true), '')::UUID; \
            draining BOOLEAN := false; \
            deleted BIGINT := 0; \
@@ -410,17 +399,16 @@ pub async fn ensure_event_delete_guard(connection: &mut PgConnection) -> Result<
            END IF; \
            SELECT COALESCE(bool_or(lease.draining), false) INTO draining \
              FROM space_leases lease WHERE lease.space_id = target_space; \
-           {purge_guard_check} \
+           IF NOT draining THEN \
+             RAISE EXCEPTION \
+               'neha_purge_space_events: the Space is not draining'; \
+           END IF; \
            DELETE FROM events WHERE space_id = target_space; \
            GET DIAGNOSTICS deleted = ROW_COUNT; \
            RETURN deleted; \
-         END $neha$; \
-         REVOKE ALL ON FUNCTION {schema}.neha_purge_space_events(UUID) FROM PUBLIC; \
-         CREATE OR REPLACE FUNCTION {schema}.neha_purge_space_events_batch(target_space UUID, batch_limit INT) \
-         RETURNS BIGINT LANGUAGE plpgsql SECURITY DEFINER \
-         SET search_path = {schema}, pg_catalog, pg_temp \
-         AS $neha$ \
-         DECLARE \
+         END"
+    .to_owned();
+    let purge_batch = "DECLARE \
            scoped UUID := NULLIF(current_setting('neha.space_id', true), '')::UUID; \
            draining BOOLEAN := false; \
            deleted BIGINT := 0; \
@@ -435,7 +423,10 @@ pub async fn ensure_event_delete_guard(connection: &mut PgConnection) -> Result<
            END IF; \
            SELECT COALESCE(bool_or(lease.draining), false) INTO draining \
              FROM space_leases lease WHERE lease.space_id = target_space; \
-           {purge_batch_guard_check} \
+           IF NOT draining THEN \
+             RAISE EXCEPTION \
+               'neha_purge_space_events_batch: the Space is not draining'; \
+           END IF; \
            WITH doomed AS ( \
              SELECT seq FROM events \
              WHERE space_id = target_space \
@@ -446,13 +437,10 @@ pub async fn ensure_event_delete_guard(connection: &mut PgConnection) -> Result<
            WHERE space_id = target_space AND seq IN (SELECT seq FROM doomed); \
            GET DIAGNOSTICS deleted = ROW_COUNT; \
            RETURN deleted; \
-         END $neha$; \
-         REVOKE ALL ON FUNCTION {schema}.neha_purge_space_events_batch(UUID, INT) FROM PUBLIC; \
-         CREATE OR REPLACE FUNCTION {schema}.neha_prune_space_events(target_space UUID, max_seq BIGINT, batch_limit INT) \
-         RETURNS BIGINT LANGUAGE plpgsql SECURITY DEFINER \
-         SET search_path = {schema}, pg_catalog, pg_temp \
-         AS $neha$ \
-         DECLARE \
+         END"
+        .to_owned();
+    let prune = format!(
+        "DECLARE \
            scoped UUID := NULLIF(current_setting('neha.space_id', true), '')::UUID; \
            min_reader BIGINT := NULL; \
            current_last BIGINT := NULL; \
@@ -509,11 +497,42 @@ pub async fn ensure_event_delete_guard(connection: &mut PgConnection) -> Result<
            WHERE space_id = target_space AND seq IN (SELECT seq FROM doomed); \
            GET DIAGNOSTICS deleted = ROW_COUNT; \
            RETURN deleted; \
-         END $neha$; \
+         END"
+    );
+    [
+        (EVENT_DELETE_GUARD_SIGNATURES[0], purge),
+        (EVENT_DELETE_GUARD_SIGNATURES[1], purge_batch),
+        (EVENT_DELETE_GUARD_SIGNATURES[2], prune),
+    ]
+}
+
+pub async fn ensure_event_delete_guard(connection: &mut PgConnection) -> Result<(), SchemaError> {
+    let schema: String = sqlx::query_scalar("SELECT current_schema()")
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(crate::schema::schema_database)?;
+    let schema = quote_pg_identifier(&schema);
+    let [(_, purge_body), (_, purge_batch_body), (_, prune_body)] = event_delete_guard_bodies();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "CREATE OR REPLACE FUNCTION {schema}.neha_purge_space_events(target_space UUID) \
+         RETURNS BIGINT LANGUAGE plpgsql SECURITY DEFINER \
+         SET search_path = {schema}, pg_catalog, pg_temp \
+         AS $neha$ {purge_body} $neha$; \
+         REVOKE ALL ON FUNCTION {schema}.neha_purge_space_events(UUID) FROM PUBLIC; \
+         CREATE OR REPLACE FUNCTION {schema}.neha_purge_space_events_batch(target_space UUID, batch_limit INT) \
+         RETURNS BIGINT LANGUAGE plpgsql SECURITY DEFINER \
+         SET search_path = {schema}, pg_catalog, pg_temp \
+         AS $neha$ {purge_batch_body} $neha$; \
+         REVOKE ALL ON FUNCTION {schema}.neha_purge_space_events_batch(UUID, INT) FROM PUBLIC; \
+         CREATE OR REPLACE FUNCTION {schema}.neha_prune_space_events(target_space UUID, max_seq BIGINT, batch_limit INT) \
+         RETURNS BIGINT LANGUAGE plpgsql SECURITY DEFINER \
+         SET search_path = {schema}, pg_catalog, pg_temp \
+         AS $neha$ {prune_body} $neha$; \
          REVOKE ALL ON FUNCTION {schema}.neha_prune_space_events(UUID, BIGINT, INT) FROM PUBLIC;"
     )))
     .execute(&mut *connection)
-    .await.map_err(crate::schema::schema_database)?;
+    .await
+    .map_err(crate::schema::schema_database)?;
     Ok(())
 }
 
@@ -544,12 +563,19 @@ async fn grant_gateway_role(connection: &mut PgConnection) -> Result<(), SchemaE
     let Some(role) = configured_gateway_role_if_exists(connection).await? else {
         return Ok(());
     };
+    grant_gateway_role_for(connection, &role).await
+}
+
+pub(crate) async fn grant_gateway_role_for(
+    connection: &mut PgConnection,
+    role: &str,
+) -> Result<(), SchemaError> {
     let current_schema: String = sqlx::query_scalar("SELECT current_schema()")
         .fetch_one(&mut *connection)
         .await
         .map_err(crate::schema::schema_database)?;
     let current_schema = quote_pg_identifier(&current_schema);
-    let quoted_role = quote_pg_identifier(&role);
+    let quoted_role = quote_pg_identifier(role);
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "GRANT USAGE ON SCHEMA {current_schema} TO {quoted_role};\n\
          GRANT SELECT ON cluster_nodes, space_leases TO {quoted_role};\n\
@@ -560,6 +586,40 @@ async fn grant_gateway_role(connection: &mut PgConnection) -> Result<(), SchemaE
     .await
     .map_err(crate::schema::schema_database)?;
     Ok(())
+}
+
+pub(crate) async fn gateway_role_converged(
+    connection: &mut PgConnection,
+    role: &str,
+) -> Result<bool, SchemaError> {
+    sqlx::query_scalar(
+        "SELECT pg_catalog.has_schema_privilege($1, current_schema(), 'USAGE') \
+           AND (SELECT COUNT(*) \
+                FROM pg_catalog.pg_class c \
+                JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+                WHERE n.nspname = current_schema() \
+                  AND c.relname IN ('cluster_nodes', 'space_leases') \
+                  AND c.relkind IN ('r', 'p') \
+                  AND pg_catalog.has_table_privilege($1, c.oid, 'SELECT')) = 2 \
+           AND EXISTS ( \
+                SELECT 1 FROM pg_catalog.pg_policy p \
+                JOIN pg_catalog.pg_class c ON c.oid = p.polrelid \
+                JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+                JOIN pg_catalog.pg_roles r ON r.rolname = $1 \
+                WHERE n.nspname = current_schema() \
+                  AND c.relname = 'space_leases' \
+                  AND p.polname = 'neha_gateway_routing' \
+                  AND p.polcmd = 'r' \
+                  AND p.polpermissive \
+                  AND p.polroles = ARRAY[r.oid] \
+                  AND pg_catalog.pg_get_expr(p.polqual, p.polrelid) = 'true' \
+                  AND p.polwithcheck IS NULL \
+           )",
+    )
+    .bind(role)
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(crate::schema::schema_database)
 }
 
 const RESERVED_PG_PSEUDO_ROLES: [&str; 6] = [
@@ -875,6 +935,92 @@ async fn ensure_owner_cross_space_policies(
     Ok(())
 }
 
+/// Canonical `(signature, body)` definitions for the three additive cross-Space
+/// maintenance functions. Both [`ensure_cross_space_functions`] and
+/// [`space_security_and_grants_converged`] consume this single source of truth
+/// so any body change automatically invalidates the read-only fast path.
+fn cross_space_function_bodies(can_set_custom_guc: bool) -> [(&'static str, &'static str); 3] {
+    if can_set_custom_guc {
+        [
+            (
+                DUE_WAKEUPS_FUNCTION,
+                "SELECT w.space_id \
+                 FROM space_next_wakeups w \
+                 WHERE w.next_due_at <= (EXTRACT(EPOCH FROM now()) * 1000000)::BIGINT \
+                   AND NOT EXISTS ( \
+                     SELECT 1 FROM space_leases l \
+                     JOIN cluster_nodes n ON n.pod_id = l.owner_pod_id \
+                     WHERE l.space_id = w.space_id \
+                       AND n.last_heartbeat >= now() - make_interval(secs => lease_ttl_secs) \
+                   )",
+            ),
+            (
+                PENDING_WORKER_CLEANUPS_FUNCTION,
+                "SELECT wc.space_id, wc.epoch, wc.keep_data, sl.fencing_token \
+                 FROM space_worker_cleanups wc \
+                 JOIN space_leases sl ON sl.space_id = wc.space_id",
+            ),
+            (
+                CHANNEL_POLL_CANDIDATES_FUNCTION,
+                "SELECT c.space_id, c.id, c.status, c.paused_until, \
+                        c.poller_pod_id, c.poller_lease_until, c.token_generation \
+                 FROM channel_connections c",
+            ),
+        ]
+    } else {
+        [
+            (
+                DUE_WAKEUPS_FUNCTION,
+                "DECLARE \
+                   previous TEXT := current_setting('neha.cross_space_scan', true); \
+                 BEGIN \
+                   PERFORM set_config('neha.cross_space_scan', '1', true); \
+                   RETURN QUERY \
+                     SELECT w.space_id \
+                     FROM space_next_wakeups w \
+                     WHERE w.next_due_at <= (EXTRACT(EPOCH FROM now()) * 1000000)::BIGINT \
+                       AND NOT EXISTS ( \
+                         SELECT 1 FROM space_leases l \
+                         JOIN cluster_nodes n ON n.pod_id = l.owner_pod_id \
+                         WHERE l.space_id = w.space_id \
+                           AND n.last_heartbeat >= now() - make_interval(secs => lease_ttl_secs) \
+                       ); \
+                   PERFORM set_config( \
+                     'neha.cross_space_scan', COALESCE(previous, ''), true); \
+                 END",
+            ),
+            (
+                PENDING_WORKER_CLEANUPS_FUNCTION,
+                "DECLARE \
+                   previous TEXT := current_setting('neha.cross_space_scan', true); \
+                 BEGIN \
+                   PERFORM set_config('neha.cross_space_scan', '1', true); \
+                   RETURN QUERY \
+                     SELECT wc.space_id, wc.epoch, wc.keep_data, sl.fencing_token \
+                     FROM space_worker_cleanups wc \
+                     JOIN space_leases sl ON sl.space_id = wc.space_id; \
+                   PERFORM set_config( \
+                     'neha.cross_space_scan', COALESCE(previous, ''), true); \
+                 END",
+            ),
+            (
+                CHANNEL_POLL_CANDIDATES_FUNCTION,
+                "DECLARE \
+                   previous TEXT := current_setting('neha.cross_space_scan', true); \
+                 BEGIN \
+                   PERFORM set_config('neha.cross_space_scan', '1', true); \
+                   RETURN QUERY \
+                     SELECT c.space_id, c.id, c.status, c.paused_until, \
+                            c.poller_pod_id, c.poller_lease_until, c.token_generation \
+                     FROM channel_connections c; \
+                   PERFORM set_config( \
+                     'neha.cross_space_scan', COALESCE(previous, ''), true); \
+                 END",
+            ),
+        ]
+    }
+}
+
 async fn ensure_cross_space_functions(connection: &mut PgConnection) -> Result<(), SchemaError> {
     let schema = current_schema_name(connection).await?;
     let quoted_schema = quote_pg_identifier(&schema);
@@ -892,114 +1038,37 @@ async fn ensure_cross_space_functions(connection: &mut PgConnection) -> Result<(
     .fetch_one(&mut *connection)
     .await
     .map_err(crate::schema::schema_database)?;
-    let script = if can_set_custom_guc {
-        format!(
-            "CREATE OR REPLACE FUNCTION {quoted_schema}.neha_due_wakeups(lease_ttl_secs INT) \
-             RETURNS TABLE(space_id UUID) \
-             LANGUAGE sql STABLE SECURITY DEFINER \
-             SET search_path = {quoted_schema}, pg_catalog, pg_temp \
-             SET neha.cross_space_scan = '1' \
-             AS $neha$ \
-               SELECT w.space_id \
-               FROM space_next_wakeups w \
-               WHERE w.next_due_at <= (EXTRACT(EPOCH FROM now()) * 1000000)::BIGINT \
-                 AND NOT EXISTS ( \
-                   SELECT 1 FROM space_leases l \
-                   JOIN cluster_nodes n ON n.pod_id = l.owner_pod_id \
-                   WHERE l.space_id = w.space_id \
-                     AND n.last_heartbeat >= now() - make_interval(secs => lease_ttl_secs) \
-                 ) \
-             $neha$; \
-             REVOKE ALL ON FUNCTION {quoted_schema}.neha_due_wakeups(INT) FROM PUBLIC; \
-             CREATE OR REPLACE FUNCTION {quoted_schema}.neha_pending_worker_cleanups() \
-             RETURNS TABLE(space_id UUID, epoch BIGINT, keep_data BOOLEAN, current_epoch BIGINT) \
-             LANGUAGE sql STABLE SECURITY DEFINER \
-             SET search_path = {quoted_schema}, pg_catalog, pg_temp \
-             SET neha.cross_space_scan = '1' \
-             AS $neha$ \
-               SELECT wc.space_id, wc.epoch, wc.keep_data, sl.fencing_token \
-               FROM space_worker_cleanups wc \
-               JOIN space_leases sl ON sl.space_id = wc.space_id \
-             $neha$; \
-             REVOKE ALL ON FUNCTION {quoted_schema}.neha_pending_worker_cleanups() FROM PUBLIC; \
-             CREATE OR REPLACE FUNCTION {quoted_schema}.neha_channel_poll_candidates() \
-             RETURNS TABLE(space_id UUID, connection_id TEXT, status TEXT, paused_until BIGINT, \
-                           poller_pod_id TEXT, poller_lease_until BIGINT, token_generation BIGINT) \
-             LANGUAGE sql STABLE SECURITY DEFINER \
-             SET search_path = {quoted_schema}, pg_catalog, pg_temp \
-             SET neha.cross_space_scan = '1' \
-             AS $neha$ \
-               SELECT c.space_id, c.id, c.status, c.paused_until, \
-                      c.poller_pod_id, c.poller_lease_until, c.token_generation \
-               FROM channel_connections c \
-             $neha$; \
-             REVOKE ALL ON FUNCTION {quoted_schema}.neha_channel_poll_candidates() FROM PUBLIC;"
-        )
+    let [(_, wakeups_body), (_, cleanups_body), (_, channels_body)] =
+        cross_space_function_bodies(can_set_custom_guc);
+    let (language, guc_clause) = if can_set_custom_guc {
+        ("sql", "SET neha.cross_space_scan = '1' ")
     } else {
-        format!(
-            "CREATE OR REPLACE FUNCTION {quoted_schema}.neha_due_wakeups(lease_ttl_secs INT) \
-             RETURNS TABLE(space_id UUID) \
-             LANGUAGE plpgsql STABLE SECURITY DEFINER \
-             SET search_path = {quoted_schema}, pg_catalog, pg_temp \
-             AS $neha$ \
-             DECLARE \
-               previous TEXT := current_setting('neha.cross_space_scan', true); \
-             BEGIN \
-               PERFORM set_config('neha.cross_space_scan', '1', true); \
-               RETURN QUERY \
-                 SELECT w.space_id \
-                 FROM space_next_wakeups w \
-                 WHERE w.next_due_at <= (EXTRACT(EPOCH FROM now()) * 1000000)::BIGINT \
-                   AND NOT EXISTS ( \
-                     SELECT 1 FROM space_leases l \
-                     JOIN cluster_nodes n ON n.pod_id = l.owner_pod_id \
-                     WHERE l.space_id = w.space_id \
-                       AND n.last_heartbeat >= now() - make_interval(secs => lease_ttl_secs) \
-                   ); \
-               PERFORM set_config( \
-                 'neha.cross_space_scan', COALESCE(previous, ''), true); \
-             END \
-             $neha$; \
-             REVOKE ALL ON FUNCTION {quoted_schema}.neha_due_wakeups(INT) FROM PUBLIC; \
-             CREATE OR REPLACE FUNCTION {quoted_schema}.neha_pending_worker_cleanups() \
-             RETURNS TABLE(space_id UUID, epoch BIGINT, keep_data BOOLEAN, current_epoch BIGINT) \
-             LANGUAGE plpgsql STABLE SECURITY DEFINER \
-             SET search_path = {quoted_schema}, pg_catalog, pg_temp \
-             AS $neha$ \
-             DECLARE \
-               previous TEXT := current_setting('neha.cross_space_scan', true); \
-             BEGIN \
-               PERFORM set_config('neha.cross_space_scan', '1', true); \
-               RETURN QUERY \
-                 SELECT wc.space_id, wc.epoch, wc.keep_data, sl.fencing_token \
-                 FROM space_worker_cleanups wc \
-                 JOIN space_leases sl ON sl.space_id = wc.space_id; \
-               PERFORM set_config( \
-                 'neha.cross_space_scan', COALESCE(previous, ''), true); \
-             END \
-             $neha$; \
-             REVOKE ALL ON FUNCTION {quoted_schema}.neha_pending_worker_cleanups() FROM PUBLIC; \
-             CREATE OR REPLACE FUNCTION {quoted_schema}.neha_channel_poll_candidates() \
-             RETURNS TABLE(space_id UUID, connection_id TEXT, status TEXT, paused_until BIGINT, \
-                           poller_pod_id TEXT, poller_lease_until BIGINT, token_generation BIGINT) \
-             LANGUAGE plpgsql STABLE SECURITY DEFINER \
-             SET search_path = {quoted_schema}, pg_catalog, pg_temp \
-             AS $neha$ \
-             DECLARE \
-               previous TEXT := current_setting('neha.cross_space_scan', true); \
-             BEGIN \
-               PERFORM set_config('neha.cross_space_scan', '1', true); \
-               RETURN QUERY \
-                 SELECT c.space_id, c.id, c.status, c.paused_until, \
-                        c.poller_pod_id, c.poller_lease_until, c.token_generation \
-                 FROM channel_connections c; \
-               PERFORM set_config( \
-                 'neha.cross_space_scan', COALESCE(previous, ''), true); \
-             END \
-             $neha$; \
-             REVOKE ALL ON FUNCTION {quoted_schema}.neha_channel_poll_candidates() FROM PUBLIC;"
-        )
+        ("plpgsql", "")
     };
+    let script = format!(
+        "CREATE OR REPLACE FUNCTION {quoted_schema}.neha_due_wakeups(lease_ttl_secs INT) \
+         RETURNS TABLE(space_id UUID) \
+         LANGUAGE {language} STABLE SECURITY DEFINER \
+         SET search_path = {quoted_schema}, pg_catalog, pg_temp \
+         {guc_clause}\
+         AS $neha$ {wakeups_body} $neha$; \
+         REVOKE ALL ON FUNCTION {quoted_schema}.neha_due_wakeups(INT) FROM PUBLIC; \
+         CREATE OR REPLACE FUNCTION {quoted_schema}.neha_pending_worker_cleanups() \
+         RETURNS TABLE(space_id UUID, epoch BIGINT, keep_data BOOLEAN, current_epoch BIGINT) \
+         LANGUAGE {language} STABLE SECURITY DEFINER \
+         SET search_path = {quoted_schema}, pg_catalog, pg_temp \
+         {guc_clause}\
+         AS $neha$ {cleanups_body} $neha$; \
+         REVOKE ALL ON FUNCTION {quoted_schema}.neha_pending_worker_cleanups() FROM PUBLIC; \
+         CREATE OR REPLACE FUNCTION {quoted_schema}.neha_channel_poll_candidates() \
+         RETURNS TABLE(space_id UUID, connection_id TEXT, status TEXT, paused_until BIGINT, \
+                       poller_pod_id TEXT, poller_lease_until BIGINT, token_generation BIGINT) \
+         LANGUAGE {language} STABLE SECURITY DEFINER \
+         SET search_path = {quoted_schema}, pg_catalog, pg_temp \
+         {guc_clause}\
+         AS $neha$ {channels_body} $neha$; \
+         REVOKE ALL ON FUNCTION {quoted_schema}.neha_channel_poll_candidates() FROM PUBLIC;"
+    );
     sqlx::raw_sql(sqlx::AssertSqlSafe(script))
         .execute(&mut *connection)
         .await
@@ -1040,4 +1109,400 @@ pub fn is_cross_space_fallback_error(error: &sqlx::Error) -> bool {
         .as_database_error()
         .and_then(|database| database.code());
     matches!(code.as_deref(), Some("42883" | "42501"))
+}
+
+/// Read-only verification that every Space security object (RLS + policies,
+/// event-delete guard functions, cross-Space scan policies & functions,
+/// migrate-reader policies, gateway grants, and runtime role / version-table /
+/// finalized event ACLs) already matches the converged state.
+///
+/// Any mismatch returns `Ok(false)` so the caller falls through to full
+/// convergence and repairs the schema automatically.
+pub(super) async fn space_security_and_grants_converged(
+    connection: &mut PgConnection,
+    runtime_role: Option<&str>,
+    event_guard_is_finalized: bool,
+) -> Result<bool, SchemaError> {
+    let role = validate_runtime_role(runtime_role)?;
+    let schema = current_schema_name(connection).await?;
+
+    // 1. `neha_current_space_id()` matches this binary's exact SQL definition,
+    //    and retired `neha_assign_space_id()` is absent.
+    let current_space_src: Option<String> = sqlx::query_scalar(
+        "SELECT p.prosrc \
+         FROM pg_catalog.pg_proc p \
+         JOIN pg_catalog.pg_language l ON l.oid = p.prolang \
+         WHERE p.oid = pg_catalog.to_regprocedure( \
+                 pg_catalog.quote_ident(current_schema()) || '.neha_current_space_id()') \
+           AND NOT p.prosecdef \
+           AND p.provolatile = 's' \
+           AND l.lanname = 'sql' \
+           AND p.proconfig IS NULL \
+           AND pg_catalog.to_regprocedure( \
+                 pg_catalog.quote_ident(current_schema()) || '.neha_assign_space_id()') IS NULL",
+    )
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(crate::schema::schema_database)?;
+    if current_space_src.as_deref().map(str::trim) != Some(current_space_id_function_body().trim())
+    {
+        return Ok(false);
+    }
+
+    // 2. Forced RLS, `neha_space_isolation` policy, and no `neha_assign_space_id` trigger
+    //    on every canonical Space table and any existing retired Space table.
+    let existing_retired = existing_tables(connection, &RETIRED_SPACE_TABLES).await?;
+    let mut target_tables: Vec<&str> =
+        Vec::with_capacity(SPACE_TABLES.len() + existing_retired.len());
+    target_tables.extend_from_slice(SPACE_TABLES);
+    for table in RETIRED_SPACE_TABLES {
+        if existing_retired.iter().any(|name| name == table) {
+            target_tables.push(table);
+        }
+    }
+    let rls_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) \
+         FROM pg_catalog.pg_class c \
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = current_schema() \
+           AND c.relname = ANY($1) \
+           AND c.relkind IN ('r', 'p') \
+           AND c.relrowsecurity \
+           AND c.relforcerowsecurity",
+    )
+    .bind(target_tables.as_slice())
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(crate::schema::schema_database)?;
+    if rls_count != target_tables.len() as i64 {
+        return Ok(false);
+    }
+
+    let policy_rows: Vec<(String, String, bool, bool, String, String)> = sqlx::query_as(
+        "SELECT c.relname::text, \
+                p.polcmd::text, \
+                p.polpermissive, \
+                (p.polroles = ARRAY[0::oid]), \
+                COALESCE(pg_catalog.pg_get_expr(p.polqual, p.polrelid), ''), \
+                COALESCE(pg_catalog.pg_get_expr(p.polwithcheck, p.polrelid), '') \
+         FROM pg_catalog.pg_policy p \
+         JOIN pg_catalog.pg_class c ON c.oid = p.polrelid \
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = current_schema() \
+           AND c.relname = ANY($1) \
+           AND c.relkind IN ('r', 'p') \
+           AND p.polname = 'neha_space_isolation'",
+    )
+    .bind(target_tables.as_slice())
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(crate::schema::schema_database)?;
+    let policy_matches: HashSet<String> = policy_rows
+        .into_iter()
+        .filter(
+            |(_, polcmd, permissive, is_public, polqual, polwithcheck)| {
+                polcmd == "*"
+                    && *permissive
+                    && *is_public
+                    && matches_space_isolation_expr(polqual, &schema)
+                    && matches_space_isolation_expr(polwithcheck, &schema)
+            },
+        )
+        .map(|(name, ..)| name)
+        .collect();
+    if policy_matches.len() != target_tables.len() {
+        return Ok(false);
+    }
+
+    let has_assign_trigger: bool = sqlx::query_scalar(
+        "SELECT EXISTS( \
+           SELECT 1 \
+           FROM pg_catalog.pg_trigger t \
+           JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid \
+           JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+           WHERE n.nspname = current_schema() \
+             AND c.relname = ANY($1) \
+             AND c.relkind IN ('r', 'p') \
+             AND NOT t.tgisinternal \
+             AND t.tgname = 'neha_assign_space_id' \
+         )",
+    )
+    .bind(target_tables.as_slice())
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(crate::schema::schema_database)?;
+    if has_assign_trigger {
+        return Ok(false);
+    }
+
+    // 3. Strict event-delete guard functions (SECURITY DEFINER, plpgsql,
+    //    locked search_path, no PUBLIC execute, and exact body match).
+    let expected_guards = event_delete_guard_bodies();
+    let guard_rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT sig, p.prosrc \
+         FROM unnest($1::text[]) AS sig \
+         JOIN pg_catalog.pg_proc p \
+           ON p.oid = pg_catalog.to_regprocedure( \
+                pg_catalog.quote_ident(current_schema()) || '.' || sig) \
+         JOIN pg_catalog.pg_language l ON l.oid = p.prolang \
+         WHERE p.prosecdef \
+           AND l.lanname = 'plpgsql' \
+           AND p.proconfig = ARRAY[ \
+                 pg_catalog.format('search_path=%I, pg_catalog, pg_temp', current_schema()) \
+               ] \
+           AND NOT pg_catalog.has_function_privilege('public', p.oid, 'EXECUTE')",
+    )
+    .bind(&EVENT_DELETE_GUARD_SIGNATURES[..])
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(crate::schema::schema_database)?;
+    let guard_bodies: HashMap<&str, &str> = guard_rows
+        .iter()
+        .map(|(sig, src)| (sig.as_str(), src.trim()))
+        .collect();
+    if expected_guards
+        .iter()
+        .any(|(sig, expected)| guard_bodies.get(sig).copied() != Some(expected.trim()))
+    {
+        return Ok(false);
+    }
+
+    // 4. Owner cross-Space SELECT policies and maintenance functions.
+    let cross_policy_rows: Vec<(String, String, bool, bool, String, String)> = sqlx::query_as(
+        "SELECT c.relname::text, p.polcmd::text, p.polpermissive, \
+                (p.polroles = ARRAY[c.relowner]), \
+                COALESCE(pg_catalog.pg_get_expr(p.polqual, p.polrelid), ''), \
+                COALESCE(pg_catalog.pg_get_expr(p.polwithcheck, p.polrelid), '') \
+         FROM pg_catalog.pg_policy p \
+         JOIN pg_catalog.pg_class c ON c.oid = p.polrelid \
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = current_schema() \
+           AND c.relname = ANY($1) \
+           AND c.relkind IN ('r', 'p') \
+           AND p.polname = $2",
+    )
+    .bind(CROSS_SPACE_SCAN_TABLES.as_slice())
+    .bind(OWNER_CROSS_SPACE_SCAN_POLICY)
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(crate::schema::schema_database)?;
+    let cross_policy_matches: HashSet<String> = cross_policy_rows
+        .into_iter()
+        .filter(
+            |(_, polcmd, permissive, owner_only, polqual, polwithcheck)| {
+                polcmd == "r"
+                    && *permissive
+                    && *owner_only
+                    && polwithcheck.is_empty()
+                    && matches_owner_cross_space_scan_expr(polqual)
+            },
+        )
+        .map(|(table, ..)| table)
+        .collect();
+    if cross_policy_matches.len() != CROSS_SPACE_SCAN_TABLES.len() {
+        return Ok(false);
+    }
+    let can_set_custom_guc: bool = sqlx::query_scalar(
+        "SELECT pg_catalog.has_parameter_privilege( \
+             current_user, 'neha.cross_space_scan', 'SET')",
+    )
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(crate::schema::schema_database)?;
+    let expected_cross_fns = cross_space_function_bodies(can_set_custom_guc);
+    let cross_fn_rows: Vec<(String, String)> = if can_set_custom_guc {
+        sqlx::query_as(
+            "SELECT sig, p.prosrc \
+             FROM unnest($1::text[]) AS sig \
+             JOIN pg_catalog.pg_proc p \
+               ON p.oid = pg_catalog.to_regprocedure( \
+                    pg_catalog.quote_ident(current_schema()) || '.' || sig) \
+             JOIN pg_catalog.pg_language l ON l.oid = p.prolang \
+             WHERE p.prosecdef \
+               AND p.provolatile = 's' \
+               AND l.lanname = 'sql' \
+               AND p.proconfig @> ARRAY[ \
+                     pg_catalog.format('search_path=%I, pg_catalog, pg_temp', current_schema()), \
+                     'neha.cross_space_scan=1' \
+                   ] \
+               AND p.proconfig <@ ARRAY[ \
+                     pg_catalog.format('search_path=%I, pg_catalog, pg_temp', current_schema()), \
+                     'neha.cross_space_scan=1' \
+                   ] \
+               AND NOT pg_catalog.has_function_privilege('public', p.oid, 'EXECUTE')",
+        )
+    } else {
+        sqlx::query_as(
+            "SELECT sig, p.prosrc \
+             FROM unnest($1::text[]) AS sig \
+             JOIN pg_catalog.pg_proc p \
+               ON p.oid = pg_catalog.to_regprocedure( \
+                    pg_catalog.quote_ident(current_schema()) || '.' || sig) \
+             JOIN pg_catalog.pg_language l ON l.oid = p.prolang \
+             WHERE p.prosecdef \
+               AND p.provolatile = 's' \
+               AND l.lanname = 'plpgsql' \
+               AND p.proconfig = ARRAY[ \
+                     pg_catalog.format('search_path=%I, pg_catalog, pg_temp', current_schema()) \
+                   ] \
+               AND NOT pg_catalog.has_function_privilege('public', p.oid, 'EXECUTE')",
+        )
+    }
+    .bind(&CROSS_SPACE_SCAN_FUNCTIONS[..])
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(crate::schema::schema_database)?;
+    let cross_fn_bodies: HashMap<&str, &str> = cross_fn_rows
+        .iter()
+        .map(|(sig, src)| (sig.as_str(), src.trim()))
+        .collect();
+    if expected_cross_fns
+        .iter()
+        .any(|(sig, expected)| cross_fn_bodies.get(sig).copied() != Some(expected.trim()))
+    {
+        return Ok(false);
+    }
+
+    // 5. Optional `neha_migrate_reader` role grants and policies (when valid role exists).
+    let migrate_role: Option<(bool, bool, bool, bool, bool)> = sqlx::query_as(
+        "SELECT rolcanlogin, rolbypassrls, rolsuper, rolcreatedb, rolcreaterole \
+         FROM pg_roles WHERE rolname = $1",
+    )
+    .bind(MIGRATE_READER_ROLE)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(crate::schema::schema_database)?;
+    if let Some((true, false, false, false, false)) = migrate_role {
+        let mut reader_tables: Vec<&str> = MIGRATE_READER_TABLES.to_vec();
+        if table_exists(connection, "space_snapshots").await? {
+            reader_tables.push("space_snapshots");
+        }
+        let migrate_ok: bool = sqlx::query_scalar(
+            "SELECT pg_catalog.has_schema_privilege($1, current_schema(), 'USAGE') \
+               AND (SELECT COUNT(*) \
+                    FROM pg_catalog.pg_class c \
+                    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+                    WHERE n.nspname = current_schema() \
+                      AND c.relname = ANY($2) \
+                      AND c.relkind IN ('r', 'p') \
+                      AND pg_catalog.has_table_privilege($1, c.oid, 'SELECT') \
+                      AND EXISTS ( \
+                        SELECT 1 FROM pg_catalog.pg_policy p \
+                        WHERE p.polrelid = c.oid \
+                          AND p.polname = c.relname || '_migrate_read' \
+                      )) = $3",
+        )
+        .bind(MIGRATE_READER_ROLE)
+        .bind(reader_tables.as_slice())
+        .bind(reader_tables.len() as i64)
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(crate::schema::schema_database)?;
+        if !migrate_ok {
+            return Ok(false);
+        }
+    }
+
+    // 6. Optional Gateway role grants and `neha_gateway_routing` policy.
+    if let Some(gw) = configured_gateway_role_if_exists(connection).await?
+        && !gateway_role_converged(connection, &gw).await?
+    {
+        return Ok(false);
+    }
+
+    // 7. PUBLIC revocations on version tables and finalized `events`.
+    let public_acls_ok: bool = sqlx::query_scalar(
+        "SELECT NOT EXISTS ( \
+           SELECT 1 \
+           FROM pg_catalog.pg_class c \
+           JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+           WHERE n.nspname = current_schema() \
+             AND c.relkind IN ('r', 'p') \
+             AND ( \
+               (c.relname IN ('neha_schema', 'host_schema') \
+                AND pg_catalog.has_table_privilege( \
+                  'public', c.oid, 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')) \
+               OR ($1 AND c.relname = 'events' \
+                   AND pg_catalog.has_table_privilege('public', c.oid, 'UPDATE, DELETE')) \
+             ) \
+         )",
+    )
+    .bind(event_guard_is_finalized)
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(crate::schema::schema_database)?;
+    if !public_acls_ok {
+        return Ok(false);
+    }
+
+    // 8. Configured runtime role grants (schema, every table, sequences, functions,
+    //    version-table read-only restriction, and finalized `events` append-only ACL).
+    if let Some(role) = role.as_deref() {
+        let role_exists: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_roles WHERE rolname = $1)")
+                .bind(role)
+                .fetch_one(&mut *connection)
+                .await
+                .map_err(crate::schema::schema_database)?;
+        if !role_exists {
+            return Ok(false);
+        }
+        let role_acls_ok: bool = sqlx::query_scalar(
+            "SELECT pg_catalog.has_schema_privilege($1, current_schema(), 'USAGE') \
+               AND NOT EXISTS ( \
+                 SELECT 1 \
+                 FROM pg_catalog.pg_class c \
+                 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+                 WHERE n.nspname = current_schema() \
+                   AND c.relkind IN ('r', 'p') \
+                   AND ( \
+                     (c.relname IN ('neha_schema', 'host_schema') AND ( \
+                       NOT pg_catalog.has_table_privilege($1, c.oid, 'SELECT') \
+                       OR pg_catalog.has_table_privilege( \
+                            $1, c.oid, 'INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER') \
+                     )) \
+                     OR (c.relname = 'events' AND $2 AND ( \
+                       NOT pg_catalog.has_table_privilege($1, c.oid, 'SELECT') \
+                       OR NOT pg_catalog.has_table_privilege($1, c.oid, 'INSERT') \
+                       OR pg_catalog.has_table_privilege($1, c.oid, 'UPDATE, DELETE') \
+                     )) \
+                     OR (c.relname NOT IN ('neha_schema', 'host_schema') \
+                         AND (c.relname <> 'events' OR NOT $2) AND ( \
+                       NOT pg_catalog.has_table_privilege($1, c.oid, 'SELECT') \
+                       OR NOT pg_catalog.has_table_privilege($1, c.oid, 'INSERT') \
+                       OR NOT pg_catalog.has_table_privilege($1, c.oid, 'UPDATE') \
+                       OR NOT pg_catalog.has_table_privilege($1, c.oid, 'DELETE') \
+                     )) \
+                   ) \
+               ) \
+               AND NOT EXISTS ( \
+                 SELECT 1 \
+                 FROM pg_catalog.pg_class c \
+                 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+                 WHERE n.nspname = current_schema() \
+                   AND c.relkind = 'S' \
+                   AND ( \
+                     NOT pg_catalog.has_sequence_privilege($1, c.oid, 'USAGE') \
+                     OR NOT pg_catalog.has_sequence_privilege($1, c.oid, 'SELECT') \
+                   ) \
+               ) \
+               AND NOT EXISTS ( \
+                 SELECT 1 \
+                 FROM pg_catalog.pg_proc p \
+                 JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace \
+                 WHERE n.nspname = current_schema() \
+                   AND NOT pg_catalog.has_function_privilege($1, p.oid, 'EXECUTE') \
+               )",
+        )
+        .bind(role)
+        .bind(event_guard_is_finalized)
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(crate::schema::schema_database)?;
+        if !role_acls_ok {
+            return Ok(false);
+        }
+    }
+
+    Ok(true)
 }

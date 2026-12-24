@@ -214,6 +214,7 @@ pub(crate) async fn run_trace(
                 .queue_place(neha_record_sql::store::read::QueuePlaceQuery {
                     bot: root.run().bot,
                     chat: root.run().chat,
+                    thread: root.run().thread_id,
                     before: root.run().seq,
                 })
                 .await

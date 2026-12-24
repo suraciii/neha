@@ -158,16 +158,19 @@ pub fn reconcile_passes_for_test() -> (u64, u64) {
     )
 }
 
+/// Key for one Main-lane pump: `(bot, chat, thread_id)`.
+type MainLaneKey = (Id, Id, Option<Id>);
+
 /// The pumps that work the runs of each Bot.
 ///
-/// Main-lane pumps are keyed by `(bot, chat)` so a Bot can work different
-/// Chats, Groups, and Boards concurrently (bounded by
-/// `LimitsConfig::max_concurrent_runs_per_bot`) while keeping each container
-/// serial. Subagent lanes remain keyed by `(bot, subagent)`. Subagent delivery
-/// reconciliation is serialized per Bot through `deliveries` instead of inside
-/// each Main pump loop.
+/// Main-lane pumps are keyed by `(bot, chat, thread)` so a Bot can work
+/// different Chats and sibling Group/Board Threads concurrently (bounded by
+/// `LimitsConfig::max_concurrent_runs_per_bot`) while keeping each 1:1 Chat
+/// and each Thread serial. Subagent lanes remain keyed by `(bot, subagent)`.
+/// Subagent delivery reconciliation is serialized per Bot through `deliveries`
+/// instead of inside each Main pump loop.
 pub struct RunQueue {
-    bots: Mutex<HashMap<(Id, Id), Pump>>,
+    bots: Mutex<HashMap<MainLaneKey, Pump>>,
     /// The pump of each active Subagent lane, by Bot and Subagent.
     subagents: Mutex<HashMap<(Id, Id), Pump>>,
     /// Single per-Bot Subagent delivery reconciliation coordinator, so
@@ -389,11 +392,11 @@ impl Drop for PumpExitGuard {
         // Never `.expect()` on a mutex inside `Drop`: double-panicking during
         // unwind aborts the process.
         let (cleared_self, wake_pending) = match self.lane {
-            Lane::Main(chat) => {
+            Lane::Main(chat, thread) => {
                 let Ok(mut bots) = self.deps.plane.runs.bots.lock() else {
                     return;
                 };
-                if let Some(pump) = bots.get_mut(&(self.bot, chat))
+                if let Some(pump) = bots.get_mut(&(self.bot, chat, thread))
                     && pump
                         .worker
                         .as_ref()
@@ -443,7 +446,11 @@ impl Drop for PumpExitGuard {
         {
             if should_respawn {
                 match self.lane {
-                    Lane::Main(chat) => self.deps.plane.runs.wake_main(&self.deps, self.bot, chat),
+                    Lane::Main(chat, thread) => self
+                        .deps
+                        .plane
+                        .runs
+                        .wake_main(&self.deps, self.bot, chat, thread),
                     Lane::Subagent(subagent) => {
                         self.deps
                             .plane
@@ -453,15 +460,15 @@ impl Drop for PumpExitGuard {
                 }
             }
             // If a panicking Main lane freed a per-Bot concurrency slot while
-            // another Conversation lane was parked at the cap, wake other
-            // queued Mains so they do not wait for the expiry sweep.
+            // another Conversation or Thread lane was parked at the cap, wake
+            // other queued Mains so they do not wait for the expiry sweep.
             if std::thread::panicking()
-                && let Lane::Main(chat) = self.lane
+                && let Lane::Main(chat, thread) = self.lane
             {
                 self.deps
                     .plane
                     .runs
-                    .wake_queued_mains(&self.deps, self.bot, Some(chat));
+                    .wake_queued_mains(&self.deps, self.bot, Some((chat, thread)));
             }
         }
     }
@@ -518,22 +525,30 @@ impl RetryBackoff {
 /// One execution lane.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lane {
-    /// One Conversation's (Chat, Group, or Board) Main lane.
-    Main(Id),
+    /// One 1:1 Chat (`thread == None`) or Group/Board Thread (`thread == Some(root)`) Main lane.
+    Main(Id, Option<Id>),
     /// One Subagent's lane.
     Subagent(Id),
 }
 
 impl Lane {
-    /// Whether this lane is a Conversation's Main lane.
+    /// Whether this lane is a Conversation/Thread Main lane.
     fn is_main(self) -> bool {
-        matches!(self, Self::Main(_))
+        matches!(self, Self::Main(_, _))
     }
 
     /// The Conversation this lane belongs to, when it is a Main lane.
     fn chat(self) -> Option<Id> {
         match self {
-            Self::Main(chat) => Some(chat),
+            Self::Main(chat, _) => Some(chat),
+            Self::Subagent(_) => None,
+        }
+    }
+
+    /// The Thread this lane belongs to, when it is a threaded Main lane.
+    fn thread(self) -> Option<Id> {
+        match self {
+            Self::Main(_, thread) => thread,
             Self::Subagent(_) => None,
         }
     }
@@ -541,7 +556,9 @@ impl Lane {
     /// Whether the Run works in this lane.
     fn holds(self, run: &RunView) -> bool {
         match self {
-            Self::Main(chat) => run.subagent.is_none() && run.chat == chat,
+            Self::Main(chat, thread) => {
+                run.subagent.is_none() && run.chat == chat && run.thread_id == thread
+            }
             Self::Subagent(subagent) => run.subagent == Some(subagent),
         }
     }
@@ -549,14 +566,14 @@ impl Lane {
     /// The Subagent this lane belongs to, or `None` for a Main lane.
     fn subagent(self) -> Option<Id> {
         match self {
-            Self::Main(_) => None,
+            Self::Main(_, _) => None,
             Self::Subagent(subagent) => Some(subagent),
         }
     }
 
-    /// Chooses the lane for one Run from its Conversation and optional Subagent.
-    fn for_run(chat: Id, subagent: Option<Id>) -> Self {
-        subagent.map_or(Self::Main(chat), Self::Subagent)
+    /// Chooses the lane for one Run from its Conversation, optional Thread, and optional Subagent.
+    fn for_run(chat: Id, thread: Option<Id>, subagent: Option<Id>) -> Self {
+        subagent.map_or(Self::Main(chat, thread), Self::Subagent)
     }
 }
 
@@ -593,9 +610,9 @@ impl RunQueue {
 
     fn clear_wake_pending(&self, bot: Id, lane: Lane, worker_id: u64) {
         match lane {
-            Lane::Main(chat) => {
+            Lane::Main(chat, thread) => {
                 if let Ok(mut bots) = self.bots.lock()
-                    && let Some(pump) = bots.get_mut(&(bot, chat))
+                    && let Some(pump) = bots.get_mut(&(bot, chat, thread))
                     && pump.worker.as_ref().is_some_and(|(id, _)| *id == worker_id)
                 {
                     pump.wake_pending = false;
@@ -614,8 +631,8 @@ impl RunQueue {
 
     fn has_wake_pending(&self, bot: Id, lane: Lane, worker_id: u64) -> bool {
         match lane {
-            Lane::Main(chat) => self.bots.lock().ok().is_some_and(|bots| {
-                bots.get(&(bot, chat)).is_some_and(|pump| {
+            Lane::Main(chat, thread) => self.bots.lock().ok().is_some_and(|bots| {
+                bots.get(&(bot, chat, thread)).is_some_and(|pump| {
                     pump.wake_pending
                         && pump.worker.as_ref().is_some_and(|(id, _)| *id == worker_id)
                 })
@@ -770,7 +787,8 @@ impl RunQueue {
         let workers: Vec<JoinHandle<()>> = {
             let mut bots = self.bots.lock().expect("run queue lock");
             let mut workers = Vec::new();
-            let bot_keys: Vec<(Id, Id)> = bots.keys().copied().filter(|(b, _)| *b == bot).collect();
+            let bot_keys: Vec<(Id, Id, Option<Id>)> =
+                bots.keys().copied().filter(|(b, _, _)| *b == bot).collect();
             for key in bot_keys {
                 if let Some(pump) = bots.remove(&key)
                     && let Some((_, worker)) = pump.worker
@@ -1004,17 +1022,17 @@ impl RunQueue {
         gate
     }
 
-    /// Returns the Run this Bot's pump is executing in `chat`, when one is.
+    /// Returns the Run this Bot's pump is executing in `(chat, thread)`, when one is.
     ///
     /// The caller holds the Bot's gate for the answer to be the one a steer
     /// decision and a finish guard agree on. A marker left by a finished task
     /// is not activity, matching [`Self::has_active_run`].
     #[must_use]
-    pub fn active_run(&self, bot: Id, chat: Id) -> Option<Id> {
+    pub fn active_run(&self, bot: Id, chat: Id, thread: Option<Id>) -> Option<Id> {
         self.bots
             .lock()
             .expect("run queue lock")
-            .get(&(bot, chat))
+            .get(&(bot, chat, thread))
             .filter(|pump| {
                 pump.worker
                     .as_ref()
@@ -1023,8 +1041,36 @@ impl RunQueue {
             .and_then(|pump| pump.active_run)
     }
 
+    /// Returns the Run this Bot's pump is actively executing in `(chat, thread)`,
+    /// also matching a Group `StandingWork` Run that started on `(bot, chat, None)`
+    /// and backfilled its `run.thread_id` to `Some(thread)` mid-run.
+    ///
+    /// Lock order: caller holds `state`, this acquires `bots`.
+    #[must_use]
+    pub fn active_run_for_thread(
+        &self,
+        state: &neha_record::state::State,
+        bot: Id,
+        chat: Id,
+        thread: Option<Id>,
+    ) -> Option<Id> {
+        if let Some(run) = self.active_run(bot, chat, thread) {
+            return Some(run);
+        }
+        if thread.is_some()
+            && let Some(run) = self.active_run(bot, chat, None)
+            && state
+                .runs
+                .get(&run)
+                .is_some_and(|view| view.thread_id == thread)
+        {
+            return Some(run);
+        }
+        None
+    }
+
     /// Returns any executing Main-lane Run for `bot` across its Conversation
-    /// lanes, for tests that only hold a Bot ID.
+    /// and Thread lanes, for tests that only hold a Bot ID.
     #[cfg(any(test, feature = "test-support"))]
     #[must_use]
     pub fn any_active_main_run_for_test(&self, bot: Id) -> Option<Id> {
@@ -1032,7 +1078,7 @@ impl RunQueue {
             .lock()
             .expect("run queue lock")
             .iter()
-            .filter(|((b, _), pump)| {
+            .filter(|((b, _, _), pump)| {
                 *b == bot
                     && pump
                         .worker
@@ -1043,7 +1089,7 @@ impl RunQueue {
     }
 
     /// Returns how many Main-lane Runs `bot` is actively executing across all
-    /// Conversations right now, optionally excluding one Run ID.
+    /// Conversations and Threads right now, optionally excluding one Run ID.
     ///
     /// Waiting Runs and Subagent Runs are never counted here.
     #[must_use]
@@ -1052,7 +1098,7 @@ impl RunQueue {
             .lock()
             .expect("run queue lock")
             .iter()
-            .filter(|((b, _), pump)| {
+            .filter(|((b, _, _), pump)| {
                 *b == bot
                     && pump.active_run.is_some_and(|id| Some(id) != exclude)
                     && pump
@@ -1089,9 +1135,11 @@ impl RunQueue {
     /// the pump set.
     pub fn set_active(&self, bot: Id, lane: Lane, run: Id) {
         match lane {
-            Lane::Main(chat) => {
+            Lane::Main(chat, thread) => {
                 let mut bots = self.bots.lock().expect("run queue lock");
-                bots.entry((bot, chat)).or_insert_with(Pump::new).active_run = Some(run);
+                bots.entry((bot, chat, thread))
+                    .or_insert_with(Pump::new)
+                    .active_run = Some(run);
             }
             Lane::Subagent(subagent) => {
                 if let Some(pump) = self
@@ -1123,20 +1171,21 @@ impl RunQueue {
         &self,
         bot: Id,
         chat: Id,
+        thread: Option<Id>,
         run: Id,
         subagent: Option<Id>,
     ) -> ActiveRunGuard<'_> {
-        self.set_active_guarded(bot, Lane::for_run(chat, subagent), run)
+        self.set_active_guarded(bot, Lane::for_run(chat, thread, subagent), run)
     }
 
-    /// Returns the raw active-Run marker of one `(bot, chat)` main pump, for
+    /// Returns the raw active-Run marker of one `(bot, chat, thread)` main pump, for
     /// tests that must tell a cleared marker from a hidden finished worker.
     #[cfg(any(test, feature = "test-support"))]
-    pub fn active_run_marker_for_test(&self, bot: Id, chat: Id) -> Option<Id> {
+    pub fn active_run_marker_for_test(&self, bot: Id, chat: Id, thread: Option<Id>) -> Option<Id> {
         self.bots
             .lock()
             .expect("run queue lock")
-            .get(&(bot, chat))
+            .get(&(bot, chat, thread))
             .and_then(|pump| pump.active_run)
     }
 
@@ -1178,9 +1227,9 @@ impl RunQueue {
     /// ended or went to wait, and the marker now describes the next one.
     pub fn clear_active(&self, bot: Id, lane: Lane, run: Id) {
         match lane {
-            Lane::Main(chat) => {
+            Lane::Main(chat, thread) => {
                 let mut bots = self.bots.lock().expect("run queue lock");
-                if let Some(pump) = bots.get_mut(&(bot, chat))
+                if let Some(pump) = bots.get_mut(&(bot, chat, thread))
                     && pump.active_run == Some(run)
                 {
                     pump.active_run = None;
@@ -1201,22 +1250,35 @@ impl RunQueue {
     }
 
     /// Clears the marker of a Run whatever lane it was in.
-    pub fn clear_active_run(&self, bot: Id, chat: Id, run: Id, subagent: Option<Id>) {
-        self.clear_active(bot, Lane::for_run(chat, subagent), run);
+    pub fn clear_active_run(
+        &self,
+        bot: Id,
+        chat: Id,
+        thread: Option<Id>,
+        run: Id,
+        subagent: Option<Id>,
+    ) {
+        self.clear_active(bot, Lane::for_run(chat, thread, subagent), run);
     }
 
-    /// Marks a Run's lane active, choosing the lane from its Conversation and Subagent.
-    pub fn set_active_run(&self, bot: Id, chat: Id, run: Id, subagent: Option<Id>) {
-        self.set_active(bot, Lane::for_run(chat, subagent), run);
+    /// Marks a Run's lane active, choosing the lane from its Conversation, Thread, and Subagent.
+    pub fn set_active_run(
+        &self,
+        bot: Id,
+        chat: Id,
+        thread: Option<Id>,
+        run: Id,
+        subagent: Option<Id>,
+    ) {
+        self.set_active(bot, Lane::for_run(chat, thread, subagent), run);
     }
 
-    /// Retires a Main `(bot, chat)` lane that has drained, removing its pump
-    /// and Task so idle Conversations do not leak pumps.
+    /// Retires a Main `(bot, chat, thread)` lane that has drained, removing its
+    /// pump and Task so idle Conversations and Threads do not leak pumps.
     async fn retire_main_lane(
         &self,
         deps: &RunDeps,
-        bot: Id,
-        chat: Id,
+        (bot, chat, thread): MainLaneKey,
         worker_id: u64,
         wake: &Arc<Notify>,
         lane: &LaneRuns,
@@ -1226,6 +1288,7 @@ impl RunQueue {
                 state.runs.get(&id).is_some_and(|run| {
                     run.bot == bot
                         && run.chat == chat
+                        && run.thread_id == thread
                         && run.subagent.is_none()
                         && run.status == RunStatus::Queued
                 })
@@ -1233,6 +1296,7 @@ impl RunQueue {
             let any_active = state.runs.values().any(|run| {
                 run.bot == bot
                     && run.chat == chat
+                    && run.thread_id == thread
                     && run.subagent.is_none()
                     && run.status.is_active()
             });
@@ -1243,7 +1307,7 @@ impl RunQueue {
         }
         {
             let mut bots = self.bots.lock().expect("run queue lock");
-            let Some(pump) = bots.get(&(bot, chat)) else {
+            let Some(pump) = bots.get(&(bot, chat, thread)) else {
                 return SubagentRetire::Retired;
             };
             if !Arc::ptr_eq(&pump.wake, wake)
@@ -1254,7 +1318,7 @@ impl RunQueue {
             if pump.wake_pending {
                 return SubagentRetire::Continue;
             }
-            bots.remove(&(bot, chat));
+            bots.remove(&(bot, chat, thread));
         }
         let read = deps
             .plane
@@ -1263,13 +1327,14 @@ impl RunQueue {
             .lane_runs(LaneRunQuery {
                 bot,
                 chat: Some(chat),
+                thread,
                 subagent: None,
             })
             .await;
         match read {
             Ok(lane) if lane.queued.is_none() => SubagentRetire::Retired,
             _ => {
-                self.wake_main(deps, bot, chat);
+                self.wake_main(deps, bot, chat, thread);
                 SubagentRetire::Retired
             }
         }
@@ -1334,6 +1399,7 @@ impl RunQueue {
             .lane_runs(LaneRunQuery {
                 bot,
                 chat: None,
+                thread: None,
                 subagent: Some(subagent),
             })
             .await;
@@ -1358,13 +1424,13 @@ impl RunQueue {
         self.admits.is_held(bot)
     }
 
-    /// Wakes all active Main `(bot, chat)` lanes, Subagent lanes, and the
-    /// per-Bot delivery reconciliation coordinator.
+    /// Wakes all active Main `(bot, chat, thread)` lanes, Subagent lanes, and
+    /// the per-Bot delivery reconciliation coordinator.
     ///
     /// The record already holds the run, so a lost wake-up, or a pump that
     /// ended after a store failure, is healed by the next wake or start.
     pub fn enqueue_deps(&self, deps: &RunDeps, bot: Id) {
-        let mut chats: Vec<Id> = {
+        let mut lanes: Vec<(Id, Option<Id>)> = {
             let Ok(state) = deps.plane.state.read() else {
                 return;
             };
@@ -1375,21 +1441,21 @@ impl RunQueue {
                 .runs
                 .values()
                 .filter(|run| run.bot == bot && run.subagent.is_none() && run.status.is_active())
-                .map(|run| run.chat)
+                .map(|run| (run.chat, run.thread_id))
                 .collect()
         };
         {
             let bots = self.bots.lock().expect("run queue lock");
-            for (b, chat) in bots.keys().copied() {
+            for (b, chat, thread) in bots.keys().copied() {
                 if b == bot {
-                    chats.push(chat);
+                    lanes.push((chat, thread));
                 }
             }
         }
-        chats.sort_unstable();
-        chats.dedup();
-        for chat in chats {
-            self.wake_main(deps, bot, chat);
+        lanes.sort_unstable();
+        lanes.dedup();
+        for (chat, thread) in lanes {
+            self.wake_main(deps, bot, chat, thread);
         }
         self.wake_mains_from_projection(deps, bot, None, false);
         self.reconcile_deliveries_for_bot(deps, bot);
@@ -1457,8 +1523,8 @@ impl RunQueue {
         flags.get_or_insert_with(HashMap::new).insert(bot, count);
     }
 
-    /// Wakes one `(bot, chat)` Main pump, starting it when not running.
-    pub fn wake_main(&self, deps: &RunDeps, bot: Id, chat: Id) {
+    /// Wakes one `(bot, chat, thread)` Main pump, starting it when not running.
+    pub fn wake_main(&self, deps: &RunDeps, bot: Id, chat: Id, thread: Option<Id>) {
         if !deps
             .plane
             .state
@@ -1473,7 +1539,7 @@ impl RunQueue {
             if *self.stop.borrow() || deps.is_closed() || self.draining() {
                 return;
             }
-            let pump = bots.entry((bot, chat)).or_insert_with(Pump::new);
+            let pump = bots.entry((bot, chat, thread)).or_insert_with(Pump::new);
             if pump
                 .worker
                 .as_ref()
@@ -1491,7 +1557,7 @@ impl RunQueue {
                     tokio::spawn(work(
                         deps.clone(),
                         bot,
-                        Lane::Main(chat),
+                        Lane::Main(chat, thread),
                         worker_id,
                         wake,
                         stop,
@@ -1504,11 +1570,11 @@ impl RunQueue {
         }
     }
 
-    /// Wakes the other Main `(bot, chat)` lanes that hold queued or resumable
-    /// work, after a Main Run releases a per-Bot concurrency slot.
-    pub fn wake_queued_mains(&self, deps: &RunDeps, bot: Id, except: Option<Id>) {
+    /// Wakes the other Main `(bot, chat, thread)` lanes that hold queued or
+    /// resumable work, after a Main Run releases a per-Bot concurrency slot.
+    pub fn wake_queued_mains(&self, deps: &RunDeps, bot: Id, except: Option<(Id, Option<Id>)>) {
         let mut parked_running = Vec::new();
-        let mut chats: Vec<Id> = deps
+        let mut lanes: Vec<(Id, Option<Id>)> = deps
             .plane
             .state
             .read()
@@ -1520,16 +1586,16 @@ impl RunQueue {
                     .filter(|run| {
                         run.bot == bot
                             && run.subagent.is_none()
-                            && Some(run.chat) != except
-                            && matches!(run.status, RunStatus::Queued | RunStatus::Running)
+                            && Some((run.chat, run.thread_id)) != except
+                            && (run.status == RunStatus::Queued
+                                || (run.status == RunStatus::Running
+                                    && !self.has_active_run(run.id)))
                     })
                     .map(|run| {
-                        if run.status == RunStatus::Running
-                            && self.active_run(bot, run.chat) != Some(run.id)
-                        {
+                        if run.status == RunStatus::Running {
                             parked_running.push(run.id);
                         }
-                        run.chat
+                        (run.chat, run.thread_id)
                     })
                     .collect()
             })
@@ -1548,21 +1614,21 @@ impl RunQueue {
                 }
             }
         }
-        chats.sort_unstable();
-        chats.dedup();
-        for chat in chats {
-            self.wake_main(deps, bot, chat);
+        lanes.sort_unstable();
+        lanes.dedup();
+        for (chat, thread) in lanes {
+            self.wake_main(deps, bot, chat, thread);
         }
         self.wake_mains_from_projection(deps, bot, except, true);
     }
 
-    /// Wakes active Main `(bot, chat)` lanes using the partial active-Bot
+    /// Wakes active Main `(bot, chat, thread)` lanes using the partial active-Bot
     /// index so cold/evicted queued Runs are never stranded.
     fn wake_mains_from_projection(
         &self,
         deps: &RunDeps,
         bot: Id,
-        except: Option<Id>,
+        except: Option<(Id, Option<Id>)>,
         queued_only: bool,
     ) {
         let mut tasks = self.wake_tasks.lock().expect("wake tasks lock");
@@ -1596,31 +1662,33 @@ impl RunQueue {
             if *deps.plane.runs.stop.borrow() || deps.is_closed() || candidates.is_empty() {
                 return;
             }
-            let mut chats = {
+            let mut lanes = {
                 let Ok(state) = deps.plane.state.read() else {
                     return;
                 };
                 candidates
                     .into_iter()
-                    .filter(|entry| Some(entry.chat) != except)
+                    .filter(|entry| Some((entry.chat, entry.thread)) != except)
                     .filter(|entry| {
                         state.runs.get(&entry.run).is_some_and(|run| {
                             run.bot == bot
                                 && run.subagent.is_none()
                                 && if queued_only {
-                                    matches!(run.status, RunStatus::Queued | RunStatus::Running)
+                                    run.status == RunStatus::Queued
+                                        || (run.status == RunStatus::Running
+                                            && !deps.plane.runs.has_active_run(entry.run))
                                 } else {
                                     run.status.is_active()
                                 }
                         })
                     })
-                    .map(|entry| entry.chat)
+                    .map(|entry| (entry.chat, entry.thread))
                     .collect::<Vec<_>>()
             };
-            chats.sort_unstable();
-            chats.dedup();
-            for chat in chats {
-                deps.plane.runs.wake_main(&deps, bot, chat);
+            lanes.sort_unstable();
+            lanes.dedup();
+            for (chat, thread) in lanes {
+                deps.plane.runs.wake_main(&deps, bot, chat, thread);
             }
         }));
     }
@@ -2301,6 +2369,7 @@ async fn fail_queued_runs_without_their_members(
     deps: &RunDeps,
     bot: Id,
     chat: Id,
+    thread: Option<Id>,
     stop: &mut watch::Receiver<bool>,
     wake: &Notify,
 ) -> QueuedSweep {
@@ -2314,6 +2383,7 @@ async fn fail_queued_runs_without_their_members(
             .filter(|run| {
                 run.bot == bot
                     && run.chat == chat
+                    && run.thread_id == thread
                     && run.subagent.is_none()
                     && run.status == RunStatus::Queued
             })
@@ -2424,6 +2494,7 @@ async fn read_lane_runs(
         .lane_runs(LaneRunQuery {
             bot,
             chat: lane.chat(),
+            thread: lane.thread(),
             subagent: lane.subagent(),
         })
         .await
@@ -2652,11 +2723,11 @@ fn release_first_use_if_terminal(deps: &RunDeps, run: Id) {
 
 /// Wakes the queued Subagent lanes and the per-Bot delivery coordinator after
 /// a child terminal transition.
-fn wake_child_slot(deps: &RunDeps, bot: Id, chat: Id, lane: Lane) {
+fn wake_child_slot(deps: &RunDeps, bot: Id, chat: Id, thread: Option<Id>, lane: Lane) {
     if !lane.is_main() {
         // The parent reconciles a failed child; the queued lanes take the
         // released slot.
-        deps.plane.runs.wake_main(deps, bot, chat);
+        deps.plane.runs.wake_main(deps, bot, chat, thread);
         deps.plane.runs.reconcile_deliveries_for_bot(deps, bot);
         deps.plane.runs.wake_queued_subagents(deps, bot, None);
     }
@@ -2942,14 +3013,15 @@ impl PumpTurn<'_> {
                 }
             }
         }
-        let Lane::Main(chat) = lane else {
+        let Lane::Main(chat, thread) = lane else {
             unreachable!("Subagent lane returned above");
         };
         // Nothing here can start: `next_queued` skips a Run whose Computer is
         // offline, so a Run whose member left would stay queued until that
         // Computer came back. Fail those here.
         let sweep =
-            fail_queued_runs_without_their_members(deps, bot, chat, self.stop, self.wake).await;
+            fail_queued_runs_without_their_members(deps, bot, chat, thread, self.stop, self.wake)
+                .await;
         if sweep.stopped {
             return PumpFlow::Return;
         }
@@ -2957,7 +3029,9 @@ impl PumpTurn<'_> {
             self.retry_backoff.reset();
             if !pumping_stopped(deps, self.stop) {
                 deps.plane.runs.reconcile_deliveries_for_bot(deps, bot);
-                deps.plane.runs.wake_queued_mains(deps, bot, Some(chat));
+                deps.plane
+                    .runs
+                    .wake_queued_mains(deps, bot, Some((chat, thread)));
                 schedule_for_idle_bot(deps, bot).await;
             }
             return PumpFlow::Continue;
@@ -2977,7 +3051,13 @@ impl PumpTurn<'_> {
         match deps
             .plane
             .runs
-            .retire_main_lane(deps, bot, chat, self.worker_id, self.wake, lane_runs)
+            .retire_main_lane(
+                deps,
+                (bot, chat, thread),
+                self.worker_id,
+                self.wake,
+                lane_runs,
+            )
             .await
         {
             SubagentRetire::Retired => PumpFlow::Return,
@@ -3038,7 +3118,7 @@ impl PumpTurn<'_> {
                 deps.plane.runs.reconcile_deliveries_for_bot(deps, bot);
             }
         } else {
-            settle_main_lane(deps, bot, run.chat).await;
+            settle_main_lane(deps, bot, run.chat, run.thread_id).await;
         }
         PumpFlow::Continue
     }
@@ -3098,33 +3178,48 @@ impl PumpTurn<'_> {
             let Ok(resume_waits) = read_lane_wait_rows(deps, &[run.id]).await else {
                 return PumpFlow::Continue;
             };
-            let still_startable = deps.plane.state.read().is_ok_and(|state| {
-                state.runs.get(&run.id).is_some_and(|current| {
-                    let latest_approval = resume_waits.approval(current.id);
-                    let vault_requests = resume_waits.vault_requests(current.id);
-                    neha_record::state::waits::ready_to_resume_with(
-                        &state,
-                        current,
-                        latest_approval,
-                        vault_requests,
-                    ) && resumable_can_start_with(
-                        &state,
-                        deps.plane.links.as_ref(),
-                        current,
-                        latest_approval,
-                        vault_requests,
-                    )
+            let (still_startable, thread_busy) = deps
+                .plane
+                .state
+                .read()
+                .ok()
+                .map(|state| {
+                    let startable = state.runs.get(&run.id).is_some_and(|current| {
+                        let latest_approval = resume_waits.approval(current.id);
+                        let vault_requests = resume_waits.vault_requests(current.id);
+                        neha_record::state::waits::ready_to_resume_with(
+                            &state,
+                            current,
+                            latest_approval,
+                            vault_requests,
+                        ) && resumable_can_start_with(
+                            &state,
+                            deps.plane.links.as_ref(),
+                            current,
+                            latest_approval,
+                            vault_requests,
+                        )
+                    });
+                    let busy = lane.is_main()
+                        && deps
+                            .plane
+                            .runs
+                            .active_run_for_thread(&state, bot, run.chat, run.thread_id)
+                            .is_some_and(|active| active != run.id);
+                    (startable, busy)
                 })
-            });
+                .unwrap_or((false, false));
             if !still_startable {
                 return PumpFlow::Continue;
             }
-            if lane.is_main()
-                && deps.plane.runs.executing_main_count(bot, Some(run.id))
-                    >= deps.plane.standing.limits.max_concurrent_runs_per_bot as usize
+            if thread_busy
+                || (lane.is_main()
+                    && deps.plane.runs.executing_main_count(bot, Some(run.id))
+                        >= deps.plane.standing.limits.max_concurrent_runs_per_bot as usize)
             {
-                // The Bot reached its per-Bot Main concurrency limit; park
-                // until another Main lane frees a slot and wakes this lane.
+                // Either a lane-migrated Run still executes in this Thread or
+                // the Bot reached its per-Bot Main concurrency limit; park
+                // until a Main lane frees the slot and wakes this lane.
                 return PumpFlow::Park;
             }
             // The cancellation channel exists while the gate is still held.
@@ -3198,7 +3293,7 @@ impl PumpTurn<'_> {
             }
             self.retry_backoff.reset();
             if lane.is_main() {
-                settle_main_lane(deps, bot, run.chat).await;
+                settle_main_lane(deps, bot, run.chat, run.thread_id).await;
             }
             return PumpFlow::Continue;
         }
@@ -3237,7 +3332,7 @@ impl PumpTurn<'_> {
             }
             self.retry_backoff.reset();
             if lane.is_main() {
-                settle_main_lane(deps, bot, run.chat).await;
+                settle_main_lane(deps, bot, run.chat, run.thread_id).await;
             }
             return PumpFlow::Continue;
         }
@@ -3282,19 +3377,26 @@ impl PumpTurn<'_> {
                     return PumpFlow::Return;
                 }
                 self.retry_backoff.reset();
-                wake_child_slot(deps, bot, run.chat, lane);
+                wake_child_slot(deps, bot, run.chat, run.thread_id, lane);
                 if lane.is_main() {
-                    settle_main_lane(deps, bot, run.chat).await;
+                    settle_main_lane(deps, bot, run.chat, run.thread_id).await;
                 }
                 return PumpFlow::Continue;
             }
         }
         if lane.is_main() {
-            if deps.plane.runs.executing_main_count(bot, Some(run.id))
-                >= deps.plane.standing.limits.max_concurrent_runs_per_bot as usize
+            let thread_busy = deps.plane.state.read().ok().is_some_and(|state| {
+                deps.plane
+                    .runs
+                    .active_run_for_thread(&state, bot, run.chat, run.thread_id)
+                    .is_some_and(|active| active != run.id)
+            });
+            if thread_busy
+                || deps.plane.runs.executing_main_count(bot, Some(run.id))
+                    >= deps.plane.standing.limits.max_concurrent_runs_per_bot as usize
             {
-                // Another Conversation lane holds the last Main concurrency
-                // slot; keep this Run queued until one finishes or waits.
+                // Another Run holds this Thread or the last Main concurrency
+                // slot; keep this Run queued until it finishes or waits.
                 drop(admit);
                 return PumpFlow::Park;
             }
@@ -3387,9 +3489,9 @@ impl PumpTurn<'_> {
                     return PumpFlow::Return;
                 }
                 self.retry_backoff.reset();
-                wake_child_slot(deps, bot, run.chat, lane);
+                wake_child_slot(deps, bot, run.chat, run.thread_id, lane);
                 if lane.is_main() {
-                    settle_main_lane(deps, bot, run.chat).await;
+                    settle_main_lane(deps, bot, run.chat, run.thread_id).await;
                 }
                 return PumpFlow::Continue;
             }
@@ -3451,9 +3553,9 @@ impl PumpTurn<'_> {
                 return PumpFlow::Return;
             }
             self.retry_backoff.reset();
-            wake_child_slot(deps, bot, run.chat, lane);
+            wake_child_slot(deps, bot, run.chat, run.thread_id, lane);
             if lane.is_main() {
-                settle_main_lane(deps, bot, run.chat).await;
+                settle_main_lane(deps, bot, run.chat, run.thread_id).await;
             }
             return PumpFlow::Continue;
         }
@@ -3478,9 +3580,9 @@ impl PumpTurn<'_> {
                 return PumpFlow::Return;
             }
             self.retry_backoff.reset();
-            wake_child_slot(deps, bot, run.chat, lane);
+            wake_child_slot(deps, bot, run.chat, run.thread_id, lane);
             if lane.is_main() {
-                settle_main_lane(deps, bot, run.chat).await;
+                settle_main_lane(deps, bot, run.chat, run.thread_id).await;
             }
             return PumpFlow::Continue;
         }
@@ -3514,12 +3616,12 @@ impl PumpTurn<'_> {
                 drop(revoking);
                 drop(admit);
                 if lane.is_main() {
-                    settle_main_lane(deps, bot, run.chat).await;
+                    settle_main_lane(deps, bot, run.chat, run.thread_id).await;
                 }
                 return PumpFlow::Continue;
             }
-            // Another Conversation lane filled the last concurrency slot under
-            // the Bot's gate; park until a Main lane releases a slot.
+            // Another Run holds this Thread or the last concurrency slot under
+            // the Bot's gate; park until a Main lane releases the slot.
             Ok(StartRunOutcome::AtLimit) => {
                 drop(commit);
                 drop(revoking);
@@ -3718,7 +3820,9 @@ impl PumpTurn<'_> {
                     // the failure reached the record: the parent that waits
                     // on this Subagent and the siblings queued behind its
                     // slot must not wait for a wake that never comes.
-                    deps.plane.runs.wake_main(deps, bot, run.chat);
+                    deps.plane
+                        .runs
+                        .wake_main(deps, bot, run.chat, run.thread_id);
                     deps.plane.runs.reconcile_deliveries_for_bot(deps, bot);
                     deps.plane
                         .runs
@@ -3730,7 +3834,7 @@ impl PumpTurn<'_> {
                 if lane.is_main() {
                     // The settled Run released a concurrency slot and its
                     // container's scheduling slot, as any other settled Run does.
-                    settle_main_lane(deps, bot, run.chat).await;
+                    settle_main_lane(deps, bot, run.chat, run.thread_id).await;
                 }
                 self.retry_backoff.reset();
                 return PumpFlow::Continue;
@@ -3753,7 +3857,7 @@ impl PumpTurn<'_> {
         // A settled or waiting Run releases a Main concurrency slot and its
         // container's scheduling slot.
         if lane.is_main() {
-            settle_main_lane(deps, bot, run.chat).await;
+            settle_main_lane(deps, bot, run.chat, run.thread_id).await;
         }
         self.retry_backoff.reset();
         PumpFlow::Continue
@@ -4655,7 +4759,9 @@ async fn enqueue_delivery(deps: &RunDeps, bot: Id, child: &RunView) -> Result<()
         ))
         .await
         .map_err(|error| BotError::internal(error.to_string()))?;
-    deps.plane.runs.wake_main(deps, bot, current.chat);
+    deps.plane
+        .runs
+        .wake_main(deps, bot, current.chat, current.thread_id);
     deps.plane.runs.wake_queued_subagents(deps, bot, None);
     Ok(())
 }
@@ -4712,9 +4818,11 @@ fn delivery_budget_exhausted(context: &DeliveryContext, deps: &RunDeps) -> bool 
 /// Reconciles suppressed Subagent deliveries, wakes other queued Main lanes
 /// waiting on the Bot's concurrency cap, and offers Ready Board Tasks once a
 /// Main Run settles, waits, fails before starting, or is skipped.
-async fn settle_main_lane(deps: &RunDeps, bot: Id, chat: Id) {
+async fn settle_main_lane(deps: &RunDeps, bot: Id, chat: Id, thread: Option<Id>) {
     deps.plane.runs.reconcile_deliveries_for_bot(deps, bot);
-    deps.plane.runs.wake_queued_mains(deps, bot, Some(chat));
+    deps.plane
+        .runs
+        .wake_queued_mains(deps, bot, Some((chat, thread)));
     schedule_after_settlement(deps, bot, chat).await;
 }
 
@@ -4773,9 +4881,9 @@ async fn schedule_for_idle_bot(deps: &RunDeps, bot: Id) {
 
 /// Whether a delivery Run should wake the parent for this finished Subagent.
 ///
-/// The projection narrows `active_runs` to `(bot, chat, acting)` active main
-/// Runs; Hot stays the authority for each candidate's live status, origin, and
-/// anchor Message Thread. Any Run ID in `excluded_runs` belongs to an
+/// The projection narrows `active_runs` to `(bot, chat, thread, acting)` active
+/// main Runs; Hot stays the authority for each candidate's live status, origin,
+/// and anchor Message Thread. Any Run ID in `excluded_runs` belongs to an
 /// exclusive lane on the same Thread (such as a live claim chain) and must not
 /// suppress an ordinary Subagent's delivery.
 fn delivery_needed(
@@ -5894,16 +6002,16 @@ mod tests {
         let run = neha::id::Id::new();
         let task_queue = Arc::clone(&queue);
         let pump = tokio::spawn(async move {
-            let _active = task_queue.set_active_guarded(bot, super::Lane::Main(chat), run);
+            let _active = task_queue.set_active_guarded(bot, super::Lane::Main(chat, None), run);
             panic!("the pump panics while its Run is active");
         });
         assert!(pump.await.unwrap_err().is_panic());
         assert_eq!(
-            queue.active_run_marker_for_test(bot, chat),
+            queue.active_run_marker_for_test(bot, chat, None),
             None,
             "the guard clears the marker when the pump unwinds"
         );
-        assert_eq!(queue.active_run(bot, chat), None);
+        assert_eq!(queue.active_run(bot, chat, None), None);
     }
 
     #[test]
@@ -5913,10 +6021,13 @@ mod tests {
         let chat = neha::id::Id::new();
         let first = neha::id::Id::new();
         let second = neha::id::Id::new();
-        let guard = queue.set_active_guarded(bot, super::Lane::Main(chat), first);
-        queue.set_active(bot, super::Lane::Main(chat), second);
+        let guard = queue.set_active_guarded(bot, super::Lane::Main(chat, None), first);
+        queue.set_active(bot, super::Lane::Main(chat, None), second);
         drop(guard);
-        assert_eq!(queue.active_run_marker_for_test(bot, chat), Some(second));
+        assert_eq!(
+            queue.active_run_marker_for_test(bot, chat, None),
+            Some(second)
+        );
     }
 
     #[tokio::test]
@@ -5931,11 +6042,13 @@ mod tests {
         });
         {
             let mut bots = queue.bots.lock().unwrap();
-            let pump = bots.entry((bot, chat)).or_insert_with(super::Pump::new);
+            let pump = bots
+                .entry((bot, chat, None))
+                .or_insert_with(super::Pump::new);
             pump.active_run = Some(run);
             pump.worker = Some((1, worker));
         }
-        assert_eq!(queue.active_run(bot, chat), Some(run));
+        assert_eq!(queue.active_run(bot, chat, None), Some(run));
         release.send(()).unwrap();
         tokio::time::timeout(std::time::Duration::from_secs(1), async {
             loop {
@@ -5943,7 +6056,7 @@ mod tests {
                     .bots
                     .lock()
                     .unwrap()
-                    .get(&(bot, chat))
+                    .get(&(bot, chat, None))
                     .and_then(|pump| pump.worker.as_ref())
                     .is_some_and(|(_, worker)| worker.is_finished());
                 if finished {
@@ -5954,7 +6067,7 @@ mod tests {
         })
         .await
         .expect("the pump task finishes");
-        assert_eq!(queue.active_run(bot, chat), None);
+        assert_eq!(queue.active_run(bot, chat, None), None);
     }
 
     #[tokio::test]
@@ -6233,8 +6346,8 @@ mod tests {
             let mut bots = queue.bots.lock().unwrap();
             let mut pump = super::Pump::new();
             pump.worker = Some((1, tokio::spawn(std::future::pending::<()>())));
-            bots.insert((bot, chat), pump);
-            bots.insert((other_bot, Id::new()), super::Pump::new());
+            bots.insert((bot, chat, None), pump);
+            bots.insert((other_bot, Id::new(), None), super::Pump::new());
         }
         {
             let mut subagents = queue.subagents.lock().unwrap();
@@ -6441,10 +6554,10 @@ mod delivery_guard_tests {
         };
         let links = super::tests::FakeLinks::new();
 
-        // While a ProcessEvent Run is Waiting in the same container, a queued
+        // While a ProcessEvent Run is Waiting in the same lane, a queued
         // ProcessEvent wake stays deferred so two wakes do not race.
         assert!(
-            super::next_queued(&state, bot, &links, Lane::Main(chat), &lane_runs).is_none(),
+            super::next_queued(&state, bot, &links, Lane::Main(chat, None), &lane_runs).is_none(),
             "queued ProcessEvent must wait for Waiting ProcessEvent in the same container"
         );
 
@@ -6458,13 +6571,13 @@ mod delivery_guard_tests {
         user_run.seq = neha::seq::Seq::from_i64(3).unwrap();
         state.runs.insert(user_run.id, user_run.clone());
 
-        let chosen = super::next_queued(&state, bot, &links, Lane::Main(chat), &lane_runs)
+        let chosen = super::next_queued(&state, bot, &links, Lane::Main(chat, None), &lane_runs)
             .expect("User Run must still start ahead of deferred ProcessEvent");
         assert_eq!(chosen.id, user_run.id);
 
         // Once the waiting ProcessEvent finishes, the deferred wake can start.
         state.runs.get_mut(&waiting.id).unwrap().status = RunStatus::Succeeded;
-        let unblocked = super::next_queued(&state, bot, &links, Lane::Main(chat), &lane_runs)
+        let unblocked = super::next_queued(&state, bot, &links, Lane::Main(chat, None), &lane_runs)
             .expect("deferred ProcessEvent starts once waiting ProcessEvent settles");
         assert_eq!(unblocked.id, queued_wake.id);
     }
@@ -6531,5 +6644,56 @@ mod delivery_guard_tests {
             &other_session,
             "bg-2"
         ));
+    }
+
+    #[tokio::test]
+    async fn active_run_for_thread_matches_mid_run_backfilled_standing_work_lane() {
+        let queue = RunQueue::new();
+        let bot = Id::new();
+        let group = Id::new();
+        let thread = Id::new();
+        let sibling_thread = Id::new();
+        let standing_run = Id::new();
+
+        // Simulate a live Group StandingWork Run that started on `(bot, group, None)`
+        // and later backfilled `state.runs[&standing_run].thread_id = Some(thread)`.
+        let live_worker = tokio::spawn(std::future::pending::<()>());
+        {
+            let mut bots = queue.bots.lock().expect("run queue lock");
+            bots.insert(
+                (bot, group, None),
+                Pump {
+                    wake: Arc::new(Notify::new()),
+                    worker: Some((1, live_worker)),
+                    wake_pending: false,
+                    active_run: Some(standing_run),
+                },
+            );
+        }
+
+        let mut run = view(standing_run, None, RunStatus::Running);
+        run.bot = bot;
+        run.chat = group;
+        run.thread_id = Some(thread);
+        run.origin = RunOrigin::StandingWork;
+        let mut state = neha_record::state::State::default();
+        state.runs.insert(standing_run, run);
+
+        assert_eq!(
+            queue.active_run_for_thread(&state, bot, group, Some(thread)),
+            Some(standing_run),
+            "mid-run backfilled StandingWork Run is recognized in its new Thread"
+        );
+        assert_eq!(
+            queue.active_run_for_thread(&state, bot, group, Some(sibling_thread)),
+            None,
+            "sibling Threads remain unblocked"
+        );
+        assert_eq!(
+            queue.active_run_for_thread(&state, bot, group, None),
+            Some(standing_run)
+        );
+
+        queue.shutdown().await;
     }
 }

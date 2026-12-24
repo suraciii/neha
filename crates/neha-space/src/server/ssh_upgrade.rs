@@ -50,6 +50,10 @@ const LINGER_TIMEOUT: Duration = Duration::from_secs(15);
 /// How long the new Local Computer has to come online after pairing.
 const ONLINE_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long a failed pairing command waits for a late Computer record.
+#[cfg(any(test, feature = "test-support"))]
+const PAIR_REDEEM_GRACE: Duration = Duration::from_millis(100);
+/// How long a failed pairing command waits for a late Computer record.
+#[cfg(not(any(test, feature = "test-support")))]
 const PAIR_REDEEM_GRACE: Duration = Duration::from_secs(3);
 /// The whole job's time budget.
 const JOB_TIMEOUT: Duration = Duration::from_secs(300);

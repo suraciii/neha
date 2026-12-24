@@ -154,7 +154,7 @@ pub(crate) fn serve(home: &Path) -> (SpaceProcess, String, Option<String>) {
 /// command with a bare "Connection refused", so its health endpoint is probed
 /// before the fixture is handed back. A start that fails is retried; when
 /// every attempt fails, the panic carries the Space's own stderr.
-pub(crate) fn serve_on(home: &Path, port: u16) -> (SpaceProcess, String, Option<String>) {
+fn serve_on(home: &Path, port: u16) -> (SpaceProcess, String, Option<String>) {
     serve_on_with(home, port, None)
 }
 
@@ -517,12 +517,40 @@ fn space_port(url: &str) -> u16 {
 }
 
 /// Returns the stable Local origin behind the loopback listener address.
-fn canonical_local_origin(home: &Path, url: &str) -> String {
+pub(crate) fn canonical_local_origin(home: &Path, url: &str) -> String {
     format!(
         "http://{}:{}",
         neha_deployment::local_domain(home),
         space_port(url)
     )
+}
+
+/// Updates a saved CLI credential file to point at a restarted deployment's
+/// freshly bound ephemeral origin so tests never race to rebind an old port.
+pub(crate) fn repoint_credential_origin(credential: &Path, new_origin: &str) {
+    let mut saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(credential).expect("the saved credential"))
+            .expect("the credential JSON");
+    saved["url"] = serde_json::json!(new_origin);
+    if let Some(spaces) = saved
+        .get_mut("spaces")
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        for space in spaces {
+            if space
+                .get("url")
+                .and_then(serde_json::Value::as_str)
+                .is_some()
+            {
+                space["url"] = serde_json::json!(new_origin);
+            }
+        }
+    }
+    std::fs::write(
+        credential,
+        serde_json::to_vec_pretty(&saved).expect("the credential JSON"),
+    )
+    .expect("the repointed credential");
 }
 
 /// Returns the selected Space's home inside the unified Deployment layout.
@@ -1407,11 +1435,11 @@ impl Drop for ComputerDaemon {
 }
 
 /// Starts a Space with an Admin and, when asked, a Provider, then restarts it
-/// on the same port.
+/// on a fresh ephemeral port and repoints the saved CLI credential.
 ///
 /// Only a Space that already has an Admin writes the zero-code pairing ticket,
-/// so the restart is what a User does after signing in; keeping the address is
-/// what lets the saved CLI credential keep working.
+/// so the restart is what a User does after signing in; repointing the saved
+/// credential lets the CLI keep working without racing to rebind an old port.
 fn space_with_admin(directory: &Path, provider: Option<&str>) -> (SpaceProcess, String) {
     let home = directory.join("home");
     let credential = directory.join("session").join("credential.json");
@@ -1433,21 +1461,10 @@ fn space_with_admin(directory: &Path, provider: Option<&str>) -> (SpaceProcess, 
         );
     }
 
-    let saved: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&credential).expect("the saved unified credential"))
-            .expect("the credential JSON");
-    let url = saved["url"]
-        .as_str()
-        .expect("the saved deployment origin")
-        .to_owned();
-    let port = space_port(&url);
     drop(server);
-    let (mut server, restarted_url, _invite) = serve_on(&home, port);
-    assert_eq!(
-        space_port(&restarted_url),
-        port,
-        "the Space restarts on the port its Computers save"
-    );
+    let (mut server, restarted_url, _invite) = serve(&home);
+    let url = canonical_local_origin(&home, &restarted_url);
+    repoint_credential_origin(&credential, &url);
     let tickets = space_tickets(&home);
     assert_eq!(
         tickets.len(),
@@ -3062,14 +3079,10 @@ fn a_local_pairing_uses_the_space_ticket() {
 
     // A fresh Space start writes a fresh per-Space ticket, which the CLI finds
     // on its own: zero-code pairing needs no path at all.
-    let port = space_port(&url);
     drop(server);
-    let (server, restarted, _) = serve_on(&home, port);
-    assert_eq!(
-        space_port(&restarted),
-        space_port(&url),
-        "the Space restarts on the port its Computers save"
-    );
+    let (server, restarted, _) = serve(&home);
+    let root = canonical_local_origin(&home, &restarted);
+    repoint_credential_origin(&credential, &root);
     let tickets = space_tickets(&home);
     assert_eq!(
         tickets.len(),
@@ -3077,7 +3090,6 @@ fn a_local_pairing_uses_the_space_ticket() {
         "a restart writes one ticket under spaces/<space-key>: {tickets:?}"
     );
     let automatic = MachineEnv::under(&home, &directory.path().join("automatic"));
-    let root = canonical_local_origin(&home, &url);
     let output = computer_command(
         &automatic,
         &credential,

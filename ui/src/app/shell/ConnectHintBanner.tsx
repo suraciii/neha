@@ -71,7 +71,7 @@ export default function ConnectHintBanner(props: {
             <>
               {" "}
               <Button variant="link" size="sm" href={href()} icon="download">
-                {t("clientApps.android.apk")}
+                {t("clientApps.android.apkOr")}
               </Button>
             </>
           )}
@@ -86,7 +86,7 @@ export default function ConnectHintBanner(props: {
       />
       <Show when={ios() && apps()}>
         <Button variant="link" size="sm" onClick={() => setAppsOpen(true)}>
-          {t("clientApps.ios.safariTitle")}
+          {t("clientApps.ios.viewSteps")}
         </Button>
       </Show>
       <Show when={appsOpen() ? apps() : null}>

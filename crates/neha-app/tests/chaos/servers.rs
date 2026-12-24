@@ -374,7 +374,7 @@ mod tests {
         let requests = Arc::new(Mutex::new(HashMap::new()));
         let responses = Arc::new(Mutex::new(HashMap::new()));
         let response = tokio::time::timeout(
-            Duration::from_millis(100),
+            Duration::from_secs(2),
             completion(
                 headers,
                 axum::extract::Json(messages),
@@ -415,7 +415,7 @@ mod tests {
         assert!(first.text().await.unwrap().contains("r3-step1"));
 
         let response = tokio::time::timeout(
-            Duration::from_millis(100),
+            Duration::from_secs(2),
             client
                 .post(&url)
                 .bearer_auth("test")

@@ -696,7 +696,9 @@ export default function LoginView(props: LoginViewProps) {
                   disabled={pending()}
                   onClick={() => setAppsOpen(true)}
                 >
-                  {t(entry().label)}
+                  {t(
+                    entry().label === "clientApps.title" ? "clientApps.login.entry" : entry().label,
+                  )}
                 </Button>
               )}
             </Show>

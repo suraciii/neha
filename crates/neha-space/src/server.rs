@@ -1707,7 +1707,7 @@ pub mod test_support {
         bot: neha::id::Id,
         run: neha::id::Id,
     ) {
-        let chat = server
+        let (chat, thread) = server
             .state
             .read()
             .ok()
@@ -1715,11 +1715,11 @@ pub mod test_support {
                 state
                     .runs
                     .get(&run)
-                    .map(|view| view.chat)
-                    .or_else(|| state.bots.get(&bot).map(|view| view.chat))
+                    .map(|view| (view.chat, view.thread_id))
+                    .or_else(|| state.bots.get(&bot).map(|view| (view.chat, None)))
             })
-            .unwrap_or(bot);
-        server.runs.set_active_run(bot, chat, run, None);
+            .unwrap_or((bot, None));
+        server.runs.set_active_run(bot, chat, thread, run, None);
         server.runs.enqueue_deps(&server.run_deps(), bot);
     }
 
@@ -2175,8 +2175,10 @@ pub mod test_support {
     }
 
     /// Shortens how long a voice conversation's tool must run before the
-    /// listener hears the Bot is working; `Duration::ZERO` restores it.
-    pub fn set_voice_working_delay_for_test(delay: std::time::Duration) {
+    /// listener hears the Bot is working; dropping the returned guard restores it.
+    pub fn set_voice_working_delay_for_test(
+        delay: std::time::Duration,
+    ) -> super::voice_session::WorkingDelayGuard {
         super::voice_session::set_working_delay_for_test(delay)
     }
 
@@ -2187,9 +2189,11 @@ pub mod test_support {
     }
 
     /// Holds one Chat's voice Run events before local application so a test
-    /// can put projected state ahead of the event queue; `None` releases.
-    pub fn hold_voice_record_events_for_test(chat: Option<neha::id::Id>) {
-        super::voice_session::set_record_events_hold_for_test(chat)
+    /// can put projected state ahead of the event queue; dropping the guard releases it.
+    pub fn hold_voice_record_events_for_test(
+        chat: neha::id::Id,
+    ) -> super::voice_session::RecordEventsHoldGuard {
+        super::voice_session::hold_record_events_for_test(chat)
     }
 
     /// The number of voice Run events currently held by the test hook.

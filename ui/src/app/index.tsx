@@ -6,6 +6,7 @@ import { hydrateDesktopPreferences } from "@/shared/desktop";
 import { useCatalogs } from "@/shared/i18n";
 import {
   installPreloadReload,
+  installPromptCapture,
   redeemBrowserHandoff,
   registerServiceWorker,
   reloadAfterBrowserHandoff,
@@ -21,6 +22,9 @@ if (!root) throw new Error("The root element is missing.");
 const mount = root;
 
 registerServiceWorker();
+// Hold the browser's install offer for the Get the app dialog, so the reader
+// chooses when it appears instead of the browser showing its own banner.
+installPromptCapture();
 
 // On touch, :active can be delayed until release and :hover can stick. Keep
 // the native click and scroll gestures, but paint a row only while held. Use

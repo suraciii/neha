@@ -264,17 +264,51 @@ pub(crate) async fn usage_totals_readable(
 }
 
 #[cfg(any(test, feature = "test-support"))]
-static REFUSE_BACKGROUND_INSERT: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
+static REFUSED_BACKGROUND_INSERTS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashSet<(neha::id::Id, String)>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashSet::new()));
 
-/// Makes the next background-row insert fail once, for a test.
+/// Removes a scoped background-insert refusal on drop so a panicking test
+/// cannot leave fault injection active.
 #[cfg(any(test, feature = "test-support"))]
-pub fn refuse_next_background_insert_for_test() {
-    REFUSE_BACKGROUND_INSERT.store(true, std::sync::atomic::Ordering::SeqCst);
+#[must_use]
+pub struct RefuseBackgroundInsertGuard {
+    key: (neha::id::Id, String),
 }
 
-/// Consumes a pending test refusal for the next background-row insert.
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) fn take_refuse_background_insert_for_test() -> bool {
-    REFUSE_BACKGROUND_INSERT.swap(false, std::sync::atomic::Ordering::SeqCst)
+impl Drop for RefuseBackgroundInsertGuard {
+    fn drop(&mut self) {
+        REFUSED_BACKGROUND_INSERTS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.key);
+    }
+}
+
+/// Makes the next background-row insert for `(computer_id, session_id)` fail
+/// once, for a test; dropping the returned guard cleans up even on panic.
+#[cfg(any(test, feature = "test-support"))]
+pub fn refuse_next_background_insert_for_test(
+    computer_id: neha::id::Id,
+    session_id: impl Into<String>,
+) -> RefuseBackgroundInsertGuard {
+    let key = (computer_id, session_id.into());
+    REFUSED_BACKGROUND_INSERTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(key.clone());
+    RefuseBackgroundInsertGuard { key }
+}
+
+/// Consumes a pending test refusal for the given `(computer_id, session_id)`.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn take_refuse_background_insert_for_test(
+    computer_id: neha::id::Id,
+    session_id: &str,
+) -> bool {
+    REFUSED_BACKGROUND_INSERTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .remove(&(computer_id, session_id.to_owned()))
 }

@@ -554,10 +554,25 @@ pub(super) fn process_start_time(pid: u32) -> Option<u64> {
 #[cfg(all(test, target_os = "linux"))]
 static UNREADABLE_QUERIES: AtomicUsize = AtomicUsize::new(0);
 
-/// Makes the next `count` identity queries answer `Unknown`. Tests only.
+/// Resets [`UNREADABLE_QUERIES`] when dropped so a panicking test cannot leak
+/// injected identity failures into the process.
 #[cfg(all(test, target_os = "linux"))]
-pub(super) fn fail_next_identity_queries(count: usize) {
+#[must_use]
+pub(super) struct IdentityQueryFailureGuard;
+
+#[cfg(all(test, target_os = "linux"))]
+impl Drop for IdentityQueryFailureGuard {
+    fn drop(&mut self) {
+        UNREADABLE_QUERIES.store(0, Ordering::SeqCst);
+    }
+}
+
+/// Makes the next `count` identity queries answer `Unknown`. Tests only.
+/// Dropping the returned guard resets the counter to zero.
+#[cfg(all(test, target_os = "linux"))]
+pub(super) fn fail_next_identity_queries(count: usize) -> IdentityQueryFailureGuard {
     UNREADABLE_QUERIES.store(count, Ordering::SeqCst);
+    IdentityQueryFailureGuard
 }
 
 /// Returns a process's start time, or why `/proc` could not give it.
@@ -567,9 +582,19 @@ pub(super) fn fail_next_identity_queries(count: usize) {
 #[cfg(target_os = "linux")]
 pub(super) fn process_identity(pid: u32) -> Identity<u64> {
     #[cfg(test)]
-    if let Some(remaining) = UNREADABLE_QUERIES.load(Ordering::SeqCst).checked_sub(1) {
-        UNREADABLE_QUERIES.store(remaining, Ordering::SeqCst);
-        return Identity::Unknown;
+    {
+        let mut current = UNREADABLE_QUERIES.load(Ordering::SeqCst);
+        while let Some(remaining) = current.checked_sub(1) {
+            match UNREADABLE_QUERIES.compare_exchange_weak(
+                current,
+                remaining,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            ) {
+                Ok(_) => return Identity::Unknown,
+                Err(actual) => current = actual,
+            }
+        }
     }
     let stat = match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
         Ok(stat) => stat,

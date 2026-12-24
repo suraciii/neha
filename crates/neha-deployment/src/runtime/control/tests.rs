@@ -307,14 +307,10 @@ async fn retry_rediscovers_a_new_owner_after_the_old_pod_dies() {
         .seed_space(fixture.space, "control-space", fixture.account)
         .await;
     let owner = MockOwner::start(false).await;
-    let dead = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .unwrap()
-        .local_addr()
-        .unwrap();
+    let dead = "127.0.0.1:1";
     let old_pod = Uuid::new_v4();
     let new_pod = Uuid::new_v4();
-    fixture.set_owner(old_pod, &dead.to_string(), 1).await;
+    fixture.set_owner(old_pod, dead, 1).await;
     assert!(
         fixture
             .hosting
@@ -1114,15 +1110,9 @@ async fn postgres_compute_policy_changed_wakes_remote_skips_cold_and_drops_cold_
 
     // A transient remote failure enqueues a retry, and if the Space becomes cold
     // before the retry runs, the retry is dropped instead of looping.
-    let dead = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .unwrap()
-        .local_addr()
-        .unwrap();
+    let dead = "127.0.0.1:1";
     let dead_pod = Uuid::new_v4();
-    fixture
-        .set_owner_for(remote_space, dead_pod, &dead.to_string(), 2)
-        .await;
+    fixture.set_owner_for(remote_space, dead_pod, dead, 2).await;
     fixture
         .hosting
         .cp
@@ -1140,9 +1130,7 @@ async fn postgres_compute_policy_changed_wakes_remote_skips_cold_and_drops_cold_
 
     // When a transiently unreachable remote Space moves to a live Owner,
     // retrying delivers the wake and clears the retry queue.
-    fixture
-        .set_owner_for(remote_space, dead_pod, &dead.to_string(), 4)
-        .await;
+    fixture.set_owner_for(remote_space, dead_pod, dead, 4).await;
     fixture
         .hosting
         .cp

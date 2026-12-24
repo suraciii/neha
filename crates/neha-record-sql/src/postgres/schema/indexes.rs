@@ -653,9 +653,24 @@ async fn read_search_extensions(
     Ok((pg_trgm, btree_gin))
 }
 
-async fn search_extensions_ready(connection: &mut PgConnection) -> Result<bool, SchemaError> {
+pub(super) async fn search_extensions_ready(
+    connection: &mut PgConnection,
+) -> Result<bool, SchemaError> {
     let (pg_trgm, btree_gin) = read_search_extensions(connection).await?;
     Ok(pg_trgm.is_some() && btree_gin.is_some())
+}
+
+pub(super) async fn search_extensions_available(
+    connection: &mut PgConnection,
+) -> Result<bool, SchemaError> {
+    let available: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM pg_catalog.pg_available_extensions \
+         WHERE name IN ('pg_trgm', 'btree_gin')",
+    )
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(crate::schema::schema_database)?;
+    Ok(available == 2)
 }
 
 /// Counts clean lookup indexes whose owner table is absent.
@@ -865,7 +880,7 @@ pub async fn clean_space_indexes_valid_excluding(
     Ok((valid_count - excluded_valid) == (required as i64 - excluded_expected as i64))
 }
 
-async fn all_concurrent_space_indexes_valid(
+pub(super) async fn all_concurrent_space_indexes_valid(
     connection: &mut PgConnection,
 ) -> Result<bool, SchemaError> {
     let trgm_ready = search_extensions_ready(connection).await?;

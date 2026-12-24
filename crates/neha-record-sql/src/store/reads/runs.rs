@@ -925,12 +925,20 @@ pub(super) async fn read_lane_runs(
                     .push("bot_id = ")
                     .bind(query.bot)
                     .push(" AND chat_id = ")
-                    .bind(chat)
-                    .push(
-                        " AND subagent IS NULL \
-                         AND status IN ('queued', 'running') AND status = 'queued' \
-                         ORDER BY seq ASC LIMIT 1",
-                    );
+                    .bind(chat);
+                match query.thread {
+                    Some(thread) => {
+                        queued_q.push(" AND thread_id = ").bind(thread);
+                    }
+                    None => {
+                        queued_q.push(" AND thread_id IS NULL");
+                    }
+                }
+                queued_q.push(
+                    " AND subagent IS NULL \
+                     AND status IN ('queued', 'running') AND status = 'queued' \
+                     ORDER BY seq ASC LIMIT 1",
+                );
             } else {
                 queued_q
                     .push("SELECT run_id FROM runs")
@@ -958,7 +966,7 @@ pub(super) async fn read_active_main_runs(
     bot: Id,
 ) -> Result<Vec<ActiveMainRun>, StoreError> {
     let mut q = exec.sql();
-    q.push("SELECT run_id, chat_id FROM runs")
+    q.push("SELECT run_id, chat_id, thread_id FROM runs")
         .indexed_by("runs_active_bot")
         .push(" WHERE ")
         .where_space()
@@ -976,6 +984,7 @@ pub(super) async fn read_active_main_runs(
             Ok(ActiveMainRun {
                 run: required_id(row.col_str(0)?)?,
                 chat: required_id(row.col_str(1)?)?,
+                thread: parse_id(row.col_opt_str(2)?)?,
             })
         })
         .collect()
@@ -1025,6 +1034,14 @@ pub(super) async fn read_delivery_context(
         .bind(query.chat)
         .push(" AND acting_id = ")
         .bind(query.acting);
+    match query.thread {
+        Some(thread) => {
+            active_q.push(" AND thread_id = ").bind(thread);
+        }
+        None => {
+            active_q.push(" AND thread_id IS NULL");
+        }
+    }
     let active_runs = exec
         .fetch_all(active_q)
         .await?
@@ -1117,8 +1134,16 @@ pub(super) async fn read_queue_place(
         .push("bot_id = ")
         .bind(query.bot)
         .push(" AND chat_id = ")
-        .bind(query.chat)
-        .push(" AND subagent IS NULL AND status IN ('queued', 'running') AND seq < ")
+        .bind(query.chat);
+    match query.thread {
+        Some(thread) => {
+            q.push(" AND thread_id = ").bind(thread);
+        }
+        None => {
+            q.push(" AND thread_id IS NULL");
+        }
+    }
+    q.push(" AND subagent IS NULL AND status IN ('queued', 'running') AND seq < ")
         .bind(query.before.as_i64());
     let active = exec.fetch_i64(q).await?;
     active

@@ -241,6 +241,13 @@ interface RosterProps {
   onAllTasks?: () => void;
   onAutomations?: () => void;
   onSettings: () => void;
+  // Opens Settings on this device's notification settings, from the Get the
+  // app dialog an already installed Home Screen app opens.
+  onOpenNotifications?: () => void;
+  // Opens Settings on the Connect phone view, where an installed Android app pairs.
+  onOpenConnect?: () => void;
+  // Opens the desktop shell's Remote Access view for a Local Space on this computer.
+  onOpenRemoteAccess?: () => void;
   // Opens Settings → Computers in its pairing-add flow. The empty 0-Bot state
   // offers it on every viewport, including the phone's Roster home.
   onOpenComputers?: () => void;
@@ -1875,6 +1882,9 @@ export default function Roster(props: RosterProps) {
           consoleLinks={props.consoleLinks}
           deployment={props.deployment}
           onSettings={props.onSettings}
+          onOpenNotifications={props.onOpenNotifications}
+          onOpenConnect={props.onOpenConnect}
+          onOpenRemoteAccess={props.onOpenRemoteAccess}
           onSignOut={props.onSignOut}
           onOpenChange={noteResidentMenu}
         />

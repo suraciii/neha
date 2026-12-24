@@ -1662,7 +1662,7 @@ describe("ComputersSection confirmations", () => {
       // A loopback page is no address for the desktop app, so the fold offers
       // the other devices the Deployment serves instead.
       expect(view.queryByRole("link", { name: "Open in the desktop app" })).toBeNull();
-      press(view.getByRole("button", { name: "Other devices" }));
+      press(view.getByRole("button", { name: "See other platforms" }));
       await waitFor(() => expect(view.baseElement.querySelector('[role="dialog"]')).toBeTruthy());
       const dialog = view.baseElement.querySelector('[role="dialog"]');
       expect(

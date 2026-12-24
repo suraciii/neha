@@ -52,12 +52,11 @@ fn login_with_input(
 
 /// A deployment whose first Account has joined and whose listener is stopped,
 /// so a test can arrange linked identities in the Host store before restarting
-/// it on the same port.
+/// it on a freshly bound ephemeral port.
 struct SeededDeployment {
     home: PathBuf,
     credential: PathBuf,
     url: String,
-    port: u16,
     account: Id,
 }
 
@@ -66,7 +65,7 @@ impl SeededDeployment {
     fn new(directory: &Path) -> Self {
         let home = directory.join("home");
         let credential = directory.join("session").join("credential.json");
-        let (server, url, invite) = serve(&home);
+        let (server, _url, invite) = serve(&home);
         let invite = invite.expect("a fresh deployment prints its setup link");
         run(&home, &credential, &["join", &invite, "--name", "Ada"]);
         let saved: Value =
@@ -81,21 +80,23 @@ impl SeededDeployment {
             .expect("the Account id")
             .parse()
             .expect("an Account identifier");
-        let port = space_port(&url);
         drop(server);
 
         Self {
             home,
             credential,
             url: saved_url,
-            port,
             account,
         }
     }
 
-    /// Starts the listener again on the port the saved credential names.
+    /// Starts the listener again on a fresh ephemeral port and repoints the
+    /// saved credential to its canonical origin.
     fn start(&mut self) -> SpaceProcess {
-        let (server, _, _) = serve_on(&self.home, self.port);
+        let (server, url, _) = serve(&self.home);
+        let origin = super::canonical_local_origin(&self.home, &url);
+        super::repoint_credential_origin(&self.credential, &origin);
+        self.url = origin;
         server
     }
 }

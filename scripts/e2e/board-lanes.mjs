@@ -661,10 +661,18 @@ async function runWheelAcrossGroups(result, page, view) {
   if (!box) throw new Error("the task scroll host has no bounding box");
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
   await startSampler(page, view);
-  for (let index = 0; index < 10; index += 1) {
+  const wheelCrossed = () => {
+    const samples = window.__boardLanesSampler?.samples ?? [];
+    if (samples.length < 8) return false;
+    const lanes = new Set(samples.map((sample) => sample.lane).filter(Boolean));
+    return lanes.size >= 2 && (samples.at(-1)?.scrollTop ?? 0) > 0;
+  };
+  for (let index = 0; index < 30; index += 1) {
     await page.mouse.wheel(0, 180);
     await nextFrames(page, 1);
+    if (await page.evaluate(wheelCrossed)) break;
   }
+  await page.waitForFunction(wheelCrossed, null, { timeout: 5_000 }).catch(() => {});
   const sampler = await stopSampler(page);
   const samples = assertSampler(result, "wheel", sampler, 8);
   const lanes = [...new Set(samples.map((sample) => sample.lane).filter(Boolean))];
@@ -683,11 +691,23 @@ async function runLongCanceledJump(result, page, view, reducedMotion) {
   await page.waitForFunction(
     () => document.querySelector("details.board-lanes__canceled")?.open === true,
   );
-  const host = page.locator(hostSelector(view));
+  const selector = hostSelector(view);
+  const host = page.locator(selector);
   await host.evaluate((element) => {
     element.scrollTop = element.scrollHeight;
   });
-  await nextFrames(page, 3);
+  await page
+    .waitForFunction(
+      (hostSel) => {
+        const element = document.querySelector(hostSel);
+        const current = document.querySelector(".board-lanes__current");
+        return Boolean(element && element.scrollTop > 0 && current?.dataset.current === "canceled");
+      },
+      selector,
+      { timeout: 5_000 },
+    )
+    .catch(() => {});
+  await nextFrames(page, 2);
   const bottom = await host.evaluate((element) => element.scrollTop);
   const atBottom = await inspectLayout(page, view);
   record(
@@ -784,7 +804,8 @@ async function runMixed(result, page, view, combo) {
       const button = header.querySelector("[data-board-new-task]");
       return {
         fits:
-          header.scrollWidth <= header.clientWidth + 1 && label.scrollWidth <= label.clientWidth + 1,
+          header.scrollWidth <= header.clientWidth + 1 &&
+          label.scrollWidth <= label.clientWidth + 1,
         iconOnly: button.innerText.trim() === "" && Boolean(button.getAttribute("aria-label")),
         oneRow: label.getBoundingClientRect().bottom > button.getBoundingClientRect().top,
       };

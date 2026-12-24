@@ -1393,8 +1393,11 @@ async fn a_shared_bot_never_leaks_another_users_private_mcp_or_disabled_plugin()
 
 #[tokio::test]
 async fn a_timed_out_model_reply_falls_back_silently() {
-    let space = TestSpace::open_with_assist_timeout(Duration::from_millis(100)).await;
-    let provider = fake_provider(Duration::from_millis(500), ZH_REPLY).await;
+    // Keep the assist timeout generous enough that loopback dispatch always
+    // reaches the fake Provider before cancellation under CI load, while the
+    // Provider stalls far longer so both attempts deterministically time out.
+    let space = TestSpace::open_with_assist_timeout(Duration::from_millis(500)).await;
+    let provider = fake_provider(Duration::from_secs(5), ZH_REPLY).await;
     seed_model(&space, provider.base_url.clone(), true).await;
     let owner = account(true);
     let bot = {

@@ -177,7 +177,7 @@ pub async fn read_projection_snapshot(
             Ok(ReadResponse::LastMessagePreviews(previews))
         }
         ReadRequest::Threads { group } => {
-            let batch = read_batch_rows()?;
+            let (batch_rows, batch) = read_batch_rows()?;
             let mut threads = Vec::new();
             let mut after: Option<(i64, String)> = None;
             loop {
@@ -210,7 +210,7 @@ pub async fn read_projection_snapshot(
                         last.get_str("thread_id")?,
                     ));
                 }
-                if count < READ_BATCH_ROWS {
+                if count < batch_rows {
                     break;
                 }
             }
@@ -858,7 +858,7 @@ pub async fn read_projection_snapshot(
         ReadRequest::ActiveMainRuns { bot } => Ok(ReadResponse::ActiveMainRuns(
             read_active_main_runs(exec, bot).await?,
         )),
-        ReadRequest::ActiveLaneRunCount { bot, chat } => {
+        ReadRequest::ActiveLaneRunCount { bot, chat, thread } => {
             let mut q = exec.sql();
             q.push("SELECT COUNT(*) FROM runs")
                 .indexed_by("runs_active_bot_chat")
@@ -867,8 +867,16 @@ pub async fn read_projection_snapshot(
                 .push("bot_id = ")
                 .bind(bot)
                 .push(" AND chat_id = ")
-                .bind(chat)
-                .push(" AND subagent IS NULL AND status IN ('queued', 'running')");
+                .bind(chat);
+            match thread {
+                Some(thread) => {
+                    q.push(" AND thread_id = ").bind(thread);
+                }
+                None => {
+                    q.push(" AND thread_id IS NULL");
+                }
+            }
+            q.push(" AND subagent IS NULL AND status IN ('queued', 'running')");
             Ok(ReadResponse::ActiveRunCount(total(
                 exec.fetch_i64(q).await?,
             )?))
@@ -1089,7 +1097,7 @@ pub async fn read_projection_snapshot(
             Ok(ReadResponse::Tasks(tasks))
         }
         ReadRequest::TasksByAssignee { bot } => {
-            let batch = read_batch_rows()?;
+            let (batch_rows, batch) = read_batch_rows()?;
             let mut after: Option<Id> = None;
             let mut assignments = Vec::new();
             loop {
@@ -1115,7 +1123,7 @@ pub async fn read_projection_snapshot(
                 if let Some(last) = rows.last() {
                     after = Some(required_id(last.col_str(0)?)?);
                 }
-                if count < READ_BATCH_ROWS {
+                if count < batch_rows {
                     break;
                 }
             }
@@ -1242,7 +1250,7 @@ pub async fn read_projection_snapshot(
             read_page_window(exec, PageScope::Bot(bot), after, limit).await?,
         )),
         ReadRequest::BotMemories { bot, active_only } => {
-            let batch = read_batch_rows()?;
+            let (batch_rows, batch) = read_batch_rows()?;
             let mut memories = Vec::new();
             let mut after: Option<i64> = None;
             loop {
@@ -1274,7 +1282,7 @@ pub async fn read_projection_snapshot(
                 if let Some(last) = rows.last() {
                     after = Some(last.get_i64("seq")?);
                 }
-                if count < READ_BATCH_ROWS {
+                if count < batch_rows {
                     break;
                 }
             }
@@ -1286,7 +1294,7 @@ pub async fn read_projection_snapshot(
             kind,
             scope,
         } => {
-            let batch = read_batch_rows()?;
+            let (batch_rows, batch) = read_batch_rows()?;
             let mut memories = Vec::new();
             let mut after: Option<i64> = None;
             loop {
@@ -1324,7 +1332,7 @@ pub async fn read_projection_snapshot(
                 if let Some(last) = rows.last() {
                     after = Some(last.get_i64("seq")?);
                 }
-                if count < READ_BATCH_ROWS {
+                if count < batch_rows {
                     break;
                 }
             }
@@ -1509,7 +1517,7 @@ pub async fn read_projection_snapshot(
             Ok(ReadResponse::VaultRequests(requests))
         }
         ReadRequest::VaultUsesOnComputer { computer } => {
-            let batch = read_batch_rows()?;
+            let (batch_rows, batch) = read_batch_rows()?;
             let mut entries = Vec::new();
             let mut after: Option<String> = None;
             loop {
@@ -1532,7 +1540,7 @@ pub async fn read_projection_snapshot(
                 if let Some(last) = rows.last() {
                     after = Some(last.col_str(0)?);
                 }
-                if count < READ_BATCH_ROWS {
+                if count < batch_rows {
                     break;
                 }
             }

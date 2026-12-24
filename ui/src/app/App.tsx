@@ -1746,6 +1746,13 @@ export default function App() {
                           onAllTasks={() => selectView("all-tasks")}
                           onAutomations={() => selectView("automations")}
                           onSettings={() => openSettings()}
+                          onOpenNotifications={() => openSettingsLink("notifications")}
+                          onOpenConnect={() => setPhoneConnectRequested(true)}
+                          onOpenRemoteAccess={
+                            typeof spacePageBridge()?.spaceOpenRemoteAccess === "function"
+                              ? () => void navigation.openRemoteAccess()
+                              : undefined
+                          }
                           onOpenComputers={openComputerPairing}
                           onSpaceSettings={() => {
                             openSettings();

@@ -1254,7 +1254,6 @@ async fn postgres_draining_or_fenced_pod_hands_the_channel_lease_to_another_pod(
 async fn postgres_a_rejoined_space_pod_stops_polling_under_the_old_identity() {
     let _channel = CHANNEL_TEST_LOCK.lock().await;
     let _globals = ChannelGlobals::install();
-    hosting_test::set_channel_reconcile_interval_for_test(neha_space::channel::RECONCILE_INTERVAL);
     init_test_tracing();
     let Some(database_url) = pg_test::test_database_url() else {
         eprintln!("skipping PostgreSQL channel rejoin test: NEHA_TEST_DATABASE_URL is not set");
@@ -1262,7 +1261,7 @@ async fn postgres_a_rejoined_space_pod_stops_polling_under_the_old_identity() {
     };
     hosting_test::set_channel_manager_for_test(true);
     let (ilink, mock_server) = start_mock_ilink().await;
-    ilink.longpoll_ms.store(2_500, Ordering::SeqCst);
+    ilink.longpoll_ms.store(400, Ordering::SeqCst);
     let kek = test_kek();
     let (pool, schema) = pg_test::test_pool(&database_url).await.unwrap();
     let admin = pg_test::test_admin_pool(&database_url, &schema)
@@ -1318,8 +1317,11 @@ async fn postgres_a_rejoined_space_pod_stops_polling_under_the_old_identity() {
         "the old identity issued a long poll before fencing"
     );
 
-    // The manager's next production-cadence reconcile is five seconds away:
-    // fence now so the Pod rejoins before the manager sees a fenced state.
+    // Switch to the production reconcile cadence and let the already-sleeping
+    // 100ms reconcile loop tick once into the 5-second sleep before fencing, so
+    // the Pod rejoins before the manager's next reconcile sees a fenced state.
+    hosting_test::set_channel_reconcile_interval_for_test(neha_space::channel::RECONCILE_INTERVAL);
+    tokio::time::sleep(Duration::from_millis(150)).await;
     hosting_test::fence_pod_for_test(&owner.running);
     wait_for(
         || async {

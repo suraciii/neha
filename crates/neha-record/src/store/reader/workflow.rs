@@ -137,11 +137,16 @@ impl StoreReader {
             .active_main_runs()
     }
 
-    /// Reads how many Main-lane Runs of one Bot hold a specific Conversation's
-    /// queue or execution lane (`queued` or `running`).
-    pub async fn active_lane_run_count(&self, bot: Id, chat: Id) -> Result<u64, StoreError> {
+    /// Reads how many Main-lane Runs of one Bot hold a specific Conversation
+    /// or Thread lane (`queued` or `running`).
+    pub async fn active_lane_run_count(
+        &self,
+        bot: Id,
+        chat: Id,
+        thread: Option<Id>,
+    ) -> Result<u64, StoreError> {
         self.backend
-            .projection_read(ReadRequest::ActiveLaneRunCount { bot, chat })
+            .projection_read(ReadRequest::ActiveLaneRunCount { bot, chat, thread })
             .await?
             .active_run_count()
     }

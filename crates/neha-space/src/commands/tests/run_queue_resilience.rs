@@ -117,12 +117,34 @@ impl RunSpace {
         Self::open_with_provider(base_url, provider_requests, provider_task).await
     }
 
+    async fn open_with_limits(limits: neha::config::LimitsConfig) -> Self {
+        let (base_url, provider_requests, provider_task) =
+            scripted_text_provider("the answer").await;
+        Self::open_with_provider_and_limits(base_url, provider_requests, provider_task, limits)
+            .await
+    }
+
     async fn open_with_provider(
         base_url: String,
         provider_requests: Arc<AtomicUsize>,
         provider_task: tokio::task::JoinHandle<()>,
     ) -> Self {
-        let space = TestSpace::open().await;
+        Self::open_with_provider_and_limits(
+            base_url,
+            provider_requests,
+            provider_task,
+            neha::config::LimitsConfig::default(),
+        )
+        .await
+    }
+
+    async fn open_with_provider_and_limits(
+        base_url: String,
+        provider_requests: Arc<AtomicUsize>,
+        provider_task: tokio::task::JoinHandle<()>,
+        limits: neha::config::LimitsConfig,
+    ) -> Self {
+        let space = TestSpace::open_with_limits(limits).await;
         let owner = Id::new();
         let computer = Id::new();
         let bot = Id::new();
@@ -470,7 +492,7 @@ async fn a_panicking_pump_clears_its_active_run_and_the_next_message_starts_a_ne
                 .space
                 .plane
                 .runs
-                .active_run_marker_for_test(fixture.bot, fixture.chat)
+                .active_run_marker_for_test(fixture.bot, fixture.chat, None)
                 .is_none();
             let pump_finished = !fixture.space.plane.runs.has_active_run(first);
             if running && marker_cleared && pump_finished {
@@ -486,7 +508,7 @@ async fn a_panicking_pump_clears_its_active_run_and_the_next_message_starts_a_ne
             .space
             .plane
             .runs
-            .active_run_marker_for_test(fixture.bot, fixture.chat),
+            .active_run_marker_for_test(fixture.bot, fixture.chat, None),
         None,
         "the panicking pump leaves no active-Run marker behind"
     );
@@ -571,7 +593,7 @@ async fn immediate_wake_during_or_right_after_pump_panic_never_strands_the_next_
                     .space
                     .plane
                     .runs
-                    .active_run_marker_for_test(fixture.bot, fixture.chat)
+                    .active_run_marker_for_test(fixture.bot, fixture.chat, None)
                     .is_none();
                 if started && marker_cleared {
                     return;
@@ -1066,10 +1088,15 @@ async fn a_stop_that_lands_as_a_resume_takes_its_execution_place_never_reaches_t
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_failed_run_settles_its_scheduling_slot_so_the_board_claims_the_next_task() {
-    let fixture = RunSpace::open().await;
+    let fixture = RunSpace::open_with_limits(neha::config::LimitsConfig {
+        max_concurrent_runs_per_bot: 1,
+        ..neha::config::LimitsConfig::default()
+    })
+    .await;
     let group = fixture.add_board().await;
     // The first Task's Run waits behind the start pause while the second
-    // Task is created: the Bot is busy, so that Task stays ready.
+    // Task is created: the Bot is at its 1-Run concurrency cap, so that Task
+    // stays ready until settlement frees the slot.
     let (reached, release) = neha_bot::run::pause_start_for_test(fixture.bot);
     fixture
         .space

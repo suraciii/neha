@@ -869,25 +869,33 @@ describe("the Page exports", () => {
     vi.useFakeTimers();
     try {
       const h = setup(page(), () => page());
-      await waitFor(() => expect(element(h.view.container, ".page-viewer__frame")).toBeTruthy());
+      await vi.advanceTimersByTimeAsync(0);
+      flush();
+      expect(element(h.view.container, ".page-viewer__frame")).toBeTruthy();
       const request = printResponse();
 
       // A route that never answers leaves the layer on its own with the
       // reason, and its Escape layer goes with it.
       request.mockImplementationOnce(() => new Promise<Response>(() => {}));
-      await openExport(h.view);
+      fireEvent.click(exportTrigger(h.view));
+      await vi.advanceTimersByTimeAsync(0);
+      flush();
+      expect(sheet(".page-export")).toBeTruthy();
       fireEvent.click(button(requiredSheet(".page-export"), "Print or save as PDF"));
-      await waitFor(() => expect(h.view.container.querySelector(".page-print")).toBeTruthy());
-      vi.advanceTimersByTime(15_000);
-      await waitFor(() =>
-        expect(element(h.view.container, ".page-viewer__error").textContent).toBe(
-          "Printing could not start. Download the page and print it from your computer instead.",
-        ),
+      await vi.advanceTimersByTimeAsync(0);
+      flush();
+      expect(h.view.container.querySelector(".page-print")).toBeTruthy();
+      await vi.advanceTimersByTimeAsync(15_000);
+      flush();
+      expect(element(h.view.container, ".page-viewer__error").textContent).toBe(
+        "Printing could not start. Download the page and print it from your computer instead.",
       );
       expect(h.view.container.querySelector(".page-print")).toBeNull();
       expect(element(h.view.container, ".page-viewer__frame")).toBeTruthy();
       fireEvent.keyDown(document, { key: "Escape" });
-      await waitFor(() => expect(h.onClose).toHaveBeenCalledTimes(1));
+      await vi.advanceTimersByTimeAsync(0);
+      flush();
+      expect(h.onClose).toHaveBeenCalledTimes(1);
     } finally {
       vi.useRealTimers();
     }

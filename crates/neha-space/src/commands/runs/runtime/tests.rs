@@ -1602,7 +1602,8 @@ async fn an_unrecordable_background_start_is_stopped_and_fails() {
         note: None,
         conversation: None,
     };
-    neha_record_sql::store::refuse_next_background_insert_for_test();
+    let _refuse_insert =
+        neha_record_sql::store::refuse_next_background_insert_for_test(computer, &reply.session);
     let failed = runtime
         .record_background_start(RecordBackgroundStart {
             computer,
@@ -2568,7 +2569,7 @@ async fn process_read_wait_releases_early_on_user_steer_without_killing_process(
     let session = started_reply.session.clone();
     assert!(!started_reply.exited);
 
-    // Emit a user steer 60ms after starting a 30s blocking `process_read`.
+    // Emit a user steer 60ms after starting a 15s blocking `process_read`.
     let events = space.plane.events.clone();
     let state_ref = space.state.clone();
     let steer_task = tokio::spawn(async move {
@@ -2601,8 +2602,8 @@ async fn process_read_wait_releases_early_on_user_steer_without_killing_process(
                 session: session.clone(),
                 stdout_cursor: None,
                 stderr_cursor: None,
-                wait_ms: 30_000,
-                wait_for_exit: true,
+                wait_ms: neha_loop::tools::MAX_BACKGROUND_PROCESS_WAIT_MS,
+                wait_for_exit: false,
                 view: neha_computer::ProcessReadView::Stream,
                 watch_idle_secs: None,
             },
@@ -2618,7 +2619,7 @@ async fn process_read_wait_releases_early_on_user_steer_without_killing_process(
     );
     assert!(
         elapsed < Duration::from_secs(5),
-        "steer should release 30s wait early, took {elapsed:?}"
+        "steer should release 15s wait early, took {elapsed:?}"
     );
     let read_reply: neha_computer::ProcessReply = serde_json::from_str(&read.output.text).unwrap();
     assert!(
@@ -2631,4 +2632,522 @@ async fn process_read_wait_releases_early_on_user_steer_without_killing_process(
         .run_process(None, neha_computer::ProcessCall::Stop { session })
         .await;
     assert_eq!(stopped.status, neha_computer::ActionStatus::Succeeded);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn background_process_read_enforces_async_wait_cap_and_allows_exited_drain() {
+    let dir = tempfile::tempdir().unwrap();
+    let space = TestSpace::open().await;
+    let owner = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let run = Id::new();
+    let message = Id::new();
+    {
+        let mut state = space.state.write().unwrap();
+        let mut bot_v = bot_view();
+        bot_v.id = bot;
+        bot_v.owner = owner;
+        bot_v.computer = computer;
+        state.bots.insert(bot, bot_v);
+        let mut comp = computer_view(computer, "local");
+        comp.owner = owner;
+        comp.workspace = dir.path().display().to_string();
+        state.computers.insert(computer, comp);
+        state.chats.insert(
+            chat,
+            neha_record::state::ChatView {
+                id: chat,
+                owner,
+                bot,
+                status: neha_record::state::ChatStatus::Idle,
+                active_run: Some(run),
+                plan: None,
+                waiting: None,
+                background: None,
+                last_message_preview: None,
+            },
+        );
+        let mut rv = run_view(None);
+        rv.id = run;
+        rv.chat = chat;
+        rv.bot = bot;
+        rv.acting = owner;
+        rv.computer = Some(computer);
+        rv.message = message;
+        rv.status = RunStatus::Running;
+        state.runs.insert(run, rv);
+    }
+    let local = neha_computer::LocalRuntime::new(dir.path().to_path_buf())
+        .unwrap()
+        .with_process_manager(space.plane.local_process_manager(computer));
+    let inner = Arc::new(RunRuntime::Managed(local));
+    let groups = GroupLocks::default();
+    let mut rt = runtime(&space, (owner, computer, bot, chat, run), inner, &groups);
+    rt.plane = Some(&space.plane);
+
+    // 1. Running background process refuses `wait_for_exit: true` and `wait_ms > 15s` immediately.
+    let bg_cmd = if cfg!(windows) {
+        "Write-Output 'bg'; Start-Sleep -Seconds 20"
+    } else {
+        "echo bg; sleep 20"
+    };
+    let bg_start = rt
+        .run_process(
+            None,
+            neha_computer::ProcessCall::Start {
+                command: bg_cmd.to_owned(),
+                cwd: None,
+                pty: false,
+                wait_ms: 2_000,
+                background: true,
+                label: None,
+                notify_on_exit: true,
+                watch_idle_secs: None,
+                watch_max_secs: None,
+            },
+        )
+        .await;
+    assert_eq!(bg_start.status, neha_computer::ActionStatus::Succeeded);
+    let bg_session: neha_computer::ProcessReply =
+        serde_json::from_str(&bg_start.output.text).unwrap();
+
+    let wait_exit_denied = rt
+        .run_process(
+            None,
+            neha_computer::ProcessCall::Read {
+                session: bg_session.session.clone(),
+                stdout_cursor: None,
+                stderr_cursor: None,
+                wait_ms: 1_000,
+                wait_for_exit: true,
+                view: neha_computer::ProcessReadView::Stream,
+                watch_idle_secs: None,
+            },
+        )
+        .await;
+    assert_eq!(wait_exit_denied.status, neha_computer::ActionStatus::Failed);
+    assert!(
+        wait_exit_denied
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("wait_for_exit")
+    );
+
+    let long_wait_denied = rt
+        .run_process(
+            None,
+            neha_computer::ProcessCall::Read {
+                session: bg_session.session.clone(),
+                stdout_cursor: None,
+                stderr_cursor: None,
+                wait_ms: neha_loop::tools::MAX_BACKGROUND_PROCESS_WAIT_MS + 1,
+                wait_for_exit: false,
+                view: neha_computer::ProcessReadView::Stream,
+                watch_idle_secs: None,
+            },
+        )
+        .await;
+    assert_eq!(long_wait_denied.status, neha_computer::ActionStatus::Failed);
+    assert!(
+        long_wait_denied
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("15000")
+    );
+
+    // 2. Once recorded as Exited, a read passing wait_for_exit/long wait/watch disarms cleanly.
+    space
+        .plane
+        .store
+        .mark_background_process_exited(computer, bg_session.session.clone(), Some(0), 2_000)
+        .await
+        .unwrap();
+    let t_drain = std::time::Instant::now();
+    let drained = rt
+        .run_process(
+            None,
+            neha_computer::ProcessCall::Read {
+                session: bg_session.session.clone(),
+                stdout_cursor: None,
+                stderr_cursor: None,
+                wait_ms: 60_000,
+                wait_for_exit: true,
+                view: neha_computer::ProcessReadView::Stream,
+                watch_idle_secs: Some(60),
+            },
+        )
+        .await;
+    assert_eq!(
+        drained.status,
+        neha_computer::ActionStatus::Succeeded,
+        "{drained:?}"
+    );
+    assert!(
+        t_drain.elapsed() < Duration::from_secs(5),
+        "exited-row read must disarm blocking wait immediately, took {:?}",
+        t_drain.elapsed()
+    );
+    let _ = rt
+        .run_process(
+            None,
+            neha_computer::ProcessCall::Stop {
+                session: bg_session.session,
+            },
+        )
+        .await;
+
+    // 3. Run-bound foreground process (`background: false`) still permits `wait_for_exit: true`
+    // and `wait_ms > 15s`.
+    let fg_cmd = if cfg!(windows) {
+        "Write-Output 'fg-done'"
+    } else {
+        "echo fg-done"
+    };
+    let fg_start = rt
+        .run_process(
+            None,
+            neha_computer::ProcessCall::Start {
+                command: fg_cmd.to_owned(),
+                cwd: None,
+                pty: false,
+                wait_ms: 0,
+                background: false,
+                label: None,
+                notify_on_exit: false,
+                watch_idle_secs: None,
+                watch_max_secs: None,
+            },
+        )
+        .await;
+    assert_eq!(
+        fg_start.status,
+        neha_computer::ActionStatus::Succeeded,
+        "{fg_start:?}"
+    );
+    let fg_session: neha_computer::ProcessReply =
+        serde_json::from_str(&fg_start.output.text).unwrap();
+    let fg_read = rt
+        .run_process(
+            None,
+            neha_computer::ProcessCall::Read {
+                session: fg_session.session,
+                stdout_cursor: None,
+                stderr_cursor: None,
+                wait_ms: 30_000,
+                wait_for_exit: true,
+                view: neha_computer::ProcessReadView::Stream,
+                watch_idle_secs: None,
+            },
+        )
+        .await;
+    assert_eq!(
+        fg_read.status,
+        neha_computer::ActionStatus::Succeeded,
+        "{fg_read:?}"
+    );
+    let fg_reply: neha_computer::ProcessReply = serde_json::from_str(&fg_read.output.text).unwrap();
+    assert!(fg_reply.exited);
+}
+
+#[tokio::test]
+async fn foreground_exit_consumption_covers_screen_read_and_immediate_background_start() {
+    let (space, owner, computer, bot, chat, run) = protocol_space().await;
+    let groups = GroupLocks::default();
+    let (inner, _outgoing, _link) =
+        remote_runtime(computer, bot, neha_computer::channel::CHANNEL_VERSION);
+    let mut rt = runtime(&space, (owner, computer, bot, chat, run), inner, &groups);
+    rt.plane = Some(&space.plane);
+    let launch = Arc::new(super::LaunchSecrets::default());
+    let scrubber = process_scrubber(None, &launch, &[]);
+
+    for (session_id, pty) in [("bg-screen", true), ("bg-fast-start", false)] {
+        space.plane.process_sessions().opened_background(
+            computer,
+            bot,
+            "owner-a",
+            session_id,
+            Some(Arc::clone(&launch)),
+        );
+        space
+            .plane
+            .store
+            .insert_background_process(neha_record_sql::store::background::BackgroundProcessRow {
+                computer_id: computer,
+                session_id: session_id.to_owned(),
+                bot_id: bot,
+                chat_id: chat,
+                thread_id: None,
+                origin_message_id: Id::new(),
+                acting_user_id: owner,
+                owner_key: "owner-a".to_owned(),
+                label: String::new(),
+                command_summary: "echo ok".to_owned(),
+                cwd: String::new(),
+                pty,
+                notify_on_exit: true,
+                watch_id: None,
+                watch_idle_secs: None,
+                watch_max_secs: None,
+                consecutive_auto_wakes: 0,
+                status: neha_record_sql::store::background::BackgroundProcessStatus::Running,
+                exit_code: None,
+                created_at: 1_000,
+                updated_at: 1_000,
+                exited_at: None,
+                expires_at: None,
+                agent_tool: None,
+                agent_session_id: None,
+                conversation_snapshot: None,
+            })
+            .await
+            .unwrap();
+    }
+
+    // 1. Exited PTY screen read consumes exit wake.
+    let screen_reply = neha_computer::ProcessReply {
+        watch_id: None,
+        session: "bg-screen".to_owned(),
+        stdout: neha_computer::local::ProcessChunk {
+            cursor: 0,
+            next_cursor: 0,
+            text: String::new(),
+            lost_bytes: 0,
+            at_end: false,
+        },
+        stderr: neha_computer::local::ProcessChunk {
+            cursor: 0,
+            next_cursor: 0,
+            text: String::new(),
+            lost_bytes: 0,
+            at_end: false,
+        },
+        exited: true,
+        exit_code: Some(0),
+        signal: None,
+        pty: true,
+        screen: Some(neha_computer::local::ProcessScreen {
+            rows: 24,
+            columns: 80,
+            cursor_row: 1,
+            cursor_col: 0,
+            content: "done".to_owned(),
+            hash: 1,
+        }),
+        written: 0,
+        note: None,
+        conversation: None,
+    };
+    let screen_call = neha_computer::ProcessCall::Read {
+        session: "bg-screen".to_owned(),
+        stdout_cursor: None,
+        stderr_cursor: None,
+        wait_ms: 0,
+        wait_for_exit: false,
+        view: neha_computer::ProcessReadView::Screen,
+        watch_idle_secs: None,
+    };
+    let res = rt
+        .window_process_result(WindowProcessResult {
+            computer,
+            call: &screen_call,
+            result: neha_computer::ActionResult::succeeded(neha_computer::ToolOutput::full(
+                serde_json::to_string(&screen_reply).unwrap(),
+            )),
+            scrubber: &scrubber,
+            launch: Some(Arc::clone(&launch)),
+            connection: None,
+            owner_key: Some("owner-a"),
+        })
+        .await;
+    assert_eq!(res.status, neha_computer::ActionStatus::Succeeded);
+    assert!(
+        space
+            .plane
+            .process_sessions()
+            .is_exit_wake_consumed(computer, "bg-screen")
+    );
+
+    // 2. Immediate-exit background `process_start` with both streams at_end consumes exit wake.
+    let fast_reply = neha_computer::ProcessReply {
+        watch_id: None,
+        session: "bg-fast-start".to_owned(),
+        stdout: neha_computer::local::ProcessChunk {
+            cursor: 0,
+            next_cursor: 3,
+            text: "ok\n".to_owned(),
+            lost_bytes: 0,
+            at_end: true,
+        },
+        stderr: neha_computer::local::ProcessChunk {
+            cursor: 0,
+            next_cursor: 0,
+            text: String::new(),
+            lost_bytes: 0,
+            at_end: true,
+        },
+        exited: true,
+        exit_code: Some(0),
+        signal: None,
+        pty: false,
+        screen: None,
+        written: 0,
+        note: None,
+        conversation: None,
+    };
+    let start_call = neha_computer::ProcessCall::Start {
+        command: "echo ok".to_owned(),
+        cwd: None,
+        pty: false,
+        wait_ms: 1_000,
+        background: true,
+        label: None,
+        notify_on_exit: true,
+        watch_idle_secs: None,
+        watch_max_secs: None,
+    };
+    let res = rt
+        .window_process_result(WindowProcessResult {
+            computer,
+            call: &start_call,
+            result: neha_computer::ActionResult::succeeded(neha_computer::ToolOutput::full(
+                serde_json::to_string(&fast_reply).unwrap(),
+            )),
+            scrubber: &scrubber,
+            launch: Some(launch),
+            connection: None,
+            owner_key: Some("owner-a"),
+        })
+        .await;
+    assert_eq!(res.status, neha_computer::ActionStatus::Succeeded);
+    assert!(
+        space
+            .plane
+            .process_sessions()
+            .is_exit_wake_consumed(computer, "bg-fast-start")
+    );
+}
+
+#[tokio::test]
+async fn load_background_sessions_enforces_thread_user_and_subagent_isolation() {
+    use neha_bot::process_events::owner_key;
+    use neha_record_sql::store::background::{BackgroundProcessRow, BackgroundProcessStatus};
+
+    let (space, owner, computer, bot, group, run) = protocol_space().await;
+    let other_user = Id::new();
+    let thread_a = Id::new();
+    let thread_b = Id::new();
+    let mk =
+        |session: &str, thread: Option<Id>, acting: Id, agent_session: &str| BackgroundProcessRow {
+            computer_id: computer,
+            session_id: session.to_owned(),
+            bot_id: bot,
+            chat_id: group,
+            thread_id: thread,
+            origin_message_id: Id::new(),
+            acting_user_id: acting,
+            owner_key: owner_key(group, thread, acting),
+            label: format!("agy · {session}"),
+            command_summary: "agy".to_owned(),
+            cwd: "/data/repos/neha".to_owned(),
+            pty: false,
+            notify_on_exit: true,
+            watch_id: None,
+            watch_idle_secs: None,
+            watch_max_secs: None,
+            consecutive_auto_wakes: 0,
+            status: BackgroundProcessStatus::Running,
+            exit_code: None,
+            created_at: 1_000,
+            updated_at: 1_000,
+            exited_at: None,
+            expires_at: None,
+            agent_tool: Some("agy".to_owned()),
+            agent_session_id: Some(agent_session.to_owned()),
+            conversation_snapshot: None,
+        };
+    space
+        .plane
+        .store
+        .insert_background_process(mk("proc-a", Some(thread_a), owner, "conv-a"))
+        .await
+        .unwrap();
+    space
+        .plane
+        .store
+        .insert_background_process(mk("proc-b", Some(thread_b), owner, "conv-b"))
+        .await
+        .unwrap();
+    space
+        .plane
+        .store
+        .insert_background_process(mk("proc-other", Some(thread_a), other_user, "conv-other"))
+        .await
+        .unwrap();
+
+    let mut run_a = run_view(None);
+    run_a.id = run;
+    run_a.chat = group;
+    run_a.thread_id = Some(thread_a);
+    run_a.bot = bot;
+    run_a.acting = owner;
+
+    let snapshot_a = neha_record::store::read::HistorySnapshot {
+        run,
+        chat: group,
+        group: true,
+        bot,
+        acting: owner,
+        cutoff: Seq::from_i64(10).unwrap(),
+        messages: Vec::new(),
+        files: HashMap::new(),
+        compactions: Vec::new(),
+        runs: HashMap::from([(run, run_a.clone())]),
+        consumed_messages: Vec::new(),
+    };
+
+    // 1. Thread A receives only Thread A's owner row (not Thread B or other_user).
+    let note = neha_bot::run::load_background_sessions(
+        space.plane.store.as_ref(),
+        &space.state,
+        &snapshot_a,
+    )
+    .await
+    .expect("thread A note");
+    assert!(note.contains("conv-a"));
+    assert!(!note.contains("conv-b"));
+    assert!(!note.contains("conv-other"));
+
+    // 2. Subagent receives None.
+    let mut run_subagent = run_a.clone();
+    run_subagent.subagent = Some(Id::new());
+    let mut snapshot_subagent = snapshot_a.clone();
+    snapshot_subagent.runs.insert(run, run_subagent);
+    assert!(
+        neha_bot::run::load_background_sessions(
+            space.plane.store.as_ref(),
+            &space.state,
+            &snapshot_subagent,
+        )
+        .await
+        .is_none()
+    );
+
+    // 3. Threaded container missing thread_id fails closed to None.
+    let mut run_no_thread = run_a;
+    run_no_thread.thread_id = None;
+    let mut snapshot_no_thread = snapshot_a;
+    snapshot_no_thread.runs.insert(run, run_no_thread);
+    assert!(
+        neha_bot::run::load_background_sessions(
+            space.plane.store.as_ref(),
+            &space.state,
+            &snapshot_no_thread,
+        )
+        .await
+        .is_none()
+    );
 }

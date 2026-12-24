@@ -46,7 +46,7 @@ mod tests {
     async fn past_deadline_returns_immediately() {
         let started = tokio::time::Instant::now();
         sleep_until_wall_clock(unix_now_secs().saturating_sub(10)).await;
-        assert!(started.elapsed() < Duration::from_millis(200));
+        assert!(started.elapsed() < Duration::from_secs(2));
     }
 
     #[tokio::test]

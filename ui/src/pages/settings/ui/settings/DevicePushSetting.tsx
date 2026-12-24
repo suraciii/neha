@@ -253,7 +253,7 @@ export default function DevicePushSetting(props: {
       </div>
       <Show when={state() === "ios-install" && props.deployment}>
         <Button variant="link" size="sm" onClick={() => setAppsOpen(true)}>
-          {t("clientApps.ios.safariTitle")}
+          {t("clientApps.ios.addSteps")}
         </Button>
       </Show>
       <Show when={error()}>

@@ -1578,30 +1578,38 @@ async fn plan_send(
     let may_steer = effective_mode == InFlightMode::Steer && cwd.is_none();
     let mut yields = Vec::new();
     for bot in &routing_bots {
+        // A brand-new Group top-level Root message opens a fresh Thread whose
+        // ID is the new Message itself (`intended_thread.is_none()` while
+        // `is_group`). It never steers or queues behind an unthreaded/legacy
+        // `(bot, chat, None)` lane.
+        let new_group_thread = is_group && intended_thread.is_none();
         // A Run blocked inside a Hosted bind has not done any Computer work
-        // yet, and it would hold this Conversation's lane for as long as the
-        // Supervisor queue lasts. The Message takes the front of the lane and
-        // the Run's queue place moves to the background, so the Message is
+        // yet, and it would hold this Conversation/Thread lane for as long as
+        // the Supervisor queue lasts. The Message takes the front of the lane
+        // and the Run's queue place moves to the background, so the Message is
         // queued and never steered into a Run that cannot answer now.
-        let yielded = if cwd.is_none() {
+        let yielded = if cwd.is_none() && !new_group_thread {
             queued_computer_wait(input, *bot, is_group, intended_thread, locale.as_deref())
         } else {
             None
         };
-        let steered = if yielded.is_none() && may_steer {
-            context.runs.active_run(*bot, arguments.chat).filter(|run| {
-                context.state.read().is_ok_and(|state| {
-                    state.runs.get(run).is_some_and(|run| {
-                        same_conversation_run(
-                            &state,
-                            run,
-                            arguments.chat,
-                            account,
-                            is_group,
-                            intended_thread,
-                        )
+        let steered = if yielded.is_none() && may_steer && !new_group_thread {
+            context.state.read().ok().and_then(|state| {
+                context
+                    .runs
+                    .active_run_for_thread(&state, *bot, arguments.chat, intended_thread)
+                    .filter(|run| {
+                        state.runs.get(run).is_some_and(|run| {
+                            same_conversation_run(
+                                &state,
+                                run,
+                                arguments.chat,
+                                account,
+                                is_group,
+                                intended_thread,
+                            )
+                        })
                     })
-                })
             })
         } else {
             None
@@ -1616,14 +1624,19 @@ async fn plan_send(
         }
         queue_bots.push(*bot);
         // Only a Bot that actually records a Run needs a queue position. The
-        // send holds its admit lock, so this Conversation lane's active-Run
-        // count is the place the new Run takes and cannot move before the write.
-        let active = context
-            .store
-            .reader()
-            .active_lane_run_count(*bot, arguments.chat)
-            .await
-            .map_err(store_error)?;
+        // send holds its admit lock, so this Conversation/Thread lane's
+        // active-Run count is the place the new Run takes and cannot move
+        // before the write.
+        let active = if new_group_thread {
+            0
+        } else {
+            context
+                .store
+                .reader()
+                .active_lane_run_count(*bot, arguments.chat, intended_thread)
+                .await
+                .map_err(store_error)?
+        };
         // A yielded Run ends in the same batch, so the place this Run takes is
         // one lower than the record still says while the batch is planned.
         let active = if yielded_here {
@@ -2193,7 +2206,7 @@ pub(crate) async fn bot_handoff_message(
     };
     let position = store
         .reader()
-        .active_lane_run_count(to, chat)
+        .active_lane_run_count(to, chat, thread)
         .await
         .map_err(store_error)?
         .checked_add(1)

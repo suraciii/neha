@@ -60,7 +60,7 @@ neha task show "$TASK"
 neha task promote "$GROUP_ROOT" --board "$BOARD"
 ```
 
-A new Task starts a Thread. Give it `--needs` for each prerequisite. It waits until all prerequisites are complete. An assigned Task runs only on its assignee. An unassigned Task is claimed by an eligible claimant whose lane on that Board is idle and whose active Runs are below its concurrency limit, preferring the claimant with the fewest active Runs so work spreads across claimants.
+A new Task starts a Thread. Give it `--needs` for each prerequisite. It waits until all prerequisites are complete. An assigned Task runs only on its assignee. An unassigned Task is claimed by an eligible claimant whose lane on that Task's Thread is idle and whose active Runs are below its concurrency limit, preferring the claimant with the fewest active Runs so work spreads across claimants.
 
 Promotion copies the text of a Group Root Message into a new Board Thread and keeps a reference to the source. The Group is unchanged. In the browser, a Task form with no writable Board to pick can create the first one: saving the new Board returns to the Task form with that Board selected, so the text you typed and the Group you started from stay in place. The new Thread and its replies follow the Board's Grants.
 

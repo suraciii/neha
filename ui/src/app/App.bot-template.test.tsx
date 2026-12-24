@@ -70,32 +70,34 @@ function serveTemplateFiles(
   const files = options.files ?? { [FILE]: templateBytes };
   const upload = options.upload ?? { file: FILE };
   const requests: string[] = [];
-  globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-    const path = new URL(url, "http://space.test").pathname;
-    const method = init?.method ?? "GET";
-    requests.push(`${method} ${path}`);
-    if (path === "/api/space/invitations/received-count") {
-      return new Response(JSON.stringify({ pending_count: 0 }), {
-        status: 200,
-        headers: { "content-type": "application/json" },
-      });
-    }
-    if (method === "POST" && path === "/api/bot-template/files") {
-      const body = init?.body as Uint8Array;
-      space.templateFiles[upload.file] = new TextDecoder().decode(body);
-      return new Response(JSON.stringify({ file: upload.file, size: body.byteLength }), {
-        status: 200,
-        headers: { "content-type": "application/json" },
-      });
-    }
-    if (method === "GET" && path.startsWith("/api/bot-template/files/")) {
-      const file = decodeURIComponent(path.slice("/api/bot-template/files/".length));
-      const bytes = files[file];
-      if (bytes !== undefined) return new Response(bytes as unknown as BodyInit, { status: 200 });
-    }
-    return new Response("not found", { status: 404 });
-  }) as unknown as typeof fetch;
+  vi.spyOn(globalThis, "fetch").mockImplementation(
+    async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const path = new URL(url, "http://space.test").pathname;
+      const method = init?.method ?? "GET";
+      requests.push(`${method} ${path}`);
+      if (path === "/api/space/invitations/received-count") {
+        return new Response(JSON.stringify({ pending_count: 0 }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (method === "POST" && path === "/api/bot-template/files") {
+        const body = init?.body as Uint8Array;
+        space.templateFiles[upload.file] = new TextDecoder().decode(body);
+        return new Response(JSON.stringify({ file: upload.file, size: body.byteLength }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (method === "GET" && path.startsWith("/api/bot-template/files/")) {
+        const file = decodeURIComponent(path.slice("/api/bot-template/files/".length));
+        const bytes = files[file];
+        if (bytes !== undefined) return new Response(bytes as unknown as BodyInit, { status: 200 });
+      }
+      return new Response("not found", { status: 404 });
+    },
+  );
   return { requests, upload };
 }
 

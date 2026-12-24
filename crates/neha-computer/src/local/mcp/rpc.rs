@@ -39,6 +39,11 @@ pub(super) const MAX_IMAGE_DATA_BYTES: usize = 16 * 1024 * 1024;
 const MAX_SOURCE_IMAGE_EDGE: u32 = 8_192;
 /// How long a cancelled or timed-out call waits for the server to settle its
 /// pending request before the connection is treated as unusable.
+#[cfg(test)]
+const CANCEL_GRACE: Duration = Duration::from_millis(250);
+/// How long a cancelled or timed-out call waits for the server to settle its
+/// pending request before the connection is treated as unusable.
+#[cfg(not(test))]
 const CANCEL_GRACE: Duration = Duration::from_secs(3);
 /// The MCP protocol revision this client offers in its handshake.
 pub const MCP_PROTOCOL_VERSION: &str = "2025-06-18";

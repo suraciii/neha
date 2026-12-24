@@ -30,6 +30,12 @@ export default function RosterAccountMenu(props: {
   // Absent or null keeps the menu without the Get the app item.
   deployment?: DeploymentConfig | null;
   onSettings: () => void;
+  // Opens Settings on this device's notification settings from the dialog.
+  onOpenNotifications?: () => void;
+  // Opens Settings on the Connect phone view, where the installed Android app pairs.
+  onOpenConnect?: () => void;
+  // Opens the desktop shell's Remote Access view for a Local Space on this computer.
+  onOpenRemoteAccess?: () => void;
   onSignOut: () => void;
   onOpenChange?: (open: boolean) => void;
 }) {
@@ -64,6 +70,15 @@ export default function RosterAccountMenu(props: {
   onSettled(() => {
     void detectMacArchitecture(clientEnv.userAgentData).then(setMacArchitecture);
   });
+  // A quick jump leaves the dialog first, so the Settings pane it opens is
+  // never stacked under a still-open Get the app modal.
+  const jump = (action?: () => void) =>
+    action === undefined
+      ? undefined
+      : () => {
+          setAppsOpen(false);
+          action();
+        };
   const label = () => t("roster.accountFor", { name: props.accountName });
   const tip = useTooltip({
     content: label,
@@ -178,6 +193,9 @@ export default function RosterAccountMenu(props: {
             location={pageLocation}
             env={clientEnv}
             macArchitecture={macArchitecture()}
+            onOpenNotifications={jump(props.onOpenNotifications)}
+            onOpenConnect={jump(props.onOpenConnect)}
+            onOpenRemoteAccess={jump(props.onOpenRemoteAccess)}
             onClose={() => setAppsOpen(false)}
           />
         )}
