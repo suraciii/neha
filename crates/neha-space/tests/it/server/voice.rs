@@ -837,10 +837,6 @@ async fn polish_tidies_text_with_names_and_falls_back_to_raw() {
     assert_eq!(chat_requests[0]["max_tokens"].as_u64(), Some(128));
 
     // A failed polish degrades to the raw transcript and still succeeds.
-    neha_space::server::test_support::set_assist_timeout_for_test(
-        &running,
-        std::time::Duration::from_millis(200),
-    );
     chat.set_reply(ChatReply::Status(500));
     stt.set_reply(SttReply::Json(json!({"text": "second raw"})));
     let response = post_voice(
@@ -2383,10 +2379,6 @@ async fn speech_summarizes_long_or_code_replies_and_falls_back_to_stripped_text(
         "b".repeat(300)
     );
     let stripped = format!("{}\n{}", "a".repeat(300), "b".repeat(300));
-    neha_space::server::test_support::set_assist_timeout_for_test(
-        &running,
-        std::time::Duration::from_millis(200),
-    );
     chat.set_reply(ChatReply::Status(500));
     let (status, _, _) = speech(&running, &token, json!({"text": prose})).await;
     assert_eq!(status, reqwest::StatusCode::OK);
@@ -2395,10 +2387,6 @@ async fn speech_summarizes_long_or_code_replies_and_falls_back_to_stripped_text(
         "the failed summary was attempted (the Model client may retry a 5xx)"
     );
     assert_eq!(tts.requests()[4].body["input"], json!(stripped));
-    neha_space::server::test_support::set_assist_timeout_for_test(
-        &running,
-        std::time::Duration::ZERO,
-    );
 
     chat.set_reply(ChatReply::Sse("  \n".to_owned()));
     let (status, _, _) = speech(&running, &token, json!({"text": prose})).await;

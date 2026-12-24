@@ -11,6 +11,8 @@ layer = "infra"
 
 [features]
 default = []
+# Shortens grace timers and exposes deterministic test hooks for integration tests.
+test-support = []
 # The embedded `iroh-relay` server policy, the relay configuration loader and
 # the `neha-p2p-relay` binary. Desktop and CLI clients do not compile the
 # relay server's certificate/ACME dependencies.

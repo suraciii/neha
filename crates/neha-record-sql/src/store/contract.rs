@@ -21,8 +21,8 @@ use crate::store::archive::{ARCHIVE_RESUME_MICROS, WorkspaceArchiveRow, Workspac
 use crate::store::background::{BackgroundProcessRow, BackgroundProcessStatus};
 use crate::store::read::{
     BotReplyQuery, HandoffBudgetRequest, HistoryAuthor, HistoryRequest, HistorySearchRequest,
-    HistoryWindowRequest, PushNotificationRequest, READ_BATCH_ROWS, RunListQuery,
-    StandingBaselineRequest, SubagentQuery, WakeupHydrationRequest,
+    HistoryWindowRequest, PushNotificationRequest, RunListQuery, StandingBaselineRequest,
+    SubagentQuery, WakeupHydrationRequest,
 };
 use crate::store::{
     AppendRequest, ContinuationWrite, DigestWatermark, InboundClaim, MemberQuotaWrite, P2pPeer,
@@ -32,6 +32,7 @@ use crate::store::{
 };
 use neha_record::state::cold_read::ColdReadRequest;
 use neha_record::store::MAX_LIBRARY_PINS_PER_SCOPE;
+use neha_record::store::read::{effective_read_batch_rows, set_read_batch_rows_for_test};
 
 #[cfg(feature = "postgres")]
 mod postgres_fixture;
@@ -11277,9 +11278,15 @@ async fn page_windows_walk_every_page_once<F: ContractFixture>() {
     assert!(absent.pages.is_empty() && absent.next.is_none());
 }
 
+/// Serializes contract tests that override [`effective_read_batch_rows`] when
+/// run inside one `cargo test` process.
+static READ_BATCH_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// Memory and Vault-use reads cross the per-statement row bound without
 /// truncating or reordering any entry.
 async fn memories_and_vault_uses_read_every_row_past_one_batch<F: ContractFixture>() {
+    let _lock = READ_BATCH_TEST_LOCK.lock().await;
+    let _batch = set_read_batch_rows_for_test(4);
     let fixture = F::open().await;
     let owner = Id::new();
     let bot = Id::new();
@@ -11287,7 +11294,7 @@ async fn memories_and_vault_uses_read_every_row_past_one_batch<F: ContractFixtur
     let chat = Id::new();
     let group = Id::new();
     append_keyset_scope(&fixture, owner, bot, computer, chat, group).await;
-    let total = READ_BATCH_ROWS + 1;
+    let total = effective_read_batch_rows() * 2 + 2;
 
     let memory_ids: Vec<Id> = (0..total).map(|_| Id::new()).collect();
     fixture
@@ -11371,6 +11378,8 @@ async fn memories_and_vault_uses_read_every_row_past_one_batch<F: ContractFixtur
 /// Thread and Vault-request reads cross the per-statement row bound without
 /// truncating or reordering any row.
 async fn threads_and_vault_requests_read_every_row_past_one_batch<F: ContractFixture>() {
+    let _lock = READ_BATCH_TEST_LOCK.lock().await;
+    let _batch = set_read_batch_rows_for_test(4);
     let fixture = F::open().await;
     let owner = Id::new();
     let bot = Id::new();
@@ -11378,7 +11387,7 @@ async fn threads_and_vault_requests_read_every_row_past_one_batch<F: ContractFix
     let chat = Id::new();
     let group = Id::new();
     append_keyset_scope(&fixture, owner, bot, computer, chat, group).await;
-    let total = READ_BATCH_ROWS + 1;
+    let total = effective_read_batch_rows() * 2 + 2;
 
     let thread_ids: Vec<Id> = (0..total).map(|_| Id::new()).collect();
     let thread_drafts = thread_ids
@@ -12757,6 +12766,8 @@ async fn bounded_question_and_vault_lists_keep_pending_cards<F: ContractFixture>
 /// Assignee projection walks every Task across keyset batches, and Outcome
 /// pages stop at the terminal rows their cursor names.
 async fn tasks_by_assignee_and_outcome_pages_walk_keyset_batches<F: ContractFixture>() {
+    let _lock = READ_BATCH_TEST_LOCK.lock().await;
+    let _batch = set_read_batch_rows_for_test(4);
     let fixture = F::open().await;
     let owner = Id::new();
     let bot = Id::new();
@@ -12771,7 +12782,9 @@ async fn tasks_by_assignee_and_outcome_pages_walk_keyset_batches<F: ContractFixt
         Author::User(owner),
         json!({"message": root, "chat": group, "text": "root"}),
     )];
-    let assigned: Vec<Id> = (0..(READ_BATCH_ROWS + 5)).map(|_| Id::new()).collect();
+    let assigned: Vec<Id> = (0..(effective_read_batch_rows() * 2 + 3))
+        .map(|_| Id::new())
+        .collect();
     for task in &assigned {
         drafts.push(EventDraft::new(
             EventKind::TaskCreated,

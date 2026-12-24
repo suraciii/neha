@@ -64,6 +64,12 @@ pub const MAX_PAIR_CONCURRENT: usize = 16;
 /// How long a served pairing connection stays open for the peer to collect
 /// its response and close on its own; after that the server closes it with
 /// code 0 instead of waiting for the transport's idle timeout.
+#[cfg(any(test, feature = "test-support"))]
+pub const PAIR_CLOSE_GRACE: Duration = Duration::from_millis(200);
+/// How long a served pairing connection stays open for the peer to collect
+/// its response and close on its own; after that the server closes it with
+/// code 0 instead of waiting for the transport's idle timeout.
+#[cfg(not(any(test, feature = "test-support")))]
 pub const PAIR_CLOSE_GRACE: Duration = Duration::from_secs(2);
 
 /// Endpoint-wide options shared by servers and clients.

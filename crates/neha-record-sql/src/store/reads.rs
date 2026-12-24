@@ -44,14 +44,14 @@ use super::read::{
     PAGE_PUBLIC_LINK_COLUMNS, PAGE_VERSION_COLUMNS, PageCursor, PageLibraryRows, PagePublicLinkRow,
     PageVersionReadRow, PageWindow, PendingDeliveryQuery, ProjectionMetrics, ProjectionRecentRun,
     PushMessage, PushNotificationRequest, PushNotifications, PushRun, QUESTION_COLUMNS,
-    QuestionReadRow, QueuePlaceQuery, READ_BATCH_ROWS, ReadRequest, ReadResponse, RunActionTool,
-    RunIdentityRow, RunListQuery, RunReadRequest, RunReadRow, RunSnapshot, RunSnapshotBatch,
-    RunStatusCounts, StandingBaselineRequest, StandingHistoryRow, StandingOccurrence,
-    SteerMessages, SubagentBatch, SubagentQuery, SubagentReadRow, TASK_COLUMNS,
-    TERMINAL_RUN_STATUSES, THREAD_COLUMNS, TaskAssignment, ThreadActivity, ThreadActivityRequest,
-    VAULT_REQUEST_COLUMNS, WakeupHydration, WakeupHydrationRequest, WakeupQuietRun,
-    history_list_limit, optional_id, ordered_events, read_limit, run_status_count_from_row, scalar,
-    search_like_pattern, sorted_unique_ids, sqlite_fts_query, total, truncate_preview_text,
+    QuestionReadRow, QueuePlaceQuery, ReadRequest, ReadResponse, RunActionTool, RunIdentityRow,
+    RunListQuery, RunReadRequest, RunReadRow, RunSnapshot, RunSnapshotBatch, RunStatusCounts,
+    StandingBaselineRequest, StandingHistoryRow, StandingOccurrence, SteerMessages, SubagentBatch,
+    SubagentQuery, SubagentReadRow, TASK_COLUMNS, TERMINAL_RUN_STATUSES, THREAD_COLUMNS,
+    TaskAssignment, ThreadActivity, ThreadActivityRequest, VAULT_REQUEST_COLUMNS, WakeupHydration,
+    WakeupHydrationRequest, WakeupQuietRun, history_list_limit, optional_id, ordered_events,
+    read_limit, run_status_count_from_row, scalar, search_like_pattern, sorted_unique_ids,
+    sqlite_fts_query, total, truncate_preview_text,
 };
 use super::rows::event_from_row;
 use super::sql_error::SqlError;
@@ -193,8 +193,11 @@ fn id_strings(ids: &[Id]) -> Vec<String> {
 }
 
 /// One SQL statement's row bound for a keyset-paginated read.
-fn read_batch_rows() -> Result<i64, StoreError> {
-    i64::try_from(READ_BATCH_ROWS).map_err(|_| corrupt("read batch size exceeds the SQL limit"))
+fn read_batch_rows() -> Result<(usize, i64), StoreError> {
+    let rows = neha_record::store::read::effective_read_batch_rows();
+    let limit =
+        i64::try_from(rows).map_err(|_| corrupt("read batch size exceeds the SQL limit"))?;
+    Ok((rows, limit))
 }
 
 /// Decodes one `page_public_links` row selected with

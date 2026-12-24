@@ -46,6 +46,36 @@ const IBUS_SERVICE: &str = "org.freedesktop.IBus";
 const ENGINE_INTERFACE: &str = "org.freedesktop.IBus.Engine";
 /// How long a fresh desktop may take to make its private bus answer.
 const START_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Optional one-shot per-display timeout override used by unit tests whose
+/// fake `ibus-daemon` script intentionally never answers, while real
+/// `ibus-daemon` tests keep the full [`START_TIMEOUT`].
+#[cfg(test)]
+pub(crate) fn set_next_start_timeout_for_display(display: u16, timeout: Duration) {
+    test_start_timeouts()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(address(display), timeout);
+}
+
+#[cfg(test)]
+fn test_start_timeouts() -> &'static Mutex<HashMap<String, Duration>> {
+    static OVERRIDES: std::sync::OnceLock<Mutex<HashMap<String, Duration>>> =
+        std::sync::OnceLock::new();
+    OVERRIDES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn start_timeout_for(_bus_address: &str) -> Duration {
+    #[cfg(test)]
+    if let Some(timeout) = test_start_timeouts()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .remove(_bus_address)
+    {
+        return timeout;
+    }
+    START_TIMEOUT
+}
 /// The pause between connection attempts while the daemon binds its socket.
 const CONNECT_RETRY: Duration = Duration::from_millis(50);
 /// The socket path a desktop's private IBus daemon listens on.
@@ -781,7 +811,7 @@ async fn activate<B: EngineBus>(
     bus_address: &str,
     cancel: &StartCancel,
 ) -> Result<B::Connection, String> {
-    let deadline = tokio::time::Instant::now() + START_TIMEOUT;
+    let deadline = tokio::time::Instant::now() + start_timeout_for(bus_address);
     let mut last_error = "the private IBus daemon did not answer".to_owned();
     loop {
         ensure_starting(cancel)?;

@@ -11,9 +11,9 @@ name: CI
 # attached when opened/pushed/reopened), and on every Rust push to main.
 # Windows and MSRV checks run in cross-platform.yml on main, pull requests, and
 # merge-queue groups through the required `Platform checks` aggregate job;
-# macOS runs there on main pushes (and on pull requests labelled `run-macos`),
-# in its own workflow so slow platform runners never stall main's Linux checks
-# and cache updates.
+# macOS runs there on a 6-hour schedule, manual dispatch, and pull requests
+# labelled `run-macos`, in its own workflow so slow platform runners never stall
+# main's Linux checks and cache updates.
 # Packaging runs in nightly.yml.
 on:
   push:
@@ -349,23 +349,11 @@ jobs:
         run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
 
       - name: Restore pnpm store cache
-        if: github.ref != 'refs/heads/main'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.pnpm-store.outputs.path }}
-          key: pnpm-ui-browser-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ui/pnpm-lock.yaml', 'scripts/e2e/pnpm-lock.yaml') }}
+          key: pnpm-ui-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ui/pnpm-lock.yaml') }}
           restore-keys: |
-            pnpm-ui-browser-${{ runner.os }}-${{ runner.arch }}-
-            pnpm-ui-${{ runner.os }}-${{ runner.arch }}-
-
-      - name: Restore and save pnpm store cache
-        if: github.ref == 'refs/heads/main'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ steps.pnpm-store.outputs.path }}
-          key: pnpm-ui-browser-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ui/pnpm-lock.yaml', 'scripts/e2e/pnpm-lock.yaml') }}
-          restore-keys: |
-            pnpm-ui-browser-${{ runner.os }}-${{ runner.arch }}-
             pnpm-ui-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Restore Playwright Chromium cache
@@ -636,19 +624,6 @@ jobs:
     # The Android FFI crate adds to the clean workspace compile; the 8813-test
     # nextest pass itself completed in ~5 minutes before this head was cut off.
     timeout-minutes: 30
-    services:
-      postgres:
-        image: postgres:17-alpine
-        env:
-          POSTGRES_PASSWORD: neha
-        ports:
-          - 5432:5432
-        options: >-
-          --tmpfs /var/lib/postgresql/data:rw,size=2g
-          --health-cmd "pg_isready -U postgres"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
     env:
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_PROFILE_TEST_DEBUG: '0'
@@ -706,10 +681,13 @@ jobs:
           path: ${{ runner.temp }}/s3-image
           key: seaweedfs-image-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('eng/s3.sh') }}
 
-      # Overlap the SeaweedFS container load/startup with apt package installs
-      # so the two setup waits run concurrently. Ubuntu 24.04 blocks
-      # unprivileged user namespaces, and this bubblewrap is not setuid.
-      - name: Prepare sandbox, display server, and S3 test store
+      # Overlap the SeaweedFS and throwaway PostgreSQL 17 container startups
+      # with apt package installs so the setup waits run concurrently. Starting
+      # Postgres directly lets us pass postmaster flags (`max_connections=300`
+      # and non-durable tmpfs tuning) instead of hitting the 100-connection
+      # ceiling of managed `services:`. Ubuntu 24.04 blocks unprivileged user
+      # namespaces, and this bubblewrap is not setuid.
+      - name: Prepare sandbox, display server, PostgreSQL, and S3 test store
         env:
           # Hosted desktop packages and tests run on pull requests as well as
           # main; otherwise a screen regression can merge on a green PR and
@@ -721,6 +699,31 @@ jobs:
           s3_log="$RUNNER_TEMP/s3-up.log"
           eng/s3.sh up >"$s3_log" 2>&1 &
           s3_pid=$!
+
+          pg_log="$RUNNER_TEMP/pg-up.log"
+          (
+            docker rm -f neha-ci-pg >/dev/null 2>&1 || true
+            docker run -d --name neha-ci-pg \
+              --tmpfs /var/lib/postgresql/data:rw,size=2g \
+              -p 127.0.0.1:5432:5432 \
+              -e POSTGRES_PASSWORD=neha \
+              postgres:17-alpine \
+              postgres \
+                -c max_connections=300 \
+                -c fsync=off \
+                -c synchronous_commit=off \
+                -c full_page_writes=off \
+                -c autovacuum=off \
+                -c checkpoint_timeout=1h \
+                -c max_wal_size=2GB
+            for _ in $(seq 1 60); do
+              docker exec neha-ci-pg pg_isready -h 127.0.0.1 -p 5432 -U postgres >/dev/null 2>&1 && break
+              sleep 0.5
+            done
+            docker exec neha-ci-pg pg_isready -h 127.0.0.1 -p 5432 -U postgres
+            docker exec -e PGPASSWORD=neha neha-ci-pg psql -h 127.0.0.1 -p 5432 -U postgres -Atc "SHOW max_connections"
+          ) >"$pg_log" 2>&1 &
+          pg_pid=$!
 
           pkgs=(
             bubblewrap tigervnc-standalone-server x11-xserver-utils mold postgresql-client
@@ -747,37 +750,11 @@ jobs:
           s3_status=0
           wait "$s3_pid" || s3_status=$?
           cat "$s3_log"
-          exit "$s3_status"
-
-      # The service database is disposable and already on a tmpfs. These are
-      # the settings PostgreSQL applies on reload, so they are safe to change
-      # at runtime. `max_connections` stays at the image default: it is a
-      # postmaster parameter and a managed service container cannot restart to
-      # apply it. `pg_reload_conf` only signals the postmaster, so poll a fresh
-      # session until every value is live instead of assuming the signal won.
-      - name: Tune the throwaway PostgreSQL service
-        run: |
-          set -euo pipefail
-          psql "$NEHA_TEST_DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
-          ALTER SYSTEM SET fsync = off;
-          ALTER SYSTEM SET synchronous_commit = off;
-          ALTER SYSTEM SET full_page_writes = off;
-          ALTER SYSTEM SET autovacuum = off;
-          ALTER SYSTEM SET checkpoint_timeout = '1h';
-          ALTER SYSTEM SET max_wal_size = '2GB';
-          SELECT pg_reload_conf();
-          SQL
-          expected='off,off,off,off,1h,2GB'
-          for _ in $(seq 1 100); do
-            got=$(psql "$NEHA_TEST_DATABASE_URL" -Atc "SELECT current_setting('fsync') || ',' || current_setting('synchronous_commit') || ',' || current_setting('full_page_writes') || ',' || current_setting('autovacuum') || ',' || current_setting('checkpoint_timeout') || ',' || current_setting('max_wal_size')")
-            if [ "$got" = "$expected" ]; then
-              echo "PostgreSQL applies $got"
-              exit 0
-            fi
-            sleep 0.1
-          done
-          echo "::error::PostgreSQL did not apply $expected; last values: $got"
-          exit 1
+          pg_status=0
+          wait "$pg_pid" || pg_status=$?
+          cat "$pg_log"
+          test "$s3_status" -eq 0
+          test "$pg_status" -eq 0
 
       - name: Run tests with evidence
         env:
@@ -786,9 +763,9 @@ jobs:
           NEXTEST_PROFILE: ci
           # Heavy multi-node PostgreSQL and Chromium suites are capped by
           # test-groups in .config/nextest.toml, and per-pool Postgres
-          # connections are capped to 5 so 6 concurrent postgres-heavy suites
-          # stay safely below Postgres's 100-connection default while the rest
-          # of the workspace runs at 8 concurrent tests on the 4-vCPU runner.
+          # connections are capped to 5 against the throwaway container's
+          # `max_connections=300` while the rest of the workspace runs at 8
+          # concurrent tests on the 4-vCPU runner.
           NEXTEST_TEST_THREADS: '8'
           RUST_TEST_THREADS: '8'
           NEHA_PG_MAX_CONNECTIONS: '5'
@@ -833,6 +810,10 @@ jobs:
             sudo umount "$RUNNER_TEMP/ramtmp" || sudo umount -l "$RUNNER_TEMP/ramtmp"
           fi
 
+      - name: Stop throwaway PostgreSQL container
+        if: always()
+        run: docker rm -f neha-ci-pg >/dev/null 2>&1 || true
+
   chaos:
     name: Cluster chaos
     needs: preflight
@@ -843,19 +824,6 @@ jobs:
     # The N-1 build and ten-round suite take about five minutes locally; keep
     # headroom for a cold dependency build.
     timeout-minutes: 20
-    services:
-      postgres:
-        image: postgres:17-alpine
-        env:
-          POSTGRES_PASSWORD: neha
-        ports:
-          - 5432:5432
-        options: >-
-          --tmpfs /var/lib/postgresql/data:rw,size=2g
-          --health-cmd "pg_isready -U postgres"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
     env:
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_PROFILE_TEST_DEBUG: '0'
@@ -919,7 +887,7 @@ jobs:
           path: ${{ runner.temp }}/s3-image
           key: seaweedfs-image-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('eng/s3.sh') }}
 
-      - name: Start the S3 test store and install mold
+      - name: Start PostgreSQL, S3 test store, and install mold
         env:
           NEHA_S3_IMAGE_TAR: ${{ runner.temp }}/s3-image/seaweedfs.tar
           NEHA_S3_SAVE_IMAGE_TAR: ${{ github.ref == 'refs/heads/main' && '1' || '0' }}
@@ -927,6 +895,32 @@ jobs:
           set -euo pipefail
           eng/s3.sh up > "$RUNNER_TEMP/s3-up.log" 2>&1 &
           s3_pid=$!
+
+          pg_log="$RUNNER_TEMP/pg-up.log"
+          (
+            docker rm -f neha-ci-pg-chaos >/dev/null 2>&1 || true
+            docker run -d --name neha-ci-pg-chaos \
+              --tmpfs /var/lib/postgresql/data:rw,size=2g \
+              -p 127.0.0.1:5432:5432 \
+              -e POSTGRES_PASSWORD=neha \
+              postgres:17-alpine \
+              postgres \
+                -c max_connections=300 \
+                -c fsync=off \
+                -c synchronous_commit=off \
+                -c full_page_writes=off \
+                -c autovacuum=off \
+                -c checkpoint_timeout=1h \
+                -c max_wal_size=2GB
+            for _ in $(seq 1 60); do
+              docker exec neha-ci-pg-chaos pg_isready -h 127.0.0.1 -p 5432 -U postgres >/dev/null 2>&1 && break
+              sleep 0.5
+            done
+            docker exec neha-ci-pg-chaos pg_isready -h 127.0.0.1 -p 5432 -U postgres
+            docker exec -e PGPASSWORD=neha neha-ci-pg-chaos psql -h 127.0.0.1 -p 5432 -U postgres -Atc "SHOW max_connections"
+          ) >"$pg_log" 2>&1 &
+          pg_pid=$!
+
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends mold postgresql-client
           printf 'int main(void) { return 0; }\n' > "$RUNNER_TEMP/mold-probe.c"
@@ -935,40 +929,18 @@ jobs:
           s3_status=0
           wait "$s3_pid" || s3_status=$?
           cat "$RUNNER_TEMP/s3-up.log"
+          pg_status=0
+          wait "$pg_pid" || pg_status=$?
+          cat "$pg_log"
           test "$s3_status" -eq 0
+          test "$pg_status" -eq 0
           curl -fsS --max-time 5 -X PUT http://127.0.0.1:8333/chaos
-
-      # Same reload-safe trade as Tests, including the fresh-session poll that
-      # proves the postmaster applied every setting before the suite starts.
-      - name: Tune the throwaway PostgreSQL service
-        run: |
-          set -euo pipefail
-          psql "$NEHA_TEST_DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
-          ALTER SYSTEM SET fsync = off;
-          ALTER SYSTEM SET synchronous_commit = off;
-          ALTER SYSTEM SET full_page_writes = off;
-          ALTER SYSTEM SET autovacuum = off;
-          ALTER SYSTEM SET checkpoint_timeout = '1h';
-          ALTER SYSTEM SET max_wal_size = '2GB';
-          SELECT pg_reload_conf();
-          SQL
-          expected='off,off,off,off,1h,2GB'
-          for _ in $(seq 1 100); do
-            got=$(psql "$NEHA_TEST_DATABASE_URL" -Atc "SELECT current_setting('fsync') || ',' || current_setting('synchronous_commit') || ',' || current_setting('full_page_writes') || ',' || current_setting('autovacuum') || ',' || current_setting('checkpoint_timeout') || ',' || current_setting('max_wal_size')")
-            if [ "$got" = "$expected" ]; then
-              echo "PostgreSQL applies $got"
-              exit 0
-            fi
-            sleep 0.1
-          done
-          echo "::error::PostgreSQL did not apply $expected; last values: $got"
-          exit 1
 
       - name: Run Cluster chaos with evidence
         env:
           # Set on the step, not the job, so rust-cache's job-env hash stays stable.
           NEHA_TEST_OLD_CACHE_DIR: ${{ runner.temp }}/chaos-old
-          RUST_TEST_THREADS: '1'
+          NEHA_CHAOS_ROUNDS: ${{ github.event_name == 'pull_request' && '3' || '10' }}
         run: just verify "$RUNNER_TEMP/verification" test-chaos
 
       - name: Preserve chaos evidence
@@ -979,3 +951,95 @@ jobs:
           path: ${{ runner.temp }}/verification
           retention-days: 7
           if-no-files-found: error
+
+      - name: Stop throwaway PostgreSQL container
+        if: always()
+        run: docker rm -f neha-ci-pg-chaos >/dev/null 2>&1 || true
+
+  # Prune superseded cache generations on main so repository cache usage stays
+  # safely below GitHub's 10 GB eviction ceiling while always preserving the
+  # newest entry for every active cache prefix.
+  cache-gc:
+    name: Cache GC
+    needs: [checks, tests, chaos]
+    if: always() && github.ref == 'refs/heads/main' && github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: none
+    steps:
+      - name: Prune superseded caches on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          import collections
+          import json
+          import os
+          import re
+          import subprocess
+
+          repo = os.environ["GH_REPO"]
+          raw = subprocess.check_output(
+              [
+                  "gh",
+                  "api",
+                  "--paginate",
+                  "--slurp",
+                  f"repos/{repo}/actions/caches?ref=refs/heads/main&per_page=100",
+              ],
+              text=True,
+          )
+          pages = json.loads(raw)
+          caches = [c for page in pages for c in page.get("actions_caches", [])]
+
+          managed_prefixes = (
+              "v0-rust-",
+              "pnpm-",
+              "gradle-android-",
+              "playwright-",
+              "chaos-old-bin-",
+              "seaweedfs-image-",
+          )
+          groups = collections.defaultdict(list)
+          obsolete = []
+          for cache in caches:
+              key = cache.get("key", "")
+              if key.startswith("pnpm-ui-browser-"):
+                  obsolete.append(cache)
+                  continue
+              if not key.startswith(managed_prefixes):
+                  continue
+              slot = re.sub(r"(?:-[0-9a-f]{8,64})+$", "", key)
+              if slot == key:
+                  continue
+              groups[slot].append(cache)
+
+          to_delete = list(obsolete)
+          for entries in groups.values():
+              entries.sort(key=lambda c: c.get("created_at", ""), reverse=True)
+              to_delete.extend(entries[1:])
+
+          deleted_bytes = 0
+          deleted_count = 0
+          for cache in to_delete:
+              cid = cache["id"]
+              res = subprocess.run(
+                  ["gh", "api", "-X", "DELETE", f"repos/{repo}/actions/caches/{cid}"],
+                  capture_output=True,
+                  text=True,
+              )
+              if res.returncode == 0:
+                  deleted_count += 1
+                  deleted_bytes += int(cache.get("size_in_bytes", 0))
+              elif "404" not in res.stderr:
+                  print(
+                      f"warn: failed to delete cache {cid} ({cache.get('key')}): {res.stderr.strip()}"
+                  )
+          print(
+              f"Pruned {deleted_count} superseded cache(s) ({deleted_bytes / (1024 * 1024):.1f} MiB) "
+              f"across {len(groups)} slot(s) on refs/heads/main."
+          )
+          PY

@@ -3286,7 +3286,7 @@ async fn an_inner_sftp_timeout_on_a_listing_evicts_the_connection() {
 async fn mid_transfer_sftp_write_timeout_evicts_without_waiting_for_remote_close() {
     let gate = StallGate::new();
     // Request 1 (`open`) succeeds; request 2 (`write`) stalls. Waiting on
-    // `session.close` would burn a second 2s timeout and trip the 3.3s outer
+    // `session.close` would burn a second 1s timeout and trip the 1.8s outer
     // deadline instead of reporting the inner write timeout.
     let server = MockSshServer::start_with(MockHooks {
         sftp_request_gate_after: Some(1),
@@ -3302,10 +3302,10 @@ async fn mid_transfer_sftp_write_timeout_evicts_without_waiting_for_remote_close
         Arc::clone(&fixture.pool),
         target,
         generation,
-        Duration::from_millis(3300),
+        Duration::from_millis(1800),
         test_encoder,
     )
-    .with_sftp_request_timeout(2);
+    .with_sftp_request_timeout(1);
     let error = runtime
         .write_bytes("mid-write.bin", b"bytes".to_vec())
         .await
@@ -3350,10 +3350,10 @@ async fn mid_transfer_sftp_read_bytes_timeout_evicts_without_waiting_for_remote_
         Arc::clone(&fixture.pool),
         target,
         generation,
-        Duration::from_millis(3300),
+        Duration::from_millis(1800),
         test_encoder,
     )
-    .with_sftp_request_timeout(2);
+    .with_sftp_request_timeout(1);
     let error = runtime.read_bytes("mid-read.bin").await.unwrap_err();
     assert!(
         matches!(&error, ByteError::TimedOut(message) if message.contains("mid-read.bin did not answer in time")),
@@ -3391,10 +3391,10 @@ async fn sftp_create_parents_timeout_evicts_on_first_stalled_segment() {
         Arc::clone(&fixture.pool),
         target,
         generation,
-        Duration::from_millis(3300),
+        Duration::from_millis(1800),
         test_encoder,
     )
-    .with_sftp_request_timeout(2);
+    .with_sftp_request_timeout(1);
     let error = runtime
         .write_bytes("a/b/c/nested.bin", b"nested".to_vec())
         .await

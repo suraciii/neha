@@ -73,6 +73,11 @@ else
 fi
 
 export NEHA_TEST_OLD_BINARY="$old_binary"
-exec env NEHA_KEK=1111111111111111111111111111111111111111111111111111111111111111 \
-  RUST_TEST_THREADS=1 cargo test --locked -p neha-app --all-features --test chaos \
-  -- --ignored --nocapture
+export NEHA_KEK=1111111111111111111111111111111111111111111111111111111111111111
+# Run all other ignored chaos tests in parallel first (all schema_rollout tests
+# use isolated PostgreSQL schemas), then run ten_process_kill_rounds solo for
+# deterministic timing.
+cargo test --locked -p neha-app --all-features --test chaos \
+  -- --ignored --skip ten_process_kill_rounds --nocapture --test-threads=3
+exec cargo test --locked -p neha-app --all-features --test chaos \
+  -- ten_process_kill_rounds --ignored --nocapture --test-threads=1

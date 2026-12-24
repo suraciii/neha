@@ -630,16 +630,13 @@ fn cluster_lease_fencing_epoch_and_purge_tombstone_exhaustive_bfs() {
     let mut nexts: Vec<(ClusterAction, ClusterState)> = Vec::with_capacity(32);
     let mut coverage = ClusterCoverage::default();
 
+    if let Err(reason) = init.check_state_invariants() {
+        panic!("Cluster initial invariant violated: {reason}\nstate={init:?}");
+    }
     visited.insert(init.pack());
     queue.push_back(init);
 
     while let Some(state) = queue.pop_front() {
-        if let Err(reason) = state.check_state_invariants() {
-            panic!(
-                "Cluster invariant violated: {reason}\nstate={state:?}\ntrace:\n{}",
-                reconstruct_cluster_trace(state)
-            );
-        }
         if let Err(reason) = state.step_all(&mut coverage, &mut nexts) {
             panic!(
                 "Cluster transition invariant violated: {reason}\nfrom={state:?}\ntrace:\n{}",
@@ -647,14 +644,14 @@ fn cluster_lease_fencing_epoch_and_purge_tombstone_exhaustive_bfs() {
             );
         }
         for &(action, next) in &nexts {
-            if let Err(reason) = next.check_state_invariants() {
-                panic!(
-                    "Cluster post-transition invariant violated after {action:?}: {reason}\n\
-                     next={next:?}\ntrace:\n{}",
-                    reconstruct_cluster_trace(state)
-                );
-            }
             if visited.insert(next.pack()) {
+                if let Err(reason) = next.check_state_invariants() {
+                    panic!(
+                        "Cluster post-transition invariant violated after {action:?}: {reason}\n\
+                         next={next:?}\ntrace:\n{}",
+                        reconstruct_cluster_trace(state)
+                    );
+                }
                 queue.push_back(next);
             }
         }

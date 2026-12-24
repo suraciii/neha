@@ -242,6 +242,18 @@ const CREATE_SPACE_MASTER_KEYS: &str = "CREATE TABLE IF NOT EXISTS space_master_
 
 pub(crate) const CREATE_CURRENT_SPACE_ID_FUNCTION_SQL: &str = "CREATE OR REPLACE FUNCTION neha_current_space_id() RETURNS UUID LANGUAGE sql STABLE AS $$ SELECT NULLIF(current_setting('neha.space_id', true), '')::UUID $$";
 
+/// Extracts the exact function body literal from [`CREATE_CURRENT_SPACE_ID_FUNCTION_SQL`]
+/// so convergence verification shares one authoritative definition with DDL.
+pub(super) fn current_space_id_function_body() -> &'static str {
+    let (_, rest) = CREATE_CURRENT_SPACE_ID_FUNCTION_SQL
+        .split_once("$$")
+        .expect("CREATE_CURRENT_SPACE_ID_FUNCTION_SQL must contain opening $$");
+    let (body, _) = rest
+        .split_once("$$")
+        .expect("CREATE_CURRENT_SPACE_ID_FUNCTION_SQL must contain closing $$");
+    body
+}
+
 pub(crate) const SPACE_SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS neha_schema (version BIGINT PRIMARY KEY)",
     "CREATE TABLE IF NOT EXISTS meta (space_id UUID NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(space_id, key))",
@@ -816,6 +828,23 @@ pub(crate) static BASELINE_SPACE_DDL: &[&[&str]] = &[
     V60_SCHEMA,
     V61_SCHEMA,
 ];
+
+/// Sorted, deduplicated list of every index name created by [`FRESH_BASELINE_SQL`].
+pub(super) static FRESH_BASELINE_INDEX_NAMES: LazyLock<Vec<String>> = LazyLock::new(|| {
+    let mut names = std::collections::BTreeSet::new();
+    for statement in FRESH_BASELINE_SQL.split(";\n") {
+        let trimmed = statement.trim();
+        let rest = trimmed
+            .strip_prefix("CREATE INDEX IF NOT EXISTS ")
+            .or_else(|| trimmed.strip_prefix("CREATE UNIQUE INDEX IF NOT EXISTS "));
+        if let Some(rest) = rest
+            && let Some(name) = rest.split_whitespace().next()
+        {
+            names.insert(name.to_owned());
+        }
+    }
+    names.into_iter().collect()
+});
 
 pub(crate) static FRESH_BASELINE_SQL: LazyLock<String> = LazyLock::new(|| {
     let mut sql = String::with_capacity(24 * 1024);

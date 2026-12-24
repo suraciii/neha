@@ -3,6 +3,7 @@
 //! relay. All listeners are loopback.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result};
@@ -62,8 +63,8 @@ async fn http_hello(
 
 #[tokio::test(flavor = "multi_thread")]
 async fn plain_relay_v3_shared_token_park_semantics_and_bad_token() -> Result<()> {
-    let access = NehaRelayAccess::shared_token(["t1"]);
-    let (relay_server, relay_url) = spawn_plain(access.into_arc()).await?;
+    let access = Arc::new(NehaRelayAccess::shared_token(["t1"]));
+    let (relay_server, relay_url) = spawn_plain(access.clone()).await?;
     let relay_options = EndpointOptions {
         relays: vec![relay_entry(relay_url.clone(), None, Some("t1".into()))],
         loopback_only: true,
@@ -111,15 +112,30 @@ async fn plain_relay_v3_shared_token_park_semantics_and_bad_token() -> Result<()
         },
     )
     .await?;
-    let denied = timeout(
-        Duration::from_secs(4),
-        bad_client.dial(relay_only.clone(), ALPN_PAIR),
-    )
-    .await;
-    assert!(
-        matches!(denied, Err(_) | Ok(Err(_))),
-        "a wrong relay token must not establish a relay-only connection"
-    );
+    {
+        let bad_dial = bad_client.dial(relay_only.clone(), ALPN_PAIR);
+        tokio::pin!(bad_dial);
+        let wait_denied = async {
+            #[cfg(feature = "test-support")]
+            {
+                timeout(Duration::from_secs(10), access.wait_for_denial(1))
+                    .await
+                    .expect("the relay must actively deny the wrong token");
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+            #[cfg(not(feature = "test-support"))]
+            tokio::time::sleep(Duration::from_secs(4)).await;
+        };
+        tokio::select! {
+            res = &mut bad_dial => {
+                assert!(
+                    res.is_err(),
+                    "a wrong relay token must not establish a relay-only connection"
+                );
+            }
+            () = wait_denied => {}
+        }
+    }
     assert!(!bad_client.endpoint().is_closed());
 
     let direct = direct_addr(&server.addr());
@@ -165,8 +181,8 @@ async fn plain_relay_v3_shared_token_park_semantics_and_bad_token() -> Result<()
 #[tokio::test(flavor = "multi_thread")]
 async fn signed_bootstrap_ticket_admits_once_and_replay_is_denied() -> Result<()> {
     let space = identity(41);
-    let access = NehaRelayAccess::signed_ticket([space.endpoint_id()]);
-    let (relay_server, relay_url) = spawn_plain(access.into_arc()).await?;
+    let access = Arc::new(NehaRelayAccess::signed_ticket([space.endpoint_id()]));
+    let (relay_server, relay_url) = spawn_plain(access.clone()).await?;
 
     let now = unix_now_secs();
     let server_ticket = AdminBootstrapTicket::issue(&space.secret_key(), now);
@@ -236,11 +252,30 @@ async fn signed_bootstrap_ticket_admits_once_and_replay_is_denied() -> Result<()
     )
     .await?;
     let target = EndpointAddr::new(server.id()).with_relay_url(relay_url.clone());
-    let denied = timeout(Duration::from_secs(4), replay.dial(target, ALPN_PAIR)).await;
-    assert!(
-        matches!(denied, Err(_) | Ok(Err(_))),
-        "a used bootstrap ticket must not be admitted twice"
-    );
+    {
+        let replay_dial = replay.dial(target, ALPN_PAIR);
+        tokio::pin!(replay_dial);
+        let wait_denied = async {
+            #[cfg(feature = "test-support")]
+            {
+                timeout(Duration::from_secs(10), access.wait_for_denial(1))
+                    .await
+                    .expect("the relay must actively deny the replayed bootstrap ticket");
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+            #[cfg(not(feature = "test-support"))]
+            tokio::time::sleep(Duration::from_secs(4)).await;
+        };
+        tokio::select! {
+            res = &mut replay_dial => {
+                assert!(
+                    res.is_err(),
+                    "a used bootstrap ticket must not be admitted twice"
+                );
+            }
+            () = wait_denied => {}
+        }
+    }
     assert!(!replay.endpoint().is_closed());
 
     replay.close().await;

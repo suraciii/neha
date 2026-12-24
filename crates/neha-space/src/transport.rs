@@ -54,7 +54,7 @@ impl SharedTransport {
     /// Validates the deployment's egress policy and prepares lazy shared pools.
     pub fn new(security: SecurityPolicy) -> Result<Self, SharedTransportError> {
         #[cfg(any(test, feature = "test-support"))]
-        let model = Arc::new(ModelClient::new(security.clone())?);
+        let model = Arc::new(ModelClient::fast_retry_with_policy(security.clone())?);
         #[cfg(not(any(test, feature = "test-support")))]
         let model = Arc::new(ModelClient::new(security)?);
 

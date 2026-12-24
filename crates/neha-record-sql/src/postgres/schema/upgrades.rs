@@ -13,18 +13,21 @@ use super::catalog::{
     unique_index_valid,
 };
 use super::ddl::{
-    BASELINE_SPACE_DDL, FRESH_BASELINE_SQL, OLDEST_SUPPORTED_SPACE_VERSION, V63_SCHEMA, V64_SCHEMA,
-    V65_SCHEMA, V66_SCHEMA, V68_SCHEMA, V69_SCHEMA, V69_TABLE_SCHEMA, V70_SCHEMA, V71_SCHEMA,
+    BASELINE_SPACE_DDL, FRESH_BASELINE_INDEX_NAMES, FRESH_BASELINE_SQL,
+    OLDEST_SUPPORTED_SPACE_VERSION, V63_SCHEMA, V64_SCHEMA, V65_SCHEMA, V66_SCHEMA, V68_SCHEMA,
+    V69_SCHEMA, V69_TABLE_SCHEMA, V70_SCHEMA, V71_SCHEMA,
 };
 use super::indexes::{
     BASELINE_SPACE_INDEXES, CLEAN_TABLE_TRGM_INDEXES, V62_ACTIVE_BOT_CHAT_INDEX,
-    clean_space_indexes_valid, ensure_concurrent_space_indexes_locked,
-    ensure_search_extensions_in_tx, trgm_index_ddl,
+    all_concurrent_space_indexes_valid, clean_space_indexes_valid,
+    ensure_concurrent_space_indexes_locked, ensure_search_extensions_in_tx,
+    search_extensions_available, search_extensions_ready, trgm_index_ddl,
 };
 use super::security::{
     configured_runtime_role, enable_space_security, ensure_cross_space_scan,
     ensure_event_delete_guard, ensure_migrate_reader, finalize_event_delete_guard_for,
     grant_runtime_role, grant_runtime_role_for, preserve_finalized_event_delete_guard,
+    space_security_and_grants_converged,
 };
 
 /// Returns whether the active PostgreSQL schema has no tables or views yet.
@@ -307,6 +310,14 @@ pub(crate) async fn initialize_connection(
             return Ok(());
         }
         verify_space_baseline_objects_in_tx(&mut transaction, space).await?;
+        let role = configured_runtime_role()?;
+        if current_space_schema_converged_in_tx(&mut transaction, role.as_deref()).await? {
+            transaction
+                .commit()
+                .await
+                .map_err(crate::schema::schema_database)?;
+            return Ok(());
+        }
     }
     initialize_convergence(&mut transaction).await?;
     transaction
@@ -315,6 +326,131 @@ pub(crate) async fn initialize_connection(
         .map_err(crate::schema::schema_database)?;
     ensure_concurrent_space_indexes_locked(connection).await?;
     Ok(())
+}
+
+/// Read-only verification that an already-at-`SCHEMA_VERSION` Space schema has
+/// every table, additive column, valid index (including concurrent and trigram
+/// indexes when search extensions are installed), cluster metadata column, RLS
+/// policy, guard function, cross-Space function, and role grant already
+/// converged.
+///
+/// Returning `Ok(false)` on any discrepancy lets the caller fall through to
+/// full convergence + concurrent index repair so production self-healing stays
+/// intact.
+pub async fn current_space_schema_converged_in_tx(
+    connection: &mut PgConnection,
+    runtime_role: Option<&str>,
+) -> Result<bool, SchemaError> {
+    // 1. `neha_schema` rollout metadata columns and non-null values.
+    if existing_column_count(
+        connection,
+        "neha_schema",
+        &["min_reader_version", "event_guard_finalized"],
+    )
+    .await?
+        != 2
+    {
+        return Ok(false);
+    }
+    let meta_row: Option<(bool, bool)> = sqlx::query_as(
+        "SELECT min_reader_version IS NOT NULL, event_guard_finalized FROM neha_schema LIMIT 1",
+    )
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(crate::schema::schema_database)?;
+    let Some((has_min_reader, event_guard_is_finalized)) = meta_row else {
+        return Ok(false);
+    };
+    if !has_min_reader {
+        return Ok(false);
+    }
+
+    // 2. Additive rollout probes v63..v71.
+    if !v63_schema_present(connection).await?
+        || !v64_schema_present(connection).await?
+        || !v65_schema_present(connection).await?
+        || !v66_schema_present(connection).await?
+        || !v67_schema_present(connection).await?
+        || !v68_schema_present(connection).await?
+        || !v69_schema_present(connection).await?
+        || !v70_schema_present(connection).await?
+        || !v71_schema_present(connection).await?
+    {
+        return Ok(false);
+    }
+
+    // 3. Cluster schema columns and exact `cluster_nodes_compute_pool` index shape.
+    let cluster_columns_ok: bool = sqlx::query_scalar(
+        "SELECT EXISTS( \
+           SELECT 1 FROM pg_catalog.pg_attribute a \
+           JOIN pg_catalog.pg_class c ON c.oid = a.attrelid \
+           JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+           JOIN pg_catalog.pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum \
+           WHERE n.nspname = current_schema() \
+             AND c.relname = 'cluster_nodes' AND c.relkind IN ('r', 'p') \
+             AND a.attname = 'compute_pool' AND a.attnum > 0 AND NOT a.attisdropped \
+             AND a.attnotnull \
+             AND pg_catalog.pg_get_expr(d.adbin, d.adrelid) = '''default''::text' \
+         ) \
+         AND EXISTS( \
+           SELECT 1 FROM pg_catalog.pg_attribute a \
+           JOIN pg_catalog.pg_class c ON c.oid = a.attrelid \
+           JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+           WHERE n.nspname = current_schema() \
+             AND c.relname = 'cluster_nodes' AND c.relkind IN ('r', 'p') \
+             AND a.attname = 'app_version' AND a.attnum > 0 AND NOT a.attisdropped \
+         ) \
+         AND (SELECT COUNT(*) FROM pg_catalog.pg_attribute a \
+              JOIN pg_catalog.pg_class c ON c.oid = a.attrelid \
+              JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+              WHERE n.nspname = current_schema() \
+                AND c.relname = 'space_leases' AND c.relkind IN ('r', 'p') \
+                AND a.attname IN ('owner_pod_id', 'draining') \
+                AND a.attnum > 0 AND NOT a.attisdropped) = 2",
+    )
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(crate::schema::schema_database)?;
+    if !cluster_columns_ok {
+        return Ok(false);
+    }
+    let compute_pool_index_ok: bool = sqlx::query_scalar(CLUSTER_COMPUTE_POOL_INDEX_PRESENT)
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(crate::schema::schema_database)?;
+    if !compute_pool_index_ok {
+        return Ok(false);
+    }
+
+    // 4. Every baseline index in `FRESH_BASELINE_SQL` and every concurrent/trigram index.
+    let baseline_index_names: &[String] = &FRESH_BASELINE_INDEX_NAMES;
+    let valid_baseline_indexes: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) \
+         FROM pg_catalog.pg_index i \
+         JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid \
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = current_schema() \
+           AND c.relname = ANY($1) \
+           AND i.indisvalid",
+    )
+    .bind(baseline_index_names)
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(crate::schema::schema_database)?;
+    if valid_baseline_indexes != baseline_index_names.len() as i64 {
+        return Ok(false);
+    }
+    if !search_extensions_ready(connection).await?
+        && search_extensions_available(connection).await?
+    {
+        return Ok(false);
+    }
+    if !all_concurrent_space_indexes_valid(connection).await? {
+        return Ok(false);
+    }
+
+    // 5. Security: RLS, policies, guard functions, cross-Space functions, and role ACLs.
+    space_security_and_grants_converged(connection, runtime_role, event_guard_is_finalized).await
 }
 
 pub(crate) async fn initialize_convergence(
