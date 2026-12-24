@@ -392,6 +392,8 @@ const core = {
   "clientApps.other.androidHint": "Multi-Space switching and LAN direct access.",
   "clientApps.other.ios": "iPhone and iPad",
   "clientApps.other.iosHint": "Add this page to your Home Screen in Safari.",
+  "clientApps.other.iosLoopbackHint":
+    "This Space is reachable only from this computer. Turn on Remote Access to open it on an iPhone or iPad.",
   "clientApps.other.macos": "macOS",
   "clientApps.other.title": "Other devices",
   "clientApps.otherPlatforms": "See other platforms",
@@ -401,6 +403,8 @@ const core = {
   "clientApps.releases": "All downloads and versions",
   "clientApps.title": "Get the app",
   "clientApps.mobile": "Get mobile app",
+  "clientApps.mobile.localLoopback":
+    "This Space runs on this computer only. Turn on remote access or LAN direct access first, then scan from the phone.",
   "clientApps.login.entry": "Get the desktop or Android app",
   "clientApps.invite.install": "Not installed yet? Download the desktop app",
   "clientApps.windows.download": "Download the Windows version",

@@ -365,6 +365,8 @@ const core: Record<CoreKey, string> = {
   "clientApps.other.androidHint": "支持多 Space 切换与局域网直连。",
   "clientApps.other.ios": "iPhone 与 iPad",
   "clientApps.other.iosHint": "在 Safari 中把此页添加到主屏幕。",
+  "clientApps.other.iosLoopbackHint":
+    "该 Space 只能在这台电脑上打开。请先开启远程访问，再在 iPhone 或 iPad 上打开。",
   "clientApps.other.macos": "macOS",
   "clientApps.other.title": "其他设备",
   "clientApps.otherPlatforms": "查看其他平台",
@@ -374,6 +376,8 @@ const core: Record<CoreKey, string> = {
   "clientApps.releases": "全部下载与版本",
   "clientApps.title": "获取应用",
   "clientApps.mobile": "获取移动应用",
+  "clientApps.mobile.localLoopback":
+    "该 Space 只在这台电脑上运行。请先开启远程访问或局域网直连，再用手机扫码。",
   "clientApps.login.entry": "获取桌面端或 Android 应用",
   "clientApps.invite.install": "尚未安装？下载桌面应用",
   "clientApps.windows.download": "下载 Windows 版",

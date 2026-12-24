@@ -28,11 +28,6 @@ function notify(): void {
   }
 }
 
-/** Reads the held prompt, if the browser offered one. */
-export function heldInstallPrompt(): InstallPrompt | null {
-  return deferred;
-}
-
 /**
  * Whether the browser has offered its own install dialog on this page.
  *

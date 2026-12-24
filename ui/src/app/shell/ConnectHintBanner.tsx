@@ -26,10 +26,6 @@ export default function ConnectHintBanner(props: {
   downloads?: AppDownloadState;
   // Open Settings on this device's notification settings from the dialog.
   onOpenNotifications?: () => void;
-  // Open Settings on the Connect phone view from the dialog.
-  onOpenConnect?: () => void;
-  // Open the desktop shell's Remote Access view for a Local Space on this computer.
-  onOpenRemoteAccess?: () => void;
 }) {
   const [appsOpen, setAppsOpen] = createSignal(false);
   const clientEnv = currentClientEnvironment();
@@ -104,8 +100,6 @@ export default function ConnectHintBanner(props: {
             env={clientEnv}
             macArchitecture={null}
             onOpenNotifications={props.onOpenNotifications}
-            onOpenConnect={props.onOpenConnect}
-            onOpenRemoteAccess={props.onOpenRemoteAccess}
             onClose={() => setAppsOpen(false)}
           />
         )}

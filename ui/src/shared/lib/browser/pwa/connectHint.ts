@@ -34,7 +34,7 @@ function installedAsApp(): boolean {
 }
 
 /** Whether this browser is already allowed to notify the User. */
-function notificationsGranted(): boolean {
+export function notificationsGranted(): boolean {
   return typeof Notification !== "undefined" && Notification.permission === "granted";
 }
 

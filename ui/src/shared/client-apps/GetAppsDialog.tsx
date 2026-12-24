@@ -3,6 +3,7 @@ import { t } from "@/shared/i18n";
 import {
   type ClientEnvironment,
   canInstallFromPrompt,
+  notificationsGranted,
   promptInstall,
   watchInstallPrompt,
 } from "@/shared/lib/browser";
@@ -13,7 +14,7 @@ import DialogShell from "@/shared/ui/DialogShell";
 import LinkQr from "@/shared/ui/LinkQr";
 import "./GetAppsDialog.css";
 import type { AppDeploymentFacts } from "./connectability";
-import { type AppDownloadState, desktopOpenHref } from "./model";
+import { type AppDownloadState, desktopOpenHref, isLoopbackHostname, isLoopbackUrl } from "./model";
 import {
   type AppGuide,
   androidDownloadLink,
@@ -78,20 +79,10 @@ export default function GetAppsDialog(props: GetAppsDialogProps) {
           <IosInstalledGuide onOpenNotifications={props.onOpenNotifications} />
         </Show>
         <Show when={guide().branch === "macos"}>
-          <DesktopGuide
-            platform="macos"
-            guide={guide()}
-            macArchitecture={props.macArchitecture}
-            onOpenRemoteAccess={props.onOpenRemoteAccess}
-          />
+          <DesktopGuide platform="macos" guide={guide()} macArchitecture={props.macArchitecture} />
         </Show>
         <Show when={guide().branch === "windows"}>
-          <DesktopGuide
-            platform="windows"
-            guide={guide()}
-            macArchitecture={null}
-            onOpenRemoteAccess={props.onOpenRemoteAccess}
-          />
+          <DesktopGuide platform="windows" guide={guide()} macArchitecture={null} />
         </Show>
         <Show when={guide().branch === "android-browser" || guide().branch === "android-inapp"}>
           <AndroidGuide
@@ -104,7 +95,12 @@ export default function GetAppsDialog(props: GetAppsDialogProps) {
           <LinuxGuide guide={guide()} />
         </Show>
         <Show when={guide().branch === "desktop-shell" || guide().branch === "android-shell"}>
-          <ShellGuide guide={guide()} branch={guide().branch} onOpenConnect={props.onOpenConnect} />
+          <ShellGuide
+            guide={guide()}
+            branch={guide().branch}
+            onOpenConnect={props.onOpenConnect}
+            onOpenRemoteAccess={props.onOpenRemoteAccess}
+          />
         </Show>
         <Show when={guide().branch === "other"}>
           <OtherDeviceGuide guide={guide()} location={props.location} />
@@ -186,17 +182,12 @@ function IosInstalledGuide(props: { onOpenNotifications?: () => void }) {
   );
 }
 
-function notificationsGranted(): boolean {
-  return typeof Notification !== "undefined" && Notification.permission === "granted";
-}
-
 // The macOS and Windows primary blocks: the download, the preview badge, and
 // the handoff that opens the page in the app once it is installed.
 function DesktopGuide(props: {
   platform: "macos" | "windows";
   guide: AppGuide;
   macArchitecture: "arm64" | "x64" | null;
-  onOpenRemoteAccess?: () => void;
 }) {
   const macLinks = createMemo(() =>
     props.platform === "macos"
@@ -230,38 +221,27 @@ function DesktopGuide(props: {
         </Show>
         <Show when={windows()}>{(link) => <DownloadAnchor link={link()} variant="primary" />}</Show>
       </div>
-      <DesktopHandoff guide={props.guide} onOpenRemoteAccess={props.onOpenRemoteAccess} />
+      <DesktopHandoff guide={props.guide} />
       <p class="get-apps__note">{t("clientApps.desktop.previewHint")}</p>
     </section>
   );
 }
 
 // The "open it in the desktop app, or copy the address" row.
-function DesktopHandoff(props: { guide: AppGuide; onOpenRemoteAccess?: () => void }) {
+function DesktopHandoff(props: { guide: AppGuide }) {
   const connectability = () => props.guide.connectability;
   return (
     <div class="get-apps__handoff">
       <Show
         when={connectability().desktopTargetOrigin}
         fallback={
-          <>
-            <p class="get-apps__note">
-              {t(
-                connectability().desktopBlocker === "plain-http-lan"
-                  ? "clientApps.desktop.plainHttp"
-                  : "clientApps.desktop.localLoopback",
-              )}
-            </p>
-            <Show
-              when={
-                connectability().desktopBlocker === "local-loopback" && props.onOpenRemoteAccess
-              }
-            >
-              <Button variant="link" size="sm" onClick={() => props.onOpenRemoteAccess?.()}>
-                {t("clientApps.desktop.remoteAccess")}
-              </Button>
-            </Show>
-          </>
+          <p class="get-apps__note">
+            {t(
+              connectability().desktopBlocker === "plain-http-lan"
+                ? "clientApps.desktop.plainHttp"
+                : "clientApps.desktop.localLoopback",
+            )}
+          </p>
         }
       >
         {(origin) => (
@@ -398,8 +378,16 @@ function ShellGuide(props: {
   guide: AppGuide;
   branch: AppGuide["branch"];
   onOpenConnect?: () => void;
+  onOpenRemoteAccess?: () => void;
 }) {
   const android = createMemo(() => androidDownloadLink(props.guide.downloads));
+  // A Local Space read on this computer only, with no way for a phone to reach
+  // it: the note and the Remote Access jump live here, in the one branch a
+  // shell page ever reaches. Direct access already gives the phone its code,
+  // so the note would be wrong there.
+  const loopbackOnly = () =>
+    props.guide.connectability.desktopBlocker === "local-loopback" &&
+    props.guide.connectability.androidPairing === "unavailable";
   return (
     <section class="get-apps__primary" aria-labelledby="get-apps-primary-title">
       <Show when={props.branch === "android-shell"}>
@@ -414,12 +402,23 @@ function ShellGuide(props: {
         </h3>
         <Show when={android()}>{(link) => <DownloadAnchor link={link()} variant="primary" />}</Show>
         <PairingHint guide={props.guide} onOpenConnect={props.onOpenConnect} />
+        <Show when={loopbackOnly()}>
+          <p class="get-apps__note">{t("clientApps.mobile.localLoopback")}</p>
+          <Show when={props.onOpenRemoteAccess}>
+            <Button variant="link" size="sm" onClick={() => props.onOpenRemoteAccess?.()}>
+              {t("clientApps.desktop.remoteAccess")}
+            </Button>
+          </Show>
+        </Show>
       </Show>
     </section>
   );
 }
 
-function OtherDeviceGuide(props: { guide: AppGuide; location: { origin: string } }) {
+function OtherDeviceGuide(props: {
+  guide: AppGuide;
+  location: { origin: string; hostname: string };
+}) {
   return (
     <section class="get-apps__primary" aria-labelledby="get-apps-primary-title">
       <h3 class="get-apps__primary-title" id="get-apps-primary-title">
@@ -443,7 +442,16 @@ function BrowserInstallBlock() {
 }
 
 // The devices below the primary block, each with its own next step.
-function OtherDevices(props: { guide: AppGuide; location: { origin: string } }) {
+function OtherDevices(props: { guide: AppGuide; location: { origin: string; hostname: string } }) {
+  // A phone that scanned or was handed this computer's loopback address would
+  // only reach itself, so the iPhone block names an address a phone can open:
+  // the external origin when the Deployment has one, this page's own origin
+  // when it is not loopback, and no address at all otherwise.
+  const phoneOrigin = () => {
+    const target = props.guide.connectability.desktopTargetOrigin;
+    if (target !== null && !isLoopbackUrl(target)) return target;
+    return isLoopbackHostname(props.location.hostname) ? null : props.location.origin;
+  };
   return (
     <section class="get-apps__devices" aria-labelledby="get-apps-other-title">
       <h3 class="get-apps__devices-title" id="get-apps-other-title">
@@ -499,8 +507,17 @@ function OtherDevices(props: { guide: AppGuide; location: { origin: string } }) 
             </Show>
             <Show when={device === "ios"}>
               <div class="get-apps__device-body">
-                <p class="get-apps__note">{t("clientApps.other.iosHint")}</p>
-                <CopyableValue value={props.location.origin} class="get-apps__copy" />
+                <Show
+                  when={phoneOrigin()}
+                  fallback={<p class="get-apps__note">{t("clientApps.other.iosLoopbackHint")}</p>}
+                >
+                  {(origin) => (
+                    <>
+                      <p class="get-apps__note">{t("clientApps.other.iosHint")}</p>
+                      <CopyableValue value={origin()} class="get-apps__copy" />
+                    </>
+                  )}
+                </Show>
               </div>
             </Show>
           </div>
