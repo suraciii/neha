@@ -555,7 +555,7 @@ export default function SpaceInviteView(props: SpaceInviteViewProps) {
                             disabled={pending()}
                             onClick={() => setAppsOpen(true)}
                           >
-                            {t("clientApps.title")}
+                            {t("clientApps.invite.install")}
                           </Button>
                         </Show>
                       </p>

@@ -326,18 +326,22 @@ const core = {
   "common.showSecret": "Show value",
   "common.working": "Working…",
   "clientApps.android.addHint": "In the browser menu, choose Add to Home Screen.",
+  "clientApps.android.addNow": "Add to Home Screen",
   "clientApps.android.apk": "Download the Android app",
   "clientApps.android.apkHint":
     "A standalone installer. The first install asks the browser to allow app installs.",
+  "clientApps.android.apkOr": "or download the Android app",
   "clientApps.android.inappBody":
     "This in-app browser may not download the installer. Choose Open in Browser in the top-right menu, then install the app or add it to your Home Screen.",
   "clientApps.android.inappTitle": "Open this page in your browser first",
+  "clientApps.android.directFold": "No Android app yet? Scan to download",
   "clientApps.android.title": "Android app",
   "clientApps.browser.add": "Install this page as an app",
   "clientApps.browser.addHint":
     "The browser installs Neha itself, with notifications on arrival. No installer needed.",
   "clientApps.browser.https": "Installing as an app needs an HTTPS connection.",
   "clientApps.close": "Close",
+  "clientApps.connect.openSettings": "Open Connect phone settings",
   "clientApps.connect.afterInstall":
     "After installing, pair this space in Settings, then Account, then Connect a phone.",
   "clientApps.connect.directAfterInstall":
@@ -349,6 +353,7 @@ const core = {
   "clientApps.desktop.localLoopback":
     "This Space runs on this computer only. The desktop app can run a Local Space itself; to reach this one from another device, turn on remote access or LAN direct access first.",
   "clientApps.desktop.openInstalled": "Open in the desktop app",
+  "clientApps.desktop.remoteAccess": "Open Remote Access settings",
   "clientApps.desktop.plainHttp":
     "A client can reach a remote Space only over HTTPS or LAN direct access. This plain-HTTP address cannot be entered in the desktop or Android app.",
   "clientApps.desktop.preview": "Preview",
@@ -374,11 +379,12 @@ const core = {
   "clientApps.ios.safariStep3":
     "Open Neha from the Home Screen icon to use it full screen and turn on notifications.",
   "clientApps.ios.safariTitle": "Add to Home Screen",
+  "clientApps.ios.viewSteps": "View steps",
+  "clientApps.ios.addSteps": "See how to add it",
   "clientApps.ios.spaceNote":
     "Open the Space you want to keep first, then add that Space to the Home Screen. Add each Space separately and keep them in one folder.",
   "clientApps.linux.body":
     "There is no Linux desktop app. Run the server with the command line, or use this Space in a browser.",
-  "clientApps.linux.install": "Installation notes",
   "clientApps.linux.title": "Linux",
   "clientApps.macos.intel": "Intel Mac version",
   "clientApps.macos.silicon": "Apple Silicon version",
@@ -388,11 +394,15 @@ const core = {
   "clientApps.other.iosHint": "Add this page to your Home Screen in Safari.",
   "clientApps.other.macos": "macOS",
   "clientApps.other.title": "Other devices",
+  "clientApps.otherPlatforms": "See other platforms",
   "clientApps.other.windows": "Windows",
   "clientApps.qr.android": "Scan to download the Android app",
   "clientApps.qr.deployment": "Scan to open this deployment",
   "clientApps.releases": "All downloads and versions",
   "clientApps.title": "Get the app",
+  "clientApps.mobile": "Get mobile app",
+  "clientApps.login.entry": "Get the desktop or Android app",
+  "clientApps.invite.install": "Not installed yet? Download the desktop app",
   "clientApps.windows.download": "Download the Windows version",
   "clientApps.windows.text":
     "Connect this computer to the Space and keep it running in the system tray.",

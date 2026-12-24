@@ -349,7 +349,7 @@ describe("PhoneConnectSection", () => {
 
     // The pairing code stays the first thing to scan; the installer waits folded.
     const fold = screen
-      .getByText("Download the Android app", { selector: ".disclosure__summary" })
+      .getByText("No Android app yet? Scan to download", { selector: ".disclosure__summary" })
       .closest("details");
     if (!(fold instanceof HTMLDetailsElement)) throw new Error("no installer fold");
     expect(fold.open).toBe(false);
@@ -378,7 +378,9 @@ describe("PhoneConnectSection", () => {
     flush();
     expect(screen.getByRole("img", { name: "Direct connection code" })).toBeTruthy();
     expect(
-      screen.queryByText("Download the Android app", { selector: ".disclosure__summary" }),
+      screen.queryByText("No Android app yet? Scan to download", {
+        selector: ".disclosure__summary",
+      }),
     ).toBeNull();
     expect(screen.queryByRole("link", { name: "Download the Android app" })).toBeNull();
     expect(screen.queryByText("Scan to download the Android app")).toBeNull();

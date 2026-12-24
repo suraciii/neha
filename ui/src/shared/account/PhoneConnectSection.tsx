@@ -251,9 +251,9 @@ function ConnectView(props: {
 
 // The installer fold under a pairing code: a phone without the app scans the
 // download code first, then the pairing code beside it.
-function AndroidInstallerFold(props: { href: string }) {
+function AndroidInstallerFold(props: { href: string; title: string }) {
   return (
-    <Disclosure class="phone-connect__fallback" title={t("clientApps.android.apk")}>
+    <Disclosure class="phone-connect__fallback" title={props.title}>
       <div class="phone-connect__fallback-body">
         <QrCode value={props.href} label={t("clientApps.qr.android")} />
         <Button variant="link" href={props.href} icon="download">
@@ -515,7 +515,9 @@ function DirectPhoneConnectView(props: {
                 </p>
               </div>
               <Show when={props.androidDownload}>
-                {(href) => <AndroidInstallerFold href={href()} />}
+                {(href) => (
+                  <AndroidInstallerFold href={href()} title={t("clientApps.android.directFold")} />
+                )}
               </Show>
               <CopyableValue
                 value={current().code}
@@ -888,7 +890,7 @@ function PhoneConnectView(props: {
             <Show when={props.androidDownload}>
               {(href) => (
                 <>
-                  <AndroidInstallerFold href={href()} />
+                  <AndroidInstallerFold href={href()} title={t("clientApps.android.apk")} />
                   <p class="panel__note">{t("clientApps.other.iosHint")}</p>
                 </>
               )}

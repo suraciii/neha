@@ -253,7 +253,7 @@ export default function ComputerAddGuide(props: { ctx: ComputersViewContext }) {
                           class="computer-guide__download"
                           onClick={() => setAppsOpen(true)}
                         >
-                          {t("clientApps.other.title")}
+                          {t("clientApps.otherPlatforms")}
                         </Button>
                       </Show>
                     }
