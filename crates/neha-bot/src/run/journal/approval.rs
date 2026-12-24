@@ -976,6 +976,15 @@ fn plan_approval_bound_with_taint(
         // the call, and the `alwaysAsk`/outgoing-draft gate above already
         // asked before any shortcut.
         let tainted_mutation = changes_machine && !read_only_call;
+        // A declared-read-only Skill script is a taint proof only: the
+        // manifest says the bytes change nothing, never that the machine's
+        // policy or the User's first-run consent already covers the
+        // execution. A read-only shell pipeline is different: the Space's
+        // own classifier proves a command the machine's policy still judges,
+        // and a Watcher's fixed `cat` check must keep running. The two proofs
+        // therefore stay apart where a no-mutation shortcut would otherwise
+        // decide policy or first-run questions.
+        let read_only_script = call.tool == neha_loop::tools::RUN_SKILL_SCRIPT && read_only_call;
         let local_dispatched = || Dispatched {
             script: identity.clone(),
             mcp: None,
@@ -1070,6 +1079,17 @@ fn plan_approval_bound_with_taint(
             // it is a hard line answered by the User once.
             return Ok(local_card(ApprovalReason::Review, None, false, false));
         }
+        // A declared-read-only Skill script still owes the machine's own
+        // consent. A lasting `Allow` rule for the exact skill and script is
+        // the User's explicit answer and covers it; without one, `Ask every
+        // time` asks before this execution exactly as it does in the owner's
+        // watched Run, and a script the acting User has never run keeps its
+        // first-run confirmation. Both are policy and consent questions, not
+        // taint questions, so the read-only proof may not answer them.
+        let script_allow_rule = rule_decision == Some(Decision::Allow);
+        let script_first_ask = read_only_script && script_first && !script_allow_rule;
+        let script_policy_asks =
+            read_only_script && policy == LocalExecutionPolicy::AskEvery && !script_allow_rule;
         if app_tool && !state.attended_for_management(&run) {
             // App control is offered only to the machine owner while a person
             // watches the Run: an unattended Run cannot leave a card waiting
@@ -1124,16 +1144,30 @@ fn plan_approval_bound_with_taint(
             return Ok(ApprovalPlan::Allow(local_dispatched()));
         }
         // (b2) The owner's own scheduled Run follows three explicit modes:
-        // Auto review hands every mutation (and never a read-only command or
-        // declared-read-only script) to the reviewer against the schedule
-        // prompt; Minimal prompts runs routines silently after the hard red
-        // lines above; Standard reuses the owner's Allow rules and otherwise
-        // asks with a narrowed rule card that "Always allow" can keep. It
-        // never raises a FirstUseLocal, FirstScriptRun, or Review card, and
-        // never offers whole-machine lasting trust.
+        // Auto review hands every mutation to the reviewer against the
+        // schedule prompt, and a declared-read-only script whose machine asks
+        // every time keeps its card too; Minimal prompts runs routines
+        // silently after the hard red lines above; Standard reuses the owner's
+        // Allow rules and otherwise asks with a narrowed rule card that
+        // "Always allow" can keep. It never raises a FirstUseLocal or Review
+        // card, and never offers whole-machine lasting trust. A script the
+        // acting User never ran keeps its first-run confirmation here too: the
+        // manifest's read-only declaration vouches for the bytes, never for
+        // the User's consent to run this plugin.
         if scheduled {
+            if script_first_ask && !never_ask {
+                return Ok(local_card(
+                    ApprovalReason::FirstScriptRun,
+                    lasting_scope_at(judged, judged_cwd, style),
+                    false,
+                    false,
+                ));
+            }
             if approval_mode == neha::record::ApprovalMode::Auto {
-                if !tainted_mutation {
+                // The read-only proof skips only the taint card (a read-only
+                // shell pipeline here). The machine's own `AskEvery` policy
+                // still asks before a declared-read-only script runs.
+                if !tainted_mutation && !script_policy_asks {
                     return Ok(ApprovalPlan::Allow(local_dispatched()));
                 }
                 return Ok(local_card(
@@ -1179,9 +1213,11 @@ fn plan_approval_bound_with_taint(
                 false,
             ));
         }
-        // A script's first run is a hard human boundary too. Only the cautious
-        // AskEvery policy in the owner's watched, solo conversation reaches
-        // it; a shared or unattended Run keeps its own boundary card below.
+        // A script's first run is a hard human boundary too. In the owner's
+        // watched, solo conversation only the cautious AskEvery policy reaches
+        // it; a declared-read-only script already raised it above for an
+        // unattended or scheduled Run, and a shared container keeps its own
+        // boundary card below.
         if script_first
             && !explicit_ask
             && watched
@@ -1197,6 +1233,19 @@ fn plan_approval_bound_with_taint(
                 false,
             ));
         }
+        // (c0) An unattended Run raises the same first-run confirmation for a
+        // declared-read-only script: the declaration proves the bytes change
+        // nothing, never that the acting User let this plugin run. Only a
+        // lasting `Allow` rule for the exact script already covers it, and the
+        // card never offers a lasting scope to a Run nobody watches.
+        if !watched && solo && script_first_ask {
+            return Ok(local_card(
+                ApprovalReason::FirstScriptRun,
+                None,
+                false,
+                false,
+            ));
+        }
         // (c) A shared container never inherits the owner's Allow shortcut:
         // an execution or write there needs the first-use answer or a
         // one-time confirmation, and never makes a lasting rule.
@@ -1208,10 +1257,14 @@ fn plan_approval_bound_with_taint(
         // solo conversation. Its stored Allow rules still decide; otherwise
         // the mutation asks, and a configured reviewer may judge it.
         if !watched {
-            // A read-only pipeline or a declared-read-only script is not a
-            // mutation: a Watcher's fixed `cat` check and a packaged
-            // observation script keep running without a card.
-            if !tainted_mutation {
+            // A read-only pipeline is not a mutation: a Watcher's fixed `cat`
+            // check keeps running without a card. A declared-read-only script
+            // is an execution the machine's own policy still judges, and the
+            // first-run boundary above already answered an unconfirmed one, so
+            // this shortcut covers it only when the machine does not ask every
+            // time (a lasting `Allow` rule for the script is that machine's
+            // consent) — otherwise it falls to the cards below.
+            if !tainted_mutation && !script_policy_asks {
                 return Ok(ApprovalPlan::Allow(local_dispatched()));
             }
             // An externally triggered Run (Automation, Watcher, process wake,

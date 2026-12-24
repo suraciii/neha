@@ -424,7 +424,9 @@ object whose fields are optional:
   alone. It is not a way around approval: the script still follows the
   machine's own policy, the first-use and first-run rules, and every lasting
   rule, so an explicit `Ask` rule still asks, and an unattended Run, or a
-  scheduled Run under Auto review, treats it as any other read. The
+  scheduled Run under Auto review, still skips its external-taint card while
+  the machine's `Ask every time` policy and the script's first run keep
+  theirs. The
   declaration covers the
   exact script bytes the manifest described, so a changed script needs a new
   declaration. It may be combined with `externalRead: true`. It cannot be

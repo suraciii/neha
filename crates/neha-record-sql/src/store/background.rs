@@ -286,6 +286,7 @@ pub async fn background_processes_for_conversation(
     computer: Id,
     acting_user_id: Id,
     chat_id: Id,
+    agent_tool: &str,
     agent_session_id: &str,
     limit: usize,
 ) -> Result<Vec<BackgroundProcessRow>, StoreError> {
@@ -303,6 +304,12 @@ pub async fn background_processes_for_conversation(
         .bind(chat_id)
         .push(" AND agent_session_id = ")
         .bind(agent_session_id)
+        // Two agents can hand out the same session id. Narrowing by tool
+        // keeps another tool's turns from filling the window, while a row
+        // recorded before the tool was stored still answers.
+        .push(" AND (agent_tool = ")
+        .bind(agent_tool)
+        .push(" OR agent_tool IS NULL)")
         .push(" AND conversation_snapshot IS NOT NULL")
         .push(" ORDER BY created_at DESC, session_id DESC LIMIT ")
         .bind(limit);

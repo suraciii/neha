@@ -271,11 +271,25 @@ async fn inspect_conversation(
         let mut turn = scrub_turn(&turn, &scrubber);
         if exited {
             turn.live_status = None;
+            // A person's stop is the reason the exit path recorded. The answer
+            // the reader gets and the one kept for later must agree with it.
+            if context
+                .processes
+                .peek_user_stopped(row.computer_id, &row.session_id)
+            {
+                turn.status = CodingTurnStatus::Stopped;
+                turn.error = None;
+            }
         } else {
             turn.status = CodingTurnStatus::Running;
         }
         let turn = fit_turn(turn);
-        if exited && let Some(snapshot) = snapshot_json(&turn) {
+        // Only a finished turn is durable: a turn the Computer still calls
+        // running would otherwise answer every later read as running.
+        if exited
+            && turn.status != CodingTurnStatus::Running
+            && let Some(snapshot) = snapshot_json(&turn)
+        {
             // The Computer still held the session; keep the scrubbed turn for
             // the reader that arrives after the session is released.
             let _ = context
@@ -317,6 +331,7 @@ async fn inspect_conversation(
                 row.computer_id,
                 row.acting_user_id,
                 row.chat_id,
+                kind.as_str().to_owned(),
                 session_id.to_owned(),
                 MAX_HISTORY_TURNS + 2,
             )
@@ -378,7 +393,9 @@ async fn inspect_conversation(
         tool: kind,
         agent_session_id: effective_agent_session_id,
         cwd: non_empty(scrubber.text(&row.cwd)),
-        status: target.status,
+        // The header names the newest turn's state: opening an earlier turn of
+        // a session that has since finished must not report it as running.
+        status: turns.last().map_or(target.status, |turn| turn.status),
         resume_cmd,
         truncated,
         turns,
@@ -426,6 +443,7 @@ async fn resolve_snapshot_scrubber(
         context.store,
         Some(context.secrets),
         row.acting_user_id,
+        row.bot_id,
         row.computer_id,
     )
     .await

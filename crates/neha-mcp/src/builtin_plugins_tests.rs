@@ -1258,6 +1258,17 @@ fn the_coding_observer_answers_one_json_object_for_hostile_homes() {
     )
     .unwrap();
     std::os::unix::fs::symlink(&decoy, claude.join("session-link.jsonl")).unwrap();
+    // The plain control beside the link proves the refusal is about the link:
+    // the same shape saved as a regular file is a session this script reads.
+    fs::write(
+        claude.join("session-plain.jsonl"),
+        concat!(
+            "{\"type\":\"user\",\"sessionId\":\"session-plain\",\"cwd\":\"/tmp\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"plain hello\"}]}}\n",
+            "{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"PLAIN-CONTENT\"}]}}\n",
+            "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false}\n",
+        ),
+    )
+    .unwrap();
     let script = temp.path().join("coding-observe.mjs");
     fs::write(
         &script,
@@ -1283,6 +1294,8 @@ fn the_coding_observer_answers_one_json_object_for_hostile_homes() {
         vec!["list", "--agent", "claude"],
         vec!["status", "--agent", "claude", "--id", "session-link"],
         vec!["reply", "--agent", "claude", "--id", "session-link"],
+        vec!["status", "--agent", "claude", "--id", "session-plain"],
+        vec!["reply", "--agent", "claude", "--id", "session-plain"],
         vec!["reply", "--agent", "dsh", "--id", "../../etc/passwd"],
         vec!["nonsense"],
         vec!["list", "--bogus"],
@@ -1304,22 +1317,916 @@ fn the_coding_observer_answers_one_json_object_for_hostile_homes() {
             "{arguments:?} names its status: {value}"
         );
         // A symlinked session file is invisible: it is never listed, and the
-        // reader answers that no such session exists.
-        if arguments.get(..3) == Some(&["list", "--agent", "claude"][..]) {
-            assert_eq!(
-                value["sessions"],
-                serde_json::json!([]),
-                "a symlinked session is never listed"
+        // reader answers that no such session exists. A regular file of the
+        // same shape is the control that proves the refusal is about the link.
+        let id = arguments
+            .iter()
+            .position(|argument| *argument == "--id")
+            .and_then(|at| arguments.get(at + 1))
+            .copied();
+        if arguments.first() == Some(&"list") && value["status"] == "ok" {
+            let sessions = value["sessions"].as_array().expect("a session list");
+            assert!(
+                sessions
+                    .iter()
+                    .all(|session| session["id"] != "session-link"),
+                "a symlinked session is never listed: {value}"
             );
+            if arguments.get(1) == Some(&"claude") {
+                assert!(
+                    sessions
+                        .iter()
+                        .any(|session| session["id"] == "session-plain"),
+                    "a regular session file is listed: {value}"
+                );
+            }
         }
-        if arguments.get(1) == Some(&"session-link") {
+        if id == Some("session-link") {
             assert_eq!(
                 value["status"], "not_found",
                 "a symlinked session is not an existing session: {value}"
             );
         }
+        if id == Some("session-plain") {
+            assert_eq!(
+                value["status"], "ok",
+                "a regular session file is readable: {value}"
+            );
+            let reply = if arguments.first() == Some(&"reply") {
+                value["turns"][0]["assistant"].clone()
+            } else {
+                value["last_reply"].clone()
+            };
+            assert_eq!(
+                reply, "PLAIN-CONTENT",
+                "the plain session text is read: {value}"
+            );
+        }
     }
 }
+
+/// A private HOME/DSH_HOME/CODEX_HOME tree and PATH used to run the shipped
+/// observer against fixture sessions. `node` runs the script; every other
+/// program the observer starts is a stub in `bin`.
+#[cfg(unix)]
+struct ObserverFixture {
+    temp: tempfile::TempDir,
+    node: std::path::PathBuf,
+    home: std::path::PathBuf,
+    dsh_home: std::path::PathBuf,
+    codex_home: std::path::PathBuf,
+    bin: std::path::PathBuf,
+    script: std::path::PathBuf,
+}
+
+#[cfg(unix)]
+impl ObserverFixture {
+    fn new(node: std::path::PathBuf) -> Self {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let home = temp.path().join("home");
+        let dsh_home = temp.path().join("dsh");
+        let codex_home = temp.path().join("codex");
+        let bin = temp.path().join("bin");
+        for directory in [&home, &dsh_home, &codex_home, &bin] {
+            fs::create_dir_all(directory).unwrap();
+        }
+        let script = temp.path().join("coding-observe.mjs");
+        let package_files = files(find("coding").expect("coding built-in package"));
+        fs::write(
+            &script,
+            &package_files["skills/coding/scripts/coding-observe.mjs"],
+        )
+        .unwrap();
+        Self {
+            temp,
+            node,
+            home,
+            dsh_home,
+            codex_home,
+            bin,
+            script,
+        }
+    }
+
+    fn work(&self) -> std::path::PathBuf {
+        self.temp.path().join("work")
+    }
+
+    fn run(&self, arguments: &[&str]) -> Value {
+        self.run_with(arguments, &[])
+    }
+
+    fn run_with(&self, arguments: &[&str], envs: &[(&str, &str)]) -> Value {
+        let mut command = std::process::Command::new(&self.node);
+        command
+            .arg(&self.script)
+            .args(arguments)
+            .env("HOME", &self.home)
+            .env("USERPROFILE", &self.home)
+            .env("DSH_HOME", &self.dsh_home)
+            .env("CODEX_HOME", &self.codex_home)
+            .env("PATH", &self.bin);
+        for (name, value) in envs {
+            command.env(name, value);
+        }
+        let output = command.output().expect("run the coding observer");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success(),
+            "{arguments:?} must exit cleanly: stdout={stdout:?}; stderr={}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_str(stdout.trim()).unwrap_or_else(|error| {
+            panic!(
+                "{arguments:?} must answer one JSON object, not {stdout:?}: {error}; stderr={}",
+                String::from_utf8_lossy(&output.stderr)
+            )
+        })
+    }
+
+    /// Compresses a fixture with Node's zstd so it is a real dsh session log.
+    fn zstd(&self, plain: &str) -> Vec<u8> {
+        use std::io::Write as _;
+
+        let mut child = std::process::Command::new(&self.node)
+            .args([
+                "-e",
+                "const fs = require('node:fs'); const zlib = require('node:zlib'); process.stdout.write(zlib.zstdCompressSync(fs.readFileSync(0)));",
+            ])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("start node to compress a dsh session log");
+        child
+            .stdin
+            .take()
+            .expect("node stdin")
+            .write_all(plain.as_bytes())
+            .unwrap();
+        let output = child
+            .wait_with_output()
+            .expect("compress a dsh session log");
+        assert!(
+            output.status.success(),
+            "node could not compress a dsh session log: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output.stdout
+    }
+
+    /// Backdates a fixture file so the observer sees a stale session.
+    fn backdate(&self, file: &std::path::Path, seconds: u64) {
+        let status = std::process::Command::new(&self.node)
+            .arg("-e")
+            .arg("require('node:fs').utimesSync(process.env.OBSERVE_FILE, Number(process.env.OBSERVE_SECONDS), Number(process.env.OBSERVE_SECONDS));")
+            .env("OBSERVE_FILE", file)
+            .env("OBSERVE_SECONDS", seconds.to_string())
+            .status()
+            .expect("start node to backdate a fixture");
+        assert!(
+            status.success(),
+            "node could not backdate {}",
+            file.display()
+        );
+    }
+
+    fn stub_opencode(&self) {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let stub = self.bin.join("opencode");
+        fs::write(
+            &stub,
+            r#"#!/bin/sh
+if [ "$1" = "session" ] && [ "$2" = "list" ]; then
+  printf '%s\n' "$OB_LIST_JSON"
+  exit 0
+fi
+if [ "$1" = "session" ] && [ "$2" = "export" ]; then
+  printf '%s\n' "$OB_EXPORT_JSON"
+  exit 0
+fi
+exit 64
+"#,
+        )
+        .unwrap();
+        let mut permissions = fs::metadata(&stub).unwrap().permissions();
+        permissions.set_mode(0o755);
+        fs::set_permissions(&stub, permissions).unwrap();
+    }
+}
+
+#[cfg(unix)]
+fn write_fixture(path: &std::path::Path, body: impl AsRef<[u8]>) {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).unwrap();
+    }
+    fs::write(path, body).unwrap();
+}
+
+#[cfg(unix)]
+fn json_lines(lines: &[Value]) -> String {
+    let mut text = lines
+        .iter()
+        .map(Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
+    text.push('\n');
+    text
+}
+
+/// The dsh reader takes state and turn counters from a complete projection
+/// cache without decompressing the session log, reads the log when the cache is
+/// missing, reports a log-only session's mtime, and never reads a file named
+/// like a credential.
+#[cfg(unix)]
+#[test]
+fn the_coding_observer_reads_dsh_projcache_and_session_log() {
+    let Some(node) = node_program() else {
+        eprintln!("node is not installed, so the coding observer test is skipped");
+        return;
+    };
+    let fixture = ObserverFixture::new(node);
+    let cwd = fixture.work();
+    fs::create_dir_all(&cwd).unwrap();
+    let cwd = cwd.to_str().expect("the fixture cwd is UTF-8");
+
+    // A complete cache. The log beside it starts a turn that never ends, so
+    // decompressing it would report `running`; the cache says the turn ended,
+    // and a live dsh rewrites its cache during a run. `status` must answer
+    // `completed` from the cache alone.
+    write_fixture(
+        &fixture
+            .dsh_home
+            .join("storages/session_projcache/sessions/session-cached.json"),
+        json!({
+            "version": 7,
+            "record": {
+                "identity": {"cwd": cwd},
+                "rows": {
+                    "title": {"val": "Cached title"},
+                    "sessionStats": {"val": {"turns": 3}},
+                    "turnBoundary": {"val": {"lastTurn": 3}},
+                },
+            },
+        })
+        .to_string(),
+    );
+    let cached_log = json_lines(&[
+        json!({"type": "session", "sessionId": "session-cached", "cwd": cwd, "title": "Cached log"}),
+        json!({"type": "turn/start", "data": {"turn": 1}, "time": 1_700_000_000_000u64}),
+    ]);
+    write_fixture(
+        &fixture
+            .dsh_home
+            .join("sessions/--work--/session-cached/session.v4.jsonl.zstd"),
+        fixture.zstd(&cached_log),
+    );
+    // The log-only session has no projection cache at all.
+    let logged_log = json_lines(&[
+        json!({"type": "session", "sessionId": "session-logged", "cwd": cwd, "title": "Logged title"}),
+        json!({"type": "turn/start", "data": {"turn": 1}, "time": 1_700_000_000_000u64}),
+        json!({"type": "user/message", "data": {"source": {"kind": "user"}, "content": [{"type": "text", "text": "logged hello"}]}, "time": 1_700_000_000_001u64}),
+        json!({"type": "assistant/message", "data": {"message": {"content": [{"type": "text", "text": "logged reply"}]}, "turn": 1}, "time": 1_700_000_000_002u64}),
+        json!({"type": "turn/end", "data": {"reason": {"kind": "completed"}}, "time": 1_700_000_000_003u64}),
+    ]);
+    write_fixture(
+        &fixture
+            .dsh_home
+            .join("sessions/--work--/session-logged/session.v4.jsonl.zstd"),
+        fixture.zstd(&logged_log),
+    );
+    // A credential-shaped name is refused whatever its case.
+    write_fixture(
+        &fixture
+            .dsh_home
+            .join("storages/session_projcache/sessions/AUTH.JSON"),
+        json!({
+            "version": 7,
+            "record": {"identity": {"cwd": cwd}, "rows": {"title": {"val": "SECRET-AUTH"}}},
+        })
+        .to_string(),
+    );
+
+    let listed = fixture.run(&["list", "--agent", "dsh"]);
+    assert_eq!(listed["status"], "ok", "{listed}");
+    let sessions = listed["sessions"].as_array().expect("a session list");
+    assert_eq!(
+        sessions.len(),
+        1,
+        "only the cached session is listed: {listed}"
+    );
+    assert_eq!(sessions[0]["id"], "session-cached");
+    assert_eq!(sessions[0]["state"], "completed");
+
+    // `--name=value` is the same option as `--name value`.
+    let cached = fixture.run(&["status", "--agent=dsh", "--id=session-cached"]);
+    assert_eq!(cached["status"], "ok", "{cached}");
+    assert_eq!(
+        cached["state"], "completed",
+        "a complete cache answers status without the log: {cached}"
+    );
+    assert_eq!(cached["turns"], 3);
+    assert_eq!(cached["title"], "Cached title");
+    assert!(cached["updated_at"].is_string(), "{cached}");
+    assert!(
+        cached.get("last_reply").is_none(),
+        "status did not read the session log: {cached}"
+    );
+
+    let logged = fixture.run(&["status", "--agent", "dsh", "--id", "session-logged"]);
+    assert_eq!(logged["status"], "ok", "{logged}");
+    assert_eq!(logged["state"], "completed");
+    assert_eq!(logged["turns"], 1);
+    assert_eq!(logged["title"], "Logged title");
+    assert!(
+        logged["updated_at"].is_string(),
+        "a log-only session reports the log mtime, not null: {logged}"
+    );
+    assert_eq!(logged["last_reply"], "logged reply");
+
+    // `--turns` is parsed the same way in its spaced form.
+    let reply = fixture.run(&[
+        "reply",
+        "--agent",
+        "dsh",
+        "--id",
+        "session-logged",
+        "--turns",
+        "5",
+    ]);
+    assert_eq!(reply["status"], "ok", "{reply}");
+    assert_eq!(reply["turns"][0]["user"], "logged hello");
+    assert_eq!(reply["turns"][0]["assistant"], "logged reply");
+}
+
+/// The pi reader keeps every assistant message of one turn, and a symbolic
+/// link named like a session is neither listed nor read.
+#[cfg(unix)]
+#[test]
+fn the_coding_observer_reads_pi_sessions_and_skips_symlinks() {
+    let Some(node) = node_program() else {
+        eprintln!("node is not installed, so the coding observer test is skipped");
+        return;
+    };
+    let fixture = ObserverFixture::new(node);
+    let cwd = fixture.work();
+    fs::create_dir_all(&cwd).unwrap();
+    let cwd = cwd.to_str().expect("the fixture cwd is UTF-8");
+    let project = fixture.home.join(".pi/agent/sessions/--work--");
+    write_fixture(
+        &project.join("2026-01-01T00-00-00_pi-fixture.jsonl"),
+        json_lines(&[
+            json!({"type": "session", "id": "pi-fixture", "cwd": cwd, "timestamp": "2026-01-01T00:00:00Z"}),
+            json!({"type": "message", "timestamp": "2026-01-01T00:00:01Z", "message": {"role": "user", "content": [{"type": "text", "text": "pi hello"}]}}),
+            json!({"type": "message", "timestamp": "2026-01-01T00:00:02Z", "message": {"role": "assistant", "content": [{"type": "text", "text": "first message"}], "stopReason": "stop"}}),
+            json!({"type": "message", "timestamp": "2026-01-01T00:00:03Z", "message": {"role": "assistant", "content": [{"type": "text", "text": "second message"}], "stopReason": "stop"}}),
+        ]),
+    );
+    let decoy = fixture.temp.path().join("pi-decoy.jsonl");
+    write_fixture(
+        &decoy,
+        json_lines(&[
+            json!({"type": "session", "id": "pi-link", "cwd": cwd}),
+            json!({"type": "message", "message": {"role": "user", "content": [{"type": "text", "text": "SECRET-PI"}]}}),
+        ]),
+    );
+    std::os::unix::fs::symlink(&decoy, project.join("2026-01-01T00-00-00_pi-link.jsonl")).unwrap();
+
+    let listed = fixture.run(&["list", "--agent", "pi"]);
+    assert_eq!(listed["status"], "ok", "{listed}");
+    let sessions = listed["sessions"].as_array().expect("a session list");
+    assert_eq!(
+        sessions.len(),
+        1,
+        "a symlinked session is never listed: {listed}"
+    );
+    assert_eq!(sessions[0]["id"], "pi-fixture");
+    assert_eq!(sessions[0]["state"], "completed");
+
+    let status = fixture.run(&["status", "--agent", "pi", "--id", "pi-fixture"]);
+    assert_eq!(status["status"], "ok", "{status}");
+    assert_eq!(status["id"], "pi-fixture");
+    assert_eq!(status["state"], "completed");
+    assert_eq!(status["turns"], 1);
+    assert_eq!(status["last_reply"], "second message");
+
+    let reply = fixture.run(&["reply", "--agent", "pi", "--id", "pi-fixture"]);
+    assert_eq!(reply["status"], "ok", "{reply}");
+    assert_eq!(
+        reply["turns"][0]["assistant"], "first message\n\nsecond message",
+        "one turn keeps every assistant message: {reply}"
+    );
+
+    let linked = fixture.run(&["status", "--agent", "pi", "--id", "pi-link"]);
+    assert_eq!(
+        linked["status"], "not_found",
+        "a symlinked session is invisible: {linked}"
+    );
+    assert!(!linked.to_string().contains("SECRET-PI"));
+}
+
+/// The agy reader folds transcript statuses into one state, refuses a damaged
+/// transcript as an unsupported format, and only calls a fresh `RUNNING`
+/// transcript a live run.
+#[cfg(unix)]
+#[test]
+fn the_coding_observer_reads_agy_sessions_and_pins_stale_running_runs() {
+    let Some(node) = node_program() else {
+        eprintln!("node is not installed, so the coding observer test is skipped");
+        return;
+    };
+    let fixture = ObserverFixture::new(node);
+    let cwd = fixture.work();
+    fs::create_dir_all(&cwd).unwrap();
+    let cwd = cwd.to_str().expect("the fixture cwd is UTF-8");
+    let root = fixture.home.join(".gemini/antigravity-cli");
+    write_fixture(
+        &root.join("history.jsonl"),
+        json_lines(&[
+            json!({"conversationId": "conv-done", "display": "Agy title", "workspace": cwd, "timestamp": 1_700_000_000_000u64}),
+            json!({"conversationId": "conv-busy", "display": "Busy title", "workspace": cwd, "timestamp": 1_700_000_000_001u64}),
+            json!({"conversationId": "conv-live", "display": "Live title", "workspace": cwd, "timestamp": 1_700_000_000_002u64}),
+            json!({"conversationId": "conv-damaged", "display": "Damaged title", "workspace": cwd, "timestamp": 1_700_000_000_003u64}),
+        ]),
+    );
+    let transcript = |id: &str| {
+        root.join("brain")
+            .join(id)
+            .join(".system_generated/logs/transcript.jsonl")
+    };
+    write_fixture(
+        &transcript("conv-done"),
+        json_lines(&[
+            json!({"type": "USER_INPUT", "content": "<USER_REQUEST>agy hello</USER_REQUEST>", "created_at": "2026-01-01T00:00:00Z"}),
+            json!({"type": "PLANNER_RESPONSE", "status": "DONE", "content": "agy reply", "created_at": "2026-01-01T00:00:01Z"}),
+        ]),
+    );
+    let busy = json_lines(&[
+        json!({"type": "USER_INPUT", "content": "busy hello"}),
+        json!({"type": "PLANNER_RESPONSE", "status": "RUNNING", "content": "thinking"}),
+    ]);
+    write_fixture(&transcript("conv-busy"), &busy);
+    // A crashed run keeps `RUNNING` as its last status; only a fresh write is live.
+    fixture.backdate(&transcript("conv-busy"), 1_700_000_000);
+    write_fixture(&transcript("conv-live"), &busy);
+    write_fixture(
+        &transcript("conv-damaged"),
+        "not JSON at all\n{\"broken\":\n",
+    );
+
+    let listed = fixture.run(&["list", "--agent", "agy"]);
+    assert_eq!(listed["status"], "ok", "{listed}");
+    let sessions = listed["sessions"].as_array().expect("a session list");
+    let state = |id: &str| {
+        sessions
+            .iter()
+            .find(|session| session["id"] == id)
+            .unwrap_or_else(|| panic!("{id} is listed: {listed}"))["state"]
+            .clone()
+    };
+    assert_eq!(state("conv-done"), "completed");
+    assert_eq!(
+        state("conv-busy"),
+        "unknown",
+        "a stale RUNNING run is not live: {listed}"
+    );
+    assert_eq!(state("conv-live"), "running");
+    assert_eq!(state("conv-damaged"), "unknown");
+
+    let done = fixture.run(&["status", "--agent", "agy", "--id", "conv-done"]);
+    assert_eq!(done["status"], "ok", "{done}");
+    assert_eq!(done["state"], "completed");
+    assert_eq!(done["title"], "Agy title");
+    assert_eq!(done["turns"], 1);
+    assert_eq!(done["last_reply"], "agy reply");
+
+    let busy = fixture.run(&["status", "--agent", "agy", "--id", "conv-busy"]);
+    assert_eq!(busy["status"], "ok", "{busy}");
+    assert_eq!(busy["state"], "unknown", "{busy}");
+
+    let damaged = fixture.run(&["status", "--agent", "agy", "--id", "conv-damaged"]);
+    assert_eq!(
+        damaged["status"], "unsupported_format",
+        "an unreadable transcript is a format problem, not a missing session: {damaged}"
+    );
+    let damaged_reply = fixture.run(&["reply", "--agent", "agy", "--id", "conv-damaged"]);
+    assert_eq!(
+        damaged_reply["status"], "unsupported_format",
+        "{damaged_reply}"
+    );
+
+    let reply = fixture.run(&["reply", "--agent", "agy", "--id", "conv-done"]);
+    assert_eq!(reply["status"], "ok", "{reply}");
+    assert_eq!(reply["turns"][0]["user"], "agy hello");
+    assert_eq!(reply["turns"][0]["assistant"], "agy reply");
+}
+
+/// The codex and claude readers answer from their plain JSONL layouts, and a
+/// claude session whose last message only calls a tool is live only while its
+/// file is fresh.
+#[cfg(unix)]
+#[test]
+fn the_coding_observer_reads_codex_and_claude_sessions() {
+    let Some(node) = node_program() else {
+        eprintln!("node is not installed, so the coding observer test is skipped");
+        return;
+    };
+    let fixture = ObserverFixture::new(node);
+    let cwd = fixture.work();
+    fs::create_dir_all(&cwd).unwrap();
+    let cwd = cwd.to_str().expect("the fixture cwd is UTF-8");
+
+    let codex_id = "11111111-1111-4111-8111-111111111111";
+    write_fixture(
+        &fixture.codex_home.join(format!(
+            "sessions/2026/12/24/rollout-2026-12-24T00-00-00-{codex_id}.jsonl"
+        )),
+        json_lines(&[
+            json!({"type": "session_meta", "payload": {"id": codex_id, "cwd": cwd}}),
+            json!({"type": "response_item", "timestamp": "2026-01-01T00:00:01Z", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "codex hello"}]}}),
+            json!({"type": "response_item", "timestamp": "2026-01-01T00:00:02Z", "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "codex reply"}]}}),
+            json!({"type": "event_msg", "timestamp": "2026-01-01T00:00:03Z", "payload": {"type": "task_complete", "last_agent_message": "codex reply"}}),
+        ]),
+    );
+    write_fixture(
+        &fixture.codex_home.join("session_index.jsonl"),
+        json_lines(&[json!({
+            "id": codex_id,
+            "thread_name": "Codex fixture",
+            "updated_at": "2026-01-01T00:00:04Z",
+        })]),
+    );
+    // A rollout whose metadata names no cwd leaves the field out entirely.
+    let bare_id = "22222222-2222-4222-8222-222222222222";
+    write_fixture(
+        &fixture.codex_home.join(format!(
+            "sessions/2026/12/24/rollout-2026-12-24T00-00-01-{bare_id}.jsonl"
+        )),
+        json_lines(&[
+            json!({"type": "session_meta", "payload": {"id": bare_id}}),
+            json!({"type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "codex no cwd"}]}}),
+            json!({"type": "response_item", "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "reply without cwd"}]}}),
+            json!({"type": "event_msg", "payload": {"type": "task_complete", "last_agent_message": "reply without cwd"}}),
+        ]),
+    );
+
+    let listed = fixture.run(&["list", "--agent", "codex"]);
+    assert_eq!(listed["status"], "ok", "{listed}");
+    let sessions = listed["sessions"].as_array().expect("a session list");
+    assert_eq!(sessions.len(), 2, "{listed}");
+    assert!(
+        sessions
+            .iter()
+            .all(|session| session["state"] == "completed")
+    );
+
+    let status = fixture.run(&["status", "--agent", "codex", "--id", codex_id]);
+    assert_eq!(status["status"], "ok", "{status}");
+    assert_eq!(status["id"], codex_id);
+    assert_eq!(status["state"], "completed");
+    assert_eq!(status["title"], "Codex fixture");
+    assert_eq!(status["cwd"], cwd);
+    assert_eq!(status["turns"], 1);
+    assert_eq!(status["last_reply"], "codex reply");
+
+    let reply = fixture.run(&["reply", "--agent", "codex", "--id", codex_id]);
+    assert_eq!(reply["status"], "ok", "{reply}");
+    assert_eq!(reply["turns"][0]["user"], "codex hello");
+    assert_eq!(reply["turns"][0]["assistant"], "codex reply");
+
+    let bare = fixture.run(&["status", "--agent", "codex", "--id", bare_id]);
+    assert_eq!(bare["status"], "ok", "{bare}");
+    assert!(
+        bare.get("cwd").is_none(),
+        "an unknown cwd is omitted rather than published as an empty string: {bare}"
+    );
+
+    let claude_root = fixture.home.join(".claude/projects/--work--");
+    let claude_id = "33333333-3333-4333-8333-333333333333";
+    write_fixture(
+        &claude_root.join(format!("{claude_id}.jsonl")),
+        json_lines(&[
+            json!({"type": "user", "sessionId": claude_id, "cwd": cwd, "message": {"role": "user", "content": [{"type": "text", "text": "claude hello"}]}, "timestamp": "2026-01-01T00:00:00Z"}),
+            json!({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "claude reply"}]}, "timestamp": "2026-01-01T00:00:01Z"}),
+            json!({"type": "result", "subtype": "success", "is_error": false, "timestamp": "2026-01-01T00:00:02Z"}),
+        ]),
+    );
+    let tool_session = |id: &str| {
+        json_lines(&[
+            json!({"type": "user", "sessionId": id, "cwd": cwd, "message": {"role": "user", "content": [{"type": "text", "text": "run a tool"}]}, "timestamp": "2026-01-01T00:00:00Z"}),
+            json!({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_1", "name": "Bash", "input": {"command": "ls"}}]}, "timestamp": "2026-01-01T00:00:01Z"}),
+        ])
+    };
+    let live_id = "55555555-5555-4555-8555-555555555555";
+    let stale_id = "66666666-6666-4666-8666-666666666666";
+    write_fixture(
+        &claude_root.join(format!("{live_id}.jsonl")),
+        tool_session(live_id),
+    );
+    let stale = claude_root.join(format!("{stale_id}.jsonl"));
+    write_fixture(&stale, tool_session(stale_id));
+    fixture.backdate(&stale, 1_700_000_000);
+
+    let listed = fixture.run(&["list", "--agent", "claude"]);
+    assert_eq!(listed["status"], "ok", "{listed}");
+    let sessions = listed["sessions"].as_array().expect("a session list");
+    let state = |id: &str| {
+        sessions
+            .iter()
+            .find(|session| session["id"] == id)
+            .unwrap_or_else(|| panic!("{id} is listed: {listed}"))["state"]
+            .clone()
+    };
+    assert_eq!(state(claude_id), "completed");
+    assert_eq!(
+        state(live_id),
+        "running",
+        "a fresh tool-only tail is a live turn: {listed}"
+    );
+    assert_eq!(
+        state(stale_id),
+        "unknown",
+        "a stale tool-only tail is not a live turn: {listed}"
+    );
+
+    let live_status = fixture.run(&["status", "--agent", "claude", "--id", live_id]);
+    assert_eq!(live_status["state"], "running", "{live_status}");
+    let stale_status = fixture.run(&["status", "--agent", "claude", "--id", stale_id]);
+    assert_eq!(stale_status["state"], "unknown", "{stale_status}");
+
+    let status = fixture.run(&["status", "--agent", "claude", "--id", claude_id]);
+    assert_eq!(status["status"], "ok", "{status}");
+    assert_eq!(status["state"], "completed");
+    assert_eq!(status["title"], "claude hello");
+    assert_eq!(status["turns"], 1);
+    assert_eq!(status["last_reply"], "claude reply");
+
+    let reply = fixture.run(&["reply", "--agent", "claude", "--id", claude_id]);
+    assert_eq!(reply["status"], "ok", "{reply}");
+    assert_eq!(reply["turns"][0]["assistant"], "claude reply");
+}
+
+/// The opencode reader keeps the CLI's JSON contract: a list entirely filtered
+/// out by `--cwd` is an empty result, and JSON with no recognizable session id
+/// is still an unsupported format. A missing CLI is a structured
+/// `agent_unavailable`.
+#[cfg(unix)]
+#[test]
+fn the_coding_observer_reads_opencode_sessions_through_the_cli() {
+    let Some(node) = node_program() else {
+        eprintln!("node is not installed, so the coding observer test is skipped");
+        return;
+    };
+    let fixture = ObserverFixture::new(node.clone());
+    fixture.stub_opencode();
+    let cwd = fixture.work();
+    fs::create_dir_all(&cwd).unwrap();
+    let cwd = cwd.to_str().expect("the fixture cwd is UTF-8");
+    let list = json!([
+        {"id": "ses_fixture", "cwd": cwd, "title": "OpenCode fixture", "time": {"updated": 1_700_000_000_000u64}, "state": "completed"},
+        {"id": "ses_elsewhere", "cwd": "/elsewhere", "title": "Elsewhere"},
+    ])
+    .to_string();
+    let export = json!({
+        "session": {"title": "OpenCode fixture", "cwd": cwd, "time": {"updated": 1_700_000_000_000u64}},
+        "messages": [
+            {"role": "user", "parts": [{"type": "text", "text": "opencode hello"}], "time": {"created": 1_700_000_000_000u64}},
+            {"role": "assistant", "content": [{"type": "text", "text": "opencode reply"}], "time": {"created": 1_700_000_000_001u64}},
+        ],
+    })
+    .to_string();
+    let envs = [
+        ("OB_LIST_JSON", list.as_str()),
+        ("OB_EXPORT_JSON", export.as_str()),
+    ];
+
+    let listed = fixture.run_with(&["list", "--agent", "opencode"], &envs);
+    assert_eq!(listed["status"], "ok", "{listed}");
+    let sessions = listed["sessions"].as_array().expect("a session list");
+    assert_eq!(sessions.len(), 2, "{listed}");
+    let fixture_row = sessions
+        .iter()
+        .find(|session| session["id"] == "ses_fixture")
+        .expect("the fixture session is listed");
+    assert_eq!(fixture_row["title"], "OpenCode fixture");
+    assert_eq!(fixture_row["state"], "completed");
+    assert!(fixture_row["updated_at"].is_string());
+
+    let filtered = fixture.run_with(
+        &["list", "--agent", "opencode", "--cwd", "/no/such/dir"],
+        &envs,
+    );
+    assert_eq!(
+        filtered["status"], "ok",
+        "a filter that drops every session is an empty list, not a bad format: {filtered}"
+    );
+    assert_eq!(filtered["sessions"], json!([]), "{filtered}");
+
+    let status = fixture.run_with(
+        &["status", "--agent", "opencode", "--id", "ses_fixture"],
+        &envs,
+    );
+    assert_eq!(status["status"], "ok", "{status}");
+    assert_eq!(status["id"], "ses_fixture");
+    assert_eq!(status["title"], "OpenCode fixture");
+    assert_eq!(status["turns"], 1);
+    assert_eq!(status["last_reply"], "opencode reply");
+
+    let reply = fixture.run_with(
+        &["reply", "--agent", "opencode", "--id", "ses_fixture"],
+        &envs,
+    );
+    assert_eq!(reply["status"], "ok", "{reply}");
+    assert_eq!(reply["turns"][0]["user"], "opencode hello");
+    assert_eq!(reply["turns"][0]["assistant"], "opencode reply");
+
+    let malformed = fixture.run_with(
+        &["list", "--agent", "opencode"],
+        &[
+            ("OB_LIST_JSON", r#"[{"cwd":"/elsewhere","title":"no id"}]"#),
+            ("OB_EXPORT_JSON", "{}"),
+        ],
+    );
+    assert_eq!(
+        malformed["status"], "unsupported_format",
+        "JSON without a recognizable session id stays unsupported: {malformed}"
+    );
+
+    let bare = ObserverFixture::new(node);
+    let unavailable = bare.run(&["list", "--agent", "opencode"]);
+    assert_eq!(
+        unavailable["status"], "agent_unavailable",
+        "a missing CLI is structured, not an exception: {unavailable}"
+    );
+}
+
+/// Node refuses to start a `.cmd` shim without a shell, so the Windows
+/// launcher is driven here with an injected platform and spawn: a real
+/// `opencode.exe` wins, the npm shim is reached through `cmd.exe` when it is
+/// the only candidate, an unsafe argument never builds a command line, and a
+/// host with no candidate answers `{missing}` instead of throwing.
+#[cfg(unix)]
+#[test]
+fn the_coding_observer_windows_opencode_launcher_falls_back_from_exe_to_cmd_shim() {
+    let Some(node) = node_program() else {
+        eprintln!("node is not installed, so the coding observer test is skipped");
+        return;
+    };
+    let fixture = ObserverFixture::new(node);
+    let harness = fixture.temp.path().join("launcher.mjs");
+    fs::write(&harness, WINDOWS_LAUNCHER_HARNESS).unwrap();
+    let output = std::process::Command::new(&fixture.node)
+        .arg(&harness)
+        .arg(&fixture.script)
+        .output()
+        .expect("run the Windows launcher harness");
+    assert!(
+        output.status.success(),
+        "the launcher harness must pass: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: Value = serde_json::from_slice(&output.stdout)
+        .expect("the launcher harness prints one JSON report");
+
+    let exe = &report["exeFirst"];
+    let exe_calls = exe["calls"].as_array().expect("the exe calls");
+    assert_eq!(exe_calls.len(), 1, "opencode.exe is tried first: {exe}");
+    assert_eq!(exe_calls[0]["command"], "opencode.exe");
+    assert_eq!(exe_calls[0]["shell"], json!(false));
+    assert_eq!(exe["result"]["stdout"], "[]");
+
+    let shim = &report["cmdShim"];
+    let commands = shim["calls"]
+        .as_array()
+        .expect("the shim calls")
+        .iter()
+        .map(|call| call["command"].as_str().expect("a command name"))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        commands,
+        ["opencode.exe", "where.exe", "cmd.exe"],
+        "the .cmd shim is only resolved after the exe cannot start: {shim}"
+    );
+    let invocation = &shim["calls"][2];
+    let args = invocation["args"].as_array().expect("cmd.exe arguments");
+    assert_eq!(args[0], "/d");
+    assert_eq!(args[1], "/s");
+    assert_eq!(args[2], "/c");
+    let line = args[3].as_str().expect("the cmd.exe command line");
+    assert!(
+        line.starts_with("\"\""),
+        "cmd.exe /s strips the outer quotes around the quoted shim: {line}"
+    );
+    assert!(line.contains("opencode.cmd"), "{line}");
+    assert!(
+        line.contains(" session list --standalone --format json"),
+        "only the fixed OpenCode subcommand reaches the command line: {line}"
+    );
+    assert!(line.ends_with('"'), "{line}");
+    assert_eq!(invocation["verbatim"], json!(true));
+    assert_eq!(invocation["shell"], json!(false));
+    assert_eq!(shim["result"]["stdout"], r#"[{"id":"ses_a"}]"#);
+
+    let unsafe_case = &report["unsafe"];
+    assert!(
+        unsafe_case["calls"]
+            .as_array()
+            .expect("the unsafe calls")
+            .iter()
+            .all(|call| call["command"] != "cmd.exe"),
+        "an unvalidated session id never reaches cmd.exe: {unsafe_case}"
+    );
+    assert!(
+        unsafe_case["result"]["missing"].is_string(),
+        "a skipped shim still yields the missing shape: {unsafe_case}"
+    );
+
+    assert!(
+        report["missing"]["missing"]
+            .as_str()
+            .expect("a missing message")
+            .contains("opencode.exe"),
+        "the missing message names the candidates: {}",
+        report["missing"]
+    );
+
+    let posix = &report["posix"];
+    let posix_calls = posix["calls"].as_array().expect("the POSIX calls");
+    assert_eq!(posix_calls.len(), 1);
+    assert_eq!(posix_calls[0]["command"], "opencode");
+    assert_eq!(posix["result"]["stdout"], "ok");
+}
+
+#[cfg(unix)]
+const WINDOWS_LAUNCHER_HARNESS: &str = r#"import { pathToFileURL } from 'node:url';
+
+const { runOpencode } = await import(pathToFileURL(process.argv[2]).href);
+const listArgs = ['session', 'list', '--standalone', '--format', 'json'];
+const report = {};
+
+// A real `opencode.exe` starts without a shell.
+{
+  const calls = [];
+  const spawn = (command, args, options) => {
+    calls.push({ command, args, shell: options.shell === true });
+    if (command === 'opencode.exe') return { status: 0, stdout: '[]' };
+    return { error: { code: 'ENOENT', message: 'missing' } };
+  };
+  report.exeFirst = { calls, result: runOpencode(listArgs, { platform: 'win32', env: {}, spawn }) };
+}
+
+// With only the npm `.cmd` shim, `where.exe` resolves it and `cmd.exe` runs it.
+{
+  const calls = [];
+  const shim = 'C:\\Users\\me App\\AppData\\Roaming\\npm\\opencode.cmd';
+  const spawn = (command, args, options) => {
+    calls.push({
+      command,
+      args,
+      shell: options.shell === true,
+      verbatim: options.windowsVerbatimArguments === true,
+    });
+    if (command === 'opencode.exe') return { error: { code: 'ENOENT', message: 'missing' } };
+    if (command === 'where.exe') return { status: 0, stdout: shim + '\r\n' };
+    if (command === 'cmd.exe') return { status: 0, stdout: '[{"id":"ses_a"}]' };
+    return { error: { code: 'ENOENT', message: 'missing' } };
+  };
+  report.cmdShim = { calls, result: runOpencode(listArgs, { platform: 'win32', env: {}, spawn }) };
+}
+
+// An argument outside the fixed subcommands never reaches a command line.
+{
+  const calls = [];
+  const spawn = (command, args) => {
+    calls.push({ command, args });
+    if (command === 'where.exe') return { status: 0, stdout: 'C:\\npm\\opencode.cmd' };
+    return { error: { code: 'ENOENT', message: 'missing' } };
+  };
+  report.unsafe = {
+    calls,
+    result: runOpencode(['session', 'export', 'bad id; rm'], { platform: 'win32', env: {}, spawn }),
+  };
+}
+
+// No candidate can start: the result is a structured `missing`.
+{
+  const spawn = command => (command === 'where.exe' ? { status: 1 } : { error: { code: 'ENOENT', message: 'missing' } });
+  report.missing = runOpencode(listArgs, { platform: 'win32', env: {}, spawn });
+}
+
+// A POSIX host starts `opencode` directly.
+{
+  const calls = [];
+  const spawn = (command, args) => {
+    calls.push({ command, args });
+    return { status: 0, stdout: 'ok' };
+  };
+  report.posix = { calls, result: runOpencode(listArgs, { platform: 'linux', env: {}, spawn }) };
+}
+
+console.log(JSON.stringify(report));
+"#;
 
 /// The `node` program a coding-agent observer test runs, when this machine has
 /// one.

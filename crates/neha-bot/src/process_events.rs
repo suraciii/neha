@@ -448,6 +448,11 @@ pub async fn capture_conversation(
     // The snapshot is already scrubbed, so its session id is the one to keep.
     let agent_session_id = crate::run::conversation::decode_snapshot(&snapshot)
         .and_then(|stored| stored.agent_session_id);
+    // The exit path already announced the end, but the snapshot and the first
+    // turn's session id arrive after it: a reader that took the exit notice
+    // would otherwise never learn the resume command, so the row is announced
+    // again once a session id is recorded.
+    let session_named = agent_session_id.is_some();
     if let Err(error) = plane
         .store
         .set_background_conversation(
@@ -465,6 +470,10 @@ pub async fn capture_conversation(
             error = %error,
             "a coding agent's conversation snapshot could not be recorded"
         );
+    } else if session_named {
+        plane
+            .links
+            .notify_background_changed(computer, Some(row.acting_user_id));
     }
 }
 

@@ -244,12 +244,16 @@ pub fn extract_session_id_from_command(kind: CodingAgentKind, command: &str) -> 
     }
     let args = &tokens[index + 1..];
     let found = match kind {
-        CodingAgentKind::Dsh => flag_value(args, &["--session-id"]),
-        CodingAgentKind::Pi => flag_value(args, &["--session-id", "--session"]),
+        CodingAgentKind::Dsh => flag_value(args, &["--session-id"], &[]),
+        CodingAgentKind::Pi => flag_value(args, &["--session-id", "--session"], &["-p", "--print"]),
         CodingAgentKind::Codex => codex_session_id(args),
-        CodingAgentKind::Claude => flag_value(args, &["--resume", "-r", "--session-id"]),
-        CodingAgentKind::Agy => flag_value(args, &["--resume", "--conversation", "-r"]),
-        CodingAgentKind::Opencode => flag_value(args, &["--session", "-s"]),
+        CodingAgentKind::Claude => flag_value(
+            args,
+            &["--resume", "-r", "--session-id"],
+            &["-p", "--print"],
+        ),
+        CodingAgentKind::Agy => flag_value(args, &["--resume", "--conversation", "-r"], &["-p"]),
+        CodingAgentKind::Opencode => flag_value(args, &["--session", "-s"], &[]),
     }?;
     is_safe_session_id(&found).then_some(found)
 }
@@ -694,7 +698,13 @@ fn match_value_flag<'a>(token: &'a CommandToken, names: &[&str]) -> Option<Optio
     None
 }
 
-fn flag_value(args: &[CommandToken], names: &[&str]) -> Option<String> {
+/// Reads one session-id flag's value.
+///
+/// `prompt_bool_flags` names the "print mode" switches whose *next* token is
+/// not a value: `pi`, `claude`, and `agy` take the prompt positionally after
+/// `-p`, so skipping a token there would swallow the very flag being read
+/// (`claude -p --resume <id>`).
+fn flag_value(args: &[CommandToken], names: &[&str], prompt_bool_flags: &[&str]) -> Option<String> {
     let mut index = 0;
     while index < args.len() {
         let token = &args[index];
@@ -728,6 +738,17 @@ fn flag_value(args: &[CommandToken], names: &[&str]) -> Option<String> {
             let value = args.get(index + 1)?;
             if is_flag_boundary(value) {
                 return None;
+            }
+            // A print switch followed by exactly the flag being read must not
+            // swallow it: `claude -p --resume <id>` is a resume even though the
+            // references recommend the other order. Anything else after the
+            // switch stays what it was — prompt text — so an attached
+            // `--resume=<id>` there is still not read as a flag.
+            if prompt_bool_flags.contains(&token.value.as_str())
+                && names.contains(&value.value.as_str())
+            {
+                index += 1;
+                continue;
             }
             index += 2;
             continue;
@@ -991,7 +1012,7 @@ const PI_PROMPT_VALUE_FLAGS: [&str; 7] = [
 ];
 const PI_PROMPT_BOOL_FLAGS: [&str; 5] =
     ["-p", "--print", "--approve", "--no-approve", "--no-session"];
-const CLAUDE_PROMPT_VALUE_FLAGS: [&str; 13] = [
+const CLAUDE_PROMPT_VALUE_FLAGS: [&str; 12] = [
     "--output-format",
     "--permission-mode",
     "--session-id",
@@ -1004,9 +1025,8 @@ const CLAUDE_PROMPT_VALUE_FLAGS: [&str; 13] = [
     "--add-dir",
     "--system-prompt",
     "--append-system-prompt",
-    "--fork-session",
 ];
-const CLAUDE_PROMPT_BOOL_FLAGS: [&str; 8] = [
+const CLAUDE_PROMPT_BOOL_FLAGS: [&str; 9] = [
     "-p",
     "--print",
     "--verbose",
@@ -1015,6 +1035,7 @@ const CLAUDE_PROMPT_BOOL_FLAGS: [&str; 8] = [
     "--continue",
     "-c",
     "--sso",
+    "--fork-session",
 ];
 const AGY_PROMPT_VALUE_FLAGS: [&str; 8] = [
     "--output-format",
@@ -1397,6 +1418,18 @@ fn normalize_error(raw: &str) -> Option<String> {
         return None;
     }
     Some(truncate_bytes(&cleaned, MAX_ERROR_BYTES).0)
+}
+
+/// Whether a JSON field names something: a `null`, empty string, or empty
+/// object/array is a field the sender filled in without a value.
+fn value_present(value: Option<&Value>) -> bool {
+    match value {
+        Some(Value::Null) | None => false,
+        Some(Value::String(text)) => !text.trim().is_empty(),
+        Some(Value::Array(items)) => !items.is_empty(),
+        Some(Value::Object(map)) => !map.is_empty(),
+        Some(Value::Bool(_) | Value::Number(_)) => true,
+    }
 }
 
 fn value_string<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
@@ -2118,6 +2151,24 @@ fn parse_pi(events: &[Value]) -> ProtocolOutcome {
             "agent_settled" => {
                 saw_settled = true;
             }
+            // `pi` reports a provider or tool failure as its own event when it
+            // never reaches a message end, so the turn still says why.
+            "error" => {
+                outcome.active_tools.clear(None);
+                let error = first_string_at(
+                    event,
+                    &[
+                        &["message"],
+                        &["error"],
+                        &["error", "message"],
+                        &["errorMessage"],
+                    ],
+                );
+                let message = error
+                    .map(str::to_string)
+                    .unwrap_or_else(|| "The agent reported an error".to_string());
+                record_protocol_error(&mut outcome, &message);
+            }
             _ => {}
         }
     }
@@ -2246,12 +2297,16 @@ fn parse_agy(events: &[Value]) -> ProtocolOutcome {
                     .or_else(|| value_string(event, "tool_name").map(str::to_string))
                     .or_else(|| step.and_then(|step| tool_name_from_value(step.get("tool_info"))))
                     .or_else(|| tool_name_from_value(event.get("tool_info")));
+                // A field that is present but `null` names no tool: `agy`
+                // sends `"tool_name": null` on every plain text step, so
+                // `is_some()` alone would start a paragraph and report a tool
+                // on each delta.
                 let tool_present = tool_name.is_some()
                     || step.is_some_and(|step| {
-                        step.get("tool_name").is_some() || step.get("tool_info").is_some()
+                        value_present(step.get("tool_name")) || value_present(step.get("tool_info"))
                     })
-                    || event.get("tool_name").is_some()
-                    || event.get("tool_info").is_some();
+                    || value_present(event.get("tool_name"))
+                    || value_present(event.get("tool_info"));
                 if tool_present {
                     // A tool step ends the reply paragraph before it.
                     outcome.replies.begin_message();
@@ -2798,6 +2853,73 @@ mod tests {
                 .as_deref()
                 .is_some_and(|error| error.contains("aborted"))
         );
+
+        // A failure that never reaches a message end still names its reason.
+        let errored = concat!(
+            "{\"type\":\"session\",\"id\":\"pi-session-5\"}\n",
+            "{\"type\":\"error\",\"message\":\"provider disconnected\"}",
+        );
+        let turn = parse_turn(CodingAgentKind::Pi, errored, Some(0), false);
+        assert_eq!(turn.status, CodingTurnStatus::Failed);
+        assert_eq!(turn.error.as_deref(), Some("provider disconnected"));
+        assert_eq!(turn.agent_session_id.as_deref(), Some("pi-session-5"));
+
+        let bare = concat!(
+            "{\"type\":\"session\",\"id\":\"pi-session-6\"}\n",
+            "{\"type\":\"error\"}",
+        );
+        let turn = parse_turn(CodingAgentKind::Pi, bare, Some(0), false);
+        assert_eq!(turn.status, CodingTurnStatus::Failed);
+        assert_eq!(turn.error.as_deref(), Some("The agent reported an error"));
+    }
+
+    #[test]
+    fn agy_ignores_null_tool_fields_on_a_plain_text_step() {
+        // `agy` fills every step with the tool keys and sends `null` when no
+        // tool ran: a present-but-null field must not start a paragraph or
+        // report work in progress.
+        let stream = concat!(
+            "{\"event\":\"init\",\"conversation_id\":\"conv-null\"}\n",
+            "{\"event\":\"step_update\",\"step_update\":{\"tool_name\":null,",
+            "\"tool_info\":null,\"text_delta\":\"One \"}}\n",
+            "{\"event\":\"step_update\",\"step_update\":{\"tool_name\":null,",
+            "\"tool_info\":{},\"text_delta\":\"paragraph.\"}}\n",
+            "{\"event\":\"result\",\"result\":{\"status\":\"SUCCESS\",",
+            "\"response\":\"One paragraph.\",\"finished_reason\":null,",
+            "\"denied_actions\":[]}}",
+        );
+        let turn = parse_turn(CodingAgentKind::Agy, stream, Some(0), false);
+        assert_eq!(
+            turn.replies,
+            vec!["One paragraph."],
+            "null tool fields must not split the reply"
+        );
+        assert_eq!(turn.live_status, None);
+        assert_eq!(turn.status, CodingTurnStatus::Completed);
+
+        // A real tool still ends the paragraph before it and reports the work.
+        let tooled = concat!(
+            "{\"event\":\"init\",\"conversation_id\":\"conv-tool\"}\n",
+            "{\"event\":\"step_update\",\"step_update\":{\"text_delta\":\"Before.\"}}\n",
+            "{\"event\":\"step_update\",\"step_update\":",
+            "{\"tool_name\":\"read_file\"}}",
+        );
+        let turn = parse_turn(CodingAgentKind::Agy, tooled, None, true);
+        assert_eq!(turn.replies, vec!["Before."]);
+        assert_eq!(turn.live_status, Some(CodingLiveStatus::Reading));
+
+        // A plain text step after the tool ends that tool and names the next
+        // paragraph, so the reader sees the two replies in order.
+        let after_tool = concat!(
+            "{\"event\":\"init\",\"conversation_id\":\"conv-tool\"}\n",
+            "{\"event\":\"step_update\",\"step_update\":{\"text_delta\":\"Before.\"}}\n",
+            "{\"event\":\"step_update\",\"step_update\":",
+            "{\"tool_name\":\"read_file\"}}\n",
+            "{\"event\":\"step_update\",\"step_update\":{\"text_delta\":\"After.\"}}",
+        );
+        let turn = parse_turn(CodingAgentKind::Agy, after_tool, None, true);
+        assert_eq!(turn.replies, vec!["Before.", "After."]);
+        assert_eq!(turn.live_status, Some(CodingLiveStatus::Working));
     }
 
     #[test]
@@ -4065,14 +4187,12 @@ mod tests {
                 status: None,
             },
         ];
-        // Six parsers write this same sentence, so each one is pinned: a copy
-        // that drifts alone would otherwise stay green.
-        // Four parsers write this same sentence from five places (`agy` keys
-        // its events on `event`, and `codex` writes it for both `turn.failed`
-        // and a top-level `error`), so every copy is pinned: one that drifts
-        // alone would otherwise stay green on both sides. `dsh` writes its own
-        // "run" variant, pinned above, and `pi` reports a stop reason instead.
+        // Five parsers write this same sentence from six places (`codex`
+        // writes it for both `turn.failed` and a top-level `error`), so every
+        // copy is pinned: one that drifts alone would otherwise stay green on
+        // both sides. `dsh` writes its own "run" variant, pinned above.
         for (kind, stdout) in [
+            (CodingAgentKind::Pi, "{\"type\":\"error\"}"),
             (CodingAgentKind::Codex, "{\"type\":\"error\"}"),
             (
                 CodingAgentKind::Codex,

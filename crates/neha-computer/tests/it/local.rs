@@ -2301,7 +2301,7 @@ async fn hosted_skill_scripts_run_from_the_sandbox_tmp() {
     let result = runtime
         .execute(Action::RunScript {
             name: "where.sh".to_owned(),
-            content: "#!/bin/sh\nprintf ran > marker\npwd\nprintf '%s' \"$0\"\nls -l \"$0\""
+            content: "#!/bin/sh\nprintf ran > marker\npwd\nprintf '%s\\n' \"$0\"\nls -l \"$0\""
                 .to_owned(),
             arguments: Vec::new(),
         })
@@ -2316,9 +2316,19 @@ async fn hosted_skill_scripts_run_from_the_sandbox_tmp() {
         result.output.text.contains("/workspace\n"),
         "the script starts in the mounted workspace: {result:?}"
     );
+    let mounted = result
+        .output
+        .text
+        .lines()
+        .find(|line| line.contains("/tmp/neha-script/"))
+        .expect("the sandbox mounts the script by path");
     assert!(
-        result.output.text.contains("/tmp/neha-script/where.sh."),
+        mounted.contains("/tmp/neha-script/where."),
         "the sandbox mounts the script, not a Workspace path: {result:?}"
+    );
+    assert!(
+        mounted.trim_end().ends_with(".sh"),
+        "the private copy keeps the script's extension last: {result:?}"
     );
     assert!(
         result.output.text.contains("-r-x------"),

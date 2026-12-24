@@ -467,6 +467,7 @@ impl RecordBackend for Arc<dyn RecordBackend> {
         computer: Id,
         acting_user_id: Id,
         chat_id: Id,
+        agent_tool: String,
         agent_session_id: String,
         limit: usize,
     ) -> BoxFuture<'_, Result<Vec<BackgroundProcessRow>, StoreError>> {
@@ -474,6 +475,7 @@ impl RecordBackend for Arc<dyn RecordBackend> {
             computer,
             acting_user_id,
             chat_id,
+            agent_tool,
             agent_session_id,
             limit,
         )

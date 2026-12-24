@@ -506,7 +506,7 @@ fn check_script_name(name: &str) -> Result<(), String> {
 /// The name keeps the script's own name as a readable prefix and adds a
 /// process-wide counter, the process id, and the current time in nanoseconds,
 /// so two actions never share a name; the whole name stays within one file
-/// name.
+/// name and the extension stays last, where the interpreter looks for it.
 #[cfg(unix)]
 fn unique_script_name(name: &str) -> String {
     use std::sync::atomic::AtomicU64;
@@ -520,8 +520,60 @@ fn unique_script_name(name: &str) -> String {
         .unwrap_or_default()
         .as_nanos();
     let suffix = format!(".{counter}-{pid}-{nanos}");
-    let prefix = &name[..name.floor_char_boundary(MAX_SCRIPT_NAME_BYTES - suffix.len())];
-    format!("{prefix}{suffix}")
+    unique_script_name_with(name, &suffix, &format!(".{counter}-{pid}"))
+}
+
+/// The longest extension a script name may keep, in bytes after the dot.
+#[cfg(unix)]
+const MAX_SCRIPT_EXTENSION_BYTES: usize = 16;
+
+/// Splits a script name into its stem and the extension that must stay last.
+///
+/// The extension is the last dot and what follows it, but only when what
+/// follows is a short run of ASCII letters and digits (`.mjs`, `.ps1`). A
+/// hidden file (`.foo`) and a name that ends in a dot keep their whole name as
+/// the stem: an extension is only useful when an interpreter or shell picks a
+/// handler by it, and those names have none.
+#[cfg(unix)]
+fn split_script_name(name: &str) -> (&str, &str) {
+    let Some(dot) = name.rfind('.') else {
+        return (name, "");
+    };
+    let extension = &name[dot + 1..];
+    let mut characters = extension.chars();
+    let starts_with_letter = characters
+        .next()
+        .is_some_and(|character| character.is_ascii_alphabetic());
+    let valid = dot > 0
+        && starts_with_letter
+        && extension.len() <= MAX_SCRIPT_EXTENSION_BYTES
+        && characters.all(|character| character.is_ascii_alphanumeric());
+    if valid {
+        (&name[..dot], &name[dot..])
+    } else {
+        (name, "")
+    }
+}
+
+/// Builds one script's unique file name from its marker and short marker.
+///
+/// The marker goes between the stem and the extension, so the extension stays
+/// the last component: `coding-observe.mjs` becomes
+/// `coding-observe.<marker>.mjs`, and Node still loads it as an ES module.
+/// Only the stem is shortened, on a UTF-8 boundary, and only when the marker
+/// and extension would push the name past the limit. If the fixed parts alone
+/// cannot fit, the short marker carries the uniqueness instead; its counter and
+/// process id are at most 32 bytes and an extension accepts at most 16, so the
+/// fallback stays well inside the limit.
+#[cfg(unix)]
+fn unique_script_name_with(name: &str, marker: &str, short_marker: &str) -> String {
+    let (stem, extension) = split_script_name(name);
+    let reserved = marker.len() + extension.len();
+    if reserved > MAX_SCRIPT_NAME_BYTES {
+        return format!("{short_marker}{extension}");
+    }
+    let stem = &stem[..stem.floor_char_boundary(MAX_SCRIPT_NAME_BYTES - reserved)];
+    format!("{stem}{marker}{extension}")
 }
 
 /// The verified bytes of one skill script, held by an anonymous in-memory
@@ -851,7 +903,10 @@ mod script_tests {
     use std::path::Path;
     use std::process::{Command, Stdio};
 
-    use super::{LocalRuntime, MAX_SCRIPT_ARGUMENT_BYTES, container_script_command};
+    use super::{
+        LocalRuntime, MAX_SCRIPT_ARGUMENT_BYTES, MAX_SCRIPT_NAME_BYTES, container_script_command,
+        split_script_name, unique_script_name, unique_script_name_with,
+    };
     use crate::action::ActionStatus;
 
     /// A private script path, as the temporary directory and the unique
@@ -859,6 +914,132 @@ mod script_tests {
     const PATH: &str = "/tmp/mail-read.sh.7-4242-1700000000000000000";
     /// A script that prints each argument in brackets, then its own path.
     const ECHO: &str = "#!/bin/sh\nprintf '[%s]' \"$@\"\nprintf '\\n%s' \"$0\"\n";
+
+    /// The `node` program an ES-module skill script runs, when this machine
+    /// has one.
+    fn node_program() -> Option<std::path::PathBuf> {
+        let path = std::env::var_os("PATH")?;
+        std::env::split_paths(&path)
+            .map(|directory| directory.join("node"))
+            .find(|candidate| candidate.is_file())
+    }
+
+    #[test]
+    fn a_unique_script_name_keeps_a_short_extension_last() {
+        for (name, extension) in [
+            ("coding-observe.mjs", ".mjs"),
+            ("mail-send.sh", ".sh"),
+            ("report.py", ".py"),
+            ("tool.cjs", ".cjs"),
+            ("a.b.c", ".c"),
+            (".hidden.mjs", ".mjs"),
+            ("中文脚本.mjs", ".mjs"),
+            ("no-extension", ""),
+            (".hidden", ""),
+            ("name.", ""),
+            ("name.123", ""),
+            ("name.too-long-for-an-extension", ""),
+        ] {
+            let unique = unique_script_name(name);
+            assert!(
+                unique.len() <= MAX_SCRIPT_NAME_BYTES,
+                "{name:?} stays within the limit: {unique:?}"
+            );
+            assert_eq!(
+                split_script_name(&unique).1,
+                extension,
+                "{name:?} keeps its extension: {unique:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn two_unique_script_names_for_one_script_differ() {
+        assert_ne!(
+            unique_script_name("coding-observe.mjs"),
+            unique_script_name("coding-observe.mjs")
+        );
+    }
+
+    #[test]
+    fn a_unique_script_name_shortens_the_stem_on_a_character_boundary() {
+        let marker = ".7-4242-1700000000000000000";
+        let name = format!("{}.mjs", "中".repeat(100));
+        // 255 - (27 + 4) leaves 224 bytes for the stem, which falls inside a
+        // three-byte character, so the stem must stop at 222 bytes.
+        let unique = unique_script_name_with(&name, marker, ".7");
+        assert_eq!(
+            unique,
+            format!("{}.7-4242-1700000000000000000.mjs", "中".repeat(74))
+        );
+    }
+
+    #[test]
+    fn a_unique_script_name_uses_the_short_marker_when_the_marker_cannot_fit() {
+        let marker = format!(".{}", "0".repeat(MAX_SCRIPT_NAME_BYTES));
+        assert_eq!(
+            unique_script_name_with("coding-observe.mjs", &marker, ".3"),
+            ".3.mjs"
+        );
+    }
+
+    #[test]
+    fn a_unique_script_name_keeps_a_long_utf8_stem_whole() {
+        for name in [
+            format!("{}.mjs", "超长脚本名".repeat(40)),
+            "中文脚本".repeat(50),
+        ] {
+            let unique = unique_script_name(&name);
+            assert!(
+                unique.len() <= MAX_SCRIPT_NAME_BYTES,
+                "the unique name is bounded: {unique:?}"
+            );
+            let body = unique.strip_suffix(".mjs").unwrap_or(&unique);
+            let (kept, marker) = body.split_once('.').expect("a unique marker");
+            assert!(!kept.is_empty(), "the stem keeps a readable prefix");
+            assert!(
+                name.starts_with(kept),
+                "the kept stem is a whole prefix of {name:?}: {kept:?}"
+            );
+            assert!(
+                marker.starts_with(|character: char| character.is_ascii_digit()),
+                "the counter follows the dot: {marker:?}"
+            );
+        }
+    }
+
+    /// Runs an ES-module skill script through a real Local runtime.
+    ///
+    /// Node decides how to load a file from its last extension, so this is the
+    /// path the P0 broke: the unique suffix turned `coding-observe.mjs` into
+    /// `coding-observe.mjs.<suffix>` and Node refused the unknown extension.
+    /// The script starts from the shebang the runtime executes directly, which
+    /// is why the failure only shows through `run_script`, not through
+    /// `node <path>`.
+    #[tokio::test]
+    async fn a_local_runtime_runs_an_esm_skill_script_with_its_extension_intact() {
+        if node_program().is_none() {
+            eprintln!("node is not installed, so the ES-module skill-script test is skipped");
+            return;
+        }
+        let directory = tempfile::tempdir().unwrap();
+        let runtime =
+            LocalRuntime::machine(directory.path().join("bot")).expect("a machine runtime");
+        let script = concat!(
+            "#!/usr/bin/env node\n",
+            "import { createHash } from \"node:crypto\";\n",
+            "console.log(createHash(\"sha256\").update(\"neha\").digest(\"hex\"));\n",
+        );
+
+        let result = runtime.run_script("coding-observe.mjs", script, &[]).await;
+
+        assert_eq!(result.status, ActionStatus::Succeeded, "{result:?}");
+        let stdout = &result.output.shell.as_ref().expect("a shell result").stdout;
+        assert_eq!(
+            stdout.trim(),
+            "a86d61e4c4516ca829dfb5a3b31186e0b2c11268b2d2a225384df86f71b72944"
+        );
+    }
 
     #[test]
     fn a_container_script_runs_through_the_interpreter_its_shebang_names() {
@@ -1051,7 +1232,9 @@ mod script_tests {
             .flatten()
             .flatten()
             .map(|entry| entry.file_name())
-            .filter(|name| name.to_string_lossy().starts_with("refused.sh."))
+            // Whatever the private copy is called, its stem still names the
+            // script: the marker now sits before the extension.
+            .filter(|name| name.to_string_lossy().starts_with("refused."))
             .collect();
         assert!(
             left.is_empty(),
