@@ -22,7 +22,8 @@ Read this before installing, configuring, running, or observing `dsh`.
 `dsh web` Settings → Models writes `$DSH_HOME/profiles/web/cordis.patch.yml`, and `headless` does not read that file.
 
 - On a machine where the User already uses `dsh web`, inspect its non-secret provider and default model setup and align `$DSH_HOME/profiles/headless/cordis.patch.yml` persistently (backing it up first, and re-enabling saved credentials when reusing them) rather than repeating temporary `--patch` files.
-- When changing `- id: llm-pi-ai` or `agent-default-model`, write only to `$DSH_HOME/profiles/headless/cordis.patch.yml`. Cordis replaces a block instead of deep-merging it, so writing `- id: llm-pi-ai` to root `$DSH_HOME/cordis.patch.yml` overwrites and erases every Provider configured in `dsh web`.
+- Before editing `cordis.patch.yml` or passing `--patch`, ask the installed `dsh` what it actually configures: `dsh --profile headless --dump-config` prints the composed entry list with the real plugin `id`s, and `dsh --profile headless --dump-config-schema` prints the JSON Schema for those entries and for patches. Neither mounts the profile or needs a model call, so they are the zero-token way to find an id or field name instead of guessing one, and to confirm an edit took effect (`--dump-config` again after writing).
+- When changing `- id: llm-pi-ai` or `agent-default-model`, write only to `$DSH_HOME/profiles/headless/cordis.patch.yml`. Cordis replaces a block instead of deep-merging it, so writing `- id: llm-pi-ai` to root `$DSH_HOME/cordis.patch.yml` overwrites and erases every Provider configured in `dsh web`; for the same reason, copy the existing fields of any block you patch from `--dump-config` and change only what you mean to change.
 - To share a new Provider across profiles, mount it with `- insert:` on `@deepseek-ai/dsh-llm-pi-ai/provider`.
 
 Out of the box, only `DEEPSEEK_API_KEY` (`deepseek-official` / `deepseek-flash`) works directly. Third-party Providers such as `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` need `providers` under `llm-pi-ai` and `agent-default-model` in `$DSH_HOME/profiles/headless/cordis.patch.yml`.
@@ -34,7 +35,7 @@ Out of the box, only `DEEPSEEK_API_KEY` (`deepseek-official` / `deepseek-flash`)
 - Once started in the background with `notify_on_exit: true`, reply briefly and end your turn to wait for exit or silence wake.
 - Do not wrap a `dsh` session in an exit-and-restart polling script; stay attached to one background `process_start` with `watch_idle_secs` or check on demand with `process_read`.
 - This keeps the default `workspace-write` OS sandbox and uses `--approval-policy never` so a headless run does not stall on an approval.
-- Add `--add-dir <abs-path>` for extra writable directories. `--permission-mode danger-full-access` disables all OS sandboxing; use it only with explicit User approval or when the environment is already sandboxed.
+- Add `--add-dir <abs-path>` for extra writable directories. In a linked `git worktree` of a trusted repository, also pass `--add-dir "$(git rev-parse --path-format=absolute --git-common-dir)"` so `git add`/`git commit` can write the shared object store and refs; repeat it when resuming. `--permission-mode danger-full-access` disables all OS sandboxing; use it only with explicit User approval or when the environment is already sandboxed.
 - Read `sessionId` from the first NDJSON line `{"type":"session","sessionId":"session-...","cwd":"..."}`.
 - Resume in the same `cwd` (keep `--session-id` first for the background panel):
   `dsh --profile headless --session-id <id> --json --approval-policy never "<follow-up>"`
