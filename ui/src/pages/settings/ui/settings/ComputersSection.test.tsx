@@ -1430,6 +1430,21 @@ describe("ComputersSection confirmations", () => {
     expect(view.container.querySelector(".computers-add")).toBeTruthy();
   });
 
+  it("opens the add flow at once for a shell too old to name this machine", async () => {
+    // A Space bridge without `localComputerId` can never say which Computer is
+    // this machine, so the list cannot change the answer and must not delay it.
+    const bridge = desktopBridge();
+    delete (bridge as { localComputerId?: unknown }).localComputerId;
+    Object.defineProperty(window, "nehaDesktop", { configurable: true, value: bridge });
+    requestComputerAdd();
+    const view = renderSection({ status: "loading", spaceName: "Core Space" });
+    await waitFor(async () => {
+      await Promise.resolve();
+      flush();
+    });
+    expect(view.container.querySelector(".computers-add")).toBeTruthy();
+  });
+
   it("drops a held add request when the section leaves", async () => {
     const id = deferred<string | null>();
     Object.defineProperty(window, "nehaDesktop", {

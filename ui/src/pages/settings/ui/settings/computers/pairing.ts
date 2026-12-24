@@ -121,15 +121,21 @@ export function createThisComputer(props: ComputersSectionProps) {
   // instead of waiting for a page reload.
   let idRead = 0;
   // The one authority for "this shell can name this machine": only then can the
-  // Space list ever say that this machine is already added.
-  const canNameThisComputer = () => typeof bridge()?.localComputerId === "function";
+  // Space list ever say that this machine is already added. It answers the one
+  // callable reader as well, so a caller cannot reach a name it did not ask for.
+  const thisComputerIdReader = () => {
+    const read = bridge()?.localComputerId;
+    return typeof read === "function" ? read : undefined;
+  };
+  const canNameThisComputer = () => thisComputerIdReader() !== undefined;
   async function readThisComputerId() {
-    if (!canNameThisComputer()) {
+    const read = thisComputerIdReader();
+    if (!read) {
+      // Nothing will ever answer: a reader without the shell, or a shell too
+      // old to name this machine, has no machine of its own to look for.
       setIdSettled(true);
       return;
     }
-    const read = bridge()?.localComputerId;
-    if (!read) return;
     const generation = ++idRead;
     try {
       const id = await read(undefined);
@@ -171,8 +177,8 @@ export function createThisComputer(props: ComputersSectionProps) {
   // Computer under its own name.
   createEffect(
     () => bridge(),
-    (current) => {
-      if (!current || !canNameThisComputer()) {
+    () => {
+      if (!canNameThisComputer()) {
         // Nothing will ever answer, so the question is settled: a reader
         // without the shell has no machine of its own to add.
         setIdSettled(true);
