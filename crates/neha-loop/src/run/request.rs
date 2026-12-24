@@ -16,8 +16,8 @@ use super::projection::{
 };
 use super::resume::PreparedStep;
 use super::{
-    CompactionMode, FAILURE_STREAK_THRESHOLD, FailureKind, FailureSignature, LoopError, Recorder,
-    RunOutcome, Runtime,
+    CompactionMode, FAILURE_STREAK_BREAKER, FAILURE_STREAK_THRESHOLD, FailureKind,
+    FailureSignature, LoopError, Recorder, RunOutcome, Runtime,
 };
 
 /// The maximum automatic retries inside one Run when a reply is cut off at the
@@ -38,6 +38,9 @@ pub(super) struct RequestConfig<'a> {
     /// A one-shot factual hint about a repeated tool failure; it rides only
     /// this request's projection.
     pub(super) failure_hint: Option<String>,
+    /// Keep the tool declarations attached for wire compatibility and cache
+    /// reuse, but tell the Provider not to invoke any tool on this turn.
+    pub(super) disable_tools: bool,
     /// The vendor-native web tools this step enables, when the Space's web
     /// routing chose native search.
     pub(super) native_web_search: Option<NativeWebSearchSpec>,
@@ -87,6 +90,7 @@ where
         allow_silent,
         reads_images,
         failure_hint,
+        disable_tools,
         native_web_search,
     } = config;
     let RequestState {
@@ -219,7 +223,7 @@ where
                 thinking,
                 continuation: continuation.clone(),
                 allow_empty: allow_empty || runtime.may_finish_silently(),
-                disable_tools: false,
+                disable_tools,
                 native_web_search,
             })
             .await
@@ -312,7 +316,8 @@ where
                             rebuilt.messages
                         })
                         .clone();
-                    let hint = truncation_retry_hint(wire_output, tools);
+                    let hint =
+                        truncation_retry_hint(wire_output, if disable_tools { &[] } else { tools });
                     projection.replace_messages(with_user_hint(base, &hint), tools);
                     continue;
                 }
@@ -462,6 +467,37 @@ const HINT_TARGET_CHARS: usize = 160;
 /// Builds the factual hint appended once when the same tool call has failed or
 /// timed out [`FAILURE_STREAK_THRESHOLD`] times in a row.
 pub(super) fn repeated_failure_hint(signature: &FailureSignature) -> String {
+    let (outcome, call) = failure_signature_parts(signature);
+    format!(
+        "The same tool call has {outcome} {FAILURE_STREAK_THRESHOLD} times in a row: {call}. \
+         Stop repeating it: change the approach, split the work into smaller steps, or tell the \
+         User what is blocking you and deliver what is already complete."
+    )
+}
+
+/// Builds the factual hint appended when the repeated-failure circuit breaker
+/// trips after [`FAILURE_STREAK_BREAKER`] consecutive failures and disables
+/// tools for one final wrap-up reply.
+pub(super) fn repeated_failure_breaker_hint(signature: &FailureSignature) -> String {
+    let (outcome, call) = failure_signature_parts(signature);
+    format!(
+        "The same tool call has {outcome} {FAILURE_STREAK_BREAKER} times in a row: {call}. \
+         Tool calls are disabled for this final reply. Explain clearly to the User what blocked \
+         you and summarize any work already completed."
+    )
+}
+
+/// Builds the fallback reply when a Model still emits unoffered tool calls on
+/// the tool-free circuit-breaker wrap-up turn.
+pub(super) fn repeated_failure_stop_reply(signature: &FailureSignature) -> String {
+    let (outcome, call) = failure_signature_parts(signature);
+    format!(
+        "I stopped because the same tool call {outcome} {FAILURE_STREAK_BREAKER} times in a row: \
+         {call}."
+    )
+}
+
+fn failure_signature_parts(signature: &FailureSignature) -> (&'static str, String) {
     let outcome = match signature.kind {
         FailureKind::Failed => "failed",
         FailureKind::TimedOut => "timed out",
@@ -474,11 +510,7 @@ pub(super) fn repeated_failure_hint(signature: &FailureSignature) -> String {
         ),
         None => format!("the `{}` tool", signature.tool),
     };
-    format!(
-        "The same tool call has {outcome} {FAILURE_STREAK_THRESHOLD} times in a row: {call}. \
-         Stop repeating it: change the approach, split the work into smaller steps, or tell the \
-         User what is blocking you and deliver what is already complete."
-    )
+    (outcome, call)
 }
 
 /// Clips a long target to a bounded hint length without splitting a character.

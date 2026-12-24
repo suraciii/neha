@@ -71,6 +71,44 @@ async fn preflight_vault_bind(
 /// The name of the built-in read-only Office Skill.
 const OFFICE_SKILL: &str = "office";
 
+/// Matches a requested skill reference against the closed set of declared
+/// reference names.
+///
+/// Exact matches win first. When a Model includes a `./` or `references/`
+/// prefix (matching the skill package layout), the stripped file name is
+/// matched against the same closed allowlist; no path ever touches disk.
+fn resolve_skill_reference<'a>(available: &[&'a str], requested: &str) -> Option<&'a str> {
+    let trimmed = requested.trim();
+    if let Some(&exact) = available.iter().find(|candidate| **candidate == trimmed) {
+        return Some(exact);
+    }
+    let stripped = trimmed.strip_prefix("./").unwrap_or(trimmed);
+    let stripped = stripped.strip_prefix("references/").unwrap_or(stripped);
+    if stripped.is_empty() {
+        return None;
+    }
+    available
+        .iter()
+        .find(|candidate| **candidate == stripped)
+        .copied()
+}
+
+/// Formats a self-correcting error when a requested skill reference is absent.
+fn missing_skill_reference_error(skill_name: &str, requested: &str, available: &[&str]) -> String {
+    if available.is_empty() {
+        format!(
+            "the skill {skill_name:?} has no reference named {requested:?}; \
+             this skill has no references (omit \"reference\" to read the main skill body)"
+        )
+    } else {
+        format!(
+            "the skill {skill_name:?} has no reference named {requested:?}; \
+             available references: {} (omit \"reference\" to read the main skill body)",
+            available.join(", ")
+        )
+    }
+}
+
 /// Returns the embedded Office Skill's body or one of its declared references.
 ///
 /// The package files are compiled into the binary, so reading them touches no
@@ -78,6 +116,7 @@ const OFFICE_SKILL: &str = "office";
 /// package or no `SKILL.md` for it; a reference resolves only to a declared
 /// file under `references/`, and an unknown one is an error.
 fn builtin_office_skill_text(reference: Option<&str>) -> Result<Option<String>, String> {
+    let reference = reference.map(str::trim).filter(|value| !value.is_empty());
     let Some(package) = neha::builtin_plugins::find(OFFICE_SKILL) else {
         return Ok(None);
     };
@@ -92,16 +131,6 @@ fn builtin_office_skill_text(reference: Option<&str>) -> Result<Option<String>, 
     let Some(skill_text) = read(&skill_path) else {
         return Ok(None);
     };
-    if let Some(reference) = reference {
-        let path = format!("skills/{OFFICE_SKILL}/references/{reference}");
-        return read(&path)
-            .map(|text| Some(text.to_owned()))
-            .ok_or_else(|| {
-                format!("the skill {OFFICE_SKILL:?} has no reference named {reference:?}")
-            });
-    }
-    let document = crate::skills::parse(skill_text)
-        .map_err(|error| format!("the built-in {OFFICE_SKILL} skill is invalid: {error}"))?;
     let prefix = format!("skills/{OFFICE_SKILL}/references/");
     let mut references = package
         .files
@@ -109,6 +138,16 @@ fn builtin_office_skill_text(reference: Option<&str>) -> Result<Option<String>, 
         .filter_map(|(path, _)| path.strip_prefix(&prefix))
         .collect::<Vec<_>>();
     references.sort_unstable();
+    if let Some(reference) = reference {
+        let matched = resolve_skill_reference(&references, reference)
+            .ok_or_else(|| missing_skill_reference_error(OFFICE_SKILL, reference, &references))?;
+        let path = format!("skills/{OFFICE_SKILL}/references/{matched}");
+        return read(&path)
+            .map(|text| Some(text.to_owned()))
+            .ok_or_else(|| missing_skill_reference_error(OFFICE_SKILL, reference, &references));
+    }
+    let document = crate::skills::parse(skill_text)
+        .map_err(|error| format!("the built-in {OFFICE_SKILL} skill is invalid: {error}"))?;
     let mut text = format!(
         "# {}\n\n{}\n\n{}",
         document.name, document.description, document.body
@@ -130,6 +169,8 @@ impl RedactingRuntime<'_> {
         name: &str,
         reference: Option<&str>,
     ) -> Result<String, String> {
+        let name = name.trim();
+        let reference = reference.map(str::trim).filter(|value| !value.is_empty());
         let (skill, implicit_office) = {
             let state = self
                 .state
@@ -232,13 +273,19 @@ impl RedactingRuntime<'_> {
             return Ok(found.body.to_owned());
         };
         if let Some(reference) = reference {
+            let mut available = skill
+                .references
+                .iter()
+                .map(|file| file.name.as_str())
+                .collect::<Vec<_>>();
+            available.sort_unstable();
+            let matched = resolve_skill_reference(&available, reference)
+                .ok_or_else(|| missing_skill_reference_error(name, reference, &available))?;
             let file = skill
                 .references
                 .iter()
-                .find(|file| file.name == reference)
-                .ok_or_else(|| {
-                    format!("the skill {name:?} has no reference named {reference:?}")
-                })?;
+                .find(|file| file.name == matched)
+                .ok_or_else(|| missing_skill_reference_error(name, reference, &available))?;
             let bytes = self
                 .blobs
                 .get(&file.sha256)
@@ -1188,7 +1235,10 @@ impl RedactingRuntime<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::action_needs_vault_bind;
+    use super::{
+        action_needs_vault_bind, builtin_office_skill_text, missing_skill_reference_error,
+        resolve_skill_reference,
+    };
 
     #[test]
     fn vault_bind_triggers_cover_both_vault_audit_paths_and_nothing_else() {
@@ -1201,5 +1251,82 @@ mod tests {
         assert!(action_needs_vault_bind(true, false, false));
         // Neither trigger applies to an action with no Vault use to audit.
         assert!(!action_needs_vault_bind(false, false, false));
+    }
+
+    #[test]
+    fn skill_reference_matching_tolerates_relative_prefixes_and_rejects_traversal() {
+        let available = ["agy.md", "dsh.md", "guides/runbook.md", "pi.md"];
+        assert_eq!(
+            resolve_skill_reference(&available, "dsh.md"),
+            Some("dsh.md")
+        );
+        assert_eq!(
+            resolve_skill_reference(&available, "  dsh.md "),
+            Some("dsh.md")
+        );
+        assert_eq!(
+            resolve_skill_reference(&available, "references/dsh.md"),
+            Some("dsh.md")
+        );
+        assert_eq!(
+            resolve_skill_reference(&available, "./references/dsh.md"),
+            Some("dsh.md")
+        );
+        assert_eq!(
+            resolve_skill_reference(&available, "./dsh.md"),
+            Some("dsh.md")
+        );
+        assert_eq!(
+            resolve_skill_reference(&available, "./references/guides/runbook.md"),
+            Some("guides/runbook.md")
+        );
+        for bad in [
+            "../dsh.md",
+            "references/",
+            "./",
+            "other/dsh.md",
+            "unknown.md",
+        ] {
+            assert_eq!(resolve_skill_reference(&available, bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn missing_skill_reference_error_lists_available_names_and_omit_hint() {
+        let with_refs = missing_skill_reference_error("coding", "bad.md", &["agy.md", "dsh.md"]);
+        assert!(with_refs.contains("the skill \"coding\" has no reference named \"bad.md\""));
+        assert!(with_refs.contains("available references: agy.md, dsh.md"));
+        assert!(with_refs.contains("omit \"reference\""));
+
+        let without_refs = missing_skill_reference_error("plain", "bad.md", &[]);
+        assert!(without_refs.contains("this skill has no references"));
+        assert!(without_refs.contains("omit \"reference\""));
+    }
+
+    #[test]
+    fn builtin_office_skill_text_treats_empty_reference_as_body_and_strips_prefix() {
+        let body = builtin_office_skill_text(None)
+            .unwrap()
+            .expect("office skill is embedded");
+        assert_eq!(
+            builtin_office_skill_text(Some("")).unwrap().as_deref(),
+            Some(body.as_str())
+        );
+        assert_eq!(
+            builtin_office_skill_text(Some("   ")).unwrap().as_deref(),
+            Some(body.as_str())
+        );
+        let pptx = builtin_office_skill_text(Some("pptx.md"))
+            .unwrap()
+            .expect("pptx reference exists");
+        assert_eq!(
+            builtin_office_skill_text(Some("./references/pptx.md"))
+                .unwrap()
+                .as_deref(),
+            Some(pptx.as_str())
+        );
+        let err = builtin_office_skill_text(Some("unknown.md")).unwrap_err();
+        assert!(err.contains("available references: docx.md, pdf.md, pptx.md, xlsx.md"));
+        assert!(err.contains("omit \"reference\""));
     }
 }

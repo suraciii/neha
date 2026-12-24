@@ -3139,6 +3139,199 @@ async fn three_failing_calls_in_one_step_update_the_streak_in_order() {
 }
 
 #[tokio::test]
+async fn six_consecutive_failures_trip_the_breaker_for_one_tool_free_wrap_up() {
+    let model = FakeModel::with(vec![
+        shell_call("npm run build"),
+        shell_call("npm run build"),
+        shell_call("npm run build"),
+        shell_call("npm run build"),
+        shell_call("npm run build"),
+        shell_call("npm run build"),
+        reply("Build keeps failing with the same error; stopping here."),
+    ]);
+    let runtime = FakeRuntime {
+        shell_results: Mutex::new(VecDeque::from([
+            shell_result(ActionStatus::Failed),
+            shell_result(ActionStatus::Failed),
+            shell_result(ActionStatus::Failed),
+            shell_result(ActionStatus::Failed),
+            shell_result(ActionStatus::Failed),
+            shell_result(ActionStatus::Failed),
+        ])),
+        ..FakeRuntime::default()
+    };
+    let mut recorder = TestRecorder::default();
+    let request = RunRequest::new("system", vec![Message::user("build it")], 100)
+        .with_tools(tools::specs())
+        .with_native_web_search(Some(crate::model::NativeWebSearchSpec {
+            enable_search: true,
+            enable_fetch: false,
+            max_uses: 2,
+        }));
+
+    let (text, _, succeeded) = reply_outcome(run(&runtime, &model, &mut recorder, request).await);
+
+    assert_eq!(
+        text,
+        "Build keeps failing with the same error; stopping here."
+    );
+    assert!(succeeded);
+    let requests = model.requests.lock().unwrap();
+    assert_eq!(requests.len(), 7);
+    assert!(
+        failure_hint(&requests[3]).is_some(),
+        "third failure still delivers the convergence hint"
+    );
+    assert!(
+        !requests[5].disable_tools && !requests[5].tools.is_empty(),
+        "tools stay enabled before the sixth failure"
+    );
+    let wrap_up = &requests[6];
+    assert!(
+        wrap_up.disable_tools,
+        "the sixth consecutive failure sets disable_tools for the final wrap-up turn"
+    );
+    assert!(
+        !wrap_up.tools.is_empty(),
+        "tool declarations stay attached so strict Providers accept prior tool rounds and keep the prompt cache prefix"
+    );
+    assert!(
+        wrap_up.native_web_search.is_none(),
+        "native web search is disabled on the tool-free wrap-up turn"
+    );
+    let breaker_hint = wrap_up
+        .messages
+        .last()
+        .and_then(|message| message.content.as_deref())
+        .expect("wrap-up turn carries the circuit-breaker hint");
+    assert!(
+        breaker_hint.contains("has failed 6 times in a row")
+            && breaker_hint.contains("Tool calls are disabled"),
+        "{breaker_hint}"
+    );
+    assert_alternating_user_turns(wrap_up);
+    assert_eq!(recorder.finished.len(), 6);
+}
+
+#[tokio::test]
+async fn a_stubborn_model_after_the_breaker_trips_stops_without_running_tools() {
+    let model = FakeModel::with(vec![
+        shell_call("npm run build"),
+        shell_call("npm run build"),
+        shell_call("npm run build"),
+        shell_call("npm run build"),
+        shell_call("npm run build"),
+        shell_call("npm run build"),
+        // Model ignores tools: [] and tries to call shell a 7th time.
+        shell_call("npm run build"),
+        reply("unreachable"),
+    ]);
+    let runtime = FakeRuntime {
+        shell_results: Mutex::new(VecDeque::from([
+            shell_result(ActionStatus::Failed),
+            shell_result(ActionStatus::Failed),
+            shell_result(ActionStatus::Failed),
+            shell_result(ActionStatus::Failed),
+            shell_result(ActionStatus::Failed),
+            shell_result(ActionStatus::Failed),
+        ])),
+        ..FakeRuntime::default()
+    };
+    let mut recorder = TestRecorder::default();
+
+    let (text, _, succeeded) = reply_outcome(
+        run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", vec![Message::user("build it")], 100)
+                .with_tools(tools::specs()),
+        )
+        .await,
+    );
+
+    assert!(!succeeded);
+    assert!(
+        text.contains("failed 6 times in a row") && text.contains("`npm run build`"),
+        "{text}"
+    );
+    assert_eq!(
+        model.requests.lock().unwrap().len(),
+        7,
+        "the loop stops right after the tool-free wrap-up turn"
+    );
+    assert_eq!(
+        recorder.finished.len(),
+        6,
+        "no seventh action runs after the breaker trips"
+    );
+    let last_step_skips = &recorder.skipped.last().expect("wrap-up step recorded").1;
+    assert_eq!(last_step_skips.len(), 1);
+    assert_eq!(last_step_skips[0].text, super::BREAKER_BATCH_REFUSAL);
+}
+
+#[tokio::test]
+async fn a_batched_seventh_identical_failure_in_one_step_is_refused_without_running() {
+    let model = FakeModel::with(vec![
+        calls_reply(
+            (1..=7)
+                .map(|i| {
+                    call(
+                        &format!("call-{i}"),
+                        "shell",
+                        json!({"command": "npm run build"}),
+                    )
+                })
+                .collect(),
+        ),
+        reply("stopped cleanly"),
+    ]);
+    let runtime = FakeRuntime {
+        shell_results: Mutex::new(VecDeque::from([
+            shell_result(ActionStatus::Failed),
+            shell_result(ActionStatus::Failed),
+            shell_result(ActionStatus::Failed),
+            shell_result(ActionStatus::Failed),
+            shell_result(ActionStatus::Failed),
+            shell_result(ActionStatus::Failed),
+            // Would succeed if wrongly dispatched — must never be popped.
+            ActionResult::succeeded(ToolOutput::full("should not run")),
+        ])),
+        ..FakeRuntime::default()
+    };
+    let mut recorder = TestRecorder::default();
+
+    let (text, _, succeeded) = reply_outcome(
+        run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", Vec::new(), 100).with_tools(tools::specs()),
+        )
+        .await,
+    );
+
+    assert_eq!(text, "stopped cleanly");
+    assert!(succeeded);
+    assert_eq!(
+        runtime.shell_results.lock().unwrap().len(),
+        1,
+        "the seventh batched call never reached the runtime"
+    );
+    assert_eq!(
+        recorder.finished.len(),
+        6,
+        "the skipped seventh call is recorded as skipped, never as a started/finished action"
+    );
+    let step_skips = &recorder.skipped[0].1;
+    assert_eq!(step_skips.len(), 1);
+    assert_eq!(step_skips[0].text, super::BREAKER_BATCH_REFUSAL);
+    let requests = model.requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert!(requests[1].disable_tools && !requests[1].tools.is_empty());
+}
+
+#[tokio::test]
 async fn a_failure_hint_survives_a_truncation_retry() {
     let model = FakeModel::with(vec![
         shell_call("npm run build"),

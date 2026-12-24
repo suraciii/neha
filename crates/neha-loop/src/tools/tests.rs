@@ -3547,3 +3547,42 @@ fn built_in_tool_names_are_unique_snake_case_and_never_alias_mcp() {
         );
     }
 }
+
+#[test]
+fn skill_and_transfer_file_normalize_empty_optional_identifiers() {
+    for arguments in [
+        r#"{"name":"coding"}"#,
+        r#"{"name":" coding ","reference":""}"#,
+        r#"{"name":"coding","reference":"   "}"#,
+        r#"{"name":"coding","reference":null}"#,
+    ] {
+        assert_eq!(
+            parse(SKILL, arguments).unwrap(),
+            Call::Space(SpaceCall::Skill {
+                name: "coding".to_owned(),
+                reference: None,
+            }),
+            "empty or omitted reference loads the main skill body: {arguments}"
+        );
+    }
+    assert_eq!(
+        parse(SKILL, r#"{"name":"coding","reference":" dsh.md "}"#).unwrap(),
+        Call::Space(SpaceCall::Skill {
+            name: "coding".to_owned(),
+            reference: Some("dsh.md".to_owned()),
+        })
+    );
+    assert_eq!(
+        parse(
+            TRANSFER_FILE,
+            r#"{"from_computer":"","from_path":"a.txt","to_computer":"  ","to_path":"b.txt"}"#,
+        )
+        .unwrap(),
+        Call::Space(SpaceCall::TransferFile(super::TransferFileCall {
+            from_computer: None,
+            from_path: "a.txt".to_owned(),
+            to_computer: None,
+            to_path: "b.txt".to_owned(),
+        }))
+    );
+}

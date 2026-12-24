@@ -571,7 +571,8 @@ pub fn specs_for(shell: ShellTarget) -> Vec<ToolSpec> {
             name: SKILL.to_owned(),
             description: "Load the body of a skill the Bot has, by name. Call it when the \
                            task matches the skill's description, then follow the body. \
-                           Name one of its references to read that text instead."
+                           When the loaded skill lists references, call again with `reference` \
+                           to read one."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
@@ -579,7 +580,7 @@ pub fn specs_for(shell: ShellTarget) -> Vec<ToolSpec> {
                     "name": {"type": "string", "description": "The skill's name."},
                     "reference": {
                         "type": "string",
-                        "description": "An exact reference name listed by the skill; it is never resolved as a path."
+                        "description": "Optional. Omit to load the main skill body; pass an exact reference name listed by the skill (for example, `checklist.md`) to read that reference instead."
                     }
                 },
                 "required": ["name"],
@@ -1235,9 +1236,9 @@ pub fn parse(name: &str, arguments: &str) -> Result<Call, String> {
                 return Err("transfer_file names a source and a destination path".to_owned());
             }
             Ok(Call::Space(SpaceCall::TransferFile(TransferFileCall {
-                from_computer: arguments.from_computer,
+                from_computer: non_empty_trimmed(arguments.from_computer),
                 from_path: arguments.from_path,
-                to_computer: arguments.to_computer,
+                to_computer: non_empty_trimmed(arguments.to_computer),
                 to_path: arguments.to_path,
             })))
         }
@@ -1247,8 +1248,8 @@ pub fn parse(name: &str, arguments: &str) -> Result<Call, String> {
             let arguments: SkillArguments =
                 serde_json::from_str(arguments).map_err(|error| error.to_string())?;
             Ok(Call::Space(SpaceCall::Skill {
-                name: arguments.name,
-                reference: arguments.reference,
+                name: arguments.name.trim().to_owned(),
+                reference: non_empty_trimmed(arguments.reference),
             }))
         }
         _ if is_load_tools(name) => Ok(Call::Space(SpaceCall::LoadTools(load_tools_arguments(
@@ -1641,6 +1642,16 @@ pub fn action(name: &str, arguments: &str) -> Result<Action, String> {
         BROWSER_SNAPSHOT => browser::snapshot_action(arguments),
         _ => Err(format!("there is no tool named {name}")),
     }
+}
+
+/// Normalizes an optional identifier field so an empty or blank string acts as
+/// omitted rather than a lookup for `""`.
+fn non_empty_trimmed(value: Option<String>) -> Option<String> {
+    value
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned)
 }
 
 /// Removes the target Computer from one Computer tool's arguments.
