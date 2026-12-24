@@ -224,10 +224,19 @@ function About(props: { description: string }) {
     },
   );
   // The activity column is resizable, so a wider column may fit the text in
-  // four lines, and a narrower one may not.
+  // four lines, and a narrower one may not. One observer follows the column's
+  // own width; a window resize covers a browser that has no observer.
   const onResize = () => measure();
   window.addEventListener("resize", onResize);
-  onCleanup(() => window.removeEventListener("resize", onResize));
+  const observer =
+    typeof ResizeObserver === "undefined" || body === undefined
+      ? null
+      : new ResizeObserver(() => measure());
+  if (observer && body) observer.observe(body);
+  onCleanup(() => {
+    window.removeEventListener("resize", onResize);
+    observer?.disconnect();
+  });
   return (
     <Show when={props.description.trim() !== ""}>
       <section class="computer__about" data-bot-about aria-labelledby="computer-about-title">
