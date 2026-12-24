@@ -621,7 +621,11 @@ pub(super) fn compose_finished_reply_text_for(
         if !plain.trim().is_empty() {
             blocks.push(plain);
         }
-        link_lines.extend(view_card_link_lines(card));
+        for line in view_card_link_lines(card) {
+            if !link_lines.contains(&line) {
+                link_lines.push(line);
+            }
+        }
     }
     if !link_lines.is_empty() {
         blocks.push(link_lines.join("\n"));

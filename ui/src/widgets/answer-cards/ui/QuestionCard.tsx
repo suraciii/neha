@@ -16,6 +16,7 @@ import { Field, Input, Textarea } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
 import Radio from "@/shared/ui/Radio";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
+import Spinner from "@/shared/ui/Spinner";
 import {
   booleanNoLabel,
   booleanYesLabel,
@@ -102,27 +103,42 @@ export default function QuestionCard(props: QuestionCardProps) {
   const [text, setText] = createSignal(start.text);
   const [draftOpen, setDraftOpen] = createSignal(start.text.trim() !== "");
   // One tap owns the Card's decision until the page takes it over or clearly
-  // drops it. Browsers deliver a second click in another task, so the latch has
-  // to outlive the press that set it, not just that tick.
-  let committing = false;
+  // drops it. SolidJS 2.0 defers signal commits across a single task, so
+  // `committingSync` blocks same-task clicks/keys synchronously while the
+  // signals disable controls and highlight the tapped row while in flight.
+  let committingSync = false;
+  const [committing, setCommitting] = createSignal(false);
+  const [pendingOption, setPendingOption] = createSignal<number | null>(null);
   let commitFallback: ReturnType<typeof setTimeout> | undefined;
   let textField: HTMLTextAreaElement | undefined;
   let cardEl: HTMLElement | undefined;
   const token = Symbol("question-card");
 
-  const releaseCommit = () => {
-    committing = false;
+  const releaseCommit = (clearOption = true) => {
+    committingSync = false;
+    setCommitting(false);
+    if (clearOption) setPendingOption(null);
     clearTimeout(commitFallback);
     commitFallback = undefined;
   };
   // The page reports a decision it took through `pending` and then through the
   // record. When neither arrives, the send was refused (a role or an expiry race),
   // so the rows answer again instead of staying dead.
-  const holdCommit = () => {
-    committing = true;
+  const holdCommit = (index: number) => {
+    committingSync = true;
+    setCommitting(true);
+    setPendingOption(index);
     clearTimeout(commitFallback);
-    commitFallback = setTimeout(releaseCommit, COMMIT_FALLBACK_MS);
+    commitFallback = setTimeout(() => releaseCommit(true), COMMIT_FALLBACK_MS);
   };
+  // Always read both reactive sources before checking `committingSync` so
+  // SolidJS never drops `committing` from dependency tracking on short-circuit.
+  const busy = () => {
+    const pending = props.pending;
+    const local = committing();
+    return pending || local || committingSync;
+  };
+  const submittingOption = () => (busy() ? pendingOption() : null);
 
   const mine = () => !props.readOnly && (props.canAnswer ?? props.question.acting === props.viewer);
   const answered = () =>
@@ -145,16 +161,6 @@ export default function QuestionCard(props: QuestionCardProps) {
   // with no choices keeps its field in view.
   const showToggle = () => !props.embedded && text().trim() === "" && (isForm() || hasOptions());
   const hasChoice = () => (mode() === "multi" ? picked().length > 0 : option() !== null);
-  const toggleLabel = () => {
-    if (draftOpen()) return t("chat.question.collapse");
-    if (isForm()) return t("chat.question.addNote");
-    return hasChoice() ? t("chat.question.addNote") : t("chat.question.writeAnswer");
-  };
-  const toggleDraft = () => {
-    const open = !draftOpen();
-    setDraftOpen(open);
-    if (open) queueMicrotask(() => textField?.focus());
-  };
   // A Chat Question with plain choices, nothing chosen yet, no words typed, and
   // the answer field closed asks nothing the pressed row does not already say.
   // In that shape the row press is the whole answer: Send steps out, and a
@@ -168,9 +174,20 @@ export default function QuestionCard(props: QuestionCardProps) {
     option() === null &&
     text().trim() === "" &&
     !draftOpen();
+  const toggleLabel = () => {
+    if (draftOpen()) return t("chat.question.collapse");
+    if (isForm() || directMode()) return t("chat.question.addNote");
+    return hasChoice() ? t("chat.question.addNote") : t("chat.question.writeAnswer");
+  };
+  const toggleDraft = () => {
+    if (busy()) return;
+    const open = !draftOpen();
+    setDraftOpen(open);
+    if (open) queueMicrotask(() => textField?.focus());
+  };
   // The one-tap answer is open only while this User may still give it: a Group,
   // Board, read-only, pending, or settled Card keeps its two-step form.
-  const directArm = () => directMode() && mine() && waiting() && !props.pending;
+  const directArm = () => directMode() && mine() && waiting() && !busy();
   // Send steps aside for the whole one-tap state, in-flight included, so it
   // never blinks between the press and the outcome. A keyboard reader still
   // sends with Cmd/Ctrl+Enter, exactly as the two-step Card does.
@@ -185,25 +202,27 @@ export default function QuestionCard(props: QuestionCardProps) {
     return optionLetter(decision.option);
   };
   const answer = (decision: QuestionDecisionView) => {
-    if (!mine() || !waiting() || props.pending) return;
+    if (!mine() || !waiting() || busy()) return;
+    setPendingOption(null);
     props.onDecide(props.question, decision);
   };
 
   // A row press answers with exactly the decision the two-step path sends for a
   // chosen row and no note: same fields, same values, one wire shape. The row
-  // itself is not marked chosen: the answer that replaces the form is the only
-  // record of the press, and `aria-pressed` keeps meaning the two-step choice.
+  // is not marked as a toggle (`aria-pressed` stays absent in one-tap mode);
+  // `pendingOption` marks the tapped row while the decision is in flight.
   const submitChoice = (index: number) => {
+    if (!mine() || !waiting() || busy()) return;
     const label = options()[index];
     if (label === undefined) return;
-    holdCommit();
-    answer({ kind: "answered", text: label, option: index });
+    holdCommit(index);
+    props.onDecide(props.question, { kind: "answered", text: label, option: index });
   };
 
   // The chosen row pressed again clears it, as it does on every Card: undoing a
   // choice never sends it.
   const chooseRow = (index: number) => {
-    if (committing) return;
+    if (busy()) return;
     if (directArm() && option() !== index) submitChoice(index);
     else setOption(option() === index ? null : index);
   };
@@ -268,7 +287,7 @@ export default function QuestionCard(props: QuestionCardProps) {
     if (mode() === "multi") return picked().length > 0 || text().trim() !== "";
     return option() !== null || text().trim() !== "";
   };
-  const canSubmit = () => mine() && waiting() && !props.pending && hasAnswer();
+  const canSubmit = () => mine() && waiting() && !busy() && hasAnswer();
 
   const submitAnswer = () => {
     if (!canSubmit()) return;
@@ -310,7 +329,7 @@ export default function QuestionCard(props: QuestionCardProps) {
   };
 
   function onKeyDown(event: KeyboardEvent) {
-    if (!waiting() || !mine() || props.pending) return;
+    if (!waiting() || !mine() || busy()) return;
     if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.repeat)
       return;
     const target = event.target;
@@ -441,20 +460,29 @@ export default function QuestionCard(props: QuestionCardProps) {
   );
 
   createEffect(
-    () => waiting() && mine() && !props.pending,
+    () => waiting() && mine() && !busy(),
     (active) => {
       if (active) activeCards.add(token);
       else activeCards.delete(token);
     },
   );
 
-  // The page takes the pressed decision over through `pending`, and the record
-  // settles it through the decision. Either one ends the tap's claim; a send the
-  // page never picked up falls back to the timeout above.
+  // Once the page takes ownership through `pending`, release the local latch
+  // while keeping `pendingOption` alive for the in-flight highlight (`submittingOption`
+  // derives from `busy()`), so dropping `pending` on refusal unlocks the Card
+  // synchronously in the same flush. Settling clears everything.
   createEffect(
-    () => props.pending || props.question.decision !== null || props.question.expired === true,
-    (taken) => {
-      if (taken) releaseCommit();
+    () => ({
+      pending: props.pending,
+      settled:
+        props.question.decision !== null ||
+        props.question.expired === true ||
+        props.closed === true,
+    }),
+    ({ pending, settled }) => {
+      if (settled) releaseCommit(true);
+      else if (pending) releaseCommit(false);
+      else if (!committingSync) setPendingOption(null);
     },
   );
 
@@ -553,22 +581,42 @@ export default function QuestionCard(props: QuestionCardProps) {
             <Show
               when={mode() === "multi"}
               fallback={
-                <fieldset class="question__options" disabled={props.pending}>
+                <fieldset class="question__options" disabled={busy()}>
                   <legend class="sr-only">{t("chat.question.options")}</legend>
                   <For each={options()}>
                     {(choice, index) => (
                       <button
-                        class="question__option"
+                        class={
+                          submittingOption() === index()
+                            ? "question__option question__option--submitting"
+                            : "question__option"
+                        }
                         type="button"
-                        aria-pressed={option() === index() ? "true" : "false"}
+                        aria-pressed={
+                          directMode() ? undefined : option() === index() ? "true" : "false"
+                        }
                         onClick={() => chooseRow(index())}
                       >
                         <span class="question__key" aria-hidden="true">
                           {optionLetter(index())}
                         </span>
                         <span class="question__label">{choice}</span>
-                        <Show when={option() === index()}>
-                          <Icon name="check" size="sm" />
+                        <Show
+                          when={submittingOption() === index()}
+                          fallback={
+                            <Show
+                              when={directMode()}
+                              fallback={
+                                <Show when={option() === index()}>
+                                  <Icon name="check" size="sm" />
+                                </Show>
+                              }
+                            >
+                              <Icon name="arrow-right" size="sm" class="question__option-arrow" />
+                            </Show>
+                          }
+                        >
+                          <Spinner size="sm" />
                         </Show>
                       </button>
                     )}
@@ -576,7 +624,7 @@ export default function QuestionCard(props: QuestionCardProps) {
                 </fieldset>
               }
             >
-              <fieldset class="question__options" disabled={props.pending}>
+              <fieldset class="question__options" disabled={busy()}>
                 <legend class="sr-only">{t("chat.question.options")}</legend>
                 <For each={options()}>
                   {(choice, index) => (
@@ -602,7 +650,7 @@ export default function QuestionCard(props: QuestionCardProps) {
                 class="question__text"
                 name="question_answer"
                 rows={2}
-                disabled={props.pending}
+                disabled={busy()}
                 value={text()}
                 onInput={(event) => setText(event.currentTarget.value)}
               />
@@ -616,7 +664,7 @@ export default function QuestionCard(props: QuestionCardProps) {
                 class="input question__text"
                 name="question_answer"
                 rows={2}
-                disabled={props.pending}
+                disabled={busy()}
                 value={text()}
                 onInput={(event) => setText(event.currentTarget.value)}
               />
@@ -632,7 +680,7 @@ export default function QuestionCard(props: QuestionCardProps) {
               <Button
                 variant="ghost"
                 class="question__toggle"
-                disabled={props.pending}
+                disabled={busy()}
                 ariaExpanded={draftOpen()}
                 onClick={toggleDraft}
               >
@@ -640,11 +688,7 @@ export default function QuestionCard(props: QuestionCardProps) {
                 {toggleLabel()}
               </Button>
             </Show>
-            <Button
-              variant="ghost"
-              disabled={props.pending}
-              onClick={() => answer({ kind: "skipped" })}
-            >
+            <Button variant="ghost" disabled={busy()} onClick={() => answer({ kind: "skipped" })}>
               {t("chat.question.skip")}
             </Button>
             {/* The row press is the answer here, so no Send stands beside it —
@@ -653,7 +697,7 @@ export default function QuestionCard(props: QuestionCardProps) {
                 the field holds words, which keeps a chosen row, a typed answer,
                 and a keyboard choice visible and sendable. */}
             <Show when={!hidesSend()}>
-              <Button variant="primary" type="submit" disabled={props.pending || !hasAnswer()}>
+              <Button variant="primary" type="submit" disabled={busy() || !hasAnswer()}>
                 {props.embedded ? t("group.question.submit") : t("chat.question.send")}
               </Button>
             </Show>

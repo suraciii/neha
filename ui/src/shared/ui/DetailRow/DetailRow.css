@@ -26,7 +26,7 @@
 
   a.detail-row--link:hover .detail-row__label {
     text-decoration: underline;
-    text-decoration-color: var(--line-strong);
+    text-decoration-color: var(--control-line);
     text-underline-offset: 2px;
   }
 

@@ -189,4 +189,27 @@ describe("view Card plain text", () => {
       ["Before and after", "- [Image: Before]", "- [Image: After]"].join("\n"),
     );
   });
+
+  it("refuses raw whitespace in URLs and rolls back image budget for dropped containers", () => {
+    const parsed = viewCardReference(
+      cardOf({
+        title: "Parity",
+        body: [
+          { kind: "detail", label: "Spaces", url: "https://example.com/a b" },
+          // A malformed 1-item row drops its image and must not consume the 4-image budget.
+          { kind: "row", items: [{ kind: "image", file_id: FIRST_IMAGE }] },
+          { kind: "image", file_id: FIRST_IMAGE },
+          { kind: "image", file_id: SECOND_IMAGE },
+          { kind: "image", file_id: THIRD_IMAGE },
+          { kind: "image", file_id: FOURTH_IMAGE },
+        ],
+        actions: [{ kind: "link", label: "Spaces", url: "https://example.com/a b" }],
+      }),
+    );
+
+    expect(parsed).not.toBeNull();
+    expect(parsed?.body[0]).toEqual({ kind: "detail", label: "Spaces" });
+    expect(parsed?.body.filter((node) => node.kind === "image")).toHaveLength(4);
+    expect(parsed?.actions).toBeUndefined();
+  });
 });

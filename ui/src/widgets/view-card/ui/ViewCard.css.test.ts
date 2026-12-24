@@ -56,8 +56,18 @@ describe("ViewCard stylesheet", () => {
     );
     expect(label.get("text-decoration")).toBe("underline");
 
+    const card = declarationsOf(ruleFor(viewCardSheet, ".view-card"));
+    expect(card.get("--line-strong")).toBe("var(--control-line)");
+
+    const detail = declarationsOf(ruleFor(viewCardSheet, ".view-card__detail"));
+    expect(detail.get("grid-template-columns")).toBe("minmax(120px, 50%) minmax(0, 1fr)");
+
     const row = declarationsOf(ruleFor(viewCardSheet, ".view-card__detail--link"));
-    expect(row.get("padding-block")).toBe("var(--sp-2)");
+    expect(row.get("padding")).toBe("var(--sp-2) var(--sp-1)");
+    const adjacentLinks = declarationsOf(
+      ruleFor(viewCardSheet, ".view-card__detail--link + .view-card__detail"),
+    );
+    expect(adjacentLinks.get("margin-top")).toBe("calc(-1 * var(--gap-item))");
     const hover = declarationsOf(ruleFor(viewCardSheet, ".view-card__detail--link:hover"));
     expect(hover.get("background")).toBe("var(--ink-hover-soft)");
     const success = declarationsOf(
@@ -93,12 +103,14 @@ describe("ViewCard stylesheet", () => {
         "background",
         "border",
         "border-radius",
+        "cursor",
         "min-height",
         "overflow",
         "padding",
         "width",
       ].sort(),
     );
+    expect(button.get("cursor")).toBe("zoom-in");
     expect(button.get("min-height")).toBe("var(--h-ctl-sm)");
     expect(button.get("border")).toBe("1px solid var(--line)");
     expect(button.get("border-radius")).toBe("var(--r-md)");

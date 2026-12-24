@@ -451,4 +451,77 @@ describe("ViewCard images", () => {
       "Before ordering",
     );
   });
+
+  it("drops a broken image from the lightbox gallery and remaining image counts", async () => {
+    const view = render(() => (
+      <ViewCard
+        card={cardOf({
+          title: "Checkout",
+          body: [
+            { kind: "image", file_id: FIRST_IMAGE, alt: "Checkout page" },
+            { kind: "image", file_id: SECOND_IMAGE, alt: "Receipt" },
+          ],
+        })}
+        files={filesOf(fileOf(FIRST_IMAGE, "checkout.png"), fileOf(SECOND_IMAGE, "receipt.jpg"))}
+      />
+    ));
+
+    const images = view.container.querySelectorAll<HTMLImageElement>(".view-card__image");
+    const first = images[0];
+    if (!first) throw new Error("missing first image");
+    flush(() => fireEvent.error(first));
+
+    const remaining = view.container.querySelectorAll<HTMLButtonElement>(".view-card__image-btn");
+    expect(remaining).toHaveLength(1);
+    const trigger = remaining[0];
+    if (!trigger) throw new Error("missing remaining image trigger");
+    expect(trigger.getAttribute("aria-label")).toBe("View image receipt.jpg");
+
+    flush(() => fireEvent.click(trigger, { detail: 1 }));
+    const dialog = await waitFor(() => screen.getByRole("dialog"));
+    expect(dialog.querySelector("img")?.getAttribute("src")).toBe(
+      `/api/files/${SECOND_IMAGE}?inline=1`,
+    );
+    expect(dialog.querySelector(".file-lightbox__counter")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Previous image" })).toBeNull();
+  });
+
+  it("resets broken-image failures and closes the lightbox when props.card changes", async () => {
+    const [card, setCard] = createSignal(
+      cardOf({
+        title: "First card",
+        body: [
+          { kind: "image", file_id: FIRST_IMAGE, alt: "First" },
+          { kind: "image", file_id: SECOND_IMAGE, alt: "Second" },
+        ],
+      }),
+    );
+    const view = render(() => (
+      <ViewCard
+        card={card()}
+        files={filesOf(fileOf(FIRST_IMAGE, "first.png"), fileOf(SECOND_IMAGE, "second.png"))}
+      />
+    ));
+
+    const firstImg = view.container.querySelector<HTMLImageElement>(".view-card__image");
+    if (!firstImg) throw new Error("missing first image");
+    flush(() => fireEvent.error(firstImg));
+    const remainingBtn = view.container.querySelector<HTMLButtonElement>(".view-card__image-btn");
+    if (!remainingBtn) throw new Error("missing second image button");
+    flush(() => fireEvent.click(remainingBtn, { detail: 1 }));
+    await waitFor(() => expect(screen.getByRole("dialog")).toBeTruthy());
+
+    // Swapping to a new Card clears the prior failure for FIRST_IMAGE and closes the lightbox.
+    flush(() =>
+      setCard(
+        cardOf({
+          title: "Second card",
+          body: [{ kind: "image", file_id: FIRST_IMAGE, alt: "Recovered" }],
+        }),
+      ),
+    );
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(view.container.querySelector(".view-card__image-unavailable")).toBeNull();
+    expect(view.container.querySelectorAll(".view-card__image-btn")).toHaveLength(1);
+  });
 });

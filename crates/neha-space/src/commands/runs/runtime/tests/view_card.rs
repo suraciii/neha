@@ -49,6 +49,7 @@ async fn present_card_requires_image_files_in_the_run_conversation_and_safe_rast
     let opaque = Id::new();
     let png = Id::new();
     let png_with_params = Id::new();
+    let deleted_png = Id::new();
     space
         .record(
             Id::new(),
@@ -157,6 +158,18 @@ async fn present_card_requires_image_files_in_the_run_conversation_and_safe_rast
                     "scan.png",
                     "IMAGE/PNG; charset=binary",
                 ),
+                file_added(
+                    Author::User(owner),
+                    board,
+                    deleted_png,
+                    "deleted.png",
+                    "image/png",
+                ),
+                EventDraft::new(
+                    EventKind::FileDeleted,
+                    Author::User(owner),
+                    json!({"file": deleted_png, "chat": board}),
+                ),
             ],
             json!({}),
         )
@@ -243,7 +256,8 @@ async fn present_card_requires_image_files_in_the_run_conversation_and_safe_rast
         "a refused image Card stages nothing"
     );
 
-    // A safe raster image of the Run's own Conversation passes and is kept.
+    // A safe raster image of the Run's own Conversation passes and is kept,
+    // including when the same File id appears twice in one Card.
     let action = Id::new();
     let accepted = rt
         .serve_on(
@@ -254,6 +268,7 @@ async fn present_card_requires_image_files_in_the_run_conversation_and_safe_rast
                 vec![
                     json!({"kind": "metric", "label": "Total", "value": "$200"}),
                     image_node(png),
+                    image_node(png),
                     image_node(png_with_params),
                 ],
             )),
@@ -261,13 +276,57 @@ async fn present_card_requires_image_files_in_the_run_conversation_and_safe_rast
         .await
         .unwrap();
     assert_eq!(accepted.status, ActionStatus::Succeeded, "{accepted:?}");
-    let cards = rt.log.as_ref().unwrap().cards.lock().unwrap();
-    assert_eq!(cards.len(), 1);
-    let staged = cards[&action][0].data["card"].to_string();
-    assert!(staged.contains(&png.to_string()), "{staged}");
+    {
+        let cards = rt.log.as_ref().unwrap().cards.lock().unwrap();
+        assert_eq!(cards.len(), 1);
+        let staged = cards[&action][0].data["card"].to_string();
+        assert!(staged.contains(&png.to_string()), "{staged}");
+        assert!(
+            staged.contains(&png_with_params.to_string()),
+            "a media type with a parameter and uppercase letters is a safe raster: {staged}"
+        );
+    }
+
+    // On a Board Run, an active Board raster image passes while a deleted
+    // Board File is refused with the same non-oracle missing-file error.
+    let (board_inner, _board_outgoing, _board_link) =
+        remote_runtime(computer, bot, neha_computer::channel::CHANNEL_VERSION);
+    let mut board_rt = runtime(
+        &space,
+        (owner, computer, bot, board, run),
+        board_inner,
+        &groups,
+    );
+    board_rt.plane = Some(&space.plane);
+    let refused_deleted = board_rt
+        .serve_on(
+            None,
+            Id::new(),
+            SpaceCall::PresentCard(image_card("Deleted", vec![image_node(deleted_png)])),
+        )
+        .await
+        .unwrap();
+    assert_eq!(refused_deleted.status, ActionStatus::Failed);
     assert!(
-        staged.contains(&png_with_params.to_string()),
-        "a media type with a parameter and uppercase letters is a safe raster: {staged}"
+        refused_deleted
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .contains(missing),
+        "a deleted Board File must be refused with the fixed missing error: {refused_deleted:?}"
+    );
+    let accepted_board = board_rt
+        .serve_on(
+            None,
+            Id::new(),
+            SpaceCall::PresentCard(image_card("Board shot", vec![image_node(board_png)])),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        accepted_board.status,
+        ActionStatus::Succeeded,
+        "{accepted_board:?}"
     );
 }
 

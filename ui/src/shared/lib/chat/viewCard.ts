@@ -74,7 +74,7 @@ function readOptionalSingleLine(value: unknown): string | undefined {
 
 function readExternalLink(value: unknown): string | undefined {
   const trimmed = readSingleLine(value);
-  if (trimmed === null || externalLink(trimmed) === null) return undefined;
+  if (trimmed === null || /\s/.test(trimmed) || externalLink(trimmed) === null) return undefined;
   return trimmed;
 }
 
@@ -213,18 +213,24 @@ function parseNode(
     }
     case "row": {
       if (nesting.inRow || !Array.isArray(obj.items)) return null;
+      const imagesBefore = budget.images;
       const next: Nesting = { ...nesting, inRow: true };
       const items: ViewCardNode[] = [];
       for (const entry of obj.items.slice(0, MAX_ROW_ITEMS)) {
         const parsed = parseNode(entry, depth + 1, next, budget);
         if (parsed !== null) items.push(parsed);
       }
-      return items.length >= 2 ? { kind: "row", items } : null;
+      if (items.length < 2) {
+        budget.images = imagesBefore;
+        return null;
+      }
+      return { kind: "row", items };
     }
     case "tabs": {
       if (nesting.inRow || nesting.inTabs || nesting.inFold || !Array.isArray(obj.items)) {
         return null;
       }
+      const imagesBefore = budget.images;
       const next: Nesting = { ...nesting, inTabs: true };
       const items: ViewCardTab[] = [];
       for (const rawTab of obj.items.slice(0, MAX_TABS)) {
@@ -232,26 +238,36 @@ function parseNode(
         if (!tabObj || !Array.isArray(tabObj.body)) continue;
         const label = readSingleLine(tabObj.label);
         if (label === null) continue;
+        const tabImagesBefore = budget.images;
         const body: ViewCardNode[] = [];
         for (const child of tabObj.body) {
           const parsed = parseNode(child, depth + 1, next, budget);
           if (parsed !== null) body.push(parsed);
         }
         if (body.length > 0) items.push({ label, body });
+        else budget.images = tabImagesBefore;
       }
-      return items.length >= 2 ? { kind: "tabs", items } : null;
+      if (items.length < 2) {
+        budget.images = imagesBefore;
+        return null;
+      }
+      return { kind: "tabs", items };
     }
     case "fold": {
       if (nesting.inFold || !Array.isArray(obj.body)) return null;
       const title = readSingleLine(obj.title);
       if (title === null) return null;
+      const imagesBefore = budget.images;
       const next: Nesting = { ...nesting, inFold: true };
       const body: ViewCardNode[] = [];
       for (const child of obj.body) {
         const parsed = parseNode(child, depth + 1, next, budget);
         if (parsed !== null) body.push(parsed);
       }
-      if (body.length === 0) return null;
+      if (body.length === 0) {
+        budget.images = imagesBefore;
+        return null;
+      }
       return {
         kind: "fold",
         title,

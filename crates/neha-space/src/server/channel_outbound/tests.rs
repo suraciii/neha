@@ -2754,7 +2754,7 @@ fn view_card_link_actions_travel_as_text_instead_of_an_interactive_hint() {
 
     let composed = compose_finished_reply_text_for(
         None,
-        &[link_only],
+        &[link_only.clone(), link_only],
         &[],
         Some("https://neha.example"),
         ChannelLocale::En,
@@ -2762,6 +2762,7 @@ fn view_card_link_actions_travel_as_text_instead_of_an_interactive_hint() {
     assert_eq!(
         composed,
         "Today's Hacker News\n- Story: Rust 2.0 — https://example.com/story\n\n\
+         Today's Hacker News\n- Story: Rust 2.0 — https://example.com/story\n\n\
          Open home: https://news.ycombinator.com"
     );
     assert!(

@@ -200,9 +200,9 @@ After any of these, the run continues and the Bot says what expired. A Deny reje
 
 A Bot can ask a Question while it works. The Bot sends a Message with a Question Card that shows the question, any supporting text, and optional choices. A Question can offer one choice, several choices, or a short form of 2 to 4 fields.
 
-In a Chat, a single-choice Question with nothing chosen yet answers on the option you select: the Card posts that choice at once, with no **Send** in between. In a Group or a Board, selecting an option previews your choice and **Send** posts it. Once an option is chosen, the answer field is open, or that field holds words, **Send** is back in the Chat Card too, so a typed answer is never posted unseen.
+In a Chat, a single-choice Question with nothing chosen yet answers on the option you select: each choice shows a right arrow and posts at once, with no **Send** in between. To combine a choice with a note or write your own answer inside the Card, choose **Add a note** first (or press a letter key to preview a choice), then pick an option and choose **Send**.
 
-Select an option again to clear it, or choose another. Choose **Add a note** to include more detail, or **Write answer** to reply in your own words without selecting an option. If the Bot offers no choices, the text field is already open.
+In a Group or a Board, selecting an option previews your choice and **Send** posts it. Select an option again to clear it, or choose another; choose **Add a note** to include more detail, or **Write answer** to reply in your own words without selecting an option. If the Bot offers no choices, the text field is already open.
 
 When a Question accepts several choices, its options are checkboxes: check any you want, and add a note or your own words if you like. **Send** becomes available once at least one choice or some text is filled in; the sent answer keeps a readable summary of what you chose and wrote.
 

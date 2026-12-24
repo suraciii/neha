@@ -991,6 +991,11 @@ async fn a_bot_uploads_a_file_with_file_put_and_sends_no_message() {
             "unknown option",
         ),
         (
+            vec!["file", "put", "--json", "--json", path.as_str()],
+            "more than once",
+        ),
+        (vec!["file", "put", "-"], "cannot read"),
+        (
             vec!["file", "put", missing.to_string_lossy().as_ref()],
             "cannot read",
         ),
