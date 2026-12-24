@@ -1231,6 +1231,7 @@ async fn a_lost_channel_cancels_the_running_action() {
     let hello = DeviceFrame::Hello {
         app_control_driver: Default::default(),
         version: CHANNEL_VERSION,
+        min_version: None,
         computer: config.computer.clone(),
         workspace: config.workspace.to_string_lossy().into_owned(),
         // A Local Computer runs natively as the machine's own user, so it
@@ -1263,6 +1264,7 @@ async fn a_lost_channel_cancels_the_running_action() {
         build_id: None,
         target_triple: None,
         update_capability: None,
+        capabilities: Vec::new(),
     };
     socket
         .send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
@@ -1415,6 +1417,7 @@ async fn connect_daemon(address: std::net::SocketAddr, workspace: &Path) -> Test
     let hello = DeviceFrame::Hello {
         app_control_driver: Default::default(),
         version: CHANNEL_VERSION,
+        min_version: None,
         computer: "01890a5d-ac96-774b-bcce-b302099a8057".to_owned(),
         workspace: workspace.to_string_lossy().into_owned(),
         sandbox: true,
@@ -1441,6 +1444,7 @@ async fn connect_daemon(address: std::net::SocketAddr, workspace: &Path) -> Test
         build_id: None,
         target_triple: None,
         update_capability: None,
+        capabilities: Vec::new(),
     };
     socket
         .send(Message::Text(serde_json::to_string(&hello).unwrap().into()))

@@ -63,7 +63,10 @@ pub(crate) fn valid_office_python(path: &str) -> bool {
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use neha::computer::REMOTE_UPDATE_CHANNEL_VERSION;
+use neha::computer::{
+    CODING_CONVERSATION_CAPABILITY, COMPUTER_MCP_CAPABILITY, ChannelCapabilities,
+    REMOTE_UPDATE_CAPABILITY, REMOTE_UPDATE_CHANNEL_VERSION, classify_computer_build,
+};
 use neha::id::Id;
 use neha::record::ScreenGeometry;
 use neha_computer::channel::{
@@ -396,6 +399,11 @@ pub(crate) struct HelloMetadata {
     pub target_triple: Option<String>,
     /// How the Computer says it can receive an update.
     pub update_capability: Option<ComputerUpdateCapability>,
+    /// The newest channel version the Computer declared in its Hello, when it
+    /// negotiated down for this Space.
+    pub reported_channel_version: Option<u32>,
+    /// Optional capability names the Computer declared in its Hello.
+    pub capabilities: Vec<String>,
 }
 
 /// The update state one Local Computer's channel implies for its owner.
@@ -624,15 +632,23 @@ fn update_capability(
 }
 
 /// Computes the update state of an online working link from its greeting.
-fn full_update_info(metadata: &HelloMetadata, version: u32) -> ComputerUpdateInfo {
-    let space_build = neha::build_info::build_id();
-    let needs_update = version < CHANNEL_VERSION
-        || neha_computer::build_differs_from_target(
-            metadata.app_version.as_deref(),
-            metadata.build_id.as_deref(),
-            neha::build_info::APP_VERSION,
-            space_build,
-        );
+fn full_update_info(
+    metadata: &HelloMetadata,
+    version: u32,
+    capabilities: &ChannelCapabilities,
+) -> ComputerUpdateInfo {
+    let missing_capabilities = capabilities.missing_features();
+    let reported_channel = metadata.reported_channel_version.unwrap_or(version);
+    let relation = classify_computer_build(
+        reported_channel,
+        metadata.app_version.as_deref(),
+        metadata.build_id.as_deref(),
+        CHANNEL_VERSION,
+        neha::build_info::APP_VERSION,
+        neha::build_info::build_id(),
+        !missing_capabilities.is_empty(),
+    );
+    let needs_update = relation.needs_update();
     let (target_version, target_build_id) = space_target();
     ComputerUpdateInfo {
         status: if needs_update {
@@ -646,7 +662,7 @@ fn full_update_info(metadata: &HelloMetadata, version: u32) -> ComputerUpdateInf
             version,
             metadata.update_capability.clone(),
         )),
-        missing_capabilities: neha_computer::missing_features_for_version(version),
+        missing_capabilities,
         progress: None,
     }
 }
@@ -676,6 +692,8 @@ fn rejection_update_info(rejection: &ComputerRejection) -> ComputerUpdateInfo {
                 build_id: rejection.build_id.clone(),
                 target_triple: None,
                 update_capability: rejection.update_capability.clone(),
+                reported_channel_version: Some(rejection.channel_version),
+                capabilities: Vec::new(),
             },
             rejection.channel_version,
         ),
@@ -760,6 +778,8 @@ pub struct ComputerLink {
     next_id: Arc<AtomicU64>,
     /// The version metadata this Computer's Hello declared.
     metadata: HelloMetadata,
+    /// Recognized optional capabilities negotiated for this channel.
+    capabilities: ChannelCapabilities,
 }
 
 /// The screen capabilities this machine declared in its current greeting.
@@ -860,6 +880,7 @@ impl ComputerLink {
         screen.restrict_control(screen.requires_macos_permissions());
         let (closer, _) = watch::channel(false);
         let (writer_stopped, _) = watch::channel(false);
+        let capabilities = ChannelCapabilities::from_negotiated(version, &metadata.capabilities);
 
         Self {
             computer,
@@ -884,6 +905,7 @@ impl ComputerLink {
             mcp_epoch: AtomicU64::new(0),
             next_id,
             metadata,
+            capabilities,
         }
     }
 
@@ -1286,6 +1308,18 @@ impl ComputerLink {
     #[must_use]
     pub fn channel_version(&self) -> u32 {
         self.version
+    }
+
+    /// Returns whether this channel supports one named capability.
+    #[must_use]
+    pub fn has_capability(&self, capability: &str) -> bool {
+        self.capabilities.supports(capability)
+    }
+
+    /// Returns the recognized optional capabilities negotiated for this channel.
+    #[must_use]
+    pub fn capabilities(&self) -> &ChannelCapabilities {
+        &self.capabilities
     }
 
     /// Returns the path language this Computer declared in its Hello.
@@ -2557,9 +2591,9 @@ impl ComputerLinks {
     ) -> bool {
         computer.kind != "ssh"
             && computer.owner == acting
-            && self.link(computer.id).is_some_and(|link| {
-                link.channel_version() >= neha_computer::COMPUTER_MCP_CHANNEL_VERSION
-            })
+            && self
+                .link(computer.id)
+                .is_some_and(|link| link.has_capability(COMPUTER_MCP_CAPABILITY))
     }
 
     /// The Computer-local MCP servers this Computer's current greeting
@@ -2671,11 +2705,18 @@ impl ComputerLinks {
         self.link(computer).map(|link| link.channel_version())
     }
 
+    /// Returns whether a live Computer's channel supports one capability.
+    #[must_use]
+    pub fn has_capability(&self, computer: Id, capability: &str) -> bool {
+        self.link(computer)
+            .is_some_and(|link| link.has_capability(capability))
+    }
+
     /// Reads one background session's coding conversation from its Computer.
     ///
-    /// A Computer that predates the conversation channel version answers
-    /// `Ok(None)` without being sent a view it cannot render; a disconnected
-    /// Computer cannot read its output and answers `Err`.
+    /// A Computer that lacks the conversation capability answers `Ok(None)`
+    /// without being sent a view it cannot render; a disconnected Computer
+    /// cannot read its output and answers `Err`.
     pub async fn conversation(
         &self,
         computer: Id,
@@ -2688,7 +2729,7 @@ impl ComputerLinks {
                 "this Computer is disconnected; it cannot read its output right now".to_owned(),
             );
         };
-        if link.channel_version() < neha::computer::CODING_CONVERSATION_CHANNEL_VERSION {
+        if !link.has_capability(CODING_CONVERSATION_CAPABILITY) {
             return Ok(None);
         }
         let id = self.next_id();
@@ -2878,7 +2919,11 @@ impl ComputerLinks {
     #[must_use]
     pub fn update_info(&self, computer: Id) -> Option<ComputerUpdateInfo> {
         let channel = if let Some(link) = self.link(computer) {
-            Some(full_update_info(&link.metadata, link.channel_version()))
+            Some(full_update_info(
+                &link.metadata,
+                link.channel_version(),
+                link.capabilities(),
+            ))
         } else if let Some(link) = self.maintenance_link(computer) {
             Some(update_required_info(&link.metadata, link.channel_version()))
         } else {
@@ -2978,33 +3023,36 @@ impl ComputerLinks {
             ),
             _ => return Err(UpdateDispatchRefusal::NotAnUpdate),
         };
-        // The version is checked before anything leaves: a daemon that could
-        // not decode the frame must never receive it.
-        let (version, send, desktop_app): (u32, Box<dyn FnOnce(HostFrame) -> bool + Send>, bool) =
-            if let Some(link) = self.link(computer) {
-                let desktop_app = matches!(
-                    link.metadata.update_capability,
-                    Some(ComputerUpdateCapability::DesktopApp)
-                );
-                (
-                    link.channel_version(),
-                    Box::new(move |frame| link.notify_reliably(frame)),
-                    desktop_app,
-                )
-            } else if let Some(link) = self.maintenance_link(computer) {
-                let desktop_app = matches!(
-                    link.metadata.update_capability,
-                    Some(ComputerUpdateCapability::DesktopApp)
-                );
-                (
-                    link.channel_version(),
-                    Box::new(move |frame| link.notify(frame)),
-                    desktop_app,
-                )
-            } else {
-                return Err(UpdateDispatchRefusal::Offline);
-            };
-        if version < REMOTE_UPDATE_CHANNEL_VERSION {
+        // The capability is checked before anything leaves: a daemon that
+        // could not decode the frame must never receive it.
+        let (supports_update, send, desktop_app): (
+            bool,
+            Box<dyn FnOnce(HostFrame) -> bool + Send>,
+            bool,
+        ) = if let Some(link) = self.link(computer) {
+            let desktop_app = matches!(
+                link.metadata.update_capability,
+                Some(ComputerUpdateCapability::DesktopApp)
+            );
+            (
+                link.has_capability(REMOTE_UPDATE_CAPABILITY),
+                Box::new(move |frame| link.notify_reliably(frame)),
+                desktop_app,
+            )
+        } else if let Some(link) = self.maintenance_link(computer) {
+            let desktop_app = matches!(
+                link.metadata.update_capability,
+                Some(ComputerUpdateCapability::DesktopApp)
+            );
+            (
+                link.channel_version() >= REMOTE_UPDATE_CHANNEL_VERSION,
+                Box::new(move |frame| link.notify(frame)),
+                desktop_app,
+            )
+        } else {
+            return Err(UpdateDispatchRefusal::Offline);
+        };
+        if !supports_update {
             return Err(UpdateDispatchRefusal::DaemonTooOld);
         }
         // Reserve the request before sending. The lock is the per-Computer CAS
@@ -3337,7 +3385,7 @@ impl ComputerLinks {
             .remove(&computer);
         self.reconcile_update_on_connect(
             computer,
-            &full_update_info(&link.metadata, link.channel_version()),
+            &full_update_info(&link.metadata, link.channel_version(), link.capabilities()),
         );
         self.notify_channel_change(computer);
         link
@@ -4749,6 +4797,8 @@ mod tests {
             build_id: build_id.map(str::to_owned),
             target_triple: None,
             update_capability,
+            reported_channel_version: None,
+            capabilities: Vec::new(),
         }
     }
 
@@ -4837,6 +4887,33 @@ mod tests {
             Some(neha::build_info::APP_VERSION)
         );
         assert_eq!(info.capability, Some(legacy_manual()));
+
+        // A newer Computer that negotiated into the Space's window reports
+        // `UpToDate` rather than prompting a downgrade.
+        let newer = Id::new();
+        let (newer_link, _outgoing) = connect_full(
+            &links,
+            newer,
+            CHANNEL_VERSION,
+            HelloMetadata {
+                app_version: Some("2099.1.1".to_owned()),
+                build_id: Some("newer-build".to_owned()),
+                target_triple: None,
+                update_capability: Some(ComputerUpdateCapability::OneClick),
+                reported_channel_version: Some(CHANNEL_VERSION + 1),
+                capabilities: vec![
+                    neha::computer::CODING_CONVERSATION_CAPABILITY.to_owned(),
+                    "future_capability".to_owned(),
+                ],
+            },
+        );
+        assert!(newer_link.has_capability(neha::computer::CODING_CONVERSATION_CAPABILITY));
+        assert!(!newer_link.has_capability("future_capability"));
+        let info = links.update_info(newer).expect("online");
+        assert_eq!(info.status, ComputerUpdateStatus::UpToDate);
+        assert_eq!(info.target_version, None);
+        assert_eq!(info.target_build_id, None);
+        assert!(info.missing_capabilities.is_empty());
     }
 
     #[test]

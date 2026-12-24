@@ -21,11 +21,13 @@ use neha::folder::PathStyle;
 use neha::record::ScreenGeometry;
 
 pub use neha::computer::{
-    AccessFrame, AppControlDriver, CHANNEL_VERSION, CODING_CONVERSATION_CHANNEL_VERSION,
-    ComputerMcpServerConfig, MAINTENANCE_PROTOCOL_MIN_VERSION, MIN_CHANNEL_VERSION,
+    APPEND_FILE_CAPABILITY, AccessFrame, AppControlDriver, CHANNEL_VERSION,
+    CODING_CONVERSATION_CAPABILITY, CODING_CONVERSATION_CHANNEL_VERSION, COMPUTER_MCP_CAPABILITY,
+    ChannelCapabilities, ComputerMcpServerConfig, DOCUMENT_ENGINE_CAPABILITY,
+    MAINTENANCE_PROTOCOL_MIN_VERSION, MIN_CHANNEL_VERSION, MIN_SPACE_CHANNEL_VERSION,
     McpContentBlock, McpServerInfo, McpServerState, McpToolInfo, McpToolResult, ProcessReadView,
-    ProcessSignal, ReadIsolationReport, SyncedProcessSession, UpdateStage, WatchReason,
-    WirePicture,
+    ProcessSignal, REMOTE_UPDATE_CAPABILITY, ReadIsolationReport, SyncedProcessSession,
+    UpdateStage, WORKSPACE_MANAGEMENT_CAPABILITY, WatchReason, WirePicture,
 };
 
 /// Whether a cursor is at its default zero, so a frame omits it.
@@ -148,12 +150,19 @@ pub enum HostFrame {
         /// The Space's build identifier, when the build carries one.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         space_build_id: Option<String>,
-        /// The channel version this Space speaks.
+        /// The newest channel version this Space speaks.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         space_channel_version: Option<u32>,
         /// The oldest channel version this Space accepts on a working channel.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         min_channel_version: Option<u32>,
+        /// The channel version negotiated for this connection; absent from an
+        /// older Space that only accepted a single version.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        negotiated_channel_version: Option<u32>,
+        /// Optional channel capabilities this Space understands.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        capabilities: Vec<String>,
     },
     /// Refuses a Computer's channel version with structured details.
     ///
@@ -935,8 +944,12 @@ pub enum PlatformOs {
 pub enum DeviceFrame {
     /// Opens the channel and names this Computer and its workspace.
     Hello {
-        /// The protocol version this Computer speaks.
+        /// The newest channel version this Computer speaks.
         version: u32,
+        /// The oldest channel version this Local Computer can fall back to for
+        /// an older Space; absent means only `version`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        min_version: Option<u32>,
         /// The Computer this connection serves.
         computer: String,
         /// The machine's workspace directory.
@@ -1088,6 +1101,12 @@ pub enum DeviceFrame {
         /// Supervisor owns its lifecycle.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         update_capability: Option<neha::computer::ComputerUpdateCapability>,
+        /// Optional channel capabilities this Computer supports.
+        ///
+        /// Absent from an older daemon; the Space then derives legacy
+        /// capabilities from the negotiated channel version alone.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        capabilities: Vec<String>,
     },
     /// Replaces this channel's permission observations after a query.
     Permissions {
@@ -1897,6 +1916,8 @@ mod tests {
                     space_build_id: None,
                     space_channel_version: None,
                     min_channel_version: None,
+                    negotiated_channel_version: None,
+                    capabilities: Vec::new(),
                 },
                 json!({"type": "welcome"}),
             ),
@@ -2769,6 +2790,7 @@ mod tests {
             (
                 DeviceFrame::Hello {
                     version: 4,
+                    min_version: None,
                     computer: "computer-1".to_owned(),
                     workspace: "/home/me/.neha/workspace".to_owned(),
                     sandbox: true,
@@ -2796,6 +2818,7 @@ mod tests {
                     build_id: None,
                     target_triple: None,
                     update_capability: None,
+                    capabilities: Vec::new(),
                 },
                 json!({
                     "type": "hello",
@@ -3229,6 +3252,7 @@ mod tests {
     fn a_greeting_declares_text_input_horizontal_wheel_and_its_platform() {
         let hello = DeviceFrame::Hello {
             version: CHANNEL_VERSION,
+            min_version: None,
             computer: "computer-1".to_owned(),
             workspace: "/home/me/.neha/workspace".to_owned(),
             sandbox: true,
@@ -3256,6 +3280,7 @@ mod tests {
             build_id: None,
             target_triple: None,
             update_capability: None,
+            capabilities: Vec::new(),
         };
         let json = serde_json::to_value(&hello).unwrap();
         assert_eq!(json["supports_text_input"], true);
@@ -3795,6 +3820,7 @@ mod working_dir_fallback_tests {
     fn a_greeting_reports_configured_mcp_servers_without_credentials() {
         let hello = DeviceFrame::Hello {
             version: CHANNEL_VERSION,
+            min_version: None,
             computer: "computer-1".to_owned(),
             workspace: "/home/me/.neha/workspace".to_owned(),
             sandbox: false,
@@ -3826,6 +3852,7 @@ mod working_dir_fallback_tests {
             build_id: None,
             target_triple: None,
             update_capability: None,
+            capabilities: Vec::new(),
         };
         let text = serde_json::to_string(&hello).unwrap();
         assert!(text.contains("\"mcp_servers\""), "{text}");
@@ -3853,6 +3880,7 @@ mod working_dir_fallback_tests {
         let python = r"C:\Users\Ada\.neha\runtime\office\Scripts\python.exe".to_owned();
         let hello = DeviceFrame::Hello {
             version: CHANNEL_VERSION,
+            min_version: None,
             computer: "computer-1".to_owned(),
             workspace: "/home/me/.neha/workspace".to_owned(),
             sandbox: false,
@@ -3880,6 +3908,7 @@ mod working_dir_fallback_tests {
             build_id: None,
             target_triple: None,
             update_capability: None,
+            capabilities: Vec::new(),
         };
         let json = serde_json::to_value(&hello).unwrap();
         assert_eq!(
@@ -3926,6 +3955,8 @@ mod working_dir_fallback_tests {
             space_build_id: None,
             space_channel_version: None,
             min_channel_version: None,
+            negotiated_channel_version: None,
+            capabilities: Vec::new(),
         };
         assert_eq!(
             serde_json::to_string(&legacy).expect("a legacy welcome serializes"),
@@ -3943,6 +3974,8 @@ mod working_dir_fallback_tests {
             space_build_id: Some("abc123".to_owned()),
             space_channel_version: Some(28),
             min_channel_version: Some(27),
+            negotiated_channel_version: None,
+            capabilities: Vec::new(),
         };
         let expected = json!({
             "type": "welcome",
@@ -3966,6 +3999,8 @@ mod working_dir_fallback_tests {
                     space_build_id: Some("abc123".to_owned()),
                     space_channel_version: Some(29),
                     min_channel_version: Some(28),
+                    negotiated_channel_version: None,
+                    capabilities: Vec::new(),
                 },
                 json!({
                     "type": "welcome",
@@ -4038,6 +4073,8 @@ mod working_dir_fallback_tests {
                 space_build_id: Some("def456".to_owned()),
                 space_channel_version: Some(31),
                 min_channel_version: Some(28),
+                negotiated_channel_version: None,
+                capabilities: Vec::new(),
             }
         );
     }
@@ -4121,6 +4158,8 @@ mod working_dir_fallback_tests {
                 space_build_id: None,
                 space_channel_version: None,
                 min_channel_version: None,
+                negotiated_channel_version: None,
+                capabilities: Vec::new(),
             }
         );
         assert_eq!(
@@ -4154,6 +4193,8 @@ mod working_dir_fallback_tests {
                 space_build_id: Some("abc123".to_owned()),
                 space_channel_version: Some(28),
                 min_channel_version: Some(27),
+                negotiated_channel_version: None,
+                capabilities: Vec::new(),
             }
         );
         assert_eq!(
@@ -4301,6 +4342,63 @@ mod working_dir_fallback_tests {
                 json!({"type": "update_progress", "request_id": "u"})
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn hello_and_welcome_round_trip_negotiation_range_and_capabilities() {
+        let hello = json!({
+            "type": "hello",
+            "version": CHANNEL_VERSION + 1,
+            "min_version": super::MIN_SPACE_CHANNEL_VERSION,
+            "computer": "computer-1",
+            "workspace": "/home/me/.neha/workspace",
+            "sandbox": false,
+            "capabilities": [
+                super::REMOTE_UPDATE_CAPABILITY,
+                "future_capability",
+            ],
+        });
+        let decoded: DeviceFrame = serde_json::from_value(hello).unwrap();
+        let DeviceFrame::Hello {
+            version,
+            min_version,
+            capabilities,
+            ..
+        } = &decoded
+        else {
+            panic!("expected Hello");
+        };
+        assert_eq!(*version, CHANNEL_VERSION + 1);
+        assert_eq!(*min_version, Some(super::MIN_SPACE_CHANNEL_VERSION));
+        assert_eq!(
+            capabilities,
+            &vec![
+                super::REMOTE_UPDATE_CAPABILITY.to_owned(),
+                "future_capability".to_owned(),
+            ]
+        );
+        let reencoded = serde_json::to_value(&decoded).unwrap();
+        assert_eq!(reencoded["min_version"], super::MIN_SPACE_CHANNEL_VERSION);
+        assert_eq!(
+            reencoded["capabilities"],
+            json!([super::REMOTE_UPDATE_CAPABILITY, "future_capability"])
+        );
+
+        let welcome = HostFrame::Welcome {
+            mode: Some(ChannelMode::Full),
+            space_version: Some("2026.12.1".to_owned()),
+            space_build_id: None,
+            space_channel_version: Some(CHANNEL_VERSION),
+            min_channel_version: Some(super::MIN_CHANNEL_VERSION),
+            negotiated_channel_version: Some(CHANNEL_VERSION),
+            capabilities: super::ChannelCapabilities::space_advertised(),
+        };
+        let encoded = serde_json::to_value(&welcome).unwrap();
+        assert_eq!(encoded["negotiated_channel_version"], CHANNEL_VERSION);
+        assert_eq!(
+            serde_json::from_value::<HostFrame>(encoded).unwrap(),
+            welcome
         );
     }
 }

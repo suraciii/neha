@@ -15,8 +15,9 @@ use crate::local::mcp::McpHost;
 use crate::resident::{Runtimes, bot_runtime, deliver_file, open_delivery, read_for_run};
 use crate::screen_backend::LocalApps;
 use crate::{
-    ActionStatus, CHANNEL_VERSION, ComputerRuntime as _, DesktopSettings, Desktops, DeviceFrame,
-    HostFrame, LocalRuntime, MAX_CHANNEL_FRAME_BYTES, ToolOutput,
+    ActionStatus, CHANNEL_VERSION, ChannelCapabilities, ComputerRuntime as _, DesktopSettings,
+    Desktops, DeviceFrame, HostFrame, LocalRuntime, MAX_CHANNEL_FRAME_BYTES,
+    MIN_SPACE_CHANNEL_VERSION, REMOTE_UPDATE_CAPABILITY, ToolOutput,
 };
 use anyhow::{Context as _, Result, bail};
 use base64::Engine as _;
@@ -222,6 +223,12 @@ pub(super) struct Welcome {
     pub space_version: Option<String>,
     /// The Space's build identifier, when the greeting carried one.
     pub space_build_id: Option<String>,
+    /// The newest channel version the Space speaks, when the greeting carried one.
+    pub space_channel_version: Option<u32>,
+    /// The channel version negotiated for this connection.
+    pub negotiated_channel_version: u32,
+    /// Recognized optional capabilities this Space understands.
+    pub space_capabilities: ChannelCapabilities,
 }
 
 /// A Space refused this Computer's channel version.
@@ -231,6 +238,12 @@ pub struct VersionRejected {
     pub reason: &'static str,
     /// The readable detail for diagnostics.
     pub detail: String,
+    /// The Space's application version, when `HelloRejected` carried one.
+    pub space_version: Option<String>,
+    /// The Space's newest channel version, when `HelloRejected` carried one.
+    pub space_channel_version: Option<u32>,
+    /// The Space's oldest working channel version, when `HelloRejected` carried one.
+    pub min_channel_version: Option<u32>,
 }
 
 impl std::fmt::Display for VersionRejected {
@@ -801,9 +814,12 @@ impl UpdateHandshake {
     /// Reports the record's outcome on the channel that just acknowledged
     /// this daemon's greeting, then clears it.
     ///
-    /// A frame that cannot be written leaves the record in place, so the next
-    /// connection reports it instead.
-    pub(super) async fn settle(&self, socket: &mut Socket) -> Result<()> {
+    /// When `report_progress` is false (the Space does not understand remote
+    /// update frames), the daemon skips sending `UpdateProgress` while still
+    /// clearing a succeeded or rolled-back record so the rollback timer never
+    /// fires on a healthy connection. A frame that cannot be written leaves
+    /// the record in place, so the next connection reports it instead.
+    pub(super) async fn settle(&self, socket: &mut Socket, report_progress: bool) -> Result<()> {
         let due = self
             .pending
             .lock()
@@ -816,16 +832,18 @@ impl UpdateHandshake {
             Some(failure) => (neha::computer::UpdateStage::Failed, Some(failure.clone())),
             None => (due.pending.outcome(), None),
         };
-        send(
-            socket,
-            &DeviceFrame::UpdateProgress {
-                request_id: due.pending.request_id.clone(),
-                stage,
-                progress_pct: None,
-                message: message.clone(),
-            },
-        )
-        .await?;
+        if report_progress {
+            send(
+                socket,
+                &DeviceFrame::UpdateProgress {
+                    request_id: due.pending.request_id.clone(),
+                    stage,
+                    progress_pct: None,
+                    message: message.clone(),
+                },
+            )
+            .await?;
+        }
         tracing::info!(
             target: "neha::computer",
             event = "computer.update.finished",
@@ -834,6 +852,7 @@ impl UpdateHandshake {
             from_version = %due.pending.from_version,
             to_version = %due.pending.to_version,
             outcome = ?stage,
+            reported = report_progress,
             error_message = message.as_deref().unwrap_or(""),
             "the update of this Computer is settled"
         );
@@ -884,39 +903,44 @@ pub(super) async fn connect_and_serve(
     } else {
         socket_url(&config.space_url)?
     };
-    let mut request = socket_url
-        .into_client_request()
-        .context("the Space URL is not usable")?;
-    // A worker reaches the Space on its private network but must present the
-    // public browser authority the Space's Host guard expects.
-    if worker
-        && let Ok(host) = std::env::var("NEHA_WORKER_HOST")
-        && !host.trim().is_empty()
-    {
-        let value = host
-            .trim()
-            .parse()
-            .context("NEHA_WORKER_HOST is not a valid Host header")?;
-        request
-            .headers_mut()
-            .insert(tokio_tungstenite::tungstenite::http::header::HOST, value);
-    }
-    request.headers_mut().insert(
-        "authorization",
-        format!("Bearer {}", config.token)
-            .parse()
-            .context("the saved token is not usable")?,
-    );
-    // The bridge gate is a capability for the local bridge origin only; a
-    // request to any other origin never carries it.
-    if let Some(cookie) = config.bridge_cookie_for_url(&request.uri().to_string()) {
-        request.headers_mut().insert(
-            tokio_tungstenite::tungstenite::http::header::COOKIE,
-            cookie
+    let build_request = || -> Result<tokio_tungstenite::tungstenite::http::Request<()>> {
+        let mut request = socket_url
+            .as_str()
+            .into_client_request()
+            .context("the Space URL is not usable")?;
+        // A worker reaches the Space on its private network but must present the
+        // public browser authority the Space's Host guard expects.
+        if worker
+            && let Ok(host) = std::env::var("NEHA_WORKER_HOST")
+            && !host.trim().is_empty()
+        {
+            let value = host
+                .trim()
                 .parse()
-                .context("the saved bridge cookie is not usable")?,
+                .context("NEHA_WORKER_HOST is not a valid Host header")?;
+            request
+                .headers_mut()
+                .insert(tokio_tungstenite::tungstenite::http::header::HOST, value);
+        }
+        request.headers_mut().insert(
+            "authorization",
+            format!("Bearer {}", config.token)
+                .parse()
+                .context("the saved token is not usable")?,
         );
-    }
+        // The bridge gate is a capability for the local bridge origin only; a
+        // request to any other origin never carries it.
+        if let Some(cookie) = config.bridge_cookie_for_url(&request.uri().to_string()) {
+            request.headers_mut().insert(
+                tokio_tungstenite::tungstenite::http::header::COOKIE,
+                cookie
+                    .parse()
+                    .context("the saved bridge cookie is not usable")?,
+            );
+        }
+        Ok(request)
+    };
+    let initial_request = build_request()?;
     // A frame carries one File's bytes as base64, so both ends accept a frame
     // wider than the 16 MiB WebSocket default.
     let frame_limit = WebSocketConfig::default()
@@ -939,7 +963,7 @@ pub(super) async fn connect_and_serve(
         local_screen_available().await
     };
     let connecting = async move {
-        connect_websocket(request, Some(frame_limit), true)
+        connect_websocket(initial_request, Some(frame_limit), true)
             .await
             .context(SPACE_UNREACHABLE)
     };
@@ -979,8 +1003,19 @@ pub(super) async fn connect_and_serve(
         crate::local::office_runtime::managed_office_python()
             .map(|path| path.to_string_lossy().into_owned())
     };
-    let hello_frame = DeviceFrame::Hello {
-        version: CHANNEL_VERSION,
+    let update_capability = if worker {
+        None
+    } else {
+        let trust_space_builds = super::update_engine::TrustPolicy::from_env()
+            .with_trust_space_builds(config.trust_space_builds)
+            .trust_space_builds;
+        Some(super::update::detect_update_capability_with_trust(
+            trust_space_builds,
+        ))
+    };
+    let build_hello = |version: u32| DeviceFrame::Hello {
+        version,
+        min_version: (!worker).then_some(MIN_SPACE_CHANNEL_VERSION),
         computer: config.computer.clone(),
         workspace: hello_workspace.to_string_lossy().into_owned(),
         // A worker's container is its fence. A Local Computer executes
@@ -1008,7 +1043,7 @@ pub(super) async fn connect_and_serve(
         supports_app_scroll_target: true,
         os: platform_os(),
         read_isolation: None,
-        permissions,
+        permissions: permissions.clone(),
         path_style: Some(workspace_path_style(&hello_workspace)),
         // A worker reaches the Space on a private deployment address and
         // keeps the deployment variable for its Bot environment; a Local
@@ -1017,23 +1052,16 @@ pub(super) async fn connect_and_serve(
         connection: Some(connection.clone()),
         mcp_servers: mcp.servers(),
         mcp_error: mcp.config_error(),
-        office_python,
+        office_python: office_python.clone(),
         app_version: Some(neha::build_info::APP_VERSION.to_owned()),
         build_id: neha::build_info::build_id().map(str::to_owned),
         target_triple: Some(env!("NEHA_TARGET_TRIPLE").to_owned()),
         // A Hosted Worker is replaced by its Supervisor, never by an update
         // instruction from the Space.
-        update_capability: if worker {
-            None
-        } else {
-            let trust_space_builds = super::update_engine::TrustPolicy::from_env()
-                .with_trust_space_builds(config.trust_space_builds)
-                .trust_space_builds;
-            Some(super::update::detect_update_capability_with_trust(
-                trust_space_builds,
-            ))
-        },
+        update_capability: update_capability.clone(),
+        capabilities: ChannelCapabilities::advertised(),
     };
+    let hello_frame = build_hello(CHANNEL_VERSION);
     let hello = send(&mut socket, &hello_frame);
     if channel_step(&mut stopped, hello).await?.is_none() {
         return Ok(());
@@ -1041,15 +1069,85 @@ pub(super) async fn connect_and_serve(
     // The greeting is not a connection until the Space says it accepted it:
     // an old Space, a proxy answering for it, or a Space that registered a
     // different Computer must not reset the retry pace.
-    let welcome = channel_step(&mut stopped, wait_for_welcome(&mut socket)).await?;
-    let Some(welcome) = welcome else {
-        return Ok(());
+    let welcome = match channel_step(&mut stopped, wait_for_welcome(&mut socket, CHANNEL_VERSION))
+        .await
+    {
+        Ok(Some(welcome)) => welcome,
+        Ok(None) => return Ok(()),
+        Err(error) => {
+            // An older Space (v28..v30) that does not read `min_version`
+            // refuses a newer Local Computer with `HelloRejected(SpaceOutdated)`
+            // naming its own channel window. When that window overlaps ours,
+            // fall back once to the Space's channel version without surfacing
+            // a transient `space_outdated` failure.
+            let fallback = (!worker)
+                .then(|| error.downcast_ref::<VersionRejected>())
+                .flatten()
+                .filter(|rejected| rejected.reason == "space_outdated")
+                .and_then(|rejected| {
+                    let space_channel = rejected.space_channel_version?;
+                    let space_min = rejected.min_channel_version?;
+                    ((MIN_SPACE_CHANNEL_VERSION..CHANNEL_VERSION).contains(&space_channel)
+                        && space_channel >= space_min)
+                        .then_some((space_channel, rejected.space_version.clone()))
+                });
+            let Some((negotiated_version, space_version)) = fallback else {
+                return Err(error);
+            };
+            tracing::info!(
+                target: "neha::computer",
+                event = "computer.channel.negotiated",
+                space_key = %config.space_key,
+                space_url = %config.space_url,
+                computer_id = %config.computer,
+                requested_version = CHANNEL_VERSION,
+                negotiated_version,
+                space_version = space_version.as_deref().unwrap_or(""),
+                "the Space runs an older compatible channel version; reconnecting at the negotiated version"
+            );
+            let retry_request = build_request()?;
+            let reconnecting = async move {
+                connect_websocket(retry_request, Some(frame_limit), true)
+                    .await
+                    .context(SPACE_UNREACHABLE)
+            };
+            let Some((retry_socket, _)) = channel_step(&mut stopped, reconnecting).await? else {
+                return Ok(());
+            };
+            socket = retry_socket;
+            let retry_hello = build_hello(negotiated_version);
+            if channel_step(&mut stopped, send(&mut socket, &retry_hello))
+                .await?
+                .is_none()
+            {
+                return Ok(());
+            }
+            let Some(welcome) = channel_step(
+                &mut stopped,
+                wait_for_welcome(&mut socket, negotiated_version),
+            )
+            .await?
+            else {
+                return Ok(());
+            };
+            welcome
+        }
     };
+    let space_channel_version = welcome
+        .space_channel_version
+        .or(Some(welcome.negotiated_channel_version));
     // An update this executable owes a report for is settled on the first
     // acknowledged greeting, before either loop takes the socket: the report
-    // must travel on a connection the Space already trusts, whichever mode
-    // the Space put this Computer in.
-    handshake.settle(&mut socket).await?;
+    // travels only when the Space understands remote update frames, while the
+    // rollback deadline is always cleared once the Space accepts the channel.
+    handshake
+        .settle(
+            &mut socket,
+            welcome
+                .space_capabilities
+                .supports(REMOTE_UPDATE_CAPABILITY),
+        )
+        .await?;
     if welcome.mode == WelcomeMode::UpdateOnly {
         // The Space made this Computer a maintenance-only peer: it cannot run
         // work until Neha is updated, but the Space can still keep it alive
@@ -1065,7 +1163,7 @@ pub(super) async fn connect_and_serve(
             reason = "version_mismatch",
             "this Computer's Neha is too old to work with this Space; update Neha on this computer. Staying connected on the maintenance channel"
         );
-        return serve_maintenance(socket, &mut stopped, config, work).await;
+        return serve_maintenance(socket, &mut stopped, config, work, space_channel_version).await;
     }
     acknowledged.store(true, Ordering::Relaxed);
     println!("Connected to {}.", config.display_space_url());
@@ -1074,12 +1172,16 @@ pub(super) async fn connect_and_serve(
             space_key = %config.space_key, space_url = %config.space_url,
             computer_id = %config.computer, "Local Computer connected");
         if let Some(space_version) = welcome.space_version.as_deref()
-            && neha::computer::build_differs_from_target(
+            && neha::computer::classify_computer_build(
+                CHANNEL_VERSION,
                 Some(neha::build_info::APP_VERSION),
                 neha::build_info::build_id(),
+                space_channel_version.unwrap_or(CHANNEL_VERSION),
                 space_version,
                 welcome.space_build_id.as_deref(),
+                false,
             )
+            .needs_update()
         {
             tracing::debug!(
                 target: "neha::computer::status",
@@ -1115,6 +1217,7 @@ pub(super) async fn connect_and_serve(
         workspace_history,
         workspace_store,
         work,
+        space_channel_version,
     })
     .await;
     if !worker {
@@ -1155,7 +1258,7 @@ async fn channel_step<T>(
 ///
 /// One deadline covers the whole greeting: a Space that only sends heartbeats
 /// cannot keep a daemon waiting forever.
-async fn wait_for_welcome(socket: &mut Socket) -> Result<Welcome> {
+async fn wait_for_welcome(socket: &mut Socket, attempted_version: u32) -> Result<Welcome> {
     let deadline = std::time::Instant::now() + HELLO_ACK_TIMEOUT;
     loop {
         let remaining = deadline.saturating_duration_since(std::time::Instant::now());
@@ -1173,8 +1276,17 @@ async fn wait_for_welcome(socket: &mut Socket) -> Result<Welcome> {
                     mode,
                     space_version,
                     space_build_id,
+                    space_channel_version,
+                    negotiated_channel_version,
+                    capabilities,
                     ..
                 }) => {
+                    let negotiated = negotiated_channel_version.unwrap_or_else(|| {
+                        space_channel_version
+                            .map_or(attempted_version, |space| attempted_version.min(space))
+                    });
+                    let space_capabilities =
+                        ChannelCapabilities::from_negotiated(negotiated, &capabilities);
                     return Ok(Welcome {
                         mode: match mode {
                             None | Some(crate::channel::ChannelMode::Full) => WelcomeMode::Full,
@@ -1184,6 +1296,9 @@ async fn wait_for_welcome(socket: &mut Socket) -> Result<Welcome> {
                         },
                         space_version,
                         space_build_id,
+                        space_channel_version,
+                        negotiated_channel_version: negotiated,
+                        space_capabilities,
                     });
                 }
                 Ok(HostFrame::HelloRejected {
@@ -1201,6 +1316,9 @@ async fn wait_for_welcome(socket: &mut Socket) -> Result<Welcome> {
                         detail: format!(
                             "the Space (version {space_version}, channel {space_channel_version}, minimum {min_channel_version}) refused this Computer's channel version ({reason})"
                         ),
+                        space_version: Some(space_version),
+                        space_channel_version: Some(space_channel_version),
+                        min_channel_version: Some(min_channel_version),
                     }
                     .into());
                 }
@@ -1222,6 +1340,9 @@ async fn wait_for_welcome(socket: &mut Socket) -> Result<Welcome> {
                     return Err(VersionRejected {
                         reason: rejection,
                         detail,
+                        space_version: None,
+                        space_channel_version: None,
+                        min_channel_version: None,
                     }
                     .into());
                 }
@@ -1245,6 +1366,7 @@ async fn serve_maintenance(
     stopped: &mut watch::Receiver<bool>,
     config: &Config,
     work: Arc<super::work::WorkTracker>,
+    space_channel_version: Option<u32>,
 ) -> Result<()> {
     let (mut sink, mut stream) = socket.split();
     let closed = |detail: String| -> anyhow::Error { UpdateRequired { detail }.into() };
@@ -1345,6 +1467,7 @@ async fn serve_maintenance(
                                         work: Arc::clone(&work),
                                         computer_home,
                                         worker: false,
+                                        space_channel_version,
                                         permit,
                                     };
                                     update_task = Some(tokio::spawn(update_task::serve_update(channel, frame)));
@@ -1428,6 +1551,7 @@ pub(super) struct ChannelDeps<'a> {
     pub(super) workspace_history: Arc<Mutex<HashSet<PathBuf>>>,
     pub(super) workspace_store: Option<WorkspaceStore>,
     pub(super) work: Arc<super::work::WorkTracker>,
+    pub(super) space_channel_version: Option<u32>,
 }
 
 /// How many Computer MCP requests one channel runs at once.
@@ -1472,6 +1596,8 @@ struct ChannelShared {
     /// The serial worker's queue, so an update can tell whether work is
     /// still waiting to run.
     frames: mpsc::Sender<(HostFrame, usize)>,
+    /// The newest channel version the connected Space reported in its greeting.
+    space_channel_version: Option<u32>,
 }
 
 /// One control frame the serial control worker applies in order.
@@ -1519,6 +1645,7 @@ pub(super) async fn serve_channel(deps: ChannelDeps<'_>) -> Result<()> {
         workspace_history,
         workspace_store,
         work,
+        space_channel_version,
     } = deps;
     let (sink, stream) = socket.split();
     let outbound_bytes = Arc::new(AtomicUsize::new(0));
@@ -1667,6 +1794,7 @@ pub(super) async fn serve_channel(deps: ChannelDeps<'_>) -> Result<()> {
         flush: flush_tx,
         writer_failed: Arc::clone(&writer_failed),
         frames: frames.clone(),
+        space_channel_version,
     });
     let mut control_worker = spawn_control_worker(
         Arc::clone(&shared),
@@ -2485,6 +2613,7 @@ fn spawn_reader(
                                     work: Arc::clone(&shared.work),
                                     computer_home,
                                     worker,
+                                    space_channel_version: shared.space_channel_version,
                                     permit,
                                 };
                                 update_task =
@@ -4308,6 +4437,64 @@ mod tests {
         assert!(handshake.pending.lock().unwrap().is_none());
     }
 
+    #[tokio::test]
+    async fn settle_without_remote_update_capability_disarms_rollback_without_sending_progress() {
+        use super::super::update_pending::PendingUpdate;
+        use super::{Due, UpdateHandshake};
+        use futures_util::StreamExt as _;
+        use tokio::net::TcpListener;
+
+        let home = tempfile::tempdir().unwrap();
+        let backup = home.path().join("neha.prev");
+        std::fs::write(&backup, b"previous executable").unwrap();
+        let pending = PendingUpdate {
+            request_id: "update-v28".to_owned(),
+            space_key: "https://space.example".to_owned(),
+            from_version: "2026.12.1".to_owned(),
+            to_version: "2027.1.1".to_owned(),
+            target_build_id: None,
+            backup_path: backup.clone(),
+            started_at: Some(1_000),
+            rolled_back: false,
+            from_sha256: None,
+            to_sha256: None,
+        };
+        pending.write(home.path()).unwrap();
+        let handshake = UpdateHandshake {
+            pending: std::sync::Mutex::new(Some(Due {
+                pending,
+                failure: None,
+            })),
+            computer_home: home.path().to_path_buf(),
+        };
+        assert!(handshake.deadline().is_some());
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            tokio::time::timeout(Duration::from_millis(150), ws.next()).await
+        });
+        let (mut client, _) =
+            tokio_tungstenite::connect_async(format!("ws://{address}/api/computer/socket"))
+                .await
+                .unwrap();
+
+        handshake.settle(&mut client, false).await.unwrap();
+        assert!(
+            handshake.deadline().is_none(),
+            "settling on an older Space must disarm the rollback timer"
+        );
+        assert_eq!(PendingUpdate::read(home.path()).unwrap(), None);
+        assert!(!backup.exists());
+
+        assert!(
+            server.await.unwrap().is_err(),
+            "no UpdateProgress frame may be written to a Space without remote_update"
+        );
+    }
+
     /// A failed resize is answered with the refusal and then closes the
     /// channel, so the Space's reconnect restates the recorded size instead of
     /// serving actions on a desktop whose size could not be applied.
@@ -4808,6 +4995,7 @@ mod background_channel_tests {
             workspace_history,
             workspace_store,
             work: Arc::new(super::super::work::WorkTracker::default()),
+            space_channel_version: Some(super::CHANNEL_VERSION),
         })
         .await
     }
@@ -7462,6 +7650,7 @@ for line in sys.stdin:
             flush,
             writer_failed: Arc::new(AtomicBool::new(writer_failed)),
             frames: frames.clone(),
+            space_channel_version: Some(super::CHANNEL_VERSION),
         });
 
         let reader = super::spawn_reader(

@@ -66,7 +66,7 @@ Each Space's ticket sits at `$XDG_CONFIG_HOME/neha/spaces/<space-key>/local-comp
 
 The Computer belongs to the User the ticket names: the Space Owner for a startup ticket, or the signed-in User who asked for one.
 
-Update a Space before the machines paired to it. Paired daemons inside the supported compatibility window keep working with the features they support; a daemon outside that window must update before it can connect.
+Paired Local Computers inside the supported compatibility window keep working with the features both sides support, whether the Space or the Local Computer updated first; a Local Computer outside that window must update—or wait for its Space to update—before it can connect. A Local Computer refuses remote updates that would downgrade it to an older release.
 
 Run `neha computer pair` again if the ticket expired or was used, and restart the Space first if it wrote the old one. Pass `--yes` to skip the confirmation, `--space <url>` to name the Space address, and `--ticket-file <path>` to name another ticket file. A local ticket names this machine's Space, and the fallback calls only the Space that saved the CLI session. Pairing this machine with the same Space again resumes its recorded default Local Computer, so the Bots already on it keep their Home; any other paired machine keeps its own entry.
 

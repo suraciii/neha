@@ -95,6 +95,8 @@ pub(super) struct UpdateChannel {
     pub(super) computer_home: PathBuf,
     /// Whether this channel serves a Hosted Worker, which never updates itself.
     pub(super) worker: bool,
+    /// The newest channel version the connected Space reported in its greeting.
+    pub(super) space_channel_version: Option<u32>,
     /// One-shot permit for this channel's single in-flight update slot.
     pub(super) permit: UpdatePermit,
 }
@@ -203,6 +205,25 @@ pub(super) async fn serve_update(channel: UpdateChannel, frame: HostFrame) {
         Ok(request) => request,
         Err(error) => return failed(&sink, &error.to_string()),
     };
+    if neha::computer::target_is_downgrade(
+        channel.space_channel_version,
+        &request.target_version,
+        neha::computer::CHANNEL_VERSION,
+        neha::build_info::APP_VERSION,
+    ) {
+        tracing::warn!(
+            target: "neha::computer",
+            event = "computer.update.refused",
+            space_key = %channel.config.space_key,
+            computer_id = %channel.config.computer,
+            request_id = %request_id,
+            reason = "older_target",
+            target_version = %request.target_version,
+            space_channel_version = channel.space_channel_version.unwrap_or(0),
+            "refusing to downgrade this Computer to an older Space release"
+        );
+        return failed(&sink, neha::computer::UPDATE_DOWNGRADE_REFUSAL);
+    }
     tracing::info!(
         target: "neha::computer",
         event = "computer.update.queued",
@@ -469,6 +490,7 @@ mod tests {
             work: Arc::new(crate::daemon::WorkTracker::default()),
             computer_home: tempfile::tempdir().unwrap().path().to_path_buf(),
             worker: false,
+            space_channel_version: Some(neha::computer::CHANNEL_VERSION),
             permit: UpdateSlot::default()
                 .try_acquire()
                 .expect("a fresh update slot is free"),
@@ -524,6 +546,56 @@ mod tests {
             message.contains("is not a same-origin relative path")
                 && message.contains("[redacted]"),
             "the Space's path never reaches a report unscrubbed: {message}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_update_from_an_older_space_or_older_version_is_refused_as_a_downgrade() {
+        // Older Space channel version with the same app version (e.g. ch 30 QA Space).
+        let (out1, mut frames) = outbound();
+        let (mut ch, _stop) = channel(out1, Arc::new(|| false));
+        ch.space_channel_version = Some(neha::computer::CHANNEL_VERSION - 1);
+        serve_update(
+            ch,
+            HostFrame::ApplyUpdate {
+                request_id: "downgrade-channel".to_owned(),
+                target_version: neha::build_info::APP_VERSION.to_owned(),
+                target_build_id: Some("legacy-qa".to_owned()),
+                manifest_path: "/api/computer/update/manifest".to_owned(),
+                expected_sha256: Some("aa".repeat(32)),
+                desktop_feed_ticket: Some("ticket-1".to_owned()),
+            },
+        )
+        .await;
+        let drained = drain(&mut frames).await;
+        let (stage, message) = terminal(&drained, "downgrade-channel");
+        assert_eq!(stage, UpdateStage::Failed);
+        assert_eq!(
+            message.as_deref(),
+            Some(neha::computer::UPDATE_DOWNGRADE_REFUSAL)
+        );
+
+        // Same Space channel version with a strictly older target app version.
+        let (out2, mut frames) = outbound();
+        let (ch, _stop) = channel(out2, Arc::new(|| false));
+        serve_update(
+            ch,
+            HostFrame::ApplyUpdate {
+                request_id: "downgrade-version".to_owned(),
+                target_version: "2025.1.1".to_owned(),
+                target_build_id: Some("older-build".to_owned()),
+                manifest_path: "/api/computer/update/manifest".to_owned(),
+                expected_sha256: Some("bb".repeat(32)),
+                desktop_feed_ticket: None,
+            },
+        )
+        .await;
+        let drained = drain(&mut frames).await;
+        let (stage, message) = terminal(&drained, "downgrade-version");
+        assert_eq!(stage, UpdateStage::Failed);
+        assert_eq!(
+            message.as_deref(),
+            Some(neha::computer::UPDATE_DOWNGRADE_REFUSAL)
         );
     }
 

@@ -32,12 +32,9 @@ pub(crate) fn computer_mcp_error(
     links.mcp_error(computer)
 }
 
-/// Whether the Computer's live channel speaks the Computer MCP version.
+/// Whether the Computer's live channel supports Computer MCP tools.
 fn computer_mcp_channel_ready(computer: Id, links: &ComputerLinks) -> bool {
-    links.online(computer)
-        && !links
-            .channel_version(computer)
-            .is_some_and(|version| version < neha::computer::COMPUTER_MCP_CHANNEL_VERSION)
+    links.has_capability(computer, neha::computer::COMPUTER_MCP_CAPABILITY)
 }
 
 /// Returns a Computer as one User reads it through a Bot.

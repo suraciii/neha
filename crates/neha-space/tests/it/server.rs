@@ -3211,6 +3211,7 @@ async fn send_hello_with_report_workspace(
     let frame = DeviceFrame::Hello {
         app_control_driver: Default::default(),
         version,
+        min_version: None,
         computer: computer.to_owned(),
         workspace: workspace.to_owned(),
         sandbox,
@@ -3239,6 +3240,7 @@ async fn send_hello_with_report_workspace(
         build_id: neha::build_info::build_id().map(str::to_owned),
         target_triple: None,
         update_capability: None,
+        capabilities: Vec::new(),
     };
     socket
         .send(Message::Text(serde_json::to_string(&frame).unwrap().into()))
@@ -4707,6 +4709,7 @@ async fn connect_worker_version(
         DeviceFrame::Hello {
             app_control_driver: Default::default(),
             version,
+            min_version: None,
             computer: computer.to_string(),
             workspace: format!("workspaces/{computer}"),
             sandbox: true,
@@ -4733,6 +4736,7 @@ async fn connect_worker_version(
             build_id: None,
             target_triple: None,
             update_capability: None,
+            capabilities: Vec::new(),
         },
     )
     .await;

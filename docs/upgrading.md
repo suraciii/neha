@@ -58,7 +58,7 @@ A Local Computer stores its pairing file (`computer.json`), local MCP configurat
 ## Compatibility rules
 
 - **Forward-only data upgrades**: a newer release upgrades databases automatically; an older release refuses to open data written by a newer release.
-- **Keep components on compatible releases**: upgrade the Space binary and its bundled browser client together. Paired Local Computers inside the supported compatibility window keep working with the features they support; update a daemon outside that window before relying on it. Worker images must match the Space and Supervisor.
+- **Keep components on compatible releases**: upgrade the Space binary and its bundled browser client together. Paired Local Computers inside the supported compatibility window keep working with the features both sides support regardless of upgrade order, and refuse remote downgrades; update the older side before relying on a pairing outside that window. Worker images must match the Space and Supervisor.
 - **Desktop and Android apps update independently**: updating the desktop or Android app does not alter a Space's data, and upgrading a Space does not require reinstalling the shell immediately.
 - **Local Computer update policy**: the database upgrade adds this per-Computer setting. Existing Computers continue to ask before updates, and their owner can choose automatic updates.
 - **Beta previews**: read the release notes in [GitHub Releases](https://github.com/suraciii/neha/releases) or [CHANGELOG.md](../CHANGELOG.md) before upgrading a Beta deployment in case a preview release carries special migration notes.

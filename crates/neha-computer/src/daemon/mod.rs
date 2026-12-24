@@ -972,6 +972,8 @@ mod tests {
             space_build_id: None,
             space_channel_version: None,
             min_channel_version: None,
+            negotiated_channel_version: None,
+            capabilities: Vec::new(),
         }
     }
 
@@ -983,6 +985,8 @@ mod tests {
             space_build_id: neha::build_info::build_id().map(str::to_owned),
             space_channel_version: Some(crate::channel::CHANNEL_VERSION),
             min_channel_version: Some(crate::channel::MIN_CHANNEL_VERSION),
+            negotiated_channel_version: Some(crate::channel::CHANNEL_VERSION),
+            capabilities: crate::ChannelCapabilities::space_advertised(),
         }
     }
 
@@ -1311,6 +1315,9 @@ mod tests {
         let rejected: anyhow::Error = super::channel::VersionRejected {
             reason: "space_outdated",
             detail: "the Space is older than this Computer".to_owned(),
+            space_version: Some("2026.12.1".to_owned()),
+            space_channel_version: Some(30),
+            min_channel_version: Some(27),
         }
         .into();
         assert_eq!(
@@ -1345,16 +1352,20 @@ mod tests {
             let greeting = next_text(&mut first).await;
             let DeviceFrame::Hello {
                 version,
+                min_version,
                 app_version,
                 build_id,
                 target_triple,
                 update_capability,
+                capabilities,
                 ..
             } = serde_json::from_str::<DeviceFrame>(&greeting).expect("a device Hello")
             else {
                 panic!("the daemon greets with a Hello");
             };
             assert_eq!(version, crate::channel::CHANNEL_VERSION);
+            assert_eq!(min_version, Some(crate::channel::MIN_SPACE_CHANNEL_VERSION));
+            assert_eq!(capabilities, crate::ChannelCapabilities::advertised());
             assert_eq!(app_version.as_deref(), Some(neha::build_info::APP_VERSION));
             assert_eq!(build_id, neha::build_info::build_id().map(str::to_owned));
             assert_eq!(target_triple.as_deref(), Some(env!("NEHA_TARGET_TRIPLE")));
@@ -1429,6 +1440,86 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(5), connected_rx)
             .await
             .expect("the daemon retries after a structured version refusal")
+            .expect("the mock Space keeps serving");
+        stop.send_replace(true);
+        let outcome = tokio::time::timeout(Duration::from_secs(5), daemon)
+            .await
+            .expect("the daemon stops")
+            .expect("the daemon task ends");
+        assert_normal_stop(outcome);
+        mock.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_local_daemon_falls_back_once_when_an_older_space_rejects_a_newer_channel() {
+        let _env = isolated_computer_home().await;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let config = space_config(address, directory.path().to_path_buf());
+        let (stop, stopped) = watch::channel(false);
+        let (connected_tx, connected_rx) = oneshot::channel();
+        let mock = tokio::spawn(async move {
+            // Simulate a legacy v30 Space that rejects version 31 with
+            // `SpaceOutdated`, then accepts the daemon's immediate v30 retry.
+            let mut first = upgrade(&listener).await;
+            let DeviceFrame::Hello {
+                version: first_version,
+                min_version: first_min,
+                ..
+            } = serde_json::from_str::<DeviceFrame>(&next_text(&mut first).await)
+                .expect("first Hello")
+            else {
+                panic!("expected Hello");
+            };
+            assert_eq!(first_version, crate::channel::CHANNEL_VERSION);
+            assert_eq!(first_min, Some(crate::channel::MIN_SPACE_CHANNEL_VERSION));
+            send_host(
+                &mut first,
+                &HostFrame::HelloRejected {
+                    reason: crate::channel::HelloRejectReason::SpaceOutdated,
+                    space_version: "2026.12.1".to_owned(),
+                    space_channel_version: 30,
+                    min_channel_version: 27,
+                },
+            )
+            .await;
+            drop(first);
+
+            let mut second = upgrade(&listener).await;
+            let DeviceFrame::Hello {
+                version: second_version,
+                ..
+            } = serde_json::from_str::<DeviceFrame>(&next_text(&mut second).await)
+                .expect("fallback Hello")
+            else {
+                panic!("expected fallback Hello");
+            };
+            assert_eq!(second_version, 30);
+            send_host(
+                &mut second,
+                &HostFrame::Welcome {
+                    mode: Some(crate::channel::ChannelMode::Full),
+                    space_version: Some("2026.12.1".to_owned()),
+                    space_build_id: Some("legacy-qa".to_owned()),
+                    space_channel_version: Some(30),
+                    min_channel_version: Some(27),
+                    negotiated_channel_version: None,
+                    capabilities: Vec::new(),
+                },
+            )
+            .await;
+            serve_until_pong(&mut second).await;
+            let _ = connected_tx.send(());
+            keep_channel_alive(second).await;
+        });
+        let daemon = tokio::spawn(async move {
+            super::serve_space(config, false, Vec::new(), Vec::new(), stopped, None, None).await
+        });
+
+        tokio::time::timeout(Duration::from_secs(5), connected_rx)
+            .await
+            .expect("the daemon negotiates down and connects to the legacy v30 Space")
             .expect("the mock Space keeps serving");
         stop.send_replace(true);
         let outcome = tokio::time::timeout(Duration::from_secs(5), daemon)

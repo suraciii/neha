@@ -486,7 +486,7 @@ async fn local_workspace_update(
             "This computer is offline. Connect it before changing its working directory.",
         )
     })?;
-    if link.channel_version() < neha::computer::WORKSPACE_MANAGEMENT_CHANNEL_VERSION {
+    if !link.has_capability(neha::computer::WORKSPACE_MANAGEMENT_CAPABILITY) {
         return Err(ApiError::invalid_argument(
             neha::computer::feature_unavailable_refusal(
                 &current.name,

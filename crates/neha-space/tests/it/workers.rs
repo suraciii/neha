@@ -808,6 +808,7 @@ async fn connect_worker_channel(
             serde_json::to_string(&neha_computer::channel::DeviceFrame::Hello {
                 app_control_driver: Default::default(),
                 version: neha_computer::channel::CHANNEL_VERSION,
+                min_version: None,
                 computer: computer.to_string(),
                 workspace: format!("workspaces/{computer}"),
                 sandbox: true,
@@ -834,6 +835,7 @@ async fn connect_worker_channel(
                 build_id: None,
                 target_triple: None,
                 update_capability: None,
+                capabilities: Vec::new(),
             })
             .unwrap()
             .into(),
@@ -5741,6 +5743,7 @@ async fn connect_local_channel(
             serde_json::to_string(&neha_computer::channel::DeviceFrame::Hello {
                 app_control_driver: Default::default(),
                 version: neha_computer::channel::CHANNEL_VERSION,
+                min_version: None,
                 computer: computer.to_string(),
                 workspace: workspace.to_owned(),
                 sandbox: true,
@@ -5767,6 +5770,7 @@ async fn connect_local_channel(
                 build_id: None,
                 target_triple: None,
                 update_capability: None,
+                capabilities: Vec::new(),
             })
             .unwrap()
             .into(),
