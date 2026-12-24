@@ -415,10 +415,9 @@ test-s3:
     trap 'rm -rf "$xdg"' EXIT
     export XDG_CONFIG_HOME="$xdg"
     export NEHA_CREDENTIAL="$xdg/neha/credential.json"
-    cargo test --locked -p neha-blob --all-features
-    cargo test --locked -p neha-space --all-features
-    cargo test --locked -p neha-host --all-features
-    cargo test --locked -p neha-deployment --all-features
+    cargo nextest run --locked \
+        -p neha-blob -p neha-space -p neha-host -p neha-deployment \
+        --all-features --no-fail-fast
 
 # Run the tests that need a real PostgreSQL, against a throwaway container.
 #
@@ -442,36 +441,39 @@ test-pg:
     docker run -d --name "$name" \
         --tmpfs /var/lib/postgresql/data:rw,size=2g \
         -e POSTGRES_USER=neha -e POSTGRES_PASSWORD=neha -e POSTGRES_DB=neha \
-        -p "127.0.0.1:${port}:5432" postgres:17-alpine >/dev/null
+        -p "127.0.0.1:${port}:5432" postgres:17-alpine \
+        postgres -c max_connections=300 -c fsync=off -c synchronous_commit=off -c full_page_writes=off -c autovacuum=off >/dev/null
     for _ in $(seq 1 60); do
-        docker exec "$name" pg_isready -U neha -d neha >/dev/null 2>&1 && break
+        docker exec "$name" pg_isready -h 127.0.0.1 -p 5432 -U neha -d neha >/dev/null 2>&1 && break
         sleep 1
     done
-    docker exec "$name" pg_isready -U neha -d neha >/dev/null
+    docker exec "$name" pg_isready -h 127.0.0.1 -p 5432 -U neha -d neha >/dev/null
     export NEHA_TEST_DATABASE_URL="postgres://neha:neha@127.0.0.1:${port}/neha"
     export NEHA_TEST_REQUIRE_POSTGRES=1
+    export NEHA_PG_MAX_CONNECTIONS=5
     # Run the whole library suite: a PostgreSQL-only case does not always have
     # "postgres" in its test name, and a name filter silently misses it.
     # Host and Space futures grew with the compute-pool routing and archive
     # tests; keep the debug test threads off the default 2 MiB stack.
+    # Process-per-test isolation through nextest avoids EMFILE on default
+    # `ulimit -n 1024` while applying `.config/nextest.toml`'s `postgres-heavy`
+    # concurrency cap.
     export RUST_MIN_STACK=8388608
-    cargo test --locked -p neha-space --all-features --lib -- --test-threads=8
-    cargo test --locked -p neha-space --all-features --test it -- --test-threads=8 postgres
-    cargo test --locked -p neha-sql --all-features --lib -- --test-threads=8
-    cargo test --locked -p neha-record-sql --all-features --lib -- --test-threads=8
-    cargo test --locked -p neha-record-sql --all-features --test it -- --test-threads=8
-    cargo test --locked -p neha-host --all-features --lib -- --test-threads=8
-    cargo test --locked -p neha-deployment --all-features --lib -- --test-threads=8
-    cargo test --locked -p neha-deployment --all-features --test it -- --test-threads=8 postgres
-    cargo test --locked -p neha-deployment --all-features --test host_contract -- --test-threads=8
-    cargo test --locked -p neha-app --all-features --test it -- --test-threads=8 migrate_db
-    cargo test --locked -p neha-app --all-features --test it -- --test-threads=8 gateway
-    cargo test --locked -p neha-app --all-features --test it -- --test-threads=8 \
-        cli::a_postgres_deployment_with_a_valid_kek_enforces_master_key_rls \
-        hosted_setup_join_uses_separate_email_and_display_name_flags \
-        a_passwordless_deployment \
-        a_real_multi_space_deployment
-    cargo test --locked -p neha-gateway --all-features
+    cargo nextest run --locked \
+        -p neha-space -p neha-sql -p neha-record-sql -p neha-host \
+        -p neha-deployment -p neha-app -p neha-gateway \
+        --all-features --no-fail-fast \
+        -E '
+            (package(neha-space) & kind(lib))
+            | (package(neha-space) & binary(it) & test(postgres))
+            | (package(neha-sql) & kind(lib))
+            | (package(neha-record-sql) & (kind(lib) | binary(it)))
+            | (package(neha-host) & kind(lib))
+            | (package(neha-deployment) & (kind(lib) | binary(host_contract)))
+            | (package(neha-deployment) & binary(it) & test(postgres))
+            | (package(neha-app) & binary(it) & test(/migrate_db|gateway|cli::a_postgres_deployment_with_a_valid_kek_enforces_master_key_rls|hosted_setup_join_uses_separate_email_and_display_name_flags|a_passwordless_deployment|a_real_multi_space_deployment/))
+            | package(neha-gateway)
+        '
 
 # Replay synthetic records of 10^5, 10^6, and 10^7 events and report time and
 # memory. Not part of the gate: the largest record needs about 5 GB of disk.
@@ -493,11 +495,10 @@ test-bwrap:
     export NEHA_CREDENTIAL="$xdg/neha/credential.json"
     export NEHA_TEST_BWRAP=1
     export RUST_MIN_STACK=8388608
-    cargo test --locked -p neha-computer --all-features
-    cargo test --locked -p neha-sandbox --all-features
-    cargo test --locked -p neha-app --all-features --test it -- \
-        cli::local_computers cli::approvals cli::groups cli::files_access cli::local_stop \
-        an_owner_revokes_a_local_computer_and_its_daemon_stops
+    cargo nextest run --locked \
+        -p neha-computer -p neha-sandbox -p neha-app \
+        --all-features --no-fail-fast \
+        -E 'package(neha-computer) | package(neha-sandbox) | (package(neha-app) & binary(it) & test(/cli::local_computers|cli::approvals|cli::groups|cli::files_access|cli::local_stop|an_owner_revokes_a_local_computer_and_its_daemon_stops/))'
 
 # Build the Android APK; a release APK is signed when NEHA_ANDROID_* names a keystore.
 [group('test')]

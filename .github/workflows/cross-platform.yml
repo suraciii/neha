@@ -4,17 +4,17 @@ name: Cross-platform
 # merge-queue group, and main push runs the classifier and only the affected
 # platform jobs. `Windows check` and `Minimum supported Rust` run on pull
 # requests, merge-queue groups, and main pushes whenever selected; `macOS check`
-# runs on main pushes and manual dispatches whenever `platform` is true, and on
-# pull requests only when the `run-macos` label is already attached when opened,
-# pushed, or reopened, so scarce GitHub-hosted macOS arm64 runners do not block
-# everyday pull requests. `Platform checks` is the required aggregate job:
-# Preflight must succeed and every platform job must succeed or be skipped by
-# its own preflight output. The macOS and Windows jobs always run their
-# platform workspace compile and tests when selected; the headless frame probe
-# runs only when the classifier's `platform_runtime` output is true, using the
-# lightweight `headless_screen_probe` example from `neha-computer` so scarce
-# macOS runners are not held for four extra minutes during main merge bursts
-# (`nightly.yml` owns full macOS/Windows `neha` binary builds and packaging).
+# runs on a 6-hour schedule, on manual dispatches whenever `platform` is true,
+# and on pull requests when the `run-macos` label is already attached when
+# opened, pushed, or reopened, so scarce GitHub-hosted macOS arm64 runners do
+# not time out during main merge bursts or block everyday pull requests.
+# `Platform checks` is the required aggregate job: Preflight must succeed and
+# every platform job must succeed or be skipped by its own preflight output.
+# The macOS and Windows jobs always run their platform workspace compile and
+# tests when selected; the headless frame probe runs only when the classifier's
+# `platform_runtime` output is true, using the lightweight
+# `headless_screen_probe` example from `neha-computer` (`nightly.yml` owns full
+# macOS/Windows `neha` binary builds and packaging).
 # Keeping this in its own workflow and concurrency group means those runners
 # never stall main's Linux checks, Tests, or Cargo cache updates in ci.yml.
 on:
@@ -22,6 +22,8 @@ on:
     branches: [main]
   pull_request:
   merge_group:
+  schedule:
+    - cron: '17 */6 * * *'
   workflow_dispatch:
 
 permissions:
@@ -29,10 +31,10 @@ permissions:
 
 concurrency:
   # A pull request replaces its superseded run, matching ci.yml. Main and
-  # merge-queue runs queue instead: queue main runs independently from ci.yml
-  # so one run executes and GitHub keeps only the newest pending commit during
-  # merge bursts.
-  group: cross-platform-${{ github.ref }}
+  # merge-queue runs queue in their ref group so one run executes and GitHub
+  # keeps only the newest pending commit during merge bursts; scheduled runs
+  # keep their own group so merge bursts never drop the periodic macOS check.
+  group: cross-platform-${{ github.event_name == 'schedule' && 'schedule' || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -98,6 +100,12 @@ jobs:
                 --base "$MERGE_BASE" --head "$HEAD_SHA" \
                 --github-output "$out"
               ;;
+            schedule)
+              # Scheduled runs exist solely to execute `macOS check` (with its
+              # headless frame probe and main Cargo cache refresh) without
+              # re-running Windows or MSRV on a timer.
+              printf 'rust=false\ndesktop=false\nplatform=false\nplatform_runtime=true\n' > "$out"
+              ;;
             *)
               python3 scripts/ci_changes.py --all --github-output "$out"
               ;;
@@ -109,9 +117,9 @@ jobs:
             else
               echo "macos=false" >> "$GITHUB_OUTPUT"
             fi
-          elif [ "$EVENT_NAME" = "merge_group" ]; then
+          elif [ "$EVENT_NAME" = "push" ] || [ "$EVENT_NAME" = "merge_group" ]; then
             echo "macos=false" >> "$GITHUB_OUTPUT"
-          elif grep -qx 'platform=true' "$out"; then
+          elif [ "$EVENT_NAME" = "schedule" ] || grep -qx 'platform=true' "$out"; then
             echo "macos=true" >> "$GITHUB_OUTPUT"
           else
             echo "macos=false" >> "$GITHUB_OUTPUT"

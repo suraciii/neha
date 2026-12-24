@@ -2423,3 +2423,57 @@ async fn postgres_cross_space_scan_reinstall_is_idempotent_and_skips_locked_poli
         .await
         .unwrap();
 }
+
+#[tokio::test]
+async fn postgres_gateway_role_fast_path_detects_policy_expression_drift() {
+    let Some(url) = crate::postgres::test_database_url() else {
+        return;
+    };
+    let (runtime, schema) = crate::postgres::test_pool(&url).await.unwrap();
+    let admin = crate::postgres::test_admin_pool(&url, &schema)
+        .await
+        .unwrap();
+    let gw_role = format!("neha_gw_probe_{}", uuid::Uuid::new_v4().simple());
+    let mut tx = admin.begin().await.unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(format!("CREATE ROLE {gw_role}")))
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    super::grant_gateway_role_for(&mut tx, &gw_role)
+        .await
+        .unwrap();
+    assert!(
+        super::gateway_role_converged(&mut tx, &gw_role)
+            .await
+            .unwrap(),
+        "freshly granted gateway role must satisfy convergence fast path"
+    );
+
+    sqlx::query("ALTER POLICY neha_gateway_routing ON space_leases USING (false)")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    assert!(
+        !super::gateway_role_converged(&mut tx, &gw_role)
+            .await
+            .unwrap(),
+        "drifted neha_gateway_routing USING expression must fail convergence fast path"
+    );
+
+    super::grant_gateway_role_for(&mut tx, &gw_role)
+        .await
+        .unwrap();
+    assert!(
+        super::gateway_role_converged(&mut tx, &gw_role)
+            .await
+            .unwrap(),
+        "re-granting gateway role restores the USING (true) policy"
+    );
+    tx.rollback().await.unwrap();
+
+    admin.close().await;
+    runtime.close().await;
+    crate::postgres::drop_test_schema(&url, &schema)
+        .await
+        .unwrap();
+}

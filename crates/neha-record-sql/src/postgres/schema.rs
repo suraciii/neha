@@ -75,16 +75,18 @@ pub use security::{
 };
 #[cfg(test)]
 pub(super) use security::{
-    matches_owner_cross_space_scan_expr, matches_space_isolation_expr, valid_role,
+    gateway_role_converged, grant_gateway_role_for, matches_owner_cross_space_scan_expr,
+    matches_space_isolation_expr, valid_role,
 };
 
 pub use upgrades::{
-    converge_space_tables_in_tx, ensure_cluster_schema, expand_space_in_tx, expand_space_in_tx_for,
-    finalize_fresh_space_in_tx, finalize_fresh_space_in_tx_for, initialize,
-    install_fresh_space_tables_in_tx, schema_is_empty, upgrade_space_tables_in_tx,
-    v63_schema_present, v64_schema_present, v65_schema_present, v66_schema_present,
-    v67_schema_present, v68_schema_present, v69_schema_present, v70_schema_present,
-    v71_schema_present, verify_existing_space_objects_in_tx, verify_space_baseline_objects_in_tx,
+    converge_space_tables_in_tx, current_space_schema_converged_in_tx, ensure_cluster_schema,
+    expand_space_in_tx, expand_space_in_tx_for, finalize_fresh_space_in_tx,
+    finalize_fresh_space_in_tx_for, initialize, install_fresh_space_tables_in_tx, schema_is_empty,
+    upgrade_space_tables_in_tx, v63_schema_present, v64_schema_present, v65_schema_present,
+    v66_schema_present, v67_schema_present, v68_schema_present, v69_schema_present,
+    v70_schema_present, v71_schema_present, verify_existing_space_objects_in_tx,
+    verify_space_baseline_objects_in_tx,
 };
 
 // `postgres/mod.rs` reaches `initialize_connection` through this preserved

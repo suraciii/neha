@@ -355,6 +355,9 @@ async fn open_services(
     };
     let model = match shared {
         Some(shared) => shared.model_client(),
+        #[cfg(any(test, feature = "test-support"))]
+        None => Arc::new(ModelClient::fast_retry_with_policy(security)?),
+        #[cfg(not(any(test, feature = "test-support")))]
         None => Arc::new(ModelClient::new(security)?),
     };
 

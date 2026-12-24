@@ -3,19 +3,74 @@
 //! exchange works end to end.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use axum::{Router, routing::get};
+use iroh::tls::CaTlsConfig;
 use neha_p2p::{
     ALPN_PAIR, AdmissionGate, EndpointAddr, EndpointOptions, P2pClient, P2pServer, pair_handler,
     relay::{NehaRelayAccess, spawn_tls},
     relay_entry,
     tls::{PinVerifier, ca_sha256, ca_tls_config_from_pins},
 };
-use rustls::client::danger::ServerCertVerifier as _;
-use rustls::pki_types::{ServerName, UnixTime};
+use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+use rustls::{DigitallySignedStruct, Error as RustlsError, SignatureScheme};
+use tokio::sync::watch;
 use tokio::time::timeout;
+
+#[derive(Debug)]
+struct CountingVerifier {
+    inner: PinVerifier,
+    rejections: Arc<watch::Sender<usize>>,
+}
+
+impl ServerCertVerifier for CountingVerifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        server_name: &ServerName<'_>,
+        ocsp_response: &[u8],
+        now: UnixTime,
+    ) -> Result<ServerCertVerified, RustlsError> {
+        let res = self.inner.verify_server_cert(
+            end_entity,
+            intermediates,
+            server_name,
+            ocsp_response,
+            now,
+        );
+        if res.is_err() {
+            self.rejections.send_modify(|count| *count += 1);
+        }
+        res
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, RustlsError> {
+        self.inner.verify_tls12_signature(message, cert, dss)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, RustlsError> {
+        self.inner.verify_tls13_signature(message, cert, dss)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.inner.supported_verify_schemes()
+    }
+}
 
 use crate::support::{self, identity};
 
@@ -131,7 +186,18 @@ async fn self_signed_relay_with_ca_pin_qad_and_strict_pq() -> Result<()> {
 
     // With a wrong CA pin the endpoint never becomes online through this relay
     // and stays alive for LAN use.
-    let wrong_ca = ca_tls_config_from_pins(BTreeMap::from([("localhost".to_string(), [0x55; 32])]));
+    let (rejections, mut rejected) = watch::channel(0usize);
+    let rejections = Arc::new(rejections);
+    let wrong_pins = BTreeMap::from([("localhost".to_string(), [0x55; 32])]);
+    let wrong_ca = CaTlsConfig::custom_server_cert_verifier(Arc::new({
+        let rejections = Arc::clone(&rejections);
+        move |provider| {
+            Ok(Arc::new(CountingVerifier {
+                inner: PinVerifier::new(wrong_pins.clone(), provider)?,
+                rejections: Arc::clone(&rejections),
+            }))
+        }
+    }));
     let wrong = P2pClient::start(
         &identity(53),
         EndpointOptions {
@@ -147,11 +213,24 @@ async fn self_signed_relay_with_ca_pin_qad_and_strict_pq() -> Result<()> {
         },
     )
     .await?;
-    let online = timeout(Duration::from_secs(3), wrong.endpoint().online()).await;
-    assert!(
-        online.is_err(),
-        "a wrong CA pin must not establish a relay TLS connection"
-    );
+    let online = wrong.endpoint().online();
+    tokio::pin!(online);
+    let wait_rejected = async {
+        timeout(
+            Duration::from_secs(10),
+            rejected.wait_for(|count| *count >= 1),
+        )
+        .await
+        .expect("a wrong CA pin must actively reject the relay TLS certificate")
+        .expect("rejection counter sender stays alive");
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    };
+    tokio::select! {
+        () = &mut online => {
+            panic!("a wrong CA pin must not establish a relay TLS connection");
+        }
+        () = wait_rejected => {}
+    }
     assert!(!wrong.endpoint().is_closed());
 
     wrong.close().await;

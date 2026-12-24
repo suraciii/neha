@@ -8,12 +8,17 @@
 # runner and push cold CDP/IBus startup past their readiness bounds.
 hosted-browser = { max-threads = 1 }
 # Multi-node PostgreSQL integration and migration tests each open several pools.
-# CI caps per-pool connections via NEHA_PG_MAX_CONNECTIONS=5 so up to six heavy
-# PostgreSQL suites can overlap safely below Postgres's 100-connection default.
+# `just test-pg` and CI cap per-pool connections via NEHA_PG_MAX_CONNECTIONS=5
+# and run Postgres with max_connections=300 while keeping heavy multi-node PG
+# suites throttled to 6 concurrent processes.
 postgres-heavy = { max-threads = 6 }
 
 [profile.default]
 slow-timeout = { period = "30s", terminate-after = 4 }
+
+[[profile.default.overrides]]
+filter = '(package(neha-deployment) & binary(it)) | (package(neha-deployment) & binary(host_contract) & test(/^postgres::/)) | (package(neha-deployment) & kind(lib) & test(/^(migrate::tests::|postgres::|runtime::tests::|tests::postgres_tests::)/)) | (package(neha-app) & kind(test) & test(/^(migrate_db::|gateway::)/)) | (package(neha-space) & binary(it) & test(/^postgres_cluster::/))'
+test-group = "postgres-heavy"
 
 [profile.ci]
 # Do not hide non-deterministic tests behind retries; fail loudly and fix them.

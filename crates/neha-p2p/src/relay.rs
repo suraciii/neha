@@ -156,6 +156,8 @@ impl NonceTable {
 pub struct NehaRelayAccess {
     auth: RelayAuth,
     nonces: Mutex<NonceTable>,
+    #[cfg(any(test, feature = "test-support"))]
+    denials: tokio::sync::watch::Sender<usize>,
 }
 
 impl fmt::Debug for NehaRelayAccess {
@@ -182,6 +184,8 @@ impl NehaRelayAccess {
         Self {
             auth,
             nonces: Mutex::new(NonceTable::default()),
+            #[cfg(any(test, feature = "test-support"))]
+            denials: tokio::sync::watch::channel(0).0,
         }
     }
 
@@ -219,6 +223,14 @@ impl NehaRelayAccess {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .entries
             .len()
+    }
+
+    /// Waits until at least `min_count` client connection attempts have been
+    /// denied by this access controller.
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn wait_for_denial(&self, min_count: usize) {
+        let mut rx = self.denials.subscribe();
+        let _ = rx.wait_for(|count| *count >= min_count).await;
     }
 
     fn authorize(&self, token: Option<&str>, endpoint: EndpointId, now: u64) -> Access {
@@ -349,11 +361,16 @@ fn deny(reason: &'static str) -> Access {
 
 impl AccessControl for NehaRelayAccess {
     async fn on_connect(&self, request: &ClientRequest) -> Access {
-        self.authorize(
+        let decision = self.authorize(
             request.auth_token().as_deref(),
             request.endpoint_id(),
             unix_now_secs(),
-        )
+        );
+        #[cfg(any(test, feature = "test-support"))]
+        if matches!(decision, Access::Deny { .. }) {
+            self.denials.send_modify(|count| *count += 1);
+        }
+        decision
     }
 }
 

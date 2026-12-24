@@ -106,10 +106,44 @@ async fn migrate_locked(
     started: Instant,
 ) -> Result<MigrationReport, MigrationError> {
     let owner = postgres::build_pool(&config.owner_url, None).await?;
-    let runtime = postgres::build_pool(&config.runtime_url, None).await?;
-    let catalog = postgres::build_pool(&config.catalog_url, None).await?;
-    verify_runtime_identity(&runtime, &config.runtime_role).await?;
-    verify_catalog_identity(&catalog).await?;
+    let runtime = match postgres::build_pool(&config.runtime_url, None).await {
+        Ok(pool) => pool,
+        Err(error) => {
+            owner.close().await;
+            return Err(error.into());
+        }
+    };
+    let catalog = match postgres::build_pool(&config.catalog_url, None).await {
+        Ok(pool) => pool,
+        Err(error) => {
+            runtime.close().await;
+            owner.close().await;
+            return Err(error.into());
+        }
+    };
+    let result = migrate_locked_with_pools(
+        &source, &config, &owner, &runtime, &catalog, dry_run, resume, started,
+    )
+    .await;
+    runtime.close().await;
+    catalog.close().await;
+    owner.close().await;
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn migrate_locked_with_pools(
+    source: &SourceLayout,
+    config: &MigrationConfig,
+    owner: &PgPool,
+    runtime: &PgPool,
+    catalog: &PgPool,
+    dry_run: bool,
+    resume: bool,
+    started: Instant,
+) -> Result<MigrationReport, MigrationError> {
+    verify_runtime_identity(runtime, &config.runtime_role).await?;
+    verify_catalog_identity(catalog).await?;
     let mut owner_connection = owner.acquire().await?;
     let owner_role: String = sqlx::query_scalar("SELECT current_user")
         .fetch_one(&mut *owner_connection)
@@ -124,14 +158,14 @@ async fn migrate_locked(
     } else {
         None
     };
-    require_authenticator_target(&source, existing_target)?;
+    require_authenticator_target(source, existing_target)?;
     let source_ids = source
         .spaces
         .iter()
         .map(SourceSpace::id)
         .collect::<BTreeSet<_>>();
     let mut preflight = owner_connection.begin().await?;
-    let target_ids = target_space_ids(&mut preflight, &catalog).await?;
+    let target_ids = target_space_ids(&mut preflight, catalog).await?;
     let scoped_ids = source_ids
         .union(&target_ids)
         .copied()
@@ -145,19 +179,19 @@ async fn migrate_locked(
             ));
         }
         if resume {
-            validate_resume_target(&mut preflight, &source, &catalog).await?;
+            validate_resume_target(&mut preflight, source, catalog).await?;
         }
     } else if initialized {
         verify_target_versions(&mut preflight).await?;
-        postgres::verify_runtime_role(&runtime).await?;
+        postgres::verify_runtime_role(runtime).await?;
     }
     preflight.commit().await?;
 
     let target_versions = if !dry_run {
-        crate::postgres::initialize(&owner).await?;
-        postgres::verify_runtime_role(&runtime).await?;
+        crate::postgres::initialize(owner).await?;
+        postgres::verify_runtime_role(runtime).await?;
         let versions = verify_target_versions(&mut owner_connection).await?;
-        require_authenticator_target(&source, Some(versions))?;
+        require_authenticator_target(source, Some(versions))?;
         if existing_target.is_some_and(|existing| existing != versions) {
             return Err(invalid(
                 "unsupported PostgreSQL target schema: initialize changed the target version matrix"
@@ -202,7 +236,7 @@ async fn migrate_locked(
                 .await?;
         }
         let initialized = target_initialized(&mut transaction).await?;
-        let target_ids = target_space_ids(&mut transaction, &catalog).await?;
+        let target_ids = target_space_ids(&mut transaction, catalog).await?;
         require(target_ids.is_subset(&source_ids), || {
             "the PostgreSQL target contains Space ids absent from the source".to_owned()
         })?;
@@ -212,7 +246,7 @@ async fn migrate_locked(
             .collect::<BTreeSet<_>>();
         let has_data = target_has_data(&mut transaction, &scoped_ids).await?;
         if !initialized {
-            render_source_only(&mut report, &source)?;
+            render_source_only(&mut report, source)?;
             writeln!(
                 report,
                 "Target schema is not initialized; dry run wrote nothing."
@@ -252,7 +286,7 @@ async fn migrate_locked(
                 }
                 writeln!(report, "Existing target verified; dry run wrote nothing.").ok();
             } else {
-                render_planned(&mut report, &source)?;
+                render_planned(&mut report, source)?;
                 writeln!(report, "Target is empty; dry run wrote nothing.").ok();
             }
         }
@@ -275,7 +309,7 @@ async fn migrate_locked(
             migrate_host(
                 host,
                 &host_plans,
-                &runtime,
+                runtime,
                 &mut owner_connection,
                 target_versions,
                 resume,
@@ -293,8 +327,8 @@ async fn migrate_locked(
             migrate_space(
                 space,
                 &space_plans,
-                &owner,
-                &runtime,
+                owner,
+                runtime,
                 &space_keys,
                 target_versions.space_min_reader_version,
                 SpaceMigrationOptions {
@@ -310,9 +344,6 @@ async fn migrate_locked(
     }
 
     writeln!(report, "Elapsed: {} ms", started.elapsed().as_millis()).ok();
-    runtime.close().await;
-    catalog.close().await;
-    owner.close().await;
     Ok(MigrationReport::new(report))
 }
 
