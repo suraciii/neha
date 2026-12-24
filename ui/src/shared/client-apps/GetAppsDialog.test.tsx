@@ -187,9 +187,27 @@ describe("the dialog's quick jumps", () => {
 
     expect(
       screen.getByText(
-        "This Space runs on this computer only. Turn on remote access or LAN direct access first, then open the Space on the iPhone or iPad.",
+        "This Space is reachable only from this computer. Turn on Remote Access to open it on an iPhone or iPad.",
       ),
     ).toBeTruthy();
+    expect(screen.queryByText("http://localhost:3000")).toBeNull();
+  });
+
+  it("names the external origin for the iPhone when the Local Space has one", () => {
+    renderDialog({
+      env: desktopShellEnv(),
+      deployment: {
+        deployment_mode: "local",
+        address_mode: "single_origin",
+        root_origin: "http://localhost:3000",
+        external_origin: "https://home.example.test",
+        direct_access: true,
+      },
+      location: { origin: "http://localhost:3000", protocol: "http:", hostname: "localhost" },
+      downloads: { downloads: null, disabled: false },
+    });
+
+    expect(screen.getByText("https://home.example.test")).toBeTruthy();
     expect(screen.queryByText("http://localhost:3000")).toBeNull();
   });
 

@@ -393,7 +393,7 @@ const core = {
   "clientApps.other.ios": "iPhone and iPad",
   "clientApps.other.iosHint": "Add this page to your Home Screen in Safari.",
   "clientApps.other.iosLoopbackHint":
-    "This Space runs on this computer only. Turn on remote access or LAN direct access first, then open the Space on the iPhone or iPad.",
+    "This Space is reachable only from this computer. Turn on Remote Access to open it on an iPhone or iPad.",
   "clientApps.other.macos": "macOS",
   "clientApps.other.title": "Other devices",
   "clientApps.otherPlatforms": "See other platforms",
