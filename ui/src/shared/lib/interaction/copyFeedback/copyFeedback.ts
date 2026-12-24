@@ -23,6 +23,91 @@ export interface CopyFeedback {
   reset: () => void;
 }
 
+/**
+ * Writes text through the deprecated synchronous copy command. It is the only
+ * clipboard write on an insecure origin (a LAN `http://` address omits
+ * `navigator.clipboard` entirely) and the one that still lands when the async
+ * API refuses the page. The transient activation of the click that started the
+ * copy is what authorizes it, so it runs before any await on that path.
+ * @param text - the exact text to place on the clipboard.
+ * @returns true only when the browser reported an accepted copy.
+ */
+function writeWithCopyCommand(text: string): boolean {
+  // `execCommand` is deprecated and deliberately retained: no other API writes
+  // the clipboard on an insecure origin.
+  const exec =
+    typeof document.execCommand === "function" ? document.execCommand.bind(document) : undefined;
+  if (exec === undefined) return false;
+  const focused = document.activeElement;
+  const field = document.createElement("textarea");
+  field.value = text;
+  field.setAttribute("readonly", "");
+  field.setAttribute("aria-hidden", "true");
+  field.style.position = "fixed";
+  field.style.left = "-9999px";
+  // A surface that holds the keyboard (every dialog, through `holdFocusIn`)
+  // pulls focus back the moment it leaves its panel, and Chromium applies a
+  // text control's selection only while that control holds focus. A field
+  // appended to the body would therefore lose both, and the command would
+  // report an accepted copy while copying nothing. Placing the field beside
+  // the focused control keeps it inside that surface, so the selection the
+  // command reads is the one this function just made.
+  const host =
+    focused instanceof HTMLElement && focused !== document.body
+      ? (focused.parentElement ?? document.body)
+      : document.body;
+  // The reader's own selection is not this copy's to consume: it comes back
+  // untouched whether the command runs or the write fails.
+  const selection = window.getSelection();
+  const kept: Range[] = [];
+  if (selection !== null) {
+    for (let index = 0; index < selection.rangeCount; index += 1) {
+      kept.push(selection.getRangeAt(index));
+    }
+  }
+  try {
+    host.appendChild(field);
+    field.select();
+    // A handler that still moved focus away leaves no selection to copy while
+    // the command keeps answering true. Report that as a failure so the control
+    // never claims a copy that did not happen.
+    if (document.activeElement !== field) return false;
+    return exec("copy");
+  } catch {
+    return false;
+  } finally {
+    field.remove();
+    try {
+      if (selection !== null) {
+        selection.removeAllRanges();
+        for (const range of kept) selection.addRange(range);
+      }
+    } catch {
+      // A selection whose nodes were removed cannot be restored; the copy stands.
+    }
+    if (focused instanceof HTMLElement) focused.focus({ preventScroll: true });
+  }
+}
+
+/**
+ * Writes plain text through the async Clipboard API, then through the copy
+ * command when that API is missing (an insecure origin) or refuses the write
+ * (a denied clipboard permission).
+ * @param text - the exact text to place on the clipboard.
+ */
+async function writePlainClipboard(text: string): Promise<void> {
+  const clipboard = navigator.clipboard;
+  if (typeof clipboard?.writeText === "function") {
+    try {
+      await clipboard.writeText(text);
+      return;
+    } catch {
+      // A denied async write can still land through the copy command below.
+    }
+  }
+  if (!writeWithCopyCommand(text)) throw new Error("clipboard unavailable");
+}
+
 // Both MIME forms through the async clipboard API when the client supports it.
 // A browser without ClipboardItem or clipboard.write keeps the plain-text path,
 // and a refused rich write retries the plain text so the copy still lands.
@@ -42,8 +127,7 @@ async function writeRichClipboard(html: string, plain: string): Promise<void> {
       // A browser that refuses rich clipboard data still gets the clean text.
     }
   }
-  if (!clipboard?.writeText) throw new Error("clipboard unavailable");
-  await clipboard.writeText(plain);
+  await writePlainClipboard(plain);
 }
 
 /**
@@ -130,11 +214,7 @@ export function createCopyFeedback(options: CopyFeedbackOptions = {}): CopyFeedb
     return outcome;
   }
 
-  const copy = (text: string) =>
-    run(async () => {
-      if (!navigator.clipboard?.writeText) throw new Error("clipboard unavailable");
-      await navigator.clipboard.writeText(text);
-    });
+  const copy = (text: string) => run(() => writePlainClipboard(text));
 
   const copyRich = (html: string, plain: string) => run(() => writeRichClipboard(html, plain));
 

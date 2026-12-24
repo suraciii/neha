@@ -1,6 +1,8 @@
-// The desktop shell's microphone boundary: only a Space page on a saved or
-// live Space origin may ask for audio capture, and macOS must also grant the
-// operating system's microphone consent first.
+// The desktop shell's permission boundary. Microphone capture belongs to a
+// Space page on a saved or live Space origin, and macOS must also grant the
+// operating system's microphone consent first. A clipboard write is the copy
+// every surface offers over text it already shows, so a Space page on such an
+// origin and the shell's own page may write it; nothing else is granted.
 const assert = require("node:assert/strict");
 const { EventEmitter } = require("node:events");
 const path = require("node:path");
@@ -9,6 +11,7 @@ const { test } = require("node:test");
 const createWindows = require("../src/windows");
 const {
   audioOnlyMediaTypes,
+  clipboardWriteAllowed,
   mediaCheckAllowed,
   mediaRequestAllowed,
   permissionOrigin,
@@ -183,6 +186,258 @@ function requestOnce(harness, contents, permission, details) {
 function flush() {
   return new Promise((resolve) => setImmediate(resolve));
 }
+
+test("the clipboard policy allows a write from a Space page and the shell page", () => {
+  const spaceOrigin = "https://space.example";
+  const allowedOrigins = new Set([spaceOrigin]);
+  const allow = (input) =>
+    clipboardWriteAllowed({
+      uiScheme: "neha",
+      requester: spaceOrigin,
+      origin: spaceOrigin,
+      allowedOrigins,
+      ...input,
+    });
+
+  // A Space page whose origin the shell saved may write the clipboard.
+  assert.equal(allow({ permission: "clipboard-sanitized-write", pageKind: "space" }), true);
+
+  // The shell's own pages (launcher, Space picker, error surfaces) may write it.
+  assert.equal(
+    allow({
+      permission: "clipboard-sanitized-write",
+      pageKind: "trusted",
+      requester: "neha://ui/desktop.html",
+    }),
+    true,
+  );
+
+  // Reading the user's clipboard is never granted: the copy controls only write.
+  for (const permission of ["clipboard-read", "deprecated-sync-clipboard-read"]) {
+    assert.equal(allow({ permission, pageKind: "space" }), false, permission);
+    assert.equal(
+      allow({
+        permission,
+        pageKind: "trusted",
+        requester: "neha://ui/desktop.html",
+      }),
+      false,
+      permission,
+    );
+  }
+
+  // The deployment Console writes its own invitation copies, but only at the
+  // root the shell opened: another origin in that view cannot reuse the grant.
+  const rootOrigin = "https://neha.example.com";
+  assert.equal(
+    allow({
+      permission: "clipboard-sanitized-write",
+      pageKind: "root",
+      origin: rootOrigin,
+      rootOrigin,
+    }),
+    true,
+  );
+  assert.equal(
+    allow({
+      permission: "clipboard-sanitized-write",
+      pageKind: "root",
+      origin: "https://evil.example",
+      rootOrigin,
+    }),
+    false,
+  );
+  // No root is open, so a root view has nothing to match.
+  assert.equal(
+    allow({
+      permission: "clipboard-sanitized-write",
+      pageKind: "root",
+      origin: rootOrigin,
+      rootOrigin: null,
+    }),
+    false,
+  );
+
+  // A Space view showing an origin the shell never saved cannot write, and
+  // neither can a view whose page kind the shell does not own.
+  assert.equal(
+    allow({
+      permission: "clipboard-sanitized-write",
+      pageKind: "space",
+      requester: "https://evil.example",
+      origin: "https://evil.example",
+    }),
+    false,
+  );
+  for (const pageKind of [null, "unknown"]) {
+    assert.equal(
+      allow({ permission: "clipboard-sanitized-write", pageKind }),
+      false,
+      String(pageKind),
+    );
+  }
+  // A trusted page is matched by scheme and host, so a frame inside the shell
+  // page cannot borrow the grant, and a Space origin never qualifies as one.
+  for (const requester of [
+    "neha://evil/desktop.html",
+    "https://space.example/",
+    "neha://ui.evil.example/desktop.html",
+    "not a url",
+    null,
+  ]) {
+    assert.equal(
+      allow({ permission: "clipboard-sanitized-write", pageKind: "trusted", requester }),
+      false,
+      String(requester),
+    );
+  }
+});
+
+test("the permission handlers grant the clipboard write and keep the rest denied", () => {
+  const harness = makeHarness();
+  const spaceOrigin = "https://space.example";
+  const saved = addSpace(harness, { origin: spaceOrigin, save: true, active: true });
+  const contents = saved.view.webContents;
+
+  // A copy from the Space page: the request and the check the browser makes
+  // before it writes both answer yes, and neither needs a media list.
+  assert.deepEqual(
+    requestOnce(harness, contents, "clipboard-sanitized-write", {
+      requestingUrl: `${spaceOrigin}/`,
+      securityOrigin: spaceOrigin,
+      isMainFrame: true,
+    }),
+    [true],
+  );
+  assert.equal(
+    harness.handlers.check(contents, "clipboard-sanitized-write", spaceOrigin, {
+      requestingUrl: `${spaceOrigin}/`,
+      securityOrigin: spaceOrigin,
+      isMainFrame: true,
+    }),
+    true,
+  );
+  // The check also reads the requestingOrigin argument when the details carry
+  // no security origin.
+  assert.equal(
+    harness.handlers.check(contents, "clipboard-sanitized-write", spaceOrigin, {
+      requestingUrl: `${spaceOrigin}/`,
+      isMainFrame: true,
+    }),
+    true,
+  );
+
+  // The launcher page the shell serves may write; the copy controls for the
+  // pairing code and remote-access commands live there.
+  const launcher = harness.windows.createView("neha://ui/desktop.html");
+  assert.deepEqual(
+    requestOnce(harness, launcher.webContents, "clipboard-sanitized-write", {
+      requestingUrl: "neha://ui/desktop.html",
+      isMainFrame: true,
+    }),
+    [true],
+  );
+  assert.equal(
+    harness.handlers.check(launcher.webContents, "clipboard-sanitized-write", "neha://ui", {
+      requestingUrl: "neha://ui/desktop.html",
+      isMainFrame: true,
+    }),
+    true,
+  );
+
+  // Reading the clipboard stays denied from every page.
+  for (const permission of ["clipboard-read", "deprecated-sync-clipboard-read"]) {
+    assert.deepEqual(requestOnce(harness, contents, permission, mediaDetails(spaceOrigin)), [
+      false,
+    ]);
+    assert.equal(
+      harness.handlers.check(contents, permission, spaceOrigin, checkDetails(spaceOrigin)),
+      false,
+    );
+    assert.deepEqual(
+      requestOnce(harness, launcher.webContents, permission, {
+        requestingUrl: "neha://ui/desktop.html",
+        isMainFrame: true,
+      }),
+      [false],
+    );
+  }
+
+  // The deployment Console copies invitations from the root the shell opened.
+  const rootOrigin = "https://neha.example.com";
+  const consoleView = harness.windows.createView(`${rootOrigin}/console`, null, "root");
+  harness.ctx.rootOrigin = rootOrigin;
+  assert.deepEqual(
+    requestOnce(harness, consoleView.webContents, "clipboard-sanitized-write", {
+      requestingUrl: `${rootOrigin}/console`,
+      securityOrigin: rootOrigin,
+      isMainFrame: true,
+    }),
+    [true],
+  );
+  assert.equal(
+    harness.handlers.check(consoleView.webContents, "clipboard-sanitized-write", rootOrigin, {
+      requestingUrl: `${rootOrigin}/console`,
+      securityOrigin: rootOrigin,
+      isMainFrame: true,
+    }),
+    true,
+  );
+  // Another origin in the Console view is not the root the shell opened.
+  assert.deepEqual(
+    requestOnce(harness, consoleView.webContents, "clipboard-sanitized-write", {
+      requestingUrl: "https://evil.example/",
+      securityOrigin: "https://evil.example",
+      isMainFrame: true,
+    }),
+    [false],
+  );
+
+  // A Space view on an origin the shell never saved cannot write, and a closed
+  // view or one the shell did not create cannot either.
+  const unknownView = harness.windows.createView("https://unknown.example/", null, "space");
+  assert.deepEqual(
+    requestOnce(harness, unknownView.webContents, "clipboard-sanitized-write", {
+      requestingUrl: "https://unknown.example/",
+      securityOrigin: "https://unknown.example",
+      isMainFrame: true,
+    }),
+    [false],
+  );
+  assert.equal(
+    harness.handlers.check(
+      unknownView.webContents,
+      "clipboard-sanitized-write",
+      "https://unknown.example",
+      {
+        requestingUrl: "https://unknown.example/",
+        securityOrigin: "https://unknown.example",
+        isMainFrame: true,
+      },
+    ),
+    false,
+  );
+  const closed = harness.windows.createView(`${spaceOrigin}/closed`, null, "space");
+  closed.webContents.isDestroyed = () => true;
+  assert.deepEqual(
+    requestOnce(
+      harness,
+      closed.webContents,
+      "clipboard-sanitized-write",
+      mediaDetails(spaceOrigin),
+    ),
+    [false],
+  );
+  assert.equal(
+    harness.handlers.check(
+      null,
+      "clipboard-sanitized-write",
+      spaceOrigin,
+      checkDetails(spaceOrigin),
+    ),
+    false,
+  );
+});
 
 test("the media permission policy allows only Space audio requests", () => {
   const allowedOrigins = new Set(["https://space.example"]);

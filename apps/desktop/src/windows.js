@@ -36,6 +36,15 @@ const WINDOW_HIDDEN_SCRIPT = `window.dispatchEvent(new Event(${JSON.stringify(WI
  *   mediaType?: unknown,
  *   allowedOrigins: ReadonlySet<string>,
  * }} MediaCheckDecision
+ * @typedef {{
+ *   permission: unknown,
+ *   pageKind: unknown,
+ *   requester: unknown,
+ *   origin: string | null,
+ *   rootOrigin: string | null,
+ *   allowedOrigins: ReadonlySet<string>,
+ *   uiScheme: string,
+ * }} ClipboardWriteDecision
  */
 
 /**
@@ -77,6 +86,45 @@ function permissionRequesterOrigin(details, originKey) {
     return permissionOrigin(candidate, originKey);
   }
   return null;
+}
+
+/**
+ * The raw value naming the frame making a permission request, before it is
+ * reduced to an origin. An explicit security origin wins for the same reason it
+ * does in {@link permissionRequesterOrigin}.
+ * @param {unknown} details
+ * @returns {string | null}
+ */
+function permissionRequesterValue(details) {
+  if (typeof details !== "object" || details === null) return null;
+  const source =
+    /** @type {{ securityOrigin?: unknown, requestingOrigin?: unknown, requestingUrl?: unknown }} */ (
+      details
+    );
+  for (const candidate of [source.securityOrigin, source.requestingOrigin, source.requestingUrl]) {
+    if (candidate === undefined || candidate === null) continue;
+    if (typeof candidate !== "string" || candidate.trim() === "") return null;
+    return candidate;
+  }
+  return null;
+}
+
+/**
+ * Whether a value names one of the shell's own pages. The shell serves those
+ * from its privileged scheme on the `ui` host, and a non-standard scheme has no
+ * serializable origin, so the scheme and host are matched directly.
+ * @param {unknown} value
+ * @param {string} uiScheme
+ * @returns {boolean}
+ */
+function isShellPage(value, uiScheme) {
+  if (typeof value !== "string" || uiScheme === "") return false;
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === `${uiScheme}:` && parsed.hostname === "ui";
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -132,6 +180,42 @@ function mediaCheckAllowed({ permission, pageKind, origin, mediaType, allowedOri
     allowedOrigins.has(origin) &&
     mediaType === "audio"
   );
+}
+
+/**
+ * Whether a page may write the clipboard. Every copy control writes text that
+ * the page already shows; nothing here reads what the user copied elsewhere,
+ * and every other permission stays denied. Three page kinds qualify, each by
+ * its own address: a Space page whose origin the shell saved or is showing, the
+ * deployment Console at the root the shell opened, and the shell's own trusted
+ * page, which is matched by scheme and host so a cross-origin frame inside it
+ * cannot borrow the grant.
+ *
+ * The requester is resolved from whichever of `securityOrigin`,
+ * `requestingOrigin`, or `requestingUrl` the Electron version supplies. In
+ * Electron 45 a request carries only `requestingUrl`, so a sandboxed frame is
+ * matched by its address rather than refused as opaque; the browser's
+ * Permissions Policy still withholds the async clipboard from an opaque frame
+ * unless the host granted it through `allow="clipboard-write"`, and this grant
+ * never extends to reading.
+ * @param {ClipboardWriteDecision} input
+ * @returns {boolean}
+ */
+function clipboardWriteAllowed({
+  permission,
+  pageKind,
+  requester,
+  origin,
+  rootOrigin,
+  allowedOrigins,
+  uiScheme,
+}) {
+  if (permission !== "clipboard-sanitized-write") return false;
+  if (pageKind === "trusted") return isShellPage(requester, uiScheme);
+  if (typeof origin !== "string" || origin === "null") return false;
+  if (pageKind === "space") return allowedOrigins.has(origin);
+  if (pageKind === "root") return typeof rootOrigin === "string" && origin === rootOrigin;
+  return false;
 }
 
 /**
@@ -482,7 +566,9 @@ function createWindows({ ctx, electron, lib }) {
   }
 
   /**
-   * Installs the shell's media-only permission policy on one session.
+   * Installs the shell's permission policy on one session: microphone capture
+   * for a Space page, and a clipboard write for a page that already shows the
+   * text. Every other permission, and every other page, is denied.
    *
    * Ordinary Spaces share the default session; a direct Space uses its own
    * persistent partition, so that partition receives the same handlers when
@@ -498,11 +584,30 @@ function createWindows({ ctx, electron, lib }) {
         /** @type {(allowed: boolean) => void} */ callback,
         /** @type {any} */ details,
       ) => {
+        const pageKind = pageKindOf(contents);
+        if (permission === "clipboard-sanitized-write") {
+          let writable = false;
+          try {
+            writable = clipboardWriteAllowed({
+              permission,
+              pageKind,
+              requester: permissionRequesterValue(details),
+              origin: permissionRequesterOrigin(details, selection.originKey),
+              rootOrigin: permissionOrigin(ctx.rootOrigin, selection.originKey),
+              allowedOrigins: spacePermissionOrigins(),
+              uiScheme: ctx.UI_SCHEME,
+            });
+          } catch {
+            writable = false;
+          }
+          callback(writable);
+          return;
+        }
         let allowed = false;
         try {
           allowed = mediaRequestAllowed({
             permission,
-            pageKind: pageKindOf(contents),
+            pageKind,
             origin: permissionRequesterOrigin(details, selection.originKey),
             mediaTypes: details?.mediaTypes,
             allowedOrigins: spacePermissionOrigins(),
@@ -526,6 +631,20 @@ function createWindows({ ctx, electron, lib }) {
       ) => {
         try {
           const source = typeof details === "object" && details !== null ? details : {};
+          if (permission === "clipboard-sanitized-write") {
+            return clipboardWriteAllowed({
+              permission,
+              pageKind: pageKindOf(contents),
+              requester: permissionRequesterValue({ ...source, requestingOrigin }),
+              origin: permissionRequesterOrigin(
+                { ...source, requestingOrigin },
+                selection.originKey,
+              ),
+              rootOrigin: permissionOrigin(ctx.rootOrigin, selection.originKey),
+              allowedOrigins: spacePermissionOrigins(),
+              uiScheme: ctx.UI_SCHEME,
+            });
+          }
           return mediaCheckAllowed({
             permission,
             pageKind: pageKindOf(contents),
@@ -2463,6 +2582,7 @@ function createWindows({ ctx, electron, lib }) {
 module.exports = Object.assign(createWindows, {
   WINDOW_HIDDEN_EVENT,
   audioOnlyMediaTypes,
+  clipboardWriteAllowed,
   mediaCheckAllowed,
   mediaRequestAllowed,
   permissionOrigin,
