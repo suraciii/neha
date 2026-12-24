@@ -2,10 +2,7 @@
 import type { SettingsGrantsKey } from "../en/settingsGrants";
 
 const settingsGrants: Record<SettingsGrantsKey, string> = {
-  // 电脑卡片上分开列出的两份名单：运行于此的 Bot，以及获授权可用的 Bot。
-  "settingsGrants.home": "在此运行的 Bot",
-  "settingsGrants.granted": "额外授权",
-  // 每个 Bot 行尾的关系文案：名单不再重复两列表头。
+  // 每个 Bot 行尾的关系文案：运行于此的 Bot，以及获授权可用的 Bot。
   "settingsGrants.row.home": "在此运行",
   "settingsGrants.row.granted": "额外授权",
   // 让所有者名下的另一个 Bot 使用这台本地电脑。

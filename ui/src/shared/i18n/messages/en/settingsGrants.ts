@@ -1,11 +1,7 @@
 // English copy for the Computer Grant surfaces.
 const settingsGrants = {
-  // The two rosters a Computer's card keeps apart: the Bots that live there
-  // and the Bots a Computer Grant lets in.
-  "settingsGrants.home": "Bots running here",
-  "settingsGrants.granted": "Also allowed here",
-  // The same two rosters as each Bot row's trailing label: the row says its
-  // relation to the Computer, so the card needs no second column header.
+  // Each Bot row's relation to the Computer, as its trailing label: the card
+  // keeps no second column header.
   "settingsGrants.row.home": "Runs here",
   "settingsGrants.row.granted": "Also allowed here",
   // Letting another of the owner's Bots use this Local Computer.

@@ -111,9 +111,9 @@ export default function ComputerBotsSection(props: {
   // permissions. A fenced machine keeps the Bot's own access on the row and
   // moves the relation under the name.
   const sharedIdentity = () => sharesExecutionIdentity(props.computer());
-  const relationUnderName = (granted: boolean) =>
-    !sharedIdentity() &&
-    (granted || homeBotsOf(props.computer()).length + grantedBotsOf(props.computer()).length > 1);
+  // A fenced machine keeps the Bot's own file access on the row; the relation
+  // is only worth a line under the name once a second roster exists.
+  const relationUnderName = () => !sharedIdentity() && grantedBotsOf(props.computer()).length > 0;
   const trailingOf = (known: Bot, granted: boolean) =>
     sharedIdentity() ? rosterLabelOf(granted) : botAccessOf(known, props.computer());
 
@@ -141,7 +141,7 @@ export default function ComputerBotsSection(props: {
         <BotAvatar name={known.name} picture={known.picture} size="md" />
         <span class="computer-bot__text">
           <span class="computer-bot__name">{name()}</span>
-          <Show when={relationUnderName(granted)}>
+          <Show when={relationUnderName()}>
             <span class="computer-bot__relation">{rosterLabelOf(granted)}</span>
           </Show>
         </span>
@@ -287,7 +287,11 @@ export default function ComputerBotsSection(props: {
         <For each={granted()}>{(known) => renderBotRow(props.computer, known, true)}</For>
       </Show>
 
-      <Show when={props.computer().sharing === "exclusive" && !canGrant(props.computer())}>
+      <Show
+        when={
+          props.computer().sharing === "exclusive" && total() > 0 && !canGrant(props.computer())
+        }
+      >
         <p class="computer-bots__note">{t("settings.computers.bots.exclusive")}</p>
       </Show>
       <Show when={revokeError()}>

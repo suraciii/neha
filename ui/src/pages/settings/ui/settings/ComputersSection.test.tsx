@@ -982,8 +982,7 @@ describe("ComputersSection confirmations", () => {
   });
 
   it("keeps the working directory editable while a folded MCP table starts reporting", async () => {
-    const studio = () =>
-      makeComputer({ id: "c1", kind: "local", name: "Studio", mcp_servers: [] });
+    const studio = () => makeComputer({ id: "c1", kind: "local", name: "Studio", mcp_servers: [] });
     const [computers, setComputers] = createSignal<Computer[]>([studio()]);
     const props = defaults();
     const view = render(() => <ComputersSection {...props} computers={computers()} />);
