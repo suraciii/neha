@@ -1093,15 +1093,24 @@ impl PgFixture {
 #[cfg(feature = "postgres")]
 #[tokio::test]
 async fn create_space_assigns_the_least_loaded_compute_pool_in_configured_order() {
-    let Some(mut fixture) = PgFixture::open_isolated().await else {
+    let Some(mut fixture) = PgFixture::open().await else {
         return;
     };
     let owner = fixture.account().await;
+    let pool_a = fixture.pool_a.clone();
+    let pool_b = fixture.pool_b.clone();
+    let suffix = uuid::Uuid::new_v4().simple().to_string();
+    let suffix = &suffix[..8];
     let mut assigned = Vec::new();
-    for name in ["One", "Two", "Three", "Four"] {
+    for (name, slug) in [
+        ("One", "one"),
+        ("Two", "two"),
+        ("Three", "three"),
+        ("Four", "four"),
+    ] {
         let space = fixture
             .hosting
-            .create_space(&owner, name, None)
+            .create_space(&owner, name, Some(&format!("{slug}-{suffix}")))
             .await
             .unwrap();
         let stored = fixture
@@ -1120,7 +1129,12 @@ async fn create_space_assigns_the_least_loaded_compute_pool_in_configured_order(
     }
     assert_eq!(
         assigned,
-        ["pool-a", "pool-b", "pool-a", "pool-b"],
+        [
+            pool_a.clone(),
+            pool_b.clone(),
+            pool_a.clone(),
+            pool_b.clone()
+        ],
         "equal loads rotate through the configured pool list"
     );
 
@@ -1129,26 +1143,32 @@ async fn create_space_assigns_the_least_loaded_compute_pool_in_configured_order(
         .hosting
         .cp
         .store
-        .insert_space_in_pool(Id::new(), "extra-a", "Extra", owner.id, "pool-a")
+        .insert_space_in_pool(
+            Id::new(),
+            &format!("extra-a-{suffix}"),
+            "Extra",
+            owner.id,
+            &pool_a,
+        )
         .await
         .unwrap();
     let next = fixture
         .hosting
-        .create_space(&owner, "Five", None)
+        .create_space(&owner, "Five", Some(&format!("five-{suffix}")))
         .await
         .unwrap();
-    assert_eq!(next.compute_pool, "pool-b");
+    assert_eq!(next.compute_pool, pool_b);
 
     // Removing a pool stops new assignments; existing Spaces in it stay put.
     crate::runtime::with_runtime_mut(&mut fixture.hosting, |runtime| {
-        runtime.compute_pools = vec!["pool-a".to_owned()];
+        runtime.compute_pools = vec![pool_a.clone()];
     });
     let last = fixture
         .hosting
-        .create_space(&owner, "Six", None)
+        .create_space(&owner, "Six", Some(&format!("six-{suffix}")))
         .await
         .unwrap();
-    assert_eq!(last.compute_pool, "pool-a");
+    assert_eq!(last.compute_pool, pool_a);
     let existing_pool_b = fixture
         .hosting
         .cp
@@ -1157,7 +1177,7 @@ async fn create_space_assigns_the_least_loaded_compute_pool_in_configured_order(
         .await
         .unwrap()
         .into_iter()
-        .filter(|space| space.compute_pool == "pool-b")
+        .filter(|space| space.compute_pool == pool_b)
         .count();
     assert_eq!(
         existing_pool_b, 3,
@@ -3139,22 +3159,21 @@ async fn failed_least_loaded_reservation_leaves_no_space_row() {
 #[cfg(feature = "postgres")]
 #[tokio::test(flavor = "multi_thread")]
 async fn concurrent_least_loaded_creates_stay_balanced() {
-    let Some(fixture) = PgFixture::open_isolated().await else {
+    let Some(fixture) = PgFixture::open().await else {
         return;
     };
     let owner = fixture.account().await;
+    let suffix = uuid::Uuid::new_v4().simple().to_string();
+    let suffix = &suffix[..8];
     let hosting = Arc::clone(&fixture.hosting);
     let mut tasks = tokio::task::JoinSet::new();
     for index in 0..6 {
         let hosting = Arc::clone(&hosting);
         let owner = owner.clone();
+        let address = format!("balanced-{suffix}-{index}");
         tasks.spawn(async move {
             hosting
-                .create_space(
-                    &owner,
-                    &format!("Concurrent {index}"),
-                    Some(&format!("balanced-{index}")),
-                )
+                .create_space(&owner, &format!("Concurrent {index}"), Some(&address))
                 .await
                 .unwrap()
                 .compute_pool
@@ -3164,18 +3183,36 @@ async fn concurrent_least_loaded_creates_stay_balanced() {
     while let Some(result) = tasks.join_next().await {
         assigned.push(result.unwrap());
     }
-    let pool_a = assigned.iter().filter(|pool| *pool == "pool-a").count();
-    let pool_b = assigned.iter().filter(|pool| *pool == "pool-b").count();
+    let pool_a = assigned
+        .iter()
+        .filter(|pool| *pool == &fixture.pool_a)
+        .count();
+    let pool_b = assigned
+        .iter()
+        .filter(|pool| *pool == &fixture.pool_b)
+        .count();
     assert_eq!(pool_a + pool_b, 6, "{assigned:?}");
     assert_eq!(
         (pool_a, pool_b),
         (3, 3),
         "concurrent creates must not all observe the same load and pile into one pool: {assigned:?}"
     );
-    let spaces = hosting.cp.store.all_spaces().await.unwrap();
+    let spaces: Vec<_> = hosting
+        .cp
+        .store
+        .all_spaces()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|space| space.owner_account_id == owner.id)
+        .collect();
     assert_eq!(spaces.len(), 6);
     for space in spaces {
-        assert!(matches!(space.compute_pool.as_str(), "pool-a" | "pool-b"));
+        assert!(
+            space.compute_pool == fixture.pool_a || space.compute_pool == fixture.pool_b,
+            "unexpected compute pool: {}",
+            space.compute_pool
+        );
     }
     fixture.cleanup().await;
 }
@@ -4387,7 +4424,7 @@ async fn concurrent_change_locks_never_starve_the_business_pool() {
         return;
     };
     let directory = tempfile::tempdir().unwrap();
-    let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
+    let (pool, _schema) = crate::postgres::test_pool_shared_host(&url).await.unwrap();
     let control = crate::postgres::control_pool_from(&pool).await.unwrap();
     let business = sqlx::postgres::PgPoolOptions::new()
         .max_connections(2)
@@ -4399,11 +4436,12 @@ async fn concurrent_change_locks_never_starve_the_business_pool() {
         .await
         .unwrap();
     let mut hosting = Hosting::for_test(local_config(directory.path(), true), store);
+    let suffix = uuid::Uuid::new_v4().simple().to_string();
     let account = hosting
         .cp
         .store
         .create_account(
-            "change-lock-owner@example.com",
+            &format!("change-lock-owner-{}@example.com", &suffix[..8]),
             "Owner",
             "unused",
             false,
@@ -4449,4 +4487,8 @@ async fn concurrent_change_locks_never_starve_the_business_pool() {
     tokio::time::timeout(Duration::from_secs(5), joined)
         .await
         .expect("both change locks and their nested reads finish without deadlocking");
+    drop(hosting);
+    business.close().await;
+    control.close().await;
+    pool.close().await;
 }

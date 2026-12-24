@@ -902,7 +902,7 @@ async fn shared_board_outcomes_reach_readers_and_archived_boards_drop_them() {
 
 #[tokio::test]
 async fn digest_snapshot_falls_back_when_the_model_times_out() {
-    let space = TestSpace::open().await;
+    let space = TestSpace::open_with_assist_timeout(std::time::Duration::from_millis(100)).await;
     let (base_url, task) = stalled_provider().await;
     seed_model(&space, base_url).await;
     let owner = super::super::fixtures::account(true);

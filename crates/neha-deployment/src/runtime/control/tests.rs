@@ -137,14 +137,16 @@ impl Fixture {
     }
 
     async fn set_owner_for(&self, space: Id, pod: Uuid, address: &str, epoch: i64) {
+        let label = neha_record_sql::schema::schema_build_label();
         sqlx::query(
-            "INSERT INTO cluster_nodes (pod_id, pod_addr, last_heartbeat, draining) \
-             VALUES ($1, $2, now(), false) \
+            "INSERT INTO cluster_nodes (pod_id, pod_addr, last_heartbeat, draining, app_version) \
+             VALUES ($1, $2, now(), false, $3) \
              ON CONFLICT(pod_id) DO UPDATE SET pod_addr = excluded.pod_addr, \
-             last_heartbeat = now(), draining = false",
+             last_heartbeat = now(), draining = false, app_version = excluded.app_version",
         )
         .bind(pod)
         .bind(address)
+        .bind(&label)
         .execute(&*self.pool)
         .await
         .unwrap();
@@ -298,7 +300,7 @@ impl Drop for MockOwner {
 
 #[tokio::test]
 async fn retry_rediscovers_a_new_owner_after_the_old_pod_dies() {
-    let Some(fixture) = Fixture::open_isolated().await else {
+    let Some(fixture) = Fixture::open().await else {
         return;
     };
     fixture
@@ -333,7 +335,7 @@ async fn retry_rediscovers_a_new_owner_after_the_old_pod_dies() {
 
 #[tokio::test]
 async fn owner_lookup_treats_this_pods_previous_generation_as_unavailable() {
-    let Some(mut fixture) = Fixture::open_isolated().await else {
+    let Some(mut fixture) = Fixture::open().await else {
         eprintln!(
             "skipping PostgreSQL owner-lookup self-generation test: NEHA_TEST_DATABASE_URL is not set"
         );
@@ -373,7 +375,7 @@ async fn owner_lookup_treats_this_pods_previous_generation_as_unavailable() {
 
 #[tokio::test]
 async fn retry_requeues_a_failed_head_behind_budget_skipped_items() {
-    let Some(mut fixture) = Fixture::open_isolated().await else {
+    let Some(mut fixture) = Fixture::open().await else {
         return;
     };
     fixture
@@ -430,7 +432,7 @@ async fn retry_requeues_a_failed_head_behind_budget_skipped_items() {
 
 #[tokio::test]
 async fn cold_account_freeze_waits_for_activation() {
-    let Some(fixture) = Fixture::open_isolated().await else {
+    let Some(fixture) = Fixture::open().await else {
         return;
     };
     fixture
@@ -459,7 +461,7 @@ async fn cold_account_freeze_waits_for_activation() {
 
 #[tokio::test]
 async fn retry_preserves_controls_enqueued_while_it_waits() {
-    let Some(fixture) = Fixture::open_isolated().await else {
+    let Some(fixture) = Fixture::open().await else {
         return;
     };
     fixture
@@ -566,7 +568,7 @@ async fn a_blocked_control_retry_is_bounded_and_holds_no_cluster_lock() {
 
 #[tokio::test]
 async fn host_role_without_a_node_still_retries_controls() {
-    let Some(fixture) = Fixture::open_isolated().await else {
+    let Some(fixture) = Fixture::open().await else {
         return;
     };
     fixture
@@ -658,7 +660,7 @@ async fn owner_lookup_failure_keeps_the_retry_queue() {
 
 #[tokio::test]
 async fn expired_worker_cleanup_controls_live_until_postgres_confirms_them() {
-    let Some(fixture) = Fixture::open_isolated().await else {
+    let Some(fixture) = Fixture::open().await else {
         return;
     };
     fixture.set_cold(1).await;
@@ -819,7 +821,7 @@ async fn postgres_discovery_failure_commits_no_password_change() {
 
 #[tokio::test]
 async fn postgres_single_session_stop_retries_only_the_failed_space() {
-    let Some(fixture) = Fixture::open_isolated().await else {
+    let Some(fixture) = Fixture::open().await else {
         return;
     };
     let store = fixture.hosting.cp.store();
@@ -1164,7 +1166,7 @@ async fn postgres_compute_policy_changed_wakes_remote_skips_cold_and_drops_cold_
 
 #[tokio::test]
 async fn member_provision_forwards_invitation_landing_fields_to_the_owner_pod() {
-    let Some(fixture) = Fixture::open_isolated().await else {
+    let Some(fixture) = Fixture::open().await else {
         return;
     };
     fixture

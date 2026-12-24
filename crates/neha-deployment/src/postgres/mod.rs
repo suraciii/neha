@@ -63,16 +63,39 @@ pub(crate) async fn startup_database_with_plan(
 pub async fn verify_schema_versions(pool: &PgPool) -> Result<(), PostgresError> {
     #[cfg(any(test, feature = "test-support"))]
     let cache_key = {
-        // Shared read-only Host test schemas never drift within one test
-        // process; skip repeated catalog probes after the first success.
+        // Shared read-only Host test schemas never drift within one throwaway
+        // PostgreSQL instance; skip repeated catalog probes across nextest
+        // processes after the first successful verification.
         let mut connection = pool.acquire().await?;
-        let (database, schema): (String, String) =
-            sqlx::query_as("SELECT current_database()::text, current_schema()::text")
-                .fetch_one(&mut *connection)
-                .await?;
-        let key = shared_host_verify_cache::key(&database, &schema, host_build_schema_version());
+        let options = pool.connect_options();
+        let (database, schema, schema_oid, user, postmaster_start): (
+            String,
+            String,
+            String,
+            String,
+            String,
+        ) = sqlx::query_as(
+            "SELECT current_database()::text, current_schema()::text, \
+                    COALESCE((SELECT n.oid::text FROM pg_catalog.pg_namespace n WHERE n.nspname = current_schema()), ''), \
+                    current_user::text, pg_postmaster_start_time()::text",
+        )
+        .fetch_one(&mut *connection)
+        .await?;
+        let key = neha_record_sql::postgres::shared_verify_cache::host_key(
+            options.get_host(),
+            options.get_port(),
+            &database,
+            &schema,
+            &schema_oid,
+            &user,
+            &postmaster_start,
+            neha_record_sql::schema::build_schema_version(),
+            neha_record_sql::schema::SCHEMA_VERSION,
+            host_build_schema_version(),
+            neha_host::HOST_SCHEMA_VERSION,
+        );
         if let Some(key) = &key
-            && shared_host_verify_cache::contains(key)
+            && neha_record_sql::postgres::shared_verify_cache::contains(key)
         {
             return Ok(());
         }
@@ -103,39 +126,9 @@ pub async fn verify_schema_versions(pool: &PgPool) -> Result<(), PostgresError> 
     }
     #[cfg(any(test, feature = "test-support"))]
     if let Some(key) = cache_key {
-        shared_host_verify_cache::insert(key);
+        neha_record_sql::postgres::shared_verify_cache::insert(key);
     }
     Ok(())
-}
-
-#[cfg(any(test, feature = "test-support"))]
-mod shared_host_verify_cache {
-    use std::collections::HashSet;
-    use std::sync::{Mutex, OnceLock};
-
-    static COMPLETED: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
-
-    pub(super) fn key(database: &str, schema: &str, supported: i64) -> Option<String> {
-        schema
-            .starts_with("neha_test_host_shared_")
-            .then(|| format!("{database}/{schema}@{supported}"))
-    }
-
-    pub(super) fn contains(key: &str) -> bool {
-        COMPLETED
-            .get_or_init(|| Mutex::new(HashSet::new()))
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .contains(key)
-    }
-
-    pub(super) fn insert(key: String) {
-        COMPLETED
-            .get_or_init(|| Mutex::new(HashSet::new()))
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert(key);
-    }
 }
 
 /// Creates an isolated Space + Host schema and runtime pool for tests.

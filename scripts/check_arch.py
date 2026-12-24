@@ -330,6 +330,7 @@ INFORMATION_SCHEMA_SCAN_CRATES = (
 INFORMATION_SCHEMA_RE = re.compile(r"information_schema\.", re.IGNORECASE)
 
 CFG_START_RE = re.compile(r"#\[\s*cfg\s*\(")
+_STRIP_TOKEN_RE = re.compile(r'//|/\*|#\[\s*cfg\s*\(|b?r#*"|"|\'')
 MOD_DECL_RE = re.compile(r"\b(?:pub(?:\([^)]*\))?\s+)?mod\s+([a-z0-9_]+)\s*;")
 ITEM_START_RE = re.compile(
     r"^(?:(?:pub(?:\s*\([^)]*\))?|default|unsafe|async|const|extern(?:\s+\"[^\"]*\")?)\s+)*"
@@ -426,86 +427,93 @@ def strip_comments_and_strings(src: str, *, preserve_strings: bool = False) -> s
     out: list[str] = []
     i = 0
     n = len(src)
+    search = _STRIP_TOKEN_RE.search
     while i < n:
-        c = src[i]
-        if c == "/" and i + 1 < n and src[i + 1] == "/":
-            end = src.find("\n", i)
+        match = search(src, i)
+        if match is None:
+            out.append(src[i:])
+            break
+        pos = match.start()
+        if pos > i:
+            out.append(src[i:pos])
+        tok = match.group(0)
+        if tok == "//":
+            end = src.find("\n", pos + 2)
             if end == -1:
                 break
             out.append("\n")
             i = end + 1
             continue
-        if c == "/" and i + 1 < n and src[i + 1] == "*":
+        if tok == "/*":
             depth = 1
-            i += 2
-            while i < n and depth > 0:
-                if src[i] == "/" and i + 1 < n and src[i + 1] == "*":
+            j = pos + 2
+            while j < n and depth > 0:
+                if src[j] == "/" and j + 1 < n and src[j + 1] == "*":
                     depth += 1
-                    i += 2
-                elif src[i] == "*" and i + 1 < n and src[i + 1] == "/":
+                    j += 2
+                elif src[j] == "*" and j + 1 < n and src[j + 1] == "/":
                     depth -= 1
-                    i += 2
+                    j += 2
                 else:
-                    if src[i] == "\n":
+                    if src[j] == "\n":
                         out.append("\n")
-                    i += 1
+                    j += 1
             out.append(" ")
+            i = j
             continue
         # Preserve only #[cfg(...)] attributes intact (respecting strings inside).
-        if c == "#" and i + 1 < n and src[i + 1] == "[" and CFG_START_RE.match(src, i):
-            end = _scan_bracketed(src, i + 1)
-            out.append(src[i:end])
+        if tok[0] == "#":
+            end = _scan_bracketed(src, pos + 1)
+            out.append(src[pos:end])
             i = end
             continue
         # Raw strings r#"..."# and br#"..."#
-        if c in ("r", "b") and (i == 0 or not (src[i - 1].isalnum() or src[i - 1] == "_")):
-            j = i + 1
-            if c == "b" and j < n and src[j] == "r":
-                j += 1
-            if c == "r" or (c == "b" and j > i + 1):
-                hashes = 0
-                while j < n and src[j] == "#":
-                    hashes += 1
-                    j += 1
-                if j < n and src[j] == '"':
-                    j += 1
-                    needle = '"' + "#" * hashes
-                    end = src.find(needle, j)
-                    if end == -1:
-                        break
-                    literal = src[i : end + len(needle)]
-                    out.append(
-                        literal
-                        if preserve_strings
-                        else '"' + ("\n" * literal.count("\n")) + '"'
-                    )
-                    i = end + len(needle)
-                    continue
-        if c == '"':
-            end = _scan_quoted(src, i)
-            literal = src[i:end]
+        if tok[0] in ("r", "b"):
+            if pos == 0 or not (src[pos - 1].isalnum() or src[pos - 1] == "_"):
+                hashes = tok.count("#")
+                needle = '"' + "#" * hashes
+                end = src.find(needle, match.end())
+                if end == -1:
+                    break
+                end_lit = end + len(needle)
+                literal = src[pos:end_lit]
+                out.append(
+                    literal
+                    if preserve_strings
+                    else '"' + ("\n" * literal.count("\n")) + '"'
+                )
+                i = end_lit
+                continue
+            # Preceded by an identifier char: not a raw string prefix, emit prefix up to `"`.
+            quote_pos = match.end() - 1
+            out.append(src[pos:quote_pos])
+            pos = quote_pos
+            tok = '"'
+        if tok == '"':
+            end = _scan_quoted(src, pos)
+            literal = src[pos:end]
             out.append(
                 literal if preserve_strings else '"' + ("\n" * literal.count("\n")) + '"'
             )
             i = end
             continue
         # Character literals including '\'' and '\u{1234}' so '"' never opens a string.
-        if c == "'" and i + 2 < n:
-            if src[i + 1] == "\\" and i + 3 < n:
+        if pos + 2 < n:
+            if src[pos + 1] == "\\" and pos + 3 < n:
                 # Skip the backslash and escaped char (handles '\'' without stopping early).
-                k = i + 3
+                k = pos + 3
                 while k < n and src[k] != "'" and src[k] != "\n":
                     k += 1
                 if k < n and src[k] == "'":
-                    out.append(src[i : k + 1] if preserve_strings else "' '")
+                    out.append(src[pos : k + 1] if preserve_strings else "' '")
                     i = k + 1
                     continue
-            elif src[i + 2] == "'":
-                out.append(src[i : i + 3] if preserve_strings else "' '")
-                i = i + 3
+            elif src[pos + 2] == "'":
+                out.append(src[pos : pos + 3] if preserve_strings else "' '")
+                i = pos + 3
                 continue
-        out.append(c)
-        i += 1
+        out.append("'")
+        i = pos + 1
     return "".join(out)
 
 
@@ -526,7 +534,7 @@ def strip_cfg_test_items(src: str) -> tuple[str, set[str]]:
 
     Returns `(blanked_source, test_only_mod_names)`.
     """
-    out = list(src)
+    out: list[str] | None = None
     test_mods: set[str] = set()
     i = 0
     n = len(src)
@@ -599,19 +607,77 @@ def strip_cfg_test_items(src: str) -> tuple[str, set[str]]:
         mod_match = MOD_DECL_RE.match(item_text.lstrip())
         if mod_match:
             test_mods.add(mod_match.group(1))
+        if out is None:
+            out = list(src)
         for k in range(match.start(), pos):
             if out[k] != "\n":
                 out[k] = " "
         i = pos
-    return "".join(out), test_mods
+    return ("".join(out) if out is not None else src), test_mods
 
 
-def collect_test_only_files(src_dir: Path) -> set[Path]:
+class _ScanCache:
+    """Per-run cache of Rust source reads, stripped text, and test-only files."""
+
+    def __init__(self) -> None:
+        self._rs_files: dict[Path, list[Path]] = {}
+        self._raw: dict[Path, str] = {}
+        self._stripped: dict[Path, tuple[str, set[str]]] = {}
+        self._test_only: dict[Path, set[Path]] = {}
+
+    def rs_files(self, directory: Path) -> list[Path]:
+        resolved = directory.resolve()
+        files = self._rs_files.get(resolved)
+        if files is None:
+            files = sorted(directory.rglob("*.rs"))
+            self._rs_files[resolved] = files
+        return files
+
+    def raw_text(self, path: Path) -> str:
+        resolved = path.resolve()
+        text = self._raw.get(resolved)
+        if text is None:
+            text = path.read_text(encoding="utf-8")
+            self._raw[resolved] = text
+        return text
+
+    def stripped_no_strings(self, path: Path) -> tuple[str, set[str]]:
+        resolved = path.resolve()
+        entry = self._stripped.get(resolved)
+        if entry is None:
+            cleaned = strip_comments_and_strings(self.raw_text(path))
+            entry = strip_cfg_test_items(cleaned)
+            self._stripped[resolved] = entry
+        return entry
+
+    def test_only_files(self, src_dir: Path) -> set[Path]:
+        resolved = src_dir.resolve()
+        cached = self._test_only.get(resolved)
+        if cached is None:
+            cached = collect_test_only_files(src_dir, _cache=self)
+            self._test_only[resolved] = cached
+        return cached
+
+
+def collect_test_only_files(
+    src_dir: Path, *, _cache: _ScanCache | None = None
+) -> set[Path]:
     """Find files reachable solely through test-only #[cfg(...)] `mod <name>;`."""
     test_files: set[Path] = set()
-    for path in sorted(src_dir.rglob("*.rs")):
-        cleaned = strip_comments_and_strings(path.read_text(encoding="utf-8"))
-        _, mod_names = strip_cfg_test_items(cleaned)
+    rs_files = (
+        _cache.rs_files(src_dir)
+        if _cache is not None
+        else sorted(src_dir.rglob("*.rs"))
+    )
+    for path in rs_files:
+        raw = _cache.raw_text(path) if _cache is not None else path.read_text(encoding="utf-8")
+        if "mod" not in raw or not CFG_START_RE.search(raw):
+            continue
+        if _cache is not None:
+            _, mod_names = _cache.stripped_no_strings(path)
+        else:
+            cleaned = strip_comments_and_strings(raw)
+            _, mod_names = strip_cfg_test_items(cleaned)
         if not mod_names:
             continue
         base_dir = path.parent if path.name in ("lib.rs", "mod.rs") else path.parent / path.stem
@@ -1313,18 +1379,33 @@ def check_crate_deps(
     return problems
 
 
-def check_control_plane_isolation(root: Path) -> list[str]:
+def check_control_plane_isolation(
+    root: Path, *, _cache: _ScanCache | None = None
+) -> list[str]:
     problems: list[str] = []
     cp_dir = root / "crates" / "neha-host" / "src" / "control_plane"
     if not cp_dir.is_dir():
         return problems
     src_dir = root / "crates" / "neha-host" / "src"
-    test_only = collect_test_only_files(src_dir)
-    for path in sorted(cp_dir.rglob("*.rs")):
+    test_only = (
+        _cache.test_only_files(src_dir)
+        if _cache is not None
+        else collect_test_only_files(src_dir)
+    )
+    cp_files = (
+        _cache.rs_files(cp_dir)
+        if _cache is not None
+        else sorted(cp_dir.rglob("*.rs"))
+    )
+    for path in cp_files:
         if is_test_path(path, src_dir, test_only):
             continue
-        cleaned, _ = strip_cfg_test_items(
-            strip_comments_and_strings(path.read_text(encoding="utf-8"))
+        cleaned, _ = (
+            _cache.stripped_no_strings(path)
+            if _cache is not None
+            else strip_cfg_test_items(
+                strip_comments_and_strings(path.read_text(encoding="utf-8"))
+            )
         )
         rel = path.relative_to(root).as_posix()
         rel_in_src = path.relative_to(src_dir)
@@ -1345,8 +1426,10 @@ def check_control_plane_isolation(root: Path) -> list[str]:
     return problems
 
 
-def parse_neha_space_tiers(lib_path: Path) -> tuple[dict[str, int], list[str]]:
-    raw = lib_path.read_text(encoding="utf-8")
+def parse_neha_space_tiers(
+    lib_path: Path, *, _cache: _ScanCache | None = None
+) -> tuple[dict[str, int], list[str]]:
+    raw = _cache.raw_text(lib_path) if _cache is not None else lib_path.read_text(encoding="utf-8")
     # Extract `// Tier N` markers by line number from raw source, while tracking
     # brace depth and top-level `mod` declarations on comment/string/cfg-stripped code.
     tier_by_line: dict[int, int] = {}
@@ -1355,7 +1438,11 @@ def parse_neha_space_tiers(lib_path: Path) -> tuple[dict[str, int], list[str]]:
         if tier_match:
             tier_by_line[lineno] = int(tier_match.group(1))
 
-    cleaned, _ = strip_cfg_test_items(strip_comments_and_strings(raw))
+    cleaned, _ = (
+        _cache.stripped_no_strings(lib_path)
+        if _cache is not None
+        else strip_cfg_test_items(strip_comments_and_strings(raw))
+    )
     tiers: dict[str, int] = {}
     problems: list[str] = []
     current_tier = 0
@@ -1392,6 +1479,8 @@ def parse_neha_space_tiers(lib_path: Path) -> tuple[dict[str, int], list[str]]:
 def check_neha_space_layering(
     root: Path,
     allowlist: frozenset[tuple[str, str]] = NEHA_SPACE_UPWARD_ALLOWLIST,
+    *,
+    _cache: _ScanCache | None = None,
 ) -> list[str]:
     problems: list[str] = []
     src_dir = root / "crates" / "neha-space" / "src"
@@ -1399,7 +1488,7 @@ def check_neha_space_layering(
     if not lib_path.exists():
         return problems
 
-    tiers, tier_problems = parse_neha_space_tiers(lib_path)
+    tiers, tier_problems = parse_neha_space_tiers(lib_path, _cache=_cache)
     problems.extend(tier_problems)
     space_manifest_path = root / "crates" / "neha-space" / "Cargo.toml"
     space_manifest: dict[str, object] = {}
@@ -1414,10 +1503,19 @@ def check_neha_space_layering(
     bot_idents = sorted(
         _renamed_dep_identifiers(space_manifest, workspace_renames, "neha-bot")
     )
-    test_only = collect_test_only_files(src_dir)
+    test_only = (
+        _cache.test_only_files(src_dir)
+        if _cache is not None
+        else collect_test_only_files(src_dir)
+    )
     seen_allowlisted: set[tuple[str, str]] = set()
+    rs_files = (
+        _cache.rs_files(src_dir)
+        if _cache is not None
+        else sorted(src_dir.rglob("*.rs"))
+    )
 
-    for path in sorted(src_dir.rglob("*.rs")):
+    for path in rs_files:
         rel_in_src = path.relative_to(src_dir)
         if rel_in_src.parts[0] == "lib.rs":
             continue
@@ -1431,8 +1529,12 @@ def check_neha_space_layering(
         if src_mod not in tiers:
             continue
         src_tier = tiers[src_mod]
-        cleaned, _ = strip_cfg_test_items(
-            strip_comments_and_strings(path.read_text(encoding="utf-8"))
+        cleaned, _ = (
+            _cache.stripped_no_strings(path)
+            if _cache is not None
+            else strip_cfg_test_items(
+                strip_comments_and_strings(path.read_text(encoding="utf-8"))
+            )
         )
         rel = path.relative_to(root).as_posix()
         super_hops = len(rel_in_src.parts) - (1 if rel_in_src.name == "mod.rs" else 0)
@@ -1527,6 +1629,8 @@ def check_neha_space_layering(
 def check_no_information_schema(
     root: Path,
     allowlist: frozenset[str] = INFORMATION_SCHEMA_ALLOWLIST,
+    *,
+    _cache: _ScanCache | None = None,
 ) -> list[str]:
     """Reject `information_schema.` queries in production PostgreSQL code."""
     problems: list[str] = []
@@ -1535,11 +1639,30 @@ def check_no_information_schema(
         src_dir = root / "crates" / crate / "src"
         if not src_dir.is_dir():
             continue
-        test_only = collect_test_only_files(src_dir)
-        for path in sorted(src_dir.rglob("*.rs")):
+        rs_files = (
+            _cache.rs_files(src_dir)
+            if _cache is not None
+            else sorted(src_dir.rglob("*.rs"))
+        )
+        candidates: list[tuple[Path, str]] = []
+        for path in rs_files:
+            raw = (
+                _cache.raw_text(path)
+                if _cache is not None
+                else path.read_text(encoding="utf-8")
+            )
+            if "information_schema" in raw.lower():
+                candidates.append((path, raw))
+        if not candidates:
+            continue
+        test_only = (
+            _cache.test_only_files(src_dir)
+            if _cache is not None
+            else collect_test_only_files(src_dir)
+        )
+        for path, raw in candidates:
             if is_test_path(path, src_dir, test_only):
                 continue
-            raw = path.read_text(encoding="utf-8")
             cleaned, _ = strip_cfg_test_items(
                 strip_comments_and_strings(raw, preserve_strings=True)
             )
@@ -1575,6 +1698,7 @@ def run_checks(
     information_schema_allowlist: frozenset[str] = INFORMATION_SCHEMA_ALLOWLIST,
 ) -> list[str]:
     problems: list[str] = []
+    cache = _ScanCache()
     manifests, arch, workspace_renames, layer_problems = check_workspace_layers(
         root, layer_allowlist
     )
@@ -1584,9 +1708,11 @@ def run_checks(
             check_workspace_metadata(root, manifests, arch, layer_allowlist)
         )
     problems.extend(check_crate_deps(root, manifests, workspace_renames))
-    problems.extend(check_control_plane_isolation(root))
-    problems.extend(check_neha_space_layering(root, allowlist))
-    problems.extend(check_no_information_schema(root, information_schema_allowlist))
+    problems.extend(check_control_plane_isolation(root, _cache=cache))
+    problems.extend(check_neha_space_layering(root, allowlist, _cache=cache))
+    problems.extend(
+        check_no_information_schema(root, information_schema_allowlist, _cache=cache)
+    )
     return problems
 
 

@@ -99,6 +99,14 @@ pub fn set_reconcile_interval_for_test(interval: std::time::Duration) {
     let micros = u64::try_from(interval.as_micros()).unwrap_or(u64::MAX);
     TEST_RECONCILE_INTERVAL_MICROS.store(micros, std::sync::atomic::Ordering::Relaxed);
 }
+
+/// Shortens the blocking-card batch window for tests in this process;
+/// `Duration::ZERO` restores the production four-second window.
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub fn set_waiting_batch_window_for_test(interval: std::time::Duration) {
+    batch::set_waiting_batch_window_for_test(interval);
+}
 /// How long one Pod's poller lease lasts; renewed three times per lease.
 pub const POLLER_LEASE_US: i64 = 20 * 1_000_000;
 /// How often an active run reports WeChat's typing indicator.

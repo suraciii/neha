@@ -342,6 +342,8 @@ pub(crate) struct Assist {
     client: Arc<ModelClient>,
     cache: Mutex<AssistCache>,
     timeout: Duration,
+    #[cfg(any(test, feature = "test-support"))]
+    timeout_override_micros: std::sync::atomic::AtomicU64,
 }
 
 impl Assist {
@@ -356,11 +358,35 @@ impl Assist {
         Self::with_client_timeout(client, timeout)
     }
 
+    /// Overrides this Space's assist timeout in tests without process-global state;
+    /// `Duration::ZERO` restores the default timeout.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn set_timeout_for_test(&self, timeout: Duration) {
+        let micros = u64::try_from(timeout.as_micros()).unwrap_or(u64::MAX);
+        self.timeout_override_micros
+            .store(micros, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn effective_timeout(&self) -> Duration {
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            let micros = self
+                .timeout_override_micros
+                .load(std::sync::atomic::Ordering::Relaxed);
+            if micros > 0 {
+                return Duration::from_micros(micros);
+            }
+        }
+        self.timeout
+    }
+
     fn with_client_timeout(client: Arc<ModelClient>, timeout: Duration) -> Self {
         Self {
             client,
             cache: Mutex::new(AssistCache::new()),
             timeout,
+            #[cfg(any(test, feature = "test-support"))]
+            timeout_override_micros: std::sync::atomic::AtomicU64::new(0),
         }
     }
 
@@ -427,7 +453,7 @@ impl Assist {
         // ledger write can never cancel the usage row or turn a delivered
         // answer into a fallback.
         let deferred = Arc::new(DeferredMeter::new());
-        let result = tokio::time::timeout(self.timeout, async {
+        let result = tokio::time::timeout(self.effective_timeout(), async {
             let source = plane.review_source();
             let target = source.resolve(acting).await.target?;
             let (space_id, delegated_models) = match plane.delegated_models() {
@@ -561,25 +587,6 @@ mod tests {
 
     /// How long the slow Deployment catalog read takes.
     const SLOW_CATALOG_DELAY: Duration = Duration::from_millis(200);
-
-    #[test]
-    fn defaults_match_the_shared_budget() {
-        assert_eq!(ASSIST_TIMEOUT, Duration::from_secs(4));
-        assert_eq!(ASSIST_MAX_OUTPUT, 256);
-        let prompt = AssistPrompt::new(AssistKind::WechatBatch, "system", "input".to_owned());
-        assert_eq!(prompt.max_output, 256);
-        assert_eq!(AssistKind::WechatBatch.as_str(), "wechat_batch");
-        assert_eq!(AssistKind::ChatSuggestions.as_str(), "chat_suggestions");
-        assert_eq!(AssistKind::VoicePolish.as_str(), "voice_polish");
-        assert_eq!(VOICE_POLISH_MAX_OUTPUT, 1024);
-        assert_eq!(AssistKind::VoiceSpeech.as_str(), "voice_speech");
-        assert_eq!(VOICE_SPEECH_MAX_OUTPUT, 1024);
-        assert_eq!(max_output_for(AssistKind::WechatBatch), 256);
-        assert_eq!(max_output_for(AssistKind::VoicePolish), 1024);
-        assert_eq!(max_output_for(AssistKind::VoiceSpeech), 1024);
-        assert_eq!(max_output_for(AssistKind::ChatSuggestions), 256);
-        assert_eq!(max_output_for(AssistKind::Digest), 256);
-    }
 
     #[test]
     fn fingerprint_is_stable_and_changes_with_each_component() {

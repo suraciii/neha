@@ -183,13 +183,34 @@ pub async fn verify_schema_versions(pool: &PgPool) -> Result<(), PostgresError> 
     #[cfg(any(test, feature = "test-support"))]
     let cache_key = {
         // Shared read-only test schemas are initialized once per test run and
-        // cannot drift under a single test process; skip the full catalog probe
-        // after the first successful verification in this process.
-        let (database, schema): (String, String) =
-            sqlx::query_as("SELECT current_database()::text, current_schema()::text")
-                .fetch_one(&mut *connection)
-                .await?;
-        let key = shared_verify_cache::key(&database, &schema, supported);
+        // cannot drift under a single PostgreSQL instance; skip the full
+        // catalog probe after the first successful verification across
+        // nextest processes.
+        let options = pool.connect_options();
+        let (database, schema, schema_oid, user, postmaster_start): (
+            String,
+            String,
+            String,
+            String,
+            String,
+        ) = sqlx::query_as(
+            "SELECT current_database()::text, current_schema()::text, \
+                    COALESCE((SELECT n.oid::text FROM pg_catalog.pg_namespace n WHERE n.nspname = current_schema()), ''), \
+                    current_user::text, pg_postmaster_start_time()::text",
+        )
+        .fetch_one(&mut *connection)
+        .await?;
+        let key = shared_verify_cache::space_key(
+            options.get_host(),
+            options.get_port(),
+            &database,
+            &schema,
+            &schema_oid,
+            &user,
+            &postmaster_start,
+            supported,
+            current,
+        );
         if let Some(key) = &key
             && shared_verify_cache::contains(key)
         {
@@ -267,28 +288,121 @@ pub async fn verify_schema_versions(pool: &PgPool) -> Result<(), PostgresError> 
     Ok(())
 }
 
+/// In-process and cross-process (`$TMPDIR`) verification cache for read-only
+/// shared PostgreSQL test schemas.
+///
+/// `cargo nextest` runs each test in its own process, so an in-memory set only
+/// helps within one binary. Writing an atomic stamp file in `TMPDIR` keyed by
+/// endpoint, database, schema, role, `pg_postmaster_start_time()`, and schema
+/// versions lets subsequent test processes skip the ~20 `pg_catalog` probes
+/// while failing closed whenever a fresh PostgreSQL instance or schema version
+/// appears.
 #[cfg(any(test, feature = "test-support"))]
-mod shared_verify_cache {
+#[doc(hidden)]
+pub mod shared_verify_cache {
     use std::collections::HashSet;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Mutex, OnceLock};
 
     static COMPLETED: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    static TEMP_SERIAL: AtomicU64 = AtomicU64::new(0);
 
-    pub(super) fn key(database: &str, schema: &str, supported: i64) -> Option<String> {
-        (schema.starts_with("neha_test_space_shared_")
-            || schema.starts_with("neha_test_host_shared_"))
-        .then(|| format!("{database}/{schema}@{supported}"))
+    fn fnv1a_64(bytes: &[u8]) -> u64 {
+        let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+        for &byte in bytes {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        hash
     }
 
-    pub(super) fn contains(key: &str) -> bool {
-        COMPLETED
+    pub(crate) fn stamp_path_in(dir: &Path, key: &str) -> PathBuf {
+        let hash = fnv1a_64(key.as_bytes());
+        dir.join(format!("neha-test-pg-verified-{hash:016x}.stamp"))
+    }
+
+    pub(crate) fn stamp_matches_in(dir: &Path, key: &str) -> bool {
+        std::fs::read(stamp_path_in(dir, key)).ok().as_deref() == Some(key.as_bytes())
+    }
+
+    pub(crate) fn write_stamp_in(dir: &Path, key: &str) {
+        if stamp_matches_in(dir, key) {
+            return;
+        }
+        let target = stamp_path_in(dir, key);
+        let hash = fnv1a_64(key.as_bytes());
+        let serial = TEMP_SERIAL.fetch_add(1, Ordering::Relaxed);
+        let tmp = dir.join(format!(
+            "neha-test-pg-verified-{hash:016x}-{}-{serial}.stamp",
+            std::process::id()
+        ));
+        if std::fs::write(&tmp, key.as_bytes()).is_err() || std::fs::rename(&tmp, &target).is_err()
+        {
+            let _ = std::fs::remove_file(&tmp);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn space_key(
+        host: &str,
+        port: u16,
+        database: &str,
+        schema: &str,
+        schema_oid: &str,
+        user: &str,
+        postmaster_start: &str,
+        supported: i64,
+        current: i64,
+    ) -> Option<String> {
+        (!schema_oid.is_empty()
+            && (schema.starts_with("neha_test_space_shared_")
+                || schema.starts_with("neha_test_host_shared_")))
+        .then(|| {
+            format!(
+                "space|{host}:{port}/{database}/{schema}#{schema_oid}|{user}|{postmaster_start}|{supported}/{current}"
+            )
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn host_key(
+        host: &str,
+        port: u16,
+        database: &str,
+        schema: &str,
+        schema_oid: &str,
+        user: &str,
+        postmaster_start: &str,
+        space_supported: i64,
+        space_current: i64,
+        host_supported: i64,
+        host_current: i64,
+    ) -> Option<String> {
+        (!schema_oid.is_empty() && schema.starts_with("neha_test_host_shared_")).then(|| {
+            format!(
+                "host|{host}:{port}/{database}/{schema}#{schema_oid}|{user}|{postmaster_start}|{space_supported}/{space_current}|{host_supported}/{host_current}"
+            )
+        })
+    }
+
+    pub fn contains(key: &str) -> bool {
+        let mut set = COMPLETED
             .get_or_init(|| Mutex::new(HashSet::new()))
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .contains(key)
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if set.contains(key) {
+            return true;
+        }
+        if stamp_matches_in(&std::env::temp_dir(), key) {
+            set.insert(key.to_owned());
+            return true;
+        }
+        false
     }
 
-    pub(super) fn insert(key: String) {
+    pub fn insert(key: String) {
+        write_stamp_in(&std::env::temp_dir(), &key);
         COMPLETED
             .get_or_init(|| Mutex::new(HashSet::new()))
             .lock()
@@ -917,5 +1031,117 @@ mod tests {
         assert!(!can_delete, "shared schema keeps events append-only");
         first_pool.close().await;
         second_pool.close().await;
+    }
+
+    #[test]
+    fn shared_verify_stamp_writes_atomically_and_keys_by_instance() {
+        let dir = tempfile::tempdir().unwrap();
+        let space_a = super::shared_verify_cache::space_key(
+            "127.0.0.1",
+            5432,
+            "neha",
+            "neha_test_space_shared_v71",
+            "16384",
+            "neha_runtime",
+            "2026-12-24 12:00:00+00",
+            71,
+            71,
+        )
+        .expect("shared space schema gets a key");
+        let space_b = super::shared_verify_cache::space_key(
+            "127.0.0.1",
+            5432,
+            "neha",
+            "neha_test_space_shared_v71",
+            "16384",
+            "neha_runtime",
+            "2026-12-24 12:05:00+00",
+            71,
+            71,
+        )
+        .expect("restarted postmaster gets a distinct key");
+        let space_recreated = super::shared_verify_cache::space_key(
+            "127.0.0.1",
+            5432,
+            "neha",
+            "neha_test_space_shared_v71",
+            "16385",
+            "neha_runtime",
+            "2026-12-24 12:00:00+00",
+            71,
+            71,
+        )
+        .expect("recreated schema OID gets a distinct key");
+        assert!(
+            super::shared_verify_cache::space_key(
+                "127.0.0.1",
+                5432,
+                "neha",
+                "neha_test_isolated_abc",
+                "16384",
+                "neha_runtime",
+                "2026-12-24 12:00:00+00",
+                71,
+                71,
+            )
+            .is_none(),
+            "isolated schemas must never use the shared verification cache"
+        );
+        assert!(
+            super::shared_verify_cache::space_key(
+                "127.0.0.1",
+                5432,
+                "neha",
+                "neha_test_space_shared_v71",
+                "",
+                "neha_runtime",
+                "2026-12-24 12:00:00+00",
+                71,
+                71,
+            )
+            .is_none(),
+            "unresolved schema OID must fail closed"
+        );
+        assert_ne!(
+            super::shared_verify_cache::stamp_path_in(dir.path(), &space_a),
+            super::shared_verify_cache::stamp_path_in(dir.path(), &space_b),
+        );
+        assert_ne!(
+            super::shared_verify_cache::stamp_path_in(dir.path(), &space_a),
+            super::shared_verify_cache::stamp_path_in(dir.path(), &space_recreated),
+        );
+
+        let stamp = super::shared_verify_cache::stamp_path_in(dir.path(), &space_a);
+        // Empty or mismatched stamp contents must never count as a cache hit.
+        std::fs::write(&stamp, b"").unwrap();
+        assert!(!super::shared_verify_cache::stamp_matches_in(
+            dir.path(),
+            &space_a
+        ));
+        std::fs::write(&stamp, b"corrupt-or-colliding-key").unwrap();
+        assert!(!super::shared_verify_cache::stamp_matches_in(
+            dir.path(),
+            &space_a
+        ));
+
+        super::shared_verify_cache::write_stamp_in(dir.path(), &space_a);
+        assert!(super::shared_verify_cache::stamp_matches_in(
+            dir.path(),
+            &space_a
+        ));
+        assert!(!super::shared_verify_cache::stamp_matches_in(
+            dir.path(),
+            &space_recreated
+        ));
+        let entries: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(entries.len(), 1, "no stray temp sibling files left behind");
+        assert!(
+            entries[0]
+                .to_string_lossy()
+                .starts_with("neha-test-pg-verified-")
+        );
     }
 }

@@ -1200,15 +1200,18 @@ def test_space_external_bot_and_vault_alias_scanning() -> None:
         assert "store.rs:2: `store` must not import `neha_bot`" not in joined, joined
 
 
-def test_cli_entry_passes_on_real_repo() -> None:
-    result = subprocess.run(
-        [sys.executable, str(CHECKER)],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert "architecture checks passed" in result.stdout
+def test_cli_entry_passes_on_synthetic_repo() -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        clean_repo(root)
+        result = subprocess.run(
+            [sys.executable, str(CHECKER), "--root", str(root)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "architecture checks passed" in result.stdout
 
 
 def test_information_schema_guard_rejects_production_sql() -> None:
@@ -1612,7 +1615,7 @@ def main() -> int:
         test_information_schema_guard_ignores_comments_and_test_only_files,
         test_information_schema_allowlist_ratchet,
         test_relay_dependency_boundaries,
-        test_cli_entry_passes_on_real_repo,
+        test_cli_entry_passes_on_synthetic_repo,
     )
     for test in tests:
         test()

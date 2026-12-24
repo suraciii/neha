@@ -117,12 +117,10 @@ function Test-ValidMessageId {
 }
 
 function Find-Himalaya {
-    $cmd = Get-Command himalaya.exe -ErrorAction SilentlyContinue |
-        Where-Object { $_.CommandType -eq 'Application' } |
+    $cmd = Get-Command himalaya.exe -CommandType Application -ErrorAction SilentlyContinue |
         Select-Object -First 1
     if ($null -eq $cmd) {
-        $cmd = Get-Command himalaya -ErrorAction SilentlyContinue |
-            Where-Object { $_.CommandType -eq 'Application' } |
+        $cmd = Get-Command himalaya -CommandType Application -ErrorAction SilentlyContinue |
             Select-Object -First 1
     }
     if ($null -ne $cmd) {

@@ -2180,6 +2180,12 @@ pub mod test_support {
         super::voice_session::set_working_delay_for_test(delay)
     }
 
+    /// Shortens the assist LLM timeout on one running Space for tests;
+    /// `Duration::ZERO` restores the production default.
+    pub fn set_assist_timeout_for_test(running: &Running, timeout: std::time::Duration) {
+        running.server.plane.assist.set_timeout_for_test(timeout);
+    }
+
     /// Holds one Chat's voice Run events before local application so a test
     /// can put projected state ahead of the event queue; `None` releases.
     pub fn hold_voice_record_events_for_test(chat: Option<neha::id::Id>) {
