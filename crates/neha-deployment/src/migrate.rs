@@ -3757,7 +3757,7 @@ mod tests {
             assert_eq!(count, 0, "chunked cleanup left leaked rows in {table}");
         }
 
-        // Also verify that a post-copy checksum failure after schema 69 usage
+        // Also verify that a post-copy checksum failure after the usage
         // totals have committed purges `bot_usage_totals` and
         // `bot_usage_cost_totals`, allowing a clean fresh retry.
         sqlx::query("DROP TRIGGER fail_second_chunk ON run_reasoning")
@@ -3815,12 +3815,12 @@ mod tests {
             store.close().await.unwrap();
             let mut db = open_sqlite_rw(&home.db_path()).await;
             for statement in [
-                "DROP TABLE bot_workspace_dir_reservations",
                 "ALTER TABLE background_processes DROP COLUMN agent_tool",
                 "ALTER TABLE background_processes DROP COLUMN agent_session_id",
                 "ALTER TABLE background_processes DROP COLUMN conversation_snapshot",
-                "PRAGMA user_version = 69",
-                "UPDATE meta SET value = '69' WHERE key = 'min_reader_version'",
+                "ALTER TABLE messages DROP COLUMN source_channel",
+                "PRAGMA user_version = 70",
+                "UPDATE meta SET value = '70' WHERE key = 'min_reader_version'",
             ] {
                 sqlx::query(statement).execute(&mut db).await.unwrap();
             }
@@ -4590,7 +4590,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn certified_v69_source_copies_totals_and_auxiliary_rows_into_v71_and_resumes_on_expanded_70_target()
+    async fn certified_v70_source_copies_totals_and_auxiliary_rows_into_v72_and_resumes_on_expanded_71_target()
      {
         let Some(url) = neha_record_sql::postgres::test_database_url() else {
             return;
@@ -4617,7 +4617,7 @@ mod tests {
             store
                 .record_usage(&UsageRecordRow {
                     id: Id::new(),
-                    idempotency_key: "certified-v69:usage".to_owned(),
+                    idempotency_key: "certified-v70:usage".to_owned(),
                     created_at: 1,
                     month_key: "2026-12".to_owned(),
                     day_key: "2026-12-01".to_owned(),
@@ -4642,17 +4642,17 @@ mod tests {
             (bot, started_at.expect("started Run records started_at"))
         };
 
-        // Rewind the certified SQLite source cleanly to schema 69 (without the
-        // additive schema 70 reservation table or schema 71 conversation
-        // columns) while keeping its trust markers certified and seeding
+        // Rewind the certified SQLite source cleanly to schema 70 (without the
+        // additive schema 71 conversation columns or the schema 72 message
+        // source column) while keeping its trust markers certified and seeding
         // auxiliary rows so migration copies everything directly without
         // rebuilding projections.
         let mut source = open_sqlite_rw(&database).await;
         for statement in [
-            "DROP TABLE bot_workspace_dir_reservations",
             "ALTER TABLE background_processes DROP COLUMN agent_tool",
             "ALTER TABLE background_processes DROP COLUMN agent_session_id",
             "ALTER TABLE background_processes DROP COLUMN conversation_snapshot",
+            "ALTER TABLE messages DROP COLUMN source_channel",
         ] {
             sqlx::query(statement).execute(&mut source).await.unwrap();
         }
@@ -4685,17 +4685,17 @@ mod tests {
             .await
             .unwrap();
         assert!(source_bots > 0, "the seed corpus carries a Bot row");
-        sqlx::query("PRAGMA user_version = 69")
+        sqlx::query("PRAGMA user_version = 70")
             .execute(&mut source)
             .await
             .unwrap();
-        sqlx::query("UPDATE meta SET value = '69' WHERE key = 'min_reader_version'")
+        sqlx::query("UPDATE meta SET value = '70' WHERE key = 'min_reader_version'")
             .execute(&mut source)
             .await
             .unwrap();
         source.close().await.unwrap();
 
-        // 1. Direct copy + atomic `--resume` on a contracted v71 target.
+        // 1. Direct copy + atomic `--resume` on a contracted v72 target.
         let target = TestTarget::fresh(&url).await;
         let migrated = run_migration(&seed.root, &target, false, false)
             .await
@@ -4709,13 +4709,13 @@ mod tests {
                 .fetch_one(&target.admin)
                 .await
                 .unwrap();
-        assert!(msg_count > 0, "v69 messages must copy into v71 messages");
+        assert!(msg_count > 0, "v70 messages must copy into v72 messages");
         let bots: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM bots WHERE space_id = $1")
             .bind(*seed.space.as_uuid())
             .fetch_one(&target.admin)
             .await
             .unwrap();
-        assert_eq!(bots, source_bots, "schema 69 Bots copy into schema 71");
+        assert_eq!(bots, source_bots, "schema 70 Bots copy into schema 72");
         let totals: (i64, i64, i64, i64) = sqlx::query_as(
             "SELECT since_started_at, uncached_input_hi, uncached_input_lo, cache_read_lo \
              FROM bot_usage_totals WHERE space_id = $1 AND bot_id = $2",
@@ -4728,7 +4728,7 @@ mod tests {
         assert_eq!(
             totals,
             (source_started_at, 0, 3, 4),
-            "a schema 69 source copies its exact split usage totals to PostgreSQL"
+            "a schema 70 source copies its exact split usage totals to PostgreSQL"
         );
         let costs: (i64, i64, i64, i64) = sqlx::query_as(
             "SELECT total_cost_hi, total_cost_lo, cache_savings_hi, cache_savings_lo \
@@ -4742,7 +4742,7 @@ mod tests {
         assert_eq!(
             costs,
             (0, 600_000_000, 0, 5),
-            "a schema 69 source copies exact cost totals from its ledger"
+            "a schema 70 source copies exact cost totals from its ledger"
         );
         let index_present: bool =
             sqlx::query_scalar("SELECT to_regclass('runs_started_at') IS NOT NULL")
@@ -4755,7 +4755,7 @@ mod tests {
             .fetch_one(&target.admin)
             .await
             .unwrap();
-        assert!(run_count > 0, "v69 runs must copy into v71 runs");
+        assert!(run_count > 0, "v70 runs must copy into v72 runs");
         run_migration(&seed.root, &target, false, true)
             .await
             .unwrap();
@@ -4805,9 +4805,9 @@ mod tests {
         .unwrap();
         assert_eq!(prompt_rows, 0, "seeded Bots copy without starter prompts");
 
-        // 2. Direct copy + `--resume` onto an expanded 70/70 PostgreSQL target
-        //    (schema 70/71 objects present while the physical version and
-        //    reader gate stay at 70, matching the pinned N-1 baseline).
+        // 2. Direct copy + `--resume` onto an expanded 71/71 PostgreSQL target
+        //    (schema 72 objects present while the physical version and
+        //    reader gate stay at 71, matching the pinned N-1 baseline).
         target.reset().await;
         let mut admin_conn = target.admin.acquire().await.unwrap();
         let expanded_space = SCHEMA_VERSION - 1;
