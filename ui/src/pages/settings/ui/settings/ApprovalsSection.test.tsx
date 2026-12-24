@@ -586,6 +586,7 @@ describe("ApprovalsSection exception rules", () => {
     if (!row) throw new Error("no custom Ask row");
     flush(() => fireEvent.click(within(row).getByRole("button", { name: "Remove rule" })));
     expect(onRemoveException).not.toHaveBeenCalled();
+    expect(row.textContent).toContain("may act without asking you first");
     flush(() => fireEvent.click(within(row).getByRole("button", { name: "Remove" })));
     await waitFor(() => expect(onRemoveException).toHaveBeenCalledWith("e1"));
   });

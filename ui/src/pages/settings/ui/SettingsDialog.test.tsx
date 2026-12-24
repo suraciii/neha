@@ -2289,5 +2289,11 @@ describe("SettingsDialog Permissions shell", () => {
       "Permissions",
     );
     expect(view.baseElement.querySelector(".computers-detail")).toBeNull();
+
+    flush(() => fireEvent.click(button(view.baseElement, "Computer settings: Nova's Computer")));
+    flush(() => expect(closeShortcutLayer()).toBe(true));
+    expect(view.baseElement.querySelector(".settings__pane")?.getAttribute("aria-label")).toBe(
+      "Permissions",
+    );
   });
 });

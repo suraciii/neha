@@ -520,6 +520,10 @@
       padding-top: var(--sp-3);
     }
 
+    .settings--approvals > .dialog__head > .dialog__title {
+      text-align: center;
+    }
+
     /* Collapse Settings' desktop split head onto the shared phone dialog head:
        one inline inset, cluster gap, and a natural wrapping borderless title. */
     .settings > .dialog__head {

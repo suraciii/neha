@@ -667,11 +667,11 @@ export default function ToolsPermissions(props: ToolsPermissionsProps) {
                 class="approvals-tool-input"
                 name="rule_prefix"
                 value={prefix()}
-                placeholder={t(
+                placeholder={
                   isShell()
-                    ? "settings.approvals.tools.commandPlaceholder"
-                    : "settings.approvals.tools.pathPlaceholder",
-                )}
+                    ? t("settings.approvals.tools.commandPlaceholder", { command: "git status" })
+                    : t("settings.approvals.tools.pathPlaceholder")
+                }
                 ariaLabel={prefixLabel()}
                 disabled={savingState()}
                 spellcheck={false}

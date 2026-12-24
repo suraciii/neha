@@ -191,6 +191,24 @@ describe("the Settings dialog", () => {
     );
   });
 
+  it("keeps the exception draft when canceling composition or dismissing the discard prompt", async () => {
+    const view = await openPermissions();
+    flush(() => fireEvent.click(permissionButton(view, /Add rule.*Always ask me/)));
+    const input = within(element<HTMLElement>(view, ".settings__pane")).getByRole("textbox");
+    const draft = "发送报价前";
+    input.focus();
+    flush(() => fireEvent.input(input, { target: { value: draft } }));
+    flush(() => fireEvent.keyDown(input, { key: "Escape", isComposing: true }));
+    expect(within(view.baseElement).queryByRole("alertdialog")).toBeNull();
+    expect(input.isConnected).toBe(true);
+    flush(() => fireEvent.keyDown(input, { key: "Escape" }));
+    const keep = await within(view.baseElement).findByText("Keep editing", { selector: "button" });
+    flush(() => fireEvent.click(keep));
+    await waitFor(() => expect(document.activeElement).toBe(input));
+    expect(input).toHaveProperty("value", draft);
+    expect(space.exceptionAdds).toEqual([]);
+  });
+
   it("adds and removes a plain-language exception without changing approval mode", async () => {
     const view = await openPermissions();
     const scope = element<HTMLElement>(view, ".settings__pane");
@@ -608,6 +626,14 @@ describe("the Settings dialog", () => {
     flush(() => fireEvent.click(keep));
     await waitFor(() => expect(document.activeElement).toBe(input));
     expect(input).toHaveProperty("value", "Sending an invoice");
+    expect(space.exceptionAdds).toEqual([]);
+
+    await waitFor(() => expect(history.state?.nehaSettingsSubpage?.depth).toBe(1));
+    history.back();
+    const discard = await within(view.baseElement).findByRole("button", { name: "Discard" });
+    flush(() => fireEvent.click(discard));
+    await waitFor(() => expect(document.activeElement).toBe(settingsSection(view, "Permissions")));
+    expect(view.baseElement.querySelector(".settings__pane")).toBeNull();
     expect(space.exceptionAdds).toEqual([]);
   });
 

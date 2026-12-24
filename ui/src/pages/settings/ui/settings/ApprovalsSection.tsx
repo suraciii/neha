@@ -693,7 +693,11 @@ export default function ApprovalsSection(props: ApprovalsSectionProps) {
                   hiddenTrigger
                   label={t("settings.approvals.exceptions.remove")}
                   confirmLabel={t("settings.approvals.exceptions.removeConfirm")}
-                  hint={t("settings.approvals.exceptions.removeHint")}
+                  hint={t(
+                    allow
+                      ? "settings.approvals.exceptions.removeAllowHint"
+                      : "settings.approvals.exceptions.removeAskHint",
+                  )}
                   disabled={props.busy || removing()}
                   working={removing()}
                   fallback={() => removeButton}
@@ -773,13 +777,9 @@ export default function ApprovalsSection(props: ApprovalsSectionProps) {
                   setExceptionError(null);
                 }}
                 onKeyDown={(event) => {
-                  if (event.key === "Escape") {
-                    event.preventDefault();
-                    event.stopPropagation();
-                    closeExceptionEditor(effect);
-                    return;
-                  }
-                  if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+                  // The Settings layer owns Escape and its draft confirmation.
+                  if (event.isComposing || event.keyCode === 229) return;
+                  if (event.key === "Enter" && !event.shiftKey) {
                     event.preventDefault();
                     void submitException(effect);
                   }

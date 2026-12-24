@@ -2578,7 +2578,10 @@ const app = {
   "settings.approvals.exceptions.conflict": "This rule is already under Always ask me.",
   "settings.approvals.exceptions.remove": "Remove rule",
   "settings.approvals.exceptions.removeConfirm": "Remove",
-  "settings.approvals.exceptions.removeHint": "Matching actions will ask again.",
+  "settings.approvals.exceptions.removeAskHint":
+    "Without this rule, the Bot may act without asking you first.",
+  "settings.approvals.exceptions.removeAllowHint":
+    "Auto review will no longer use this rule to approve actions.",
   "settings.approvals.exceptions.removeError": "The rule was not removed.",
   "settings.approvals.exceptions.addError": "The rule was not saved.",
   "settings.approvals.exceptions.tooLong": "Keep it to 200 characters or fewer.",
@@ -2606,7 +2609,7 @@ const app = {
   "settings.approvals.tools.pathPrefix": "Path prefix",
   "settings.approvals.tools.commandPrefix": "Command prefix",
   "settings.approvals.tools.pathPlaceholder": "e.g. /photos/",
-  "settings.approvals.tools.commandPlaceholder": "e.g. git status",
+  "settings.approvals.tools.commandPlaceholder": "e.g. {command}",
   "settings.approvals.tools.handling": "Handling",
   "settings.approvals.tools.effect.ask": "Ask first",
   "settings.approvals.tools.effect.allow": "Allow",
@@ -2640,10 +2643,8 @@ const app = {
   "settings.approvals.rules.remove": "Remove rule",
   "settings.approvals.rules.removeFamily": "Remove rules",
   "settings.approvals.rules.removeError": "The rule was not removed.",
-  "settings.approvals.rules.removeFamilyHint":
-    "Remove these saved rules? The Bot will ask again for these tools.",
-  "settings.approvals.rules.removeHint":
-    "Remove this saved rule? The Bot will ask again for this tool.",
+  "settings.approvals.rules.removeFamilyHint": "Remove these rules? Other permissions still apply.",
+  "settings.approvals.rules.removeHint": "Remove this rule? Other permissions still apply.",
   "settings.approvals.rules.removing": "Removing…",
   "settings.approvals.computers.title": "My computers",
   "settings.approvals.computers.policy.askEvery": "Ask every time",

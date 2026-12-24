@@ -772,19 +772,22 @@ export default function SettingsDialog(props: SettingsDialogProps) {
     backToSectionsNow();
   }
 
-  // A Computer detail opened from Permissions gives its Back back to the page
-  // it came from, and names that destination.
+  // The detail owns all its exits (including Escape). Return on deselection,
+  // so the header, system Back, and keyboard all reach the same origin.
+  createEffect(
+    () =>
+      computerOrigin() === "approvals" &&
+      shown() === "computers" &&
+      sections.computers.selectedComputer() === null,
+    (closed) => {
+      if (closed) returnToApprovalsFromComputer();
+    },
+  );
+
   function withComputerOrigin(head: SettingsSectionHead | null): SettingsSectionHead | null {
     if (head === null || computerOrigin() !== "approvals" || head.onBack === undefined) return head;
     if (head.subpageDepth !== 1 || sections.computers.selectedComputer() === null) return head;
-    return {
-      ...head,
-      backLabel: t("settings.approvals.tools.back"),
-      onBack: () => {
-        head.onBack?.();
-        returnToApprovalsFromComputer();
-      },
-    };
+    return { ...head, backLabel: t("settings.approvals.tools.back") };
   }
 
   function openComputerFromApprovals(computer: string) {
@@ -1308,7 +1311,8 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   // The layer is put back after a press that only asks or waits, so a second
   // press is intercepted the same way.
   createEffect(
-    () => shown() === "approvals" && (approvals.toolsOpen() || approvals.dirty()),
+    () =>
+      shown() === "approvals" && (approvals.toolsOpen() || approvals.dirty() || approvals.saving()),
     (ownsEscape) => {
       if (!ownsEscape) return;
       const layer = {
