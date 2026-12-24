@@ -331,6 +331,11 @@ fn every_official_package_is_valid_embeddable_package_data() {
                 ("opencode.md", "Windows: install Node.js"),
                 ("opencode.md", "container boundary"),
                 ("dsh.md", "coding-observe.mjs"),
+                // The installed CLI is the authority on its own ids and
+                // fields, and a linked worktree needs the shared git dir.
+                ("dsh.md", "--dump-config"),
+                ("dsh.md", "--dump-config-schema"),
+                ("dsh.md", "--git-common-dir"),
                 ("pi.md", "coding-observe.mjs"),
                 ("agy.md", "coding-observe.mjs"),
                 ("opencode.md", "coding-observe.mjs"),
@@ -380,6 +385,12 @@ fn every_official_package_is_valid_embeddable_package_data() {
                 "coding-observe.mjs",
                 "run_skill_script",
                 "unsupported_format",
+                // A tool-specific capability is discovered from the installed
+                // CLI, never guessed, and a default preference is persisted.
+                "discover how to enable it instead of guessing a config key",
+                "consult official documentation when local help is not enough",
+                "persisted in that tool's own config file",
+                "workflow options",
             ] {
                 assert!(
                     skill.body.contains(needle),
