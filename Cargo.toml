@@ -111,13 +111,17 @@ unsafe_code = "forbid"
 
 # Bump the CI profile cache keys (`test-profile-v*` / `rust-lint-v*` /
 # `rust-build-v*` / `macos-intel-v*` / `msrv-v*` / `canary-v*` /
-# `release-profile-v*`) in `.github/workflows/` when changing optimization
-# settings below.
+# `release-profile-v*` / `nightly-linux-release-fast-v*`) in
+# `.github/workflows/` when changing optimization settings below.
 # Keep Cargo's default parallel codegen units (16) so ThinLTO optimizes across
 # units in parallel instead of serializing every crate on one core.
+# Strip symbol tables in the release profile (inherited by `release-fast`) so
+# desktop installers, Linux archives, and container images all ship stripped
+# binaries from one authoritative setting while retaining unwind tables.
 [profile.release]
 lto = "thin"
 opt-level = 3
+strip = "symbols"
 
 # Optimized profile for local container builds (`deploy/compose.yml`,
 # `deploy/docker-bake.hcl`, and `deploy/k8s/smoke.sh`). Keeps `-O2` runtime

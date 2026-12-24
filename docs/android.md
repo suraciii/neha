@@ -207,7 +207,8 @@ just android-check   # chooser, Biome, and JVM tests; no native build required
 just android-apk     # depends on android-ffi
 ```
 
-`just android-ffi` fails if the stripped arm64 library exceeds 10 MB. The APK
-packages `arm64-v8a` for phones and `x86_64` for the emulator. The SDK-free
-`python3 scripts/check_android.py` check compiles the shell's pure Java classes
-and runs their JUnit suites without Gradle or the native library.
+`just android-ffi` fails if the stripped arm64 library exceeds 10 MB. Debug
+APKs package both `arm64-v8a` (phones) and `x86_64` (emulators), while release
+APKs package `arm64-v8a` only. The SDK-free `python3 scripts/check_android.py`
+check compiles the shell's pure Java classes and runs their JUnit suites
+without Gradle or the native library.

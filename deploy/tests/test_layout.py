@@ -843,6 +843,21 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertNotIn("Swatinem/rust-cache", self.workflow)
         self.assertIn("actions/attest-build-provenance@", self.workflow)
 
+    def test_release_profile_owns_symbol_stripping(self) -> None:
+        manifest = tomllib.loads((REPO_ROOT / "Cargo.toml").read_text(encoding="utf-8"))
+        profiles = manifest["profile"]
+        self.assertEqual(profiles["release"].get("strip"), "symbols")
+        self.assertEqual(profiles["release-fast"].get("inherits"), "release")
+        self.assertNotIn("strip", profiles["release-fast"])
+        # Workflow jobs inherit stripping from Cargo.toml rather than
+        # scattering per-job overrides that container builds can miss.
+        self.assertNotIn("CARGO_PROFILE_RELEASE_STRIP", self.workflow)
+        nightly = (REPO_ROOT / ".github" / "workflows" / "nightly.yml").read_text(
+            encoding="utf-8"
+        )
+        self.assertNotIn("CARGO_PROFILE_RELEASE_STRIP", nightly)
+        self.assertNotIn("CARGO_PROFILE_RELEASE_FAST_STRIP", nightly)
+
     def test_installer_smoke_reads_current_browser_url_labels(self) -> None:
         # `neha serve` prints `Local browser: <origin>` under dual-origin local
         # mode and `Open in a browser: <origin>` otherwise; installer smokes
@@ -941,6 +956,19 @@ class NightlyWorkflowTests(unittest.TestCase):
                 'neha-supervisor-k8s:',
             ):
                 self.assertIn(marker, job)
+
+        macos = workflow_job(self.workflow, "macos")
+        self.assertIn("apps/desktop/dist/latest-mac.yml", macos)
+        upload_match = re.search(
+            r"- name: Upload the installer\n(.*?)(?=\n      - name:|\Z)",
+            macos,
+            flags=re.DOTALL,
+        )
+        self.assertIsNotNone(upload_match)
+        assert upload_match is not None
+        upload_block = upload_match.group(1)
+        self.assertIn("path: apps/desktop/dist/Neha-*-mac-arm64.dmg", upload_block)
+        self.assertNotIn(".zip", upload_block)
 
         android = workflow_job(self.workflow, "android")
         self.assertIn("NEHA_ANDROID_VERSION_NAME: ${{ needs.changes.outputs.version }}", android)

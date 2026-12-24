@@ -105,7 +105,7 @@ jobs:
         with:
           # Bump `release-profile-v*` when [profile.release] in Cargo.toml
           # changes. The job id keeps this family apart from CI's Windows check.
-          key: release-profile-v2
+          key: release-profile-v3
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install pnpm
@@ -362,7 +362,7 @@ jobs:
       - name: Restore Cargo cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: release-profile-v2
+          key: release-profile-v3
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install pnpm
@@ -630,11 +630,10 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: neha-macos-arm64-dmg
-          path: |
-            apps/desktop/dist/Neha-*-mac-arm64.dmg
-            apps/desktop/dist/Neha-*-mac-arm64.zip
-            apps/desktop/dist/Neha-*-mac-arm64.zip.blockmap
-            apps/desktop/dist/latest-mac.yml
+          # The build and verification steps still check the auto-update ZIP and
+          # latest-mac.yml, while the manual-download nightly artifact keeps only
+          # the DMG so downloads do not carry two full copies of Neha.app.
+          path: apps/desktop/dist/Neha-*-mac-arm64.dmg
           retention-days: 5
           if-no-files-found: error
 
@@ -839,7 +838,6 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
       CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_RELEASE_FAST_STRIP: "symbols"
       NEHA_BUILD_ID: ${{ needs.changes.outputs.build_id }}
       NEHA_RELEASE_CHANNEL: dev
       VERSION: ${{ needs.changes.outputs.version }}
@@ -851,7 +849,7 @@ jobs:
       - name: Restore Cargo cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: nightly-linux-release-fast-v1
+          key: nightly-linux-release-fast-v2
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install pnpm
@@ -957,7 +955,6 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
       CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_RELEASE_FAST_STRIP: "symbols"
       NEHA_BUILD_ID: ${{ needs.changes.outputs.build_id }}
       NEHA_RELEASE_CHANNEL: dev
       VERSION: ${{ needs.changes.outputs.version }}
@@ -969,7 +966,7 @@ jobs:
       - name: Restore Cargo cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: nightly-linux-release-fast-v1
+          key: nightly-linux-release-fast-v2
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install pnpm

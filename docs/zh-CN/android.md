@@ -89,4 +89,4 @@ just android-check   # chooser, Biome, and JVM tests; no native build required
 just android-apk     # depends on android-ffi
 ```
 
-如果裁剪后的 arm64 动态库超过 10 MB，`just android-ffi` 会报错。生成的 APK 同时打包了供手机使用的 `arm64-v8a` 与供模拟器使用的 `x86_64`。不依赖 Android SDK 的 `python3 scripts/check_android.py` 会直接编译外壳的纯 Java 类并运行其 JUnit 测试，无需 Gradle 或原生库。
+如果裁剪后的 arm64 动态库超过 10 MB，`just android-ffi` 会报错。Debug APK 同时打包供手机使用的 `arm64-v8a` 与供模拟器使用的 `x86_64`，Release APK 仅打包 `arm64-v8a`。不依赖 Android SDK 的 `python3 scripts/check_android.py` 会直接编译外壳的纯 Java 类并运行其 JUnit 测试，无需 Gradle 或原生库。
