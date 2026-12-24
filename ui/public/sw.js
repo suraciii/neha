@@ -20,8 +20,10 @@ const COPY = {
     question: "Has a question for you.",
     takeover: "Waiting for you to take control.",
     standing_stopped: "An Automation you created stopped.",
+    computer_update: "A Computer needs an update.",
     title: {
       standing_stopped: "Automation stopped",
+      computer_update: "Computer update",
     },
   },
   zh: {
@@ -32,8 +34,10 @@ const COPY = {
     question: "有一个问题要问你。",
     takeover: "等待你接管屏幕。",
     standing_stopped: "你创建的自动化已停止。",
+    computer_update: "有一台电脑需要更新。",
     title: {
       standing_stopped: "自动化已停止",
+      computer_update: "电脑更新",
     },
   },
 };
@@ -45,6 +49,11 @@ function notificationBody(kind, title, actor) {
     const name = typeof actor === "string" && actor.trim() ? actor.trim() : null;
     if (name === null) return group;
     return language === "zh" ? `${name} 在 ${group} 提到了你` : `${name} mentioned you in ${group}`;
+  }
+  if (kind === "computer_update") {
+    const name = typeof actor === "string" && actor.trim() ? actor.trim() : null;
+    if (name === null) return COPY[language].computer_update;
+    return language === "zh" ? `${name} 需要更新 Neha。` : `${name} needs a Neha update.`;
   }
   return COPY[language][kind] || "";
 }

@@ -479,6 +479,7 @@ const core: Record<CoreKey, string> = {
   "desktop.update.error.installFailed": "无法安装更新。Neha 将继续运行。",
   "desktop.update.error.installTimeout": "未能启动更新安装。Neha 仍在运行；请重试。",
   "desktop.update.error.installerMissing": "更新安装文件不可用，请重新检查更新。",
+  "desktop.update.error.verificationFailed": "无法验证下载的更新文件，请重新检查更新。",
   "desktop.update.failed": "无法检查更新",
   "desktop.update.installing": "正在安装更新…",
   "desktop.update.ready": "Neha v{version} 已就绪",

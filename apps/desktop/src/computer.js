@@ -1344,17 +1344,52 @@ function createComputer({ ctx, electron, lib }) {
       ctx.log("the Space asked for a Desktop update but the updater is unavailable");
       return;
     }
+    const surfaceFailure = (/** @type {string} */ detail) => {
+      const copy = desktopMessages(ctx.effectiveLocale?.(), ctx.appIdentity?.productName);
+      if (typeof ctx.showMessageDialog === "function") {
+        void ctx.showMessageDialog({
+          type: "error",
+          buttons: [copy.ok],
+          defaultId: 0,
+          cancelId: 0,
+          noLink: true,
+          message: copy.updateFailedTitle,
+          detail: detail || copy.updateFailedMessage,
+        });
+      } else if (typeof dialog?.showErrorBox === "function") {
+        dialog.showErrorBox(copy.updateFailedTitle, detail || copy.updateFailedMessage);
+      }
+    };
     // The request is logged by id only: its ticket is a download credential.
     ctx.log(`the Space asked the Desktop shell to install update ${request.request_id}`);
     Promise.resolve()
       .then(() => updater.applySpaceUpdate(request))
       .then((result) => {
-        if (!result?.ok)
-          ctx.log("the Space-triggered update did not finish:", result?.message ?? "");
+        if (!result?.ok) {
+          ctx.log(
+            "the Space-triggered update did not finish:",
+            result?.message ?? result?.error ?? "",
+          );
+          if (
+            result?.status === "checking" ||
+            result?.status === "downloading" ||
+            result?.status === "installing"
+          ) {
+            return;
+          }
+          const copy = desktopMessages(ctx.effectiveLocale?.(), ctx.appIdentity?.productName);
+          const detail =
+            result?.supported === false
+              ? copy.updateUnsupportedMessage(result.reason, result.message)
+              : copy.updateFailedMessage;
+          surfaceFailure(detail);
+        }
       })
-      .catch((/** @type {unknown} */ error) =>
-        ctx.log("the Space-triggered update failed:", errorMessage(error)),
-      );
+      .catch((/** @type {unknown} */ error) => {
+        ctx.log("the Space-triggered update failed:", errorMessage(error));
+        const copy = desktopMessages(ctx.effectiveLocale?.(), ctx.appIdentity?.productName);
+        surfaceFailure(copy.updateFailedMessage);
+      });
   }
 
   function localComputerStatusForPage() {

@@ -2,6 +2,7 @@ import { createRoot } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Computer } from "@/shared/api";
 import { createComputerUpdateFollow } from "./updateFollow";
+import { canApplyComputerUpdate, canEditComputerUpdatePolicy } from "./updateState";
 
 const computer: Computer = {
   id: "p1",
@@ -73,5 +74,47 @@ describe("computer update follow", () => {
     dispose();
     await vi.advanceTimersByTimeAsync(5_000);
     expect(read).not.toHaveBeenCalled();
+  });
+});
+
+describe("computer update permissions", () => {
+  it("allows retrying a handed-off Desktop update", () => {
+    const handedOff: Computer = {
+      ...computer,
+      update_status: "update_available",
+      update_capability: { kind: "desktop_app" },
+      update_progress: {
+        stage: "installing",
+        message: "handed off to Desktop",
+      },
+    };
+    expect(canApplyComputerUpdate(handedOff, "u1")).toBe(true);
+
+    // Still-active updating keeps the button disabled until handoff completes.
+    expect(canApplyComputerUpdate({ ...handedOff, update_status: "updating" }, "u1")).toBe(false);
+  });
+
+  it("allows reverting a persisted auto update policy even without live one_click capability", () => {
+    expect(
+      canEditComputerUpdatePolicy(
+        {
+          ...computer,
+          update_capability: { kind: "manual_only", reason: "read_only_binary" },
+          update_policy: "auto",
+        },
+        "u1",
+      ),
+    ).toBe(true);
+
+    expect(
+      canEditComputerUpdatePolicy(
+        {
+          ...computer,
+          update_capability: { kind: "manual_only", reason: "read_only_binary" },
+          update_policy: "ask",
+        },
+        "u1",
+      ),
+    ).toBe(false);
   });
 });

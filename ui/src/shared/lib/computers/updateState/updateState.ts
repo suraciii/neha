@@ -247,23 +247,30 @@ export function canApplyComputerUpdate(
   if (computer.online !== true && computer.update_status !== "update_required") {
     return false;
   }
-  // An update the Space still tracks leaves no room for a second one.
-  if (computer.update_progress && !isTerminalUpdateStage(computer.update_progress.stage)) {
+  // An update the Space still tracks leaves no room for a second one. A
+  // handed-off Desktop update keeps its last `installing` progress after the
+  // Space stops tracking it, so exempt it here to allow retrying.
+  if (
+    computer.update_progress &&
+    !isTerminalUpdateStage(computer.update_progress.stage) &&
+    !computerUpdateHandedOff(computer)
+  ) {
     return false;
   }
   return true;
 }
 
 // Whether a Local Computer's owner chooses how the Space updates it. The
-// choice only means something for a daemon that can replace itself.
+// choice only means something for a daemon that can replace itself, or to
+// revert an already-persisted `auto` policy back to `ask`.
 export function canEditComputerUpdatePolicy(
-  computer: Pick<Computer, "kind" | "owner" | "update_capability">,
+  computer: Pick<Computer, "kind" | "owner" | "update_capability" | "update_policy">,
   accountId: string,
 ): boolean {
   return (
     computer.kind === "local" &&
     computer.owner === accountId &&
-    computer.update_capability?.kind === "one_click"
+    (computer.update_capability?.kind === "one_click" || computer.update_policy === "auto")
   );
 }
 

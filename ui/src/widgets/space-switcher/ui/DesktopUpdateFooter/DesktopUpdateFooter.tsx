@@ -112,6 +112,8 @@ export default function DesktopUpdateFooter() {
         return t("desktop.update.error.installerMissing");
       case "download-failed":
         return t("desktop.update.error.downloadFailed");
+      case "verification-failed":
+        return t("desktop.update.error.verificationFailed");
       case "check-failed":
         return t("desktop.update.failed");
       default:

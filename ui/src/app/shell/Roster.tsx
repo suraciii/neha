@@ -36,6 +36,7 @@ import { isGroup } from "@/shared/api";
 import { spaceInitial, spacePageBridge } from "@/shared/desktop";
 import { locale, t } from "@/shared/i18n";
 import { botStateOf } from "@/shared/lib/bots";
+import { computerUpdateBlocksConnection } from "@/shared/lib/computers";
 import {
   type AttentionGroups,
   canManageGroup,
@@ -357,10 +358,15 @@ export default function Roster(props: RosterProps) {
     const counts = attentionCounts();
     if (counts.waiting > 0) return t("attention.section.waiting");
     if (counts.retryable > 0) return t("attention.section.retryable");
-    const requiredUpdate = (props.computerUpdates ?? []).some(
-      (notice) => notice.status === "update_required",
+    const blockingUpdates = (props.computerUpdates ?? []).filter((notice) =>
+      computerUpdateBlocksConnection(notice.status),
     );
-    return requiredUpdate ? t("attention.roster.computerUpdate") : null;
+    if (blockingUpdates.length === 0) return null;
+    const hasComputerUpdate = blockingUpdates.some((notice) => notice.status === "update_required");
+    const hasSpaceOutdated = blockingUpdates.some((notice) => notice.status === "space_outdated");
+    if (hasComputerUpdate && hasSpaceOutdated) return t("attention.roster.updatesNeeded");
+    if (hasSpaceOutdated) return t("attention.roster.spaceUpdate");
+    return t("attention.roster.computerUpdate");
   };
   // The resident menus own their own open state, but the peek must wait while
   // any of them owns the keyboard. The count lets one menu close without

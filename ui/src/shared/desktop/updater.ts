@@ -14,6 +14,7 @@ export type DesktopUpdateReason =
   | "installer-missing"
   | "check-failed"
   | "download-failed"
+  | "verification-failed"
   | null;
 
 export interface DesktopUpdateState {

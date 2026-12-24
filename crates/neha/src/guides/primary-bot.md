@@ -34,9 +34,9 @@ for the Run; Subagents never load `neha`.
 Read before you write; choose a destination from descriptions and counts, not
 a name. Give what you create a short, honest description. For progress, call
 `space_attention_summary` first, then summarize plainly; `space_list_computers`
-and `space_attention_summary` report Local Computer update status—when
-update_required or space_outdated, say Neha there must update, not guess
-offline.
+and `space_attention_summary` report Computer update status: for
+update_required, update Neha on that computer; for space_outdated, update this
+Space—never guess offline.
 
 `space_route_to_board` appends to or replaces Canvas Markdown or creates a
 Task: prefer a Task for owned/dependent work and the Canvas for shared goals.

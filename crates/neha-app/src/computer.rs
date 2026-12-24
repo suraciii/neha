@@ -201,7 +201,7 @@ pub async fn run(space: Option<String>, workspace: Option<PathBuf>) -> Result<()
 ///
 /// Non-direct Configs are left untouched. A failure shuts down every bridge
 /// already started before returning, so no bridge outlives a failed start.
-async fn start_direct_bridges(
+pub(crate) async fn start_direct_bridges(
     configs: &mut [Config],
 ) -> Result<Vec<crate::direct::DirectBridgeHandle>> {
     let mut bridges = Vec::new();
@@ -271,7 +271,7 @@ async fn start_direct_bridges(
 }
 
 /// Stops every bridge a failed start already opened.
-async fn shutdown_bridges(bridges: Vec<crate::direct::DirectBridgeHandle>) {
+pub(crate) async fn shutdown_bridges(bridges: Vec<crate::direct::DirectBridgeHandle>) {
     for bridge in bridges {
         bridge.bridge.shutdown().await;
     }
@@ -659,18 +659,23 @@ pub fn unpair(space: &str) -> Result<()> {
     Ok(())
 }
 
-/// Forgets one Space's pairing in the table at `path` under its lock.
+/// Forgets one Space's pairing in the table at `path` under its lock, and
+/// removes any pending self-update record that belongs to that Space.
 fn unpair_at(path: &Path, space: &str) -> Result<Config> {
     // Re-read under the machine's lock: another Space may have been paired or
     // forgotten while this command was starting.
-    Pairings::update_at(path, |saved| {
+    let config = Pairings::update_at(path, |saved| {
         let config = saved
             .find(space)?
             .with_context(|| format!("no Local Computer pairing matches {space}"))?;
         saved.remove(&config.space_key);
 
         Ok(config)
-    })
+    })?;
+    if let Some(computer_home) = path.parent() {
+        daemon::clear_pending_update_for_space(computer_home, &config.space_key);
+    }
+    Ok(config)
 }
 
 /// Returns the Space the desktop shell expects this daemon to serve.
@@ -1810,5 +1815,39 @@ mod tests {
             !inside_config.exists(),
             "a refused explicit Workspace is not created"
         );
+    }
+
+    #[test]
+    fn unpair_removes_pending_update_record_only_for_the_unpaired_space() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let ws_a = dir.path().join("ws-a");
+        let ws_b = dir.path().join("ws-b");
+        write_pairing_table(
+            &home,
+            &[
+                ("https://a.example.com", &ws_a),
+                ("https://b.example.com", &ws_b),
+            ],
+        );
+        let pending_file = home.join("update-pending.json");
+        let pending_json = serde_json::json!({
+            "request_id": "update-a",
+            "space_key": "https://a.example.com",
+            "from_version": "2026.12.1",
+            "to_version": "2027.1.1",
+            "backup_path": "/opt/neha/neha.prev",
+            "rolled_back": false,
+        });
+        std::fs::write(&pending_file, pending_json.to_string()).unwrap();
+
+        let table = pairing::config_path_in(&home);
+        // Unpairing Space B leaves Space A's pending update intact.
+        unpair_at(&table, "https://b.example.com").unwrap();
+        assert!(pending_file.exists());
+
+        // Unpairing Space A clears its pending update record.
+        unpair_at(&table, "https://a.example.com").unwrap();
+        assert!(!pending_file.exists());
     }
 }

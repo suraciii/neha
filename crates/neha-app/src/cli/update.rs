@@ -35,17 +35,26 @@ const MANIFEST_PATH: &str = "/api/computer/update/manifest";
 
 /// Runs `neha update`.
 pub(super) async fn run(command: Update) -> Result<()> {
-    let configs = crate::computer::update_pairings(command.space.as_deref())?;
-    let [config] = configs.as_slice() else {
+    let mut configs = crate::computer::update_pairings(command.space.as_deref())?;
+    if configs.len() != 1 {
         bail!("this machine is paired with several Spaces; pass --space to choose one");
-    };
+    }
+    let bridges = crate::computer::start_direct_bridges(&mut configs).await?;
+    let outcome = run_with_config(command, &configs[0]).await;
+    crate::computer::shutdown_bridges(bridges).await;
+    outcome
+}
+
+async fn run_with_config(command: Update, config: &daemon::Config) -> Result<()> {
     let computer_home = daemon::config_directory()?;
     let trust = TrustPolicy::from_env()
         .with_trust_space_builds(command.trust_space_builds || config.trust_space_builds);
     let trust_space_builds = trust.trust_space_builds;
+    let raw_exe = std::env::current_exe()?;
+    let current_exe = std::fs::canonicalize(&raw_exe).unwrap_or(raw_exe);
     let engine = UpdateEngine::with(
         SpaceSource::from_config(config),
-        std::env::current_exe()?,
+        current_exe,
         computer_home.clone(),
         crate::TARGET_TRIPLE.to_owned(),
         trust,
@@ -70,12 +79,7 @@ pub(super) async fn run(command: Update) -> Result<()> {
         ComputerUpdateCapability::ManualOnly { reason } => bail!("{}", manual(reason)),
         ComputerUpdateCapability::OneClick => {}
     }
-    if daemon::any_daemon_is_serving(&computer_home) {
-        bail!(
-            "a Local Computer daemon is running on this machine and may have a Run in progress; \
-             update it from the Space's Computers page, or stop every daemon and run this again"
-        );
-    }
+    ensure_no_running_daemon(&computer_home)?;
     let request = UpdateRequest::new(
         format!("cli-{:032x}", rand::random::<u128>()),
         report.target_version.clone(),
@@ -94,6 +98,9 @@ pub(super) async fn run(command: Update) -> Result<()> {
         .prepare(&request, &Terminal, std::future::pending())
         .await
         .map_err(honest)?;
+    // Re-check immediately before swapping the executable so a daemon started
+    // while the archive was downloading never has its binary replaced under it.
+    ensure_no_running_daemon(&computer_home)?;
     let installed = engine.install(prepared, &request).map_err(honest)?;
     println!(
         "Installed Neha {} (build {}); the previous executable is kept as {} until the update is confirmed.",
@@ -105,6 +112,16 @@ pub(super) async fn run(command: Update) -> Result<()> {
         "Start the Local Computer daemon for {} to finish the update: it confirms with the Space within 30 seconds, or restores the previous executable.",
         config.display_space_url()
     );
+    Ok(())
+}
+
+fn ensure_no_running_daemon(computer_home: &std::path::Path) -> Result<()> {
+    if daemon::any_daemon_is_serving(computer_home) {
+        bail!(
+            "a Local Computer daemon is running on this machine and may have a Run in progress; \
+             update it from the Space's Computers page, or stop every daemon and run this again"
+        );
+    }
     Ok(())
 }
 
@@ -291,5 +308,22 @@ mod tests {
             manual(UpdateUnavailableReason::PackageManager)
                 .starts_with("this Computer cannot update itself: ")
         );
+    }
+
+    #[test]
+    fn running_daemon_guard_refuses_install_when_a_daemon_lock_is_held() {
+        let home = tempfile::tempdir().unwrap();
+        super::ensure_no_running_daemon(home.path()).unwrap();
+        let lock = neha_computer::daemon::DaemonLock::acquire(home.path(), "https://space.example")
+            .expect("acquires daemon lock");
+        let error = super::ensure_no_running_daemon(home.path())
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("Local Computer daemon is running"),
+            "{error}"
+        );
+        drop(lock);
+        super::ensure_no_running_daemon(home.path()).unwrap();
     }
 }

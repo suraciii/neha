@@ -45,7 +45,7 @@ use super::update_engine::{confirm, rollback_and_restart};
 use super::update_pending::{
     HANDSHAKE_WINDOW, PendingUpdate, Startup, classify_for_executable, now_ms,
 };
-use super::update_task::{self, Outbound, UpdateChannel, UpdateSlot};
+use super::update_task::{self, Outbound, UpdateChannel, UpdateCommitGate, UpdateSlot};
 use super::{Config, WorkspaceStore};
 
 pub(super) type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
@@ -289,8 +289,6 @@ pub(crate) fn maintenance_ended(error: &anyhow::Error) -> bool {
 fn close_version_rejection(
     frame: &tokio_tungstenite::tungstenite::protocol::CloseFrame,
 ) -> Option<&'static str> {
-    use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
-
     let lower = frame.reason.as_str().to_ascii_lowercase();
     let names_space_outdated = lower.contains("space outdated")
         || lower.contains("newer space")
@@ -302,16 +300,27 @@ fn close_version_rejection(
         || lower.contains("too old")
         || lower.contains("too new")
         || lower.contains("neha is too old");
-    if frame.code != CloseCode::Policy && !names_version {
-        return None;
-    }
     if names_space_outdated {
         Some("space_outdated")
-    } else if names_version || frame.code == CloseCode::Policy {
+    } else if names_version {
         Some("version_mismatch")
     } else {
         None
     }
+}
+
+/// Filters this Computer's advertised capabilities to those supported by
+/// `version`, keeping a legacy `HelloRejected(SpaceOutdated)` one-shot
+/// fallback self-consistent during mixed-pod rollouts.
+fn capabilities_for_version(version: u32) -> Vec<String> {
+    if version >= CHANNEL_VERSION {
+        return ChannelCapabilities::advertised();
+    }
+    let allowed = ChannelCapabilities::from_negotiated(version, &[]);
+    ChannelCapabilities::advertised()
+        .into_iter()
+        .filter(|name| allowed.supports(name))
+        .collect()
 }
 
 /// How long the reader may wait for a frame before treating the link as
@@ -666,6 +675,14 @@ struct Due {
     /// Why the handshake failed and the previous executable could not be
     /// restored, when that is what happened.
     failure: Option<String>,
+    /// Set once `Welcome` arrives on a channel: the new executable is healthy
+    /// and `expire()` must never roll it back, even while reporting progress
+    /// or after a write failure.
+    welcomed: bool,
+    /// Set when rollback failed because the backup executable no longer exists
+    /// on disk (`NotFound`). Once `Failed` is reported, the unrecoverable
+    /// pending record is cleared so future updates are not permanently blocked.
+    unrecoverable: bool,
 }
 
 /// What one daemon does about a pending self-update record.
@@ -724,6 +741,8 @@ impl UpdateHandshake {
                 Some(Due {
                     pending,
                     failure: None,
+                    welcomed: false,
+                    unrecoverable: false,
                 })
             }
             Startup::Awaiting(mut pending) => {
@@ -731,6 +750,8 @@ impl UpdateHandshake {
                 Some(Due {
                     pending,
                     failure: None,
+                    welcomed: false,
+                    unrecoverable: false,
                 })
             }
             Startup::Expired(mut pending) => {
@@ -743,6 +764,7 @@ impl UpdateHandshake {
                     reason = "handshake_expired",
                     "the new executable did not confirm its update in time; restoring the previous one"
                 );
+                let backup_missing = matches!(std::fs::exists(&pending.backup_path), Ok(false));
                 match rollback_and_restart(&computer_home, &mut pending, current_exe) {
                     // Never returns: the previous executable replaces this one.
                     Ok(never) => match never {},
@@ -751,6 +773,8 @@ impl UpdateHandshake {
                         failure: Some(format!(
                             "the new executable did not connect within the handshake window and the previous one could not be restored: {error}"
                         )),
+                        welcomed: false,
+                        unrecoverable: backup_missing,
                     }),
                 }
             }
@@ -770,7 +794,7 @@ impl UpdateHandshake {
             .unwrap_or_else(|error| error.into_inner());
         pending
             .as_ref()
-            .filter(|due| due.failure.is_none() && !due.pending.rolled_back)
+            .filter(|due| due.failure.is_none() && !due.pending.rolled_back && !due.welcomed)
             .and_then(|due| due.pending.started_at)
             .map(|started| {
                 let elapsed = Duration::from_millis(now_ms().saturating_sub(started));
@@ -788,7 +812,7 @@ impl UpdateHandshake {
         let Some(due) = guard.as_mut() else {
             return;
         };
-        if due.failure.is_some() || due.pending.rolled_back {
+        if due.failure.is_some() || due.pending.rolled_back || due.welcomed {
             return;
         }
         tracing::warn!(
@@ -800,10 +824,12 @@ impl UpdateHandshake {
             reason = "handshake_timeout",
             "the new executable did not connect within the handshake window; restoring the previous one"
         );
+        let backup_missing = matches!(std::fs::exists(&due.pending.backup_path), Ok(false));
         match rollback_and_restart(&self.computer_home, &mut due.pending, current_exe) {
             // Never returns: the previous executable replaces this one.
             Ok(never) => match never {},
             Err(error) => {
+                due.unrecoverable = backup_missing;
                 due.failure = Some(format!(
                     "the new executable did not connect within the handshake window and the previous one could not be restored: {error}"
                 ))
@@ -814,35 +840,49 @@ impl UpdateHandshake {
     /// Reports the record's outcome on the channel that just acknowledged
     /// this daemon's greeting, then clears it.
     ///
-    /// When `report_progress` is false (the Space does not understand remote
-    /// update frames), the daemon skips sending `UpdateProgress` while still
-    /// clearing a succeeded or rolled-back record so the rollback timer never
-    /// fires on a healthy connection. A frame that cannot be written leaves
-    /// the record in place, so the next connection reports it instead.
-    pub(super) async fn settle(&self, socket: &mut Socket, report_progress: bool) -> Result<()> {
-        let due = self
-            .pending
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .clone();
-        let Some(due) = due else {
-            return Ok(());
+    /// Disarms rollback under `self.pending` before awaiting the socket write:
+    /// once `Welcome` has arrived, the new binary is healthy and `expire()`
+    /// must never roll it back even if writing `UpdateProgress` times out or
+    /// is interrupted by shutdown. Returns `Ok(false)` when `stopped` ended
+    /// the write early.
+    pub(super) async fn settle(
+        &self,
+        socket: &mut Socket,
+        stopped: &mut watch::Receiver<bool>,
+        report_progress: bool,
+    ) -> Result<bool> {
+        let due = {
+            let mut guard = self
+                .pending
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let Some(due) = guard.as_mut() else {
+                return Ok(true);
+            };
+            // `Welcome` already arrived on this connection, so disarm the
+            // rollback timer before any `.await`.
+            due.welcomed = true;
+            due.clone()
         };
         let (stage, message) = match &due.failure {
             Some(failure) => (neha::computer::UpdateStage::Failed, Some(failure.clone())),
             None => (due.pending.outcome(), None),
         };
         if report_progress {
-            send(
-                socket,
-                &DeviceFrame::UpdateProgress {
-                    request_id: due.pending.request_id.clone(),
-                    stage,
-                    progress_pct: None,
-                    message: message.clone(),
-                },
-            )
-            .await?;
+            let frame = DeviceFrame::UpdateProgress {
+                request_id: due.pending.request_id.clone(),
+                stage,
+                progress_pct: None,
+                message: message.clone(),
+            };
+            let timed_send = async {
+                tokio::time::timeout(CHANNEL_WRITE_TIMEOUT, send(socket, &frame))
+                    .await
+                    .context("the channel timed out while reporting the update outcome")?
+            };
+            if channel_step(stopped, timed_send).await?.is_none() {
+                return Ok(false);
+            }
         }
         tracing::info!(
             target: "neha::computer",
@@ -857,14 +897,22 @@ impl UpdateHandshake {
             "the update of this Computer is settled"
         );
         self.finish(due);
-        Ok(())
+        Ok(true)
     }
 
-    /// Keeps a failed rollback recoverable. Only a reported success or
-    /// rollback consumes the record and backup; a `Failed` report means the
-    /// previous executable could not be restored, so the next start must retry.
+    /// Keeps a recoverable failed rollback on disk so the next start retries.
+    /// Clears the record and backup on success or rollback, and clears an
+    /// unrecoverable missing-backup record after reporting `Failed` so future
+    /// updates are not permanently blocked.
     fn finish(&self, due: Due) {
         if due.failure.is_some() {
+            if due.unrecoverable {
+                *self
+                    .pending
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner()) = None;
+                super::update_pending::clear(&self.computer_home);
+            }
             return;
         }
         *self
@@ -1059,7 +1107,7 @@ pub(super) async fn connect_and_serve(
         // A Hosted Worker is replaced by its Supervisor, never by an update
         // instruction from the Space.
         update_capability: update_capability.clone(),
-        capabilities: ChannelCapabilities::advertised(),
+        capabilities: capabilities_for_version(version),
     };
     let hello_frame = build_hello(CHANNEL_VERSION);
     let hello = send(&mut socket, &hello_frame);
@@ -1140,14 +1188,18 @@ pub(super) async fn connect_and_serve(
     // acknowledged greeting, before either loop takes the socket: the report
     // travels only when the Space understands remote update frames, while the
     // rollback deadline is always cleared once the Space accepts the channel.
-    handshake
+    if !handshake
         .settle(
             &mut socket,
+            &mut stopped,
             welcome
                 .space_capabilities
                 .supports(REMOTE_UPDATE_CAPABILITY),
         )
-        .await?;
+        .await?
+    {
+        return Ok(());
+    }
     if welcome.mode == WelcomeMode::UpdateOnly {
         // The Space made this Computer a maintenance-only peer: it cannot run
         // work until Neha is updated, but the Space can still keep it alive
@@ -1383,7 +1435,7 @@ async fn serve_maintenance(
     // home cannot be named keeps its heartbeat and refuses an update.
     let computer_home = super::config::config_directory().ok();
     let update_slot = UpdateSlot::default();
-    let mut update_task: Option<tokio::task::JoinHandle<()>> = None;
+    let mut update_task: Option<(tokio::task::JoinHandle<()>, UpdateCommitGate)> = None;
     let result = loop {
         if *stopped.borrow_and_update() {
             break Ok(());
@@ -1438,10 +1490,23 @@ async fn serve_maintenance(
                         match serde_json::from_str::<HostFrame>(text.as_str()) {
                             Ok(HostFrame::Ping) => {
                                 let pong = serde_json::to_string(&DeviceFrame::Pong)?;
-                                if let Err(error) = sink.send(Message::Text(pong.into())).await {
-                                    break Err(closed(format!(
-                                        "the maintenance channel failed while answering a heartbeat: {error}"
-                                    )));
+                                match tokio::time::timeout(
+                                    CHANNEL_WRITE_TIMEOUT,
+                                    sink.send(Message::Text(pong.into())),
+                                )
+                                .await
+                                {
+                                    Ok(Ok(())) => {}
+                                    Ok(Err(error)) => {
+                                        break Err(closed(format!(
+                                            "the maintenance channel failed while answering a heartbeat: {error}"
+                                        )));
+                                    }
+                                    Err(_) => {
+                                        break Err(closed(
+                                            "the maintenance channel timed out while answering a heartbeat".to_owned(),
+                                        ));
+                                    }
                                 }
                             }
                             // A repeated acknowledgement changes nothing.
@@ -1458,6 +1523,7 @@ async fn serve_maintenance(
                                     continue;
                                 };
                                 if let Some(computer_home) = computer_home.clone() {
+                                    let commit = UpdateCommitGate::default();
                                     let channel = UpdateChannel {
                                         config: config.clone(),
                                         outbound: outbound.clone(),
@@ -1469,8 +1535,13 @@ async fn serve_maintenance(
                                         worker: false,
                                         space_channel_version,
                                         permit,
+                                        commit: commit.clone(),
+                                        mcp: None,
                                     };
-                                    update_task = Some(tokio::spawn(update_task::serve_update(channel, frame)));
+                                    update_task = Some((
+                                        tokio::spawn(update_task::serve_update(channel, frame)),
+                                        commit,
+                                    ));
                                 } else {
                                     drop(permit);
                                     let _ = outbound.try_send(&DeviceFrame::UpdateProgress {
@@ -1524,8 +1595,10 @@ async fn serve_maintenance(
         }
     };
     session_stop.send_replace(true);
-    if let Some(task) = update_task {
-        task.abort();
+    if let Some((task, commit)) = update_task {
+        if commit.try_abort() {
+            task.abort();
+        }
         let _ = task.await;
     }
     result
@@ -2206,8 +2279,9 @@ fn spawn_reader(
                     || processes.run_bound_active()
             })
         };
+        let _busy_registration = shared.work.register_busy_probe(Arc::clone(&reader_busy));
         let update_slot = UpdateSlot::default();
-        let mut update_task: Option<tokio::task::JoinHandle<()>> = None;
+        let mut update_task: Option<(tokio::task::JoinHandle<()>, UpdateCommitGate)> = None;
         let mut geometry_applied = geometry_applied;
         let geometry_requested = AtomicU64::new(0);
         let mut stopped = stop.subscribe();
@@ -2601,6 +2675,7 @@ fn spawn_reader(
                                 continue;
                             };
                             if let Ok(computer_home) = super::config::config_directory() {
+                                let commit = UpdateCommitGate::default();
                                 let channel = UpdateChannel {
                                     config: screen_config.clone(),
                                     outbound: Outbound::new(
@@ -2615,9 +2690,13 @@ fn spawn_reader(
                                     worker,
                                     space_channel_version: shared.space_channel_version,
                                     permit,
+                                    commit: commit.clone(),
+                                    mcp: Some(Arc::clone(&reader_mcp)),
                                 };
-                                update_task =
-                                    Some(tokio::spawn(update_task::serve_update(channel, frame)));
+                                update_task = Some((
+                                    tokio::spawn(update_task::serve_update(channel, frame)),
+                                    commit,
+                                ));
                             } else {
                                 drop(permit);
                                 let _ = refuse(
@@ -2954,9 +3033,13 @@ fn spawn_reader(
             record_mcp_task_reaped();
         }
         // The channel is over, so an update in flight has no Space to report
-        // to; its staged files go with the task.
-        if let Some(task) = update_task.take() {
-            task.abort();
+        // to; its staged files go with the task. If `serve_update` already won
+        // `try_commit()`, wait for `install()` -> `mcp.shutdown()` -> `exec`
+        // instead of aborting mid-commit.
+        if let Some((task, commit)) = update_task.take() {
+            if commit.try_abort() {
+                task.abort();
+            }
             let _ = task.await;
         }
         // A native-input release in flight is aborted and joined here, well
@@ -4399,6 +4482,7 @@ mod tests {
             to_version: "2027.1.1".to_owned(),
             target_build_id: None,
             backup_path: backup.clone(),
+            ui_backup_path: None,
             started_at: Some(1_000),
             rolled_back: false,
             from_sha256: None,
@@ -4409,12 +4493,16 @@ mod tests {
             pending: std::sync::Mutex::new(Some(Due {
                 pending: pending.clone(),
                 failure: Some("the previous executable could not be restored".to_owned()),
+                welcomed: false,
+                unrecoverable: false,
             })),
             computer_home: home.path().to_path_buf(),
         };
         handshake.finish(Due {
             pending: pending.clone(),
             failure: Some("the previous executable could not be restored".to_owned()),
+            welcomed: true,
+            unrecoverable: false,
         });
         assert_eq!(
             PendingUpdate::read(home.path()).unwrap(),
@@ -4431,6 +4519,8 @@ mod tests {
         handshake.finish(Due {
             pending,
             failure: None,
+            welcomed: true,
+            unrecoverable: false,
         });
         assert_eq!(PendingUpdate::read(home.path()).unwrap(), None);
         assert!(!backup.exists());
@@ -4454,6 +4544,7 @@ mod tests {
             to_version: "2027.1.1".to_owned(),
             target_build_id: None,
             backup_path: backup.clone(),
+            ui_backup_path: None,
             started_at: Some(1_000),
             rolled_back: false,
             from_sha256: None,
@@ -4464,6 +4555,8 @@ mod tests {
             pending: std::sync::Mutex::new(Some(Due {
                 pending,
                 failure: None,
+                welcomed: false,
+                unrecoverable: false,
             })),
             computer_home: home.path().to_path_buf(),
         };
@@ -4481,7 +4574,11 @@ mod tests {
                 .await
                 .unwrap();
 
-        handshake.settle(&mut client, false).await.unwrap();
+        let (_stop_tx, mut stopped) = tokio::sync::watch::channel(false);
+        handshake
+            .settle(&mut client, &mut stopped, false)
+            .await
+            .unwrap();
         assert!(
             handshake.deadline().is_none(),
             "settling on an older Space must disarm the rollback timer"
@@ -7579,6 +7676,156 @@ for line in sys.stdin:
             super::close_version_rejection(&close(CloseCode::Normal, "going away")),
             None
         );
+        // An arbitrary Policy (1008) close that does not mention version or
+        // outdatedness must not be misclassified as a version refusal.
+        assert_eq!(
+            super::close_version_rejection(&close(CloseCode::Policy, "")),
+            None
+        );
+        assert_eq!(
+            super::close_version_rejection(&close(CloseCode::Policy, "rate limited")),
+            None
+        );
+    }
+
+    #[test]
+    fn fallback_hello_capabilities_filter_to_the_negotiated_version() {
+        let v28 = super::capabilities_for_version(28);
+        assert!(v28.contains(&crate::COMPUTER_MCP_CAPABILITY.to_owned()));
+        assert!(v28.contains(&crate::WORKSPACE_MANAGEMENT_CAPABILITY.to_owned()));
+        assert!(v28.contains(&crate::APPEND_FILE_CAPABILITY.to_owned()));
+        assert!(!v28.contains(&crate::REMOTE_UPDATE_CAPABILITY.to_owned()));
+        assert!(!v28.contains(&crate::DOCUMENT_ENGINE_CAPABILITY.to_owned()));
+        assert!(!v28.contains(&crate::CODING_CONVERSATION_CAPABILITY.to_owned()));
+
+        assert_eq!(
+            super::capabilities_for_version(crate::CHANNEL_VERSION),
+            crate::ChannelCapabilities::advertised()
+        );
+    }
+
+    #[tokio::test]
+    async fn settle_disarms_rollback_on_welcome_and_clears_unrecoverable_missing_backup() {
+        use crate::daemon::update_pending::{HANDSHAKE_WINDOW, PendingUpdate, now_ms};
+
+        let home = tempfile::tempdir().unwrap();
+        let current = home.path().join("neha");
+        std::fs::write(&current, b"new-binary").unwrap();
+        let missing_backup = home.path().join("neha.prev");
+
+        // An expired pending record whose backup file is missing cannot roll
+        // back; after reporting Failed to the Space, the unrecoverable record
+        // is cleared so future updates are not permanently blocked.
+        let expired = PendingUpdate {
+            request_id: "update-missing-backup".to_owned(),
+            space_key: "https://space.example".to_owned(),
+            from_version: "2026.12.1".to_owned(),
+            to_version: "2027.1.1".to_owned(),
+            target_build_id: None,
+            backup_path: missing_backup,
+            ui_backup_path: None,
+            started_at: Some(
+                now_ms()
+                    .saturating_sub(u64::try_from(HANDSHAKE_WINDOW.as_millis()).unwrap() + 1000),
+            ),
+            rolled_back: false,
+            from_sha256: None,
+            to_sha256: None,
+        };
+        expired.write(home.path()).unwrap();
+
+        let handshake = super::UpdateHandshake::load(
+            home.path().to_path_buf(),
+            "https://space.example",
+            &current,
+        )
+        .unwrap();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let frame = ws.next().await.unwrap().unwrap();
+            let Message::Text(text) = frame else {
+                panic!("expected text frame");
+            };
+            serde_json::from_str::<DeviceFrame>(text.as_str()).unwrap()
+        });
+        let (mut client_ws, _) = tokio_tungstenite::connect_async(format!("ws://{address}"))
+            .await
+            .unwrap();
+        let (_stop_tx, mut stopped) = tokio::sync::watch::channel(false);
+        assert!(
+            handshake
+                .settle(&mut client_ws, &mut stopped, true)
+                .await
+                .unwrap()
+        );
+        let reported = server.await.unwrap();
+        assert!(matches!(
+            reported,
+            DeviceFrame::UpdateProgress {
+                ref request_id,
+                stage: neha::computer::UpdateStage::Failed,
+                ..
+            } if request_id == "update-missing-backup"
+        ));
+        assert_eq!(
+            PendingUpdate::read(home.path()).unwrap(),
+            None,
+            "unrecoverable missing-backup record must be cleared after reporting Failed"
+        );
+
+        // Once Welcome triggers settle(), even if stopped interrupts the write,
+        // rollback is disarmed so expire() will never roll back a healthy binary.
+        let awaiting = PendingUpdate {
+            request_id: "update-welcomed".to_owned(),
+            space_key: "https://space.example".to_owned(),
+            from_version: "2026.12.1".to_owned(),
+            to_version: "2027.1.1".to_owned(),
+            target_build_id: None,
+            backup_path: home.path().join("neha.prev"),
+            ui_backup_path: None,
+            started_at: None,
+            rolled_back: false,
+            from_sha256: None,
+            to_sha256: None,
+        };
+        awaiting.write(home.path()).unwrap();
+        let handshake = super::UpdateHandshake::load(
+            home.path().to_path_buf(),
+            "https://space.example",
+            &current,
+        )
+        .unwrap();
+        assert!(handshake.deadline().is_some());
+        let listener2 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address2 = listener2.local_addr().unwrap();
+        let _server2 = tokio::spawn(async move {
+            let (stream, _) = listener2.accept().await.unwrap();
+            let _ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        });
+        let (mut client_ws2, _) = tokio_tungstenite::connect_async(format!("ws://{address2}"))
+            .await
+            .unwrap();
+        let (stop_tx2, mut stopped2) = tokio::sync::watch::channel(true);
+        let _ = &stop_tx2;
+        assert!(
+            !handshake
+                .settle(&mut client_ws2, &mut stopped2, true)
+                .await
+                .unwrap(),
+            "stopped interrupts settle write cleanly"
+        );
+        assert!(
+            handshake.deadline().is_none(),
+            "rollback deadline must stay disarmed once Welcome arrived"
+        );
+        // expire() is now a no-op and does not attempt rollback.
+        handshake.expire(&current);
+        assert_eq!(std::fs::read(&current).unwrap(), b"new-binary");
     }
 
     async fn run_reader_with_initial_signals(

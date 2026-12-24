@@ -22,7 +22,10 @@ const { buildMenuTemplate, connectPhoneItem } = require("./menu");
  *   connectPhone?: () => void,
  *   openLocalSpaceInBrowser?: () => void,
  *   turnOffRemoteAccess?: () => void,
+ *   updaterState?: { status?: string, availableVersion?: string | null, progress?: number } | null,
  *   checkForUpdate?: () => void,
+ *   downloadUpdate?: () => void,
+ *   installUpdate?: () => void,
  *   onQuitOnClose?: (checked: boolean | undefined) => void,
  *   companionEnabled?: boolean,
  *   companionOrbVisible?: boolean,
@@ -52,7 +55,10 @@ function createTray({
   connectPhone,
   openLocalSpaceInBrowser,
   turnOffRemoteAccess,
+  updaterState = null,
   checkForUpdate,
+  downloadUpdate,
+  installUpdate,
   onQuitOnClose,
   companionEnabled,
   companionOrbVisible,
@@ -72,6 +78,7 @@ function createTray({
   let currentStatus = status;
   let currentQuitOnClose = quitOnClose === true;
   let currentRemoteAccess = remoteAccess;
+  let currentUpdaterState = updaterState;
   let currentCompanionEnabled =
     companionEnabled !== undefined
       ? companionEnabled === true
@@ -83,13 +90,14 @@ function createTray({
     tray.on("click", () => show?.());
   }
 
-  /** @param {{ locale?: unknown, status?: string, quitOnClose?: boolean, remoteAccess?: { enabled?: boolean, mode?: string, port: number, hasLocalSpace?: boolean, relayStatus?: string | null }, companionEnabled?: boolean, companionOrbVisible?: boolean }} [next] */
+  /** @param {{ locale?: unknown, status?: string, quitOnClose?: boolean, remoteAccess?: { enabled?: boolean, mode?: string, port: number, hasLocalSpace?: boolean, relayStatus?: string | null }, updaterState?: { status?: string, availableVersion?: string | null, progress?: number } | null, companionEnabled?: boolean, companionOrbVisible?: boolean }} [next] */
   function update(next = {}) {
     if (destroyed) return;
     if (next.locale !== undefined) currentLocale = normalizeLocale(next.locale);
     if (next.status !== undefined) currentStatus = next.status;
     if (next.quitOnClose !== undefined) currentQuitOnClose = next.quitOnClose === true;
     if (next.remoteAccess !== undefined) currentRemoteAccess = next.remoteAccess;
+    if (next.updaterState !== undefined) currentUpdaterState = next.updaterState;
     if (next.companionEnabled !== undefined) {
       currentCompanionEnabled = next.companionEnabled === true;
     }
@@ -100,15 +108,52 @@ function createTray({
     const copy = messages(currentLocale, appName);
     const displayStatus = formatComputerStatus(currentStatus, currentLocale);
     tray.setToolTip(copy.trayTooltip(displayStatus));
-    // A Local Computer that needs an update or has one available offers the
-    // shell's existing update check, never a silent install. When the Space is
-    // behind the Desktop app (`Space needs update`), updating the Desktop app
-    // would not fix it, so the tray omits Check for Updates.
+    // Mirror the desktop updater's dynamic states when an update is in flight,
+    // waiting to download, or ready to restart; otherwise offer Check for
+    // Updates only while a Local Computer needs an update or has one available.
+    // When the Space is behind the Desktop app (`Space needs update`), updating
+    // the Desktop app would not fix it, so the tray omits Check for Updates.
     const updateStatus = currentStatus === "Needs update" || currentStatus === "Update available";
-    const updateItems =
-      updateStatus && typeof checkForUpdate === "function"
-        ? [{ label: copy.updateCheck, click: checkForUpdate }]
-        : [];
+    /** @type {any[]} */
+    let updateItems = [];
+    const uState = currentUpdaterState;
+    if (uState?.status === "ready") {
+      const click = installUpdate ?? checkForUpdate;
+      if (typeof click === "function") {
+        updateItems = [
+          {
+            label: copy.updateRestartEllipsis(uState.availableVersion ?? ""),
+            click,
+          },
+        ];
+      }
+    } else if (uState?.status === "available") {
+      const click = downloadUpdate ?? checkForUpdate;
+      if (typeof click === "function") {
+        updateItems = [
+          {
+            label: copy.updateDownloadEllipsis(uState.availableVersion ?? ""),
+            click,
+          },
+        ];
+      }
+    } else if (uState?.status === "downloading") {
+      updateItems = [
+        {
+          label: copy.updateDownloading(
+            uState.availableVersion ?? "",
+            Math.round(uState.progress ?? 0),
+          ),
+          enabled: false,
+        },
+      ];
+    } else if (uState?.status === "checking") {
+      updateItems = [{ label: copy.updateChecking, enabled: false }];
+    } else if (uState?.status === "installing") {
+      updateItems = [{ label: copy.updateInstalling, enabled: false }];
+    } else if (updateStatus && typeof checkForUpdate === "function") {
+      updateItems = [{ label: copy.updateCheck, click: checkForUpdate }];
+    }
 
     // Opening the Local Space in the system browser is a Local Space action;
     // only a shell that knows the Local Space exists offers it.
@@ -343,7 +388,42 @@ function createTrayShell({ ctx, electron, lib }) {
         detail: copy.updateBetaDetail,
       });
       if (answer.response === 1) await ctx.downloadUpdateFromMenu();
-      else ctx.desktopUpdater.dismiss();
+      else if (!ctx.quitting) ctx.desktopUpdater.dismiss();
+    } else if (result.ok && result.status === "ready") {
+      if (ctx.confirmingInstall) return;
+      ctx.confirmingInstall = true;
+      try {
+        const state = ctx.desktopUpdater.getState();
+        const ask = ctx.desktopUpdater.confirmation?.() ?? {
+          required: false,
+          remoteSession: false,
+        };
+        const detail = ask.required
+          ? ask.remoteSession
+            ? copy.updateStopDetailRemote
+            : copy.updateStopDetail
+          : undefined;
+        const answer = await ctx.showMessageDialog({
+          type: "question",
+          buttons: [copy.updateNotNow, copy.updateRestartAction],
+          defaultId: 0,
+          cancelId: 0,
+          noLink: true,
+          message: copy.updateRestartConfirm(state.availableVersion ?? ""),
+          ...(detail ? { detail } : {}),
+        });
+        if (answer.response === 1) {
+          const installed = await ctx.desktopUpdater.install({ confirmed: true });
+          if (!installed.ok && installed.error) {
+            ctx.log("the update could not be installed:", installed.error);
+            dialog.showErrorBox(copy.updateFailedTitle, copy.updateFailedMessage);
+          }
+        } else if (!ctx.quitting) {
+          ctx.desktopUpdater.dismiss();
+        }
+      } finally {
+        ctx.confirmingInstall = false;
+      }
     } else if (!result.ok && result.error) {
       ctx.log("the update check failed:", result.error);
       dialog.showErrorBox(copy.updateFailedTitle, copy.updateFailedMessage);
@@ -527,6 +607,7 @@ function createTrayShell({ ctx, electron, lib }) {
       status: computerStatus,
       quitOnClose: ctx.model.quitOnClose === true,
       remoteAccess: ctx.remoteAccessStatus(),
+      updaterState: ctx.desktopUpdater?.getState() ?? null,
       companionEnabled:
         ctx.companionSettingsView?.()?.supported === true &&
         ctx.companionSettingsView?.()?.enabled === true,
@@ -596,7 +677,10 @@ function createTrayShell({ ctx, electron, lib }) {
       connectPhone: () => void ctx.connectPhoneFromMenu(),
       openLocalSpaceInBrowser: () => void ctx.openLocalSpaceInBrowserFromMenu(),
       turnOffRemoteAccess: () => void ctx.turnOffRemoteAccess(),
+      updaterState: ctx.desktopUpdater?.getState() ?? null,
       checkForUpdate: () => void ctx.checkForUpdateFromMenu(),
+      downloadUpdate: () => void ctx.downloadUpdateFromMenu(),
+      installUpdate: () => void ctx.installUpdateFromMenu(),
       onQuitOnClose: setQuitOnClose,
       companionEnabled:
         ctx.companionSettingsView?.()?.supported === true &&
