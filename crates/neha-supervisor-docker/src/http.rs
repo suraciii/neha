@@ -2296,15 +2296,16 @@ mod tests {
         // Several unit-test Supervisors share this process-wide Prometheus
         // registry. A scrape can therefore observe another test's capacity
         // update; retry until this Supervisor's refresh is the one rendered.
-        let mut last = String::new();
-        for _ in 0..64 {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let mut attempt = 0u32;
+        loop {
             let response = app
                 .clone()
                 .oneshot(request(Method::GET, "/metrics"))
                 .await
                 .unwrap();
             assert_eq!(response.status(), StatusCode::OK);
-            last = body_text(response).await;
+            let last = body_text(response).await;
             let expected = [
                 "neha_supervisor_workers_active 2",
                 "neha_supervisor_workers_limit 2",
@@ -2314,8 +2315,17 @@ mod tests {
             if expected.iter().all(|line| last.contains(line)) {
                 return;
             }
-            tokio::task::yield_now().await;
+            if tokio::time::Instant::now() >= deadline {
+                panic!(
+                    "the scrape did not publish the refreshed capacity and queue gauges: {last}"
+                );
+            }
+            attempt += 1;
+            if attempt < 8 {
+                tokio::task::yield_now().await;
+            } else {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
         }
-        panic!("the scrape did not publish the refreshed capacity and queue gauges: {last}");
     }
 }

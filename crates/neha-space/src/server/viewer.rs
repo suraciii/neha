@@ -893,12 +893,20 @@ async fn serve_viewer(
                     // in order. The write is bounded: a viewer that stopped
                     // reading fails the write and leaves through the teardown
                     // below instead of holding its session forever.
+                    // Pull any test-scripted write latency before sending the
+                    // chunk on the socket so receiving the chunk on the viewer
+                    // establishes happens-before against later test scripts.
+                    let scripted_took = if flow.is_some() {
+                        scripted_picture_write_latency(bot)
+                    } else {
+                        None
+                    };
                     let took = match watch.send_picture(bytes).await {
                         Ok(took) => took,
                         Err(()) => break,
                     };
                     if let Some(flow) = flow.as_mut() {
-                        let took = picture_write_latency(bot, took);
+                        let took = scripted_took.unwrap_or(took);
                         match flow.observe_chunk(bytes_len, took) {
                             crate::screens::FlowAction::None => {}
                             crate::screens::FlowAction::LowerQuality { quality } => {
@@ -2010,17 +2018,21 @@ async fn pause_viewer_teardown(bot: Id) {
     }
 }
 
-/// How long one picture write to the viewer took, as the flow policy sees it.
+/// Returns one test-scripted picture write duration for this Bot, when set.
 ///
-/// A test can script this duration for one Bot, so the lag policy is checked
-/// without a slow socket or a real wait.
-fn picture_write_latency(bot: Id, measured: std::time::Duration) -> std::time::Duration {
+/// Consumed before writing the chunk to the viewer socket so a test that
+/// awaits the chunk and then scripts a new run cannot race against the
+/// previous chunk's flow-policy observation.
+fn scripted_picture_write_latency(bot: Id) -> Option<std::time::Duration> {
     #[cfg(any(test, feature = "test-support"))]
-    if let Some(scripted) = crate::screens::take_flow_latency_for_test(bot) {
-        return scripted;
+    {
+        crate::screens::take_flow_latency_for_test(bot)
     }
-    let _ = bot;
-    measured
+    #[cfg(not(any(test, feature = "test-support")))]
+    {
+        let _ = bot;
+        None
+    }
 }
 
 /// Tells one viewer that a control frame changed nothing, and why.

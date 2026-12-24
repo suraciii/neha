@@ -7,6 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{LazyLock, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use x11rb::connection::RequestConnection as _;
 use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _, Window};
@@ -15,6 +16,17 @@ use x11rb::protocol::xtest::{ConnectionExt as _, X11_EXTENSION_NAME};
 use crate::channel::ControlEvent;
 use crate::screen_backend::{InjectCancel, InjectError, InjectOutcome};
 use crate::screen_driver::{DriverError, text_keysym_of};
+
+/// How long an idle pointer/button/wheel route tolerates a transient pointer
+/// grab before refusing.
+///
+/// Click-to-focus window managers (such as Openbox's synchronous `GrabButton`)
+/// and apps that grab on press and ungrab asynchronously on release briefly
+/// hold the pointer after a click. Releasing the server grab and retrying the
+/// full verification within this window lets the WM or receiver finish its
+/// replay/ungrab without weakening the fail-closed check against a real grab.
+const TRANSIENT_POINTER_GRAB_WAIT: Duration = Duration::from_millis(250);
+const TRANSIENT_POINTER_GRAB_POLL: Duration = Duration::from_millis(5);
 
 type ButtonTarget = (Window, u32);
 
@@ -101,120 +113,147 @@ pub(super) fn inject(
         let connection = driver.connection();
         let root = driver.root();
         let event = map_event(event, driver.size())?;
-        if let ControlEvent::Button {
-            button,
-            pressed: false,
-        } = &event
-        {
-            let original = held_button(display, *button)
-                .ok_or_else(|| unsupported("no verified press is held for this button"))?;
-            if !button_is_down(connection, root, *button)? {
-                // The machine already released the physical button. There is no
-                // synthetic up to deliver, and a destroyed recipient must not keep
-                // the desktop blocked forever.
-                clear_button(display, *button, original);
-                return Ok(InjectOutcome::Applied);
+        let grab_deadline = Instant::now() + TRANSIENT_POINTER_GRAB_WAIT;
+        loop {
+            if cancel.is_cancelled() {
+                return Ok(InjectOutcome::Cancelled);
             }
-        }
-        let held = held_target(display)?;
-        let pointer_held = held.is_some()
-            && matches!(
-                &event,
-                ControlEvent::Pointer { .. }
-                    | ControlEvent::Button { .. }
-                    | ControlEvent::Wheel { .. }
-            );
-        let owner = if pointer_held {
-            held.expect("a held pointer event has a saved target")
-        } else {
-            target_owner(connection, root, &event)?
-        };
-        super::local::verify_input_pid(owner.1).map_err(protected)?;
-        let pointed = if pointer_held {
-            let pointed = target_owner(connection, root, &event)?;
-            super::local::verify_input_pid(pointed.1).map_err(protected)?;
-            Some(pointed)
-        } else {
-            None
-        };
-        let pressed_target = match &event {
-            ControlEvent::Button {
-                button,
-                pressed: true,
-            } => {
-                if held_button(display, *button).is_some() {
-                    return Err(unsupported("this pointer button is already held"));
-                }
-                None
-            }
-            ControlEvent::Button {
+            if let ControlEvent::Button {
                 button,
                 pressed: false,
-            } => {
+            } = &event
+            {
                 let original = held_button(display, *button)
                     .ok_or_else(|| unsupported("no verified press is held for this button"))?;
-                if original != owner {
-                    return Err(protected(
-                        "the button target changed since its verified press",
-                    ));
+                if !button_is_down(connection, root, *button)? {
+                    // The machine already released the physical button. There is no
+                    // synthetic up to deliver, and a destroyed recipient must not keep
+                    // the desktop blocked forever.
+                    clear_button(display, *button, original);
+                    return Ok(InjectOutcome::Applied);
                 }
-                Some(original)
             }
-            _ => None,
-        };
-        // Process discovery is slower than an X round trip. The driver rechecks the
-        // route on the same connection under a server grab, so no other client can
-        // change focus or install a grab between that check and XTest injection.
-        let result = driver
-            .inject_with_route(&event, cancel, |connection| {
-                let current = if pointer_held {
-                    window_owner(connection, root, owner.0, None)
-                } else {
-                    target_owner(connection, root, &event)
-                }
-                .map_err(|error| DriverError::Refused(error.into_message()))?;
-                if current != owner {
-                    return Err(DriverError::Refused(
-                        "the input target changed while it was being verified".into(),
-                    ));
-                }
-                if let Some(pointed) = pointed {
-                    let current_pointed = target_owner(connection, root, &event)
-                        .map_err(|error| DriverError::Refused(error.into_message()))?;
-                    if current_pointed != pointed {
-                        return Err(DriverError::Refused(
-                            "the pointer target changed while it was being verified".into(),
-                        ));
-                    }
-                }
-                if pointer_held {
-                    Ok(())
-                } else {
-                    probe_input_grab(connection, root, &event)
-                        .map_err(|error| DriverError::Refused(error.into_message()))
-                }
-            })
-            .map_err(protected);
-        if matches!(result, Ok(InjectOutcome::Applied)) {
-            match &event {
+            let held = held_target(display)?;
+            let pointer_held = held.is_some()
+                && matches!(
+                    &event,
+                    ControlEvent::Pointer { .. }
+                        | ControlEvent::Button { .. }
+                        | ControlEvent::Wheel { .. }
+                );
+            let owner = if pointer_held {
+                held.expect("a held pointer event has a saved target")
+            } else {
+                target_owner(connection, root, &event)?
+            };
+            super::local::verify_input_pid(owner.1).map_err(protected)?;
+            let pointed = if pointer_held {
+                let pointed = target_owner(connection, root, &event)?;
+                super::local::verify_input_pid(pointed.1).map_err(protected)?;
+                Some(pointed)
+            } else {
+                None
+            };
+            let pressed_target = match &event {
                 ControlEvent::Button {
                     button,
                     pressed: true,
                 } => {
-                    button_targets().insert((display.to_owned(), *button), owner);
+                    if held_button(display, *button).is_some() {
+                        return Err(unsupported("this pointer button is already held"));
+                    }
+                    None
                 }
                 ControlEvent::Button {
                     button,
                     pressed: false,
                 } => {
-                    if let Some(original) = pressed_target {
-                        clear_button(display, *button, original);
+                    let original = held_button(display, *button)
+                        .ok_or_else(|| unsupported("no verified press is held for this button"))?;
+                    if original != owner {
+                        return Err(protected(
+                            "the button target changed since its verified press",
+                        ));
                     }
+                    Some(original)
                 }
-                _ => {}
+                _ => None,
+            };
+            // Process discovery is slower than an X round trip. The driver rechecks the
+            // route on the same connection under a server grab, so no other client can
+            // change focus or install a grab between that check and XTest injection.
+            let mut pointer_grab_busy = false;
+            let result = driver
+                .inject_with_route(&event, cancel, |connection| {
+                    let current = if pointer_held {
+                        window_owner(connection, root, owner.0, None)
+                    } else {
+                        target_owner(connection, root, &event)
+                    }
+                    .map_err(|error| DriverError::Refused(error.into_message()))?;
+                    if current != owner {
+                        return Err(DriverError::Refused(
+                            "the input target changed while it was being verified".into(),
+                        ));
+                    }
+                    if let Some(pointed) = pointed {
+                        let current_pointed = target_owner(connection, root, &event)
+                            .map_err(|error| DriverError::Refused(error.into_message()))?;
+                        if current_pointed != pointed {
+                            return Err(DriverError::Refused(
+                                "the pointer target changed while it was being verified".into(),
+                            ));
+                        }
+                    }
+                    if pointer_held {
+                        Ok(())
+                    } else {
+                        match probe_input_grab(connection, root, &event) {
+                            Ok(()) => Ok(()),
+                            Err(GrabProbeError::PointerBusy(error)) => {
+                                pointer_grab_busy = true;
+                                Err(DriverError::Refused(error.into_message()))
+                            }
+                            Err(GrabProbeError::Refused(error)) => {
+                                Err(DriverError::Refused(error.into_message()))
+                            }
+                        }
+                    }
+                })
+                .map_err(protected);
+            // `inject_with_route` has dropped its `ServerGrab` (flushing
+            // `UngrabServer`), so yielding briefly lets a WM or client finish
+            // releasing a transient click grab before we re-verify from scratch.
+            if pointer_grab_busy {
+                if cancel.is_cancelled() {
+                    return Ok(InjectOutcome::Cancelled);
+                }
+                if Instant::now() < grab_deadline {
+                    std::thread::sleep(TRANSIENT_POINTER_GRAB_POLL);
+                    continue;
+                }
             }
+            if matches!(result, Ok(InjectOutcome::Applied)) {
+                match &event {
+                    ControlEvent::Button {
+                        button,
+                        pressed: true,
+                    } => {
+                        button_targets().insert((display.to_owned(), *button), owner);
+                    }
+                    ControlEvent::Button {
+                        button,
+                        pressed: false,
+                    } => {
+                        if let Some(original) = pressed_target {
+                            clear_button(display, *button, original);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            return result;
         }
-        result
     })
 }
 
@@ -410,6 +449,11 @@ fn target_owner(
     }
 }
 
+enum GrabProbeError {
+    PointerBusy(InjectError),
+    Refused(InjectError),
+}
+
 /// Probes the relevant core grab while the driver holds the server grab. A
 /// successful probe is released immediately; any existing grab keeps the input
 /// route unverified and therefore fails closed.
@@ -424,7 +468,7 @@ fn probe_input_grab(
     connection: &x11rb::rust_connection::RustConnection,
     root: Window,
     event: &ControlEvent,
-) -> Result<(), InjectError> {
+) -> Result<(), GrabProbeError> {
     use x11rb::protocol::xproto::{EventMask, GrabMode, GrabStatus};
 
     match event {
@@ -437,17 +481,19 @@ fn probe_input_grab(
                     GrabMode::ASYNC,
                     GrabMode::ASYNC,
                 )
-                .map_err(protected)?
+                .map_err(|error| GrabProbeError::Refused(protected(error)))?
                 .reply()
-                .map_err(protected)?;
+                .map_err(|error| GrabProbeError::Refused(protected(error)))?;
             if reply.status != GrabStatus::SUCCESS {
-                return Err(protected("another X11 client owns the keyboard grab"));
+                return Err(GrabProbeError::Refused(protected(
+                    "another X11 client owns the keyboard grab",
+                )));
             }
             connection
                 .ungrab_keyboard(x11rb::CURRENT_TIME)
-                .map_err(protected)?
+                .map_err(|error| GrabProbeError::Refused(protected(error)))?
                 .check()
-                .map_err(protected)
+                .map_err(|error| GrabProbeError::Refused(protected(error)))
         }
         ControlEvent::Pointer { .. } | ControlEvent::Button { .. } | ControlEvent::Wheel { .. } => {
             let reply = connection
@@ -461,17 +507,27 @@ fn probe_input_grab(
                     0u32,
                     x11rb::CURRENT_TIME,
                 )
-                .map_err(protected)?
+                .map_err(|error| GrabProbeError::Refused(protected(error)))?
                 .reply()
-                .map_err(protected)?;
+                .map_err(|error| GrabProbeError::Refused(protected(error)))?;
             if reply.status != GrabStatus::SUCCESS {
-                return Err(protected("another X11 client owns the pointer grab"));
+                let error = protected("another X11 client owns the pointer grab");
+                return Err(
+                    if matches!(
+                        reply.status,
+                        GrabStatus::ALREADY_GRABBED | GrabStatus::FROZEN
+                    ) {
+                        GrabProbeError::PointerBusy(error)
+                    } else {
+                        GrabProbeError::Refused(error)
+                    },
+                );
             }
             connection
                 .ungrab_pointer(x11rb::CURRENT_TIME)
-                .map_err(protected)?
+                .map_err(|error| GrabProbeError::Refused(protected(error)))?
                 .check()
-                .map_err(protected)
+                .map_err(|error| GrabProbeError::Refused(protected(error)))
         }
     }
 }
