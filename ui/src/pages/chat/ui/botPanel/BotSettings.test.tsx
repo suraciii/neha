@@ -2316,3 +2316,43 @@ describe("the Bot settings home in Chinese", () => {
     }
   });
 });
+
+describe("the settings home's reading order", () => {
+  it("reads identity, then the everyday settings, then what reaches the Bot, then Tools", () => {
+    const view = renderPanel({ bot: { ...space.bot, description: "Compares prices." } });
+    const text = (selector: string) =>
+      view.container.querySelector<HTMLElement>(selector)?.textContent ?? "";
+    const marks = [
+      "[data-bot-identity]",
+      "[data-bot-description]",
+      "[data-bot-instructions]",
+      '[data-bot-tab="memory"]',
+      '[data-bot-tab="standing"]',
+      '[data-bot-row="model"]',
+      '[data-bot-row="voice"]',
+      '[name="bot_notifications"]',
+      '[data-bot-row="response"]',
+      "[data-bot-advanced]",
+      '[data-bot-tab="activity"]',
+    ];
+    const found = marks.map((selector) => {
+      const node = view.container.querySelector(selector);
+      if (!node) throw new Error(`no ${selector} on the settings home`);
+      return { selector, node };
+    });
+    for (let index = 1; index < found.length; index += 1) {
+      const previous = found[index - 1];
+      const current = found[index];
+      if (!previous || !current) continue;
+      expect(
+        previous.node.compareDocumentPosition(current.node) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    }
+    // The Model and Voice share one card; the channels, notifications, and
+    // Group replies share the next; Tools and Usage share the last.
+    expect(text('[data-bot-row="voice"]')).toContain(t("bot.settings.voice"));
+    expect(
+      view.container.querySelector('[data-bot-row="voice"]')?.closest(".bot-settings__group"),
+    ).toBe(view.container.querySelector('[data-bot-row="model"]')?.closest(".bot-settings__group"));
+  });
+});
