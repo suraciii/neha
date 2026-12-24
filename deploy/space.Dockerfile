@@ -334,7 +334,11 @@ COPY ui/patches ./patches
 RUN --mount=type=cache,id=neha-pnpm-store,target=/pnpm/store,sharing=locked \
     pnpm install --frozen-lockfile --store-dir /pnpm/store
 COPY ui ./
-RUN pnpm run build
+# Dependencies are already frozen-installed in the previous layer; disable
+# pnpm's pre-run workspace check so a cached install layer paired with a newer
+# `COPY ui ./` mtime never triggers an implicit `pnpm install` without the
+# store cache mount.
+RUN pnpm --config.verify-deps-before-run=false run build
 
 FROM debian:bookworm-slim AS space
 RUN apt-get update \

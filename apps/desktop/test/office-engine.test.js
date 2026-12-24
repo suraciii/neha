@@ -214,6 +214,7 @@ async function writeFixture(
     name = "manifest-v1.json",
     extraFiles,
     omit = [],
+    leadingEntries,
     extraEntries,
     mutatePrebuilds,
     entries,
@@ -256,6 +257,7 @@ async function writeFixture(
     archive ??
     tarGz(
       entries ?? [
+        ...(leadingEntries ?? []),
         ...Object.entries(files)
           .filter(([relative]) => !omit.includes(relative))
           .map(([relative, data]) => ({
@@ -1091,7 +1093,10 @@ test("a damaged, tampered, or hostile replacement is refused and the previous en
         "untraversable directory member",
         await writeFixture(base, {
           name: "closed-directory.json",
-          extraEntries: [{ name: "package/bin/", type: "5", mode: 0o644 }],
+          // Emit the directory member before its children: bsdtar (macOS)
+          // without `-p` skips lowering permissions on a directory that an
+          // earlier file entry already created implicitly.
+          leadingEntries: [{ name: "package/bin/", type: "5", mode: 0o644 }],
         }),
         null,
         /EACCES|permission denied/i,

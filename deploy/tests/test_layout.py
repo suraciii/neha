@@ -268,6 +268,11 @@ class DeploymentLayoutTests(unittest.TestCase):
         ui_mounts = cache_mounts(stage_blocks[6])
         self.assertIn("/pnpm/store", ui_mounts)
         self.assertEqual(ui_mounts["/pnpm/store"].get("sharing"), "locked")
+        self.assertIn(
+            "RUN pnpm --config.verify-deps-before-run=false run build",
+            stage_blocks[6],
+            "ui-build must skip pnpm's pre-run install check so cached layers do not purge node_modules",
+        )
 
         space_stage = stage_blocks[7]
         self.assertIn("COPY --from=rust-build-space /out/neha /usr/local/bin/neha", space_stage)
