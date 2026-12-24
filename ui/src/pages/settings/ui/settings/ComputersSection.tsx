@@ -343,12 +343,23 @@ export default function ComputersSection(props: ComputersSectionProps) {
   }
 
   // A navigation target asked for the add flow. The request is consumed the
-  // moment this section shows it, so closing the flow never reopens it.
+  // moment this section shows it, so closing the flow never reopens it. A Card
+  // naming "add this machine" keeps its promise once the Space lists this
+  // machine: it opens that Computer instead of asking to add it again. The
+  // listed id is read inside the effect's compute so it tracks the list.
   createEffect(
-    () => [props.shown, computerAddRequest()] as const,
-    ([shown, requested]) => {
+    () => {
+      const mine = pairing.thisComputer();
+      const listed = mine !== null && model.managed().some((known) => known.id === mine.id);
+      return [props.shown, computerAddRequest(), listed ? (mine?.id ?? null) : null] as const;
+    },
+    ([shown, requested, alreadyAdded]) => {
       if (!shown) return;
       if (!consumeComputerAdd(requested)) return;
+      if (alreadyAdded !== null) {
+        showComputer(alreadyAdded);
+        return;
+      }
       openAdd();
     },
   );

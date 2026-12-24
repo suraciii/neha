@@ -1328,6 +1328,59 @@ describe("ComputersSection confirmations", () => {
     expect(pair).toHaveBeenCalledTimes(1);
   });
 
+  it("never sends the desktop app to download itself once this machine is added", async () => {
+    Object.defineProperty(window, "nehaDesktop", {
+      configurable: true,
+      value: desktopBridge({ localComputerId: async () => "mine" }),
+    });
+    const view = renderSection({
+      computers: [makeComputer({ id: "mine", kind: "local", name: "Workstation", paired: true })],
+      spaceName: "Core Space",
+    });
+    await waitFor(async () => {
+      await Promise.resolve();
+      flush();
+    });
+    openAdd(view);
+
+    // The reader is inside the desktop shell, so the browser's install path
+    // would tell them to download and sign in to the app already running.
+    expect(view.queryByText("Download Neha for desktop")).toBeNull();
+    expect(view.queryByText("Install and sign in")).toBeNull();
+    expect(view.queryByRole("button", { name: /Add this computer/ })).toBeNull();
+    // The other ways to add a Computer stay available.
+    expect(view.getByRole("button", { name: "Pair via command line" })).toBeTruthy();
+    expect(view.getByRole("button", { name: "Connect over SSH" })).toBeTruthy();
+  });
+
+  it("opens this machine instead of asking to add it again", async () => {
+    const bridge = desktopBridge({ localComputerId: async () => "mine" });
+    Object.defineProperty(window, "nehaDesktop", {
+      configurable: true,
+      value: bridge,
+    });
+    const view = renderSection({
+      computers: [makeComputer({ id: "mine", kind: "local", name: "Workstation", paired: true })],
+      spaceName: "Core Space",
+    });
+    await waitFor(async () => {
+      await Promise.resolve();
+      flush();
+    });
+
+    // A stale Card that said "add this machine" used to reopen the empty add
+    // flow; the Space already lists this machine, so its own page opens.
+    requestComputerAdd();
+    flush();
+
+    expect(view.queryByText("Add your computer to “Core Space”")).toBeNull();
+    await waitFor(() =>
+      expect(view.container.querySelector(".computers-detail")?.textContent).toContain(
+        "Workstation",
+      ),
+    );
+  });
+
   it("starts with a short code and makes the Linux service opt-in", async () => {
     const onCreatePairToken = vi.fn(async () => null),
       onAdd = vi.fn(async () => null);
