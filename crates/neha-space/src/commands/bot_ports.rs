@@ -610,8 +610,21 @@ impl BotLinksPort for CommandPlane {
         self.links.channel_version(computer)
     }
 
+    fn has_capability(&self, computer: Id, capability: &str) -> bool {
+        self.links.has_capability(computer, capability)
+    }
+
     fn computer_update_status(&self, computer: Id) -> Option<neha::computer::ComputerUpdateStatus> {
         self.links.update_info(computer).map(|info| info.status)
+    }
+
+    fn computer_update_capability(
+        &self,
+        computer: Id,
+    ) -> Option<neha::computer::ComputerUpdateCapability> {
+        self.links
+            .update_info(computer)
+            .and_then(|info| info.capability)
     }
 
     fn access_capabilities(&self, computer: Id) -> BotComputerAccess {
@@ -829,8 +842,19 @@ impl BotLinksPort for crate::computer_link::ComputerLinks {
         ComputerLinks::channel_version(self, computer)
     }
 
+    fn has_capability(&self, computer: Id, capability: &str) -> bool {
+        ComputerLinks::has_capability(self, computer, capability)
+    }
+
     fn computer_update_status(&self, computer: Id) -> Option<neha::computer::ComputerUpdateStatus> {
         self.update_info(computer).map(|info| info.status)
+    }
+
+    fn computer_update_capability(
+        &self,
+        computer: Id,
+    ) -> Option<neha::computer::ComputerUpdateCapability> {
+        self.update_info(computer).and_then(|info| info.capability)
     }
 
     fn access_capabilities(&self, computer: Id) -> BotComputerAccess {

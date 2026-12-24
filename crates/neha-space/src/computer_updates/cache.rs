@@ -90,9 +90,10 @@ pub(crate) struct Flight {
 pub(crate) enum Lookup {
     /// Verified bytes are on disk.
     Hit(CachedArtifact),
-    /// Another request already started the fill for this key, or a recent
-    /// fill failed and its cooldown has not passed.
+    /// Another request already started the fill for this key.
     Pending,
+    /// A recent fill failed and its cooldown has not passed.
+    Failed(String),
     /// This request must start the fill and report it with
     /// [`ArtifactCache::finish`].
     Start(Arc<Flight>),
@@ -103,7 +104,7 @@ struct State {
     entries: HashMap<CacheKey, Entry>,
     total: u64,
     inflight: HashMap<CacheKey, Arc<Flight>>,
-    failed: HashMap<CacheKey, Instant>,
+    failed: HashMap<CacheKey, (Instant, String)>,
 }
 
 /// The verified-artifact cache on Pod-local disk.
@@ -124,6 +125,8 @@ impl ArtifactCache {
         let mut state = State::default();
         let now = Instant::now();
         let wall_now = std::time::SystemTime::now();
+        let mut surviving_bins = std::collections::HashSet::new();
+        let mut candidate_bins = Vec::new();
         for entry in std::fs::read_dir(&root)? {
             let entry = entry?;
             let path = entry.path();
@@ -135,23 +138,29 @@ impl ArtifactCache {
                 let _ = std::fs::remove_file(&path);
                 continue;
             }
-            let Some(stem) = name.strip_suffix(".json") else {
-                // A data file without its sidecar never passed verification.
-                if name.ends_with(".bin") {
-                    let _ = std::fs::remove_file(&path);
+            if let Some(stem) = name.strip_suffix(".json") {
+                let data_name = format!("{stem}.bin");
+                let data = root.join(&data_name);
+                match load_entry(&path, &data, wall_now, now) {
+                    Some((key, entry)) => {
+                        surviving_bins.insert(data_name);
+                        state.total = state.total.saturating_add(entry.artifact.size);
+                        state.entries.insert(key, entry);
+                    }
+                    None => {
+                        let _ = std::fs::remove_file(&path);
+                        let _ = std::fs::remove_file(&data);
+                    }
                 }
-                continue;
-            };
-            let data = root.join(format!("{stem}.bin"));
-            match load_entry(&path, &data, wall_now, now) {
-                Some((key, entry)) => {
-                    state.total = state.total.saturating_add(entry.artifact.size);
-                    state.entries.insert(key, entry);
-                }
-                None => {
-                    let _ = std::fs::remove_file(&path);
-                    let _ = std::fs::remove_file(&data);
-                }
+            } else if name.ends_with(".bin") {
+                candidate_bins.push((name.to_owned(), path));
+            }
+        }
+        // Only remove `.bin` files whose verified `.json` sidecar did not
+        // survive pass 1, regardless of `read_dir` iteration order.
+        for (name, path) in candidate_bins {
+            if !surviving_bins.contains(&name) {
+                let _ = std::fs::remove_file(&path);
             }
         }
         evict(&mut state, limit, None);
@@ -170,18 +179,42 @@ impl ArtifactCache {
             entry.last_used = Instant::now();
             return Lookup::Hit(entry.artifact.clone());
         }
-        if state.inflight.contains_key(key)
-            || state
-                .failed
-                .get(key)
-                .is_some_and(|failed_at| failed_at.elapsed() < self.failure_cooldown)
-        {
+        if state.inflight.contains_key(key) {
             return Lookup::Pending;
+        }
+        if let Some((failed_at, reason)) = state.failed.get(key)
+            && failed_at.elapsed() < self.failure_cooldown
+        {
+            return Lookup::Failed(reason.clone());
         }
         let (outcome, _) = tokio::sync::watch::channel(None);
         let flight = Arc::new(Flight { outcome });
         state.inflight.insert(key.clone(), Arc::clone(&flight));
         Lookup::Start(flight)
+    }
+
+    /// Evicts any cached entry backed by `path` when the file is missing on
+    /// disk, so the next request refills cleanly instead of repeating 503.
+    ///
+    /// If a concurrent refill already replaced `path` on disk before this
+    /// acquires the state lock, leave the fresh entry intact.
+    pub(crate) async fn invalidate_path(&self, path: &Path) {
+        let mut state = self.state.lock().await;
+        if tokio::fs::try_exists(path).await.unwrap_or(false) {
+            return;
+        }
+        let victim = state
+            .entries
+            .iter()
+            .find(|(_, entry)| entry.artifact.path == path)
+            .map(|(key, _)| key.clone());
+        if let Some(key) = victim
+            && let Some(entry) = state.entries.remove(&key)
+        {
+            state.total = state.total.saturating_sub(entry.artifact.size);
+            let _ = std::fs::remove_file(&entry.artifact.path);
+            let _ = std::fs::remove_file(entry.artifact.path.with_extension("json"));
+        }
     }
 
     /// Returns the cached artifact for `key` without starting anything.
@@ -295,6 +328,7 @@ impl ArtifactCache {
             path: data_final,
         };
         let mut state = self.state.lock().await;
+        state.failed.remove(key);
         if let Some(old) = state.entries.remove(key) {
             state.total = state.total.saturating_sub(old.artifact.size);
         }
@@ -321,13 +355,17 @@ impl ArtifactCache {
         flight: Arc<Flight>,
         outcome: Result<CachedArtifact, String>,
     ) {
-        let outcome = outcome.ok();
-        let failed = outcome.is_none();
-        let _ = flight.outcome.send(Some(outcome));
+        let (watch_value, failure_reason) = match outcome {
+            Ok(stored) => (Some(stored), None),
+            Err(reason) => (None, Some(reason)),
+        };
+        let _ = flight.outcome.send(Some(watch_value));
         let mut state = self.state.lock().await;
         state.inflight.remove(key);
-        if failed {
-            state.failed.insert(key.clone(), Instant::now());
+        if let Some(reason) = failure_reason {
+            state.failed.insert(key.clone(), (Instant::now(), reason));
+        } else {
+            state.failed.remove(key);
         }
     }
 
@@ -522,12 +560,48 @@ mod tests {
             .await
             .expect("the verified entry survives");
         assert_eq!(hit.size, 4096);
+        assert_eq!(
+            std::fs::read(&hit.path).expect("the verified data file must survive open"),
+            bytes
+        );
         assert!(!orphan.exists());
         assert_eq!(cache.total_bytes().await, 4096);
-        // A lowered limit evicts on open.
+        // Calling invalidate_path while the file exists on disk leaves a
+        // freshly refilled entry intact; removing the file lets invalidate_path
+        // drop the stale index entry so the next request refills cleanly.
+        cache.invalidate_path(&hit.path).await;
+        assert!(cache.get(&key("x")).await.is_some());
+        std::fs::remove_file(&hit.path).unwrap();
+        cache.invalidate_path(&hit.path).await;
+        assert!(cache.get(&key("x")).await.is_none());
+        assert_eq!(cache.total_bytes().await, 0);
+        // Re-store and confirm a lowered limit evicts on open.
+        cache
+            .store(&key("x"), None, "x.bin", 1024 * 1024, bytes.as_slice())
+            .await
+            .unwrap();
         let cache = ArtifactCache::open(dir, 1000).unwrap();
         assert!(cache.get(&key("x")).await.is_none());
         assert_eq!(cache.total_bytes().await, 0);
+    }
+
+    #[tokio::test]
+    async fn a_failed_fill_surfaces_failed_during_cooldown_instead_of_pending() {
+        let root = tempfile::tempdir().unwrap();
+        let cache = ArtifactCache::open(root.path().join("cache"), 1024 * 1024).unwrap();
+        let k = key("broken");
+        let Lookup::Start(flight) = cache.lookup(&k).await else {
+            panic!("first lookup starts fill");
+        };
+        cache
+            .finish(&k, flight, Err("digest mismatch".to_owned()))
+            .await;
+        match cache.lookup(&k).await {
+            Lookup::Failed(reason) => assert_eq!(reason, "digest mismatch"),
+            Lookup::Hit(_) => panic!("expected Lookup::Failed during cooldown, got Hit"),
+            Lookup::Pending => panic!("expected Lookup::Failed during cooldown, got Pending"),
+            Lookup::Start(_) => panic!("expected Lookup::Failed during cooldown, got Start"),
+        }
     }
 
     #[tokio::test]
@@ -569,7 +643,10 @@ mod tests {
             *waiter.wait_for(Option::is_some).await.unwrap(),
             Some(None)
         ));
-        assert!(matches!(cache.lookup(&missing).await, Lookup::Pending));
+        assert!(matches!(
+            cache.lookup(&missing).await,
+            Lookup::Failed(reason) if reason == "upstream refused"
+        ));
 
         // Forty-byte artifacts under a hundred-byte limit: the oldest leaves.
         for name in ["second", "third"] {

@@ -1029,7 +1029,8 @@ impl Push {
     ///
     /// Only subscriptions whose owner and live session still match receive
     /// it; delivery and failure backoff are the same path record
-    /// notifications use, and a gone subscription is pruned.
+    /// notifications use, and a gone subscription is pruned. Returns whether
+    /// at least one subscription accepted the push.
     pub(crate) async fn notify_computer_update(
         &self,
         owner: Id,
@@ -1038,15 +1039,15 @@ impl Push {
         name: &str,
         target_version: &str,
         target_build_id: Option<&str>,
-    ) {
+    ) -> bool {
         let Some((_, payload)) =
             computer_update_notice(computer, name, target_version, target_build_id)
         else {
-            return;
+            return false;
         };
         self.ensure_subscriptions_loaded().await;
         if !self.subscriptions_loaded.load(Ordering::Acquire) {
-            return;
+            return false;
         }
         let subscriptions: Vec<Subscription> = {
             let store = self.store.lock().await;
@@ -1063,12 +1064,13 @@ impl Push {
                 .collect()
         };
         if subscriptions.is_empty() {
-            return;
+            return false;
         }
         self.ensure_loaded().await;
         if !self.loaded.load(Ordering::Acquire) {
-            return;
+            return false;
         }
+        let mut delivered = false;
         for subscription in subscriptions {
             let still_registered = {
                 let store = self.store.lock().await;
@@ -1084,7 +1086,7 @@ impl Push {
                 continue;
             }
             match self.deliver(&subscription, &payload).await {
-                Delivery::Sent => {}
+                Delivery::Sent => delivered = true,
                 Delivery::Gone => self.remove(&subscription).await,
                 Delivery::CoolingDown { retry_ms } => {
                     let host = endpoint_host(&subscription.endpoint);
@@ -1103,6 +1105,7 @@ impl Push {
                 }
             }
         }
+        delivered
     }
 
     async fn remove(&self, sent: &Subscription) {

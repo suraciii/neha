@@ -549,12 +549,18 @@ impl SignedRelease {
     }
 
     /// The transport envelope `GET /api/computer/update/manifest` serves.
+    ///
+    /// Desktop feed entries live behind the ticketed desktop feed endpoint and
+    /// are omitted from the CLI artifact map so callers never bypass ticket
+    /// verification.
     pub(crate) fn envelope(&self) -> UpdateManifestResponse {
         let prefix = ARTIFACT_PATH_PREFIX.trim_end_matches('/');
+        let desktop_prefix = format!("{}/", super::DESKTOP_ARTIFACT_KIND);
         let artifacts = self
             .manifest
             .artifacts
             .keys()
+            .filter(|key| !key.starts_with(&desktop_prefix))
             .map(|key| (key.clone(), format!("{prefix}/{key}")))
             .collect();
         UpdateManifestResponse {

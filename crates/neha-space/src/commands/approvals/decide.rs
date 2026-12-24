@@ -472,6 +472,17 @@ fn refuse_scoped_management_lasting(
             "this Space management action only allows this one time",
         ));
     }
+    if let neha_loop::tools::SpaceManagementCall::UpdateComputer(arguments) = &management
+        && context
+            .links
+            .update_info(arguments.computer)
+            .and_then(|info| info.capability)
+            != Some(neha::computer::ComputerUpdateCapability::OneClick)
+    {
+        return Err(ApiError::invalid_argument(
+            "only a self-updating Computer can be set to update automatically",
+        ));
+    }
     let state = context
         .state
         .read()

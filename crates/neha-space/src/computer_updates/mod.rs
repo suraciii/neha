@@ -549,6 +549,9 @@ impl ComputerUpdates {
     /// artifact polls, and command resolution. `Official::load` applies the
     /// hard total timeout and caches either the verified release or the
     /// structured failure.
+    ///
+    /// Manifest preparation is single-flight and does not acquire `this.fills`
+    /// so slow artifact downloads cannot starve manifest refreshes.
     async fn prepare_manifest(self: &Arc<Self>) {
         if self.manifest_preparing.swap(true, Ordering::SeqCst) {
             return;
@@ -556,7 +559,6 @@ impl ComputerUpdates {
         let this = Arc::clone(self);
         this.fill_started();
         tokio::spawn(async move {
-            let _permit = this.fills.acquire().await;
             let result = if this.closed.load(Ordering::SeqCst) {
                 Err(UpdateError::Source("the Space is stopping".to_owned()))
             } else {
@@ -585,7 +587,6 @@ impl ComputerUpdates {
         let this = Arc::clone(self);
         this.fill_started();
         tokio::spawn(async move {
-            let _permit = this.fills.acquire().await;
             let result = if this.closed.load(Ordering::SeqCst) {
                 Err(UpdateError::Source("the Space is stopping".to_owned()))
             } else {
@@ -623,11 +624,19 @@ impl ComputerUpdates {
         if !ticket::feed_filename_is_allowed(filename) {
             return Err(absent());
         }
-        let release = self.current_release().await?;
+        let bound = verified.files.get(filename).ok_or_else(absent)?;
+        let release = match self.ready_release() {
+            Ok(release) => release,
+            Err(UpdateError::Preparing) if self.official.is_some() => {
+                self.prepare_manifest().await;
+                return Ok(DesktopOutcome::Pending);
+            }
+            Err(UpdateError::Preparing) => return Ok(DesktopOutcome::Pending),
+            Err(error) => return Err(error),
+        };
         let artifact = desktop_artifacts(&release)?
             .remove(filename)
             .ok_or_else(absent)?;
-        let bound = verified.files.get(filename).ok_or_else(absent)?;
         if bound.sha256 != artifact.sha256 || bound.size != artifact.size {
             return Err(absent());
         }
@@ -647,11 +656,17 @@ impl ComputerUpdates {
                 "the cached Desktop update file does not match its manifest".to_owned(),
             )),
             Lookup::Pending => Ok(DesktopOutcome::Pending),
+            Lookup::Failed(reason) => Err(UpdateError::Source(reason)),
             Lookup::Start(flight) => {
                 self.spawn_feed_fill(release, key, filename.to_owned(), artifact, flight);
                 Ok(DesktopOutcome::Pending)
             }
         }
+    }
+
+    /// Evicts a cached artifact whose backing file vanished on disk.
+    pub(crate) async fn invalidate_artifact_path(&self, path: &Path) {
+        self.cache.invalidate_path(path).await;
     }
 
     /// Counts one update request from `peer`; `false` when the address is
@@ -699,6 +714,7 @@ impl ComputerUpdates {
             kind: kind.to_owned(),
         };
         if target_triple.is_empty()
+            || target_triple == DESKTOP_ARTIFACT_KIND
             || target_triple.len() > MAX_TARGET_TRIPLE_BYTES
             || !target_triple.bytes().all(|byte| {
                 byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_'
@@ -717,6 +733,7 @@ impl ComputerUpdates {
         let cached = match self.cache.lookup(&key).await {
             Lookup::Hit(stored) => Some(stored),
             Lookup::Pending => None,
+            Lookup::Failed(reason) => return Err(UpdateError::Source(reason)),
             Lookup::Start(flight) => {
                 self.spawn_fill(
                     Arc::clone(release),
@@ -941,18 +958,23 @@ impl ComputerUpdates {
     }
 
     /// Returns a feed document, reusing one fetched within the TTL.
+    ///
+    /// Releases `self.feed_documents` before performing disk or upstream I/O so
+    /// one slow fetch never blocks other platforms' feed requests.
     async fn feed_document(
         &self,
         release: &SignedRelease,
         filename: &str,
         artifact: &ReleaseArtifact,
     ) -> Result<Arc<[u8]>, UpdateError> {
-        let mut documents = self.feed_documents.lock().await;
         let cache_key = format!("{filename}/{}", artifact.sha256);
-        if let Some((fetched_at, bytes)) = documents.get(&cache_key)
-            && fetched_at.elapsed() < self.feed_ttl
         {
-            return Ok(Arc::clone(bytes));
+            let documents = self.feed_documents.lock().await;
+            if let Some((fetched_at, bytes)) = documents.get(&cache_key)
+                && fetched_at.elapsed() < self.feed_ttl
+            {
+                return Ok(Arc::clone(bytes));
+            }
         }
         let bytes: Vec<u8> = match release.kind {
             neha_crypto::release_manifest::UpdateSourceKind::Operator => {
@@ -989,7 +1011,10 @@ impl ComputerUpdates {
         };
         verify_desktop_document(&bytes, artifact)?;
         let bytes: Arc<[u8]> = bytes.into();
-        documents.insert(cache_key, (Instant::now(), Arc::clone(&bytes)));
+        self.feed_documents
+            .lock()
+            .await
+            .insert(cache_key, (Instant::now(), Arc::clone(&bytes)));
         Ok(bytes)
     }
 

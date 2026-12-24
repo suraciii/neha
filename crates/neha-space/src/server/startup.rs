@@ -2240,9 +2240,15 @@ async fn serve_cached_artifact(
         )
         .into_response();
     };
-    let Ok(file) = tokio::fs::File::open(&stored.path).await else {
-        return ApiError::unavailable("the artifact is no longer cached; try again")
-            .into_response();
+    let file = match tokio::fs::File::open(&stored.path).await {
+        Ok(file) => file,
+        Err(error) => {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                updates.invalidate_artifact_path(&stored.path).await;
+            }
+            return ApiError::unavailable("the artifact is no longer cached; try again")
+                .into_response();
+        }
     };
     let mut response = Body::from_stream(PermittedStream {
         inner: ReadStream::new(file),

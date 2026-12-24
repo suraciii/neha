@@ -679,7 +679,13 @@ mod space_management_boundaries {
         }
 
         fn gate(&self, tool: &str, arguments: Value, created: &HashSet<Id>) -> ManagementGate {
-            self.gate_tainted(tool, arguments, created, false)
+            self.gate_with_capability(
+                tool,
+                arguments,
+                created,
+                false,
+                Some(neha::computer::ComputerUpdateCapability::OneClick),
+            )
         }
 
         fn gate_tainted(
@@ -688,6 +694,23 @@ mod space_management_boundaries {
             arguments: Value,
             created: &HashSet<Id>,
             tainted: bool,
+        ) -> ManagementGate {
+            self.gate_with_capability(
+                tool,
+                arguments,
+                created,
+                tainted,
+                Some(neha::computer::ComputerUpdateCapability::OneClick),
+            )
+        }
+
+        fn gate_with_capability(
+            &self,
+            tool: &str,
+            arguments: Value,
+            created: &HashSet<Id>,
+            tainted: bool,
+            target_update_capability: Option<neha::computer::ComputerUpdateCapability>,
         ) -> ManagementGate {
             let call = loop_call(tool, arguments.clone());
             let management = space_management_call(tool, &arguments).unwrap();
@@ -701,6 +724,7 @@ mod space_management_boundaries {
                 created_bots: created,
                 external_taint: tainted,
                 cwd: None,
+                target_update_capability,
             };
             management_gate(&review)
         }
@@ -1568,6 +1592,7 @@ mod space_management_boundaries {
                 created_bots: &created,
                 external_taint: true,
                 cwd: None,
+                target_update_capability: None,
             };
             management_review_stale(&review, approval_mode)
         };
@@ -1616,6 +1641,7 @@ mod space_management_boundaries {
                     created_bots: &created,
                     external_taint: true,
                     cwd: None,
+                    target_update_capability: None,
                 },
                 ApprovalMode::Auto,
             ),
@@ -1644,6 +1670,7 @@ mod space_management_boundaries {
                 created_bots: &created,
                 external_taint: true,
                 cwd: None,
+                target_update_capability: None,
             };
             management_review_fallback(&review, ApprovalMode::Auto, None)
         };
@@ -1787,9 +1814,34 @@ mod space_management_boundaries {
             .unwrap()
             .owner = Id::new();
         assert!(matches!(
-            other.gate(SPACE_UPDATE_COMPUTER, arguments, &created),
+            other.gate(SPACE_UPDATE_COMPUTER, arguments.clone(), &created),
             ManagementGate::Ask(_)
         ));
+
+        // Non-OneClick (DesktopApp, ManualOnly, or offline/None) targets must
+        // never offer the lasting Auto policy or bypass confirmation even when
+        // the record holds Auto.
+        for capability in [
+            Some(neha::computer::ComputerUpdateCapability::DesktopApp),
+            Some(neha::computer::ComputerUpdateCapability::ManualOnly {
+                reason: neha::computer::UpdateUnavailableReason::PackageManager,
+            }),
+            None,
+        ] {
+            let ManagementGate::Ask(card) = fixture.gate_with_capability(
+                SPACE_UPDATE_COMPUTER,
+                arguments.clone(),
+                &created,
+                false,
+                capability,
+            ) else {
+                panic!("non-OneClick Computers must always ask");
+            };
+            assert!(
+                card.lasting_scope.is_none(),
+                "non-OneClick Computers must not offer Auto policy"
+            );
+        }
     }
 
     #[test]

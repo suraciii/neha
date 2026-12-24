@@ -375,9 +375,15 @@ fn hello_rejected_frame(reason: HelloRejectReason) -> HostFrame {
     }
 }
 
-/// The readable close reason for a Computer speaking an unsupported version.
+/// The readable close reason for a Computer speaking a channel older than
+/// this Space accepts.
 const COMPUTER_VERSION_CLOSE_REASON: &str =
     "this Computer's Neha is too old for this Space; update Neha on this computer, then reconnect";
+
+/// The readable close reason for a Computer speaking a channel newer than
+/// this Space accepts.
+const SPACE_OUTDATED_CLOSE_REASON: &str =
+    "this Computer's Neha is newer than this Space; update this Space, then reconnect";
 
 /// The oldest channel version that decodes the `Welcome` metadata and the
 /// `HelloRejected` refusal.
@@ -404,8 +410,11 @@ fn policy_close(reason: &'static str) -> Message {
 }
 
 /// Chooses the readable close reason for an unsupported version.
-fn version_close_frame() -> Message {
-    policy_close(COMPUTER_VERSION_CLOSE_REASON)
+fn version_close_frame(route: HandshakeRoute) -> Message {
+    match route {
+        HandshakeRoute::SpaceOutdated => policy_close(SPACE_OUTDATED_CLOSE_REASON),
+        _ => policy_close(COMPUTER_VERSION_CLOSE_REASON),
+    }
 }
 
 /// Applies one hot-reload MCP inventory push to the live link.
@@ -715,6 +724,9 @@ fn spawn_update_notice(
     target_build_id: Option<String>,
 ) {
     let Some(owner) = recorded_computer_owner(server, computer) else {
+        server
+            .links
+            .release_update_notice(computer, &target_version, target_build_id.as_deref());
         return;
     };
     let name = server
@@ -725,7 +737,7 @@ fn spawn_update_notice(
         .unwrap_or_default();
     let server = Arc::clone(server);
     tokio::spawn(async move {
-        server
+        let delivered = server
             .notify_computer_update(
                 owner,
                 computer,
@@ -734,6 +746,13 @@ fn spawn_update_notice(
                 target_build_id.as_deref(),
             )
             .await;
+        if !delivered {
+            server.links.release_update_notice(
+                computer,
+                &target_version,
+                target_build_id.as_deref(),
+            );
+        }
     });
 }
 
@@ -808,7 +827,7 @@ async fn reject_computer_version(
         let text = serde_json::to_string(&rejected).expect("a refusal frame serializes");
         let _ = socket.send(Message::Text(text.into())).await;
     }
-    let _ = socket.send(version_close_frame()).await;
+    let _ = socket.send(version_close_frame(route)).await;
 }
 
 async fn handle_computer_socket(
@@ -1041,10 +1060,17 @@ async fn handle_computer_socket(
     }
     if matches!(route, HandshakeRoute::UpdateOnly { .. }) {
         let (frames, outgoing) = mpsc::channel::<HostFrame>(computer_link::FRAME_QUEUE);
-        let Some(link) =
-            server
-                .links
-                .register_maintenance(computer, negotiated, metadata, frames.clone())
+        // Queue the maintenance Welcome before publishing the link, so an
+        // immediate `ApplyUpdate` dispatch cannot overtake `Welcome` on the
+        // wire.
+        let welcome = welcome_frame(negotiated, ChannelMode::UpdateOnly);
+        frames
+            .send(welcome)
+            .await
+            .expect("the fresh maintenance channel queue accepts its first frame");
+        let Some(link) = server
+            .links
+            .register_maintenance(computer, negotiated, metadata, frames)
         else {
             // A maintenance connection must never evict an active working
             // channel for the same Computer.
@@ -1054,11 +1080,6 @@ async fn handle_computer_socket(
                 .await;
             return;
         };
-        let welcome = welcome_frame(negotiated, ChannelMode::UpdateOnly);
-        if frames.try_send(welcome).is_err() {
-            server.links.remove_maintenance(&link);
-            return;
-        }
         // The Computer is now blocked on an update: push once per target
         // after the revocation gate is released.
         let notice = server.links.claim_update_notice(computer);
@@ -1771,6 +1792,15 @@ async fn serve_maintenance(
     link: Arc<computer_link::MaintenanceLink>,
     mut outgoing: mpsc::Receiver<HostFrame>,
 ) {
+    struct MaintenanceWriterGuard<'a>(&'a computer_link::MaintenanceLink);
+    impl Drop for MaintenanceWriterGuard<'_> {
+        fn drop(&mut self) {
+            self.0.mark_writer_stopped();
+        }
+    }
+
+    link.mark_writer_running();
+    let _writer_guard = MaintenanceWriterGuard(&link);
     let (mut sink, mut stream) = socket.split();
     let mut stopping = server.stopping.subscribe();
     let mut closing = link.closed_signal();
@@ -1811,11 +1841,25 @@ async fn serve_maintenance(
                 let Some(message) = serialize_host_frame(&mut frame) else {
                     break;
                 };
-                let sent = tokio::time::timeout(
-                    computer_link::FRAME_TIMEOUT,
-                    sink.send(message),
-                )
-                .await;
+                let sent = tokio::select! {
+                    biased;
+                    _ = stopping.recv() => {
+                        let _ = tokio::time::timeout(
+                            computer_link::FRAME_TIMEOUT,
+                            sink.send(super::socket::stopping_close(server.pod_draining())),
+                        )
+                        .await;
+                        break;
+                    }
+                    changed = closing.changed() => {
+                        let _ = changed;
+                        break;
+                    }
+                    sent = tokio::time::timeout(
+                        computer_link::FRAME_TIMEOUT,
+                        sink.send(message),
+                    ) => sent,
+                };
                 if !matches!(sent, Ok(Ok(()))) {
                     break;
                 }
@@ -1861,6 +1905,10 @@ async fn serve_maintenance(
             }
         }
     }
+    // Drop the socket before marking the writer stopped so `forget()` never
+    // observes completion while a frame is still buffered in the sink.
+    drop(sink);
+    drop(stream);
     server.links.remove_maintenance(&link);
 }
 
@@ -2434,8 +2482,8 @@ mod tests {
 mod wire_tests {
     use super::{
         CLOSE_POLICY, COMPUTER_VERSION_CLOSE_REASON, HandshakeRoute, MAINTENANCE_BUSY_CLOSE_REASON,
-        handshake_route, handshake_route_for, hello_rejected_frame, serialize_host_frame,
-        version_close_frame, welcome_frame,
+        SPACE_OUTDATED_CLOSE_REASON, handshake_route, handshake_route_for, hello_rejected_frame,
+        serialize_host_frame, version_close_frame, welcome_frame,
     };
     use neha_computer::channel::{
         CHANNEL_VERSION, ChannelMode, ControlEvent, HelloRejectReason, HostFrame,
@@ -2590,12 +2638,23 @@ mod wire_tests {
             COMPUTER_VERSION_CLOSE_REASON.len() <= 123,
             "a close reason is bounded to 123 UTF-8 bytes"
         );
+        assert!(SPACE_OUTDATED_CLOSE_REASON.len() <= 123);
         assert!(MAINTENANCE_BUSY_CLOSE_REASON.len() <= 123);
-        let axum::extract::ws::Message::Close(Some(frame)) = version_close_frame() else {
+        let axum::extract::ws::Message::Close(Some(frame)) =
+            version_close_frame(HandshakeRoute::TooOld)
+        else {
             panic!("an unsupported version closes with a frame");
         };
         assert_eq!(frame.code, CLOSE_POLICY);
         assert_eq!(frame.reason.as_str(), COMPUTER_VERSION_CLOSE_REASON);
+
+        let axum::extract::ws::Message::Close(Some(frame)) =
+            version_close_frame(HandshakeRoute::SpaceOutdated)
+        else {
+            panic!("a newer computer closes with a frame");
+        };
+        assert_eq!(frame.code, CLOSE_POLICY);
+        assert_eq!(frame.reason.as_str(), SPACE_OUTDATED_CLOSE_REASON);
     }
 
     #[test]
