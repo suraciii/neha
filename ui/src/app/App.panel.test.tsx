@@ -160,7 +160,9 @@ describe("the Bot details panel", () => {
     } finally {
       space.releaseBotShow();
     }
-    await waitFor(() => expect(element(view, ".bot-settings__name-text").textContent).toBe("Scout"));
+    await waitFor(() =>
+      expect(element(view, ".bot-settings__name-text").textContent).toBe("Scout"),
+    );
     identity(view);
     expect(element<HTMLInputElement>(view, '[name="bot_name"]').value).toBe("Scout");
   });
@@ -533,7 +535,9 @@ describe("the Bot details panel", () => {
       space.releaseBotShow();
     }
 
-    await waitFor(() => expect(element(view, ".bot-settings__name-text").textContent).toBe("Quill"));
+    await waitFor(() =>
+      expect(element(view, ".bot-settings__name-text").textContent).toBe("Quill"),
+    );
     identity(view);
     expect(element<HTMLInputElement>(view, '[name="bot_name"]').value).toBe("Quill");
     // The newer read named Quill the Primary Bot; the held older answer did

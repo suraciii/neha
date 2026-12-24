@@ -40,11 +40,12 @@ function view(
   options: {
     tab?: SidebarTab;
     onTab?: (tab: SidebarTab) => void;
-    onBot?: (entry: BotPanelEntry) => void;
+    onBot?: (entry: BotPanelEntry, intent?: "identity" | "picture") => void;
     onClose?: () => void;
     shownCommands?: Commands;
     soloLocal?: boolean;
     fullPage?: boolean;
+    shownBot?: Bot;
   } = {},
 ) {
   const onTab = options.onTab ?? vi.fn();
@@ -52,7 +53,7 @@ function view(
   const onClose = options.onClose ?? vi.fn();
   const rendered = render(() => (
     <ChatSidebar
-      bot={bot}
+      bot={options.shownBot ?? bot}
       soloLocal={options.soloLocal}
       account={account}
       users={[]}
@@ -198,5 +199,30 @@ describe("ChatSidebar", () => {
     await waitFor(() => expect(labels()).toEqual(["All", "Pages", "Files"]));
     expect(filterNamed("All")?.getAttribute("aria-pressed")).toBe("true");
     expect(container.textContent).toContain("report.html");
+  });
+
+  it("offers the owner a pencil beside the name and the whole picture as change-picture", () => {
+    const { container, onBot } = view();
+    const identity = element<HTMLButtonElement>(container, "[data-bot-profile-edit]");
+    expect(identity.getAttribute("aria-label")).toBe("Edit name and description");
+    fireEvent.click(identity);
+    expect(onBot).toHaveBeenLastCalledWith("info", "identity");
+
+    const picture = element<HTMLButtonElement>(container, "[data-bot-profile-picture]");
+    expect(picture.getAttribute("aria-label")).toBe("Change picture");
+    expect(picture.querySelector(".bav")).toBeTruthy();
+    fireEvent.click(picture);
+    expect(onBot).toHaveBeenLastCalledWith("info", "picture");
+    // The gear still opens plain settings with no editing request.
+    fireEvent.click(element<HTMLButtonElement>(container, ".computer__settings"));
+    expect(onBot).toHaveBeenLastCalledWith("info");
+  });
+
+  it("keeps the picture and the name read-only for a reader who does not own the Bot", () => {
+    const { container } = view({ shownBot: { ...bot, owner: "u2" } });
+    expect(container.querySelector("[data-bot-profile-edit]")).toBeNull();
+    expect(container.querySelector("[data-bot-profile-picture]")).toBeNull();
+    expect(element(container, ".computer__bot-name").textContent).toBe("Scout");
+    expect(container.querySelector(".computer__identity .bav")).toBeTruthy();
   });
 });

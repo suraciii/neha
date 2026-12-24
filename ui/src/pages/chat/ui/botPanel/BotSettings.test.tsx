@@ -27,6 +27,9 @@ const memories = (): MemoryList => ({ entries: [], used: {}, limits: {} });
 
 interface Options {
   bot?: Bot;
+  intent?: { bot: string; kind: "identity" | "picture" } | null;
+  onIntentHandled?: () => void;
+  onDescription?: (text: string) => Promise<boolean>;
   getBot?: () => Bot;
   getUsers?: () => User[];
   users?: User[];
@@ -107,6 +110,8 @@ function renderPanel(options: Options = {}) {
   return render(() => (
     <BotPanel
       initialTab={options.initialTab}
+      intent={options.intent ?? null}
+      onIntentHandled={options.onIntentHandled ?? (() => {})}
       soloLocal={options.getSoloLocal ? options.getSoloLocal() : options.soloLocal}
       mobile={options.mobile}
       account={space.account}
@@ -129,7 +134,7 @@ function renderPanel(options: Options = {}) {
       error={null}
       onClose={() => {}}
       onRename={options.onRename ?? answer}
-      onDescription={answer}
+      onDescription={options.onDescription ?? answer}
       onInstructions={options.onInstructions ?? answer}
       onPicture={answer}
       onAccess={options.onAccess ?? accessAnswer}
@@ -376,7 +381,9 @@ describe("the Bot settings home", () => {
     );
     expect(view.container.textContent).toContain("Memory");
     expect(view.container.textContent).toContain("Model");
-    expect(view.container.textContent).toContain(t("bot.settings.notifications", { name: "Scout" }));
+    expect(view.container.textContent).toContain(
+      t("bot.settings.notifications", { name: "Scout" }),
+    );
     expect(shareButton(view)).toBeTruthy();
     expect(view.container.querySelector('[data-bot-tab="share"]')).toBeNull();
     expect(view.container.querySelector("[data-bot-share-template]")).toBeNull();
@@ -533,7 +540,8 @@ describe("the Bot settings home", () => {
     const who = view.container.querySelector<HTMLElement>(".bot-settings__who");
     const note = view.container.querySelector<HTMLElement>("[data-bot-primary-note]");
     expect(note?.textContent).toBe(t("bot.primary.note"));
-    expect(who?.compareDocumentPosition(note as Node) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(
+    if (!who || !note) throw new Error("no identity row or Primary note");
+    expect(who.compareDocumentPosition(note) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(
       Node.DOCUMENT_POSITION_FOLLOWING,
     );
     // A Primary Bot carries the identity row without the Share entry.
@@ -2207,6 +2215,84 @@ describe("the Bot's reading voice", () => {
     const defaults = renderPanel({ bot: { ...space.bot, owner: "u2" } });
     expect(defaults.container.querySelector('[data-bot-row="voice"]')?.textContent).toContain(
       t("bot.settings.voice.default"),
+    );
+  });
+});
+
+describe("the identity editor and the profile's one-time request", () => {
+  it("opens the name and description together from the pencil and focuses the name", async () => {
+    const view = renderPanel();
+    expect(view.container.querySelector("[data-bot-identity-fields]")).toBeNull();
+    expect(view.container.querySelector(".bot-settings__name-text")?.textContent).toBe("Scout");
+    expect(view.container.querySelector("[data-bot-description]")).toBeNull();
+
+    flush(() =>
+      fireEvent.click(
+        view.container.querySelector("[data-bot-identity-edit]") as HTMLButtonElement,
+      ),
+    );
+    await waitFor(() => expect(document.activeElement).toBe(field(view, "bot_name")));
+    const toggle = view.container.querySelector<HTMLButtonElement>("[data-bot-identity-edit]");
+    expect(toggle?.getAttribute("aria-expanded")).toBe("true");
+    expect(toggle?.getAttribute("aria-label")).toBe(t("bot.settings.identity.done"));
+    expect(field(view, "bot_description")).toBeTruthy();
+
+    // Each field saves only its own change, and the description may be cleared.
+    const rename = vi.fn(async () => true);
+    const describe = vi.fn(async () => true);
+    const saving = renderPanel({ onRename: rename, onDescription: describe });
+    flush(() =>
+      fireEvent.click(
+        saving.container.querySelector("[data-bot-identity-edit]") as HTMLButtonElement,
+      ),
+    );
+    type(saving, "bot_name", "Nova");
+    leave(saving, "bot_name");
+    await waitFor(() => expect(rename).toHaveBeenCalledWith("Nova"));
+    expect(describe).not.toHaveBeenCalled();
+    await waitFor(() => expect(field(saving, "bot_description").disabled).toBe(false));
+    type(saving, "bot_description", "Drafts launch notes.");
+    leave(saving, "bot_description");
+    await waitFor(() => expect(describe).toHaveBeenCalledWith("Drafts launch notes."));
+  });
+
+  it("runs a profile request once, on the Bot it names, and opens the picture chooser", async () => {
+    const handled = vi.fn();
+    const identity = renderPanel({
+      intent: { bot: space.bot.id, kind: "identity" },
+      onIntentHandled: handled,
+    });
+    await waitFor(() =>
+      expect(identity.container.querySelector("[data-bot-identity-fields]")).toBeTruthy(),
+    );
+    expect(handled).toHaveBeenCalledTimes(1);
+    identity.unmount();
+
+    const picture = renderPanel({
+      intent: { bot: space.bot.id, kind: "picture" },
+      onIntentHandled: vi.fn(),
+    });
+    await waitFor(() => expect(document.querySelector("[data-avatar-series]")).toBeTruthy());
+  });
+
+  it("drops a request for another Bot instead of editing whatever opened", () => {
+    const handled = vi.fn();
+    const view = renderPanel({
+      intent: { bot: "b2", kind: "identity" },
+      onIntentHandled: handled,
+    });
+    expect(view.container.querySelector("[data-bot-identity-fields]")).toBeNull();
+    expect(handled).toHaveBeenCalled();
+  });
+
+  it("opens the existing instructions editor in place from its own row", async () => {
+    space.bot.instructions = "Keep answers brief.";
+    const view = renderPanel();
+    expect(view.container.querySelector('[name="bot_instructions"]')).toBeNull();
+    openInstructions(view);
+    await waitFor(() => expect(document.activeElement).toBe(field(view, "bot_instructions")));
+    expect((field(view, "bot_instructions") as HTMLTextAreaElement).value).toBe(
+      "Keep answers brief.",
     );
   });
 });

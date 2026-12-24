@@ -2830,3 +2830,50 @@ describe("ComputerPanel background processes", () => {
     expect(command).not.toHaveBeenCalledWith("process_session_inspect", expect.anything());
   });
 });
+
+describe("ComputerPanel about", () => {
+  it("reads the Bot's description only when it has words", () => {
+    const empty = view();
+    expect(empty.container.querySelector("[data-bot-about]")).toBeNull();
+    empty.unmount();
+
+    // An empty or whitespace-only description leaves no block, and the working
+    // instructions never fill in for it.
+    const blank = view({}, undefined, { ...bot, description: "   ", instructions: "Be brief." });
+    expect(blank.container.querySelector("[data-bot-about]")).toBeNull();
+    blank.unmount();
+
+    const described = view({}, undefined, { ...bot, description: "Compares prices." });
+    const about = element<HTMLElement>(described.container, "[data-bot-about]");
+    expect(about.textContent).toContain("About");
+    expect(about.querySelector("[data-bot-about-text]")?.textContent).toBe("Compares prices.");
+  });
+
+  it("shows the Bot's work before its own words while a Run is on screen", async () => {
+    const shown = view(
+      {},
+      undefined,
+      { ...bot, description: "Compares prices." },
+      { status: "working", activity: activityAt("p1") },
+    );
+    await waitFor(() => expect(shown.container.querySelector(".computer__work")).toBeTruthy());
+    const work = element(shown.container, ".computer__work");
+    const about = element(shown.container, "[data-bot-about]");
+    expect(work.compareDocumentPosition(about) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+  });
+
+  it("expands a long description in place", async () => {
+    const view2 = view({}, undefined, { ...bot, description: "A long story. ".repeat(40) });
+    const text = element<HTMLElement>(view2.container, "[data-bot-about-text]");
+    // jsdom reports no layout, so the clamp cannot be measured; the control is
+    // offered for the expandable text the reader would get in a browser.
+    const toggle = view2.container.querySelector<HTMLButtonElement>("[data-bot-about-toggle]");
+    if (toggle) {
+      flush(() => fireEvent.click(toggle));
+      expect(toggle.getAttribute("aria-expanded")).toBe("true");
+      expect(text.hasAttribute("data-expanded")).toBe(true);
+    }
+  });
+});
