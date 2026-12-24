@@ -158,6 +158,9 @@ export function BackgroundProcessPeek(props: {
   const [historyOpen, setHistoryOpen] = createSignal(false);
   const [conversation, setConversation] = createSignal<ProcessSessionItem | null>(null);
   let trigger: HTMLButtonElement | undefined;
+  // The card's own panel: while the card is open the page beneath it is inert,
+  // so a focus restore that cannot reach its row returns here instead.
+  let panel: HTMLElement | undefined;
   // The row control that opened the conversation, so stepping back puts the
   // keyboard on the button the reader pressed.
   let opener: HTMLButtonElement | undefined;
@@ -222,6 +225,16 @@ export function BackgroundProcessPeek(props: {
       if (empty) untrack(() => dialog.close());
     },
   );
+  // A closed card owns nothing: the conversation it was showing goes with it,
+  // whichever path closed the card, so opening it again never resurrects it.
+  createEffect(
+    () => open(),
+    (isOpen) => {
+      if (isOpen) return;
+      setConversation(null);
+      opener = undefined;
+    },
+  );
   // With nothing running, the ended rows are the card's whole content: they
   // open on their own when the card opens and again when the last one ends.
   createEffect(
@@ -232,9 +245,13 @@ export function BackgroundProcessPeek(props: {
   );
 
   function show() {
-    // A fresh opening starts from the overview, not the row left open before.
+    // A fresh opening starts from the overview, not the row or the
+    // conversation left open before: a card closed under an open conversation
+    // must not bring that conversation back with it.
     setExpanded(null);
     setHistoryOpen(running().length === 0);
+    setConversation(null);
+    opener = undefined;
     dialog.show();
   }
 
@@ -289,7 +306,13 @@ export function BackgroundProcessPeek(props: {
           onClose={() => dialog.close()}
           restoreFocus={() => trigger}
         >
-          <div class="process-peek__machine">
+          <div
+            class="process-peek__machine"
+            ref={(element) => {
+              panel = element;
+            }}
+            tabindex="-1"
+          >
             <span class="process-peek__machine-name">
               <Icon name="monitor" size="sm" />
               {props.computerName}
@@ -332,7 +355,9 @@ export function BackgroundProcessPeek(props: {
                 setConversation(null);
                 dialog.close();
               }}
-              restoreFocus={() => (opener?.isConnected ? opener : trigger)}
+              restoreFocus={() =>
+                opener?.isConnected ? opener : panel?.isConnected ? panel : trigger
+              }
             />
           )}
         </Show>

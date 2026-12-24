@@ -635,6 +635,45 @@ describe("BackgroundProcessPeek conversation entry", () => {
     closeShortcutLayer();
     await waitFor(() => expect(document.querySelector(".process-peek__dialog")).toBeNull());
   });
+
+  it("does not bring a conversation back after the list empties under it", async () => {
+    const commands = conversationCommands();
+    const agent = item({
+      session_id: "agent-1",
+      label: "Fix preview",
+      command: "dsh --profile headless",
+    });
+    const [items, setItems] = createSignal<Item[]>([agent]);
+    // Explicit props, not a spread object: a spread re-creates the props on
+    // every parent run and would reset the card through the Computer effect
+    // instead of exercising the reopen path this case is about.
+    const view = render(() => (
+      <BackgroundProcessPeek
+        items={items()}
+        commands={commands}
+        onChanged={() => {}}
+        computer="p1"
+        computerName="pluto"
+        stateLabel="Online"
+        online
+      />
+    ));
+    const { dialog } = await openPeek(view);
+    await openConversationFrom(dialog, "agent-1");
+
+    // The list empties under the open conversation, which closes the card.
+    setItems([]);
+    await waitFor(() => expect(document.querySelector(".process-peek__dialog")).toBeNull());
+    expect(document.querySelector(".coding-conv")).toBeNull();
+
+    // The conversation was closed with the card. A card opened again starts
+    // from its own overview, never the conversation it was closed under.
+    setItems([agent]);
+    await waitFor(() => expect(view.container.querySelector(".process-peek")).toBeTruthy());
+    expect(document.querySelector(".coding-conv")).toBeNull();
+    await openPeek(view);
+    expect(document.querySelector(".coding-conv")).toBeNull();
+  });
 });
 
 describe("BackgroundProcessPeek on a phone", () => {
