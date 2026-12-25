@@ -1,11 +1,11 @@
-//! The v1.4.0 native CLI. Each invocation owns its process tree and returns one JSON envelope.
+//! The v1.4.1 native CLI. Each invocation owns its process tree and returns one JSON envelope.
 use serde::Deserialize;
 use serde_json::Value;
 use std::{path::Path, process::Stdio, time::Duration};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::process::Command;
 
-pub(super) const VERSION: &str = "1.4.0";
+pub(super) const VERSION: &str = "1.4.1";
 const MAX_BYTES: u64 = 1024 * 1024;
 
 /// Detects damage to the native installation before running its status probe.

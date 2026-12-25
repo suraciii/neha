@@ -52,8 +52,8 @@
     ],
     "extraResources": [
       {
-        "from": "../../eng/agent-desktop/checksums-v1.4.0.txt",
-        "to": "checksums-v1.4.0.txt"
+        "from": "../../eng/agent-desktop/checksums-v1.4.1.txt",
+        "to": "checksums-v1.4.1.txt"
       },
       {
         "from": "../../eng/dsh-cua/manifest-v0.4.0-alpha.1.json",

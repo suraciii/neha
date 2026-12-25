@@ -473,7 +473,7 @@ jobs:
             test -f "$app/Contents/Resources/ui/$page"
           done
           test -f "$app/Contents/Resources/app-update.yml"
-          test -f "$app/Contents/Resources/checksums-v1.4.0.txt"
+          test -f "$app/Contents/Resources/checksums-v1.4.1.txt"
           codesign --verify --deep --strict "$app"
           for binary in "$app" "$sidecar"; do
             details="$(codesign -d --verbose=4 "$binary" 2>&1)"

@@ -158,12 +158,12 @@ RUN apt-get update \
 # Pin uv and verify the release archive before anything is unpacked. The two
 # architectures are the ones the Worker image is published for.
 ARG TARGETARCH
-ARG UV_VERSION=0.13.13
+ARG UV_VERSION=0.14.0
 RUN set -eu; \
     arch="${TARGETARCH:-$(dpkg --print-architecture)}"; \
     case "${arch}" in \
-        amd64) uv_arch=x86_64-unknown-linux-gnu; uv_sha=f5721ccf97321af0b405ca7d615a830a332848e3dfb293bcd93e95c829ab37a9 ;; \
-        arm64) uv_arch=aarch64-unknown-linux-gnu; uv_sha=0fde2c32458c8679c6abfd391a99a3c313527d777859ac2331aa9882bff0aa9e ;; \
+        amd64) uv_arch=x86_64-unknown-linux-gnu; uv_sha=5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9 ;; \
+        arm64) uv_arch=aarch64-unknown-linux-gnu; uv_sha=8c02faed8eca1fba99194a9ee56c4795ff78d894bb28559cc2898257d7a88fef ;; \
         *) echo "unsupported architecture: ${arch}" >&2; exit 1 ;; \
     esac; \
     curl -fsSLo /tmp/uv.tar.gz \

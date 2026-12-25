@@ -16,12 +16,12 @@ async function fixture(t) {
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const home = path.join(root, "Computer Home");
   const parent = path.join(home, "agent-desktop");
-  const target = path.join(parent, "1.4.0");
+  const target = path.join(parent, "1.4.1");
   const arch = process.arch === "arm64" ? "aarch64" : "x86_64";
   const osTriple = { win32: "pc-windows-msvc", darwin: "apple-darwin", linux: "unknown-linux-gnu" }[
     process.platform
   ];
-  const archive = `agent-desktop-v1.4.0-${arch}-${osTriple}.tar.gz`;
+  const archive = `agent-desktop-v1.4.1-${arch}-${osTriple}.tar.gz`;
   const files = {
     win32: ["agent-desktop.exe"],
     darwin: ["agent-desktop", "agent-desktop-macos-helper"],
@@ -62,7 +62,7 @@ test("installs native members and receipt, skips a verified install, repairs a d
   await fs.writeFile(path.join(f.target, f.files[0]), "broken");
   assert.equal(await f.install(), true);
   assert.equal(await fs.readFile(path.join(f.target, f.files[0]), "utf8"), f.files[0]);
-  assert.deepEqual(await fs.readdir(f.parent), ["1.4.0"]);
+  assert.deepEqual(await fs.readdir(f.parent), ["1.4.1"]);
 });
 
 test("a bad archive hash or a failed publish preserves the previous target and cleans staging", async (t) => {
@@ -84,7 +84,7 @@ test("a bad archive hash or a failed publish preserves the previous target and c
     }),
     { code: "EIO" },
   );
-  assert.deepEqual(await fs.readdir(f.parent), ["1.4.0"]);
+  assert.deepEqual(await fs.readdir(f.parent), ["1.4.1"]);
   assert.equal(await fs.readFile(old, "utf8"), "previous contents");
 });
 
@@ -104,7 +104,7 @@ test("a transient Windows scanner lock during publication is retried", async (t)
     true,
   );
   assert.equal(locked, false);
-  assert.deepEqual(await fs.readdir(f.parent), ["1.4.0"]);
+  assert.deepEqual(await fs.readdir(f.parent), ["1.4.1"]);
 });
 
 test("a locked backup after publication still reports the new driver for reconnection", async (t) => {

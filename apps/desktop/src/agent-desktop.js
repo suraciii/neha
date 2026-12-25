@@ -9,7 +9,7 @@ const { pipeline } = require("node:stream/promises");
 const { setTimeout: delay } = require("node:timers/promises");
 const { promisify } = require("node:util");
 
-const VERSION = "1.4.0";
+const VERSION = "1.4.1";
 const MANIFEST = `checksums-v${VERSION}.txt`;
 const RELEASE = `https://github.com/vercel-labs/agent-desktop/releases/download/v${VERSION}`;
 const MAX_FILE = 64 * 1024 * 1024; // cli::verify_installation's executable limit

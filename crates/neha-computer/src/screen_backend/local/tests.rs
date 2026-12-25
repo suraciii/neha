@@ -1,4 +1,4 @@
-//! No real desktop is opened. A script replays the v1.4.0 JSON contract and
+//! No real desktop is opened. A script replays the v1.4.1 JSON contract and
 //! records delivered input, while the real process-tree check runs on Linux.
 use super::*;
 use serde_json::json;
@@ -34,7 +34,7 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         let root = tempfile::tempdir().unwrap();
-        let install = root.path().join("agent-desktop/1.4.0");
+        let install = root.path().join("agent-desktop/1.4.1");
         fs::create_dir_all(&install).unwrap();
         let mut receipt = String::new();
         for (name, bytes) in [
@@ -51,7 +51,7 @@ impl Fixture {
         }
         fs::write(install.join("SHA256SUMS"), receipt).unwrap();
         let fixture = Self { root, install };
-        fixture.status("1.4.0", "granted");
+        fixture.status("1.4.1", "granted");
         fixture
     }
     fn status(&self, version: &str, accessibility: &str) {
@@ -84,7 +84,7 @@ async fn corrupt_absent_wrong_version_and_denied_drivers_fail_closed() {
     let fixture = Fixture::new();
     let screen = fixture.screen();
     assert!(screen.probe().await.0);
-    fixture.status("1.4.0", "denied");
+    fixture.status("1.4.1", "denied");
     let (ready, reported) = screen.probe().await;
     assert!(!ready);
     assert_eq!(reported[0].state, "denied");
@@ -98,7 +98,7 @@ async fn corrupt_absent_wrong_version_and_denied_drivers_fail_closed() {
     );
     fixture.status("1.3.1", "granted");
     assert!(!screen.probe().await.0);
-    fixture.status("1.4.0", "granted");
+    fixture.status("1.4.1", "granted");
     fs::write(
         fixture.install.join("agent-desktop-linux-clipboard-owner"),
         "damaged",
@@ -164,9 +164,9 @@ async fn only_the_current_bots_verified_window_instance_receives_input() {
             .unwrap_err(),
         STALE
     );
-    fixture.status("1.4.0", "denied");
+    fixture.status("1.4.1", "denied");
     assert!(screen.perform_app("a", &snapshot("notes")).await.is_err());
-    fixture.status("1.4.0", "granted");
+    fixture.status("1.4.1", "granted");
     assert_eq!(
         screen.perform_app("a", &click(target)).await.unwrap_err(),
         STALE
@@ -302,7 +302,7 @@ async fn a_damaged_or_unreachable_dsh_helper_falls_back_to_agent_desktop() {
     );
     // The fallback needs the agent-desktop installation under the same
     // configuration directory that names the DSH candidate.
-    let agent_root = valid_root.path().join("agent-desktop").join("1.4.0");
+    let agent_root = valid_root.path().join("agent-desktop").join("1.4.1");
     fs::create_dir_all(&agent_root).unwrap();
     let fixture_with_agent = Fixture::new();
     for name in ["agent-desktop", "agent-desktop-linux-clipboard-owner"] {
@@ -775,7 +775,7 @@ async fn a_dsh_permission_denial_falls_back_only_to_a_ready_agent_desktop() {
 
     // Without a ready fallback the DSH driver stays reported with its denied
     // permission list, so the panel can offer the permission guide.
-    fixture.status("1.4.0", "denied");
+    fixture.status("1.4.1", "denied");
     let helper = FakeHelper::start(|method, _params| match method {
         "getCapabilities" => Ok(serde_json::json!({
             "permissions": {"accessibility": false, "screenRecording": false},

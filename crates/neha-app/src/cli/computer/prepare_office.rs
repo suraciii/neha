@@ -670,7 +670,7 @@ fn probe_uv(env: &Env) -> Result<Version> {
     Ok(version)
 }
 
-/// Parses the first line of `uv --version`: `uv 0.13.13 (x86_64-unknown-linux-gnu)`.
+/// Parses the first line of `uv --version`: `uv 0.14.0 (x86_64-unknown-linux-gnu)`.
 fn parse_uv_version(stdout: &str) -> Option<Version> {
     let mut words = stdout.lines().next()?.split_whitespace();
     if words.next()? != UV {
@@ -1040,8 +1040,8 @@ mod tests {
     #[test]
     fn the_uv_version_line_is_parsed() {
         assert_eq!(
-            parse_uv_version("uv 0.13.13 (x86_64-unknown-linux-gnu)\n"),
-            Some(Version(0, 13, 13))
+            parse_uv_version("uv 0.14.0 (x86_64-unknown-linux-gnu)\n"),
+            Some(Version(0, 14, 0))
         );
         assert_eq!(
             parse_uv_version("uv 0.8.0 (aarch64-apple-darwin)"),
@@ -1539,7 +1539,7 @@ echo "uv $*" >> "$LOG"
 echo "  env UV_PYTHON_PREFERENCE=${UV_PYTHON_PREFERENCE:-<unset>} UV_PYTHON_INSTALL_DIR=${UV_PYTHON_INSTALL_DIR:-<unset>} UV_CACHE_DIR=${UV_CACHE_DIR:-<unset>} UV_DEFAULT_INDEX=${UV_DEFAULT_INDEX:-<unset>} UV_PYTHON_INSTALL_MIRROR=${UV_PYTHON_INSTALL_MIRROR:-<unset>} UV_MANAGED_PYTHON=${UV_MANAGED_PYTHON:-<unset>} UV_NO_MANAGED_PYTHON=${UV_NO_MANAGED_PYTHON:-<unset>}" >> "$LOG"
 case "$1" in
   --version)
-    echo "uv ${FAKE_UV_VERSION:-0.13.13} (fake-x86_64-unknown-linux-gnu)"
+    echo "uv ${FAKE_UV_VERSION:-0.14.0} (fake-x86_64-unknown-linux-gnu)"
     exit 0
     ;;
   python)

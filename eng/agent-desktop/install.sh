@@ -2,7 +2,7 @@
 # Install the pinned native agent-desktop release without leaving partial output.
 set -eu
 
-version=1.4.0
+version=1.4.1
 release_url=https://github.com/vercel-labs/agent-desktop/releases/download/v$version
 
 die() {

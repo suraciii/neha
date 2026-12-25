@@ -1,66 +1,66 @@
 {
   "schemaVersion": 1,
   "uv": {
-    "version": "0.13.13",
-    "release": "https://github.com/astral-sh/uv/releases/tag/0.13.13",
+    "version": "0.14.0",
+    "release": "https://github.com/astral-sh/uv/releases/tag/0.14.0",
     "license": "MIT OR Apache-2.0",
     "checksums": {
-      "url": "https://github.com/astral-sh/uv/releases/download/0.13.13/sha256.sum",
-      "sha256": "5daf1066c048dda2f5b8ba8f2de536fa88b562ff3a9cb96c74d19648f0d8b585"
+      "url": "https://github.com/astral-sh/uv/releases/download/0.14.0/sha256.sum",
+      "sha256": "1cfd77a068c4e174e435b41479f8c641fd8c040dab7b7574120f24469418865f"
     },
     "mirrorTemplate": "https://gh-proxy.com/https://github.com/astral-sh/uv/releases/download/{version}/{archive}",
     "artifacts": {
       "win32-x64": {
         "archive": "uv-x86_64-pc-windows-msvc.zip",
         "format": "zip",
-        "url": "https://github.com/astral-sh/uv/releases/download/0.13.13/uv-x86_64-pc-windows-msvc.zip",
-        "sha256": "b656d0fee47bfac6d2656743c74131b248aaadcfa7359fa0b0c05b07d8ed576a",
-        "size": 15732878,
+        "url": "https://github.com/astral-sh/uv/releases/download/0.14.0/uv-x86_64-pc-windows-msvc.zip",
+        "sha256": "4599e5fcab7f4eb1c1524c2ead0a95f825971b5d32015cdc22477193b4b7e27f",
+        "size": 15809813,
         "binary": "uv.exe",
         "member": "uv.exe"
       },
       "win32-arm64": {
         "archive": "uv-aarch64-pc-windows-msvc.zip",
         "format": "zip",
-        "url": "https://github.com/astral-sh/uv/releases/download/0.13.13/uv-aarch64-pc-windows-msvc.zip",
-        "sha256": "c01879cbb34ff21add63abe9a3ff44ce164eebf630b559b9a0fc3776604a86b9",
-        "size": 15906291,
+        "url": "https://github.com/astral-sh/uv/releases/download/0.14.0/uv-aarch64-pc-windows-msvc.zip",
+        "sha256": "8499027486706f43a068b484e8ff22cc2eafe84d9207da46de848832544ff404",
+        "size": 16033577,
         "binary": "uv.exe",
         "member": "uv.exe"
       },
       "darwin-arm64": {
         "archive": "uv-aarch64-apple-darwin.tar.gz",
         "format": "tar.gz",
-        "url": "https://github.com/astral-sh/uv/releases/download/0.13.13/uv-aarch64-apple-darwin.tar.gz",
-        "sha256": "9e859ab62a9ad9a37ad8f33bb6982fd1529f1d6cd166355b77eb30fec703a5e5",
-        "size": 14775736,
+        "url": "https://github.com/astral-sh/uv/releases/download/0.14.0/uv-aarch64-apple-darwin.tar.gz",
+        "sha256": "9f29a3f22aff771cb5695eb5e3f77e359177e6d09ea0278b0aa3928ec6b63fb1",
+        "size": 14761448,
         "binary": "uv",
         "member": "uv-aarch64-apple-darwin/uv"
       },
       "darwin-x64": {
         "archive": "uv-x86_64-apple-darwin.tar.gz",
         "format": "tar.gz",
-        "url": "https://github.com/astral-sh/uv/releases/download/0.13.13/uv-x86_64-apple-darwin.tar.gz",
-        "sha256": "3d03adbdd9f943190a6cc21042396d084f5389a2f2fdeea947616ed8f39d90f5",
-        "size": 17690728,
+        "url": "https://github.com/astral-sh/uv/releases/download/0.14.0/uv-x86_64-apple-darwin.tar.gz",
+        "sha256": "07fdb9ee2c47f75a690aa112499a47795d16f4d4c6003e1fb039d129a7f75f45",
+        "size": 17705571,
         "binary": "uv",
         "member": "uv-x86_64-apple-darwin/uv"
       },
       "linux-x64": {
         "archive": "uv-x86_64-unknown-linux-gnu.tar.gz",
         "format": "tar.gz",
-        "url": "https://github.com/astral-sh/uv/releases/download/0.13.13/uv-x86_64-unknown-linux-gnu.tar.gz",
-        "sha256": "f5721ccf97321af0b405ca7d615a830a332848e3dfb293bcd93e95c829ab37a9",
-        "size": 17316400,
+        "url": "https://github.com/astral-sh/uv/releases/download/0.14.0/uv-x86_64-unknown-linux-gnu.tar.gz",
+        "sha256": "5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9",
+        "size": 17300110,
         "binary": "uv",
         "member": "uv-x86_64-unknown-linux-gnu/uv"
       },
       "linux-arm64": {
         "archive": "uv-aarch64-unknown-linux-gnu.tar.gz",
         "format": "tar.gz",
-        "url": "https://github.com/astral-sh/uv/releases/download/0.13.13/uv-aarch64-unknown-linux-gnu.tar.gz",
-        "sha256": "0fde2c32458c8679c6abfd391a99a3c313527d777859ac2331aa9882bff0aa9e",
-        "size": 16264870,
+        "url": "https://github.com/astral-sh/uv/releases/download/0.14.0/uv-aarch64-unknown-linux-gnu.tar.gz",
+        "sha256": "8c02faed8eca1fba99194a9ee56c4795ff78d894bb28559cc2898257d7a88fef",
+        "size": 16372297,
         "binary": "uv",
         "member": "uv-aarch64-unknown-linux-gnu/uv"
       }

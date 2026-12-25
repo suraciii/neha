@@ -196,7 +196,9 @@ android-deps:
 
 # Build the Android P2P FFI for the two shipped ABIs and place the stripped
 # libraries in the app's jniLibs source set. The release APK depends on this,
-# while android-check deliberately does not: CI's Gradle job has no Rust/NDK.
+# while android-check runs only the shell's JS and Gradle JVM checks locally so
+# it does not require an NDK; CI's Android Gradle job also clippy-checks
+# neha-p2p-ffi for aarch64-linux-android.
 [group('test')]
 android-ffi:
     #!/usr/bin/env bash

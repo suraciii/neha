@@ -305,7 +305,7 @@ async function installVerifiedDrivers(home) {
     darwin: ["agent-desktop", "agent-desktop-macos-helper"],
     linux: ["agent-desktop", "agent-desktop-linux-clipboard-owner"],
   }[process.platform];
-  const directory = path.join(computerHome, "agent-desktop", "1.4.0");
+  const directory = path.join(computerHome, "agent-desktop", "1.4.1");
   await fs.mkdir(directory, { recursive: true });
   const sums = [];
   for (const name of names) {
@@ -1577,7 +1577,7 @@ test("createComputer schedules the engine after the runtime and works without an
   };
   const env = { HOME: base, NEHA_OFFICE_RUNTIME: "1" };
   const lib = {
-    MANIFEST: "checksums-v1.4.0.txt",
+    MANIFEST: "checksums-v1.4.1.txt",
     OFFICE_RUNTIME_MANIFEST: "manifest-v1.json",
     ensureAgentDesktop: async () => false,
     ensureOfficeRuntime: async (options) => {
@@ -1648,7 +1648,7 @@ test("main.js injects the engine installer beside the runtime's on the same swit
         calls.push(["engine", options]);
         return { changed: false };
       },
-      MANIFEST: "checksums-v1.4.0.txt",
+      MANIFEST: "checksums-v1.4.1.txt",
       ensureAgentDesktop: async () => false,
     },
   });
