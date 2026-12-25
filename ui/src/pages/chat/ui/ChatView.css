@@ -1767,20 +1767,55 @@
     height: 13px;
   }
 
-  /* An attachment-only Message from a channel shows its origin glyph beside
-     the attachments, aligned to the same end as the Files. */
+  /* An attachment-only Message from a channel places its origin glyph on the
+     inner side (bottom-left) of the attachments so their trailing edge stays
+     flush with User text bubbles. Width caps mirror MessageFiles.css
+     (420px / 360px non-enhanced; 440px single & docs / 540px multi-image
+     enhanced) so wide photos never detach the glyph via cyclic % sizing and
+     inline-size container queries still measure a definite width. */
 
   .chat__files-row {
     display: flex;
     align-items: flex-end;
     justify-content: flex-end;
     gap: var(--gap-detail);
+    width: 100%;
     max-width: 100%;
     min-width: 0;
   }
 
   .chat__files-row .message-files {
     min-width: 0;
+  }
+
+  .chat__files-row
+    .message-files:has(> .message-images:not([data-enhanced="true"])[data-layout="single"]) {
+    max-width: 420px;
+    width: auto;
+  }
+
+  .chat__files-row
+    .message-files:has(> .message-images:not([data-enhanced="true"]):not([data-layout="single"])) {
+    flex: 0 1 360px;
+    width: auto;
+  }
+
+  .chat__files-row
+    .message-files:has(> .message-images[data-enhanced="true"][data-layout="single"]) {
+    max-width: 440px;
+    width: auto;
+  }
+
+  .chat__files-row .message-files:has(> .message-docs) {
+    flex: 0 1 440px;
+    width: auto;
+  }
+
+  .chat__files-row
+    .message-files:has(> .message-images[data-enhanced="true"]:not([data-layout="single"])) {
+    flex: 0 1 540px;
+    max-width: 540px;
+    width: auto;
   }
 
   .chat__sent-quote {

@@ -2256,16 +2256,6 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                           }
                         >
                           <div class="chat__files-row">
-                            <MessageFiles
-                              ids={messageFiles(message)}
-                              files={props.files}
-                              enhanced={!props.group}
-                              messageId={message.id}
-                              chatId={props.conversationId}
-                              fold={foldController()}
-                              documentGroups={documentGroups().byMessage.get(message.id)}
-                              playback={props.playback}
-                            />
                             <Tooltip
                               content={sourceChannelLabel() ?? ""}
                               describe={false}
@@ -2279,6 +2269,16 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                                 <Icon name={sourceChannelIcon()} size="sm" />
                               </span>
                             </Tooltip>
+                            <MessageFiles
+                              ids={messageFiles(message)}
+                              files={props.files}
+                              enhanced={!props.group}
+                              messageId={message.id}
+                              chatId={props.conversationId}
+                              fold={foldController()}
+                              documentGroups={documentGroups().byMessage.get(message.id)}
+                              playback={props.playback}
+                            />
                           </div>
                         </Show>
                       </Show>
