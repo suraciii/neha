@@ -939,7 +939,7 @@ export default function SearchDialog(props: SearchDialogProps) {
             <IconButton
               icon="filter"
               label={t("search.filters")}
-              size="lg"
+              size="md"
               class="search__filter-toggle"
               ariaExpanded={filtersVisible()}
               ariaControls={filtersVisible() ? "search-filters" : undefined}

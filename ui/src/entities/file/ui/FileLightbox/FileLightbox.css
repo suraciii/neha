@@ -74,7 +74,7 @@
     gap: var(--sp-2);
     justify-content: flex-end;
     min-width: 0;
-    padding: var(--sp-3) var(--sp-5);
+    padding: var(--sp-3) var(--inset-dialog-inline);
     border-top: 1px solid var(--line);
   }
 
@@ -86,5 +86,11 @@
     color: var(--ink-4);
     font-size: var(--text-sm);
     line-height: 1.4;
+  }
+
+  @media (max-width: 900px) {
+    .file-lightbox__actions {
+      padding-bottom: calc(var(--sp-4) + var(--safe-bottom));
+    }
   }
 }

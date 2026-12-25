@@ -97,13 +97,14 @@ pub use prompt::memory_prompt_for_entries;
 pub use prompt::prompt_for_with_previews_and_memories;
 pub use prompt::prompt_for_with_previews_and_memories_and_capabilities;
 pub use prompt::run_tools_and_skills;
+pub use prompt::run_tools_and_skills_with_budget;
 pub use prompt::screen_tools_visible;
 pub use prompt::snapshot_message_text;
 pub use prompt::{
-    HistoryCursor, append_background_sessions, append_interrupted_handoff,
-    build_history_from_snapshot, history_cursors_from_snapshot, history_messages_from_snapshot,
-    load_background_sessions, load_history_snapshot, load_interrupted_handoff,
-    subagent_history_from_snapshot,
+    HistoryCursor, HistoryMemoryWindow, append_background_sessions, append_interrupted_handoff,
+    attach_window_memories, build_history_from_snapshot, history_cursors_from_snapshot,
+    history_memory_window, history_messages_from_snapshot, load_background_sessions,
+    load_history_snapshot, load_interrupted_handoff, subagent_history_from_snapshot,
 };
 pub use prompt::{
     HostedComputerAvailability, PromptCapabilities, WebSearchUnavailable, prompt_capabilities,
@@ -121,8 +122,8 @@ pub use recovery::{
     recorded_call_result_with, recorded_model_name,
 };
 pub use recovery::{
-    RecoveryInput, prepare_recovery_snapshot, prepare_resume as plan_resume,
-    prepare_resume_with as plan_resume_with,
+    RecoveryInput, prepare_recovery_snapshot, prepare_recovery_snapshot_with_memory_cutoff,
+    prepare_resume as plan_resume, prepare_resume_with as plan_resume_with,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use recovery::{

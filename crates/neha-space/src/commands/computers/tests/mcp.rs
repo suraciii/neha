@@ -417,3 +417,244 @@ async fn a_config_request_that_loses_its_channel_reports_the_computer_offline() 
         error.message()
     );
 }
+
+#[tokio::test]
+async fn an_owner_tests_a_computer_mcp_server_and_scrubs_vault_secrets_on_failure() {
+    let (space, account, computer) = computer_of_kind("local", "/home/ada/Neha").await;
+    let links = ComputerLinks::new();
+    let (link, mut outgoing) = connect_test_link(&links, computer, CHANNEL_VERSION);
+    link.set_mcp_servers(vec![neha::computer::McpServerInfo {
+        name: "playwright".to_owned(),
+        state: neha::computer::McpServerState::Idle,
+        tool_count: None,
+    }]);
+    let mut context = space.context();
+    context.links = &links;
+    let before = space.plane.store.last_seq().await.unwrap();
+
+    // Successful test lists tools and updates the live snapshot without writing to the Record.
+    let mut test_ok = Box::pin(computer_mcp_test(
+        &context,
+        &account,
+        computer,
+        "playwright".to_owned(),
+    ));
+    let (id, server, refresh) = tokio::select! {
+        frame = outgoing.recv() => match frame {
+            Some(HostFrame::McpList { id, server, refresh }) => (id, server, refresh),
+            other => panic!("expected HostFrame::McpList, got {other:?}"),
+        },
+        result = &mut test_ok => panic!("test ended before frame: ok={}", result.is_ok()),
+    };
+    assert_eq!(server, "playwright");
+    assert!(
+        refresh,
+        "computer_mcp_test must ask the daemon to refresh live"
+    );
+    link.deliver(
+        id,
+        Answer::McpTools {
+            tools: vec![
+                neha::computer::McpToolInfo {
+                    name: "navigate".to_owned(),
+                    description: "Open a web page.\nWith whitespace.".to_owned(),
+                    input_schema: json!({"type": "object"}),
+                    read_only_hint: Some(true),
+                    destructive_hint: false,
+                },
+                neha::computer::McpToolInfo {
+                    name: "click".to_owned(),
+                    description: String::new(),
+                    input_schema: json!({"type": "object"}),
+                    read_only_hint: None,
+                    destructive_hint: false,
+                },
+            ],
+            error: None,
+        },
+    );
+    let outcome = test_ok.await.expect("owner test succeeds");
+    assert_eq!(outcome.result["server"], json!("playwright"));
+    assert_eq!(outcome.result["connected"], json!(true));
+    assert_eq!(outcome.result["tool_count"], json!(2));
+    assert_eq!(outcome.result["tools"][0]["name"], json!("navigate"));
+    assert_eq!(
+        outcome.result["tools"][0]["description"],
+        json!("Open a web page. With whitespace.")
+    );
+    assert!(outcome.result.get("error").is_none());
+    assert!(outcome.events.is_empty());
+    assert_eq!(space.plane.store.last_seq().await.unwrap(), before);
+
+    // Seed a Vault secret previously exposed to this Computer and verify a failed test scrubs it.
+    let secret_value = "ghp_super_secret_vault_token_9876543210";
+    let vault_outcome = crate::commands::vault::vault_set(
+        &context,
+        &account,
+        Id::new(),
+        "test-vault-set".to_owned(),
+        neha::surface::VaultSet {
+            kind: neha::vault::VaultKind::Secret,
+            name: "gh-token".to_owned(),
+            label: "GitHub token".to_owned(),
+            hint: "For testing redaction.".to_owned(),
+            value: Some(secret_value.to_owned().into()),
+            template: None,
+            schema: None,
+            values: None,
+            secrets: None,
+            bots: None,
+        },
+    )
+    .await
+    .expect("vault entry added");
+    let entry_id: Id = serde_json::from_value(vault_outcome.result["entry"].clone()).unwrap();
+    let bot_id = Id::new();
+    let chat_id = Id::new();
+    space
+        .record(
+            Id::new(),
+            "vault-used",
+            vec![
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(account.id),
+                    json!({
+                        "bot": bot_id,
+                        "owner": account.id,
+                        "name": "Scout",
+                        "computer": computer,
+                        "chat": chat_id,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::VaultUsed,
+                    Author::Bot(bot_id),
+                    json!({"entry": entry_id, "bot": bot_id, "computer": computer}),
+                )
+                .acting(account.id),
+            ],
+            json!({}),
+        )
+        .await;
+
+    // Re-testing bypasses the cache and scrubs the exposed Vault secret from daemon stderr.
+    let mut test_err = Box::pin(computer_mcp_test(
+        &context,
+        &account,
+        computer,
+        "playwright".to_owned(),
+    ));
+    let id = tokio::select! {
+        frame = outgoing.recv() => match frame {
+            Some(HostFrame::McpList { id, .. }) => id,
+            other => panic!("expected live HostFrame::McpList on re-test, got {other:?}"),
+        },
+        result = &mut test_err => panic!("re-test ended before frame: ok={}", result.is_ok()),
+    };
+    link.deliver(
+        id,
+        Answer::McpTools {
+            tools: Vec::new(),
+            error: Some(format!("failed with token {secret_value} in stderr")),
+        },
+    );
+    let outcome = test_err
+        .await
+        .expect("daemon failure returns structured test result");
+    assert_eq!(outcome.result["connected"], json!(false));
+    assert_eq!(outcome.result["tool_count"], json!(0));
+    let message = outcome.result["error"]
+        .as_str()
+        .expect("failed test includes an error");
+    assert!(
+        !message.contains(secret_value),
+        "exposed Vault value must be scrubbed from test errors: {message}"
+    );
+    assert!(
+        message.contains("failed with token"),
+        "non-secret context stays readable: {message}"
+    );
+}
+
+#[tokio::test]
+async fn computer_mcp_test_enforces_ownership_names_and_daemon_boundaries() {
+    // Non-owner (including an Admin) is refused as if the Computer did not exist.
+    let (space, account, computer) = computer_of_kind("local", "/home/ada/Neha").await;
+    let links = ComputerLinks::new();
+    let (_link, mut outgoing) = connect_test_link(&links, computer, CHANNEL_VERSION);
+    let mut context = space.context();
+    context.links = &links;
+    let admin = Account {
+        id: Id::new(),
+        display_name: "Admin Stranger".to_owned(),
+        is_admin: true,
+        role: neha::role::Role::Owner,
+    };
+    let error = computer_mcp_test(&context, &admin, computer, "playwright".to_owned())
+        .await
+        .err()
+        .expect("non-owner cannot test Computer MCP");
+    assert!(error.message().contains("no such Computer"), "{error}");
+
+    // Invalid server name is refused before any frame leaves.
+    let error = computer_mcp_test(&context, &account, computer, "bad name!".to_owned())
+        .await
+        .err()
+        .expect("invalid server name is refused");
+    assert_eq!(error.code(), ErrorCode::InvalidArgument);
+    assert!(outgoing.try_recv().is_err());
+
+    // SSH Computer is refused.
+    let (space, account, ssh_computer) = computer_of_kind("ssh", "/srv").await;
+    let links = ComputerLinks::new();
+    let mut context = space.context();
+    context.links = &links;
+    let error = computer_mcp_test(&context, &account, ssh_computer, "playwright".to_owned())
+        .await
+        .err()
+        .expect("SSH Computer cannot test Computer MCP");
+    assert!(error.message().contains("SSH Computer"), "{error}");
+
+    // Process-local Hosted Computer is refused.
+    let (space, account, hosted_computer) = computer_of_kind("hosted", "/workspace").await;
+    let links = ComputerLinks::new();
+    let mut context = space.context();
+    context.links = &links;
+    let error = computer_mcp_test(&context, &account, hosted_computer, "playwright".to_owned())
+        .await
+        .err()
+        .expect("process-local Hosted Computer cannot test Computer MCP");
+    assert!(error.message().contains("no daemon channel"), "{error}");
+
+    // Worker-backed Hosted Computer succeeds.
+    let links = ComputerLinks::with_hosted_workers();
+    let (link, mut outgoing) = connect_test_link(&links, hosted_computer, CHANNEL_VERSION);
+    let mut context = space.context();
+    context.links = &links;
+    let mut test_hosted = Box::pin(computer_mcp_test(
+        &context,
+        &account,
+        hosted_computer,
+        "playwright".to_owned(),
+    ));
+    let id = tokio::select! {
+        frame = outgoing.recv() => match frame {
+            Some(HostFrame::McpList { id, .. }) => id,
+            other => panic!("expected HostFrame::McpList, got {other:?}"),
+        },
+        result = &mut test_hosted => panic!("hosted test ended before frame: ok={}", result.is_ok()),
+    };
+    link.deliver(
+        id,
+        Answer::McpTools {
+            tools: Vec::new(),
+            error: None,
+        },
+    );
+    let outcome = test_hosted
+        .await
+        .expect("worker-backed hosted test answers");
+    assert_eq!(outcome.result["connected"], json!(true));
+    assert_eq!(outcome.result["tool_count"], json!(0));
+}

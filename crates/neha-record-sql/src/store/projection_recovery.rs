@@ -7340,7 +7340,7 @@ async fn postgres_non_monotonic_prune_and_orphan_quiet_cold_reopen() {
     let Some(url) = crate::postgres::test_database_url() else {
         return;
     };
-    let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+    let (pool, _schema) = crate::postgres::test_pool_shared_space(&url).await.unwrap();
     let now = Timestamp::now();
     let day_us = 86_400_000_000_i64;
     let old_ts = Timestamp::from_microseconds(now.as_microseconds() - 10 * day_us).unwrap();
@@ -7438,9 +7438,6 @@ async fn postgres_non_monotonic_prune_and_orphan_quiet_cold_reopen() {
         .unwrap();
 
     pool.close().await;
-    crate::postgres::drop_test_schema(&url, &schema)
-        .await
-        .unwrap();
 }
 
 #[cfg(feature = "postgres")]
@@ -7449,7 +7446,7 @@ async fn postgres_event_retention_commands_ttl_and_batched_cold_purge() {
     let Some(url) = crate::postgres::test_database_url() else {
         return;
     };
-    let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+    let (pool, schema) = crate::postgres::test_pool_shared_space(&url).await.unwrap();
     let admin = crate::postgres::test_admin_pool(&url, &schema)
         .await
         .unwrap();
@@ -7745,9 +7742,6 @@ async fn postgres_event_retention_commands_ttl_and_batched_cold_purge() {
 
     admin.close().await;
     pool.close().await;
-    crate::postgres::drop_test_schema(&url, &schema)
-        .await
-        .unwrap();
 }
 
 #[tokio::test]

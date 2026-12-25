@@ -545,7 +545,7 @@ fn picture_for_action(run: &RunView, action: Id) -> Option<String> {
 
 /// Returns the binding of the request's Bot run token along with the raw
 /// bearer token string so write endpoints can scrub it from recorded content.
-async fn bot_bearer(
+pub(super) async fn bot_bearer(
     server: &Arc<SpaceServer>,
     headers: &HeaderMap,
 ) -> Result<(neha_record::state::BotToken, String), ApiError> {
@@ -876,7 +876,7 @@ pub(super) async fn bot_file_upload(
 /// Group and Board items follow the container's live Grants, not global Bot
 /// Access, so an OwnerOnly Bot on a shared container can serve a non-owner
 /// acting User while revoking the User's Grant refuses access.
-fn bot_reads_conversation(
+pub(super) fn bot_reads_conversation(
     state: &neha_record::state::State,
     token: &neha_record::state::BotToken,
 ) -> bool {
@@ -2124,6 +2124,7 @@ mod tests {
             compacted_summary: None,
             run_summary: None,
             automation: None,
+            source_channel: None,
         }
     }
 

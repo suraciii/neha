@@ -1,9 +1,10 @@
 import type { Accessor } from "solid-js";
-import { createEffect, createSignal, onCleanup, Show } from "solid-js";
+import { createEffect, createSignal, onCleanup, Show, untrack } from "solid-js";
 import type {
   Account,
   Bot,
   Commands,
+  Computer,
   DirectoryEntryView,
   IndexEntryView,
   PackageView,
@@ -60,6 +61,18 @@ export interface LibraryPageProps {
   onOpenVaultSettings?: () => void;
   /** Start a package's setup in a Chat with the Primary Bot. */
   onStartBotPrompt?: (prompt: string) => void;
+  /** Open one Bot's Chat with a starter draft to try a newly connected tool. */
+  onTryWithBot?: (bot: Bot, prompt: string) => void;
+  /** Optional Bot chosen before opening Plugins (for example from Bot settings). */
+  targetBotId?: Accessor<string | null>;
+  /** Owned Computers, used to route pasted local commands to Computer MCP. */
+  computers?: Accessor<Computer[]>;
+  /** Whether Hosted Computers in this Space run in worker containers with a daemon. */
+  computeSupported?: Accessor<boolean>;
+  /** Opens a Personal Computer's MCP editor with an optional pasted snippet. */
+  onOpenComputerMcp?: (computerId: string, snippet?: string) => void;
+  /** Opens the Settings pairing flow when no eligible Computer is available. */
+  onOpenComputerPairing?: () => void;
 }
 
 type InstallTarget =
@@ -113,10 +126,12 @@ export default function LibraryPage(props: LibraryPageProps) {
     servers: library.servers,
     packageView: library.packageDetail,
     libraryBusy: library.libraryBusy,
+    targetBotId: props.targetBotId,
     setBot: (...args) => actions.setPackageForBot(...args),
     setBots: (...args) => actions.setPackageForBots(...args),
   });
   const [manualOpen, setManualOpen] = createSignal(false);
+  const [focusServer, setFocusServer] = createSignal<string | null>(null);
   const [manualKind, setManualKind] = createSignal<ManualKind>("mcp");
   const [manualSource, setManualSource] = createSignal("");
   const [browseFilter, setBrowseFilter] = createSignal<BrowseFilter>(browseFilterStart);
@@ -326,6 +341,7 @@ export default function LibraryPage(props: LibraryPageProps) {
       if (!away) return;
       session.actions.finish();
       setManualOpen(false);
+      setFocusServer(null);
       setBotsOpen(false);
       setInstallConfirm(null);
       setRemoveConfirm(null);
@@ -414,7 +430,20 @@ export default function LibraryPage(props: LibraryPageProps) {
       return;
     }
     if (manualOpen()) {
+      if (library.personalUrlPreview() !== null && manualKind() === "mcp") {
+        if (previewOrigin() === "catalog" || !allowCustomMcpUrls()) {
+          saveScroll();
+          actions.closePersonalUrlPreview();
+          setManualOpen(false);
+          setPreviewOrigin("catalog");
+          restoreFocus();
+        } else {
+          actions.closePersonalUrlPreview();
+        }
+        return;
+      }
       saveScroll();
+      actions.closePersonalUrlPreview();
       setManualOpen(false);
       restoreFocus();
       return;
@@ -442,8 +471,27 @@ export default function LibraryPage(props: LibraryPageProps) {
     restoreFocus();
   }
 
+  function handlePersonalServerAdded(added: { server: string; connected: boolean }) {
+    actions.closePersonalUrlPreview();
+    setFocusServer(added.server);
+    manualAdded();
+    if (!added.connected) return;
+    const owned = ownedBots(bots(), account().id);
+    const targetId = props.targetBotId?.() ?? null;
+    const autoBot =
+      targetId !== null
+        ? owned.find((bot) => bot.id === targetId)
+        : owned.length === 1
+          ? owned[0]
+          : undefined;
+    if (autoBot !== undefined) {
+      void actions.setBotIntegration(autoBot.id, added.server, true);
+    }
+  }
+
   function openManual() {
     if (manualOpen()) {
+      actions.closePersonalUrlPreview();
       setManualOpen(false);
       return;
     }
@@ -454,8 +502,10 @@ export default function LibraryPage(props: LibraryPageProps) {
     actions.closeBrowsePreview();
     actions.closeSourcePreview();
     actions.closeUrlPreview();
+    actions.closePersonalUrlPreview();
     session.actions.finish();
     setDetailOrigin(null);
+    setPreviewOrigin("manual");
     setBotsOpen(false);
     setManualOpen(true);
     focusHeaderBack();
@@ -697,10 +747,43 @@ export default function LibraryPage(props: LibraryPageProps) {
 
   // A directory result previews with the directory's published facts as hints;
   // the Space still probes the live server and states what it would install.
-  function previewDirectoryEntry(entry: DirectoryEntryView): Promise<boolean> {
-    remember(`[data-directory-open="${attribute(entry.mcp_url)}"]`);
-    const headers = entry.headers ?? {};
+  // An Admin previews as a Space package; a Member previews via `mcp_preview_url`
+  // so they can inspect the server and add it personally when deployment policy allows.
+  async function previewDirectoryEntry(entry: DirectoryEntryView): Promise<boolean> {
+    const selector = `[data-directory-open="${attribute(entry.mcp_url)}"]`;
     const directoryQuery = library.directorySearch()?.query.trim() ?? "";
+    if (!isAdmin()) {
+      const token = ++navigationGeneration;
+      saveScroll();
+      const headers = entry.headers ?? {};
+      const opened = await actions.openPersonalUrlPreview(
+        {
+          url: entry.mcp_url,
+          ...(Object.keys(headers).length === 0 ? {} : { headers }),
+          from_public_directory: true,
+          ...(directoryQuery === "" ? {} : { directory_query: directoryQuery }),
+        },
+        {
+          description: entry.description,
+          homepage: entry.homepage,
+          version: entry.version,
+        },
+      );
+      if (disposed || token !== navigationGeneration) {
+        actions.closePersonalUrlPreview();
+        return false;
+      }
+      if (opened) {
+        remember(selector);
+        setPreviewOrigin("catalog");
+        setManualKind("mcp");
+        setManualOpen(true);
+        focusHeaderBack();
+      }
+      return opened;
+    }
+    remember(selector);
+    const headers = entry.headers ?? {};
     return openUrlPreview(
       {
         url: entry.mcp_url,
@@ -756,6 +839,8 @@ export default function LibraryPage(props: LibraryPageProps) {
         vaultLoading={props.vaultLoading === true}
         onOpenVaultSettings={props.onOpenVaultSettings}
         onStartBotPrompt={props.onStartBotPrompt}
+        onTryWithBot={props.onTryWithBot}
+        preferredBotId={session.automaticBot() ?? props.targetBotId?.() ?? null}
       />
     );
   }
@@ -960,18 +1045,35 @@ export default function LibraryPage(props: LibraryPageProps) {
     }
     const page = library.packageDetail();
     if (page !== null) return displayPackageName(page.name, page.source);
-    if (manualOpen()) return t("plugins.manual.title");
+    if (manualOpen()) {
+      const personal = library.personalUrlPreview();
+      if (personal !== null && previewOrigin() === "catalog") {
+        return personal.view.title ?? personal.view.name;
+      }
+      return t("plugins.manual.title");
+    }
     return t("plugins.title");
   }
 
   function heading(): string | undefined {
-    if (manualOpen()) return t("plugins.manual.title");
+    if (manualOpen()) {
+      if (library.personalUrlPreview() !== null && previewOrigin() === "catalog") {
+        return undefined;
+      }
+      return t("plugins.manual.title");
+    }
     if (nested()) return undefined;
     return t("plugins.title");
   }
 
   function backLabel(): string | undefined {
     if (manualOpen()) {
+      if (library.personalUrlPreview() !== null && manualKind() === "mcp") {
+        if (previewOrigin() === "manual" && allowCustomMcpUrls()) {
+          return t("plugins.manual.title");
+        }
+        return t("plugins.title");
+      }
       return props.tab() === "added" ? t("plugins.tab.added") : t("plugins.title");
     }
     if (library.sourcePreview() !== null) {
@@ -1034,6 +1136,8 @@ export default function LibraryPage(props: LibraryPageProps) {
         heading={heading()}
         backLabel={backLabel()}
         onBack={back}
+        onAdd={!nested() ? openManual : undefined}
+        addLabel={t("plugins.manual.add")}
         menu={headerMenu()}
         nested={nested()}
         mobile={props.mobile}
@@ -1090,10 +1194,19 @@ export default function LibraryPage(props: LibraryPageProps) {
                 busy={library.libraryBusy()}
                 onAddIntegration={async (input) => {
                   const added = await actions.addIntegration(input);
-                  if (added) manualAdded();
-                  return added;
+                  if (added !== null) {
+                    handlePersonalServerAdded(added);
+                    return true;
+                  }
+                  return false;
                 }}
-                onSignIn={actions.startSignIn}
+                onSignIn={(input) =>
+                  actions.startSignIn(input, (completed) => {
+                    if (!disposed && section() === "plugins") {
+                      handlePersonalServerAdded(completed);
+                    }
+                  })
+                }
                 onAddSkill={async (input) => {
                   const added = await actions.addSkill(input);
                   if (added) manualAdded();
@@ -1101,8 +1214,54 @@ export default function LibraryPage(props: LibraryPageProps) {
                 }}
                 onPreviewSource={previewSource}
                 onPreviewUrl={previewManualUrl}
+                onPreviewPersonalUrl={(input) => {
+                  setPreviewOrigin("manual");
+                  return actions.openPersonalUrlPreview({
+                    url: input.url,
+                    ...(input.name === undefined ? {} : { name: input.name }),
+                    from_public_directory: false,
+                  });
+                }}
+                personalPreview={library.personalUrlPreview()?.view ?? null}
+                catalogPreviewOnly={
+                  previewOrigin() === "catalog" && library.personalUrlPreview() !== null
+                }
+                onClearPersonalPreview={() => {
+                  untrack(() => {
+                    actions.closePersonalUrlPreview();
+                    if (previewOrigin() === "catalog" || !allowCustomMcpUrls()) {
+                      saveScroll();
+                      setManualOpen(false);
+                      setPreviewOrigin("catalog");
+                      restoreFocus();
+                    }
+                  });
+                }}
+                computers={props.computers?.() ?? []}
+                computeSupported={props.computeSupported?.() === true}
+                onOpenComputerMcp={
+                  props.onOpenComputerMcp === undefined
+                    ? undefined
+                    : (computerId, snippet) => {
+                        actions.closePersonalUrlPreview();
+                        setManualOpen(false);
+                        props.onOpenComputerMcp?.(computerId, snippet);
+                      }
+                }
+                onOpenComputerPairing={
+                  props.onOpenComputerPairing === undefined
+                    ? undefined
+                    : () => {
+                        actions.closePersonalUrlPreview();
+                        setManualOpen(false);
+                        props.onOpenComputerPairing?.();
+                      }
+                }
                 kind={manualKind()}
-                onKind={setManualKind}
+                onKind={(next) => {
+                  if (next !== "mcp") actions.closePersonalUrlPreview();
+                  setManualKind(next);
+                }}
                 source={manualSource()}
                 onSource={setManualSource}
               />
@@ -1199,6 +1358,10 @@ export default function LibraryPage(props: LibraryPageProps) {
                     onUpdateSkill={actions.updateSkill}
                     query={addedQuery()}
                     botFilter={addedBot()}
+                    focusServer={focusServer()}
+                    onFocusServerHandled={() => setFocusServer(null)}
+                    onTryWithBot={props.onTryWithBot}
+                    preferredBotId={props.targetBotId?.() ?? null}
                     onClearFilters={clearFilters}
                     onDiscover={() => selectTab("discover")}
                   />

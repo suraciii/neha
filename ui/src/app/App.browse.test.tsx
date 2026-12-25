@@ -1403,6 +1403,46 @@ describe("Plugins Discover", () => {
       await waitFor(() => expect(rowButton(row(view, "coding"), "安装")).toBeTruthy());
     });
   });
+
+  it("lets a Member preview a public directory entry and return cleanly to Discover on Back", async () => {
+    space.account = { id: "u2", display_name: "Bea", is_admin: false, role: "member" };
+    space.browse = {
+      ...space.browse,
+      public_directory_kind: "integrations_sh",
+      allow_custom_mcp_urls: false,
+    };
+    const entry = directoryEntry();
+    space.directoryResults = [entry];
+    const view = await boot();
+
+    click(button(view, "Search public MCP directory"));
+    type(element<HTMLInputElement>(view, 'input[name="directory_search"]'), "draw");
+    click(element<HTMLButtonElement>(view, "[data-directory-submit]"));
+    await waitFor(() =>
+      expect(view.baseElement.querySelector('[data-directory-name="drawio"]')).toBeTruthy(),
+    );
+
+    click(element<HTMLButtonElement>(view, `[data-directory-open="${entry.mcp_url}"]`));
+    await waitFor(() => expect(space.asked).toContain("mcp_preview_url"));
+    expect(space.frames.find((frame) => frame.name === "mcp_preview_url")?.args).toEqual({
+      url: entry.mcp_url,
+      from_public_directory: true,
+      directory_query: "draw",
+    });
+    await waitFor(() =>
+      expect(view.baseElement.querySelector("[data-personal-mcp-preview]")).toBeTruthy(),
+    );
+    expect(view.baseElement.querySelector("[data-personal-mcp-admin-only]")?.textContent).toContain(
+      "Ask a Space Admin to install this plugin for the Space.",
+    );
+
+    // Inline Back returns all the way to Discover instead of stranding inside ManualAdd.
+    click(button(view, "Back"));
+    await waitFor(() =>
+      expect(view.baseElement.querySelector('[data-plugins-tab="discover"]')).toBeTruthy(),
+    );
+    expect(view.baseElement.querySelector("[data-manual-add]")).toBeNull();
+  });
 });
 
 describe("Plugins cold mount", () => {

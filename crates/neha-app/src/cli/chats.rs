@@ -117,6 +117,21 @@ pub(super) enum ChatCommand {
         #[arg(long)]
         from: Option<Seq>,
     },
+    /// Export a Chat or readable Group as Markdown.
+    Export {
+        /// The Chat identifier.
+        #[arg(long, conflicts_with_all = ["group", "bot"])]
+        chat: Option<Id>,
+        /// The Group to export instead of a Chat.
+        #[arg(long, conflicts_with_all = ["chat", "bot"])]
+        group: Option<Id>,
+        /// The Bot whose Chat to export instead of --chat.
+        #[arg(long, conflicts_with_all = ["chat", "group"])]
+        bot: Option<Id>,
+        /// Destination file path (prints to stdout when omitted or `-`).
+        #[arg(long)]
+        out: Option<std::path::PathBuf>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -793,6 +808,44 @@ pub(super) async fn chat(command: ChatCommand) -> Result<()> {
             };
             for row in chat_read_rows(&page.messages) {
                 println!("{row}");
+            }
+        }
+        ChatCommand::Export {
+            chat,
+            group,
+            bot,
+            out,
+        } => {
+            let conversation = match group {
+                Some(group) => group,
+                None => match (chat, bot) {
+                    (Some(chat), _) => chat,
+                    (None, Some(bot)) => retained_chat_for_bot(&credential, bot).await?,
+                    (None, None) => resolve_chat(&credential, None, None).await?,
+                },
+            };
+            let bytes = client::export_chat(&credential, conversation).await?;
+            match out.as_deref() {
+                None => {
+                    use std::io::Write as _;
+                    std::io::stdout().write_all(&bytes)?;
+                }
+                Some(path) if path == std::path::Path::new("-") => {
+                    use std::io::Write as _;
+                    std::io::stdout().write_all(&bytes)?;
+                }
+                Some(path) => {
+                    if let Some(parent) = path.parent()
+                        && !parent.as_os_str().is_empty()
+                    {
+                        std::fs::create_dir_all(parent).with_context(|| {
+                            format!("cannot create directory {}", parent.display())
+                        })?;
+                    }
+                    std::fs::write(path, &bytes)
+                        .with_context(|| format!("cannot write {}", path.display()))?;
+                    println!("{}", path.display());
+                }
             }
         }
     }
@@ -2499,6 +2552,7 @@ mod tests {
             compacted_summary: None,
             run_summary: None,
             automation: None,
+            source_channel: None,
         };
 
         let rows = super::card_rows(&message, true);
@@ -2548,6 +2602,7 @@ mod tests {
             compacted_summary: None,
             run_summary: None,
             automation: None,
+            source_channel: None,
         }
     }
 
@@ -2661,5 +2716,31 @@ mod tests {
                 vec![expected.to_owned()]
             );
         }
+    }
+
+    #[test]
+    fn chat_export_cli_rejects_conflicting_conversation_selectors() {
+        use clap::Parser as _;
+        use neha::id::Id;
+
+        #[derive(clap::Parser)]
+        struct Wrapper {
+            #[command(subcommand)]
+            cmd: super::ChatCommand,
+        }
+
+        let id_a = Id::new().to_string();
+        let id_b = Id::new().to_string();
+        assert!(Wrapper::try_parse_from(["chat", "export", "--out", "out/chat.md"]).is_ok());
+        assert!(Wrapper::try_parse_from(["chat", "export", "--group", &id_a]).is_ok());
+        assert!(
+            Wrapper::try_parse_from(["chat", "export", "--group", &id_a, "--bot", &id_b]).is_err()
+        );
+        assert!(
+            Wrapper::try_parse_from(["chat", "export", "--chat", &id_a, "--bot", &id_b]).is_err()
+        );
+        assert!(
+            Wrapper::try_parse_from(["chat", "export", "--chat", &id_a, "--group", &id_b]).is_err()
+        );
     }
 }

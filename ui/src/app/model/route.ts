@@ -199,6 +199,7 @@ export function createRoute(deps: RouteDeps) {
   // the phone's history entry, and cleared by any other surface.
   const [board, setBoard] = createSignal<string | null>(null);
   const [pluginsTab, setPluginsTab] = createSignal<PluginsTab>("discover");
+  const [pluginsTargetBot, setPluginsTargetBot] = createSignal<string | null>(null);
   // Whether the Settings dialog is open over the client.
   const [settingsOpen, setSettingsOpen] = createSignal(false);
   // Whether the search surface is open over the client.
@@ -279,6 +280,9 @@ export function createRoute(deps: RouteDeps) {
       history.back();
       return;
     }
+    // Entering Plugins from the sidebar or leaving it clears any Bot target
+    // carried from Bot settings.
+    setPluginsTargetBot(null);
     if (next === "plugins") setPluginsTab("discover");
     // Every shell surface but the Board's own view leaves the open Board.
     if (next !== "board") {
@@ -371,12 +375,14 @@ export function createRoute(deps: RouteDeps) {
     setBoardReveal(null);
   }
 
-  // The Bot panel's quiet management link lands on Added, not the directory's
-  // default Discover tab.
-  function openPluginsTab(next: PluginsTab) {
+  // The Bot panel's quiet management link lands on Added (or Discover when
+  // requested) and remembers the Bot that opened it so a newly installed
+  // capability can auto-enable for that Bot.
+  function openPluginsTab(next: PluginsTab, targetBot?: string | null) {
     noteNavigation();
     if (chat().pageBotId() !== null) chat().closeBotPage();
     setPluginsTab(next);
+    setPluginsTargetBot(targetBot ?? null);
     remember({
       chat: openId(),
       view: "plugins",
@@ -394,6 +400,7 @@ export function createRoute(deps: RouteDeps) {
   function showView(next: ShellView) {
     noteNavigation();
     clearStrayPage();
+    if (next !== "plugins") setPluginsTargetBot(null);
     setView(next);
     if (next === "plugins") {
       setLibraryOpenings((count) => count + 1);
@@ -606,6 +613,7 @@ export function createRoute(deps: RouteDeps) {
     setBoardReveal(null);
     setBoard(shown.view === "board" ? (shown.board ?? null) : null);
     setPluginsTab(shown.pluginsTab ?? "discover");
+    setPluginsTargetBot(null);
     // The Settings dialog reads what it connects from when an entry opens it,
     // the way opening the dialog does.
     setSettingsOpen(shown.settings);
@@ -643,6 +651,7 @@ export function createRoute(deps: RouteDeps) {
     setBoardReveal(null);
     setBoardFocus(null);
     setPluginsTab("discover");
+    setPluginsTargetBot(null);
     setSettingsOpen(false);
     setSettingsSection(null);
     setGroupMembersRequest(null);
@@ -1291,8 +1300,10 @@ export function createRoute(deps: RouteDeps) {
     isWide,
     view,
     pluginsTab,
+    pluginsTargetBot,
     setView: (next: ShellView) => {
       clearStrayPage();
+      if (next !== "plugins") setPluginsTargetBot(null);
       setView(next);
       noteNavigation();
     },

@@ -111,6 +111,9 @@ impl ComputeRefusal {
 
 /// Resolves one Member's effective monthly quota status from policy, override,
 /// and current-month spend.
+///
+/// A finite limit is *low* once less than a fifth of it remains: the last
+/// fifth is reserved for the Run the Member is actually waiting on.
 #[must_use]
 pub fn resolve_member_quota_status(
     now: Timestamp,
@@ -132,10 +135,7 @@ pub fn resolve_member_quota_status(
     let exhausted = limit_micro_usd.is_some_and(|limit| spent_micro_usd >= limit);
     let low_quota = !exhausted
         && limit_micro_usd.is_some_and(|limit| {
-            limit > 0 && {
-                let remaining = limit.saturating_sub(spent_micro_usd);
-                u128::from(remaining).saturating_mul(5) < u128::from(limit)
-            }
+            remaining_below_one_fifth(limit, limit.saturating_sub(spent_micro_usd))
         });
     MemberQuotaStatus {
         month_key: now.utc_month_key(),
@@ -177,9 +177,8 @@ pub fn build_credit_summary_with_compute(
 ) -> SpaceCreditSummary {
     let remaining_micro_usd = granted_micro_usd.saturating_sub(spent_micro_usd);
     let exhausted = global_paused || suspended || remaining_micro_usd == 0;
-    let low_credit = !exhausted
-        && granted_micro_usd > 0
-        && u128::from(remaining_micro_usd).saturating_mul(5) < u128::from(granted_micro_usd);
+    let low_credit =
+        !exhausted && remaining_below_one_fifth(granted_micro_usd, remaining_micro_usd);
     SpaceCreditSummary {
         granted_micro_usd,
         spent_micro_usd,
@@ -192,6 +191,16 @@ pub fn build_credit_summary_with_compute(
         exhausted,
         billing_support_url: None,
     }
+}
+
+/// Whether less than a fifth of a finite budget remains.
+///
+/// A `limit` of zero is never "low": it is either unlimited (no limit at all)
+/// or already exhausted, and both are decided by their own rule. The product
+/// uses `u128` so that a limit near `u64::MAX` cannot overflow.
+fn remaining_below_one_fifth(limit_micro_usd: u64, remaining_micro_usd: u64) -> bool {
+    limit_micro_usd > 0
+        && u128::from(remaining_micro_usd).saturating_mul(5) < u128::from(limit_micro_usd)
 }
 
 /// Inputs required to evaluate Space Member quotas, Deployment credits,
@@ -216,6 +225,17 @@ pub struct QuotaCheckContext<'a> {
     pub model_priced: bool,
     /// Acting User attributed for the call.
     pub acting_user: Id,
+    /// Whether the call may be skipped instead of refused when the remaining
+    /// budget has fallen below a fifth of its limit.
+    ///
+    /// Optional background assists opt in through
+    /// [`RunUsageMeter::skipping_when_low_budget`](super::RunUsageMeter::skipping_when_low_budget)
+    /// so they degrade silently and leave the last fifth of the budget to the
+    /// Run a Member is waiting on; a low budget then answers
+    /// [`neha::billing::QuotaRefusal::LowBudgetSkipped`] rather than a refusal
+    /// the User would read. Every User-visible Model call leaves this `false`
+    /// and keeps the ordinary quota refusals.
+    pub skip_when_low_budget: bool,
     /// Evaluation timestamp for UTC calendar month resolution.
     pub now: Timestamp,
 }
@@ -325,6 +345,19 @@ async fn evaluate_quota(
                 spent_micro_usd: effective_spent,
             });
         }
+        // A skippable call stops once less than a fifth of the Deployment
+        // credit remains, keeping the tail of the budget for the Runs a Member
+        // is waiting on. The order is deliberate and differs from the Member
+        // branch below: an exhausted Deployment credit is answered by its own
+        // refusal above, because a zero balance is a fact the Deployment
+        // Operator has to act on and a silent skip would hide it. The Member
+        // branch folds `exhausted` into the skip because a Member's month
+        // simply running out is the ordinary end of a quota, not an incident.
+        if ctx.skip_when_low_budget
+            && remaining_below_one_fifth(credit.granted_micro_usd, effective_remaining)
+        {
+            return Err(QuotaRefusal::LowBudgetSkipped);
+        }
         deployment_budget = Some(DeploymentBudget {
             granted_micro_usd: credit.granted_micro_usd,
             effective_spent_micro_usd: effective_spent,
@@ -374,6 +407,13 @@ async fn evaluate_quota(
         return Err(QuotaRefusal::UnpricedModelBlocked {
             model_name: ctx.model_name.to_owned(),
         });
+    }
+    // The skippable call yields quietly once the Member's month is nearly (or
+    // fully) spent. It is checked before the loud refusal below so that only
+    // the calls that opted in stop silently; every other call still gets the
+    // exact `MemberLimitExceeded` a Member can act on.
+    if ctx.skip_when_low_budget && (status.low_quota || status.exhausted) {
+        return Err(QuotaRefusal::LowBudgetSkipped);
     }
     if status.exhausted {
         return Err(QuotaRefusal::MemberLimitExceeded {
@@ -615,4 +655,89 @@ pub async fn check_compute_allowed(ctx: ComputeCheckContext<'_>) -> Result<(), C
         });
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use neha::surface::MemberQuotaMode;
+
+    use super::{
+        StoredMemberQuota, StoredQuotaPolicy, build_credit_summary, remaining_below_one_fifth,
+        resolve_member_quota_status,
+    };
+
+    const LIMIT: u64 = 20_000_000;
+
+    #[test]
+    fn a_budget_is_low_only_strictly_below_a_fifth_remaining() {
+        // Exactly a fifth remaining is still full budget: the threshold is
+        // "less than a fifth", so the boundary must not skip a call early.
+        assert!(!remaining_below_one_fifth(LIMIT, LIMIT / 5));
+        assert!(remaining_below_one_fifth(LIMIT, LIMIT / 5 - 1));
+        assert!(!remaining_below_one_fifth(LIMIT, LIMIT));
+        // Every caller decides exhaustion first, so the predicate's own answer
+        // for an empty balance never decides a User-visible refusal.
+        assert!(remaining_below_one_fifth(LIMIT, 0));
+    }
+
+    #[test]
+    fn a_zero_limit_is_never_low() {
+        // Zero is unlimited (no limit at all) or already spent, and each of
+        // those is decided by its own rule.
+        assert!(!remaining_below_one_fifth(0, 0));
+        assert!(!remaining_below_one_fifth(0, 1_000));
+    }
+
+    #[test]
+    fn a_limit_near_u64_max_cannot_overflow_the_threshold() {
+        assert!(remaining_below_one_fifth(u64::MAX, u64::MAX / 5 - 1));
+        assert!(!remaining_below_one_fifth(u64::MAX, u64::MAX / 5));
+        assert!(!remaining_below_one_fifth(u64::MAX, u64::MAX));
+    }
+
+    #[test]
+    fn the_member_status_and_the_credit_summary_share_the_threshold() {
+        let now = neha::time::Timestamp::now();
+        let policy = StoredQuotaPolicy {
+            default_monthly_limit_micro_usd: Some(LIMIT),
+            ..StoredQuotaPolicy::default()
+        };
+        let at_fifth = resolve_member_quota_status(now, &policy, None, LIMIT - LIMIT / 5);
+        assert!(!at_fifth.low_quota, "exactly a fifth left is not low");
+        let below_fifth = resolve_member_quota_status(now, &policy, None, LIMIT - LIMIT / 5 + 1);
+        assert!(below_fifth.low_quota, "less than a fifth left is low");
+
+        // A limit of zero is exhausted rather than low, and an Unlimited
+        // override has no limit to fall below.
+        let zero = resolve_member_quota_status(
+            now,
+            &StoredQuotaPolicy {
+                default_monthly_limit_micro_usd: Some(0),
+                ..StoredQuotaPolicy::default()
+            },
+            None,
+            0,
+        );
+        assert!(zero.exhausted);
+        assert!(!zero.low_quota);
+        let unlimited = StoredMemberQuota {
+            user_id: neha::id::Id::new(),
+            mode: MemberQuotaMode::Unlimited,
+            monthly_limit_micro_usd: None,
+            updated_at: 0,
+            updated_by: neha::id::Id::new(),
+        };
+        let exempt = resolve_member_quota_status(now, &policy, Some(&unlimited), LIMIT * 10);
+        assert!(!exempt.low_quota);
+        assert!(!exempt.exhausted);
+
+        // Deployment credit reads the same rule: no grant is not low, and
+        // exactly a fifth left is not low either.
+        assert!(!build_credit_summary(0, 0, false, false).low_credit);
+        assert!(!build_credit_summary(LIMIT, LIMIT - LIMIT / 5, false, false).low_credit);
+        assert!(build_credit_summary(LIMIT, LIMIT - LIMIT / 5 + 1, false, false).low_credit);
+        let spent = build_credit_summary(LIMIT, LIMIT, false, false);
+        assert!(spent.exhausted);
+        assert!(!spent.low_credit);
+    }
 }

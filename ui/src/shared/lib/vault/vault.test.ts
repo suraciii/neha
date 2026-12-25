@@ -1,13 +1,22 @@
 import { describe, expect, it } from "vitest";
 import type { VaultEntry, VaultFieldSpec, VaultRequest, VaultSchema } from "@/shared/api";
 import {
+  cardSummary,
+  detectCardBrand,
+  formatCardExpiryInput,
+  formatCardNumberInput,
   hasStrongReuseMatch,
+  isCardExpired,
   isOneTimeCodeField,
+  isValidCardLuhn,
+  parseCardExpiryInput,
   vaultEntryPreview,
   vaultFillEntries,
   vaultFillFields,
   vaultRequestTarget,
   vaultReuseCandidates,
+  vaultTemplateSchema,
+  vaultValidationErrors,
 } from "./vault";
 
 function entry(overrides: Partial<VaultEntry> = {}): VaultEntry {
@@ -294,19 +303,122 @@ describe("the fields a screen can blind fill", () => {
       "Password",
       "Site",
     ]);
-    // Only login entries are screen-fillable.
+    // Contacts with no populated fields offer nothing; populated contacts offer their details.
     expect(vaultFillFields(entry({ template: "contact", values: {} }))).toEqual([]);
+    expect(
+      vaultFillFields(
+        entry({
+          template: "contact",
+          values: { contact: "Ada", phone: "+15550100" },
+        }),
+      ).map((field) => field.key),
+    ).toEqual(["contact", "phone"]);
+
+    // Payment cards offer checkout fields in order: card number, expiry, CVV, holder, billing address.
+    expect(
+      vaultFillFields(
+        entry({
+          template: "card",
+          values: {
+            brand: "Visa",
+            last4: "4242",
+            exp_month: 8,
+            exp_year: 2028,
+            cardholder_name: "Ada Lovelace",
+          },
+        }),
+      ).map((field) => field.key),
+    ).toEqual(["card_number", "expiry", "cvv", "cardholder_name"]);
   });
 
-  it("lists only readable login entries with a fillable field", () => {
+  it("lists only readable login, card, and populated contact entries", () => {
     const entries = [
       entry({ entry: "e-login" }),
+      entry({
+        entry: "e-card",
+        template: "card",
+        values: { brand: "Visa", last4: "4242", exp_month: 8, exp_year: 2028 },
+      }),
       entry({ entry: "e-broken", readable: false }),
-      entry({ entry: "e-contact", template: "contact", values: {} }),
+      entry({ entry: "e-contact-empty", template: "contact", values: {} }),
+      entry({
+        entry: "e-contact",
+        template: "contact",
+        values: { contact: "Ada", email: "ada@example.com" },
+      }),
       entry({ entry: "e-ssh", template: "ssh", values: { host: "example.com" } }),
     ];
-    expect(vaultFillEntries(entries).map((item) => item.entry)).toEqual(["e-login"]);
+    expect(vaultFillEntries(entries).map((item) => item.entry)).toEqual([
+      "e-login",
+      "e-card",
+      "e-contact",
+    ]);
     expect(vaultFillEntries(undefined)).toEqual([]);
     expect(vaultFillEntries([])).toEqual([]);
+  });
+});
+
+describe("payment card formatting and validation helpers", () => {
+  it("formats card numbers, detects brands, validates Luhn, and parses expiry", () => {
+    expect(formatCardNumberInput("4242424242424242")).toBe("4242 4242 4242 4242");
+    expect(formatCardNumberInput("378282246310005")).toBe("3782 822463 10005");
+    expect(detectCardBrand("4242")).toBe("Visa");
+    expect(detectCardBrand("5555")).toBe("Mastercard");
+    expect(detectCardBrand("3782")).toBe("American Express");
+    expect(detectCardBrand("6221")).toBe("UnionPay");
+    expect(isValidCardLuhn("4242 4242 4242 4242")).toBe(true);
+    expect(isValidCardLuhn("4242 4242 4242 4243")).toBe(false);
+
+    expect(formatCardExpiryInput("0828")).toBe("08 / 28");
+    expect(formatCardExpiryInput("4")).toBe("04 / ");
+    expect(formatCardExpiryInput("08/2028")).toBe("08 / 28");
+    // Backspacing through the auto-inserted " / " separator never traps the cursor.
+    expect(formatCardExpiryInput("08 / ", "08 / 2")).toBe("08");
+    expect(formatCardExpiryInput("08 /", "08 / ")).toBe("08");
+    expect(formatCardExpiryInput("0", "08")).toBe("0");
+    expect(formatCardExpiryInput("", "0")).toBe("");
+    expect(formatCardExpiryInput("04 /", "04 / ")).toBe("04");
+    expect(parseCardExpiryInput("08 / 28")).toEqual({ month: 8, year: 2028 });
+    expect(parseCardExpiryInput("13 / 28")).toBeNull();
+
+    const now = new Date(2026, 11, 1); // December 2026
+    expect(isCardExpired({ exp_month: 11, exp_year: 2026 }, now)).toBe(true);
+    expect(isCardExpired({ exp_month: 12, exp_year: 2026 }, now)).toBe(false);
+    // An expired card is rejected on create, but allowed when editing unrelated metadata.
+    const cardSchema = vaultTemplateSchema("card")!;
+    const publicCardSchema = {
+      type: "object" as const,
+      fields: cardSchema.fields.filter(
+        (f) => f["x-secret"] !== true && f.key !== "brand" && f.key !== "last4",
+      ),
+      required: ["exp_month", "exp_year"],
+    };
+    expect(
+      vaultValidationErrors(publicCardSchema, { exp_month: 1, exp_year: 2020 }, {}).exp_month,
+    ).toBeTruthy();
+    expect(
+      vaultValidationErrors(
+        publicCardSchema,
+        { exp_month: 1, exp_year: 2020 },
+        {},
+        { allowExpired: true },
+      ),
+    ).toEqual({});
+    expect(
+      vaultValidationErrors(
+        publicCardSchema,
+        { exp_month: 13, exp_year: 2030 },
+        {},
+        { allowExpired: true },
+      ).exp_month,
+    ).toBeTruthy();
+    expect(
+      cardSummary(
+        entry({
+          template: "card",
+          values: { brand: "Visa", last4: "2452", exp_month: 8, exp_year: 2028 },
+        }),
+      ),
+    ).toBe("Visa · •••• 2452 · 08/28");
   });
 });

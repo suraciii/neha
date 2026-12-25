@@ -16,7 +16,6 @@ import Checkbox from "@/shared/ui/Checkbox";
 import CommandSnippet from "@/shared/ui/CommandSnippet";
 import Disclosure from "@/shared/ui/Disclosure";
 import { Field, Input } from "@/shared/ui/Field";
-import Icon from "@/shared/ui/Icon";
 import PageHeader from "@/shared/ui/PageHeader";
 import PasswordInput from "@/shared/ui/PasswordInput";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
@@ -974,200 +973,200 @@ export default function RemoteAccessSection(props: RemoteAccessSectionProps) {
           </Checkbox>
 
           <Show when={enabled() && securityHint()}>
-            <div class="desktop__remote-security" role="note">
+            <Banner tone="info" class="desktop__remote-security">
               <strong class="desktop__consent-title">
                 {t("desktop.remoteAccess.security.title")}
               </strong>
-              <p class="desktop__remote-note">{t("desktop.remoteAccess.security.text")}</p>
-            </div>
+              <span class="desktop__remote-note">{t("desktop.remoteAccess.security.text")}</span>
+            </Banner>
           </Show>
 
           <Show when={enabled()}>
-            <button
-              type="button"
-              class="desktop__remote-disclosure"
-              aria-expanded={secondaryCollapsed() ? "false" : "true"}
-              onClick={() => setSecondaryCollapsed(!secondaryCollapsed())}
+            <Disclosure
+              class="desktop__remote-web"
+              title={t("desktop.remoteAccess.web.title")}
+              open={!secondaryCollapsed()}
+              onToggle={(open) => setSecondaryCollapsed(!open)}
             >
-              <span>{t("desktop.remoteAccess.web.title")}</span>
-              <Icon name={secondaryCollapsed() ? "chevron-right" : "chevron-down"} size="sm" />
-            </button>
-            <Show when={!secondaryCollapsed()}>
-              {/* The trust boundary belongs to every way of exposing this Space,
+              <Show when={!secondaryCollapsed()}>
+                {/* The trust boundary belongs to every way of exposing this Space,
                 and it is read before the first save or connection attempt. */}
-              <p class="desktop__remote-note" role="note">
-                {t("desktop.remoteAccess.trustNote")}
-              </p>
-              <Field label={t("desktop.remoteAccess.mode")}>
-                <SegmentedControl<RemoteAccessMode>
-                  label={t("desktop.remoteAccess.mode")}
-                  value={mode()}
-                  disabled={saving()}
-                  items={[
-                    { value: "relay", label: t("desktop.remoteAccess.mode.relay") },
-                    { value: "proxy", label: t("desktop.remoteAccess.mode.proxy") },
-                  ]}
-                  onChange={chooseMode}
-                />
-              </Field>
-              <Show when={mode() === "relay"}>
-                <p class="desktop__remote-hint">{t("desktop.remoteAccess.relayGuide")}</p>
-                <Field
-                  label={t("desktop.remoteAccess.relayUrl")}
-                  hint={t("desktop.remoteAccess.relayUrlHint")}
-                  error={relayUrlError() ?? undefined}
-                >
-                  <Input
-                    class="mono"
-                    name="remote_access_relay_url"
-                    inputmode="url"
-                    autocomplete="off"
-                    autocapitalize="off"
-                    spellcheck={false}
-                    placeholder={t("desktop.remoteAccess.relayUrlPlaceholder")}
-                    value={relayUrl()}
-                    onInput={(event) => {
-                      setRelayUrl(event.currentTarget.value);
-                      setRelayUrlError(null);
-                      setSaveError(null);
-                    }}
-                    onKeyDown={submitOnEnter}
+                <p class="desktop__remote-note" role="note">
+                  {t("desktop.remoteAccess.trustNote")}
+                </p>
+                <Field label={t("desktop.remoteAccess.mode")}>
+                  <SegmentedControl<RemoteAccessMode>
+                    label={t("desktop.remoteAccess.mode")}
+                    value={mode()}
+                    disabled={saving()}
+                    items={[
+                      { value: "relay", label: t("desktop.remoteAccess.mode.relay") },
+                      { value: "proxy", label: t("desktop.remoteAccess.mode.proxy") },
+                    ]}
+                    onChange={chooseMode}
                   />
                 </Field>
-
-                <Field
-                  label={t("desktop.remoteAccess.relayToken")}
-                  hint={
-                    hasSavedToken()
-                      ? relayAddressChanged()
-                        ? t("desktop.remoteAccess.relayTokenChanged")
-                        : t("desktop.remoteAccess.relayTokenSaved")
-                      : t("desktop.remoteAccess.relayTokenHint")
-                  }
-                  error={tokenError() ?? undefined}
-                >
-                  <PasswordInput
-                    name="remote_access_relay_token"
-                    autocomplete="new-password"
-                    spellcheck={false}
-                    placeholder={
-                      hasSavedToken() && !relayAddressChanged()
-                        ? ""
-                        : t("desktop.remoteAccess.relayTokenPlaceholder")
-                    }
-                    value={relayToken()}
-                    onInput={(event) => {
-                      setRelayToken(event.currentTarget.value);
-                      setTokenError(null);
-                      setSaveError(null);
-                    }}
-                    onKeyDown={submitOnEnter}
-                    showLabel={t("common.showSecret")}
-                    hideLabel={t("common.hideSecret")}
-                  />
-                </Field>
-              </Show>
-
-              <Show when={mode() === "proxy"}>
-                <div class="desktop__remote-proxy">
-                  <div class="desktop__remote-origin-field">
-                    <Field
-                      label={t("desktop.remoteAccess.origin")}
-                      hint={t("desktop.remoteAccess.originHint")}
-                    >
-                      <div class="desktop__origin-row">
-                        <Input
-                          class="mono"
-                          name="remote_access_origin"
-                          inputmode="url"
-                          autocomplete="off"
-                          spellcheck={false}
-                          placeholder={t("desktop.remoteAccess.originPlaceholder")}
-                          value={externalOrigin()}
-                          onInput={(event) => {
-                            setExternalOrigin(event.currentTarget.value);
-                            setTestMessage(null);
-                          }}
-                          onKeyDown={submitOnEnter}
-                        />
-                        <Show when={props.launcher.testRemoteAccess}>
-                          <Button
-                            variant="quiet"
-                            type="button"
-                            disabled={testing() || saving()}
-                            onClick={() => void testConnection()}
-                          >
-                            {testing()
-                              ? t("desktop.remoteAccess.testing")
-                              : t("desktop.remoteAccess.test")}
-                          </Button>
-                        </Show>
-                      </div>
-                    </Field>
-                    <Show when={testMessage()}>
-                      {(message) => (
-                        <Banner tone={testFailed() ? "error" : "success"}>{message()}</Banner>
-                      )}
-                    </Show>
-                  </div>
-
-                  <Field label={t("desktop.remoteAccess.port")} error={portError() ?? undefined}>
+                <Show when={mode() === "relay"}>
+                  <p class="desktop__remote-hint">{t("desktop.remoteAccess.relayGuide")}</p>
+                  <Field
+                    label={t("desktop.remoteAccess.relayUrl")}
+                    hint={t("desktop.remoteAccess.relayUrlHint")}
+                    error={relayUrlError() ?? undefined}
+                  >
                     <Input
                       class="mono"
-                      name="remote_access_port"
-                      inputmode="numeric"
-                      maxlength={5}
-                      value={port()}
+                      name="remote_access_relay_url"
+                      inputmode="url"
+                      autocomplete="off"
+                      autocapitalize="off"
+                      spellcheck={false}
+                      placeholder={t("desktop.remoteAccess.relayUrlPlaceholder")}
+                      value={relayUrl()}
                       onInput={(event) => {
-                        setPort(event.currentTarget.value);
-                        setPortError(null);
+                        setRelayUrl(event.currentTarget.value);
+                        setRelayUrlError(null);
+                        setSaveError(null);
                       }}
                       onKeyDown={submitOnEnter}
                     />
                   </Field>
 
-                  <CommandSnippet
-                    command={loopback()}
-                    description="desktop.remoteAccess.loopback"
-                  />
-
                   <Field
-                    label={t("desktop.remoteAccess.proxies")}
-                    hint={t("desktop.remoteAccess.proxiesHint")}
+                    label={t("desktop.remoteAccess.relayToken")}
+                    hint={
+                      hasSavedToken()
+                        ? relayAddressChanged()
+                          ? t("desktop.remoteAccess.relayTokenChanged")
+                          : t("desktop.remoteAccess.relayTokenSaved")
+                        : t("desktop.remoteAccess.relayTokenHint")
+                    }
+                    error={tokenError() ?? undefined}
                   >
-                    <Input
-                      class="mono"
-                      name="remote_access_proxies"
+                    <PasswordInput
+                      name="remote_access_relay_token"
+                      autocomplete="new-password"
                       spellcheck={false}
-                      value={trustedProxies()}
-                      onInput={(event) => setTrustedProxies(event.currentTarget.value)}
+                      placeholder={
+                        hasSavedToken() && !relayAddressChanged()
+                          ? ""
+                          : t("desktop.remoteAccess.relayTokenPlaceholder")
+                      }
+                      value={relayToken()}
+                      onInput={(event) => {
+                        setRelayToken(event.currentTarget.value);
+                        setTokenError(null);
+                        setSaveError(null);
+                      }}
                       onKeyDown={submitOnEnter}
+                      showLabel={t("common.showSecret")}
+                      hideLabel={t("common.hideSecret")}
                     />
                   </Field>
+                </Show>
 
-                  <div class="desktop__remote-guide">
-                    <p class="desktop__remote-hint">{t("desktop.remoteAccess.proxyGuide")}</p>
+                <Show when={mode() === "proxy"}>
+                  <div class="desktop__remote-proxy">
+                    <div class="desktop__remote-origin-field">
+                      <Field
+                        label={t("desktop.remoteAccess.origin")}
+                        hint={t("desktop.remoteAccess.originHint")}
+                      >
+                        <div class="desktop__origin-row">
+                          <Input
+                            class="mono"
+                            name="remote_access_origin"
+                            inputmode="url"
+                            autocomplete="off"
+                            spellcheck={false}
+                            placeholder={t("desktop.remoteAccess.originPlaceholder")}
+                            value={externalOrigin()}
+                            onInput={(event) => {
+                              setExternalOrigin(event.currentTarget.value);
+                              setTestMessage(null);
+                            }}
+                            onKeyDown={submitOnEnter}
+                          />
+                          <Show when={props.launcher.testRemoteAccess}>
+                            <Button
+                              variant="quiet"
+                              type="button"
+                              disabled={testing() || saving()}
+                              onClick={() => void testConnection()}
+                            >
+                              {testing()
+                                ? t("desktop.remoteAccess.testing")
+                                : t("desktop.remoteAccess.test")}
+                            </Button>
+                          </Show>
+                        </div>
+                      </Field>
+                      <Show when={testMessage()}>
+                        {(message) => (
+                          <Banner tone={testFailed() ? "error" : "success"}>{message()}</Banner>
+                        )}
+                      </Show>
+                    </div>
+
+                    <Field label={t("desktop.remoteAccess.port")} error={portError() ?? undefined}>
+                      <Input
+                        class="mono"
+                        name="remote_access_port"
+                        inputmode="numeric"
+                        maxlength={5}
+                        value={port()}
+                        onInput={(event) => {
+                          setPort(event.currentTarget.value);
+                          setPortError(null);
+                        }}
+                        onKeyDown={submitOnEnter}
+                      />
+                    </Field>
+
                     <CommandSnippet
-                      command={tailscaleCommand()}
-                      description="desktop.remoteAccess.tailscale"
+                      command={loopback()}
+                      description="desktop.remoteAccess.loopback"
                     />
-                    <p class="desktop__remote-note">{t("desktop.remoteAccess.tailscaleNote")}</p>
-                  </div>
-                </div>
-              </Show>
 
-              <Field
-                hint={view()?.quitOnClose === true ? t("desktop.remoteAccess.quitNote") : undefined}
-              >
-                <Checkbox
-                  name="remote_access_prevent_sleep"
-                  checked={preventSleep()}
-                  onChange={setPreventSleep}
+                    <Field
+                      label={t("desktop.remoteAccess.proxies")}
+                      hint={t("desktop.remoteAccess.proxiesHint")}
+                    >
+                      <Input
+                        class="mono"
+                        name="remote_access_proxies"
+                        spellcheck={false}
+                        value={trustedProxies()}
+                        onInput={(event) => setTrustedProxies(event.currentTarget.value)}
+                        onKeyDown={submitOnEnter}
+                      />
+                    </Field>
+
+                    <div class="desktop__remote-guide">
+                      <p class="desktop__remote-hint">{t("desktop.remoteAccess.proxyGuide")}</p>
+                      <CommandSnippet
+                        command={tailscaleCommand()}
+                        description="desktop.remoteAccess.tailscale"
+                      />
+                      <p class="desktop__remote-note">{t("desktop.remoteAccess.tailscaleNote")}</p>
+                    </div>
+                  </div>
+                </Show>
+
+                <Field
+                  hint={
+                    view()?.quitOnClose === true ? t("desktop.remoteAccess.quitNote") : undefined
+                  }
                 >
-                  <span>{t("desktop.remoteAccess.preventSleep")}</span>
-                </Checkbox>
-              </Field>
-            </Show>
+                  <Checkbox
+                    name="remote_access_prevent_sleep"
+                    checked={preventSleep()}
+                    onChange={setPreventSleep}
+                  >
+                    <span>{t("desktop.remoteAccess.preventSleep")}</span>
+                  </Checkbox>
+                </Field>
+              </Show>
+            </Disclosure>
           </Show>
 
           <Show when={hasSavedToken()}>

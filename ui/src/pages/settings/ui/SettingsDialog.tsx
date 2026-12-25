@@ -15,6 +15,7 @@ import type {
   Computer,
   ComputerMcpConfigResult,
   ComputerMcpServerConfig,
+  ComputerMcpTestResult,
   ComputerPairToken,
   ComputerSshCreate,
   ComputerSshProbe,
@@ -239,6 +240,12 @@ export interface SettingsSectionHead {
    * detail or create page, 2 for a page opened from one of those.
    */
   subpageDepth?: 1 | 2;
+  /**
+   * Centre the title between its Back and action slots, the way a detail page
+   * reads its subject. The directory and the other Settings sections keep
+   * their left-aligned title.
+   */
+  centered?: boolean;
 }
 
 export interface SettingsDialogActions {
@@ -324,6 +331,8 @@ export interface SettingsDialogActions {
     computer: Computer,
     servers: ComputerMcpServerConfig[],
   ) => Promise<ComputerMcpConfigResult>;
+  /** From createSettings().testComputerMcp; absent in older fixtures. */
+  onTestMcp?: (computer: Computer, server: string) => Promise<ComputerMcpTestResult>;
   /** From createSettings().setComputerScreenGeometry. */
   onSetScreenGeometry: (computer: Computer, geometry: ScreenGeometry) => Promise<boolean>;
   /** From createSettings().requestComputerPermission; absent in older fixtures. */
@@ -1407,7 +1416,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
         shown() === "approvals" && approvals.toolsOpen() ? " settings--tools" : ""
       }${shown() === "approvals" && !props.mobile ? " settings--approvals-wide" : ""}${
         approvalsLifted() ? " settings--lifted" : ""
-      }`}
+      }${sectionHead()?.centered ? " settings--centered" : ""}`}
       busy={props.state.busy}
       closeDisabled={shown() === "approvals" && (approvals.saving() || discardOpen())}
       rawBody
@@ -1441,7 +1450,9 @@ export default function SettingsDialog(props: SettingsDialogProps) {
               fallback={
                 <PageHeader
                   variant="subpage"
-                  class="settings__head"
+                  class={`settings__head${
+                    sectionHead()?.centered ? " settings__head--centered" : ""
+                  }`}
                   title={sectionHead()?.title ?? titleOf(active() ?? shown())}
                   titleClass="settings__heading"
                   onBack={sectionHead()?.onBack}
@@ -1776,6 +1787,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                 onSetWorkspace={props.actions.onSetWorkspace}
                 onGetMcpConfig={props.actions.onGetMcpConfig}
                 onSetMcpConfig={props.actions.onSetMcpConfig}
+                onTestMcp={props.actions.onTestMcp}
                 onSetScreenGeometry={props.actions.onSetScreenGeometry}
                 onRequestPermission={props.actions.onRequestPermission}
                 onRunningProcesses={props.actions.onRunningProcesses}

@@ -574,6 +574,38 @@ describe("live Message Files", () => {
   });
 });
 
+describe("live external channel attribution", () => {
+  function addedEvent(seq: string, data: Record<string, unknown>): RecordEvent {
+    return {
+      seq,
+      kind: "neha.message.added",
+      version: 6,
+      at: "2026-01-02T10:00:00.000Z",
+      author: { kind: "user", id: "u1" },
+      data: { chat: "h1", message: `m${seq}`, text: "hello", ...data },
+    } as unknown as RecordEvent;
+  }
+
+  it("folds a valid source_channel into the live Message", () => {
+    const world = messageHost();
+    handleRecordEvent(world.host, addedEvent("1", { source_channel: "weixin" }));
+    handleRecordEvent(world.host, addedEvent("2", { source_channel: "telegram" }));
+    expect(world.retention.withCards("h1", [])).toMatchObject([
+      { id: "m1", source_channel: "weixin" },
+      { id: "m2", source_channel: "telegram" },
+    ]);
+  });
+
+  it("ignores an unknown source_channel value", () => {
+    const world = messageHost();
+    handleRecordEvent(world.host, addedEvent("1", { source_channel: "slack" }));
+    handleRecordEvent(world.host, addedEvent("2", { source_channel: 7 }));
+    const kept = world.retention.withCards("h1", []);
+    expect(kept).toHaveLength(2);
+    expect(kept.every((message) => !("source_channel" in message))).toBe(true);
+  });
+});
+
 describe("live roster previews of skill_save Cards", () => {
   function addedEvent(seq: string, data: Record<string, unknown>): RecordEvent {
     return {

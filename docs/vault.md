@@ -21,9 +21,12 @@ An entry's name never changes. It derives the environment variables that carry t
 | `secret` | `value`* (the API key, token, or single password) |
 | `ssh` | `host`*, `port` (default 22), `username`*, `private_key` (multiline secret), `passphrase` (secret), `password` (secret) |
 | `login` | `url`*, `username`*, `password`* (secret) |
+| `card` | `card_number`* (secret, Luhn-checked), `exp_month`*, `exp_year`*, `cvv` (secret), `cardholder_name`, `billing_street`, `billing_city`, `billing_postal`, `billing_country`, plus Space-derived `brand` and `last4` |
 | `database` | `engine`, `host`*, `port`, `database`, `username`, `password`* (secret) |
 | `contact` | `contact`* (the person or place), `phone`, `email`, `address` |
 | `custom` | The fields a Bot's request, the browser form, or your schema file declares |
+
+A `card` entry is validated locally (Luhn checksum, card network, expiry range, and optional 3–4 digit security code) without contacting any external payment gateway. The Space derives `brand` and `last4` from `card_number`, never injects a payment card into shell or skill-script environments, and always asks for a one-time User confirmation before a Bot blindly fills it into a browser, screen, or desktop app.
 
 An `ssh` entry needs at least one secret value, so a key, a passphrase, or a password alone is enough. The other secret fields may stay empty.
 
@@ -49,11 +52,11 @@ The Vault shows five groups, even when you have no personal entries. The count n
 
 - **All** shows all matching personal entries.
 - **Logins** shows website logins.
+- **Payment** shows payment cards.
 - **Contacts** shows contact details.
-- **API keys** shows single values such as API keys, tokens, and passwords.
-- **Other** shows SSH keys, database accounts, and custom entries.
+- **Secrets** shows environment secrets, SSH keys, database accounts, and custom entries.
 
-When **Logins**, **Contacts**, or **API keys** is empty, you can add that type of entry directly from the group. Clear any search text or Bot filter first.
+When **Logins**, **Payment**, or **Contacts** is empty, you can add that type of entry directly from the group. Clear any search text or Bot filter first.
 
 Each row shows the entry's label and a short summary of its readable values. An entry with no readable values names its type. On a wide screen the row also names the Bots that may use it; the entry's own page shows its technical name.
 
@@ -71,11 +74,9 @@ If nothing matches, choose **Clear filters** to see all personal entries again. 
 
 ## Add an entry
 
-Open the add menu and choose **Website login**, **Contact**, **API key**, **SSH key**, **Database**, or **Custom**.
+Open the add menu and choose **Website login**, **Payment card**, **Contact**, **Environment secret**, **SSH key**, **Database**, or **Custom**.
 
-Choose a type to open a full-page form for that type. The form takes a required label, name, and hint, the template's fields, and the Bots that may use the entry. The name starts from the label and updates with it until you change the name; the name and the template never change after you save.
-
-By default, **Selected Bots** is active and no Bot has access. Choose individual Bots, or choose **All Bots** to grant access to every current and future Bot. An entry with no Bot is paused until you grant access.
+Everyday entries (**Website login**, **Payment card**, and **Contact**) open directly on their main fields, generate their internal identifier automatically, leave the label and hint optional, and default access to your Primary Bot inside a collapsible access section. Technical entries (**Environment secret**, **SSH key**, **Database**, and **Custom**) show their identifier explicitly, leave the hint optional, and start with no Bot selected until you grant access.
 
 Choose **Add credential** to save the entry; the Vault returns to the list on **All** and clears the search text and the Bot scope. Choose **Cancel** to leave the form without saving; the search text, Bot scope, and group stay as they were. You do not need a Chat or a waiting request to create an entry.
 
@@ -320,7 +321,7 @@ The Card's second mode answers a request with an entry you already hold, for one
 
 A persistent grant adds the Bot to the entry's Bots. A Run-only grant changes no sharing and ends with the Run. Both keep the entry's name, values, and last use.
 
-To grant an entry later, change its Bots in Settings → Vault or grant it from the **Vault** section under **Advanced settings → Tools & credentials** in the Bot's settings; [Grant or revoke a Bot's access](#grant-or-revoke-a-bots-access) covers both.
+To grant an entry later, change its Bots in Settings → Vault or grant it from the **Vault** section under **Tools & permissions → Tools & credentials** in the Bot's settings; [Grant or revoke a Bot's access](#grant-or-revoke-a-bots-access) covers both.
 
 ## One-off credentials
 
@@ -336,7 +337,7 @@ In the add form or the entry's **Edit** page, **All Bots** includes current and 
 
 **Unavailable Bot** means the entry still names a Bot outside your current list, for example after another Member stops sharing it. This is not the same as an empty grant list. Leave it checked to retain that grant, or uncheck it and choose **Save changes** to remove it.
 
-To grant a Bot an entry you already hold, open the Bot's settings, expand **Advanced settings**, and choose **Tools & credentials**. In its **Vault** section, choose the entry in **Choose an entry to grant**, then choose **Grant**. The Bot joins the entry's Bots, and the entry's other Bots stay.
+To grant a Bot an entry you already hold, open the Bot's settings, expand **Tools & permissions**, and choose **Tools & credentials**. In its **Vault** section, choose the entry in **Choose an entry to grant**, then choose **Grant**. The Bot joins the entry's Bots, and the entry's other Bots stay.
 
 The section lists the entries that Bot may use under **Granted access**. **Revoke** appears on any entry whose Bots are a chosen list, asks you to confirm, and then removes this Bot while keeping the entry and its other Bots.
 

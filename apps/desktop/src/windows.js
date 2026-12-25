@@ -8,12 +8,40 @@
 const { buildContextMenuTemplate } = require("./context-menu");
 const { CHANNELS } = require("./ipc-channels");
 const { messages: desktopMessages, validLocale } = require("./i18n");
+const defaultSelection = require("./selection");
 const { formatSpaceTitle } = require("./title");
 
 /** The DOM event a Space page hears when the window hides to its tray or Dock. */
 const WINDOW_HIDDEN_EVENT = "neha:window-hidden";
 /** The script that tells one Space page the window is hidden. */
 const WINDOW_HIDDEN_SCRIPT = `window.dispatchEvent(new Event(${JSON.stringify(WINDOW_HIDDEN_EVENT)}))`;
+const LIGHT_WINDOW_GROUND = "#ffffff";
+const DARK_WINDOW_GROUND = "#0a0a0a";
+const ERROR_PAGE_PALETTE = Object.freeze({
+  light: Object.freeze({
+    ground: LIGHT_WINDOW_GROUND,
+    ink: "#0a0a0a",
+    muted: "#525252",
+    line: "#e8e8e8",
+    focus: "#0877e5",
+  }),
+  dark: Object.freeze({
+    ground: DARK_WINDOW_GROUND,
+    ink: "#f5f5f5",
+    muted: "#a3a3a3",
+    line: "#2a2a2a",
+    focus: "#65afff",
+  }),
+});
+const MAX_EXTERNAL_LINK_LENGTH = 4096;
+// biome-ignore lint/suspicious/noControlCharactersInRegex: ASCII control characters are the boundary this link rule rejects.
+const EXTERNAL_LINK_CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/;
+const DEFAULT_PICKER_WIDTH = 320;
+const DEFAULT_PICKER_HEIGHT = 460;
+const DEFAULT_PICKER_MARGIN = 12;
+const DEFAULT_PICKER_GAP = 6;
+const DEFAULT_SPACES_URL = "neha://ui/spaces.html";
+const DEFAULT_LAUNCHER_URL = "neha://ui/desktop.html";
 
 /**
  * The shared shell every domain module reads and writes: configuration, live
@@ -219,6 +247,298 @@ function clipboardWriteAllowed({
 }
 
 /**
+ * @param {unknown} value
+ */
+function escapeHtml(value) {
+  return String(value)
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+// A failed load must leave a readable surface rather than a blank window. The
+// page carries only calm, localized copy and no URL or protocol diagnostic.
+/**
+ * @param {{ loadFailedTitle: string, loadFailedMessage: string }} copy
+ * @param {boolean} dark
+ * @param {unknown} [locale]
+ */
+function loadErrorPage(copy, dark, locale = "en-US") {
+  const lang = locale === "zh-CN" ? "zh-CN" : "en-US";
+  const title = escapeHtml(copy.loadFailedTitle);
+  const message = escapeHtml(copy.loadFailedMessage);
+  // Match BrowserWindow's dark/light surface (`#0a0a0a` / `#ffffff`) and the
+  // core palette roles in tokens.css so there is no seam between window and error page.
+  const initial = dark ? ERROR_PAGE_PALETTE.dark : ERROR_PAGE_PALETTE.light;
+  const lightTokens = ERROR_PAGE_PALETTE.light;
+  const darkTokens = ERROR_PAGE_PALETTE.dark;
+  return `<!doctype html>
+<html lang="${lang}">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${title}</title>
+  <style>
+    :root {
+      color-scheme: ${dark ? "dark" : "light"};
+      --err-ground: ${initial.ground};
+      --err-ink: ${initial.ink};
+      --err-muted: ${initial.muted};
+      --err-line: ${initial.line};
+      --err-focus: ${initial.focus};
+    }
+    @media (prefers-color-scheme: light) {
+      :root {
+        color-scheme: light;
+        --err-ground: ${lightTokens.ground};
+        --err-ink: ${lightTokens.ink};
+        --err-muted: ${lightTokens.muted};
+        --err-line: ${lightTokens.line};
+        --err-focus: ${lightTokens.focus};
+      }
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        color-scheme: dark;
+        --err-ground: ${darkTokens.ground};
+        --err-ink: ${darkTokens.ink};
+        --err-muted: ${darkTokens.muted};
+        --err-line: ${darkTokens.line};
+        --err-focus: ${darkTokens.focus};
+      }
+    }
+    html, body { height: 100%; margin: 0; }
+    body {
+      display: grid;
+      place-items: center;
+      padding: 24px;
+      background: var(--err-ground);
+      color: var(--err-ink);
+      font-family: "Inter", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+      line-height: 1.5;
+    }
+    main { max-width: 420px; }
+    h1 { margin: 0 0 8px; font-size: 17px; font-weight: 600; letter-spacing: -0.015em; }
+    p { margin: 0; color: var(--err-muted); font-size: 14px; }
+    :focus-visible { outline: 2px solid var(--err-focus); outline-offset: 2px; }
+    html[lang="zh-CN"] body { line-height: 1.6; }
+    html[lang="zh-CN"] h1 { letter-spacing: 0; }
+  </style>
+  </head>
+  <body>
+  <main role="alert">
+    <h1>${title}</h1>
+    <p>${message}</p>
+  </main>
+  </body>
+  </html>`;
+}
+
+/** @param {string} hostname */
+function isLoopbackHostname(hostname) {
+  if (hostname === "localhost" || hostname === "127.0.0.1" || hostname === "[::1]") {
+    return true;
+  }
+  return (
+    hostname.endsWith(".localhost") &&
+    hostname.length > ".localhost".length &&
+    !hostname.startsWith(".") &&
+    !hostname.includes("..")
+  );
+}
+
+/**
+ * @param {URL} url
+ * @param {string} raw
+ */
+function isAllowedMailto(url, raw) {
+  if (/%0a|%0d|%00/i.test(raw)) return false;
+  if (url.hostname !== "" || url.port !== "") return false;
+  const pathname = url.pathname;
+  if (pathname.startsWith("/") || pathname.startsWith("\\")) return false;
+  if (pathname === "") return url.search.length > 1;
+  let decodedPath;
+  try {
+    decodedPath = decodeURIComponent(pathname);
+  } catch {
+    return false;
+  }
+  const recipients = decodedPath.split(",");
+  for (const recipient of recipients) {
+    if (
+      recipient === "" ||
+      recipient.startsWith("-") ||
+      recipient.startsWith("/") ||
+      recipient.startsWith("\\") ||
+      /\s/.test(recipient) ||
+      EXTERNAL_LINK_CONTROL_CHARACTERS.test(recipient)
+    ) {
+      return false;
+    }
+  }
+  if (url.search.length > 1) return true;
+  return recipients.every((recipient) => recipient.includes("@"));
+}
+
+/**
+ * Whether a window-open request is an external link the shell may hand to
+ * the operating system: HTTPS, a loopback HTTP address, or a safe mailto.
+ * @param {unknown} value
+ */
+function isAllowedExternalLink(value) {
+  if (
+    typeof value !== "string" ||
+    value.length === 0 ||
+    value.length > MAX_EXTERNAL_LINK_LENGTH ||
+    EXTERNAL_LINK_CONTROL_CHARACTERS.test(value)
+  ) {
+    return false;
+  }
+  let url;
+  try {
+    url = new URL(value);
+  } catch {
+    return false;
+  }
+  if (url.protocol === "mailto:") {
+    if (url.username !== "" || url.password !== "") return false;
+    return isAllowedMailto(url, value);
+  }
+  if (url.username !== "" || url.password !== "") return false;
+  if (url.protocol === "https:") return url.hostname !== "";
+  if (url.protocol === "http:") return isLoopbackHostname(url.hostname);
+  return false;
+}
+
+/**
+ * Whether `value` points back into this view's own Space or deployment root
+ * origin (including a Local Space's loopback-to-canonical redirect).
+ * @param {string | null} spaceOrigin
+ * @param {string | null} rootOrigin
+ * @param {string} value
+ * @param {{ canonicalLocalRedirect: typeof defaultSelection.canonicalLocalRedirect }} [selection]
+ */
+function isInternalViewLink(spaceOrigin, rootOrigin, value, selection = defaultSelection) {
+  let target;
+  try {
+    target = new URL(value);
+  } catch {
+    return false;
+  }
+  if (target.origin === "" || target.origin === "null") return false;
+  if (spaceOrigin !== null) {
+    if (
+      target.origin === spaceOrigin ||
+      selection.canonicalLocalRedirect(spaceOrigin, target.href) ||
+      selection.canonicalLocalRedirect(target.origin, spaceOrigin)
+    ) {
+      return true;
+    }
+  }
+  return rootOrigin !== null && target.origin === rootOrigin;
+}
+
+/**
+ * Clamps the floating Spaces picker panel inside a window of `(width, height)`.
+ * @param {number} width
+ * @param {number} height
+ * @param {{
+ *   anchor?: { x: number, y: number, height?: number } | null,
+ *   pickerWidth?: number,
+ *   pickerHeight?: number,
+ *   margin?: number,
+ *   gap?: number,
+ * }} [options]
+ */
+function pickerBounds(
+  width,
+  height,
+  {
+    anchor = null,
+    pickerWidth = DEFAULT_PICKER_WIDTH,
+    pickerHeight = DEFAULT_PICKER_HEIGHT,
+    margin = DEFAULT_PICKER_MARGIN,
+    gap = DEFAULT_PICKER_GAP,
+  } = {},
+) {
+  const panelWidth = Math.min(pickerWidth, Math.max(240, width - margin * 2));
+  const panelX = anchor ? anchor.x - 4 : Math.round((width - panelWidth) / 2);
+  const panelY = anchor ? anchor.y + (anchor.height ?? 0) + gap : 56;
+  const x = Math.max(margin, Math.min(panelX, Math.max(margin, width - panelWidth - margin)));
+  const y = Math.max(margin, Math.min(panelY, Math.max(margin, height - 220)));
+  const maxHeight = Math.min(pickerHeight, Math.max(180, height - y - margin));
+  return { x, y, width: panelWidth, height: maxHeight };
+}
+
+/**
+ * Builds the trusted Spaces picker URL with clamped bounds and allowlisted locale.
+ * @param {{ x: number, y: number, width: number, height: number } | null | undefined} bounds
+ * @param {unknown} locale
+ * @param {string} [baseUrl]
+ */
+function pickerPageUrl(bounds, locale, baseUrl = DEFAULT_SPACES_URL) {
+  const url = new URL(baseUrl);
+  if (bounds) {
+    url.searchParams.set("x", String(bounds.x));
+    url.searchParams.set("y", String(bounds.y));
+    url.searchParams.set("w", String(bounds.width));
+    url.searchParams.set("h", String(bounds.height));
+  }
+  const safeLocale = validLocale(locale);
+  if (safeLocale !== null) {
+    url.searchParams.set("locale", safeLocale);
+  }
+  return url.toString();
+}
+
+/**
+ * Builds the trusted launcher URL, optionally targeting Remote Access settings.
+ * @param {boolean} [remoteAccess]
+ * @param {string | null} [returnKey]
+ * @param {{ baseUrl?: string, locale?: unknown, fallbackLocale?: unknown }} [options]
+ */
+function launcherPageUrl(
+  remoteAccess = false,
+  returnKey = null,
+  { baseUrl = DEFAULT_LAUNCHER_URL, locale = null, fallbackLocale = null } = {},
+) {
+  const url = new URL(baseUrl);
+  if (remoteAccess) url.searchParams.set("remote-access", "1");
+  if (remoteAccess && returnKey) url.searchParams.set("return", returnKey);
+  const savedLocale = validLocale(locale) ?? validLocale(fallbackLocale);
+  if (savedLocale !== null) url.searchParams.set("locale", savedLocale);
+  return url.toString();
+}
+
+/**
+ * The URL a Space view's first load uses, carrying at most one startup
+ * fragment.
+ *
+ * A fresh Local Space opens `/setup` with a one-time bootstrap token in its
+ * own fragment; replacing that fragment with `#connect-phone` would lose the
+ * token, so setup comes first. The fragment otherwise rides the first
+ * navigation, where the client reads it at mount, rather than a second
+ * same-document navigation Chromium may not treat as a load.
+ * @param {string} url
+ * @param {unknown} fragment
+ */
+function initialLoadUrl(url, fragment) {
+  if (typeof fragment !== "string" || fragment === "") return url;
+  let target;
+  try {
+    target = new URL(String(url));
+  } catch {
+    return url;
+  }
+  if (target.pathname === "/setup" || target.hash !== "") return url;
+  target.hash = fragment;
+  return target.href;
+}
+
+/**
  * @param {import("./shell-context").ShellDeps} deps
  */
 function createWindows({ ctx, electron, lib }) {
@@ -236,11 +556,6 @@ function createWindows({ ctx, electron, lib }) {
   const { URL, hidesOnClose, logs, parseSpaceTitle, path, process, selection } = lib;
 
   const ERROR_PAGE_URL = "data:text/html;charset=utf-8,";
-  const LIGHT_WINDOW_GROUND = "#ffffff";
-  const DARK_WINDOW_GROUND = "#0d0d0d";
-  const MAX_EXTERNAL_LINK_LENGTH = 4096;
-  // biome-ignore lint/suspicious/noControlCharactersInRegex: ASCII control characters are the boundary this link rule rejects.
-  const EXTERNAL_LINK_CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/;
   /** @type {WeakMap<object, string>} */
   const viewPageKinds = new WeakMap();
   // Tests may inject a clipboard through the Electron subset; the real shell
@@ -249,66 +564,6 @@ function createWindows({ ctx, electron, lib }) {
   const injectedClipboard = /** @type {any} */ (electron).clipboard ?? null;
   /** @type {import("electron").Clipboard | null} */
   let loadedClipboard = null;
-
-  /**
-   * @param {unknown} value
-   */
-  function escapeHtml(value) {
-    return String(value)
-      .replaceAll("&", "&amp;")
-      .replaceAll("<", "&lt;")
-      .replaceAll(">", "&gt;")
-      .replaceAll('"', "&quot;")
-      .replaceAll("'", "&#39;");
-  }
-
-  // A failed load must leave a readable surface rather than a blank window. The
-  // page carries only calm, localized copy and no URL or protocol diagnostic.
-  /**
-   * @param {any} copy
-   * @param {boolean} dark
-   */
-  function loadErrorPage(copy, dark) {
-    const lang = ctx.effectiveLocale() === "zh-CN" ? "zh-CN" : "en-US";
-    const title = escapeHtml(copy.loadFailedTitle);
-    const message = escapeHtml(copy.loadFailedMessage);
-    // Match BrowserWindow's dark/light surface (`#0d0d0d` / `#ffffff`) and the
-    // ink roles in tokens.css so there is no seam between window and error page.
-    const ground = dark ? DARK_WINDOW_GROUND : LIGHT_WINDOW_GROUND;
-    const ink = dark ? "#f5f5f5" : "#0a0a0a";
-    const muted = dark ? "#a3a3a3" : "#525252";
-    return `<!doctype html>
-<html lang="${lang}">
-<head>
-<meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${title}</title>
-  <style>
-    :root { color-scheme: ${dark ? "dark" : "light"}; --err-ground: ${ground}; --err-ink: ${ink}; --err-muted: ${muted}; }
-    html, body { height: 100%; margin: 0; }
-    body {
-      display: grid;
-      place-items: center;
-      padding: 24px;
-      background: var(--err-ground);
-      color: var(--err-ink);
-      font-family: "Inter", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
-      line-height: 1.5;
-    }
-    main { max-width: 420px; }
-    h1 { margin: 0 0 8px; font-size: 17px; font-weight: 600; }
-    p { margin: 0; color: var(--err-muted); font-size: 14px; }
-  </style>
-  </head>
-  <body>
-  <main role="alert">
-    <h1>${title}</h1>
-    <p>${message}</p>
-  </main>
-  </body>
-  </html>`;
-  }
 
   /** @param {unknown} error */
   function errorText(error) {
@@ -337,7 +592,11 @@ function createWindows({ ctx, electron, lib }) {
     // The fallback page itself must never trigger another fallback.
     if (String(failedUrl).startsWith("data:")) return;
     const copy = desktopMessages(ctx.effectiveLocale(), ctx.appIdentity?.productName);
-    const html = loadErrorPage(copy, nativeTheme?.shouldUseDarkColors === true);
+    const html = loadErrorPage(
+      copy,
+      nativeTheme?.shouldUseDarkColors === true,
+      ctx.effectiveLocale(),
+    );
     try {
       void Promise.resolve(contents.loadURL(`${ERROR_PAGE_URL}${encodeURIComponent(html)}`)).catch(
         () => {},
@@ -1344,82 +1603,6 @@ function createWindows({ ctx, electron, lib }) {
     ctx.refreshPicker();
   }
 
-  /** @param {string} hostname */
-  function isLoopbackHostname(hostname) {
-    if (hostname === "localhost" || hostname === "127.0.0.1" || hostname === "[::1]") {
-      return true;
-    }
-    return (
-      hostname.endsWith(".localhost") &&
-      hostname.length > ".localhost".length &&
-      !hostname.startsWith(".") &&
-      !hostname.includes("..")
-    );
-  }
-
-  /**
-   * @param {URL} url
-   * @param {string} raw
-   */
-  function isAllowedMailto(url, raw) {
-    if (/%0a|%0d|%00/i.test(raw)) return false;
-    if (url.hostname !== "" || url.port !== "") return false;
-    const path = url.pathname;
-    if (path.startsWith("/") || path.startsWith("\\")) return false;
-    if (path === "") return url.search.length > 1;
-    let decodedPath;
-    try {
-      decodedPath = decodeURIComponent(path);
-    } catch {
-      return false;
-    }
-    const recipients = decodedPath.split(",");
-    for (const recipient of recipients) {
-      if (
-        recipient === "" ||
-        recipient.startsWith("-") ||
-        recipient.startsWith("/") ||
-        recipient.startsWith("\\") ||
-        /\s/.test(recipient) ||
-        EXTERNAL_LINK_CONTROL_CHARACTERS.test(recipient)
-      ) {
-        return false;
-      }
-    }
-    if (url.search.length > 1) return true;
-    return recipients.every((recipient) => recipient.includes("@"));
-  }
-
-  /**
-   * Whether a window-open request is an external link the shell may hand to
-   * the operating system: HTTPS, a loopback HTTP address, or a safe mailto.
-   * @param {unknown} value
-   */
-  function isAllowedExternalLink(value) {
-    if (
-      typeof value !== "string" ||
-      value.length === 0 ||
-      value.length > MAX_EXTERNAL_LINK_LENGTH ||
-      EXTERNAL_LINK_CONTROL_CHARACTERS.test(value)
-    ) {
-      return false;
-    }
-    let url;
-    try {
-      url = new URL(value);
-    } catch {
-      return false;
-    }
-    if (url.protocol === "mailto:") {
-      if (url.username !== "" || url.password !== "") return false;
-      return isAllowedMailto(url, value);
-    }
-    if (url.username !== "" || url.password !== "") return false;
-    if (url.protocol === "https:") return url.hostname !== "";
-    if (url.protocol === "http:") return isLoopbackHostname(url.hostname);
-    return false;
-  }
-
   /**
    * Hands an allowed external link to the system browser and logs a failure
    * through the shell log. The allowlist is checked here too so every caller
@@ -1501,33 +1684,6 @@ function createWindows({ ctx, electron, lib }) {
   }
 
   /**
-   * Whether `value` points back into this view's own Space or deployment root
-   * origin (including a Local Space's loopback-to-canonical redirect).
-   * @param {string | null} spaceOrigin
-   * @param {string | null} rootOrigin
-   * @param {string} value
-   */
-  function isInternalViewLink(spaceOrigin, rootOrigin, value) {
-    let target;
-    try {
-      target = new URL(value);
-    } catch {
-      return false;
-    }
-    if (target.origin === "" || target.origin === "null") return false;
-    if (spaceOrigin !== null) {
-      if (
-        target.origin === spaceOrigin ||
-        selection.canonicalLocalRedirect(spaceOrigin, target.href) ||
-        selection.canonicalLocalRedirect(target.origin, spaceOrigin)
-      ) {
-        return true;
-      }
-    }
-    return rootOrigin !== null && target.origin === rootOrigin;
-  }
-
-  /**
    * Builds and pops the native context menu for one view's webContents. An
    * empty template means this click has no shell action and no menu appears.
    * The clipboard and image actions act on this view's contents; opening a
@@ -1549,7 +1705,7 @@ function createWindows({ ctx, electron, lib }) {
         copy: desktopMessages(ctx.effectiveLocale(), ctx.appIdentity?.productName),
         platform: process.platform,
         isAllowedExternalLink,
-        isInternalLink: (url) => isInternalViewLink(spaceOrigin, rootOrigin, url),
+        isInternalLink: (url) => isInternalViewLink(spaceOrigin, rootOrigin, url, selection),
         copyImageAt: (x, y) => {
           if (!contents.isDestroyed?.()) contents.copyImageAt?.(x, y);
         },
@@ -1617,45 +1773,14 @@ function createWindows({ ctx, electron, lib }) {
    * @param {number} width
    * @param {number} height
    */
-  function pickerBounds(width, height) {
-    const anchor = ctx.pickerAnchor;
-    const margin = ctx.PICKER_MARGIN;
-    const panelWidth = Math.min(ctx.PICKER_WIDTH, Math.max(240, width - margin * 2));
-    const panelX = anchor ? anchor.x - 4 : Math.round((width - panelWidth) / 2);
-    const panelY = anchor ? anchor.y + (anchor.height ?? 0) + ctx.PICKER_GAP : 56;
-    const x = Math.max(margin, Math.min(panelX, Math.max(margin, width - panelWidth - margin)));
-    const y = Math.max(margin, Math.min(panelY, Math.max(margin, height - 220)));
-    const maxHeight = Math.min(ctx.PICKER_HEIGHT, Math.max(180, height - y - margin));
-    return { x, y, width: panelWidth, height: maxHeight };
-  }
-
-  /**
-   * @param {{ x: number, y: number, width: number, height: number } | null | undefined} bounds
-   * @param {unknown} locale
-   */
-  function pickerPageUrl(bounds, locale) {
-    const url = new URL(ctx.SPACES_URL);
-    if (bounds) {
-      url.searchParams.set("x", String(bounds.x));
-      url.searchParams.set("y", String(bounds.y));
-      url.searchParams.set("w", String(bounds.width));
-      url.searchParams.set("h", String(bounds.height));
-    }
-    const safeLocale = validLocale(locale);
-    if (safeLocale !== null) {
-      url.searchParams.set("locale", safeLocale);
-    }
-    return url.toString();
-  }
-
-  /** @param {boolean} [remoteAccess] @param {string | null} [returnKey] */
-  function launcherPageUrl(remoteAccess = false, returnKey = null) {
-    const url = new URL(ctx.LAUNCHER_URL);
-    if (remoteAccess) url.searchParams.set("remote-access", "1");
-    if (remoteAccess && returnKey) url.searchParams.set("return", returnKey);
-    const savedLocale = validLocale(ctx.model?.locale) ?? validLocale(ctx.pickerLocale);
-    if (savedLocale !== null) url.searchParams.set("locale", savedLocale);
-    return url.toString();
+  function shellPickerBounds(width, height) {
+    return pickerBounds(width, height, {
+      anchor: ctx.pickerAnchor,
+      pickerWidth: ctx.PICKER_WIDTH,
+      pickerHeight: ctx.PICKER_HEIGHT,
+      margin: ctx.PICKER_MARGIN,
+      gap: ctx.PICKER_GAP,
+    });
   }
 
   /**
@@ -1728,7 +1853,13 @@ function createWindows({ ctx, electron, lib }) {
     clearLoadError();
     ctx.log("loading the Space chooser");
     ctx.attach(launcher);
-    void launcher.webContents.loadURL(launcherPageUrl(false));
+    void launcher.webContents.loadURL(
+      launcherPageUrl(false, null, {
+        baseUrl: ctx.LAUNCHER_URL,
+        locale: ctx.model?.locale,
+        fallbackLocale: ctx.pickerLocale,
+      }),
+    );
     ctx.mainWindow.setTitle(ctx.appIdentity?.productName ?? "Neha");
     ctx.installMenu();
     ctx.maybeCapture();
@@ -1760,7 +1891,13 @@ function createWindows({ ctx, electron, lib }) {
     clearLoadError();
     ctx.log("loading the Space chooser at Remote Access settings");
     ctx.attach(launcher);
-    void launcher.webContents.loadURL(launcherPageUrl(true, returnKey));
+    void launcher.webContents.loadURL(
+      launcherPageUrl(true, returnKey, {
+        baseUrl: ctx.LAUNCHER_URL,
+        locale: ctx.model?.locale,
+        fallbackLocale: ctx.pickerLocale,
+      }),
+    );
     ctx.mainWindow.setTitle(ctx.appIdentity?.productName ?? "Neha");
     ctx.installMenu();
     ctx.maybeCapture();
@@ -2007,31 +2144,6 @@ function createWindows({ ctx, electron, lib }) {
     } catch (error) {
       ctx.logLoadError("could not show that Space page", key, error);
     }
-  }
-
-  /**
-   * The URL a Space view's first load uses, carrying at most one startup
-   * fragment.
-   *
-   * A fresh Local Space opens `/setup` with a one-time bootstrap token in its
-   * own fragment; replacing that fragment with `#connect-phone` would lose the
-   * token, so setup comes first. The fragment otherwise rides the first
-   * navigation, where the client reads it at mount, rather than a second
-   * same-document navigation Chromium may not treat as a load.
-   * @param {string} url
-   * @param {unknown} fragment
-   */
-  function initialLoadUrl(url, fragment) {
-    if (typeof fragment !== "string" || fragment === "") return url;
-    let target;
-    try {
-      target = new URL(String(url));
-    } catch {
-      return url;
-    }
-    if (target.pathname === "/setup" || target.hash !== "") return url;
-    target.hash = fragment;
-    return target.href;
   }
 
   /** Shows the Space `key` names, loading it when no live view holds it.
@@ -2514,7 +2626,7 @@ function createWindows({ ctx, electron, lib }) {
     const base = ctx.activeView() ?? ctx.launcherView;
     if (base) ctx.attach(base);
     else ctx.mainWindow.contentView.addChildView(picker);
-    await picker.webContents.loadURL(pickerPageUrl(bounds, effectivePickerLocale));
+    await picker.webContents.loadURL(pickerPageUrl(bounds, effectivePickerLocale, ctx.SPACES_URL));
     if (!ctx.pickerOpen || !ctx.liveView(picker)) return;
     ctx.layout();
     picker.webContents.focus();
@@ -2559,7 +2671,7 @@ function createWindows({ ctx, electron, lib }) {
     openPicker,
     openRoot,
     openRootHandoff,
-    pickerBounds,
+    pickerBounds: shellPickerBounds,
     pushAttention,
     refreshPicker,
     refreshSpaceLists,
@@ -2580,11 +2692,24 @@ function createWindows({ ctx, electron, lib }) {
 }
 
 module.exports = Object.assign(createWindows, {
+  DARK_WINDOW_GROUND,
+  ERROR_PAGE_PALETTE,
+  LIGHT_WINDOW_GROUND,
   WINDOW_HIDDEN_EVENT,
   audioOnlyMediaTypes,
   clipboardWriteAllowed,
+  escapeHtml,
+  initialLoadUrl,
+  isAllowedExternalLink,
+  isAllowedMailto,
+  isInternalViewLink,
+  isLoopbackHostname,
+  launcherPageUrl,
+  loadErrorPage,
   mediaCheckAllowed,
   mediaRequestAllowed,
   permissionOrigin,
   permissionRequesterOrigin,
+  pickerBounds,
+  pickerPageUrl,
 });

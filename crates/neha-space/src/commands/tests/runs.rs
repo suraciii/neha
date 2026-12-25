@@ -7186,6 +7186,7 @@ mod read_details {
                 created_at: 0,
                 last_seen: 0,
                 credential_source: None,
+                channel_kind: None,
             };
             super::super::super::execute(
                 &self.space.context(),
@@ -10637,6 +10638,7 @@ async fn non_owner_acting_user_cannot_accept_take_control_but_can_decline_not_no
         created_at: 0,
         last_seen: 0,
         credential_source: None,
+        channel_kind: None,
     };
 
     // Non-owner Acting User cannot accept Take control (cannot view/claim/release the Screen).
@@ -10858,6 +10860,139 @@ async fn web_search_unavailable_note_survives_flush_and_mid_run_compaction_refre
     let channel_refreshed = channel_recorder.refresh_instruction().await;
     assert!(channel_refreshed.contains("Messaging channel reply:"));
     assert!(!channel_refreshed.contains("Presentation:"));
+}
+
+#[tokio::test]
+async fn memory_cutoff_keeps_system_prompt_frozen_until_compaction_commits() {
+    use neha_loop::Recorder as _;
+
+    let (space, owner, bot, chat, run) = vault_recorder_space().await;
+    let model = crate::commands::bot_ports::BareModelClient(
+        neha_model_client::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
+    );
+    let msg_id = Id::new();
+    space
+        .record(
+            Id::new(),
+            "memory-cutoff-msg",
+            vec![EventDraft::new(
+                EventKind::MessageAdded,
+                Author::User(owner),
+                json!({
+                    "message": msg_id,
+                    "chat": chat,
+                    "text": "initial turn",
+                }),
+            )],
+            json!({}),
+        )
+        .await;
+    let trigger_msg_seq = space
+        .plane
+        .store
+        .reader()
+        .message_by_id(msg_id)
+        .await
+        .unwrap()
+        .expect("committed initial message")
+        .seq;
+
+    let mut recorder = vault_recorder(&space, &model, (owner, bot, chat, run), Vec::new());
+    recorder.log.parts.capabilities.memory_cutoff_seq = Some(trigger_msg_seq);
+
+    let baseline = recorder.start_instruction().await;
+    assert!(!baseline.contains("Staging DB lives on port 5433"));
+
+    // Write a new memory after `trigger_msg_seq`.
+    let call = neha_loop::RecordedCall {
+        call: "call-1".to_owned(),
+        tool: neha_loop::tools::REMEMBER.to_owned(),
+        server: None,
+        tool_name: None,
+        arguments: json!({
+            "kind": "note",
+            "text": "Staging DB lives on port 5433",
+        }),
+        refused: None,
+    };
+    let output = recorder
+        .memory(
+            1,
+            &call,
+            &neha_loop::tools::MemoryCall::Remember {
+                kind: neha::memory::MemoryKind::Note,
+                scope: None,
+                text: "Staging DB lives on port 5433".to_owned(),
+                replaces: Vec::new(),
+            },
+        )
+        .await
+        .expect("remember succeeds");
+    assert!(output.text.contains("\"memory\""), "{}", output.text);
+
+    // A fresh RunRecorder sharing the same `memory_cutoff_seq` keeps the exact
+    // same system prompt (window memory rides Chat history instead of mutating
+    // the cached system prefix).
+    let mut next_run_recorder = vault_recorder(&space, &model, (owner, bot, chat, run), Vec::new());
+    next_run_recorder.log.parts.capabilities.memory_cutoff_seq = Some(trigger_msg_seq);
+    assert_eq!(
+        next_run_recorder.start_instruction().await,
+        baseline,
+        "window memory must not invalidate the cached system prompt"
+    );
+    let flushed = next_run_recorder
+        .log
+        .flushed_conversation(&[neha_loop::model::Message::user("next")], "")
+        .await;
+    assert_eq!(flushed[0].content.as_deref(), Some(baseline.as_str()));
+
+    // A steered continuation (`Finished::SteersPending`) rebuilds history via
+    // `prepare_recovery_snapshot_with_memory_cutoff` while keeping the frozen
+    // system prompt: the window memory must appear on the rebuilt history so it
+    // is never silently lost across a steer.
+    let current_run = space.plane.state.read().unwrap().runs[&run].clone();
+    let steered_plan = neha_bot::run::prepare_recovery_snapshot_with_memory_cutoff(
+        space.plane.store.as_ref(),
+        &space.plane.state,
+        &current_run,
+        &next_run_recorder.mcp,
+        &std::collections::HashMap::new(),
+        Some(trigger_msg_seq),
+    )
+    .await
+    .expect("steered recovery snapshot succeeds");
+    match steered_plan {
+        neha_bot::run::RecoveryPlan::Continue(plan) => {
+            assert!(
+                plan.history.iter().any(|message| {
+                    message
+                        .content
+                        .as_deref()
+                        .is_some_and(|text| text.contains("Staging DB lives on port 5433"))
+                }),
+                "steered continuation must retain window-delta memories in history: {:?}",
+                plan.history
+            );
+        }
+        _ => panic!("expected Continue plan for active Run"),
+    }
+
+    // Committing a compaction returns the committed event seq; advancing the
+    // cutoff to that seq promotes the window memory into the rebuilt system
+    // prompt.
+    let compaction_seq = next_run_recorder
+        .log
+        .record_compaction(None, trigger_msg_seq, "Earlier summary.".to_owned())
+        .await
+        .expect("record_compaction succeeds")
+        .expect("ChatCompacted returns its committed seq");
+    assert!(compaction_seq > trigger_msg_seq);
+    next_run_recorder.log.parts.capabilities.memory_cutoff_seq = Some(compaction_seq);
+    let refreshed = next_run_recorder.refresh_instruction().await;
+    assert!(
+        refreshed.contains("Staging DB lives on port 5433"),
+        "compaction promotes window memory into the rebuilt system prompt: {refreshed}"
+    );
 }
 
 #[tokio::test]

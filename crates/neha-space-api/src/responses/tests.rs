@@ -258,6 +258,10 @@ fn every_command_variant_has_a_declared_result() {
                     .expect("the map answers computer_mcp_config_set");
                 "computer_mcp_config_set"
             }
+            CommandCall::ComputerMcpTest { .. } => {
+                result_type("computer_mcp_test").expect("the map answers computer_mcp_test");
+                "computer_mcp_test"
+            }
             CommandCall::ComputerRename { .. } => {
                 result_type("computer_rename").expect("the map answers computer_rename");
                 "computer_rename"
@@ -681,6 +685,10 @@ fn every_command_variant_has_a_declared_result() {
             CommandCall::McpAdd(..) => {
                 result_type("mcp_add").expect("the map answers mcp_add");
                 "mcp_add"
+            }
+            CommandCall::McpPreviewUrl(..) => {
+                result_type("mcp_preview_url").expect("the map answers mcp_preview_url");
+                "mcp_preview_url"
             }
             CommandCall::McpList => {
                 result_type("mcp_list").expect("the map answers mcp_list");

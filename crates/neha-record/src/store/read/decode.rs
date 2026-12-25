@@ -299,6 +299,7 @@ impl MessageRow {
             compacted_summary: self.compacted_summary,
             run_summary: None,
             automation: optional_json(self.automation_json)?,
+            source_channel: optional_json(self.source_channel)?,
 
             app_context: Vec::new(),
         })

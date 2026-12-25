@@ -248,6 +248,73 @@ describe("PluginConnection credential scope", () => {
     await waitFor(() => expect(onSignIn).toHaveBeenCalledWith("s1", "space"));
   });
 
+  it("explains Space vs personal credential scope and Member personal connection in plain language", () => {
+    const authNeeded: McpServer = {
+      ...disconnected,
+      reason: "auth_required",
+    };
+    const adminView = renderConnection({
+      servers: [authNeeded],
+      isAdmin: true,
+      members: 3,
+      scope: "space",
+      onOAuthInfo: vi.fn(async () => ({ ...oauthInfo(), sign_in_ready: true, reason: undefined })),
+    });
+    expect(adminView.view.container.textContent).toContain(
+      "Shared across everyone in this Space using one Space credential.",
+    );
+    cleanup();
+
+    const memberView = renderConnection({
+      servers: [authNeeded],
+      isAdmin: false,
+      members: 3,
+      scope: "user",
+      onOAuthInfo: vi.fn(async () => ({ ...oauthInfo(), sign_in_ready: true, reason: undefined })),
+    });
+    expect(memberView.view.container.textContent).toContain(
+      "Connect your own account to use this plugin's tools.",
+    );
+  });
+
+  it("prioritizes Use access token silently for both Admin and Member when discovery requires a preconfigured OAuth client", async () => {
+    const authNeeded: McpServer = {
+      ...disconnected,
+      reason: "auth_required",
+    };
+    const memberOAuth = vi.fn(async () => oauthInfo());
+    const memberView = renderConnection({
+      servers: [authNeeded],
+      isAdmin: false,
+      members: 2,
+      onOAuthInfo: memberOAuth,
+    });
+    await waitFor(() => expect(memberOAuth).toHaveBeenCalledWith("s1", false, true));
+    await waitFor(() =>
+      expect(memberView.view.container.querySelector("[data-token-preferred]")).toBeTruthy(),
+    );
+    expect(memberView.view.container.textContent).toContain("ask a Space Admin to configure OAuth");
+    expect(memberView.view.container.querySelector('[data-oauth-toggle="s1"]')).toBeNull();
+    cleanup();
+
+    const { view, onOAuthInfo } = renderConnection({
+      servers: [authNeeded],
+      isAdmin: true,
+      members: 2,
+    });
+    await waitFor(() => expect(onOAuthInfo).toHaveBeenCalledWith("s1", false, true));
+    await waitFor(() =>
+      expect(view.container.querySelector("[data-token-preferred]")).toBeTruthy(),
+    );
+    const tokenBtn = button(view, t("plugins.connection.useToken"));
+    expect(tokenBtn.className).toContain("btn--primary");
+    expect(view.container.textContent).toContain(
+      "Browser sign-in requires a preconfigured OAuth app on this server.",
+    );
+    // OAuth client settings stay folded until explicitly opened.
+    expect(view.container.querySelector('[data-oauth-settings="s1"]')).toBeNull();
+  });
+
   it("shows a historical stdio server's refusal and offers no token or sign-in", () => {
     const refusal =
       "this Space no longer supports stdio MCP servers: connect a cloud service instead";

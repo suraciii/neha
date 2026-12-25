@@ -418,6 +418,15 @@ describe("who may use a Bot", () => {
     expect(model.textContent).toContain("Follow default · runs at");
     expect(view.baseElement.querySelector("[data-bot-share]")).toBeNull();
 
+    // The reader can still toggle their own per-Bot notifications without
+    // writing to the Bot itself.
+    const notifySwitch = element<HTMLInputElement>(view, 'input[name="bot_notifications"]');
+    expect(notifySwitch.disabled).toBe(false);
+    expect(notifySwitch.checked).toBe(true);
+    flush(() => fireEvent.click(notifySwitch));
+    await waitFor(() => expect(space.asked).toContain("notification_mute"));
+    expect(notifySwitch.checked).toBe(false);
+
     // The access the owner chose is on the page that explains who may use the
     // Bot, read-only here.
     await openBotTab(view, "share");

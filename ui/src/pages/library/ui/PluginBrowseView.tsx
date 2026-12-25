@@ -169,25 +169,15 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
         data-directory-name={entry.name}
         data-directory-verification={verification}
       >
-        <Show
-          when={props.isAdmin}
-          fallback={
-            <div class="browse__open browse__open--static">
-              {glyph}
-              {copy}
-            </div>
-          }
+        <button
+          class="browse__open"
+          type="button"
+          data-directory-open={entry.mcp_url}
+          onClick={() => run(() => props.onDirectoryOpen(entry))}
         >
-          <button
-            class="browse__open"
-            type="button"
-            data-directory-open={entry.mcp_url}
-            onClick={() => run(() => props.onDirectoryOpen(entry))}
-          >
-            {glyph}
-            {copy}
-          </button>
-        </Show>
+          {glyph}
+          {copy}
+        </button>
         <div class="browse__actions">
           <Show when={entry.auth_required}>
             <StatePill
@@ -196,19 +186,17 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
               label={t("plugins.connection.authRequired")}
             />
           </Show>
-          <Show when={props.isAdmin}>
-            <Button
-              variant="soft"
-              size="sm"
-              class="browse__action"
-              data-directory-preview={entry.mcp_url}
-              ariaLabel={`${t("plugins.directory.review")} ${entry.name}`}
-              disabled={props.busy || props.directoryBusy}
-              onClick={() => run(() => props.onDirectoryOpen(entry))}
-            >
-              {t("plugins.directory.review")}
-            </Button>
-          </Show>
+          <Button
+            variant="soft"
+            size="sm"
+            class="browse__action"
+            data-directory-preview={entry.mcp_url}
+            ariaLabel={`${t(props.isAdmin ? "plugins.directory.review" : "plugins.directory.preview")} ${entry.name}`}
+            disabled={props.busy || props.directoryBusy}
+            onClick={() => run(() => props.onDirectoryOpen(entry))}
+          >
+            {t(props.isAdmin ? "plugins.directory.review" : "plugins.directory.preview")}
+          </Button>
         </div>
       </article>
     );
@@ -411,7 +399,13 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
                   <h2>{t("plugins.directory.results")}</h2>
                 </div>
                 <Show when={!props.isAdmin}>
-                  <p class="library__member-note">{t("plugins.directory.memberNote")}</p>
+                  <p class="library__member-note">
+                    {t(
+                      props.data?.allow_custom_mcp_urls === false
+                        ? "plugins.directory.memberNoteAdminOnly"
+                        : "plugins.directory.memberNote",
+                    )}
+                  </p>
                 </Show>
                 <Show
                   when={answer().entries.length > 0}

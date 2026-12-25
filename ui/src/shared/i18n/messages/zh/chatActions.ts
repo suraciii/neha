@@ -20,6 +20,8 @@ const chatActions: Record<ChatActionsKey, string> = {
     "此运行读取了外部或远程内容，现在请求操作你的电脑。仅在信任该请求时允许。",
   // 拖入的文件夹无法作为附件上传：网页拿不到文件夹的路径，引导用桌面端或直接粘贴路径。
   "chatActions.composer.dropFolderHint": "要引用文件夹，请拖入 Neha 桌面端，或直接粘贴其路径。",
+  "chatActions.composer.dropFileHint":
+    "要按本机路径引用文件，请拖入 Neha 桌面端，或直接粘贴其路径。",
 
   // 对话与看板输入框里的语音听写：麦克风、原位录音条与温和的提示共用这一组文案。
   "chatActions.dictation.start": "听写 · 语音输入",

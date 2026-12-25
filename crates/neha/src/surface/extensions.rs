@@ -68,7 +68,8 @@ pub struct VaultSet {
     pub name: String,
     /// The text the User reads for it.
     pub label: String,
-    /// When a Bot should use it.
+    /// When a Bot should use it; optional and defaults to empty.
+    #[serde(default)]
     pub hint: String,
     /// The single value, which the Space seals and never records; absent for a
     /// schema-shaped entry.

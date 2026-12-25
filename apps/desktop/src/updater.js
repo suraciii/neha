@@ -16,7 +16,7 @@ const UPDATE_FILE = "desktop-update.json";
 /** @typedef {{ status: string, currentVersion: string, availableVersion: string | null, progress: number, dismissedVersion: string | null, receiveBeta: boolean, manual: boolean, error: unknown, releaseUrl: string, supported: boolean, reason: string | null }} UpdaterState */
 /** @typedef {{ manual: boolean, superseded: boolean, keepReady: boolean, candidate: any, downloadedFile: string | null, previousStatus: string, previousAvailableVersion: string | null, previousProgress: number, previousReleaseUrl: string, promise: Promise<any> }} CheckTask */
 /** @typedef {{ failure: Promise<unknown>, fail: (error: unknown) => void, installStarted: boolean, watchdogTimer: any, exitController: AbortController | null, promise: Promise<any> }} InstallTask */
-/** @typedef {{ fs?: any, path?: any, electron?: any, app?: any, env?: NodeJS.ProcessEnv, userDataDir?: () => string, spaceHome?: () => string, quiesce?: () => Promise<any>, cleanup?: () => Promise<any>, getQuitState?: () => any, setQuitState?: (next: any) => void, onInstallAborted?: (error: unknown) => void, waitForInstallExit?: (signal: AbortSignal) => Promise<any>, localState?: () => any, log?: (message: string, detail?: unknown) => void, openExternal?: (url: string) => Promise<any>, timers?: any, backupRenameAttempts?: number, sleep?: (ms: number) => Promise<any>, support?: any, currentVersion?: string, autoUpdater?: any, electronAutoUpdater?: any, logger?: any, [key: string]: any }} UpdaterOptions */
+/** @typedef {{ fs?: any, path?: any, electron?: any, loadElectron?: () => any, app?: any, env?: NodeJS.ProcessEnv, userDataDir?: () => string, spaceHome?: () => string, quiesce?: () => Promise<any>, cleanup?: () => Promise<any>, getQuitState?: () => any, setQuitState?: (next: any) => void, onInstallAborted?: (error: unknown) => void, waitForInstallExit?: (signal: AbortSignal) => Promise<any>, localState?: () => any, log?: (message: string, detail?: unknown) => void, openExternal?: (url: string) => Promise<any>, timers?: any, backupRenameAttempts?: number, sleep?: (ms: number) => Promise<any>, support?: any, currentVersion?: string, autoUpdater?: any, electronAutoUpdater?: any, logger?: any, [key: string]: any }} UpdaterOptions */
 
 const STATUS = Object.freeze({
   IDLE: "idle",
@@ -1628,7 +1628,8 @@ function createDesktopUpdater(options = {}) {
   // require downloads the runtime), so resolve it only when a caller actually
   // needs something the injected options did not supply.
   let electron = options.electron ?? null;
-  const electronApi = () => (electron ??= require("electron"));
+  const loadElectron = options.loadElectron ?? (() => require("electron"));
+  const electronApi = () => (electron ??= loadElectron());
   const app = options.app ?? electronApi().app;
   const env = options.env ?? process.env;
   const support = options.support ?? buildSupport(app, env, options.identity ?? null);

@@ -16,6 +16,16 @@ const COLUMNS: &str = "computer_id, session_id, bot_id, chat_id, thread_id, \
     consecutive_auto_wakes, status, exit_code, created_at, updated_at, \
     exited_at, expires_at, agent_tool, agent_session_id, conversation_snapshot";
 
+/// Same column layout as [`COLUMNS`] without fetching potentially large
+/// `conversation_snapshot` JSON blobs on cascade/cleanup paths that never
+/// inspect conversation history.
+const COLUMNS_WITHOUT_SNAPSHOT: &str = "computer_id, session_id, bot_id, chat_id, thread_id, \
+    origin_message_id, acting_user_id, owner_key, label, command_summary, cwd, \
+    pty, notify_on_exit, watch_id, watch_idle_secs, watch_max_secs, \
+    consecutive_auto_wakes, status, exit_code, created_at, updated_at, \
+    exited_at, expires_at, agent_tool, agent_session_id, \
+    CAST(NULL AS TEXT) AS conversation_snapshot";
+
 fn corrupt(reason: impl Into<String>) -> StoreError {
     StoreError::Corrupt(reason.into())
 }
@@ -256,6 +266,42 @@ pub async fn background_processes_for_computer(
     rows.iter().map(background_process_from_row).collect()
 }
 
+/// Returns every background process in one Conversation, omitting
+/// `conversation_snapshot` payloads.
+pub async fn background_processes_for_chat(
+    exec: &mut DbExec<'_>,
+    chat: Id,
+) -> Result<Vec<BackgroundProcessRow>, StoreError> {
+    let mut q = exec.sql();
+    q.push("SELECT ")
+        .push(COLUMNS_WITHOUT_SNAPSHOT)
+        .push(" FROM background_processes WHERE ")
+        .where_space()
+        .push("chat_id = ")
+        .bind(chat)
+        .push(" ORDER BY created_at, session_id");
+    let rows = exec.fetch_all(q).await?;
+    rows.iter().map(background_process_from_row).collect()
+}
+
+/// Returns every background process one acting User started, omitting
+/// `conversation_snapshot` payloads.
+pub async fn background_processes_for_acting_user(
+    exec: &mut DbExec<'_>,
+    acting_user: Id,
+) -> Result<Vec<BackgroundProcessRow>, StoreError> {
+    let mut q = exec.sql();
+    q.push("SELECT ")
+        .push(COLUMNS_WITHOUT_SNAPSHOT)
+        .push(" FROM background_processes WHERE ")
+        .where_space()
+        .push("acting_user_id = ")
+        .bind(acting_user)
+        .push(" ORDER BY computer_id, created_at, session_id");
+    let rows = exec.fetch_all(q).await?;
+    rows.iter().map(background_process_from_row).collect()
+}
+
 /// Returns every background process this Space records.
 ///
 /// Startup reconciliation and the Hosted Computer accounting scan read the
@@ -276,16 +322,20 @@ pub async fn background_processes_all(
 /// Returns the recent recorded turns of one coding-agent session inside one
 /// permission domain, oldest first.
 ///
-/// The Computer, acting User, and Conversation predicate keeps a stitch inside
-/// one permission domain: a matching session id from another User or
-/// Conversation never leaves this query. The inner order takes the newest
-/// turns (ties broken by the session id) and the caller reverses the answer so
-/// the conversation reads in start order.
+/// The Computer, acting User, Conversation, Bot, and Thread predicates keep a
+/// stitch inside one permission domain: a matching session id from another
+/// User, Conversation, Bot, or Thread never leaves this query, and a `None`
+/// Thread matches only rows whose `thread_id` is NULL. The inner order takes
+/// the newest turns (ties broken by the session id) and the caller reverses the
+/// answer so the conversation reads in start order.
+#[allow(clippy::too_many_arguments)]
 pub async fn background_processes_for_conversation(
     exec: &mut DbExec<'_>,
     computer: Id,
     acting_user_id: Id,
     chat_id: Id,
+    bot_id: Id,
+    thread_id: Option<Id>,
     agent_tool: &str,
     agent_session_id: &str,
     limit: usize,
@@ -302,7 +352,14 @@ pub async fn background_processes_for_conversation(
         .bind(acting_user_id)
         .push(" AND chat_id = ")
         .bind(chat_id)
-        .push(" AND agent_session_id = ")
+        .push(" AND bot_id = ")
+        .bind(bot_id);
+    if let Some(thread_id) = thread_id {
+        q.push(" AND thread_id = ").bind(thread_id);
+    } else {
+        q.push(" AND thread_id IS NULL");
+    }
+    q.push(" AND agent_session_id = ")
         .bind(agent_session_id)
         // Two agents can hand out the same session id. Narrowing by tool
         // keeps another tool's turns from filling the window, while a row

@@ -12,6 +12,7 @@ import type {
   Computer,
   ComputerMcpConfigResult,
   ComputerMcpServerConfig,
+  ComputerMcpTestResult,
   ComputerPairToken,
   ComputerSshCreate,
   ComputerSshProbe,
@@ -75,6 +76,8 @@ export interface SettingsDeps {
   setState: StoreSetter<SettingsState>;
   account: Accessor<Account | null>;
   setAccount: (account: Account) => void;
+  /** The current Computer list, used to patch against the latest record after slow RPCs. */
+  computers?: Accessor<Computer[]>;
   setComputers: (computers: Computer[]) => void;
   onComputerRevoked?: (computer: string) => void;
   // Puts one Computer the Space answered in the shared list at once, before
@@ -1360,6 +1363,39 @@ export function createSettings(deps: SettingsDeps) {
     return answer;
   }
 
+  // A cold-start local MCP server (`npx -y` / `uvx`) may wait up to the
+  // Space's COMPUTER_MCP_STARTUP_BUDGET (310s), so the client timeout sits
+  // just past that window instead of failing at the default 20s command bound.
+  const COMPUTER_MCP_TEST_TIMEOUT_MS = 315_000;
+
+  async function testComputerMcp(
+    computer: Computer,
+    server: string,
+  ): Promise<ComputerMcpTestResult> {
+    const answer = await commands.command(
+      "computer_mcp_test",
+      {
+        computer: computer.id,
+        server,
+      },
+      COMPUTER_MCP_TEST_TIMEOUT_MS,
+      undefined,
+      { idempotent: false },
+    );
+    const latest = deps.computers?.().find((entry) => entry.id === computer.id) ?? computer;
+    if (latest.mcp_servers !== undefined) {
+      const mcp_servers = latest.mcp_servers.map((entry) =>
+        entry.name === server
+          ? answer.connected
+            ? { name: entry.name, state: "running" as const, tool_count: answer.tool_count }
+            : { name: entry.name, state: "failed" as const }
+          : entry,
+      );
+      deps.onComputerUpdated?.({ ...latest, mcp_servers });
+    }
+    return answer;
+  }
+
   async function createComputer(input: {
     name: string;
     sharing: Computer["sharing"];
@@ -1774,6 +1810,7 @@ export function createSettings(deps: SettingsDeps) {
     setComputerWorkspace,
     getComputerMcpConfig,
     setComputerMcpConfig,
+    testComputerMcp,
     requestComputerPermission,
     setComputerScreenGeometry,
     addComputer,

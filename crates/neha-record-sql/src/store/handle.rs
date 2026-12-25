@@ -541,6 +541,9 @@ impl RecordBackend for Store {
     fn build_schema_version(&self) -> i64 {
         crate::schema::build_schema_version()
     }
+    fn message_source_channel_writable(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
+        self.backend.message_source_channel_writable()
+    }
     fn run_identity(
         &self,
         run: Id,
@@ -926,16 +929,32 @@ impl RecordBackend for Store {
     ) -> BoxFuture<'_, Result<Vec<BackgroundProcessRow>, StoreError>> {
         self.backend.background_processes_for_computer(computer)
     }
+    fn background_processes_for_chat(
+        &self,
+        chat: Id,
+    ) -> BoxFuture<'_, Result<Vec<BackgroundProcessRow>, StoreError>> {
+        self.backend.background_processes_for_chat(chat)
+    }
+    fn background_processes_for_acting_user(
+        &self,
+        acting_user: Id,
+    ) -> BoxFuture<'_, Result<Vec<BackgroundProcessRow>, StoreError>> {
+        self.backend
+            .background_processes_for_acting_user(acting_user)
+    }
     fn background_processes_all(
         &self,
     ) -> BoxFuture<'_, Result<Vec<BackgroundProcessRow>, StoreError>> {
         self.backend.background_processes_all()
     }
+    #[allow(clippy::too_many_arguments)]
     fn background_processes_for_conversation(
         &self,
         computer: Id,
         acting_user_id: Id,
         chat_id: Id,
+        bot_id: Id,
+        thread_id: Option<Id>,
         agent_tool: String,
         agent_session_id: String,
         limit: usize,
@@ -944,6 +963,8 @@ impl RecordBackend for Store {
             computer,
             acting_user_id,
             chat_id,
+            bot_id,
+            thread_id,
             agent_tool,
             agent_session_id,
             limit,

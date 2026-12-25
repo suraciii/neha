@@ -310,6 +310,56 @@ pub struct UrlPreviewView {
     pub resource_documentation: Option<String>,
 }
 
+/// Inputs for probing a remote Streamable HTTP MCP server URL before adding a
+/// personal server connection.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+#[serde(deny_unknown_fields)]
+pub struct McpUrlPreviewRequest {
+    /// The Streamable HTTP MCP endpoint to probe.
+    pub url: String,
+    /// Optional server name override, validated against MCP server name rules.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Optional fixed non-secret headers declared by a public directory entry.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub headers: BTreeMap<String, String>,
+    /// Whether this address came from a public MCP directory search.
+    #[serde(default)]
+    pub from_public_directory: bool,
+    /// Optional search hint when the entry came from a public directory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub directory_query: Option<String>,
+}
+
+/// What a live probe read from one remote Streamable HTTP MCP server URL.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+pub struct McpUrlPreviewView {
+    /// The trimmed Streamable HTTP MCP endpoint that was probed.
+    pub url: String,
+    /// Clean suggested MCP server name (1 to 32 ASCII letters, digits, or hyphens).
+    pub name: String,
+    /// Display title stated by the server, server card, or homepage, when valid.
+    pub title: Option<String>,
+    /// Description stated by the server, server card, or homepage, clipped.
+    pub description: Option<String>,
+    /// Server version stated by the handshake or server card, when valid.
+    pub version: Option<String>,
+    /// Validated homepage URL stated by the server or server card, when valid.
+    pub homepage: Option<String>,
+    /// Whether the server refused anonymous discovery with 401 or 403.
+    pub auth_required: bool,
+    /// Bounded public tool summaries read by the probe.
+    pub tools: Vec<UrlToolView>,
+    /// Total number of public tools read by the probe.
+    pub tool_count: usize,
+    /// RFC 9728 protected resource name, when published after an auth refusal.
+    pub resource_name: Option<String>,
+    /// RFC 9728 protected resource documentation link, when valid.
+    pub resource_documentation: Option<String>,
+}
+
 /// What an Admin asks a URL install to record.
 ///
 /// The plugin fields and the digest are the ones the preview answered. A

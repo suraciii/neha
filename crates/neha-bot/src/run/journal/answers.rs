@@ -12,8 +12,8 @@ use neha::id::Id;
 use neha::record::{ApprovalMode, ApprovalScope, LocalExecutionPolicy, RuleEffect};
 use neha::surface::BotComputer;
 use neha::vault::{
-    VaultKind, VaultSchema, VaultTemplate, check_hint, check_kind_usable, check_label, check_name,
-    entry_variables, secret_variable,
+    VaultKind, VaultSchema, VaultTemplate, check_card_public_patch, check_kind_usable, check_label,
+    check_name, check_purpose, entry_variables, secret_variable,
 };
 use neha_loop::tools::{
     SpaceManagementApproval, SpaceManagementCall, SpaceManagementRisk,
@@ -144,13 +144,13 @@ pub fn plan_credential_request_with_pending(
     check_kind_usable(kind).map_err(|error| error.to_string())?;
     check_name(name).map_err(|error| error.to_string())?;
     check_label(label).map_err(|error| error.to_string())?;
-    check_hint(purpose).map_err(|error| error.to_string())?;
+    check_purpose(purpose).map_err(|error| error.to_string())?;
     if ephemeral_only && replace {
         return Err("a one-off credential request cannot replace a saved entry".to_owned());
     }
     // A built-in template is its own schema; a custom one carries the schema
     // the caller declares. Neither names the other's fields.
-    let (_template, _schema, resolved) = match (template, schema) {
+    let (resolved_template, _schema, resolved) = match (template, schema) {
         (Some(VaultTemplate::Custom), Some(schema)) => (
             Some(VaultTemplate::Custom),
             Some(schema.clone()),
@@ -171,10 +171,13 @@ pub fn plan_credential_request_with_pending(
         (None, None) => (None, None, None),
     };
     // A name derives the variables its secrets arrive in: a name that would
-    // shadow a reserved variable could never be delivered.
+    // shadow a reserved variable could never be delivered. Payment cards never
+    // enter shell environments, so they skip variable derivation.
     if let Some(schema) = &resolved {
         schema.check().map_err(|error| error.to_string())?;
-        entry_variables(name, Some(schema)).map_err(|error| error.to_string())?;
+        if resolved_template.is_none_or(VaultTemplate::allows_shell_delivery) {
+            entry_variables(name, Some(schema)).map_err(|error| error.to_string())?;
+        }
     } else {
         secret_variable(name).map_err(|error| error.to_string())?;
     }
@@ -182,6 +185,9 @@ pub fn plan_credential_request_with_pending(
         let Some(schema) = &resolved else {
             return Err("a credential request without a schema names no defaults".to_owned());
         };
+        if resolved_template == Some(VaultTemplate::Card) {
+            check_card_public_patch(defaults).map_err(|error| error.to_string())?;
+        }
         schema
             .check_partial_public(defaults)
             .map_err(|error| error.to_string())?;

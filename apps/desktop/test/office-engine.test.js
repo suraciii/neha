@@ -8,11 +8,10 @@ const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
 const { test } = require("node:test");
-const vm = require("node:vm");
 const zlib = require("node:zlib");
 
 const createComputer = require("../src/computer");
-const { loadMain } = require("./support/main-harness");
+const { createTestShell } = require("./support/shell-harness");
 const {
   MANIFEST,
   MIRROR_ENV,
@@ -1632,34 +1631,31 @@ test("createComputer schedules the engine after the runtime and works without an
 });
 
 test("main.js injects the engine installer beside the runtime's on the same switch", async (t) => {
+  // Confirm main.js itself wires the real ensureOfficeEngine into lib by default.
+  const defaultShell = createTestShell(t);
+  assert.equal(defaultShell.lib.ensureOfficeEngine, ensureOfficeEngine);
+
   const calls = [];
-  const main = loadMain(t, {
+  const main = createTestShell(t, {
     allowDriverInstall: true,
-    modules: {
-      "./office-runtime": {
-        MANIFEST: "manifest-v1.json",
-        ensureOfficeRuntime: async (options) => {
-          calls.push(["runtime", options]);
-          return { changed: false };
-        },
+    lib: {
+      OFFICE_RUNTIME_MANIFEST: "manifest-v1.json",
+      ensureOfficeRuntime: async (options) => {
+        calls.push(["runtime", options]);
+        return { changed: false };
       },
-      "./office-engine": {
-        MANIFEST,
-        ensureOfficeEngine: async (options) => {
-          calls.push(["engine", options]);
-          return { changed: false };
-        },
+      ensureOfficeEngine: async (options) => {
+        calls.push(["engine", options]);
+        return { changed: false };
       },
-      "./agent-desktop": {
-        MANIFEST: "checksums-v1.4.0.txt",
-        ensureAgentDesktop: async () => false,
-      },
+      MANIFEST: "checksums-v1.4.0.txt",
+      ensureAgentDesktop: async () => false,
     },
   });
   await installVerifiedDrivers(main.home);
-  vm.runInContext(`installDriver(computerController("local"))`, main.context);
-  await vm.runInContext("driverTask", main.context);
-  await vm.runInContext("officeTask", main.context);
+  main.ctx.installDriver(main.ctx.computerController("local"));
+  await main.ctx.driverTask;
+  await main.ctx.officeTask;
   assert.deepEqual(
     calls.map(([label, options]) => [label, options.manifestPath, options.env.NEHA_OFFICE_RUNTIME]),
     [
@@ -1667,5 +1663,5 @@ test("main.js injects the engine installer beside the runtime's on the same swit
       ["engine", path.join(REPO, "eng", "office-engine", MANIFEST), "0"],
     ],
   );
-  assert.equal(typeof vm.runInContext("cancelOfficeRuntime", main.context), "function");
+  assert.equal(typeof main.ctx.cancelOfficeRuntime, "function");
 });

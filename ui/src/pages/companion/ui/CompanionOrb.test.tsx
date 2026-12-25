@@ -1,7 +1,10 @@
-import { fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { CompanionAction, CompanionBridge, CompanionState } from "@/shared/desktop";
+import { setTheme, THEME_MEDIA_QUERY } from "@/shared/lib/interaction";
+import { stubMatchMedia } from "@/test/browserEnv";
 import CompanionOrb from "./CompanionOrb";
 
 function sampleState(overrides: Partial<CompanionState> = {}): CompanionState {
@@ -50,7 +53,9 @@ function sampleState(overrides: Partial<CompanionState> = {}): CompanionState {
 
 describe("CompanionOrb", () => {
   afterEach(() => {
+    cleanup();
     delete window.nehaCompanion;
+    flush(() => setTheme("system"));
   });
 
   it("renders the active Bot on the desktop-orb surface, opens bar on click, and opens native menu on right-click", async () => {
@@ -83,5 +88,20 @@ describe("CompanionOrb", () => {
     // Right click asks the main process to show the native orb menu.
     fireEvent.contextMenu(btn);
     expect(actions).toContainEqual({ type: "openOrbMenu" });
+  });
+
+  it("follows live OS theme changes while mounted and cleans up on unmount", () => {
+    const device = stubMatchMedia({ theme: "light" });
+    try {
+      flush(() => setTheme("system"));
+      const view = render(() => <CompanionOrb />);
+      expect(document.documentElement.dataset.theme).toBe("light");
+      flush(() => device.setTheme("dark"));
+      expect(document.documentElement.dataset.theme).toBe("dark");
+      view.unmount();
+      expect(device.listenerCount(THEME_MEDIA_QUERY)).toBe(0);
+    } finally {
+      device.restore();
+    }
   });
 });

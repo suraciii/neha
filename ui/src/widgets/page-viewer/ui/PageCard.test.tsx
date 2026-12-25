@@ -4,7 +4,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Card, Commands, PageView } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { closeShortcutLayer, forgetShortcutLayers, shortcutFor } from "@/shared/lib/interaction";
-import { pageOf } from "@/test/fakeSpace";
+import { stubObjectUrl } from "@/test/browserEnv";
+import { commandsOf, pageOf } from "@/test/builders";
 import PageCard from "./PageCard";
 
 function pageCard(): Card {
@@ -16,13 +17,11 @@ function pageView(overrides: Partial<PageView> = {}): PageView {
 }
 
 function pageCommands(answer: PageView | (() => Promise<PageView>) = pageView()): Commands {
-  return {
-    command: vi.fn(async (name: string, args: { page?: string }) => {
-      expect(name).toBe("page_show");
-      expect(args.page).toBe("pg1");
-      return typeof answer === "function" ? await answer() : answer;
-    }),
-  } as unknown as Commands;
+  return commandsOf(async (name, args) => {
+    expect(name).toBe("page_show");
+    expect((args as { page?: string } | undefined)?.page).toBe("pg1");
+    return typeof answer === "function" ? await answer() : answer;
+  });
 }
 
 function rightClick(target: Element): MouseEvent {
@@ -80,9 +79,6 @@ afterEach(() => {
   cleanup();
   forgetShortcutLayers();
   document.body.replaceChildren();
-  Reflect.deleteProperty(URL, "createObjectURL");
-  Reflect.deleteProperty(URL, "revokeObjectURL");
-  Reflect.deleteProperty(window, "nehaDesktop");
   window.getSelection()?.removeAllRanges();
   vi.restoreAllMocks();
 });
@@ -118,11 +114,7 @@ describe("the Page Card menu", () => {
       requests.push(url);
       return new Response("<html>offline</html>", { status: 200 });
     });
-    Object.defineProperty(URL, "createObjectURL", {
-      configurable: true,
-      value: vi.fn(() => "blob:page-html"),
-    });
-    Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: vi.fn() });
+    stubObjectUrl({ url: "blob:page-html" });
     vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
       this: HTMLAnchorElement,
     ) {
@@ -199,14 +191,12 @@ describe("the Page Card menu", () => {
   it("keeps the menu off a loading or private Card", async () => {
     setLocale("en-US");
     let fail: (reason: unknown) => void = () => {};
-    const commands = {
-      command: vi.fn(
-        () =>
-          new Promise<PageView>((_resolve, reject) => {
-            fail = reject;
-          }),
-      ),
-    } as unknown as Commands;
+    const commands = commandsOf(
+      () =>
+        new Promise<PageView>((_resolve, reject) => {
+          fail = reject;
+        }),
+    );
     const view = renderCard({ commands });
     await waitFor(() => expect(view.container.querySelector(".page-card--quiet")).toBeTruthy());
     const loadingEvent = rightClick(

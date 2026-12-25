@@ -100,7 +100,7 @@
     .question-dock {
       width: calc(100% - 24px);
       max-height: min(58dvh, 460px);
-      margin-bottom: max(10px, var(--safe-bottom));
+      margin-bottom: var(--sp-3);
     }
 
     .question-dock__head {

@@ -1026,9 +1026,17 @@ describe("ComputersSection confirmations", () => {
     await waitFor(() => expect(detail.querySelector(".computer-mcp")).toBeTruthy());
     expect(detail.querySelector(".computer-mcp__row")?.textContent).toContain("tools");
     expect(detail.querySelector(".computer-mcp__empty")).toBeNull();
+    // Promoting the newly configured table to the first screen keeps the saved
+    // confirmation and returns focus to Add server.
+    expect(detail.querySelector(".computer-mcp__status")?.textContent).toContain("Saved");
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        within(detail).getByRole("button", { name: "Add server" }),
+      ),
+    );
   });
 
-  it("keeps the working directory editable while a folded MCP table starts reporting", async () => {
+  it("keeps the working directory editable across empty -> configured -> refused MCP states", async () => {
     const studio = () => makeComputer({ id: "c1", kind: "local", name: "Studio", mcp_servers: [] });
     const [computers, setComputers] = createSignal<Computer[]>([studio()]);
     const props = defaults();
@@ -1038,6 +1046,9 @@ describe("ComputersSection confirmations", () => {
     press(within(detail).getByRole("button", { name: "Change" }));
     const input = detail.querySelector<HTMLInputElement>('input[name="computer_workspace"]');
     if (!input) throw new Error("no working directory field");
+    expect(detail.querySelector(".computer-working-dir__edit label")?.textContent).toBe(
+      "Working directory",
+    );
     flush(() => fireEvent.input(input, { target: { value: "/projects/new" } }));
 
     // The daemon reports its first server while the folder is being edited.
@@ -1058,6 +1069,64 @@ describe("ComputersSection confirmations", () => {
     expect(input.value).toBe("/projects/new");
     // The promoted table is never rendered a second time inside the fold.
     expect(detail.querySelectorAll(".computer-mcp")).toHaveLength(1);
+
+    // Next, the daemon rejects its MCP config while the workspace draft is
+    // still open: the error replaces the list on the first screen without
+    // unmounting the working directory input.
+    flush(() =>
+      setComputers([
+        makeComputer({
+          id: "c1",
+          kind: "local",
+          name: "Studio",
+          mcp_servers: [],
+          mcp_error: "duplicate server name",
+        }),
+      ]),
+    );
+    expect(detail.querySelector(".computer-mcp__error")?.textContent).toContain(
+      "duplicate server name",
+    );
+    expect(detail.querySelector('input[name="computer_workspace"]')).toBe(input);
+    expect(input.value).toBe("/projects/new");
+    expect(detail.querySelectorAll(".computer-mcp")).toHaveLength(1);
+  });
+
+  it("ignores a late execution-policy response after switching to another Computer", async () => {
+    let finishPolicy!: (saved: boolean) => void;
+    const onSetExecutionPolicy = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          finishPolicy = resolve;
+        }),
+    );
+    const onNote = vi.fn();
+    const view = renderSection({
+      computers: [
+        makeComputer({ id: "c1", kind: "local", name: "Studio", execution_policy: "ask_first" }),
+        makeComputer({ id: "c2", kind: "local", name: "Laptop", execution_policy: "ask_first" }),
+      ],
+      onSetExecutionPolicy,
+      onNote,
+    });
+    const studio = openDetail(view, "Studio");
+    const policySummary = studio.querySelector<HTMLElement>(".computer-policy > summary");
+    if (!policySummary) throw new Error("no policy summary");
+    flush(() => fireEvent.click(policySummary));
+    const allow = studio.querySelector<HTMLInputElement>('input[value="allow"]');
+    if (!allow) throw new Error("no allow radio");
+    flush(() => fireEvent.click(allow));
+    expect(onSetExecutionPolicy).toHaveBeenCalledTimes(1);
+
+    // Leave Studio and open Laptop before Studio's write settles.
+    press(within(studio).getByRole("button", { name: "Back to Computers" }));
+    openDetail(view, "Laptop");
+    onNote.mockClear();
+
+    finishPolicy(true);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(onNote).not.toHaveBeenCalled();
   });
 
   it("opens the Computer a navigation request names", async () => {
@@ -2671,6 +2740,12 @@ describe("ComputersSection Computer Grants", () => {
       expect(fresh?.textContent).toContain("Scout");
       expect(fresh?.textContent).toContain("Only its working directory");
     });
+    // Removing the granted row returns focus to a stable control on the page.
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        within(view.container).getByRole("button", { name: "Actions for Studio" }),
+      ),
+    );
   });
 
   it("grants a chosen non-home Bot from the owner's Bots", async () => {
@@ -3976,6 +4051,53 @@ describe("ComputersSection pages", () => {
     expect(view.container.querySelector(".computers-detail")).toBeNull();
     expect(view.container.querySelector(".computer-grant")).toBeNull();
   });
+
+  it("puts each group's rows on one surface under the group title", () => {
+    const view = renderSection({
+      computers: [
+        makeComputer({
+          kind: "local",
+          name: "Studio",
+          sharing: "shared",
+          home_bots: ["b1"],
+        }),
+      ],
+      bots: [bot],
+    });
+    const detail = openDetail(view, "Studio");
+
+    // The Bots group: its title and grant entry sit above one card of rows.
+    const bots = detail.querySelector<HTMLElement>(".computer-bots");
+    if (!bots) throw new Error("no Bots group");
+    const titlebar = bots.querySelector<HTMLElement>(".computer-bots__titlebar");
+    const surface = bots.querySelector<HTMLElement>(".computer-bots__surface");
+    if (!titlebar || !surface) throw new Error("no Bots surface");
+    expect(titlebar.contains(surface)).toBe(false);
+    expect(surface.contains(bots.querySelector(".computer-bot"))).toBe(true);
+    expect(surface.querySelector(".computer-bot__row")).toBeTruthy();
+
+    // Permissions: one card of rows, its title outside the card.
+    const permissions = detail.querySelector<HTMLElement>(
+      'section.computer-group[aria-labelledby="computer-permissions-title"]',
+    );
+    if (!permissions) throw new Error("no Permissions group");
+    const body = permissions.querySelector<HTMLElement>(".computer-group__body");
+    if (!body) throw new Error("no Permissions surface");
+    expect(body.contains(permissions.querySelector("h3"))).toBe(false);
+    expect(body.querySelector(".computer-policy")).toBeTruthy();
+    expect(body.querySelector(".computer-device__permission")).toBeTruthy();
+
+    // The Advanced fold is its own card, and its MCP row adds no second one.
+    const advanced = detail.querySelector<HTMLElement>(".computer-fold.computer-advanced");
+    if (!advanced) throw new Error("no Advanced fold");
+    openAdvanced(detail);
+    const mcp = advanced.querySelector<HTMLElement>(".computer-mcp");
+    if (!mcp) throw new Error("no MCP row inside Advanced");
+    const head = mcp.querySelector<HTMLElement>(".computer-mcp__head");
+    const mcpBody = mcp.querySelector<HTMLElement>(".computer-mcp__body");
+    if (!head || !mcpBody) throw new Error("no MCP section body");
+    expect(head.contains(mcpBody)).toBe(false);
+  });
 });
 
 describe("ComputersSection background processes", () => {
@@ -4295,11 +4417,15 @@ describe("ComputersSection working directory", () => {
     expect(within(detailNow()).getByText("Working directory")).toBeTruthy();
     expect(detailNow().textContent).toContain("/workspace/work");
     expect(within(detailNow()).getByRole("button", { name: "Change" })).toBeTruthy();
-    expect(
-      within(detailNow()).getByText(
-        "Bots each keep their own folder here. Changing the location does not move existing files.",
-      ),
-    ).toBeTruthy();
+    // The read row names the folder and offers its actions; the sentence that
+    // changing the location moves no files belongs to the edit form only.
+    expect(detailNow().querySelector(".computer-working-dir__hint")).toBeNull();
+    const readRow = detailNow().querySelector<HTMLElement>(".computer-working-dir__read");
+    if (!readRow) throw new Error("no working directory row");
+    expect(readRow.querySelector(".computer-working-dir__path")?.textContent).toBe(
+      "/workspace/work",
+    );
+    expect(within(readRow).getByRole("button", { name: "Change" })).toBeTruthy();
     expect(detailNow().querySelector('input[name="computer_workspace"]')).toBeNull();
     expect(detailNow().textContent).not.toContain("Use each Bot's own folder");
 
@@ -4309,6 +4435,11 @@ describe("ComputersSection working directory", () => {
     const input = field();
     if (!input) throw new Error("no working directory field");
     expect(input.value).toBe("/workspace/work");
+    // The edit form says what a save does and where the keyboard starts.
+    expect(
+      within(detailNow()).getByText("Changing the location does not move existing files."),
+    ).toBeTruthy();
+    await waitFor(() => expect(document.activeElement).toBe(input));
     // No desktop bridge in this test: the text field stands alone.
     expect(within(detailNow()).queryByRole("button", { name: "Choose folder…" })).toBeNull();
 

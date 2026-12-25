@@ -42,6 +42,38 @@ type McpListResult = Result<Vec<McpToolInfo>, String>;
 /// One receiver of a shared Computer MCP tool-list cold start.
 type McpListFlight = watch::Receiver<Option<McpListResult>>;
 
+/// Tracks active `McpList` flights and the newest flight id per server so a
+/// superseded non-live flight cannot overwrite a newer live flight's outcome.
+#[derive(Default)]
+struct McpListFlights {
+    active: HashMap<String, McpListFlightEntry>,
+    latest_id: HashMap<String, u64>,
+}
+
+impl McpListFlights {
+    fn clear(&mut self) {
+        self.active.clear();
+        self.latest_id.clear();
+    }
+
+    fn is_superseded(&self, server: &str, flight_id: Option<u64>) -> bool {
+        let Some(fid) = flight_id else {
+            return false;
+        };
+        self.latest_id
+            .get(server)
+            .is_some_and(|&latest| latest != fid)
+    }
+}
+struct McpListFlightEntry {
+    receiver: McpListFlight,
+    /// Whether this flight asked the daemon to bypass its cached tool list.
+    live: bool,
+    /// Unique request id for this flight so a stale drop guard never removes a
+    /// newer flight that replaced it.
+    flight_id: u64,
+}
+
 /// Bounds one Computer MCP configuration error to a safe UTF-8 byte length.
 pub(crate) fn bounded_mcp_error(error: Option<String>) -> Option<String> {
     error.map(|error| truncate_utf8_bytes(&error, MAX_MCP_ERROR_BYTES).to_owned())
@@ -640,6 +672,12 @@ impl MaintenanceLink {
         self.writer_stopped.subscribe()
     }
 
+    /// Returns whether the maintenance socket loop has already dropped the sink.
+    #[must_use]
+    pub fn is_writer_stopped(&self) -> bool {
+        *self.writer_stopped.borrow()
+    }
+
     /// Records that the maintenance socket loop now owns the sink.
     pub fn mark_writer_running(&self) {
         let _ = self.writer_stopped.send_replace(false);
@@ -832,7 +870,7 @@ pub struct ComputerLink {
     /// The single in-flight `McpList` per configured server, with its shared
     /// completion broadcast. A server's cold start is never duplicated or
     /// cancelled by a caller's short discovery wait.
-    mcp_lists: Mutex<HashMap<String, McpListFlight>>,
+    mcp_lists: Mutex<McpListFlights>,
     /// Greeting epoch; late answers from an older greeting never write caches,
     /// cooldowns, or snapshot state into the current one.
     mcp_epoch: AtomicU64,
@@ -963,7 +1001,7 @@ impl ComputerLink {
             office_python: Mutex::new(None),
             mcp_tools: Mutex::new(HashMap::new()),
             mcp_failed_at: Mutex::new(HashMap::new()),
-            mcp_lists: Mutex::new(HashMap::new()),
+            mcp_lists: Mutex::new(McpListFlights::default()),
             mcp_epoch: AtomicU64::new(0),
             next_id,
             metadata,
@@ -1125,12 +1163,18 @@ impl ComputerLink {
     /// Records one failed automatic discovery for a server.
     pub fn mcp_note_discovery_failure(&self, server: &str) {
         let epoch = self.mcp_epoch.load(Ordering::SeqCst);
-        self.mcp_note_discovery_failure_at_epoch(server, epoch);
+        self.mcp_note_discovery_failure_at_epoch(server, epoch, None);
     }
 
-    fn mcp_note_discovery_failure_at_epoch(&self, server: &str, epoch: u64) {
-        let _flights = self.mcp_lists.lock().expect("computer mcp lists lock");
+    fn mcp_note_discovery_failure_at_epoch(
+        &self,
+        server: &str,
+        epoch: u64,
+        flight_id: Option<u64>,
+    ) {
+        let flights = self.mcp_lists.lock().expect("computer mcp lists lock");
         if self.mcp_epoch.load(Ordering::SeqCst) != epoch
+            || flights.is_superseded(server, flight_id)
             || !self
                 .mcp_servers
                 .lock()
@@ -1147,12 +1191,13 @@ impl ComputerLink {
     }
 
     /// Sends one configured Computer-local MCP server's list request.
-    async fn mcp_list_request(&self, id: u64, server: &str, epoch: u64) -> Answer {
+    async fn mcp_list_request(&self, id: u64, server: &str, epoch: u64, refresh: bool) -> Answer {
         let mut guard = McpSnapshotGuard {
             link: self,
             server,
             done: false,
             epoch,
+            flight_id: Some(id),
         };
         let answer = self
             .request(
@@ -1160,10 +1205,11 @@ impl ComputerLink {
                 HostFrame::McpList {
                     id,
                     server: server.to_owned(),
+                    refresh,
                 },
             )
             .await;
-        self.note_mcp_tools(server, &answer, epoch);
+        self.note_mcp_tools(server, &answer, epoch, Some(id));
         guard.done = true;
         answer
     }
@@ -1175,33 +1221,54 @@ impl ComputerLink {
     /// Callers await only this receiver; dropping a short discovery wait
     /// never drops or cancels the task.
     fn mcp_list_flight(self: &Arc<Self>, server: &str) -> McpListFlight {
+        self.mcp_list_flight_with_cache(server, true)
+    }
+
+    fn mcp_list_flight_with_cache(
+        self: &Arc<Self>,
+        server: &str,
+        use_cache: bool,
+    ) -> McpListFlight {
         let mut flights = self.mcp_lists.lock().expect("computer mcp lists lock");
-        if let Some(existing) = flights.get(server) {
-            return existing.clone();
+        if let Some(existing) = flights.active.get(server)
+            && existing.receiver.borrow().is_none()
+            && (use_cache || existing.live)
+        {
+            return existing.receiver.clone();
         }
         // The task writes the cache before it removes the flight, so a
         // caller that entered during that window must take the completed
         // result instead of starting a second cold start.
-        if let Some(tools) = self.mcp_cached_tools(server) {
+        if use_cache && let Some(tools) = self.mcp_cached_tools(server) {
             let (_sender, receiver) = watch::channel(Some(Ok(tools)));
             return receiver;
         }
         let (sender, receiver) = watch::channel(None);
-        flights.insert(server.to_owned(), receiver.clone());
-        let link = Arc::clone(self);
-        let server_name = server.to_owned();
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let epoch = self.mcp_epoch.load(Ordering::SeqCst);
+        let live = !use_cache;
+        flights.latest_id.insert(server.to_owned(), id);
+        flights.active.insert(
+            server.to_owned(),
+            McpListFlightEntry {
+                receiver: receiver.clone(),
+                live,
+                flight_id: id,
+            },
+        );
+        let link = Arc::clone(self);
+        let server_name = server.to_owned();
         let flight_guard = McpListFlightGuard {
             link: Arc::clone(&link),
             server: server_name.clone(),
             epoch,
+            flight_id: id,
         };
         tokio::spawn(async move {
-            let _flight_guard = flight_guard;
+            let flight_guard = flight_guard;
             let outcome = tokio::time::timeout(
                 neha::computer::COMPUTER_MCP_STARTUP_BUDGET,
-                link.mcp_list_request(id, &server_name, epoch),
+                link.mcp_list_request(id, &server_name, epoch, live),
             )
             .await;
             let result = match outcome {
@@ -1209,10 +1276,13 @@ impl ComputerLink {
                 Err(_) => {
                     // The guard marked the server failed when the full
                     // budget expired; record its cooldown and end the task.
-                    link.mcp_note_discovery_failure_at_epoch(&server_name, epoch);
+                    link.mcp_note_discovery_failure_at_epoch(&server_name, epoch, Some(id));
                     Err("the Computer MCP server did not start in time".to_owned())
                 }
             };
+            // Remove the flight entry *before* waking waiters so an immediate
+            // follow-up live test never observes this completed receiver.
+            drop(flight_guard);
             let _ = sender.send(Some(result));
         });
         receiver
@@ -1224,6 +1294,21 @@ impl ComputerLink {
             return Ok(tools);
         }
         let mut flight = self.mcp_list_flight(server);
+        loop {
+            if let Some(result) = flight.borrow_and_update().clone() {
+                return result;
+            }
+            if flight.changed().await.is_err() {
+                return Err("the Computer MCP list task ended unexpectedly".to_owned());
+            }
+        }
+    }
+
+    /// Lists one configured server live over the Computer channel without
+    /// returning a cached tool list, coalescing only with an in-flight live
+    /// list request for the same server.
+    pub(crate) async fn mcp_list_live(self: &Arc<Self>, server: &str) -> McpListResult {
+        let mut flight = self.mcp_list_flight_with_cache(server, false);
         loop {
             if let Some(result) = flight.borrow_and_update().clone() {
                 return result;
@@ -1249,6 +1334,7 @@ impl ComputerLink {
             server,
             done: false,
             epoch,
+            flight_id: None,
         };
         let answer = self
             .request(
@@ -1273,9 +1359,11 @@ impl ComputerLink {
     /// listing a server's tools is the first time its state and tool count are
     /// known, so the Settings readout follows that answer rather than showing
     /// the greeting's idle placeholder forever.
-    fn note_mcp_tools(&self, server: &str, answer: &Answer, epoch: u64) {
-        let _flights = self.mcp_lists.lock().expect("computer mcp lists lock");
-        if self.mcp_epoch.load(Ordering::SeqCst) != epoch {
+    fn note_mcp_tools(&self, server: &str, answer: &Answer, epoch: u64, flight_id: Option<u64>) {
+        let flights = self.mcp_lists.lock().expect("computer mcp lists lock");
+        if self.mcp_epoch.load(Ordering::SeqCst) != epoch
+            || flights.is_superseded(server, flight_id)
+        {
             return;
         }
         if !self
@@ -1350,15 +1438,22 @@ impl ComputerLink {
 
     /// Records that one MCP request ended without an answer (timeout, cancel,
     /// dropped future, or disconnect), so the readout does not keep claiming
-    /// the server is running.
-    fn note_mcp_failed(&self, server: &str, epoch: u64) {
-        let _flights = self.mcp_lists.lock().expect("computer mcp lists lock");
-        if self.mcp_epoch.load(Ordering::SeqCst) != epoch {
+    /// the server is running or serve stale cached tools.
+    fn note_mcp_failed(&self, server: &str, epoch: u64, flight_id: Option<u64>) {
+        let flights = self.mcp_lists.lock().expect("computer mcp lists lock");
+        if self.mcp_epoch.load(Ordering::SeqCst) != epoch
+            || flights.is_superseded(server, flight_id)
+        {
             return;
         }
+        self.mcp_tools
+            .lock()
+            .expect("computer mcp tools lock")
+            .remove(server);
         let mut servers = self.mcp_servers.lock().expect("computer mcp lock");
         if let Some(entry) = servers.iter_mut().find(|entry| entry.name == server) {
             entry.state = McpServerState::Failed;
+            entry.tool_count = None;
         }
     }
 
@@ -2252,22 +2347,26 @@ struct McpSnapshotGuard<'a> {
     server: &'a str,
     done: bool,
     epoch: u64,
+    flight_id: Option<u64>,
 }
 
 impl Drop for McpSnapshotGuard<'_> {
     fn drop(&mut self) {
         if !self.done {
-            self.link.note_mcp_failed(self.server, self.epoch);
+            self.link
+                .note_mcp_failed(self.server, self.epoch, self.flight_id);
         }
     }
 }
 
 /// Removes a spawned list flight even if its task panics or is dropped before
-/// a normal completion, but never removes a newer greeting epoch's flight.
+/// a normal completion, but never removes a newer greeting epoch's or newer
+/// live flight's entry.
 struct McpListFlightGuard {
     link: Arc<ComputerLink>,
     server: String,
     epoch: u64,
+    flight_id: u64,
 }
 
 impl Drop for McpListFlightGuard {
@@ -2276,15 +2375,12 @@ impl Drop for McpListFlightGuard {
         if self.link.mcp_epoch.load(Ordering::SeqCst) != self.epoch {
             return;
         }
-        let still_configured = self
-            .link
-            .mcp_servers
-            .lock()
-            .expect("computer mcp lock")
-            .iter()
-            .any(|entry| entry.name == self.server);
-        if still_configured {
-            flights.remove(&self.server);
+        if flights
+            .active
+            .get(&self.server)
+            .is_some_and(|entry| entry.flight_id == self.flight_id)
+        {
+            flights.active.remove(&self.server);
         }
     }
 }
@@ -2976,6 +3072,18 @@ impl ComputerLinks {
             }
             current
         };
+        if link.is_writer_stopped() {
+            let mut stopping = self
+                .stopping_maintenance
+                .lock()
+                .expect("computer stopping maintenance lock");
+            if stopping
+                .get(&link.computer)
+                .is_some_and(|current| Arc::ptr_eq(current, link))
+            {
+                stopping.remove(&link.computer);
+            }
+        }
         link.close();
         if current {
             self.notify_change(link.computer);
@@ -3631,6 +3739,7 @@ impl ComputerLinks {
         // finding an empty table and claiming shutdown succeeded.
         let link = {
             let mut stopping = self.stopping.lock().expect("computer stopping lock");
+            stopping.retain(|_, entry| !*entry.writer_stopped.borrow());
             if let Some(link) = stopping.get(&computer).cloned() {
                 Some(link)
             } else {
@@ -3652,6 +3761,7 @@ impl ComputerLinks {
                 .stopping_maintenance
                 .lock()
                 .expect("computer stopping maintenance lock");
+            stopping.retain(|_, entry| !entry.is_writer_stopped());
             if let Some(link) = stopping.get(&computer).cloned() {
                 Some(link)
             } else {
@@ -4660,7 +4770,7 @@ mod tests {
             tools: tools.clone(),
             error: None,
         };
-        link.note_mcp_tools("s", &stale_answer, old_epoch);
+        link.note_mcp_tools("s", &stale_answer, old_epoch, None);
         assert!(
             link.mcp_cached_tools("s").is_none(),
             "a late answer from an older greeting cannot populate the cache"
@@ -4668,9 +4778,9 @@ mod tests {
         link.mcp_note_tools("s", &tools);
         assert!(link.mcp_cached_tools("s").is_some());
         link.set_mcp_error(Some("bad mcp.json".to_owned()));
-        assert!(link.mcp_lists.lock().unwrap().is_empty());
+        assert!(link.mcp_lists.lock().unwrap().active.is_empty());
         assert!(link.mcp_cached_tools("s").is_none());
-        link.note_mcp_tools("s", &stale_answer, new_epoch);
+        link.note_mcp_tools("s", &stale_answer, new_epoch, None);
         assert!(
             link.mcp_cached_tools("s").is_none(),
             "an error greeting's epoch invalidates an older answer"
@@ -4680,27 +4790,62 @@ mod tests {
         link.set_mcp_error(None);
         link.set_mcp_servers(vec![server("s")]);
         let (sender_old, receiver_old) = tokio::sync::watch::channel(None);
-        link.mcp_lists
-            .lock()
-            .unwrap()
-            .insert("s".to_owned(), receiver_old);
+        link.mcp_lists.lock().unwrap().active.insert(
+            "s".to_owned(),
+            super::McpListFlightEntry {
+                receiver: receiver_old,
+                live: false,
+                flight_id: 1,
+            },
+        );
         let before_greeting = link.mcp_epoch.load(Ordering::SeqCst);
         link.set_mcp_servers(vec![server("s")]);
         let (_sender_new, receiver_new) = tokio::sync::watch::channel(None);
-        link.mcp_lists
-            .lock()
-            .unwrap()
-            .insert("s".to_owned(), receiver_new);
+        {
+            let mut flights = link.mcp_lists.lock().unwrap();
+            flights.latest_id.insert("s".to_owned(), 2);
+            flights.active.insert(
+                "s".to_owned(),
+                super::McpListFlightEntry {
+                    receiver: receiver_new,
+                    live: true,
+                    flight_id: 2,
+                },
+            );
+        }
         drop(super::McpListFlightGuard {
             link: Arc::clone(&link),
             server: "s".to_owned(),
             epoch: before_greeting,
+            flight_id: 1,
         });
         assert!(
-            link.mcp_lists.lock().unwrap().contains_key("s"),
+            link.mcp_lists.lock().unwrap().active.contains_key("s"),
             "a stale flight guard cannot remove a newer greeting's flight"
         );
         drop(sender_old);
+        // A superseded flight cannot overwrite a newer live flight's tools or state.
+        let active_epoch = link.mcp_epoch.load(Ordering::SeqCst);
+        link.note_mcp_tools("s", &stale_answer, active_epoch, Some(1));
+        assert!(
+            link.mcp_cached_tools("s").is_none(),
+            "a superseded flight cannot write cached tools"
+        );
+        // A timeout/failure on the active flight must clear cached tools and tool_count.
+        link.mcp_note_tools("s", &tools);
+        assert!(link.mcp_cached_tools("s").is_some());
+        link.note_mcp_failed("s", active_epoch, Some(1));
+        assert!(
+            link.mcp_cached_tools("s").is_some(),
+            "a superseded flight timeout cannot wipe a newer live flight's cache"
+        );
+        link.note_mcp_failed("s", active_epoch, Some(2));
+        assert!(
+            link.mcp_cached_tools("s").is_none(),
+            "a failed/timed-out active probe clears cached tools"
+        );
+        assert_eq!(link.mcp_servers()[0].tool_count, None);
+        assert_eq!(link.mcp_servers()[0].state, McpServerState::Failed);
         assert_eq!(computer, link.computer);
         assert_eq!(links.connected(), 1);
     }
@@ -4716,10 +4861,14 @@ mod tests {
             tool_count: None,
         }]);
         let (_sender, receiver) = tokio::sync::watch::channel(None);
-        link.mcp_lists
-            .lock()
-            .unwrap()
-            .insert("s".to_owned(), receiver);
+        link.mcp_lists.lock().unwrap().active.insert(
+            "s".to_owned(),
+            super::McpListFlightEntry {
+                receiver,
+                live: false,
+                flight_id: 7,
+            },
+        );
         let epoch = link.mcp_epoch.load(Ordering::SeqCst);
         let task_link = Arc::clone(&link);
         let handle = tokio::spawn(async move {
@@ -4727,6 +4876,7 @@ mod tests {
                 link: Arc::clone(&task_link),
                 server: "s".to_owned(),
                 epoch,
+                flight_id: 7,
             };
             panic!("simulated MCP list task panic");
         });
@@ -4737,7 +4887,7 @@ mod tests {
                 .is_panic()
         );
         assert!(
-            link.mcp_lists.lock().unwrap().get("s").is_none(),
+            !link.mcp_lists.lock().unwrap().active.contains_key("s"),
             "the Drop guard removes a flight left by a panicking task"
         );
     }
@@ -6063,6 +6213,41 @@ mod tests {
         });
         assert!(links.forget(blocked).await);
         stopper.await.unwrap();
+
+        // A timed-out `forget()` retains the maintenance link in
+        // `stopping_maintenance` until the writer finishes, then
+        // `remove_maintenance()` clears it immediately so deleted Computers do
+        // not accumulate.
+        let stalled = Id::new();
+        let (frames, _outgoing) = mpsc::channel(FRAME_QUEUE);
+        let stalled_link = links
+            .register_maintenance(
+                stalled,
+                MAINTENANCE_PROTOCOL_MIN_VERSION,
+                metadata(None, None, Some(ComputerUpdateCapability::OneClick)),
+                frames,
+            )
+            .unwrap();
+        stalled_link.mark_writer_running();
+        assert!(!links.forget(stalled).await);
+        assert!(
+            links
+                .stopping_maintenance
+                .lock()
+                .unwrap()
+                .contains_key(&stalled),
+            "timed-out forget must retain the stopping maintenance entry for retries"
+        );
+        stalled_link.mark_writer_stopped();
+        links.remove_maintenance(&stalled_link);
+        assert!(
+            !links
+                .stopping_maintenance
+                .lock()
+                .unwrap()
+                .contains_key(&stalled),
+            "remove_maintenance after writer stop must clear stopping_maintenance"
+        );
 
         // Missing `coding_conversation` capability still surfaces UpdateAvailable
         // even when app_version and channel match.

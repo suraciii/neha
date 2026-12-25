@@ -105,9 +105,9 @@ export function createVaultWorkspace(deps: VaultWorkspaceDeps) {
     const out: Record<VaultCategory, number> = {
       all: sought().length,
       login: 0,
+      card: 0,
       contact: 0,
-      secret: 0,
-      other: 0,
+      secrets: 0,
     };
     for (const entry of sought()) {
       out[vaultCategoryOf(entry)] += 1;

@@ -278,6 +278,7 @@ export default function InvitationCard(props: InvitationCardProps) {
               <div class="invitation-card__actions">
                 <IconButton
                   variant="quiet"
+                  size="md"
                   class="invitation-card__copy"
                   icon={
                     copyFeedback.state() === "copied"

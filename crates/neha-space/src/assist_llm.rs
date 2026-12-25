@@ -21,7 +21,11 @@
 //! - **Silent degradation.** An absent Model, resolution failure, Provider
 //!   error, timeout, quota or credit refusal, or empty reply returns `None`;
 //!   failures are never cached and never surface as errors, so callers fall
-//!   back to their deterministic output.
+//!   back to their deterministic output. Background tasks also yield once the
+//!   remaining budget falls below a fifth (see
+//!   [`AssistKind::skips_when_low_budget`]), leaving the tail of a Member's
+//!   budget to the Run they are actually waiting on; the voice tasks a User
+//!   asked for themselves never yield.
 //! - **Metered and quota-admitted.** Before any upstream call, the call is
 //!   admitted through the same Space quota and Deployment credit rules as a
 //!   Run, and a successful reply writes one usage ledger row attributed to the
@@ -119,6 +123,21 @@ impl AssistKind {
             Self::Digest => "digest",
             Self::VoicePolish => "voice_polish",
             Self::VoiceSpeech => "voice_speech",
+        }
+    }
+
+    /// Whether this task is optional enough to skip itself when the remaining
+    /// budget is below a fifth of its limit.
+    ///
+    /// The background tasks (WeChat batch, Chat suggestions, Digest) are
+    /// conveniences whose fallback is deterministic, so they leave a nearly
+    /// spent budget to the Run a Member is waiting on. Voice polish and speech
+    /// are direct answers to something the User just did, so they spend the
+    /// budget like any other User-requested call.
+    pub(crate) const fn skips_when_low_budget(self) -> bool {
+        match self {
+            Self::WechatBatch | Self::ChatSuggestions | Self::Digest => true,
+            Self::VoicePolish | Self::VoiceSpeech => false,
         }
     }
 }
@@ -482,6 +501,9 @@ impl Assist {
                 target.model.pricing.clone(),
             )
             .with_reservations(Arc::clone(&plane.quota_reservations));
+            if kind.skips_when_low_budget() {
+                meter = meter.skipping_when_low_budget();
+            }
             if let Some(worker) = plane.worker_runtime.as_ref() {
                 meter = meter.with_billing_notifier(crate::workers::billing_notifier_weak(worker));
             }
@@ -587,6 +609,18 @@ mod tests {
 
     /// How long the slow Deployment catalog read takes.
     const SLOW_CATALOG_DELAY: Duration = Duration::from_millis(200);
+
+    #[test]
+    fn only_the_background_tasks_yield_a_nearly_spent_budget() {
+        // The background tasks are conveniences with a deterministic fallback.
+        assert!(AssistKind::WechatBatch.skips_when_low_budget());
+        assert!(AssistKind::ChatSuggestions.skips_when_low_budget());
+        assert!(AssistKind::Digest.skips_when_low_budget());
+        // The voice tasks answer something the User just did, so they spend
+        // the budget like any other User-requested call.
+        assert!(!AssistKind::VoicePolish.skips_when_low_budget());
+        assert!(!AssistKind::VoiceSpeech.skips_when_low_budget());
+    }
 
     #[test]
     fn fingerprint_is_stable_and_changes_with_each_component() {
@@ -1221,6 +1255,181 @@ mod tests {
             space.plane.assist.cache.lock().unwrap().entries.len(),
             0,
             "a refused call must not be cached"
+        );
+        task.abort();
+    }
+
+    /// Records one Space-scope usage row for `acting` so the Member's month has
+    /// already spent `cost_micro_usd`.
+    async fn seed_month_spend(space: &TestSpace, acting: Id, cost_micro_usd: u64) {
+        let now = neha::time::Timestamp::now();
+        space
+            .plane
+            .store
+            .record_usage(neha_record::store::rows::UsageRecordRow {
+                id: Id::new(),
+                idempotency_key: format!("seed:{}", Id::new()),
+                created_at: now.as_microseconds(),
+                month_key: now.utc_month_key(),
+                day_key: now.date(),
+                acting_user_id: acting,
+                bot_id: None,
+                bot_name: None,
+                run_id: None,
+                call_kind: UsageCallKind::Chat,
+                provider_scope: ProviderScope::Space,
+                provider_id: Id::new(),
+                provider_name: "Space".to_owned(),
+                model_name: "assist-model".to_owned(),
+                usage: neha::usage::Usage::default(),
+                cost_micro_usd,
+                cache_savings_micro_usd: 0,
+                pricing_status: PricingStatus::Priced,
+                deployment_synced: true,
+            })
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_background_task_yields_below_a_fifth_remaining_but_a_voice_task_does_not() {
+        let space = TestSpace::open().await;
+        let (base_url, bodies, task) = fake_provider().await;
+        seed_local_model(&space, base_url).await;
+        space
+            .plane
+            .store
+            .set_quota_policy(&neha_record::billing::StoredQuotaPolicy {
+                default_monthly_limit_micro_usd: Some(20_000_000),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let acting = Id::new();
+        // $16.00 of $20.00 spent leaves 19.999995% of the month: below a fifth.
+        seed_month_spend(&space, acting, 16_000_001).await;
+
+        for kind in [
+            AssistKind::WechatBatch,
+            AssistKind::ChatSuggestions,
+            AssistKind::Digest,
+        ] {
+            let output = space
+                .plane
+                .assist_complete(
+                    acting,
+                    AssistPrompt::new(kind, "Summarize.", "{\"text\":\"hello\"}".to_owned()),
+                )
+                .await;
+            assert_eq!(
+                output, None,
+                "{:?} must yield quietly rather than answer on a nearly spent budget",
+                kind
+            );
+        }
+        assert!(
+            bodies.lock().unwrap().is_empty(),
+            "a skipped background task must not reach the Provider"
+        );
+        assert_eq!(
+            space
+                .plane
+                .store
+                .usage_records(Some(acting), None, false)
+                .await
+                .unwrap()
+                .len(),
+            1,
+            "a skipped background task writes no usage row of its own"
+        );
+        assert_eq!(
+            space.plane.assist.cache.lock().unwrap().entries.len(),
+            0,
+            "a skipped background task must not be cached"
+        );
+
+        // A voice task answers something the User just did, so it spends the
+        // last fifth like any other User-requested call.
+        for kind in [AssistKind::VoicePolish, AssistKind::VoiceSpeech] {
+            assert_eq!(
+                space
+                    .plane
+                    .assist_complete(
+                        acting,
+                        AssistPrompt::new(kind, "Polish.", "{\"text\":\"hello\"}".to_owned()),
+                    )
+                    .await,
+                Some("trimmed reply".to_owned()),
+                "{:?} is a User-requested call and must still run",
+                kind
+            );
+        }
+        assert_eq!(
+            bodies.lock().unwrap().len(),
+            2,
+            "each voice task reached the Provider"
+        );
+        assert_eq!(
+            space
+                .plane
+                .store
+                .usage_records(Some(acting), None, false)
+                .await
+                .unwrap()
+                .len(),
+            3,
+            "each voice task wrote its own usage row"
+        );
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn exactly_a_fifth_remaining_still_answers_a_background_task() {
+        let space = TestSpace::open().await;
+        let (base_url, bodies, task) = fake_provider().await;
+        seed_local_model(&space, base_url).await;
+        space
+            .plane
+            .store
+            .set_quota_policy(&neha_record::billing::StoredQuotaPolicy {
+                default_monthly_limit_micro_usd: Some(20_000_000),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let acting = Id::new();
+        // $16.00 of $20.00 spent leaves exactly a fifth: not yet low.
+        seed_month_spend(&space, acting, 16_000_000).await;
+        let prompt = |text: &str| {
+            AssistPrompt::new(
+                AssistKind::WechatBatch,
+                "Summarize.",
+                format!("{{\"text\":\"{text}\"}}"),
+            )
+        };
+        assert_eq!(
+            space
+                .plane
+                .assist_complete(acting, prompt("at-the-line"))
+                .await,
+            Some("trimmed reply".to_owned()),
+            "exactly a fifth remaining is still a full-budget answer"
+        );
+
+        // One more micro-USD of spend crosses the line, and the same task now
+        // yields before the Provider instead of spending the last fifth.
+        seed_month_spend(&space, acting, 1).await;
+        assert_eq!(
+            space
+                .plane
+                .assist_complete(acting, prompt("past-the-line"))
+                .await,
+            None
+        );
+        assert_eq!(
+            bodies.lock().unwrap().len(),
+            1,
+            "only the call above the line reached the Provider"
         );
         task.abort();
     }

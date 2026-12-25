@@ -73,7 +73,7 @@ export default function LoginView(props: LoginViewProps) {
     !isLocalDeployment(props.config) &&
     props.config?.registration_mode === "open" &&
     !props.invitationToken;
-  const emailOtpEnabled = () => props.config?.email_otp_enabled === true && !props.invitationToken;
+  const emailOtpEnabled = () => props.config?.email_otp_enabled === true;
   // An email code leads whenever there is no password form to lead with (a
   // Deployment with password sign-in off), and open registration leads with it
   // as well. Every other entry point still opens on the password it has always
@@ -244,7 +244,10 @@ export default function LoginView(props: LoginViewProps) {
     event.preventDefault();
     if (pending()) return;
     if (!passwordLogin() && mode() !== "otp") return;
-    if (props.invitationToken || props.clearFragmentOnSubmit) clearFragment();
+    const sendingOtpOnly = !needsCode() && mode() === "otp" && !emailCodeSent();
+    if (!sendingOtpOnly && (props.invitationToken || props.clearFragmentOnSubmit)) {
+      clearFragment();
+    }
     setError(null);
     setNote(null);
     setPending(true);

@@ -153,8 +153,16 @@
     min-width: 0;
   }
 
+  .settings-invites__row-actions {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-1);
+  }
+
+  .settings-invites__row-actions:has(> .inline-confirm),
   .settings-invites .row.settings-invite > .inline-confirm {
     grid-column: 1 / -1;
+    display: block;
   }
 
   /* One field per line: the note is the reader's, and the use limit is a

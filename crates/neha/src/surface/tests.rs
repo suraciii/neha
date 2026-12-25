@@ -5,7 +5,7 @@ use super::{
     MIN_PROTOCOL_VERSION, McpAdd, MessageSend, PROTOCOL_VERSION, PixelGuildCompanion,
     PixelGuildVariant, ProcessSessionInspect, ProcessSessionList, ProcessSessionStop,
     ProviderProtocol, QuestionAnswer, ServerFrame, Thinking, ThinkingApi, ThinkingLevel,
-    VaultSecret, VaultSet, VaultSubmission, VaultUpdate, WebSearchProviderKind,
+    ThinkingOption, VaultSecret, VaultSet, VaultSubmission, VaultUpdate, WebSearchProviderKind,
     WebSearchTestResult, parse_client_frame, protocol_version_supported,
 };
 use crate::id::Id;
@@ -891,6 +891,110 @@ fn the_default_mapping_names_the_value_each_level_sends() {
         restricted.api_for(ThinkingLevel::Low),
         None,
         "a level outside the restriction is not offered"
+    );
+}
+
+#[test]
+fn adapting_a_thinking_mapping_preserves_levels_and_compatible_values() {
+    let custom_openai = Thinking {
+        levels: vec![
+            ThinkingOption {
+                level: ThinkingLevel::Off,
+                api: None,
+            },
+            ThinkingOption {
+                level: ThinkingLevel::Low,
+                api: None,
+            },
+            ThinkingOption {
+                level: ThinkingLevel::High,
+                api: Some(ThinkingApi::Text("xhigh".to_owned())),
+            },
+        ],
+    };
+    assert!(custom_openai.is_compatible_with(ProviderProtocol::ChatCompletions));
+    assert!(custom_openai.is_compatible_with(ProviderProtocol::OpenAiResponses));
+    assert!(!custom_openai.is_compatible_with(ProviderProtocol::AnthropicMessages));
+
+    // Moving across OpenAI-family protocols preserves custom effort spelling.
+    assert_eq!(
+        custom_openai.adapt_to_protocol(ProviderProtocol::OpenAiResponses),
+        custom_openai
+    );
+
+    // Moving to Anthropic preserves offered levels and explicit `None`, while
+    // converting the incompatible text effort into Anthropic's default budget.
+    let adapted_anthropic = custom_openai.adapt_to_protocol(ProviderProtocol::AnthropicMessages);
+    assert!(adapted_anthropic.is_compatible_with(ProviderProtocol::AnthropicMessages));
+    assert_eq!(
+        adapted_anthropic.levels,
+        vec![
+            ThinkingOption {
+                level: ThinkingLevel::Off,
+                api: None,
+            },
+            ThinkingOption {
+                level: ThinkingLevel::Low,
+                api: None,
+            },
+            ThinkingOption {
+                level: ThinkingLevel::High,
+                api: Some(ThinkingApi::Tokens(8192)),
+            },
+        ]
+    );
+
+    // Moving back to OpenAI Responses converts budgets to effort defaults.
+    let adapted_openai = adapted_anthropic.adapt_to_protocol(ProviderProtocol::OpenAiResponses);
+    assert!(adapted_openai.is_compatible_with(ProviderProtocol::OpenAiResponses));
+    assert_eq!(
+        adapted_openai.levels,
+        vec![
+            ThinkingOption {
+                level: ThinkingLevel::Off,
+                api: None,
+            },
+            ThinkingOption {
+                level: ThinkingLevel::Low,
+                api: None,
+            },
+            ThinkingOption {
+                level: ThinkingLevel::High,
+                api: Some(ThinkingApi::Text("high".to_owned())),
+            },
+        ]
+    );
+
+    // Blank/whitespace text values normalize to `None` on every protocol, and
+    // unsorted levels are returned in cheapest-first order.
+    let blank_and_unsorted = Thinking {
+        levels: vec![
+            ThinkingOption {
+                level: ThinkingLevel::High,
+                api: Some(ThinkingApi::Text("  ".to_owned())),
+            },
+            ThinkingOption {
+                level: ThinkingLevel::Off,
+                api: Some(ThinkingApi::Text(String::new())),
+            },
+        ],
+    };
+    assert!(blank_and_unsorted.is_compatible_with(ProviderProtocol::ChatCompletions));
+    assert!(blank_and_unsorted.is_compatible_with(ProviderProtocol::AnthropicMessages));
+    assert_eq!(
+        blank_and_unsorted
+            .adapt_to_protocol(ProviderProtocol::AnthropicMessages)
+            .levels,
+        vec![
+            ThinkingOption {
+                level: ThinkingLevel::Off,
+                api: None,
+            },
+            ThinkingOption {
+                level: ThinkingLevel::High,
+                api: None,
+            },
+        ]
     );
 }
 

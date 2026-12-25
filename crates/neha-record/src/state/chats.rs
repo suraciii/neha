@@ -311,6 +311,7 @@ where
         compacted_summary: None,
         run_summary: None,
         automation: data.automation,
+        source_channel: data.source_channel,
     };
     // Every MessageAdded applies its Thread update, even when a retried write
     // reuses an ID: the direct replay and a split batch must agree.
@@ -660,6 +661,7 @@ mod tests {
             compacted_summary: None,
             run_summary: None,
             automation: None,
+            source_channel: None,
         };
 
         let model_text = format_message_for_model(&message, std::iter::empty());

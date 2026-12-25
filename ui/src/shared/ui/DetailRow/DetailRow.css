@@ -134,5 +134,15 @@
     .detail-row__value {
       justify-self: stretch;
     }
+
+    .detail-row__value .btn {
+      justify-self: start;
+    }
+  }
+
+  @media (max-width: 560px) {
+    .detail-row .field-row--action {
+      grid-template-columns: minmax(0, 1fr);
+    }
   }
 }

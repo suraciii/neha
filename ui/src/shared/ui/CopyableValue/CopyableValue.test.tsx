@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setLocale } from "@/shared/i18n";
+import { stubClipboard } from "@/test/browserEnv";
 import CopyableValue from "./CopyableValue";
 
 beforeEach(() => setLocale("en-US"));
@@ -9,16 +10,11 @@ afterEach(() => {
   cleanup();
   document.body.replaceChildren();
   vi.restoreAllMocks();
-  Reflect.deleteProperty(navigator, "clipboard");
 });
 
 describe("CopyableValue", () => {
   it("renders selectable code, selects on Enter/Space, and copies through CopyButton", async () => {
-    const writeText = vi.fn().mockResolvedValue(undefined);
-    Object.defineProperty(navigator, "clipboard", {
-      configurable: true,
-      value: { writeText },
-    });
+    const { writeText } = stubClipboard();
     const view = render(() => (
       <CopyableValue value="https://neha.test/callback" copyLabel="Copy callback URL" />
     ));

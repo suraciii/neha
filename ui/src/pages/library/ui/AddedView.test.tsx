@@ -333,4 +333,30 @@ describe("AddedView", () => {
     expect(element(view, '[data-package="g-coding"]').textContent).toContain("编程");
     expect(view.container.querySelector('[data-package="g-other"]')).toBeNull();
   });
+
+  it("offers Try with {Bot} inside an expanded connected direct MCP server row", () => {
+    const onTryWithBot = vi.fn();
+    const bot = { ...space.bot, id: "b1", name: "Scout", owner: "u1", mcps: ["s-direct"] };
+    const directServer = {
+      server: "s-direct",
+      name: "My Docs",
+      url: "https://docs.example.com/mcp",
+      scope: "user" as const,
+      user: "u1",
+      by: "u1",
+      by_name: "Ada",
+      connected: true,
+      credential: "user" as const,
+    };
+    const { view } = renderView({
+      bots: [bot],
+      servers: [directServer],
+      focusServer: "s-direct",
+      onTryWithBot,
+    });
+    const tryBtn = element<HTMLButtonElement>(view, "[data-try-with-bot]");
+    expect(tryBtn.textContent?.trim()).toBe("Try with Scout");
+    flush(() => fireEvent.click(tryBtn));
+    expect(onTryWithBot).toHaveBeenCalledWith(bot, expect.stringContaining("My Docs"));
+  });
 });

@@ -21,6 +21,7 @@ import { vaultBotNames, vaultTemplateLabel } from "@/shared/lib/vault";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import IconButton from "@/shared/ui/IconButton";
+import SearchInput from "@/shared/ui/SearchInput";
 import { vaultCreateTitle } from "../model/display";
 import { effectiveTemplate } from "../model/templates";
 import { createVaultWorkspace, type VaultReadStatus } from "../model/workspace";
@@ -104,9 +105,12 @@ export default function VaultPage(props: VaultPageProps) {
   const [view, setView] = createSignal<VaultView>({ kind: "list" });
   let searchButton: HTMLButtonElement | undefined;
   const [latest, setLatest] = createSignal<VaultEntry | null>(null);
+  const [expiryUpdatedNote, setExpiryUpdatedNote] = createSignal(false);
   const narrow = createNarrowViewport();
-  const toolsInHead = () => props.onHead && narrow();
-  const addLabel = () => (toolsInHead() ? t("common.add") : t("vault.add"));
+  const hasHead = () => props.onHead !== undefined;
+  const inlineHeadSearch = () => hasHead() && !narrow();
+  const toolsInHead = () => hasHead();
+  const addLabel = () => (narrow() ? t("common.add") : t("vault.add"));
   // The entry a form opened for. A live read may replace the listing object
   // after a conflict; the form keeps the snapshot it started from so the User's
   // draft is never rebuilt under them.
@@ -120,18 +124,21 @@ export default function VaultPage(props: VaultPageProps) {
   function openList() {
     if (workspace.busy()) return;
     workspace.clearError();
+    setExpiryUpdatedNote(false);
     setView({ kind: "list" });
   }
 
   function openEntry(entry: VaultEntry) {
     workspace.clearError();
     setLatest(null);
+    setExpiryUpdatedNote(false);
     setView({ kind: "detail", id: entry.entry });
   }
 
   function startEdit(entry: VaultEntry) {
     workspace.clearError();
     setLatest(null);
+    setExpiryUpdatedNote(false);
     setFormEntry(entry);
     setView({ kind: "edit", id: entry.entry });
   }
@@ -139,6 +146,7 @@ export default function VaultPage(props: VaultPageProps) {
   function startReplace(entry: VaultEntry) {
     workspace.clearError();
     setLatest(null);
+    setExpiryUpdatedNote(false);
     setFormEntry(entry);
     setView({ kind: "replace", id: entry.entry });
   }
@@ -158,18 +166,32 @@ export default function VaultPage(props: VaultPageProps) {
   function tools() {
     return (
       <>
-        <IconButton
-          ref={(button) => {
-            searchButton = button;
-          }}
-          icon="search"
-          class="vault__search-toggle"
-          shape="circle"
-          variant="outline"
-          label={t("vault.search")}
-          ariaExpanded={workspace.searchOpen()}
-          onClick={() => (workspace.searchOpen() ? closeSearch() : workspace.openSearch())}
-        />
+        <Show
+          when={inlineHeadSearch()}
+          fallback={
+            <IconButton
+              ref={(button) => {
+                searchButton = button;
+              }}
+              icon="search"
+              class="vault__search-toggle"
+              shape="circle"
+              variant="quiet"
+              label={t("vault.search")}
+              ariaExpanded={workspace.searchOpen()}
+              onClick={() => (workspace.searchOpen() ? closeSearch() : workspace.openSearch())}
+            />
+          }
+        >
+          <SearchInput
+            class="vault__head-search"
+            size="sm"
+            ariaLabel={t("vault.search")}
+            placeholder={t("vault.search")}
+            value={workspace.query()}
+            onInput={(value) => workspace.setQuery(value)}
+          />
+        </Show>
         <VaultAddMenu onPick={startCreate} label={addLabel()} />
       </>
     );
@@ -280,7 +302,14 @@ export default function VaultPage(props: VaultPageProps) {
 
   async function update(input: VaultUpdate): Promise<boolean> {
     const id = openId();
+    const editing = formEntry();
+    const cardExpiryChanged =
+      editing !== null &&
+      effectiveTemplate(editing) === "card" &&
+      input.values != null &&
+      ("exp_month" in input.values || "exp_year" in input.values);
     if (!(await workspace.updateEntry(input))) return false;
+    setExpiryUpdatedNote(cardExpiryChanged);
     setView(id !== null && entryOf(id) !== null ? { kind: "detail", id } : { kind: "list" });
     return true;
   }
@@ -336,6 +365,7 @@ export default function VaultPage(props: VaultPageProps) {
           bots={props.bots()}
           botNames={botNames()}
           tools={toolsInHead() ? undefined : <div class="vault__tools">{tools()}</div>}
+          inlineSearch={inlineHeadSearch()}
           addLabel={addLabel()}
           onCreate={startCreate}
           onCloseSearch={closeSearch}
@@ -375,6 +405,7 @@ export default function VaultPage(props: VaultPageProps) {
             botNames={botNames()}
             busy={workspace.busy()}
             error={workspace.error()}
+            expiryUpdatedNote={expiryUpdatedNote()}
             showHead={showHead()}
             onBack={openList}
             onEdit={() => startEdit(entry)}

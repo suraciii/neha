@@ -48,7 +48,8 @@ impl SessionAuthority for DeploymentRuntime {
             Ok(self
                 .cp
                 .client_downloads()
-                .config_for(&origin, self.cp.external_origin()))
+                .config_for_async(&origin, self.cp.external_origin())
+                .await)
         })
     }
 

@@ -1,10 +1,12 @@
 import { cleanup, render, waitFor } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { stubResizeObserver } from "@/test/browserEnv";
 import Popover from "./Popover";
 
 const originalInnerWidth = Object.getOwnPropertyDescriptor(window, "innerWidth");
 const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
+const originalVisualViewport = Object.getOwnPropertyDescriptor(window, "visualViewport");
 
 afterEach(() => {
   cleanup();
@@ -13,6 +15,11 @@ afterEach(() => {
   vi.unstubAllGlobals();
   if (originalInnerWidth) Object.defineProperty(window, "innerWidth", originalInnerWidth);
   if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
+  if (originalVisualViewport) {
+    Object.defineProperty(window, "visualViewport", originalVisualViewport);
+  } else {
+    Reflect.deleteProperty(window, "visualViewport");
+  }
 });
 
 function rect(width: number, height: number, top: number, left: number): DOMRect {
@@ -114,22 +121,7 @@ describe("Popover", () => {
       return rect(300, Number.isFinite(cap) ? Math.min(460, cap) : 460, 0, 0);
     });
     vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(460);
-    const observers: { callback: ResizeObserverCallback; targets: Element[] }[] = [];
-    vi.stubGlobal(
-      "ResizeObserver",
-      class {
-        private readonly entry: { callback: ResizeObserverCallback; targets: Element[] };
-        constructor(callback: ResizeObserverCallback) {
-          this.entry = { callback, targets: [] };
-          observers.push(this.entry);
-        }
-        observe(target: Element) {
-          this.entry.targets.push(target);
-        }
-        unobserve() {}
-        disconnect() {}
-      },
-    );
+    const resizeObserver = stubResizeObserver();
     const marker = document.createElement("button");
     document.body.append(marker);
     render(() => (
@@ -165,11 +157,11 @@ describe("Popover", () => {
     // re-place it) and the single content child (so inner growth is seen
     // without reading the clamped outer box back).
     const panel = document.querySelector<HTMLElement>(".popover");
-    expect(observers[0]?.targets).toEqual([panel, panel?.firstElementChild]);
+    expect(resizeObserver.instances[0]?.targets).toEqual([panel, panel?.firstElementChild]);
     // A content-box resize after the clamp must not read the clamp back and
     // flip the panel out of its clamped position.
     for (let round = 0; round < 3; round += 1) {
-      for (const observer of observers) observer.callback([], {} as ResizeObserver);
+      resizeObserver.trigger();
       await Promise.resolve();
     }
     expect(panel?.style.maxHeight).toBe("370px");
@@ -184,7 +176,7 @@ describe("Popover", () => {
       expect(panel && Number.parseFloat(panel.style.top)).toBe(12);
     });
     for (let round = 0; round < 3; round += 1) {
-      for (const observer of observers) observer.callback([], {} as ResizeObserver);
+      resizeObserver.trigger();
       await Promise.resolve();
     }
     expect(panel?.style.maxHeight).toBe("280px");
@@ -306,5 +298,54 @@ describe("Popover", () => {
     await waitFor(() => expect(document.querySelector(".popover")).toBeTruthy());
     trigger.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
     expect(anchorClosed).not.toHaveBeenCalled();
+  });
+
+  it("clamps inside window.visualViewport when a mobile keyboard shrinks the visible height", async () => {
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 844 });
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 390 });
+    const listeners = new Map<string, Set<() => void>>();
+    const vv = {
+      width: 390,
+      height: 460,
+      offsetTop: 0,
+      offsetLeft: 0,
+      addEventListener: (type: string, cb: () => void) => {
+        const set = listeners.get(type) ?? new Set();
+        set.add(cb);
+        listeners.set(type, set);
+      },
+      removeEventListener: (type: string, cb: () => void) => {
+        listeners.get(type)?.delete(cb);
+      },
+    };
+    Object.defineProperty(window, "visualViewport", { configurable: true, value: vv });
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      return this.className.includes("popover") ? rect(220, 160, 0, 0) : rect(40, 40, 380, 12);
+    });
+    const anchor = document.createElement("button");
+    document.body.append(anchor);
+    render(() => (
+      <Popover anchor={anchor} open={true} onClose={() => undefined}>
+        <div>Menu</div>
+      </Popover>
+    ));
+    // Anchor bottom is 420; belowSpace inside 460px visualViewport is only 22px,
+    // so the 160px panel must flip above (380 - 6 - 160 = 214) instead of hiding
+    // behind the soft keyboard.
+    await waitFor(() => {
+      const panel = document.querySelector<HTMLElement>(".popover");
+      expect(panel && Number.parseFloat(panel.style.top)).toBe(214);
+    });
+
+    // When the soft keyboard closes and visualViewport grows again, the resize
+    // listener repositions the panel below the anchor (420 + 6 = 426).
+    vv.height = 844;
+    for (const cb of listeners.get("resize") ?? []) cb();
+    await waitFor(() => {
+      const panel = document.querySelector<HTMLElement>(".popover");
+      expect(panel && Number.parseFloat(panel.style.top)).toBe(426);
+    });
   });
 });

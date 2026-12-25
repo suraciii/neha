@@ -10,6 +10,13 @@ import {
   TIME_ZONE_STORAGE_KEY,
   timeZonePreference,
 } from "@/shared/lib/format";
+import {
+  applyDesktopTheme,
+  resolvedTheme,
+  THEME_STORAGE_KEY,
+  themePreference,
+} from "@/shared/lib/interaction";
+import { stubDesktopBridge } from "@/test/browserEnv";
 import { hydrateDesktopPreferences } from "./preferences";
 import type { DesktopPreferences } from "./spaces";
 
@@ -17,21 +24,19 @@ type BridgeStub = {
   getPreferences?: () => Promise<DesktopPreferences | null>;
   setLocale?: (locale: "en-US" | "zh-CN" | null) => unknown;
   setTimeZone?: (timeZone: string | null) => unknown;
+  setTheme?: (theme: "system" | "light" | "dark") => unknown;
   onPreferencesChanged?: (callback: (preferences: DesktopPreferences) => void) => () => void;
 };
 
 function installBridge(value: BridgeStub) {
-  Object.defineProperty(window, "nehaDesktop", {
-    configurable: true,
-    writable: true,
-    value,
-  });
+  stubDesktopBridge(value);
 }
 
 function preferences(overrides: Partial<DesktopPreferences> = {}): DesktopPreferences {
   return {
     locale: "zh-CN",
     timeZone: "Asia/Shanghai",
+    theme: "system",
     systemLocale: "zh-CN",
     systemTimeZone: "Asia/Shanghai",
     ...overrides,
@@ -67,9 +72,9 @@ function mockBrowserTimeZone(zone: string): () => void {
 }
 
 afterEach(() => {
-  Reflect.deleteProperty(window, "nehaDesktop");
   flush(() => applyDesktopLocale(null, "en-US"));
   applyDesktopTimeZone(null, null);
+  flush(() => applyDesktopTheme("system"));
   localStorage.clear();
   vi.useRealTimers();
 });
@@ -81,10 +86,13 @@ describe("hydrateDesktopPreferences", () => {
     let listener: ((next: DesktopPreferences) => void) | undefined;
     const setLocale = vi.fn();
     const setTimeZone = vi.fn();
+    const setTheme = vi.fn();
     installBridge({
-      getPreferences: async () => preferences({ locale: "en-US", timeZone: "America/New_York" }),
+      getPreferences: async () =>
+        preferences({ locale: "en-US", timeZone: "America/New_York", theme: "light" }),
       setLocale,
       setTimeZone,
+      setTheme,
       onPreferencesChanged: (callback) => {
         listener = callback;
         return () => {};
@@ -93,20 +101,32 @@ describe("hydrateDesktopPreferences", () => {
 
     await hydrateDesktopPreferences();
     expect(listener).toBeDefined();
+    expect(document.documentElement.dataset.theme).toBe("light");
 
     flush(() =>
       listener?.(
-        preferences({ locale: null, timeZone: null, systemLocale: "zh-CN", systemTimeZone: null }),
+        preferences({
+          locale: null,
+          timeZone: null,
+          theme: "dark",
+          systemLocale: "zh-CN",
+          systemTimeZone: null,
+        }),
       ),
     );
 
     expect(setLocale).not.toHaveBeenCalled();
     expect(setTimeZone).not.toHaveBeenCalled();
+    expect(setTheme).not.toHaveBeenCalled();
     expect(locale()).toBe("zh-CN");
     expect(localePreference()).toBe("system");
     expect(localStorage.getItem("neha.locale")).toBeNull();
     expect(timeZonePreference()).toBe("system");
     expect(localStorage.getItem(TIME_ZONE_STORAGE_KEY)).toBeNull();
+    expect(themePreference()).toBe("dark");
+    expect(resolvedTheme()).toBe("dark");
+    expect(document.documentElement.dataset.theme).toBe("dark");
+    expect(localStorage.getItem(THEME_STORAGE_KEY)).toBe("dark");
   });
 
   it("restores the desktop's language and zone on a fresh origin", async () => {

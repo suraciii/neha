@@ -1,13 +1,17 @@
+import { createRoot, createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Commands } from "@/shared/api";
+import { type Commands, ProtocolError } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import {
   codingAgentKind,
   codingAgentLabel,
   commandHeadline,
+  createProcessList,
   detectCodingAgent,
   ENDED_PROCESS_LIMIT,
   listedProcesses,
+  type ProcessList,
+  type ProcessListFilter,
   processCwd,
   processDetail,
   processDuration,
@@ -659,6 +663,282 @@ describe("coding agent rows", () => {
     });
     expect(codingAgentKind(redacted)).toBeNull();
     expect(resolveCodingAgent(redacted)).toBeNull();
+  });
+});
+
+function deferred<T = unknown>() {
+  let resolve = (_value: T) => {};
+  let reject = (_reason: unknown) => {};
+  const promise = new Promise<T>((settle, fail) => {
+    resolve = settle;
+    reject = fail;
+  });
+  return { promise, resolve, reject };
+}
+
+async function settle() {
+  flush();
+  for (let index = 0; index < 4; index += 1) await Promise.resolve();
+  flush();
+}
+
+function setupProcessList(
+  answer: (name: string, args?: Record<string, unknown>) => unknown | Promise<unknown>,
+  initial: { filter?: ProcessListFilter | null; supported?: boolean } = {},
+) {
+  const calls: Array<{ name: string; args?: Record<string, unknown> }> = [];
+  const [filter, setFilter] = createSignal<ProcessListFilter | null>(
+    initial.filter === undefined ? { chat: "c1" } : initial.filter,
+  );
+  const [revision, setRevision] = createSignal(0);
+  let supported = initial.supported ?? true;
+  const setSupported = (next: boolean) => {
+    supported = next;
+  };
+  const commands = {
+    command: vi.fn(async (name: string, args?: Record<string, unknown>) => {
+      calls.push({ name, args });
+      return (await answer(name, args)) as never;
+    }),
+    connectionRevision: () => revision(),
+    supportsBackgroundProcesses: () => supported,
+  } as unknown as Commands;
+  let list: ProcessList | undefined;
+  const dispose = createRoot((cleanup) => {
+    list = createProcessList(commands, filter);
+    return cleanup;
+  });
+  if (list === undefined) throw new Error("process list was not created");
+  return { list, calls, setFilter, setRevision, setSupported, dispose };
+}
+
+describe("process list state", () => {
+  it("keeps two computers' equal session ids apart and updates each row in place", async () => {
+    const first = deferred();
+    const second = deferred();
+    let read = 0;
+    const h = setupProcessList(() => (read++ === 0 ? first.promise : second.promise));
+    await settle();
+    expect(h.calls).toEqual([{ name: "process_session_list", args: { chat: "c1" } }]);
+    expect(h.list.loading()).toBe(true);
+    expect(h.list.loaded()).toBe(false);
+
+    first.resolve({
+      sessions: [
+        item({ computer: "p1", session_id: "same", label: "One" }),
+        item({ computer: "p2", session_id: "same", label: "Two" }),
+      ],
+    });
+    await settle();
+    expect(h.list.loading()).toBe(false);
+    expect(h.list.loaded()).toBe(true);
+    expect(h.list.failure()).toBeNull();
+    expect(h.list.items().map((row) => row.label)).toEqual(["One", "Two"]);
+    const before = h.list.items();
+    const one = before.find((row) => row.computer === "p1");
+    const two = before.find((row) => row.computer === "p2");
+    expect(one?.label).toBe("One");
+    expect(two?.label).toBe("Two");
+
+    h.list.refresh();
+    await settle();
+    expect(h.calls).toHaveLength(2);
+    expect(h.list.loading()).toBe(true);
+    second.resolve({
+      sessions: [
+        item({ computer: "p2", session_id: "same", label: "Two again" }),
+        item({ computer: "p1", session_id: "same", label: "One again" }),
+      ],
+    });
+    await settle();
+    const after = h.list.items();
+    expect(after).toHaveLength(2);
+    expect(after.find((row) => row.computer === "p1")?.label).toBe("One again");
+    expect(after.find((row) => row.computer === "p2")?.label).toBe("Two again");
+    // The same Computer + session id keeps its reactive row across reads.
+    expect(after.find((row) => row.computer === "p1")).toBe(one);
+    expect(after.find((row) => row.computer === "p2")).toBe(two);
+    h.dispose();
+  });
+
+  it("clears the old scope's rows and state when the filter changes", async () => {
+    const first = deferred();
+    const second = deferred();
+    let read = 0;
+    const h = setupProcessList(() => (read++ === 0 ? first.promise : second.promise));
+    await settle();
+    first.resolve({ sessions: [item({ session_id: "c1-row", chat: "c1" })] });
+    await settle();
+    expect(h.list.items()).toHaveLength(1);
+    expect(h.list.loaded()).toBe(true);
+
+    h.setFilter({ chat: "c2" });
+    await settle();
+    expect(h.calls).toHaveLength(2);
+    expect(h.calls[1]?.args).toEqual({ chat: "c2" });
+    expect(h.list.items()).toEqual([]);
+    expect(h.list.loaded()).toBe(false);
+    expect(h.list.failure()).toBeNull();
+    expect(h.list.loading()).toBe(true);
+
+    second.resolve({ sessions: [item({ session_id: "c2-row", chat: "c2" })] });
+    await settle();
+    expect(h.list.items().map((row) => row.session_id)).toEqual(["c2-row"]);
+    expect(h.list.loaded()).toBe(true);
+    expect(h.list.loading()).toBe(false);
+    h.dispose();
+  });
+
+  it("reports a first failure as unloaded and offline, keeping no rows", async () => {
+    const h = setupProcessList(() => Promise.reject(new Error("the socket closed")));
+    await settle();
+    expect(h.list.items()).toEqual([]);
+    expect(h.list.loaded()).toBe(false);
+    expect(h.list.loading()).toBe(false);
+    expect(h.list.failure()).toBe("offline");
+    h.dispose();
+  });
+
+  it("keeps the last same-scope rows through an offline refresh and clears the failure on success", async () => {
+    const first = deferred();
+    const failure = deferred();
+    const success = deferred();
+    const answers = [first.promise, failure.promise, success.promise];
+    const h = setupProcessList(() => answers.shift());
+    await settle();
+    first.resolve({ sessions: [item({ session_id: "kept" })] });
+    await settle();
+    const kept = h.list.items()[0];
+    expect(kept?.session_id).toBe("kept");
+
+    h.list.refresh();
+    await settle();
+    failure.reject(new ProtocolError("unavailable", "the Computer is unreachable"));
+    await settle();
+    expect(h.list.items().map((row) => row.session_id)).toEqual(["kept"]);
+    expect(h.list.loaded()).toBe(true);
+    expect(h.list.failure()).toBe("offline");
+    expect(h.list.loading()).toBe(false);
+
+    h.list.refresh();
+    await settle();
+    success.resolve({ sessions: [item({ session_id: "fresh" })] });
+    await settle();
+    expect(h.list.items().map((row) => row.session_id)).toEqual(["fresh"]);
+    expect(h.list.failure()).toBeNull();
+    expect(h.list.loaded()).toBe(true);
+    h.dispose();
+  });
+
+  it("clears rows and marks denied for a refused, missing, or unredactable read", async () => {
+    for (const code of ["forbidden", "not_found", "redaction_unavailable"]) {
+      let read = 0;
+      const h = setupProcessList(() => {
+        read += 1;
+        if (read === 2) throw new ProtocolError(code, "cannot read this list");
+        return { sessions: [item({ session_id: `read-${read}` })] };
+      });
+      await settle();
+      expect(h.list.items()).toHaveLength(1);
+      h.list.refresh();
+      await settle();
+      expect(h.calls).toHaveLength(2);
+      expect(h.list.items()).toEqual([]);
+      // The scope had already answered once, so loaded stays true while the
+      // refusal clears every row; a first denied read leaves it false.
+      expect(h.list.loaded()).toBe(true);
+      expect(h.list.failure()).toBe("denied");
+      expect(h.list.loading()).toBe(false);
+
+      // A readable answer clears the refusal and restores the list.
+      h.list.refresh();
+      await settle();
+      expect(h.list.failure()).toBeNull();
+      expect(h.list.loaded()).toBe(true);
+      expect(h.list.items().map((row) => row.session_id)).toEqual(["read-3"]);
+      h.dispose();
+    }
+  });
+
+  it("recovers from a first denied read on a later successful read", async () => {
+    let read = 0;
+    const h = setupProcessList(() => {
+      read += 1;
+      if (read === 1) throw new ProtocolError("forbidden", "not yours");
+      return { sessions: [item({ session_id: "visible" })] };
+    });
+    await settle();
+    expect(h.list.failure()).toBe("denied");
+    expect(h.list.items()).toEqual([]);
+    expect(h.list.loaded()).toBe(false);
+    h.list.refresh();
+    await settle();
+    expect(h.list.failure()).toBeNull();
+    expect(h.list.loaded()).toBe(true);
+    expect(h.list.items().map((row) => row.session_id)).toEqual(["visible"]);
+    h.dispose();
+  });
+
+  it("stays quiet when the Space does not offer processes and reads once it does", async () => {
+    const quiet = setupProcessList(() => ({ sessions: [] }), { supported: false });
+    await settle();
+    expect(quiet.calls).toEqual([]);
+    expect(quiet.list.items()).toEqual([]);
+    expect(quiet.list.loaded()).toBe(false);
+    expect(quiet.list.loading()).toBe(false);
+    expect(quiet.list.failure()).toBeNull();
+    quiet.list.refresh();
+    await settle();
+    expect(quiet.calls).toEqual([]);
+    quiet.setSupported(true);
+    quiet.setRevision(1);
+    await settle();
+    expect(quiet.calls).toHaveLength(1);
+    quiet.dispose();
+  });
+
+  it("re-reads when the contact hello changes or refresh is asked", async () => {
+    let read = 0;
+    const h = setupProcessList(() => {
+      read += 1;
+      return { sessions: [item({ session_id: `row-${read}` })] };
+    });
+    await settle();
+    expect(h.calls).toHaveLength(1);
+    expect(h.list.items()[0]?.session_id).toBe("row-1");
+
+    h.setRevision(1);
+    await settle();
+    expect(h.calls).toHaveLength(2);
+    expect(h.list.items()[0]?.session_id).toBe("row-2");
+
+    h.list.refresh();
+    await settle();
+    expect(h.calls).toHaveLength(3);
+    expect(h.list.items()[0]?.session_id).toBe("row-3");
+    h.dispose();
+  });
+
+  it("ignores a slow answer from the scope the list already left", async () => {
+    const oldScope = deferred();
+    const newScope = deferred();
+    let read = 0;
+    const h = setupProcessList(() => (read++ === 0 ? oldScope.promise : newScope.promise));
+    await settle();
+    h.setFilter({ chat: "c2" });
+    await settle();
+    expect(h.calls).toHaveLength(2);
+
+    newScope.resolve({ sessions: [item({ session_id: "new" })] });
+    await settle();
+    expect(h.list.items().map((row) => row.session_id)).toEqual(["new"]);
+
+    oldScope.resolve({ sessions: [item({ session_id: "old" })] });
+    await settle();
+    expect(h.list.items().map((row) => row.session_id)).toEqual(["new"]);
+    expect(h.list.loaded()).toBe(true);
+    expect(h.list.failure()).toBeNull();
+    h.dispose();
   });
 });
 

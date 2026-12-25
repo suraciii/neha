@@ -33,6 +33,7 @@ pub struct MessageRow {
     pub automation_json: Option<String>,
     pub bot_id: Option<String>,
     pub files_json: Option<String>,
+    pub source_channel: Option<String>,
 }
 projection_row!(
     MessageRow,
@@ -60,7 +61,8 @@ projection_row!(
         compacted_summary,
         automation_json,
         bot_id,
-        files_json
+        files_json,
+        source_channel
     ]
 );
 

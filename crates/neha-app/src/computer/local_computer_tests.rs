@@ -2517,8 +2517,8 @@ async fn a_process_read_does_not_block_a_concurrent_shell() {
             )
             .await;
             let started = expect_process_reply(&mut socket, 1).await;
-            // One read parks for three seconds on a silent session, and a
-            // shell action follows it on the same channel.
+            // One read parks for 500 ms on a silent session, and a shell
+            // action follows it on the same channel.
             send_space_frame(
                 &mut socket,
                 HostFrame::ProcessRead {
@@ -2531,7 +2531,7 @@ async fn a_process_read_does_not_block_a_concurrent_shell() {
                     session: started.session,
                     stdout_cursor: 0,
                     stderr_cursor: 0,
-                    wait_ms: 3_000,
+                    wait_ms: 500,
                     wait_for_exit: false,
                 },
             )

@@ -637,7 +637,15 @@ describe("the theme's palette", () => {
     };
     expect(manifest.background_color).toBe(LIGHT_THEME_COLOR);
     expect(manifest.theme_color).toBe(LIGHT_THEME_COLOR);
-    for (const page of ["index.html", "desktop.html", "spaces.html", "console.html"]) {
+    for (const page of [
+      "index.html",
+      "desktop.html",
+      "spaces.html",
+      "console.html",
+      "companion-bar.html",
+      "companion-orb.html",
+      "companion-picker.html",
+    ]) {
       const html = read(page);
       expect(html, `${page} carries the launch colour`).toContain(
         `<meta name="theme-color" content="${LIGHT_THEME_COLOR}" />`,
@@ -651,8 +659,8 @@ describe("the theme's palette", () => {
     // launch colours: the OS theme picks the light or dark ground. The window
     // lives in the shell's window module; main.js composes it.
     const desktopWindows = readDesktop("src", "windows.js");
-    expect(desktopWindows).toContain(`const LIGHT_WINDOW_GROUND = "${LIGHT_THEME_COLOR}";`);
-    expect(desktopWindows).toContain(`const DARK_WINDOW_GROUND = "${DARK_THEME_COLOR}";`);
+    expect(desktopWindows).toContain(`const LIGHT_WINDOW_GROUND = "${light["--ground"]}";`);
+    expect(desktopWindows).toContain(`const DARK_WINDOW_GROUND = "${dark["--ground"]}";`);
     expect(desktopWindows).toContain(
       "backgroundColor: nativeTheme?.shouldUseDarkColors ? DARK_WINDOW_GROUND : LIGHT_WINDOW_GROUND",
     );
@@ -776,7 +784,7 @@ describe("the theme's palette", () => {
       ["--warning", "--warning"],
       ["--warning-soft", "--warning-soft"],
       ["--warning-line", "--warning-line"],
-      ["--error", "--danger"],
+      ["--danger", "--danger"],
       ["--danger-soft", "--danger-soft"],
       ["--danger-line", "--danger-line"],
       ["--sunken", "--sunken"],
@@ -801,7 +809,10 @@ describe("the theme's palette", () => {
     );
     expect(androidLight["--r-sm"]).toBe(rootTokens["--r-sm"]);
     expect(androidLight["--r-md"]).toBe(rootTokens["--r-md"]);
+    expect(androidLight["--r-sheet"]).toBe(rootTokens["--r-sheet"]);
     expect(androidLight["--r-pill"]).toBe(rootTokens["--r-pill"]);
+    expect(androidLight["--lh-cjk"]).toBe("1.6");
+    expect(androidLight["--lh-cjk"]).toBe(rootTokens["--lh-cjk"]);
 
     const sheet = parseSheet("apps/android/www/styles.css", androidCss);
     const flat = flatten(sheet);
@@ -810,14 +821,28 @@ describe("the theme's palette", () => {
         .filter((d) => d.prop === prop)
         .at(-1)
         ?.value.trim();
-    // Every keyboard focus outline in the Android shell uses blue --focus, never --ink.
+    // Every keyboard focus outline in the Android shell uses blue --focus,
+    // except forced-colors mode which switches to system Highlight.
     const focusRules = flat.filter((entry) =>
       entry.selectors.some((selector) => selector.includes(":focus-visible")),
     );
-    expect(focusRules.length).toBeGreaterThan(0);
-    for (const entry of focusRules) {
+    const standardFocusRules = focusRules.filter(
+      (entry) => !entry.media.includes("(forced-colors: active)"),
+    );
+    const forcedFocusRules = focusRules.filter((entry) =>
+      entry.media.includes("(forced-colors: active)"),
+    );
+    expect(standardFocusRules.length).toBeGreaterThan(0);
+    for (const entry of standardFocusRules) {
       const outline = propOf(entry.declarations, "outline");
       expect(outline, `${entry.selectors.join(", ")} uses blue --focus`).toContain("var(--focus)");
+    }
+    expect(forcedFocusRules.length).toBeGreaterThan(0);
+    for (const entry of forcedFocusRules) {
+      const outline = propOf(entry.declarations, "outline");
+      expect(outline, `${entry.selectors.join(", ")} uses Highlight in forced-colors`).toContain(
+        "Highlight",
+      );
     }
 
     // Text selection uses soft neutral --accent-soft, matching reset.css.
@@ -840,14 +865,14 @@ describe("the theme's palette", () => {
     expect(readAndroid("www", "index.html")).toMatch(
       /<button\b(?=[^>]*\bid="scan")(?=[^>]*\bclass="[^"]*\baction\b[^"]*")/,
     );
-    for (const [selector, radius] of [
-      [".field", "var(--r-md)"],
-      [".action", "var(--r-pill)"],
+    for (const [selector, minHeight, radius] of [
+      [".field", "var(--control)", "var(--r-md)"],
+      [".action", "44px", "var(--r-md)"],
     ] as const) {
       const rules = flat.filter((entry) => entry.selectors.includes(selector));
       expect(rules.length, `${selector} rule`).toBeGreaterThan(0);
       const decls = rules.flatMap((entry) => entry.declarations);
-      expect(propOf(decls, "min-height"), `${selector} height`).toBe("var(--control)");
+      expect(propOf(decls, "min-height"), `${selector} height`).toBe(minHeight);
       expect(propOf(decls, "border-radius"), `${selector} radius`).toBe(radius);
     }
     for (const [selector, prop] of [
@@ -865,7 +890,7 @@ describe("the theme's palette", () => {
 
     // Chinese typography closes display tracking and raises body line-height.
     const zhBody = flat.find((entry) => entry.selectors.includes('html[lang="zh-CN"] body'));
-    expect(propOf(zhBody?.declarations ?? [], "line-height")).toBe("1.6");
+    expect(propOf(zhBody?.declarations ?? [], "line-height")).toBe("var(--lh-cjk)");
     for (const heading of [
       'html[lang="zh-CN"] .wordmark',
       'html[lang="zh-CN"] .screen--message .title',
@@ -1490,7 +1515,15 @@ function prePaint(stored: string | null, prefersDark: boolean, storageBlocked = 
 
 describe("the theme before the first paint", () => {
   it("loads as a classic script before the module graph, on every page", () => {
-    for (const page of ["index.html", "desktop.html", "spaces.html", "console.html"]) {
+    for (const page of [
+      "index.html",
+      "desktop.html",
+      "spaces.html",
+      "console.html",
+      "companion-bar.html",
+      "companion-orb.html",
+      "companion-picker.html",
+    ]) {
       const html = read(page);
       const boot = html.indexOf('<script src="/theme-boot.js">');
       expect(boot, `${page} loads the pre-paint script`).toBeGreaterThan(-1);

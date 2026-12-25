@@ -1906,9 +1906,12 @@ async fn serve_maintenance(
         }
     }
     // Drop the socket before marking the writer stopped so `forget()` never
-    // observes completion while a frame is still buffered in the sink.
+    // observes completion while a frame is still buffered in the sink, then
+    // drop `_writer_guard` before `remove_maintenance` so any timed-out
+    // `stopping_maintenance` entry for this link is cleared immediately.
     drop(sink);
     drop(stream);
+    drop(_writer_guard);
     server.links.remove_maintenance(&link);
 }
 

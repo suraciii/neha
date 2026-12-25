@@ -316,11 +316,12 @@ module.exports = function createSpaceStore({ ctx, electron, lib }) {
     return resolveLocale(ctx.model?.locale, systemLocale());
   }
 
-  /** The saved language and time zone, plus this computer's own values. */
+  /** The saved language, time zone, and theme, plus this computer's own values. */
   function preferencesView() {
     return {
       locale: validLocale(ctx.model?.locale),
       timeZone: validTimeZone(ctx.model?.timeZone),
+      theme: selection.validTheme(ctx.model?.theme) ?? "system",
       systemLocale: systemLocale(),
       systemTimeZone: detectSystemTimeZone(),
     };
@@ -419,6 +420,30 @@ module.exports = function createSpaceStore({ ctx, electron, lib }) {
       ok: true,
       timeZone: ctx.model?.timeZone ?? null,
       systemTimeZone: detectSystemTimeZone(),
+    };
+  }
+
+  /**
+   * Saves the User's theme choice (`"system"`, `"light"`, or `"dark"`).
+   *
+   * `"system"` or `null` restores following the operating system; unsupported
+   * values are refused rather than persisted.
+   *
+   * @param {unknown} value
+   * @returns {{ ok: true, theme: "system" | "light" | "dark" } | { ok: false }}
+   */
+  function setTheme(value) {
+    if (value !== null && value !== "system" && selection.validTheme(value) === null) {
+      return { ok: false };
+    }
+    const safe = value === null || value === "system" ? null : selection.validTheme(value);
+    if ((selection.validTheme(ctx.model?.theme) ?? null) !== safe) {
+      ctx.writeModel(selection.setTheme(ctx.model, safe));
+    }
+    ctx.broadcastPreferencesChanged?.();
+    return {
+      ok: true,
+      theme: selection.validTheme(ctx.model?.theme) ?? "system",
     };
   }
 
@@ -666,35 +691,51 @@ module.exports = function createSpaceStore({ ctx, electron, lib }) {
   /**
    * Reads a deployment's public config from `/api/host/config`.
    *
-   * Returns the parsed object only on a 2xx JSON answer, or null when the
-   * deployment is unreachable or does not expose it.
+   * Returns the parsed object on a 2xx JSON answer, and null when the
+   * deployment answers with an error status or does not expose the endpoint
+   * at all (an older Space, which callers treat as "not a Hosted deployment").
+   * A transport failure, timeout, or unreadable body is thrown: the caller
+   * must be able to tell "the deployment said no" from "the deployment could
+   * not be asked", because saving a Space on a guess is not the same choice.
    */
   /** @param {unknown} origin */
   async function fetchHostConfig(origin) {
     const key = selection.originKey(origin);
     if (key === null) return null;
+    let info;
     try {
-      const info = await sendSpaceRequest(key, {
+      info = await sendSpaceRequest(key, {
         method: "GET",
         path: "/api/host/config",
         headers: { accept: "application/json" },
         timeout: 5_000,
       });
-      if (!(info.status >= 200 && info.status < 300)) return null;
-      return JSON.parse(info.body);
     } catch (error) {
       ctx.log("the deployment config could not be read:", errorMessage(error));
-      return null;
+      throw new Error("the deployment config could not be read");
+    }
+    if (!(info.status >= 200 && info.status < 300)) return null;
+    try {
+      return JSON.parse(info.body);
+    } catch {
+      ctx.log("the deployment config could not be read:", "the answer was not JSON");
+      throw new Error("the deployment config could not be read");
     }
   }
 
   /**
-   * Stops one Space's controller and forgets the pairing it owns.
+   * Adds one Space by address and shows it.
    *
-   * The daemon stops first. Then the record under the Space's key goes only
-   * when it is the one this controller's Space paired: a record that names
-   * another Computer is another Space's and stays, so the removal is reported
-   * as unfinished and can be tried again.
+   * A deployment root's own pages are classified first, because on a Subdomain
+   * deployment they belong to the bridge-less root view and are never saved
+   * as a Space. The bare origin is among them: there it is the Console, while
+   * a Space beneath the root answers with the root's origin instead, so only
+   * an origin the deployment names as its own root is the root. A
+   * SingleOrigin deployment keeps these pages inside its one Space.
+   *
+   * The classification must come back cleanly: when asking the deployment
+   * throws, the address is refused and nothing is saved. A deployment without
+   * the endpoint answers `null` and stays an ordinary Space address, as before.
    */
   /** @param {unknown} input @param {unknown} [probedBootstrap] */
   async function addRemoteSpace(input, probedBootstrap) {
@@ -709,11 +750,19 @@ module.exports = function createSpaceStore({ ctx, electron, lib }) {
     if (key === null) throw new Error("the Space address is not valid");
     // A Subdomain deployment's invitation, setup, login, and device pages live
     // at the deployment root; only a root view can finish their `/__auth`
-    // handoff. A SingleOrigin deployment keeps them inside its one Space.
+    // handoff. Its bare origin is the Console itself, which no bridged Space
+    // view may load, so `/` is classified here even though it is also every
+    // ordinary Space's own address.
     let singleOriginConsole = false;
-    if (selection.isRootEntryPath(location.pathname)) {
+    if (selection.isRootEntryPath(location.pathname) || location.pathname === "/") {
       const config = await ctx.fetchHostConfig(key);
-      if (config?.address_mode === "subdomain") {
+      const claimed = /** @type {{ root_origin?: unknown } | null} */ (config)?.root_origin;
+      // A Space beneath the root answers `subdomain` as well, naming the
+      // root's origin; at the bare origin only the root names itself.
+      const deploymentRoot =
+        config?.address_mode === "subdomain" &&
+        (location.pathname !== "/" || selection.normalizedRoot(claimed) === key);
+      if (deploymentRoot) {
         await ctx.openRoot(key, location.href);
         return;
       }
@@ -972,6 +1021,7 @@ module.exports = function createSpaceStore({ ctx, electron, lib }) {
     selectionFile,
     setLocale,
     setTimeZone,
+    setTheme,
     showAfterDrop,
     spaceHome,
     standardConfigDirectory,

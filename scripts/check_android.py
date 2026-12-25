@@ -26,6 +26,10 @@ MIN_FONT_SIZE_PX = 13
 FONT_SIZE_PX_RE = re.compile(r"font-size\s*:\s*(\d+(?:\.\d+)?)px\b", re.IGNORECASE)
 JAVA_DIR = ANDROID / "android" / "app" / "src" / "main" / "java" / "ai" / "neha" / "android"
 JAVA_TEST_DIR = ANDROID / "android" / "app" / "src" / "test" / "java" / "ai" / "neha" / "android"
+P2P_FFI_BINDINGS_SOURCE = (
+    ROOT / "crates" / "neha-p2p-ffi" / "android" / "kotlin" / "ai" / "neha" / "android" / "p2p" / "neha_p2p_ffi.kt"
+)
+P2P_FFI_BINDINGS_APP = JAVA_DIR / "p2p" / "neha_p2p_ffi.kt"
 JAVA_SOURCES = (
     "BridgeGate.java",
     "BridgeHttp.java",
@@ -92,7 +96,7 @@ JAVA_TESTS = (
     "WebPushCryptoTest.java",
 )
 JSON_CONFIGS = ("capacitor.config.json", "package.json")
-CHOOSER_TEST = ANDROID / "test" / "chooser.test.mjs"
+TEST_DIR = ANDROID / "test"
 
 JUNIT_SHIM = {
     "org/junit/Test.java": """package org.junit;
@@ -308,9 +312,26 @@ def verify_bundled_assets() -> None:
         )
 
 
+def verify_p2p_ffi_bindings() -> None:
+    if not P2P_FFI_BINDINGS_SOURCE.is_file():
+        raise SystemExit(
+            f"Android lint: missing generated UniFFI binding {P2P_FFI_BINDINGS_SOURCE.relative_to(ROOT)}"
+        )
+    if not P2P_FFI_BINDINGS_APP.is_file():
+        raise SystemExit(
+            f"Android lint: missing Android app UniFFI binding {P2P_FFI_BINDINGS_APP.relative_to(ROOT)}"
+        )
+    if P2P_FFI_BINDINGS_SOURCE.read_bytes() != P2P_FFI_BINDINGS_APP.read_bytes():
+        raise SystemExit(
+            "Android lint: apps/android/android/app/src/main/java/ai/neha/android/p2p/neha_p2p_ffi.kt "
+            "drifted from crates/neha-p2p-ffi/android/kotlin/ai/neha/android/p2p/neha_p2p_ffi.kt"
+        )
+
+
 def main() -> None:
     verify_registered_tests()
     verify_bundled_assets()
+    verify_p2p_ffi_bindings()
 
     scripts = sorted((ANDROID / "www").glob("*.js"))
     if not scripts:
@@ -323,8 +344,10 @@ def main() -> None:
         with config.open(encoding="utf-8") as source:
             json.load(source)
 
-    if CHOOSER_TEST.exists():
-        run("node", "--test", str(CHOOSER_TEST.relative_to(ROOT)))
+    test_files = sorted(TEST_DIR.glob("*.test.mjs"))
+    if not test_files:
+        raise SystemExit("Android lint: apps/android/test/*.test.mjs is empty")
+    run("node", "--test", *(str(path.relative_to(ROOT)) for path in test_files))
 
     with tempfile.TemporaryDirectory(prefix="neha-android-lint-") as output:
         main_out = Path(output) / "main"

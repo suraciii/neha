@@ -474,7 +474,12 @@ impl EventKind {
             // Version 4 adds the Automation a Message came from.
             // Version 5 adds the ordered `files` list for a Message carrying
             // several Files; `file` stays the first of them.
-            Self::MessageAdded => 5,
+            // Version 6 adds the external chat channel that delivered a User
+            // Message. A reader that predates it refuses the event instead of
+            // silently dropping the attribution; the writer keeps version 5
+            // with no `source_channel` key while a mixed-version rollout has
+            // not yet passed `MESSAGE_SOURCE_CHANNEL_SCHEMA_VERSION`.
+            Self::MessageAdded => 6,
             // Version 2 carries the editable outgoing draft of an approval
             // that sends externally; a reader that predates it refuses the
             // event instead of silently dropping the User's edits.
@@ -576,12 +581,19 @@ impl EventKind {
                 Self::VaultUpdated => ["values"].as_slice(),
                 _ => [].as_slice(),
             };
-            if let Some(data) = data.as_object()
-                && let Some(key) = added.iter().find(|key| data.contains_key(**key))
-            {
-                return Err(EventDataError::Data(format!(
-                    "a Vault event with {key} requires version 2"
-                )));
+            if let Some(data) = data.as_object() {
+                if let Some(key) = added.iter().find(|key| data.contains_key(**key)) {
+                    return Err(EventDataError::Data(format!(
+                        "a Vault event with {key} requires version 2"
+                    )));
+                }
+                if matches!(self, Self::VaultSaved | Self::VaultUpdated)
+                    && data.get("hint").and_then(serde_json::Value::as_str) == Some("")
+                {
+                    return Err(EventDataError::Data(
+                        "a Vault event with an empty hint requires version 2".to_owned(),
+                    ));
+                }
             }
         }
         if self == Self::ComputerUpdated
@@ -618,6 +630,11 @@ impl EventKind {
         }
         if self == Self::MessageAdded {
             let message = data.as_object();
+            if version < 6 && message.is_some_and(|event| event.contains_key("source_channel")) {
+                return Err(EventDataError::Data(
+                    "a Message from an external chat channel requires version 6".to_owned(),
+                ));
+            }
             if version < 5 && message.is_some_and(|event| event.contains_key("files")) {
                 return Err(EventDataError::Data(
                     "a Message with several Files requires version 5".to_owned(),
@@ -2883,6 +2900,22 @@ pub struct AutomationRef {
     pub name: String,
 }
 
+/// The external chat channel that delivered a User Message into the Space.
+///
+/// The value names the platform kind only: no external account identifier,
+/// Bot token, connection identifier, or protocol detail is ever recorded, so
+/// the attribution outlives the connection and any later cleanup of the
+/// channel tables.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(rename_all = "snake_case")]
+pub enum MessageSourceChannel {
+    /// WeChat through Tencent's ClawBot.
+    Weixin,
+    /// Telegram through the Bot API.
+    Telegram,
+}
+
 /// The data of `neha.message.added`.
 #[derive(serde::Serialize, Clone, Debug, PartialEq, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
@@ -2929,6 +2962,11 @@ pub struct MessageAdded {
     /// once, so the attribution outlives the Automation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub automation: Option<AutomationRef>,
+    /// The external chat channel that delivered this User Message, when one
+    /// did. It is decided by the server from the authenticated channel
+    /// connection, never from client input, and Bot Messages never carry it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_channel: Option<MessageSourceChannel>,
 }
 
 impl MessageAdded {

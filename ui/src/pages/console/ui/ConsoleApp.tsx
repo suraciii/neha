@@ -212,9 +212,11 @@ export default function ConsoleApp() {
     inviteCodeSent,
     inviteLogin,
     inviteQuota,
+    inviteLookupStatus,
     inviteQuotaFailed,
     inviteQuotaTarget,
     inviteQuotaEnough,
+    retryInviteLookup,
     switchInviteMode,
     updateInviteEmail,
     sendInviteCode,
@@ -1383,8 +1385,10 @@ export default function ConsoleApp() {
         </Show>
         <main
           class={`host__main console__main${chrome() ? " console__main--chrome" : ""}${
-            section() === "admin" ? " host__main--admin" : ""
-          }${!account() ? " host__main--entry" : ""}${device() ? " host__main--device" : ""}`}
+            section() === "admin" && !hasOwnEntryHeader() ? " host__main--admin" : ""
+          }${!account() ? " host__main--entry" : ""}${
+            hasOwnEntryHeader() ? " host__main--own-header" : ""
+          }${device() ? " host__main--device" : ""}`}
         >
           <Show
             when={!loading() && !returning() && config()}
@@ -1444,9 +1448,11 @@ export default function ConsoleApp() {
                     inviteCode={inviteCode()}
                     inviteCodeSent={inviteCodeSent()}
                     inviteQuota={inviteQuota()}
+                    inviteLookupStatus={inviteLookupStatus()}
                     inviteQuotaTarget={inviteQuotaTarget()}
                     inviteQuotaEnough={inviteQuotaEnough()}
                     inviteQuotaFailed={inviteQuotaFailed()}
+                    retryInviteLookup={retryInviteLookup}
                     sendingCode={sendingCode()}
                     setDisplayName={setDisplayName}
                     setPassword={setPassword}

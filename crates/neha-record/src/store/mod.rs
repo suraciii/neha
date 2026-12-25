@@ -144,6 +144,16 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
     fn build_schema_version(&self) -> i64 {
         crate::projection::MAX_AUTHORITY_KIND_VERSION
     }
+    /// Returns whether a Message may name its external channel source now.
+    ///
+    /// A backend that cannot tell returns `true`, which is the SQLite answer:
+    /// it migrates synchronously on open. PostgreSQL gates this on
+    /// `neha_schema.min_reader_version`, because `MessageAdded` refuses
+    /// unknown fields and an N-1 reader would fail to decode the event during
+    /// a rolling upgrade.
+    fn message_source_channel_writable(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
+        Box::pin(async { Ok(true) })
+    }
     /// Reads only the identity, Thread anchor, and status used by Hot gates.
     fn run_identity(
         &self,
@@ -485,6 +495,18 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
         &self,
         computer: Id,
     ) -> BoxFuture<'_, Result<Vec<BackgroundProcessRow>, StoreError>>;
+    /// Returns every background process in one Conversation without loading
+    /// `conversation_snapshot` payloads.
+    fn background_processes_for_chat(
+        &self,
+        chat: Id,
+    ) -> BoxFuture<'_, Result<Vec<BackgroundProcessRow>, StoreError>>;
+    /// Returns every background process one acting User started without
+    /// loading `conversation_snapshot` payloads.
+    fn background_processes_for_acting_user(
+        &self,
+        acting_user: Id,
+    ) -> BoxFuture<'_, Result<Vec<BackgroundProcessRow>, StoreError>>;
     /// Returns every background process this Space records.
     fn background_processes_all(
         &self,
@@ -492,16 +514,20 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
     /// Returns the recent recorded turns of one coding-agent session inside
     /// one permission domain, oldest first.
     ///
-    /// The domain is the Computer, the acting User, and the Conversation: a
-    /// turn recorded under another User or Conversation never joins the
-    /// stitch, even when the agent's session id is identical. Only rows that
-    /// already carry a scrubbed conversation snapshot answer, and at most
+    /// The domain is the Computer, the acting User, the Conversation, the Bot,
+    /// and the Thread: a turn recorded under another User, Conversation, Bot,
+    /// or Thread never joins the stitch, even when the agent's session id is
+    /// identical, and a `None` Thread matches only rows without one. Only rows
+    /// that already carry a scrubbed conversation snapshot answer, and at most
     /// `limit` of the newest turns are returned.
+    #[allow(clippy::too_many_arguments)]
     fn background_processes_for_conversation(
         &self,
         computer: Id,
         acting_user_id: Id,
         chat_id: Id,
+        bot_id: Id,
+        thread_id: Option<Id>,
         agent_tool: String,
         agent_session_id: String,
         limit: usize,

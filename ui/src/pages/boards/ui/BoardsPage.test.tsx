@@ -1,8 +1,9 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Account, BoardView as Board, Commands, NotificationScope, User } from "@/shared/api";
+import type { BoardView as Board, NotificationScope, User } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import { accountOf, boardOf, commandsOf } from "@/test/builders";
 import { element, useView } from "@/test/view";
 import BoardsPage from "./BoardsPage";
 
@@ -13,20 +14,12 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-const account = { id: "u1", display_name: "Ada", is_admin: true, role: "owner" } as Account;
-const grace = { id: "u2", display_name: "Grace", is_admin: false, role: "admin" } as Account;
+const account = accountOf();
+const grace = accountOf({ id: "u2", display_name: "Grace", is_admin: false, role: "admin" });
 
-const board: Board = {
-  board: "board1",
-  owner: "u1",
-  name: "Launch Board",
-  claimants: [],
-  tags: [],
-  created: "2026-01-01T00:00:00.000Z",
-  standalone: true,
+const board: Board = boardOf({
   members: [{ member: { kind: "user", id: "u1" }, role: "manage" }],
-  archived: false,
-};
+});
 
 function renderBoards(
   options: {
@@ -48,7 +41,7 @@ function renderBoards(
       boardId={() => null}
       focus={null}
       account={() => account}
-      commands={{ command: vi.fn(async () => []) } as unknown as Commands}
+      commands={commandsOf(async () => [])}
       boards={() => options.boards ?? [board]}
       archivedBoards={() => options.archivedBoards ?? []}
       boardsStatus={() => "ready"}
@@ -290,7 +283,7 @@ describe("BoardsPage row menu", () => {
         boardId={() => null}
         focus={null}
         account={() => account}
-        commands={{ command: vi.fn(async () => []) } as unknown as Commands}
+        commands={commandsOf(async () => [])}
         boards={() => []}
         archivedBoards={archivedList}
         boardsStatus={() => "ready"}

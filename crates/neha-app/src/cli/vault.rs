@@ -90,10 +90,10 @@ pub(super) struct VaultSetArgs {
     /// The text you read for the entry.
     #[arg(long)]
     label: String,
-    /// When a Bot should use the entry.
-    #[arg(long)]
+    /// When a Bot should use the entry (optional).
+    #[arg(long, default_value = "")]
     hint: String,
-    /// The shape of the entry: secret, ssh, login, database, contact, or custom.
+    /// The shape of the entry: secret, ssh, login, database, contact, card, or custom.
     #[arg(long, value_parser = parse_vault_template, value_name = "TEMPLATE")]
     template: Option<VaultTemplate>,
     /// Set one non-secret field, as KEY=VALUE; repeatable.
@@ -190,7 +190,9 @@ fn parse_vault_template(value: &str) -> Result<VaultTemplate> {
     value
         .parse::<VaultTemplate>()
         .map_err(|error: neha::vault::UnknownVaultTemplate| {
-            anyhow!("{error}; a Vault template is secret, ssh, login, database, contact, or custom")
+            anyhow!(
+                "{error}; a Vault template is secret, ssh, login, database, contact, card, or custom"
+            )
         })
 }
 
@@ -339,6 +341,16 @@ fn vault_set(args: VaultSetArgs, interactive: bool) -> Result<(String, VaultSet)
     let mut secret_texts = secret_values(&schema, &secret_pairs)?;
     fill_missing_public(&schema, &mut public, interactive)?;
     fill_missing_secrets(&schema, &mut secret_texts, interactive)?;
+    if template == VaultTemplate::Card {
+        neha::vault::check_card_public_patch(&public).map_err(|error| anyhow!("{error}"))?;
+        let mut check_public = public.clone();
+        let mut check_secrets = secret_texts
+            .iter()
+            .map(|(key, value)| (key.clone(), neha::vault::SecretString::from(value.as_str())))
+            .collect();
+        neha::vault::normalize_card_entry(&mut check_public, &mut check_secrets)
+            .map_err(|error| anyhow!("{error}"))?;
+    }
     schema
         .check_values(&public, &secret_texts)
         .map_err(|error| anyhow!("{error}"))?;
@@ -1437,14 +1449,6 @@ mod tests {
                 "vault",
                 "set",
                 "site-api-key",
-                "--label",
-                "Deploy key",
-            ],
-            vec![
-                "neha",
-                "vault",
-                "set",
-                "site-api-key",
                 "one-too-many",
                 "one-far-too-many",
                 "--label",
@@ -1459,12 +1463,26 @@ mod tests {
             );
         }
 
+        // Hint is optional on `vault set`.
+        assert!(
+            Cli::try_parse_from([
+                "neha",
+                "vault",
+                "set",
+                "site-api-key",
+                "--label",
+                "Deploy key",
+            ])
+            .is_ok()
+        );
+
         // Template parsing refuses what it does not know.
         assert_eq!(parse_vault_template("ssh").unwrap(), VaultTemplate::Ssh);
         assert_eq!(
             parse_vault_template("contact").unwrap(),
             VaultTemplate::Contact
         );
+        assert_eq!(parse_vault_template("card").unwrap(), VaultTemplate::Card);
         assert!(parse_vault_template("password").is_err());
 
         // The other commands name their ids and options.

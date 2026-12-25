@@ -2,7 +2,7 @@
 // form, and the shell action that opens that folder on this machine. It sits
 // inside the page's one Advanced fold, so a reader who never changes the folder
 // never meets a path on the first screen.
-import { Show } from "solid-js";
+import { createEffect, Show } from "solid-js";
 import type { Computer } from "@/shared/api";
 import { openLocalWorkspaceOnThisComputer } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
@@ -74,7 +74,7 @@ export default function ComputerWorkspaceSection(props: ComputerWorkspaceSection
   }
 
   async function saveWorkspace(computer: Computer): Promise<void> {
-    if (props.busy || workspaceSaving()) return;
+    if (props.busy || workspaceSaving() || missingWorkspace() || computer.online !== true) return;
     // Capture the path the User saw before the write, so a list update or an
     // in-place Computer object cannot turn the old directory into the new one.
     const previous = computer.workspace;
@@ -88,8 +88,12 @@ export default function ComputerWorkspaceSection(props: ComputerWorkspaceSection
       outcome = await props.onSetWorkspace(computer, next);
     } catch (reason) {
       outcome = { ok: false, error: reason };
+    } finally {
+      // Clear the detail-owned saving flag even if the Advanced fold collapsed
+      // while the write was in flight, so reopening Advanced is never wedged.
+      setWorkspaceSaving(false);
     }
-    setWorkspaceSaving(false);
+    if (props.selectedId() !== computer.id) return;
     if (!outcome.ok) {
       setWorkspaceError(
         invalidArgumentReason(outcome.error) ?? t("settings.computers.workspace.error"),
@@ -125,42 +129,65 @@ export default function ComputerWorkspaceSection(props: ComputerWorkspaceSection
     setWorkspaceOpenError(reason !== "" ? reason : t("settings.computers.workspace.openFailed"));
   }
 
+  // Moving into the edit form puts the keyboard on the field, so a keyboard
+  // reader lands where the folder can be typed instead of hunting for it.
+  let root: HTMLDivElement | undefined;
+  createEffect(
+    () => editingWorkspace(computer()),
+    (editing) => {
+      if (!editing) return;
+      queueMicrotask(() => {
+        const field = root?.querySelector<HTMLInputElement>('input[name="computer_workspace"]');
+        if (field?.isConnected) field.focus();
+      });
+    },
+  );
+
   return (
     <Show when={computer().kind === "local" && ownsComputer(computer())}>
-      <div class="computer-working-dir computer-advanced__row">
+      <div
+        class="computer-working-dir computer-advanced__row"
+        ref={(element) => {
+          root = element;
+        }}
+      >
         <Show
           when={editingWorkspace(computer())}
           fallback={
-            <div class="computer-advanced__line">
-              <span class="computer-advanced__label">
-                {t("settings.computers.workspace.title")}
-              </span>
-              <span
-                class="mono computer-working-dir__path"
-                title={computer().workspace === "" ? undefined : computer().workspace}
-              >
-                {computer().workspace.trim() === "" ? "—" : computer().workspace}
-              </span>
-              <Show when={props.canOpenWorkspace}>
-                <Button
-                  variant="quiet"
-                  size="sm"
-                  disabled={props.busy || workspaceOpening()}
-                  onClick={() => void openWorkspace()}
+            <div class="computer-advanced__line computer-working-dir__read">
+              <span class="computer-working-dir__text">
+                <span class="computer-advanced__label">
+                  {t("settings.computers.workspace.title")}
+                </span>
+                <span
+                  class="mono computer-working-dir__path"
+                  title={computer().workspace === "" ? undefined : computer().workspace}
                 >
-                  {t("settings.computers.workspace.open")}
-                </Button>
-              </Show>
-              <Show when={!missingWorkspace()}>
-                <Button
-                  variant="quiet"
-                  size="sm"
-                  disabled={props.busy || computer().online !== true}
-                  onClick={() => beginWorkspaceEdit(computer())}
-                >
-                  {t("settings.computers.workspace.change")}
-                </Button>
-              </Show>
+                  {computer().workspace.trim() === "" ? "—" : computer().workspace}
+                </span>
+              </span>
+              <span class="computer-working-dir__actions">
+                <Show when={props.canOpenWorkspace}>
+                  <Button
+                    variant="quiet"
+                    size="sm"
+                    disabled={props.busy || workspaceOpening()}
+                    onClick={() => void openWorkspace()}
+                  >
+                    {t("settings.computers.workspace.open")}
+                  </Button>
+                </Show>
+                <Show when={!missingWorkspace()}>
+                  <Button
+                    variant="quiet"
+                    size="sm"
+                    disabled={props.busy || computer().online !== true}
+                    onClick={() => beginWorkspaceEdit(computer())}
+                  >
+                    {t("settings.computers.workspace.change")}
+                  </Button>
+                </Show>
+              </span>
             </div>
           }
         >
@@ -171,6 +198,9 @@ export default function ComputerWorkspaceSection(props: ComputerWorkspaceSection
               void saveWorkspace(computer());
             }}
           >
+            <label class="computer-advanced__label" for={`computer-workspace-${computer().id}`}>
+              {t("settings.computers.workspace.title")}
+            </label>
             <FolderField
               id={`computer-workspace-${computer().id}`}
               name="computer_workspace"
@@ -194,6 +224,8 @@ export default function ComputerWorkspaceSection(props: ComputerWorkspaceSection
                 disabled={
                   props.busy ||
                   workspaceSaving() ||
+                  missingWorkspace() ||
+                  computer().online !== true ||
                   workspaceDraftOf(computer()).trim() === "" ||
                   workspaceDraftOf(computer()).trim() === computer().workspace
                 }
@@ -226,9 +258,6 @@ export default function ComputerWorkspaceSection(props: ComputerWorkspaceSection
               {message()}
             </p>
           )}
-        </Show>
-        <Show when={!editingWorkspace(computer()) && computer().workspace.trim() !== ""}>
-          <p class="computer-working-dir__hint">{t("settings.computers.workspace.hint")}</p>
         </Show>
       </div>
     </Show>

@@ -85,9 +85,9 @@ pub(super) enum PluginCommand {
     ///
     /// The search asks the public directory the Operator enabled for the
     /// Deployment; it is off unless `[plugins] public_directory_kind` names
-    /// one. Every signed-in member may search, and only the Admin may preview
-    /// or install a result. Results are bounded; the answer states when some
-    /// entries were left out.
+    /// one. Every signed-in member may search and preview a result; only the
+    /// Admin may install a result for the Space. Results are bounded; the
+    /// answer states when some entries were left out.
     ///
     /// To preview or install a result while custom MCP URLs are disabled,
     /// pass its address with `plugin preview-url` or `plugin install-url` and

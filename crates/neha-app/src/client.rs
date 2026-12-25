@@ -1106,6 +1106,55 @@ pub struct PageSaveResult {
     pub message: Option<Id>,
 }
 
+/// The largest audio file one transcription call accepts (25 MiB).
+pub const MAX_AUDIO_TRANSCRIBE_BYTES: u64 = 25 * 1024 * 1024;
+
+/// One timed segment returned by audio transcription.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+pub struct AudioTranscriptSegment {
+    /// Start offset from the beginning of the recording, in milliseconds.
+    pub start_ms: u64,
+    /// End offset from the beginning of the recording, in milliseconds.
+    pub end_ms: u64,
+    /// The text spoken during this segment.
+    pub text: String,
+}
+
+/// One structured transcription answer from the Space.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+pub struct AudioTranscript {
+    /// The raw transcript text.
+    pub raw_text: String,
+    /// The returned transcript text.
+    pub text: String,
+    /// The speech-to-text Model that answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// The Provider label that served the Model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    /// Detected or reported language code, when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+    /// Reported audio duration in milliseconds, when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    /// Timed segments when `--timestamps` was requested.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub segments: Option<Vec<AudioTranscriptSegment>>,
+}
+
+/// Options for one audio transcription call.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AudioTranscribeOptions<'a> {
+    /// Request segment-level timestamps when the Model supports them.
+    pub timestamps: bool,
+    /// Optional language hint (for example `en` or `zh`).
+    pub language: Option<&'a str>,
+    /// Optional speech-to-text Model name override.
+    pub model_name: Option<&'a str>,
+}
+
 impl BotSession {
     /// Reads the environment a Bot's run injects, when this is such a shell.
     pub fn from_env() -> Result<Option<Self>> {
@@ -1211,6 +1260,34 @@ impl BotSession {
             .json()
             .await
             .context("the Space's answer does not describe a File")
+    }
+
+    /// Transcribes one audio file through the Space's speech-to-text Model.
+    pub async fn transcribe_audio(
+        &self,
+        path: &Path,
+        options: AudioTranscribeOptions<'_>,
+    ) -> Result<AudioTranscript> {
+        let (bytes, media_type) = read_audio_for_transcribe(path)?;
+        let query = transcribe_query_params(options);
+        let response = self
+            .request(
+                reqwest::Method::POST,
+                format!("{}/api/bot/audio/transcribe", self.url),
+            )
+            .query(&query)
+            .header(reqwest::header::CONTENT_TYPE, media_type)
+            .bearer_auth(&self.token)
+            .body(bytes)
+            .send()
+            .await
+            .context(SPACE_UNREACHABLE)?;
+
+        accepted(response)
+            .await?
+            .json()
+            .await
+            .context("the Space's transcription answer is not valid JSON")
     }
 
     /// Saves one Page version, creating the Page when `page` is absent.
@@ -1492,6 +1569,119 @@ pub async fn upload_file(credential: &Credential, chat: Id, path: &Path) -> Resu
         .json()
         .await
         .context("the Space's answer does not describe a File")
+}
+
+/// Transcribes one audio file using the signed-in User's credential.
+pub async fn transcribe_audio(
+    credential: &Credential,
+    path: &Path,
+    options: AudioTranscribeOptions<'_>,
+) -> Result<AudioTranscript> {
+    let (bytes, media_type) = read_audio_for_transcribe(path)?;
+    let query = transcribe_query_params(options);
+    let response = space_http_client(&credential.url)?
+        .post(format!("{}/api/voice/transcribe", credential.url))
+        .query(&query)
+        .header(reqwest::header::CONTENT_TYPE, media_type)
+        .bearer_auth(&credential.token)
+        .body(bytes)
+        .send()
+        .await
+        .context(space_unreachable(credential))?;
+
+    accepted_session(response)
+        .await?
+        .json()
+        .await
+        .context("the Space's transcription answer is not valid JSON")
+}
+
+/// Infers the MIME type for one supported transcription audio file.
+pub(crate) fn audio_transcribe_media_type(path: &Path) -> Option<&'static str> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    match ext.as_str() {
+        "mp3" => Some("audio/mpeg"),
+        "wav" => Some("audio/wav"),
+        "m4a" | "mp4" => Some("audio/mp4"),
+        "ogg" | "oga" => Some("audio/ogg"),
+        "webm" => Some("audio/webm"),
+        "aac" => Some("audio/aac"),
+        _ => None,
+    }
+}
+
+/// Reads an audio file bounded by [`MAX_AUDIO_TRANSCRIBE_BYTES`] and infers its
+/// supported audio media type before uploading.
+pub(crate) fn read_audio_for_transcribe(path: &Path) -> Result<(Vec<u8>, &'static str)> {
+    let metadata = fs::metadata(path).with_context(|| format!("cannot read {}", path.display()))?;
+    if !metadata.is_file() {
+        bail!("{} is not a file", path.display());
+    }
+    if metadata.len() == 0 {
+        bail!("{} is empty", path.display());
+    }
+    if metadata.len() > MAX_AUDIO_TRANSCRIBE_BYTES {
+        bail!(
+            "{} is {} bytes; audio transcription accepts at most 25 MiB per call—split long audio into shorter chunks (for example with ffmpeg) and transcribe each chunk",
+            path.display(),
+            metadata.len()
+        );
+    }
+    let media_type = audio_transcribe_media_type(path).with_context(|| {
+        format!(
+            "unsupported audio format for {}; use mp3, wav, m4a, mp4, ogg, webm, or aac",
+            path.display()
+        )
+    })?;
+    let mut file =
+        fs::File::open(path).with_context(|| format!("cannot read {}", path.display()))?;
+    let mut bytes = Vec::new();
+    use std::io::Read as _;
+    file.by_ref()
+        .take(MAX_AUDIO_TRANSCRIBE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .with_context(|| format!("cannot read {}", path.display()))?;
+    if bytes.is_empty() {
+        bail!("{} is empty", path.display());
+    }
+    if bytes.len() as u64 > MAX_AUDIO_TRANSCRIBE_BYTES {
+        bail!(
+            "{} is over 25 MiB; audio transcription accepts at most 25 MiB per call—split long audio into shorter chunks (for example with ffmpeg) and transcribe each chunk",
+            path.display()
+        );
+    }
+    Ok((bytes, media_type))
+}
+
+fn transcribe_query_params(options: AudioTranscribeOptions<'_>) -> Vec<(&'static str, String)> {
+    let mut params = vec![("details", "1".to_owned())];
+    if options.timestamps {
+        params.push(("timestamps", "1".to_owned()));
+    }
+    if let Some(language) = options.language.map(str::trim).filter(|s| !s.is_empty()) {
+        params.push(("language", language.to_owned()));
+    }
+    if let Some(model_name) = options.model_name.map(str::trim).filter(|s| !s.is_empty()) {
+        params.push(("model_name", model_name.to_owned()));
+    }
+    params
+}
+
+/// Downloads a readable Chat's or Group's Markdown export.
+pub async fn export_chat(credential: &Credential, chat: Id) -> Result<Vec<u8>> {
+    let response = space_http_client(&credential.url)?
+        .get(format!("{}/api/chats/{chat}/export", credential.url))
+        .bearer_auth(&credential.token)
+        .send()
+        .await
+        .context(space_unreachable(credential))?;
+
+    let bytes = accepted_session(response)
+        .await?
+        .bytes()
+        .await
+        .context("the exported conversation could not be read")?;
+    Ok(bytes.to_vec())
 }
 
 /// Downloads one File and returns the name the Space gave it and its bytes.

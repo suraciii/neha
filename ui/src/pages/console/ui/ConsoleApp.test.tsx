@@ -651,6 +651,7 @@ describe("ConsoleApp external sign-in return targets", () => {
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const path = String(input);
       if (path === "/api/host/config") return answer(signedOutConfig);
+      if (path === "/api/host/invitations/lookup") return answer({ quota: 2 });
       if (path === "/api/host/oauth/google/start") return answer({ url: providerUrl });
       throw new Error(`unexpected request ${path}`);
     });
@@ -659,6 +660,7 @@ describe("ConsoleApp external sign-in return targets", () => {
     await waitFor(() =>
       expect(view.getByRole("button", { name: "Already have an account? Sign in" })).toBeTruthy(),
     );
+    expect(view.getByText("Includes a quota to create up to 2 Spaces.")).toBeTruthy();
     flush(() =>
       fireEvent.click(view.getByRole("button", { name: "Already have an account? Sign in" })),
     );
@@ -679,6 +681,26 @@ describe("ConsoleApp external sign-in return targets", () => {
     );
     expect(start?.[1]?.method).toBe("POST");
     expect(start?.[1]?.body).toBe(JSON.stringify({ invite: "account-secret" }));
+  });
+
+  it("rejects an expired Account invitation before a signed-out visitor fills the form", async () => {
+    history.replaceState({}, "", "/invite#expired-secret");
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const path = String(input);
+      if (path === "/api/host/config") return answer(signedOutConfig);
+      if (path === "/api/host/invitations/lookup") {
+        return answer(
+          { code: "not_found", message: "the invitation is not valid or has expired" },
+          404,
+        );
+      }
+      throw new Error(`unexpected request ${path}`);
+    });
+    const view = render(() => <ConsoleApp />);
+
+    await waitFor(() => expect(view.getByRole("alert").textContent).toContain("no longer valid"));
+    expect(view.queryByLabelText("Email")).toBeNull();
+    expect(view.queryByRole("button", { name: "Create account" })).toBeNull();
   });
 });
 

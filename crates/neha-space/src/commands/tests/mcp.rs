@@ -1699,6 +1699,7 @@ async fn discovery_and_calls_send_the_configured_headers_without_a_credential() 
         None,
         None,
         None,
+        0,
     )
     .await;
 
@@ -1933,6 +1934,7 @@ async fn an_mcp_server_error_never_carries_a_vault_value() {
         None,
         None,
         None,
+        0,
     )
     .await;
     assert!(!offered.mcp.specs().is_empty());
@@ -2051,6 +2053,7 @@ async fn a_generated_header_the_record_holds_never_overrides_the_clients_own() {
         None,
         None,
         None,
+        0,
     )
     .await;
 
@@ -3075,6 +3078,7 @@ async fn a_historical_stdio_server_is_refused_in_a_run_without_panicking() {
         None,
         None,
         None,
+        0,
     )
     .await;
     assert!(
@@ -4338,6 +4342,7 @@ async fn a_send_carries_an_apps_state_with_its_message() {
         Id::new(),
         "app-context-send".to_owned(),
         arguments,
+        None,
     )
     .await
     .expect("a send with an app context is accepted");
@@ -4503,6 +4508,7 @@ async fn a_send_carries_an_apps_state_with_its_message() {
             }],
             locale: None,
         },
+        None,
     )
     .await
     .err()
@@ -4646,6 +4652,7 @@ async fn a_group_send_scopes_app_context_to_its_thread() {
                 }],
                 locale: None,
             },
+            None,
         )
         .await
     }
@@ -5323,6 +5330,7 @@ async fn poisoned_app_context_is_scrubbed_or_dropped_without_rejecting_send() {
             }],
             locale: None,
         },
+        None,
     )
     .await
     .err()
@@ -5379,7 +5387,8 @@ async fn poisoned_app_context_is_scrubbed_or_dropped_without_rejecting_send() {
             ],
             locale: None,
         },
-    )
+        None,
+)
     .await
     .expect("poisoned app_context must not reject message_send");
 
@@ -5530,6 +5539,7 @@ async fn poisoned_app_context_is_scrubbed_or_dropped_without_rejecting_send() {
             ],
             locale: None,
         },
+        None,
     )
     .await
     .expect("poisoned Group app_context must not reject message_send");
@@ -5604,6 +5614,7 @@ async fn unreadable_deployment_plugins_drop_app_context_without_rejecting_send()
             }],
             locale: None,
         },
+        None,
     )
     .await
     .expect("an unreadable Deployment snapshot must not reject message_send");
@@ -5677,6 +5688,7 @@ async fn a_run_offers_only_the_tools_the_model_may_see() {
         None,
         None,
         None,
+        0,
     )
     .await;
     let specs = offered.mcp.specs();
@@ -11543,6 +11555,7 @@ async fn a_plain_chat_offers_automations_only_after_load_tools() {
         Some(run),
         None,
         None,
+        0,
     )
     .await;
     let names: Vec<&str> = offered

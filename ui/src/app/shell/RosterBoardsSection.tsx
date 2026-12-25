@@ -224,7 +224,7 @@ export default function RosterBoardsSection(props: {
                   <IconButton
                     icon="more"
                     label={t("boards.more", { name: board.name })}
-                    size="sm"
+                    size="xs"
                     class={`roster__row-more${props.mobile ? " roster__row-more--always" : ""}`}
                     data-board-menu={board.board}
                     ariaHasPopup="menu"

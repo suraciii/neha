@@ -15,6 +15,23 @@ pub use crate::Continuation;
 /// omitted; the model adapters use the same sentence for a tool picture.
 pub const NON_VISION_PICTURE_NOTE: &str = "[this Model does not read images]";
 
+/// Returns the text a Model that reads no images reads in place of a picture.
+///
+/// The note is stated once per Message however many pictures it carried, and a
+/// Message already carrying the note is returned unchanged, so a replay that
+/// drops the same picture twice never repeats it. This is the one rule the
+/// Model adapters and the loop's projection both use: a text-only Model must
+/// always learn that a picture was omitted rather than never made, or it would
+/// answer about an image it cannot see as if it had read it.
+#[must_use]
+pub fn non_vision_content(content: Option<&str>) -> String {
+    match content {
+        Some(text) if text.contains(NON_VISION_PICTURE_NOTE) => text.to_owned(),
+        Some(text) if !text.is_empty() => format!("{text}\n{NON_VISION_PICTURE_NOTE}"),
+        _ => NON_VISION_PICTURE_NOTE.to_owned(),
+    }
+}
+
 /// The role of a Message sent to a Model.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -203,6 +220,11 @@ pub struct Message {
     /// replays a result does not read the pictures again.
     #[serde(skip)]
     pub pictures: Vec<Picture>,
+    /// Provider-native assistant turn state (such as signed thinking blocks)
+    /// retained across steps of the same Run so multi-step tool loops stay
+    /// append-only and preserve KV prefix caching.
+    #[serde(skip)]
+    pub continuation: Option<Continuation>,
 }
 
 impl Message {
@@ -215,6 +237,7 @@ impl Message {
             tool_calls: Vec::new(),
             tool_call_id: None,
             pictures: Vec::new(),
+            continuation: None,
         }
     }
 
@@ -245,7 +268,15 @@ impl Message {
             tool_calls,
             tool_call_id: None,
             pictures: Vec::new(),
+            continuation: None,
         }
+    }
+
+    /// Attaches provider-native assistant continuation state to this Message.
+    #[must_use]
+    pub fn with_continuation(mut self, continuation: Option<Continuation>) -> Self {
+        self.continuation = continuation;
+        self
     }
 
     /// Attaches pictures for the Model to read to this Message.
@@ -288,6 +319,7 @@ impl Message {
             tool_calls: Vec::new(),
             tool_call_id: Some(tool_call_id.into()),
             pictures,
+            continuation: None,
         }
     }
 }
@@ -568,9 +600,24 @@ pub trait Model {
 #[cfg(test)]
 mod tests {
     use super::{
-        SpeechRole, StreamingTranscribeKind, StreamingTtsKind, speech_role_for_name,
-        streaming_only_transcribe, streaming_transcribe_kind, streaming_tts_kind,
+        NON_VISION_PICTURE_NOTE, SpeechRole, StreamingTranscribeKind, StreamingTtsKind,
+        non_vision_content, speech_role_for_name, streaming_only_transcribe,
+        streaming_transcribe_kind, streaming_tts_kind,
     };
+
+    #[test]
+    fn a_dropped_picture_states_its_absence_once_per_message() {
+        assert_eq!(non_vision_content(None), NON_VISION_PICTURE_NOTE);
+        assert_eq!(non_vision_content(Some("")), NON_VISION_PICTURE_NOTE);
+        assert_eq!(
+            non_vision_content(Some("42")),
+            format!("42\n{NON_VISION_PICTURE_NOTE}")
+        );
+        // A Message that already says it keeps its own text: a replay that drops
+        // the same picture twice must not repeat the note.
+        let noted = format!("42\n{NON_VISION_PICTURE_NOTE}");
+        assert_eq!(non_vision_content(Some(&noted)), noted);
+    }
 
     #[test]
     fn speech_roles_follow_model_name_families() {

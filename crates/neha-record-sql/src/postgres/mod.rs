@@ -30,7 +30,7 @@ pub use schema::{
     baseline_space_catalog_present, clean_space_indexes_valid, space_tables_present,
     v63_schema_present, v64_schema_present, v65_schema_present, v66_schema_present,
     v67_schema_present, v68_schema_present, v69_schema_present, v70_schema_present,
-    v71_schema_present,
+    v71_schema_present, v72_schema_present,
 };
 
 #[cfg(any(test, feature = "test-support"))]
@@ -244,10 +244,11 @@ pub async fn verify_schema_versions(pool: &PgPool) -> Result<(), PostgresError> 
             || !schema::v69_schema_present(&mut connection).await?
             || !schema::v70_schema_present(&mut connection).await?
             || !schema::v71_schema_present(&mut connection).await?
+            || !schema::v72_schema_present(&mut connection).await?
             || !schema::clean_space_indexes_valid(&mut connection).await?
         {
             return Err(PostgresError::Config(
-                "the PostgreSQL schema is missing schema 63/64/65/66 objects, schema 67 indexes, schema 68 update policy, schema 69 usage-total objects, schema 70 reservation table, schema 71 conversation columns, or valid clean indexes; run migrate-schema --expand before startup"
+                "the PostgreSQL schema is missing schema 63/64/65/66 objects, schema 67 indexes, schema 68 update policy, schema 69 usage-total objects, schema 70 reservation table, schema 71 conversation columns, schema 72 message source column, or valid clean indexes; run migrate-schema --expand before startup"
                     .to_owned(),
             ));
         }

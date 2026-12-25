@@ -1,7 +1,12 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { CreatedSpaceInvitation, DeploymentConfig, SpaceInvitation } from "@/shared/api";
+import {
+  api,
+  type CreatedSpaceInvitation,
+  type DeploymentConfig,
+  type SpaceInvitation,
+} from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import InvitationsSection from "./InvitationsSection";
 import { createInvitationsSectionState } from "./sectionState";
@@ -153,9 +158,8 @@ describe("InvitationsSection", () => {
     expect(
       view.container.querySelector(".row.settings-invite .settings-invites__row-icon"),
     ).toBeTruthy();
-    expect(view.container.querySelector(".row.settings-invite button")?.textContent?.trim()).toBe(
-      "Revoke",
-    );
+    expect(view.getByRole("button", { name: "Copy link for Grace" })).toBeTruthy();
+    expect(view.getByRole("button", { name: "Revoke Grace" })).toBeTruthy();
 
     openForm(view);
     expect(view.queryByText(/Pending links stay active/)).toBeNull();
@@ -568,8 +572,9 @@ describe("InvitationsSection", () => {
 
     await waitFor(() => expect(onInvite).toHaveBeenCalledWith("", undefined, "grace@example.com"));
     await waitFor(() =>
-      expect(view.getByText("Invitation sent to grace@example.com")).toBeTruthy(),
+      expect(view.getByText("Invitation created for grace@example.com")).toBeTruthy(),
     );
+    expect(view.getByText(/No email was sent/)).toBeTruthy();
     // A direct invitation carries no secret: no link, no QR, no copy action.
     expect(view.container.querySelector(".invite__link")).toBeNull();
     expect(view.queryByRole("img", { name: "Invitation QR code" })).toBeNull();
@@ -713,5 +718,43 @@ describe("InvitationsSection", () => {
     } finally {
       Reflect.deleteProperty(navigator, "clipboard");
     }
+  });
+
+  it("copies a pending link invitation on demand without showing the URL inline", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+    const fetchUrl = vi
+      .spyOn(api, "spaceInvitationUrl")
+      .mockResolvedValue({ url: "https://neha.test/space-invite#re-derived" });
+    try {
+      const view = renderSection();
+      expect(view.queryByText(/re-derived/)).toBeNull();
+      const copy = view.getByRole("button", { name: "Copy link for Grace" });
+      flush(() => fireEvent.click(copy));
+      await waitFor(() => expect(fetchUrl).toHaveBeenCalledWith("i1"));
+      await waitFor(() =>
+        expect(writeText).toHaveBeenCalledWith("https://neha.test/space-invite#re-derived"),
+      );
+      expect(view.queryByText(/re-derived/)).toBeNull();
+
+      // Arming revoke folds away the copy trigger so confirmation owns the row.
+      flush(() => fireEvent.click(view.getByRole("button", { name: "Revoke Grace" })));
+      expect(view.queryByRole("button", { name: "Copy link for Grace" })).toBeNull();
+    } finally {
+      Reflect.deleteProperty(navigator, "clipboard");
+    }
+  });
+
+  it("reports copy failures on pending links without exposing a URL", async () => {
+    const onNote = vi.fn();
+    vi.spyOn(api, "spaceInvitationUrl").mockRejectedValue(new Error("unavailable"));
+    const view = renderSection({ onNote });
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Copy link for Grace" })));
+    await waitFor(() => expect(onNote).toHaveBeenCalledWith("settings.people.copy.pendingFailed"));
+    expect(view.container.querySelector(".invite__link")).toBeNull();
   });
 });

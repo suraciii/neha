@@ -1,8 +1,9 @@
 @layer pages {
   /* The coding conversation is a reading dialog in the same family as the Run
-     reader: a calm head, a scrolling transcript, an inline Stop confirmation
-     under the head, and one fixed read-only note at the foot. No card sits on
-     a card and no border is stacked on an elevation ring. */
+     reader: a calm head, a scrolling transcript, a named inline Stop
+     confirmation under the head, and one optional footer with the host's exit
+     actions. No card sits on a card and no border is stacked on an elevation
+     ring. */
   .coding-conv-layer {
     padding: 32px 24px;
   }
@@ -39,14 +40,6 @@
     min-width: 0;
   }
 
-  .coding-conv__title-row {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    gap: var(--gap-cluster);
-    min-width: 0;
-  }
-
   .coding-conv__title {
     display: -webkit-box;
     -webkit-box-orient: vertical;
@@ -62,75 +55,17 @@
     overflow-wrap: anywhere;
   }
 
-  .coding-conv__meta {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 6px;
-    min-width: 0;
-    margin: 4px 0 0;
+  .coding-conv__subtitle {
+    margin: var(--sp-1) 0 0;
     color: var(--ink-4);
     font-size: var(--text-sm);
-    font-variant-numeric: tabular-nums;
     line-height: 1.5;
+    overflow-wrap: anywhere;
   }
 
-  .coding-conv__meta-part {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    min-width: 0;
-    max-width: 100%;
-  }
-
-  .coding-conv__status-word,
-  .coding-conv__fact,
-  .coding-conv__meta-text {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .coding-conv__meta-tip {
-    display: inline-flex;
-    min-width: 0;
-    max-width: 100%;
-  }
-
-  .coding-conv__sep {
-    flex: none;
-    color: var(--line-strong);
-  }
-
-  .coding-conv__head-actions {
-    display: flex;
-    flex: none;
-    align-items: center;
-    gap: var(--gap-cluster);
-  }
-
-  /* The Stop control keeps the Run reader's quiet circle: a solid stop square
-     on a soft neutral ground, never a bordered form button. */
-  .coding-conv__stop {
-    background: var(--sunken);
-    color: var(--ink-2);
-  }
-
-  .coding-conv__stop:hover:not(:disabled) {
-    background: var(--accent-soft);
-    color: var(--ink);
-  }
-
-  .coding-conv__stop .icon {
-    width: 18px;
-    height: 18px;
-    fill: currentColor;
-  }
-
-  .coding-conv__stop .spinner {
-    width: 16px;
-    height: 16px;
+  .coding-conv__more {
+    width: var(--h-composer);
+    height: var(--h-composer);
   }
 
   /* The confirmation unfolds under the head in one quiet line instead of
@@ -340,6 +275,8 @@
     margin-bottom: 0;
   }
 
+  /* The single activity line while the agent works: neutral ink and a moving
+     ring, never a success or failure word. */
   .coding-conv__live {
     display: flex;
     align-items: center;
@@ -355,16 +292,12 @@
     overflow-wrap: anywhere;
   }
 
-  /* A failed turn states its reason in the danger ink on a soft ground: no
-     border and no nested card. */
-  .coding-conv__turn-error {
-    margin: 2px 0 0;
-    padding: var(--sp-2) var(--sp-3);
-    border-radius: var(--r-md);
-    background: var(--danger-soft);
-    color: var(--danger);
+  /* The single neutral ending line at the foot of the transcript. */
+  .coding-conv__ended {
+    margin: 0;
+    color: var(--ink-4);
     font-size: var(--text-sm);
-    line-height: 1.55;
+    line-height: 1.5;
     overflow-wrap: anywhere;
   }
 
@@ -391,7 +324,7 @@
   .coding-conv__error {
     max-width: 460px;
     margin: 0;
-    color: var(--danger);
+    color: var(--ink-3);
     font-size: var(--text-sm);
     line-height: 1.7;
     overflow-wrap: anywhere;
@@ -408,7 +341,7 @@
     align-items: center;
     justify-content: center;
     gap: var(--gap-cluster);
-    color: var(--danger);
+    color: var(--ink-3);
     font-size: var(--text-sm);
     line-height: 1.5;
     text-align: center;
@@ -424,7 +357,7 @@
     display: inline-flex;
     align-items: center;
     gap: var(--sp-1);
-    min-height: var(--h-ctl-md);
+    min-height: var(--h-composer);
     padding: 0 var(--sp-4);
     border: 0;
     border-radius: var(--r-pill);
@@ -465,21 +398,109 @@
   }
 
   .coding-conv__foot {
+    display: flex;
     flex: none;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--gap-cluster);
     padding: var(--sp-3) var(--inset-dialog-inline) calc(var(--sp-3) + var(--safe-bottom));
     border-top: 1px solid var(--line);
     background: var(--raised);
   }
 
-  .coding-conv__foot-text {
+  .coding-conv__foot .btn {
+    min-height: var(--h-composer);
+    max-width: 100%;
+    white-space: normal;
+    line-height: 1.4;
+    text-align: center;
+  }
+
+  .coding-conv__return {
+    margin-inline-start: auto;
+  }
+
+  /* The info popover: one quiet sheet of verified facts, a copy row, and the
+     one stop action when the snapshot allows stopping. */
+  .coding-conv__info {
+    display: flex;
+    flex-direction: column;
+    gap: var(--gap-cluster);
+    padding: var(--sp-4);
+    color: var(--ink);
+  }
+
+  .coding-conv__info-title {
     margin: 0;
+    color: var(--ink);
+    font-size: var(--text-md);
+    font-weight: 600;
+    line-height: 1.4;
+  }
+
+  .coding-conv__info-list {
+    display: flex;
+    flex-direction: column;
+    gap: var(--gap-cluster);
+    margin: 0;
+  }
+
+  .coding-conv__info-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--gap-detail) var(--gap-item);
+    min-width: 0;
+  }
+
+  .coding-conv__info-label {
     color: var(--ink-4);
+    font-size: var(--text-sm);
+    line-height: 1.5;
+  }
+
+  .coding-conv__info-value {
+    min-width: 0;
+    margin: 0;
+    color: var(--ink);
+    font-size: var(--text-sm);
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+    text-align: end;
+  }
+
+  .coding-conv__info-copy {
+    display: flex;
+    align-items: center;
+    gap: var(--gap-cluster);
+    min-width: 0;
+    padding-top: var(--sp-2);
+    border-top: 1px solid var(--line);
+  }
+
+  .coding-conv__info-code {
+    flex: 1 1 auto;
+    min-width: 0;
+    color: var(--ink-2);
+    font-family: var(--font-mono);
     font-size: var(--text-sm);
     line-height: 1.5;
     overflow-wrap: anywhere;
   }
 
-  /* The row and Run-detail entry: a quiet link with the message glyph and
+  .coding-conv__copy {
+    width: var(--h-composer);
+    height: var(--h-composer);
+  }
+
+  .coding-conv__info-stop {
+    align-self: flex-start;
+    min-height: var(--h-composer);
+  }
+
+  /* The row and Run-detail entry: a quiet link with the conversation glyph and
      words, keeping the touch-aware height of the shared button. */
   .coding-conv-entry {
     padding: 0;
@@ -493,7 +514,7 @@
 
   @media (max-width: 900px) {
     .coding-conv-layer {
-      padding: calc(var(--safe-top) + 8px) var(--safe-right) var(--safe-bottom) var(--safe-left);
+      padding: calc(var(--safe-top) + 8px) var(--safe-right) 0 var(--safe-left);
     }
 
     .dialog.coding-conv {
@@ -543,6 +564,12 @@
 
     .coding-conv__foot {
       padding: var(--sp-3) var(--inset-dialog-inline) calc(var(--sp-3) + var(--safe-bottom));
+    }
+
+    /* On a phone the footer actions share the width evenly and wrap their
+       words rather than clipping a long return label. */
+    .coding-conv__foot .btn {
+      flex: 1 1 auto;
     }
   }
 

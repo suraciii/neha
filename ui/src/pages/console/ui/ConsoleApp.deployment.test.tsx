@@ -3064,7 +3064,7 @@ describe("ConsoleApp administration", () => {
     const text = view.baseElement.textContent ?? "";
     expect(text).toContain("Hosted on this deployment");
     expect(text).toContain("v2026.12.1");
-    expect(text).toContain("macOS (Apple)");
+    expect(text).toContain("macOS (Apple Silicon)");
     expect(text).toContain("Android");
     // The row says what is distributed, never where the host keeps it.
     expect(text).not.toContain("/downloads");
@@ -3104,6 +3104,26 @@ describe("ConsoleApp administration", () => {
     // An older Control Plane omits the field entirely. That is not the same as
     // an Operator who turned distribution off, and the row must not claim it is.
     mockHostApi({ account: operator, quota: 1, clientDownloads: null });
+    const view = render(() => <ConsoleApp />);
+
+    await waitFor(() => expect(view.getByRole("tab", { name: "System" })).toBeTruthy());
+    flush(() => fireEvent.click(view.getByRole("tab", { name: "System" })));
+    await waitFor(() => expect(view.baseElement.textContent).toContain("Client downloads"));
+
+    const text = view.baseElement.textContent ?? "";
+    expect(text).toContain("Not reported");
+    expect(text).not.toContain("Off");
+  });
+
+  it("reports an unknown source as not reported rather than off", async () => {
+    window.history.replaceState(null, "", "/admin");
+    mockHostApi({
+      account: operator,
+      quota: 1,
+      // A Control Plane that does not know its own source is not an Operator
+      // who turned distribution off.
+      clientDownloads: { source: "unknown", disabled: false, platforms: [] },
+    });
     const view = render(() => <ConsoleApp />);
 
     await waitFor(() => expect(view.getByRole("tab", { name: "System" })).toBeTruthy());
@@ -3164,10 +3184,12 @@ describe("ConsoleApp administration", () => {
       expect(String(url)).not.toBe("/api/host/admin/spaces");
     }
 
-    // Access tab edits Registration mode without Space quota.
+    // Access tab edits Registration mode without Space quota and points
+    // Invite-only single-Space Operators to the Space's Members & invitations.
     flush(() => fireEvent.click(view.getByRole("tab", { name: "Access" })));
     await waitFor(() => expect(view.baseElement.textContent).toContain("Registration"));
     expect(view.baseElement.textContent).not.toContain("Default Space quota");
+    expect(view.baseElement.textContent).toContain("Members & invitations");
 
     // System tab includes Hosted Compute controls when workers are enabled.
     flush(() => fireEvent.click(view.getByRole("tab", { name: "System" })));

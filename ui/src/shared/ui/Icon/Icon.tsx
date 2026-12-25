@@ -42,6 +42,9 @@ export type IconName =
   | "mic"
   | "mic-off"
   | "terminal"
+  | "coding"
+  | "swap"
+  | "source"
   | "file"
   | "image"
   | "chart"
@@ -91,7 +94,10 @@ export type IconName =
   | "voice"
   | "volume"
   | "volume-off"
-  | "phone-off";
+  | "phone-off"
+  | "channel-weixin"
+  | "channel-telegram"
+  | "credit-card";
 
 interface IconProps {
   name: IconName;

@@ -373,6 +373,7 @@ fn message_row(message: &MessageView) -> Result<MessageRow, ProjectionMaterializ
             Author::User(_) => None,
         },
         files_json,
+        source_channel: optional_text(&message.source_channel)?,
     })
 }
 

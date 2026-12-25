@@ -6,10 +6,12 @@ use serde_json::json;
 use super::{
     MAX_FIELD_DESCRIPTION_BYTES, MAX_FIELD_KEY_BYTES, MAX_FIELD_TITLE_BYTES, MAX_HINT_BYTES,
     MAX_LABEL_BYTES, MAX_MULTILINE_VALUE_BYTES, MAX_NAME_BYTES, MAX_PUBLIC_VALUE_BYTES,
-    MAX_SCHEMA_FIELDS, MAX_VALUE_BYTES, VaultBots, VaultError, VaultFieldFormat, VaultFieldSpec,
-    VaultFieldType, VaultKind, VaultSchema, VaultTemplate, check_bots, check_hint,
-    check_kind_usable, check_label, check_name, check_value, decode_secret_values,
-    encode_secret_values, entry_variables, is_reserved_variable, secret_variable,
+    MAX_SCHEMA_FIELDS, MAX_VALUE_BYTES, SecretString, VaultBots, VaultError, VaultFieldFormat,
+    VaultFieldSpec, VaultFieldType, VaultKind, VaultSchema, VaultTemplate, card_brand, card_last4,
+    check_bots, check_card_public_patch, check_hint, check_kind_usable, check_label, check_name,
+    check_purpose, check_value, decode_secret_values, encode_secret_values, entry_variables,
+    is_reserved_variable, normalize_card_cvv, normalize_card_entry, normalize_card_number,
+    secret_variable,
 };
 use crate::id::Id;
 
@@ -79,11 +81,22 @@ fn a_label_and_a_hint_are_short_printable_text() {
         assert_eq!(check_label(label), Err(VaultError::Label), "{label}");
     }
 
-    for hint in ["a", "Use it for deploys", &"a".repeat(MAX_HINT_BYTES)] {
+    for hint in ["", "a", "Use it for deploys", &"a".repeat(MAX_HINT_BYTES)] {
         assert_eq!(check_hint(hint), Ok(()), "{hint}");
     }
-    for hint in ["", " \t ", "two\nlines", &"a".repeat(MAX_HINT_BYTES + 1)] {
+    for hint in [" \t ", "two\nlines", &"a".repeat(MAX_HINT_BYTES + 1)] {
         assert_eq!(check_hint(hint), Err(VaultError::Hint), "{hint}");
+    }
+
+    for purpose in ["a", "Sign in to Acme", &"a".repeat(MAX_HINT_BYTES)] {
+        assert_eq!(check_purpose(purpose), Ok(()), "{purpose}");
+    }
+    for purpose in ["", " \t ", "two\nlines", &"a".repeat(MAX_HINT_BYTES + 1)] {
+        assert_eq!(
+            check_purpose(purpose),
+            Err(VaultError::Purpose),
+            "{purpose}"
+        );
     }
 }
 
@@ -193,13 +206,93 @@ fn every_template_has_a_valid_schema() {
     }
     assert_eq!(
         VaultTemplate::ALL.map(VaultTemplate::as_str),
-        ["secret", "ssh", "login", "database", "contact", "custom"]
+        [
+            "secret", "ssh", "login", "database", "contact", "card", "custom"
+        ]
     );
+    assert!(!VaultTemplate::Card.allows_shell_delivery());
+    assert!(VaultTemplate::Login.allows_shell_delivery());
+    assert!(VaultTemplate::Secret.allows_shell_delivery());
     assert!(
         VaultSchema::contact().secret_fields().next().is_none(),
         "no contact field is secret"
     );
     assert!(VaultTemplate::from_str("kubernetes").is_err());
+}
+
+#[test]
+fn card_template_validates_luhn_derives_brand_and_last4_and_blocks_derived_patches() {
+    // Valid Visa test card with formatting normalizes to digits and derives brand/last4.
+    let digits = normalize_card_number("4242-4242 4242 4242").unwrap();
+    assert_eq!(digits, "4242424242424242");
+    assert_eq!(card_brand(&digits), "Visa");
+    assert_eq!(card_last4(&digits), "4242");
+    assert_eq!(card_brand("5555555555554444"), "Mastercard");
+    assert_eq!(card_brand("378282246310005"), "American Express");
+    assert_eq!(card_brand("6221260000000000"), "UnionPay");
+
+    // Bad Luhn or invalid length/characters are refused.
+    assert!(normalize_card_number("4242424242424243").is_err());
+    assert!(normalize_card_number("4242").is_err());
+    assert!(normalize_card_number("4242abcd42424242").is_err());
+
+    // Optional CVV must be 3 or 4 digits.
+    assert_eq!(normalize_card_cvv(" 123 ").unwrap(), "123");
+    assert_eq!(normalize_card_cvv("1234").unwrap(), "1234");
+    assert!(normalize_card_cvv("12").is_err());
+    assert!(normalize_card_cvv("12345").is_err());
+    assert!(normalize_card_cvv("12a").is_err());
+
+    // End-to-end card normalization overwrites spoofed brand/last4 and enforces expiry bounds.
+    let mut public = BTreeMap::from([
+        ("exp_month".to_owned(), json!(8)),
+        ("exp_year".to_owned(), json!(2028)),
+        ("brand".to_owned(), json!("Spoofed")),
+        ("last4".to_owned(), json!("0000")),
+    ]);
+    let mut secrets = BTreeMap::from([
+        (
+            "card_number".to_owned(),
+            SecretString::from("4242 4242 4242 4242"),
+        ),
+        ("cvv".to_owned(), SecretString::from(" 424 ")),
+    ]);
+    normalize_card_entry(&mut public, &mut secrets).unwrap();
+    assert_eq!(secrets["card_number"].as_str(), "4242424242424242");
+    assert_eq!(secrets["cvv"].as_str(), "424");
+    assert_eq!(public["brand"], json!("Visa"));
+    assert_eq!(public["last4"], json!("4242"));
+    VaultSchema::card()
+        .check_values_clearing(&public, &secrets)
+        .unwrap();
+
+    // Direct patches to derived fields or out-of-range expiry are rejected.
+    assert!(
+        check_card_public_patch(&BTreeMap::from([("brand".to_owned(), json!("Visa"))])).is_err()
+    );
+    assert!(
+        check_card_public_patch(&BTreeMap::from([("last4".to_owned(), json!("1234"))])).is_err()
+    );
+    assert!(
+        check_card_public_patch(&BTreeMap::from([("exp_month".to_owned(), json!(13))])).is_err()
+    );
+    assert!(
+        check_card_public_patch(&BTreeMap::from([("exp_year".to_owned(), json!(28))])).is_err()
+    );
+    assert!(
+        check_card_public_patch(&BTreeMap::from([
+            ("exp_month".to_owned(), json!(12)),
+            ("exp_year".to_owned(), json!(2030)),
+        ]))
+        .is_ok()
+    );
+
+    // Non-secret card_number format is refused by schema validation.
+    let bad_schema = VaultSchema::new(
+        vec![VaultFieldSpec::text("card_number", "Card").formatted(VaultFieldFormat::CardNumber)],
+        vec!["card_number".to_owned()],
+    );
+    assert!(bad_schema.check().is_err());
 }
 
 #[test]

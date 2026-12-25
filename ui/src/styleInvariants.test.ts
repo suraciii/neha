@@ -2,8 +2,6 @@
 // CSS AST rather than a browser: one token table behind every var(), one
 // elevation choice per selector, the type floor, one set of primitive heights,
 // and one declared layer for every top-level rule.
-import { readdirSync, readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
 import type { AtRule, Declaration, Node as PostcssNode } from "postcss";
 import { describe, expect, it } from "vitest";
 import {
@@ -21,6 +19,17 @@ import {
   readAllSheets,
   type Sheet,
 } from "@/test/cssAudit";
+import {
+  evaluate,
+  evaluateFragments,
+  type JsxElement,
+  jsxElements,
+  objectProperties,
+  readProduction,
+  stringPieces,
+  type TsxFile,
+  UNKNOWN_TEXT,
+} from "@/test/tsxAudit";
 
 const sheets = readAllSheets();
 const flat: FlatRule[] = sheets.flatMap((sheet) => flatten(sheet));
@@ -1186,8 +1195,7 @@ function dialogInlineInsetFindings(entries: FlatRule[]): string[] {
 // page control cannot quietly invent a pixel height outside the token table.
 // ---------------------------------------------------------------------------
 
-const SRC_ROOT = resolve(process.cwd(), "src");
-const TEST_FILE = /\.(?:test|spec)\.[cm]?[jt]sx?$/;
+const productionTsx = readProduction(".tsx");
 
 // Shared primitive roots that a component renders without a literal class
 // prop in TSX (or with a dynamic class template the TSX scan cannot read), so
@@ -1275,105 +1283,36 @@ const VISUAL_INPUT_CLASSES = new Set([
   "switch__input",
 ]);
 
-function productionTsx(dir: string): string[] {
-  const files: string[] = [];
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    const full = join(dir, entry.name);
-    if (entry.isDirectory()) files.push(...productionTsx(full));
-    else if (entry.isFile() && entry.name.endsWith(".tsx") && !TEST_FILE.test(entry.name)) {
-      files.push(full);
-    }
+// Every class-like token a JSX element's `class`, `className`, or `classList`
+// attribute names, resolved through the Oxc AST so generic tags such as
+// `<SegmentedControl<T> class="...">` and same-file constants stay visible
+// while comments and non-string expressions never leak tokens.
+function addClassTokens(tokens: Set<string>, text: string, expression: boolean): void {
+  for (const token of text.split(/[\s"'`{}()?+:;=!&|.,$]+/)) {
+    if (!/^[a-zA-Z_][\w-]*$/.test(token)) continue;
+    if (expression && !/[-_]/.test(token)) continue;
+    tokens.add(token);
   }
-  return files;
 }
 
-function withoutComments(source: string): string {
-  return source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:\\])\/\/[^\n]*/g, "$1");
-}
-
-function openTags(source: string, names: Set<string>): { name: string; attrs: string }[] {
-  const found: { name: string; attrs: string }[] = [];
-  const pattern = /<([A-Za-z][\w]*)\b/g;
-  let match = pattern.exec(source);
-  while (match !== null) {
-    const name = match[1] ?? "";
-    if (names.has(name)) {
-      const start = pattern.lastIndex;
-      let index = start;
-      let braces = 0;
-      let quote: string | null = null;
-      for (; index < source.length; index += 1) {
-        const char = source[index] ?? "";
-        if (quote !== null) {
-          if (char === "\\") index += 1;
-          else if (char === quote) quote = null;
-          continue;
-        }
-        if (char === '"' || char === "'" || char === "`") {
-          quote = char;
-          continue;
-        }
-        if (char === "{") braces += 1;
-        else if (char === "}") braces = Math.max(0, braces - 1);
-        else if (char === ">" && braces === 0) break;
-      }
-      found.push({ name, attrs: source.slice(start, index) });
-      pattern.lastIndex = index + 1;
-    }
-    match = pattern.exec(source);
-  }
-  return found;
-}
-
-// Every class-like string a tag's class attribute names, including the literal
-// arms of a ternary or template expression. Dynamic template fragments such as
-// `bot-model__trigger--capsule` become static tokens; runtime-built names (a
-// state suffix) are covered by the known shared roots and patterns.
-function classTokens(attrs: string): string[] {
-  const match = attrs.match(/\bclass\s*=\s*/);
-  if (match === null || match.index === undefined) return [];
-  const start = match.index + match[0].length;
-  const first = attrs[start] ?? "";
+function elementClassTokens(file: TsxFile, element: JsxElement): string[] {
   const tokens = new Set<string>();
-  const add = (text: string, expression: boolean) => {
-    for (const token of text.split(/[\s"'`{}()?+:;=!&|.,$]+/)) {
-      if (!/^[a-zA-Z_][\w-]*$/.test(token)) continue;
-      if (expression && !/[-_]/.test(token)) continue;
-      tokens.add(token);
-    }
-  };
-  if (first === '"' || first === "'") {
-    const end = attrs.indexOf(first, start + 1);
-    if (end > start) add(attrs.slice(start + 1, end), false);
-    return [...tokens];
-  }
-  if (first !== "{") return [];
-  let braces = 0;
-  let quote: string | null = null;
-  let literal = "";
-  for (let index = start; index < attrs.length; index += 1) {
-    const char = attrs[index] ?? "";
-    if (quote !== null) {
-      if (char === "\\") {
-        index += 1;
-      } else if (char === quote) {
-        quote = null;
-        add(literal, true);
-        literal = "";
-      } else {
-        literal += char;
+  for (const attribute of element.attributes) {
+    if ("spread" in attribute) continue;
+    if (attribute.name === "class" || attribute.name === "className") {
+      if (attribute.value.kind === "string") {
+        addClassTokens(tokens, attribute.value.value, false);
+      } else if (attribute.value.kind === "expression") {
+        for (const piece of stringPieces(evaluateFragments(file, attribute.value.node))) {
+          addClassTokens(tokens, piece, true);
+        }
       }
-      continue;
-    }
-    if (char === '"' || char === "'" || char === "`") {
-      quote = char;
-      literal = "";
-      continue;
-    }
-    if (char === "{") braces += 1;
-    else if (char === "}") {
-      braces -= 1;
-      if (braces === 0) break;
+    } else if (attribute.name === "classList" && attribute.value.kind === "expression") {
+      for (const key of objectProperties(evaluate(file, attribute.value.node)).props.keys()) {
+        for (const piece of key.split(UNKNOWN_TEXT)) {
+          addClassTokens(tokens, piece, true);
+        }
+      }
     }
   }
   return [...tokens];
@@ -1383,10 +1322,10 @@ const CONTROL_TAGS = new Set([...CONTROL_ELEMENTS, "label", ...CONTROL_COMPONENT
 
 function controlClasses(): Set<string> {
   const classes = new Set(SHARED_CONTROL_CLASSES);
-  for (const file of productionTsx(SRC_ROOT)) {
-    const source = withoutComments(readFileSync(file, "utf8"));
-    for (const tag of openTags(source, CONTROL_TAGS)) {
-      for (const token of classTokens(tag.attrs)) {
+  for (const file of productionTsx) {
+    for (const element of jsxElements(file)) {
+      if (!CONTROL_TAGS.has(element.tag)) continue;
+      for (const token of elementClassTokens(file, element)) {
         if (!NON_CONTROL_CLASSES.has(token)) classes.add(token);
       }
     }
@@ -1417,10 +1356,10 @@ function textEntryClasses(): Set<string> {
     "SearchInput",
     "PasswordInput",
   ]);
-  for (const file of productionTsx(SRC_ROOT)) {
-    const source = withoutComments(readFileSync(file, "utf8"));
-    for (const tag of openTags(source, tags)) {
-      for (const token of classTokens(tag.attrs)) {
+  for (const file of productionTsx) {
+    for (const element of jsxElements(file)) {
+      if (!tags.has(element.tag)) continue;
+      for (const token of elementClassTokens(file, element)) {
         if (NON_CONTROL_CLASSES.has(token) || VISUAL_INPUT_CLASSES.has(token)) continue;
         classes.add(token);
       }
@@ -4254,5 +4193,154 @@ describe("the Bot overview's identity head", () => {
       .filter((entry) => entry.selectors.includes(".computer__name-space"))
       .flatMap((entry) => entry.declarations);
     expect(spacer.find((decl) => decl.prop === "width")?.value).toBe("var(--h-ctl-lg)");
+
+    // Touch screens have no hover, so the avatar edit mark must explicitly
+    // raise opacity back to 1 under `(hover: none)`.
+    const touchVeil = rules
+      .filter(
+        (entry) =>
+          entry.media.includes("(hover: none)") &&
+          entry.selectors.includes(".computer__avatar-veil"),
+      )
+      .flatMap((entry) => entry.declarations);
+    expect(touchVeil.find((decl) => decl.prop === "opacity")?.value).toBe("1");
+  });
+
+  it("keeps Bot settings pencil target, mobile share circle, and touch avatar mark consistent", () => {
+    const rules = readAllSheets()
+      .filter((known) => known.path === "pages/chat/ui/BotPanel.css")
+      .flatMap((known) => flatten(known));
+    const pencil = rules
+      .filter((entry) => entry.selectors.includes(".bot-settings__identity-toggle"))
+      .flatMap((entry) => entry.declarations);
+    expect(pencil.find((decl) => decl.prop === "width")?.value).toBe("var(--h-ctl-lg)");
+    expect(pencil.find((decl) => decl.prop === "height")?.value).toBe("var(--h-ctl-lg)");
+    const touchVeil = rules
+      .filter(
+        (entry) =>
+          entry.media.includes("(hover: none)") &&
+          entry.selectors.includes(".bot-settings__avatar-veil"),
+      )
+      .flatMap((entry) => entry.declarations);
+    expect(touchVeil.find((decl) => decl.prop === "opacity")?.value).toBe("1");
+    const mobileShare = rules
+      .filter(
+        (entry) =>
+          entry.media.includes("(max-width: 900px)") &&
+          entry.selectors.includes(".bot-settings__share"),
+      )
+      .flatMap((entry) => entry.declarations);
+    expect(mobileShare.find((decl) => decl.prop === "width")?.value).toBe("var(--h-ctl-lg)");
+    expect(mobileShare.find((decl) => decl.prop === "height")?.value).toBe("var(--h-ctl-lg)");
+  });
+
+  it("never double-pads the Computer execution policy fold body", () => {
+    const rules = readAllSheets()
+      .filter((known) => known.path === "pages/settings/ui/settings/ComputersSection.css")
+      .flatMap((known) => flatten(known));
+    const contentPads = rules
+      .filter((entry) =>
+        entry.selectors.some((selector) =>
+          /\.computer-policy\s*>\s*\.disclosure__content$/.test(selector),
+        ),
+      )
+      .flatMap((entry) => entry.declarations)
+      .filter((decl) => decl.prop === "padding-inline");
+    expect(contentPads).toHaveLength(0);
+  });
+});
+
+describe("design-system convergence invariants", () => {
+  it("keeps Button and IconButton aligned on the same control height and radius steps", () => {
+    const readDecls = (path: string, selector: string): Map<string, string> => {
+      const decls = new Map<string, string>();
+      for (const entry of findFlatRules(selector, { path })) {
+        if (entry.media.length > 0) continue;
+        for (const decl of entry.declarations) decls.set(decl.prop, decl.value.trim());
+      }
+      return decls;
+    };
+
+    const btnMd = readDecls("shared/ui/Button/Button.css", ".btn");
+    const btnSm = readDecls("shared/ui/Button/Button.css", ".btn--sm");
+    const btnLg = readDecls("shared/ui/Button/Button.css", ".btn--lg");
+
+    const iconXs = readDecls("shared/ui/IconButton/IconButton.css", ".icon-btn--xs");
+    const iconSm = readDecls("shared/ui/IconButton/IconButton.css", ".icon-btn--sm");
+    const iconMd = readDecls("shared/ui/IconButton/IconButton.css", ".icon-btn--md");
+    const iconLg = readDecls("shared/ui/IconButton/IconButton.css", ".icon-btn--lg");
+
+    expect(iconXs.get("height")).toBe("var(--h-pill-bar)");
+    expect(iconSm.get("height")).toBe(btnSm.get("min-height"));
+    expect(iconSm.get("border-radius")).toBe(btnSm.get("border-radius"));
+    expect(iconMd.get("height")).toBe(btnMd.get("min-height"));
+    expect(iconMd.get("border-radius")).toBe(btnMd.get("border-radius"));
+    expect(iconLg.get("height")).toBe(btnLg.get("min-height"));
+    expect(iconLg.get("border-radius")).toBe(btnMd.get("border-radius"));
+  });
+
+  it("remaps internal hairline and sunken tokens on every elevated card surface", () => {
+    const requiredCardContainers: [string, string][] = [
+      ["widgets/answer-cards/ui/ApprovalCard.css", ".approval"],
+      ["widgets/answer-cards/ui/InvitationCard.css", ".invitation-card"],
+      ["widgets/answer-cards/ui/ActionBarCard.css", ".action-bar"],
+      ["widgets/view-card/ui/ViewCard.css", ".view-card"],
+      ["widgets/page-viewer/ui/PageViewer.css", ".page-card"],
+      ["widgets/message-files/ui/MessageFiles.css", ".message-docs"],
+      ["widgets/message-files/ui/AudioPlayer/AudioPlayer.css", ".audio-player"],
+      ["entities/file/ui/FileCard/FileCard.css", ".file-card"],
+      ["pages/chat/ui/chat/DigestCard.css", ".digest-card"],
+      ["pages/chat/ui/chat/CreatedBotCard.css", ".created-bot"],
+      ["pages/chat/ui/chat/BotTemplateCard.css", ".bot-template-card"],
+      ["pages/chat/ui/chat/SkillSaveCard.css", ".skill-save-card"],
+      ["pages/chat/ui/TaskCard/TaskCard.css", ".task-card"],
+      ["app/shell/BoardRequestsSheet.css", ".board-requests-sheet__list"],
+    ];
+    for (const [path, selector] of requiredCardContainers) {
+      const decls = new Map<string, string>();
+      for (const entry of findFlatRules(selector, { path })) {
+        if (entry.media.length > 0) continue;
+        for (const decl of entry.declarations) decls.set(decl.prop, decl.value.trim());
+      }
+      expect(decls.get("--line"), `${path} ${selector} remaps --line`).toBe("var(--card-line)");
+      expect(decls.get("--line-strong"), `${path} ${selector} remaps --line-strong`).toBe(
+        "var(--control-line)",
+      );
+      expect(decls.get("--sunken"), `${path} ${selector} remaps --sunken`).toBe(
+        "var(--card-surface-subtle)",
+      );
+    }
+  });
+
+  it("never overrides --focus-ring to a non-blue focus colour", () => {
+    const violations: string[] = [];
+    for (const entry of flat) {
+      for (const decl of entry.declarations) {
+        if (decl.prop !== "--focus-ring") continue;
+        if (!decl.value.includes("var(--focus)")) {
+          violations.push(
+            `${entry.path}: ${entry.selectors.join(", ")} ${decl.prop}: ${decl.value}`,
+          );
+        }
+      }
+    }
+    expect(violations).toEqual([]);
+  });
+
+  it("keeps mobile bottom sheets flush without double safe-bottom and SegmentedControl at >= 40px inner height", () => {
+    const dialogLayerMobile = findFlatRules(".dialog-layer", {
+      path: "shared/ui/DialogShell/DialogShell.css",
+      media: /max-width:\s*900px/,
+    }).flatMap((entry) => entry.declarations);
+    const padding = dialogLayerMobile.find((decl) => decl.prop === "padding")?.value.trim() ?? "";
+    expect(padding).not.toContain("--safe-bottom");
+
+    const segmentedMobile = findFlatRules(".segmented", {
+      path: "shared/ui/SegmentedControl/SegmentedControl.css",
+      media: /max-width:\s*900px/,
+    }).flatMap((entry) => entry.declarations);
+    expect(segmentedMobile.find((decl) => decl.prop === "height")?.value.trim()).toBe(
+      "var(--h-ctl-lg)",
+    );
   });
 });

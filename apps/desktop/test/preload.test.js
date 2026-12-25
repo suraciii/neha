@@ -60,6 +60,7 @@ test("preload exposes exact allowlisted bridge keys per page kind", () => {
     "remoteAccess",
     "setLocale",
     "setRemoteAccess",
+    "setTheme",
     "setTimeZone",
     "showPhonePairing",
     "testRemoteAccess",
@@ -114,12 +115,15 @@ test("preload exposes exact allowlisted bridge keys per page kind", () => {
     "pairLocalComputer",
     "pickLocalFolder",
     "reportCompanionSnapshot",
+    "resolveDroppedFilePath",
     "resolveDroppedFolderPath",
     "retryLocalComputer",
+    "saveChatExportAs",
     "saveSpaceExportAs",
     "saveSpaceFileAs",
     "setCompanionSettings",
     "setLocale",
+    "setTheme",
     "setTimeZone",
     "spaceOpenRemoteAccess",
   ]);
@@ -195,8 +199,10 @@ test("a Space page can open its root but never receives the Space list", async (
   assert.deepEqual(JSON.parse(JSON.stringify(calls[7])), ["desktop:set-time-zone", null]);
   await exposed.nehaDesktop.setTimeZone("Asia/Shanghai");
   assert.deepEqual(calls[8], ["desktop:set-time-zone", "Asia/Shanghai"]);
+  await exposed.nehaDesktop.setTheme("dark");
+  assert.deepEqual(calls[9], ["desktop:set-theme", "dark"]);
   await exposed.nehaDesktop.getPreferences();
-  assert.deepEqual(calls[9], ["desktop:get-preferences"]);
+  assert.deepEqual(calls[10], ["desktop:get-preferences"]);
   const preferences = [];
   const stopPreferences = exposed.nehaDesktop.onPreferencesChanged((value) =>
     preferences.push(value),
@@ -206,7 +212,7 @@ test("a Space page can open its root but never receives the Space list", async (
   stopPreferences();
   assert.equal(removed.at(-1), "desktop:preferences-changed");
   assert.deepEqual(await exposed.nehaDesktop.spaceOpenRemoteAccess(), { ok: true });
-  assert.deepEqual(calls[10], ["desktop:space-open-remote-access"]);
+  assert.deepEqual(calls[11], ["desktop:space-open-remote-access"]);
   assert.equal(exposed.nehaDesktop.platform, undefined);
 });
 
@@ -225,6 +231,7 @@ test("a trusted page keeps the list bridge", () => {
   assert.equal(typeof exposed.nehaDesktop.errorOpenLauncher, "function");
   assert.equal(typeof exposed.nehaDesktop.setLocale, "function");
   assert.equal(typeof exposed.nehaDesktop.setTimeZone, "function");
+  assert.equal(typeof exposed.nehaDesktop.setTheme, "function");
   assert.equal(typeof exposed.nehaDesktop.getPreferences, "function");
   assert.equal(typeof exposed.nehaDesktop.onPreferencesChanged, "function");
   // The folder picker belongs only to a Space page; a trusted page cannot
@@ -233,9 +240,11 @@ test("a trusted page keeps the list bridge", () => {
     "pickLocalFolder",
     "openLocalWorkspace",
     "resolveDroppedFolderPath",
+    "resolveDroppedFilePath",
     "openSpaceFile",
     "saveSpaceFileAs",
     "saveSpaceExportAs",
+    "saveChatExportAs",
   ]) {
     assert.equal(exposed.nehaDesktop[name], undefined, name);
   }
@@ -265,10 +274,12 @@ test("a trusted page passes follow-system nulls through the preference bridge", 
   const { exposed, calls } = load("trusted", "neha:");
   await exposed.nehaDesktop.setLocale(null);
   await exposed.nehaDesktop.setTimeZone(null);
+  await exposed.nehaDesktop.setTheme("system");
   await exposed.nehaDesktop.getPreferences();
   assert.deepEqual(JSON.parse(JSON.stringify(calls)), [
     ["desktop:set-locale", null, null],
     ["desktop:set-time-zone", null],
+    ["desktop:set-theme", "system"],
     ["desktop:get-preferences"],
   ]);
 });

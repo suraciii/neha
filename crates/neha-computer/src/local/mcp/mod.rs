@@ -671,7 +671,7 @@ impl McpHost {
     /// Returns a readable failure when the configuration is unusable, the
     /// server is unknown, cannot start, or does not answer.
     pub async fn list_tools(&self, server: &str) -> Result<Vec<McpToolInfo>, String> {
-        self.list_tools_inner(None, server).await
+        self.list_tools_inner(None, server, false).await
     }
 
     /// Lists one configured server's tools for one cancellable request.
@@ -683,13 +683,27 @@ impl McpHost {
         request_id: u64,
         server: &str,
     ) -> Result<Vec<McpToolInfo>, String> {
-        self.list_tools_inner(Some(request_id), server).await
+        self.list_tools_inner(Some(request_id), server, false).await
+    }
+
+    /// Lists one configured server's tools for one cancellable request,
+    /// optionally bypassing the daemon's cached tool list to probe the server
+    /// live (starting it if idle or restarting it if it exited).
+    pub async fn list_tools_request_with_refresh(
+        &self,
+        request_id: u64,
+        server: &str,
+        refresh: bool,
+    ) -> Result<Vec<McpToolInfo>, String> {
+        self.list_tools_inner(Some(request_id), server, refresh)
+            .await
     }
 
     async fn list_tools_inner(
         &self,
         request_id: Option<u64>,
         server: &str,
+        refresh: bool,
     ) -> Result<Vec<McpToolInfo>, String> {
         self.ready()?;
         let slot = self.slot(server)?;
@@ -711,12 +725,14 @@ impl McpHost {
         if token.as_ref().is_some_and(|token| token.is_cancelled()) {
             return Err("the MCP call was cancelled".to_owned());
         }
-        // A cached list serves later discovery without starting a cold server.
-        if let Some(tools) = slot
-            .tools
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .clone()
+        // A cached list serves later discovery without starting a cold server,
+        // unless the caller asked for a live refresh probe.
+        if !refresh
+            && let Some(tools) = slot
+                .tools
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .clone()
         {
             return Ok(tools);
         }
@@ -1103,6 +1119,8 @@ impl McpHost {
                 Err(error) => {
                     slot.running.store(false, Ordering::SeqCst);
                     slot.failed.store(true, Ordering::SeqCst);
+                    *slot.tools.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                    slot.tool_count.store(u32::MAX, Ordering::SeqCst);
                     return Err(redact_failure(&slot.config, error));
                 }
             };
@@ -1146,6 +1164,8 @@ impl McpHost {
             abort_started(&self.inner, slot, &control, running).await;
             if !matches!(&error, RpcFailure::Cancelled { .. }) {
                 slot.failed.store(true, Ordering::SeqCst);
+                *slot.tools.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                slot.tool_count.store(u32::MAX, Ordering::SeqCst);
             }
             let message = attach_stderr(
                 &slot.config,

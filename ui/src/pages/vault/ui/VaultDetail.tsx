@@ -4,14 +4,25 @@
 import { createSignal, For, Show } from "solid-js";
 import type { VaultEntry } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { vaultBotsLabel, vaultShownValues, vaultTemplateLabel } from "@/shared/lib/vault";
+import {
+  isCardExpired,
+  vaultBotsLabel,
+  vaultShownValues,
+  vaultTemplateLabel,
+} from "@/shared/lib/vault";
+import Badge from "@/shared/ui/Badge";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import Icon from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import PageHeader from "@/shared/ui/PageHeader";
 import { vaultLastUsedLabel } from "../model/display";
-import { effectiveTemplate, entrySchemaSide, structuredEntry } from "../model/templates";
+import {
+  effectiveTemplate,
+  entrySchemaSide,
+  isConsumerTemplate,
+  structuredEntry,
+} from "../model/templates";
 import { templateIcon } from "./VaultAddMenu";
 
 export default function VaultDetail(props: {
@@ -20,6 +31,8 @@ export default function VaultDetail(props: {
   busy: boolean;
   // The Space's words after a refused action, kept on the page that asked.
   error: string | null;
+  // Shown after a payment card's expiry was edited to remind the User about CVV.
+  expiryUpdatedNote?: boolean;
   // A shell head names the page when it embeds the Vault; standalone pages draw their own.
   showHead: boolean;
   onBack: () => void;
@@ -29,6 +42,9 @@ export default function VaultDetail(props: {
 }) {
   const [armed, setArmed] = createSignal(false);
   const template = () => effectiveTemplate(props.entry);
+  const isCard = () => template() === "card";
+  const consumer = () => isConsumerTemplate(template());
+  const expired = () => isCard() && isCardExpired(props.entry.values);
   const typeName = () => vaultTemplateLabel(template()) ?? t("vault.template.custom");
   const broken = () => props.entry.readable === false;
   // An entry with no write-only field has nothing to replace or repair. A
@@ -74,7 +90,12 @@ export default function VaultDetail(props: {
             {(field) => (
               <div class="vault-detail__row">
                 <dt>{field.title}</dt>
-                <dd>{field.text}</dd>
+                <dd class="vault-detail__value">
+                  <span>{field.text}</span>
+                  <Show when={field.key === "expiry" && expired()}>
+                    <Badge tone="danger">{t("vault.card.expired")}</Badge>
+                  </Show>
+                </dd>
               </div>
             )}
           </For>
@@ -98,13 +119,22 @@ export default function VaultDetail(props: {
               </div>
             )}
           </Show>
-          <div class="vault-detail__row">
-            <dt>{t("vault.field.name")}</dt>
-            <dd>
-              <code>{props.entry.name}</code>
-            </dd>
-          </div>
+          <Show when={!consumer()}>
+            <div class="vault-detail__row">
+              <dt>{t("vault.field.name")}</dt>
+              <dd>
+                <code>{props.entry.name}</code>
+              </dd>
+            </div>
+          </Show>
         </dl>
+
+        <Show when={props.expiryUpdatedNote}>
+          <p class="vault-card-note" role="status">
+            <Icon name="info" size="sm" />
+            <span>{t("vault.card.expirySavedNote")}</span>
+          </p>
+        </Show>
 
         <Show when={props.error}>
           {(message) => (
@@ -128,11 +158,15 @@ export default function VaultDetail(props: {
             <Button
               variant="quiet"
               class="vault-detail__action"
-              icon="key"
+              icon={isCard() ? "credit-card" : "key"}
               iconEnd="chevron-right"
               onClick={props.onReplace}
             >
-              {broken() ? t("vault.replace.title") : t("vault.action.replace")}
+              {broken()
+                ? t("vault.replace.title")
+                : isCard()
+                  ? t("vault.card.replaceAction")
+                  : t("vault.action.replace")}
             </Button>
           </Show>
           <InlineConfirm

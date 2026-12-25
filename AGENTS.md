@@ -6,7 +6,7 @@ Neha is a Rust workspace. Human-ratified product context (vision, user stories, 
 
 - [specs/](specs/AGENTS.md#topic-index) — slow-variable product context and authoring rules; default PRs do not edit `specs/`.
 - [docs/](docs/README.md) — user-facing product documentation and [authoring rules](docs/AGENTS.md).
-- [eng/](eng/) — engineering practices: [architecture](eng/architecture.md), [testing](eng/testing.md), [documentation language](eng/documentation-language.md).
+- [eng/](eng/) — engineering practices: [architecture](eng/architecture.md), [feature lifecycle](eng/feature-lifecycle.md), [testing](eng/testing.md), [documentation language](eng/documentation-language.md).
 - [CODING_STANDARDS.md](CODING_STANDARDS.md) — reviewer judgment rules.
 
 ## Engineering
@@ -17,6 +17,7 @@ Neha is a Rust workspace. Human-ratified product context (vision, user stories, 
 - Require measured evidence for numerical and performance claims.
 - Keep plans, research, probes, logs, build artifacts, session state, and every other transient artifact outside the repository, ignored or not; durable non-contract conclusions go in the relevant Issue or pull request.
 - Before adding or changing a test, read [eng/testing.md](eng/testing.md).
+- When proposing a new feature, splitting unfinished work across pull requests, or changing a feature flag, read [eng/feature-lifecycle.md](eng/feature-lifecycle.md).
 - For Web UI or user-facing copy work, read [design-system.md](specs/client/design-system.md), [client](specs/client/README.md), and [tokens.css](ui/src/shared/styles/tokens.css); for Electron or Android shell work, read [desktop.md](specs/client/desktop.md) or [android.md](specs/client/android.md) instead.
 
 ## Rule to enforcer
@@ -32,6 +33,7 @@ Push every repeatable check as high up the deterministic pyramid as it will go (
 | No leaked temporary paths from Rust or desktop test suites | `just test`, `just desktop-check` (per-run `TMPDIR` zero-leak gate) |
 | Windows-reserved names and case-insensitive module collisions | `just check-windows-paths` (`scripts/check_windows_paths.py`) |
 | No new raw secret CLI flags; built-in tool naming and `NotUndoable` contract | `neha-app` `cli::tests`, `neha-loop` `tools`, `neha-bot` `approval` |
+| Feature flag registry metadata, stage-free keys, `force_off` veto, and client fail-closed / `LAB_COPY` filtering | `neha::flags` tests (`just test`), `ui/src/shared/lib/flags/index.test.ts` (`just ui-check`) |
 | Core security, redaction, billing, path-fence, OIDC, and state-replay invariants | Workspace `proptest` suites (`just test`) |
 | Cluster lease/fencing/epoch/purge and Board claim-chain settlement invariants | Exhaustive BFS models (`crates/neha-space/src/formal_models.rs`, `just test`) |
 | Dependency licenses, advisories, single-wrapper bans, and `unsafe_code = "forbid"` | `cargo deny check` (`deny.toml`), `cargo clippy -- -D warnings` |

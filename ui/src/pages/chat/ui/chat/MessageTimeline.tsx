@@ -64,7 +64,7 @@ import Icon, { type IconName } from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
 import Markdown, { markdownToClipboard } from "@/shared/ui/Markdown";
 import Spinner from "@/shared/ui/Spinner";
-import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
+import Tooltip, { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
 import {
   ACTION_CARD_KIND,
   ActionBarCard,
@@ -249,6 +249,11 @@ type MessageTimelineProps = Pick<
   activeThread?: string | null;
   peopleEvents?: number;
   onOpenAction?: (target: ActionTarget) => Promise<string | null> | string | null;
+  /**
+   * The verified coding-conversation action for one Message, when the host
+   * found readable work related to it (its origin, or its Group topic).
+   */
+  codingAction?: (message: Message) => { ariaLabel: string; onSelect: () => void } | null;
 };
 
 type GroupAvatar =
@@ -1808,6 +1813,19 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             );
             const isOwnUser = () =>
               message.author.kind === "user" && message.author.id === props.account.id;
+            // Only the User's own User Message from an external chat channel is
+            // marked: a Bot reply and a native client Message carry no origin.
+            const sourceChannel = () =>
+              isOwnUser() && !isBot() ? message.source_channel : undefined;
+            const sourceChannelLabel = () => {
+              const channel = sourceChannel();
+              if (!channel) return undefined;
+              return channel === "weixin"
+                ? t("chat.message.source.weixin")
+                : t("chat.message.source.telegram");
+            };
+            const sourceChannelIcon = () =>
+              sourceChannel() === "weixin" ? "channel-weixin" : "channel-telegram";
             const source = createMemo(
               () =>
                 singleChat() &&
@@ -1954,6 +1972,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             // the page is retiring hides and closes every app row the same
             // way: the page keeps the frame alive until the app answers.
             const hidden = () => props.retiring === true || props.timeline.retiringRow(row);
+            const codingEntry = () => props.codingAction?.(message) ?? null;
             // Card rows need more space than consecutive text bubbles.
             const rowClass = () => {
               const parts = [
@@ -2035,7 +2054,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                             <IconButton
                               class="chat__reply"
                               icon="message"
-                              size="sm"
+                              size="xs"
                               label={t("group.reply.to", { name: author() })}
                               onClick={() => props.onReply(message)}
                             />
@@ -2049,7 +2068,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                           >
                             <IconButton
                               icon="kanban"
-                              size="sm"
+                              size="xs"
                               label={t("task.promote")}
                               onClick={() => props.onPromoteTask?.(message)}
                             />
@@ -2062,7 +2081,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                             <IconButton
                               class="chat__turn-copy"
                               icon={actions.copyIcon()}
-                              size="sm"
+                              size="xs"
                               label={actions.copyLabel()}
                               data-state={actions.copyState()}
                               onClick={actions.copy}
@@ -2135,6 +2154,21 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                               </span>
                             </div>
                           </Show>
+                          <Show when={hasBubble() && sourceChannel()}>
+                            <Tooltip
+                              content={sourceChannelLabel() ?? ""}
+                              describe={false}
+                              class="chat__source-channel-anchor"
+                            >
+                              <span
+                                class="chat__source-channel"
+                                role="img"
+                                aria-label={sourceChannelLabel()}
+                              >
+                                <Icon name={sourceChannelIcon()} size="sm" />
+                              </span>
+                            </Tooltip>
+                          </Show>
                           <Show when={hasBubble()}>
                             {/* biome-ignore lint/a11y/noStaticElementInteractions: the bubble is the right-click target; every action also has a visible button inside the same Message, and the keyboard shortcut only fires when the bubble itself holds focus. */}
                             <div
@@ -2206,16 +2240,47 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                         )}
                       </For>
                       <Show when={messageFiles(message).length > 0}>
-                        <MessageFiles
-                          ids={messageFiles(message)}
-                          files={props.files}
-                          enhanced={!props.group}
-                          messageId={message.id}
-                          chatId={props.conversationId}
-                          fold={foldController()}
-                          documentGroups={documentGroups().byMessage.get(message.id)}
-                          playback={props.playback}
-                        />
+                        <Show
+                          when={!hasBubble() && sourceChannel()}
+                          fallback={
+                            <MessageFiles
+                              ids={messageFiles(message)}
+                              files={props.files}
+                              enhanced={!props.group}
+                              messageId={message.id}
+                              chatId={props.conversationId}
+                              fold={foldController()}
+                              documentGroups={documentGroups().byMessage.get(message.id)}
+                              playback={props.playback}
+                            />
+                          }
+                        >
+                          <div class="chat__files-row">
+                            <Tooltip
+                              content={sourceChannelLabel() ?? ""}
+                              describe={false}
+                              class="chat__source-channel-anchor"
+                            >
+                              <span
+                                class="chat__source-channel"
+                                role="img"
+                                aria-label={sourceChannelLabel()}
+                              >
+                                <Icon name={sourceChannelIcon()} size="sm" />
+                              </span>
+                            </Tooltip>
+                            <MessageFiles
+                              ids={messageFiles(message)}
+                              files={props.files}
+                              enhanced={!props.group}
+                              messageId={message.id}
+                              chatId={props.conversationId}
+                              fold={foldController()}
+                              documentGroups={documentGroups().byMessage.get(message.id)}
+                              playback={props.playback}
+                            />
+                          </div>
+                        </Show>
                       </Show>
                       {/* A Message shows its Card beside its text; neither is
                         nested in the other. A Question Card is the exception:
@@ -2374,6 +2439,26 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                         )}
                       </Show>
                     </div>
+                    <Show
+                      when={(!props.group || props.thread !== undefined) && codingEntry() !== null}
+                    >
+                      <div class="msg-links msg-links--message">
+                        <Show when={codingEntry()}>
+                          {(action) => (
+                            <button
+                              class="coding-entry coding-entry--message"
+                              type="button"
+                              aria-label={action().ariaLabel}
+                              onClick={() => action().onSelect()}
+                            >
+                              <Icon name="coding" size="sm" />
+                              <span>{t("chat.coding.entry")}</span>
+                              <Icon name="chevron-right" size="sm" />
+                            </button>
+                          )}
+                        </Show>
+                      </div>
+                    </Show>
                     <Show when={rootTask()}>
                       {(task) => (
                         <TaskCard
@@ -2395,54 +2480,82 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                         />
                       )}
                     </Show>
-                    <Show when={props.group ? summaries().get(message.id) : null}>
-                      {(summary) => (
-                        <Show
-                          when={
-                            summary().thread.reply_count > 0 ||
-                            (props.threadDrafts?.[message.id] ?? "").trim() !== ""
-                          }
-                        >
-                          <button
-                            class="group-thread-root"
-                            type="button"
-                            aria-label={`${replyLabel(summary().thread.reply_count)} · ${t(
-                              "group.threads.openRow",
-                              {
-                                preview: plainPreview(summary().thread.preview),
-                              },
-                            )}`}
-                            onClick={() => props.onOpenThread?.(message.id)}
-                          >
-                            <span class="group-thread-root__reply">
-                              <Show when={groupAvatar(summary().thread.latest?.author)}>
-                                {(avatar) => (
-                                  <span class="group-thread-root__avatar" aria-hidden="true">
-                                    <GroupAvatarFace avatar={avatar()} />
-                                  </span>
+                    <Show when={props.group && props.thread === undefined}>
+                      {(() => {
+                        const summary = () => summaries().get(message.id);
+                        const showReplies = () =>
+                          summary() !== undefined &&
+                          ((summary()?.thread.reply_count ?? 0) > 0 ||
+                            (props.threadDrafts?.[message.id] ?? "").trim() !== "");
+                        const coding = () => codingEntry();
+                        return (
+                          <Show when={showReplies() || coding() !== null}>
+                            <div class="msg-links msg-links--root">
+                              <Show when={showReplies()}>
+                                <Show when={summary()}>
+                                  {(current) => (
+                                    <button
+                                      class="group-thread-root"
+                                      type="button"
+                                      aria-label={`${replyLabel(current().thread.reply_count)} · ${t(
+                                        "group.threads.openRow",
+                                        {
+                                          preview: plainPreview(current().thread.preview),
+                                        },
+                                      )}`}
+                                      onClick={() => props.onOpenThread?.(message.id)}
+                                    >
+                                      <span class="group-thread-root__reply">
+                                        <Show when={groupAvatar(current().thread.latest?.author)}>
+                                          {(avatar) => (
+                                            <span
+                                              class="group-thread-root__avatar"
+                                              aria-hidden="true"
+                                            >
+                                              <GroupAvatarFace avatar={avatar()} />
+                                            </span>
+                                          )}
+                                        </Show>
+                                        <span class="group-thread-root__count">
+                                          {replyLabel(current().thread.reply_count)}
+                                        </span>
+                                      </span>
+                                      <Show when={current().thread.latest}>
+                                        {(latest) => (
+                                          <span class="group-thread-root__preview">
+                                            <b class="group-thread-root__author">
+                                              {latest().author.kind === "bot"
+                                                ? props.identity.botNameOf(latest().author.id)
+                                                : props.identity.userNameOf(latest().author.id)}
+                                            </b>{" "}
+                                            <span class="group-thread-root__text">
+                                              {plainPreview(latest().preview)}
+                                            </span>
+                                          </span>
+                                        )}
+                                      </Show>
+                                    </button>
+                                  )}
+                                </Show>
+                              </Show>
+                              <Show when={coding()}>
+                                {(action) => (
+                                  <button
+                                    class="coding-entry coding-entry--message"
+                                    type="button"
+                                    aria-label={action().ariaLabel}
+                                    onClick={() => action().onSelect()}
+                                  >
+                                    <Icon name="coding" size="sm" />
+                                    <span>{t("chat.coding.entry")}</span>
+                                    <Icon name="chevron-right" size="sm" />
+                                  </button>
                                 )}
                               </Show>
-                              <span class="group-thread-root__count">
-                                {replyLabel(summary().thread.reply_count)}
-                              </span>
-                            </span>
-                            <Show when={summary().thread.latest}>
-                              {(latest) => (
-                                <span class="group-thread-root__preview">
-                                  <b class="group-thread-root__author">
-                                    {latest().author.kind === "bot"
-                                      ? props.identity.botNameOf(latest().author.id)
-                                      : props.identity.userNameOf(latest().author.id)}
-                                  </b>{" "}
-                                  <span class="group-thread-root__text">
-                                    {plainPreview(latest().preview)}
-                                  </span>
-                                </span>
-                              )}
-                            </Show>
-                          </button>
-                        </Show>
-                      )}
+                            </div>
+                          </Show>
+                        );
+                      })()}
                     </Show>
                   </article>
                   <Show when={bubbleMenuable()}>

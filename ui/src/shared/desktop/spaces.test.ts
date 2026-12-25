@@ -1,23 +1,22 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { stubDesktopBridge } from "@/test/browserEnv";
 import {
   DEFAULT_SPACE_EXPORT_FILE_NAME,
   localSpacePage,
   openLocalWorkspaceOnThisComputer,
   openSpaceFileInDesktop,
+  resolveDroppedFilePath,
   resolveDroppedFolderPath,
   type SpacePageBridge,
+  saveChatExportAsInDesktop,
   saveSpaceExportAsInDesktop,
   saveSpaceFileAsInDesktop,
   spacePageBridge,
   validSpaceUrl,
 } from "./spaces";
 
-function installBridge(value: unknown) {
-  Object.defineProperty(window, "nehaDesktop", {
-    configurable: true,
-    writable: true,
-    value,
-  });
+function installBridge(value: Record<string, unknown> | Partial<SpacePageBridge>) {
+  stubDesktopBridge(value);
 }
 
 // The least a Space page's shell answers: enough for `spacePageBridge` to
@@ -36,25 +35,25 @@ function oldSpaceBridge(overrides: Partial<SpacePageBridge> = {}): SpacePageBrid
 
 const notes = () => new File(["notes"], "notes.txt");
 
-afterEach(() => {
-  Reflect.deleteProperty(window, "nehaDesktop");
-});
-
 describe("desktop space bridge workspace and file actions", () => {
   it("answers a browser and an older shell without the actions", async () => {
     await expect(openLocalWorkspaceOnThisComputer()).resolves.toEqual({ ok: false });
     await expect(resolveDroppedFolderPath(notes())).resolves.toBeNull();
+    await expect(resolveDroppedFilePath(notes())).resolves.toBeNull();
     await expect(openSpaceFileInDesktop("f1", "notes.txt")).resolves.toEqual({ ok: false });
     await expect(saveSpaceFileAsInDesktop("f1", "notes.txt")).resolves.toEqual({ ok: false });
     await expect(saveSpaceExportAsInDesktop()).resolves.toEqual({ ok: false });
+    await expect(saveChatExportAsInDesktop("chat-1", "chat.md")).resolves.toEqual({ ok: false });
 
     installBridge(oldSpaceBridge());
     expect(spacePageBridge()).not.toBeNull();
     await expect(openLocalWorkspaceOnThisComputer()).resolves.toEqual({ ok: false });
     await expect(resolveDroppedFolderPath(notes())).resolves.toBeNull();
+    await expect(resolveDroppedFilePath(notes())).resolves.toBeNull();
     await expect(openSpaceFileInDesktop("f1", "notes.txt")).resolves.toEqual({ ok: false });
     await expect(saveSpaceFileAsInDesktop("f1", "notes.txt")).resolves.toEqual({ ok: false });
     await expect(saveSpaceExportAsInDesktop()).resolves.toEqual({ ok: false });
+    await expect(saveChatExportAsInDesktop("chat-1", "chat.md")).resolves.toEqual({ ok: false });
   });
 
   it("never reaches a launcher page's bridge", async () => {
@@ -75,19 +74,26 @@ describe("desktop space bridge workspace and file actions", () => {
   it("forwards the calls to the Space shell and keeps its answer", async () => {
     const openLocalWorkspace = vi.fn(async () => ({ ok: true }));
     const resolve = vi.fn(async () => "/Users/ada/notes");
+    const resolveFile = vi.fn(async () => "/Users/ada/large.mp3");
     const openSpaceFile = vi.fn(async () => ({ ok: true, revealed: true }));
     const saveSpaceFileAs = vi.fn(async () => ({ ok: false, canceled: true }));
     const saveSpaceExportAs = vi.fn(async () => ({
       ok: true,
       path: "/Users/ada/neha-space-export.tar.gz",
     }));
+    const saveChatExportAs = vi.fn(async () => ({
+      ok: true,
+      path: "/Users/ada/chat.md",
+    }));
     installBridge(
       oldSpaceBridge({
         openLocalWorkspace,
         resolveDroppedFolderPath: resolve,
+        resolveDroppedFilePath: resolveFile,
         openSpaceFile,
         saveSpaceFileAs,
         saveSpaceExportAs,
+        saveChatExportAs,
       }),
     );
     const file = notes();
@@ -99,6 +105,8 @@ describe("desktop space bridge workspace and file actions", () => {
 
     await expect(resolveDroppedFolderPath(file)).resolves.toBe("/Users/ada/notes");
     expect(resolve).toHaveBeenCalledWith(file);
+    await expect(resolveDroppedFilePath(file)).resolves.toBe("/Users/ada/large.mp3");
+    expect(resolveFile).toHaveBeenCalledWith(file);
 
     await expect(openSpaceFileInDesktop("f1", "notes.txt")).resolves.toEqual({
       ok: true,
@@ -122,6 +130,12 @@ describe("desktop space bridge workspace and file actions", () => {
       path: "/Users/ada/neha-space-export.tar.gz",
     });
     expect(saveSpaceExportAs).toHaveBeenNthCalledWith(2, "team.tar.gz");
+
+    await expect(saveChatExportAsInDesktop("chat-1", "chat.md")).resolves.toEqual({
+      ok: true,
+      path: "/Users/ada/chat.md",
+    });
+    expect(saveChatExportAs).toHaveBeenCalledWith("chat-1", "chat.md");
   });
 
   it("keeps a shell refusal and contains a broken call", async () => {
@@ -156,16 +170,20 @@ describe("desktop space bridge workspace and file actions", () => {
       oldSpaceBridge({
         openLocalWorkspace: broken(undefined) as SpacePageBridge["openLocalWorkspace"],
         resolveDroppedFolderPath: broken(42) as SpacePageBridge["resolveDroppedFolderPath"],
+        resolveDroppedFilePath: broken(42) as SpacePageBridge["resolveDroppedFilePath"],
         openSpaceFile: broken(null) as SpacePageBridge["openSpaceFile"],
         saveSpaceFileAs: broken("no") as SpacePageBridge["saveSpaceFileAs"],
         saveSpaceExportAs: broken(42) as SpacePageBridge["saveSpaceExportAs"],
+        saveChatExportAs: broken(42) as SpacePageBridge["saveChatExportAs"],
       }),
     );
     await expect(openLocalWorkspaceOnThisComputer()).resolves.toEqual({ ok: false });
     await expect(resolveDroppedFolderPath(notes())).resolves.toBeNull();
+    await expect(resolveDroppedFilePath(notes())).resolves.toBeNull();
     await expect(openSpaceFileInDesktop("f1", "notes.txt")).resolves.toEqual({ ok: false });
     await expect(saveSpaceFileAsInDesktop("f1", "notes.txt")).resolves.toEqual({ ok: false });
     await expect(saveSpaceExportAsInDesktop()).resolves.toEqual({ ok: false });
+    await expect(saveChatExportAsInDesktop("chat-1", "chat.md")).resolves.toEqual({ ok: false });
   });
 
   it("keeps an export path, cancellation, refusal, and a broken call distinct", async () => {

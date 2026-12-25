@@ -759,6 +759,126 @@ async fn discovered_base(
     .find(|model| model.name == name)
 }
 
+/// Adapts a Provider's stored Models when its protocol changes.
+///
+/// Non-custom thinking mappings (catalog, legacy, discovered, or fallback) move
+/// seamlessly to the new protocol—preferring a fresh catalog lookup when the
+/// Model inherits from the catalog, and otherwise adapting the offered levels
+/// to the new protocol's defaults. A custom mapping keeps its offered levels
+/// and any compatible or blank (`null`) entries, replacing only wire values
+/// that belong to the previous protocol and syncing `overrides.thinking` so
+/// subsequent edits and refreshes stay consistent.
+///
+/// Returns `Ok(None)` when no Model needs its recorded fields changed.
+pub(in crate::commands) async fn adapt_provider_models_for_protocol(
+    context: &CommandContext<'_>,
+    provider: &ProviderView,
+    new_protocol: ProviderProtocol,
+) -> Result<Option<ProviderModelsChange>, ApiError> {
+    if neha_record::state::recorded_protocol(&provider.protocol) == Some(new_protocol) {
+        return Ok(None);
+    }
+    let mut existing_models: Vec<ModelView> = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        state
+            .models
+            .values()
+            .filter(|model| model.provider == provider.id)
+            .cloned()
+            .collect()
+    };
+    if existing_models.is_empty() {
+        return Ok(None);
+    }
+    existing_models.sort_by_key(|model| model.id);
+
+    let needs_catalog = existing_models.iter().any(|model| {
+        let custom_thinking = model
+            .overrides
+            .as_ref()
+            .is_some_and(|overrides| overrides.thinking.is_some());
+        !custom_thinking
+            && model.thinking.is_some()
+            && (!matches!(model.source, Some(ModelSource::Legacy))
+                || provider.vendor.is_some()
+                || provider.metadata_vendor.is_some())
+    });
+    let catalog = if needs_catalog {
+        catalog_for(context, provider).await?
+    } else {
+        None
+    };
+
+    let mut changed = false;
+    let mut updated_models = Vec::with_capacity(existing_models.len());
+    for mut model in existing_models {
+        let custom_thinking = model
+            .overrides
+            .as_ref()
+            .and_then(|overrides| overrides.thinking.clone());
+        match custom_thinking {
+            Some(ThinkingOverride::Disabled) => {}
+            Some(ThinkingOverride::Mapping(custom)) => {
+                let source = model.thinking.as_ref().unwrap_or(&custom);
+                if !source.is_compatible_with(new_protocol) {
+                    let adapted = checked_thinking(
+                        source.adapt_to_protocol(new_protocol).levels,
+                        new_protocol,
+                    )?;
+                    model.thinking = Some(adapted.clone());
+                    model.thinking_levels = legacy_thinking_levels(model.thinking.as_ref());
+                    model.thinks = adapted.is_thinking();
+                    let overrides = model.overrides.get_or_insert_with(ModelOverrides::default);
+                    overrides.thinking = Some(ThinkingOverride::Mapping(adapted));
+                    changed = true;
+                }
+            }
+            None => {
+                if let Some(existing) = &model.thinking {
+                    let allow_catalog = !matches!(model.source, Some(ModelSource::Legacy))
+                        || provider.vendor.is_some()
+                        || provider.metadata_vendor.is_some();
+                    let next = if allow_catalog {
+                        catalog_model(&model, provider, catalog.as_deref(), new_protocol)
+                            .and_then(|metadata| metadata.thinking)
+                            .unwrap_or_else(|| existing.adapt_to_protocol(new_protocol))
+                    } else {
+                        existing.adapt_to_protocol(new_protocol)
+                    };
+                    if &next != existing {
+                        model.thinking = Some(next);
+                        model.thinking_levels = legacy_thinking_levels(model.thinking.as_ref());
+                        model.thinks = model.thinking.as_ref().is_some_and(Thinking::is_thinking);
+                        changed = true;
+                    }
+                }
+            }
+        }
+        updated_models.push(model);
+    }
+
+    if !changed {
+        return Ok(None);
+    }
+
+    let default_model = if provider.owner.is_some() {
+        None
+    } else {
+        updated_models
+            .iter()
+            .find(|model| model.is_default)
+            .map(|model| json!(model.id))
+    };
+    let models = updated_models.iter().map(recorded_model_view).collect();
+    Ok(Some(ProviderModelsChange {
+        models,
+        default_model,
+    }))
+}
+
 fn catalog_model(
     selected: &ModelView,
     provider: &ProviderView,

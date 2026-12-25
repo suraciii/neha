@@ -208,6 +208,11 @@
     justify-self: start;
   }
 
+  .added__try {
+    display: flex;
+    justify-content: flex-start;
+  }
+
   .added__manage > .plugin-bots,
   .added__manage > .plugin-connections,
   .added__manage > .inline-confirm {

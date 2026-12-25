@@ -1428,6 +1428,7 @@ async fn failed_single_origin_transfer_reconciles_the_only_operator_offline_and_
         created_at: 0,
         last_seen: 0,
         credential_source: None,
+        channel_kind: None,
     };
     crate::runtime::test_support::fail_next_directory_sync_for_test(space_id);
     let failed = match neha_space::commands::execute(
@@ -1645,6 +1646,7 @@ async fn paused_offline_refresh_cannot_overwrite_a_newer_transfer_or_restore_ope
         created_at: 0,
         last_seen: 0,
         credential_source: None,
+        channel_kind: None,
     };
     let transferring = Arc::clone(&server);
     let transfer = tokio::spawn(async move {
@@ -1846,6 +1848,7 @@ async fn postgres_offline_refresh_cannot_overwrite_a_cross_host_transfer() {
         created_at: 0,
         last_seen: 0,
         credential_source: None,
+        channel_kind: None,
     };
     let transferring = Arc::clone(&server);
     let mut transfer = tokio::spawn(async move {

@@ -22,7 +22,7 @@ describe("IconButton", () => {
 
     const quiet = render(() => <IconButton icon="plus" label="Add" variant="quiet" />);
     expect((quiet.container.firstElementChild as HTMLElement).className).toContain(
-      "icon-btn--outline",
+      "icon-btn--quiet",
     );
     quiet.unmount();
 
@@ -116,7 +116,7 @@ describe("IconButton", () => {
         target="_blank"
         rel="noopener noreferrer"
         shape="circle"
-        variant="outline"
+        variant="quiet"
         tone="danger"
         id="docs-link"
         anchorRef={(element) => {
@@ -135,7 +135,7 @@ describe("IconButton", () => {
     expect(link.id).toBe("docs-link");
     expect(link.getAttribute("aria-busy")).toBe("true");
     expect(link.className).toContain("icon-btn--circle");
-    expect(link.className).toContain("icon-btn--outline");
+    expect(link.className).toContain("icon-btn--quiet");
     expect(link.className).toContain("icon-btn--danger");
     fireEvent.click(link);
     expect(onClick).toHaveBeenCalledTimes(1);

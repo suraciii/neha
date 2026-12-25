@@ -384,6 +384,12 @@ async fn handle_socket(
     });
 
     let mut forwarder: Option<JoinHandle<ForwarderEnd>> = None;
+    // Long-running read-only probes (`computer_mcp_test`, up to 310s) run in
+    // this bounded JoinSet so they never starve heartbeats or head-of-line
+    // block other commands on the socket. Every task is aborted and joined
+    // before the socket handler returns so no `SpaceServer` handle outlives it.
+    const MAX_CONCURRENT_PROBE_COMMANDS: usize = 4;
+    let mut bg_commands: tokio::task::JoinSet<()> = tokio::task::JoinSet::new();
     let mut heartbeat = tokio::time::interval(HEARTBEAT);
     heartbeat.tick().await;
 
@@ -396,6 +402,7 @@ async fn handle_socket(
             // The Space is stopping: end this socket so its handler can drop
             // the server handle that keeps the home lock.
             _ = stopping.recv() => break,
+            Some(_) = bg_commands.join_next(), if !bg_commands.is_empty() => {}
             // A subscription forwarder that hit a record or liveness failure
             // ends the connection instead of leaving it heartbeating without
             // an active subscription. Queue closure and a replaced queue keep
@@ -623,8 +630,6 @@ async fn handle_socket(
                                 break;
                             }
                         }
-                        let mut context = server.command_context_for_connection(connection.id());
-                        context.browser_origin = browser_origin.clone();
                         let command_span = tracing::info_span!(
                             target: "neha::command",
                             "command",
@@ -634,6 +639,95 @@ async fn handle_socket(
                         command_span.in_scope(|| {
                             tracing::debug!(target: "neha::command", event = "command.start", command_id = %id, "a command started");
                         });
+                        if matches!(command, neha::surface::CommandCall::ComputerMcpTest { .. }) {
+                            while bg_commands.try_join_next().is_some() {}
+                            if bg_commands.len() >= MAX_CONCURRENT_PROBE_COMMANDS {
+                                command_span.in_scope(|| {
+                                    tracing::warn!(
+                                        target: "neha::command",
+                                        event = "command.fail",
+                                        command_id = %id,
+                                        code = ?ErrorCode::Unavailable,
+                                        "a command failed"
+                                    );
+                                });
+                                crate::metrics::install()
+                                    .ws_command_error(&format!("{:?}", ErrorCode::Unavailable));
+                                let _ = send(
+                                    &out,
+                                    ServerFrame::Error {
+                                        id: Some(id),
+                                        code: ErrorCode::Unavailable,
+                                        message: "too many Computer MCP connection tests are already running; wait for one to finish".to_owned(),
+                                    },
+                                )
+                                .await;
+                                continue;
+                            }
+                            let bg_server = server.clone();
+                            let bg_account = account.clone();
+                            let bg_session = session.clone();
+                            let bg_origin = browser_origin.clone();
+                            let bg_out = out.clone();
+                            let conn_id = connection.id();
+                            bg_commands.spawn(async move {
+                                let mut context = bg_server.command_context_for_connection(conn_id);
+                                context.browser_origin = bg_origin;
+                                let outcome = commands::execute(
+                                    &context,
+                                    &bg_account,
+                                    &bg_session,
+                                    id,
+                                    command,
+                                )
+                                .instrument(command_span.clone())
+                                .await;
+                                match outcome {
+                                    Ok(outcome) => {
+                                        let _ = send(
+                                            &bg_out,
+                                            ServerFrame::Confirmed {
+                                                id,
+                                                result: outcome.result,
+                                            },
+                                        )
+                                        .await;
+                                    }
+                                    Err(error) => {
+                                        if bg_server.pod_draining()
+                                            && error.code() == ErrorCode::Unavailable
+                                            && (bg_server.is_closed()
+                                                || bg_server.store.is_closed())
+                                        {
+                                            return;
+                                        }
+                                        command_span.in_scope(|| {
+                                            tracing::warn!(
+                                                target: "neha::command",
+                                                event = "command.fail",
+                                                command_id = %id,
+                                                code = ?error.code(),
+                                                "a command failed"
+                                            );
+                                        });
+                                        crate::metrics::install()
+                                            .ws_command_error(&format!("{:?}", error.code()));
+                                        let _ = send(
+                                            &bg_out,
+                                            ServerFrame::Error {
+                                                id: Some(id),
+                                                code: error.code(),
+                                                message: error.to_string(),
+                                            },
+                                        )
+                                        .await;
+                                    }
+                                }
+                            });
+                            continue;
+                        }
+                        let mut context = server.command_context_for_connection(connection.id());
+                        context.browser_origin = browser_origin.clone();
                         let outcome = commands::execute(&context, &account, &session, id, command)
                             .instrument(command_span.clone())
                             .await;
@@ -703,6 +797,8 @@ async fn handle_socket(
     }
 
     drop(connection_guard);
+    bg_commands.abort_all();
+    while bg_commands.join_next().await.is_some() {}
     if let Some(task) = forwarder.take() {
         // Await the abort so the forwarder's server handle is dropped before
         // this handler ends: the home lock lives as long as the last handle.

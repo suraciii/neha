@@ -207,7 +207,7 @@ pub(super) fn vault_specs() -> Vec<ToolSpec> {
                     },
                     "template": {
                         "type": "string",
-                        "enum": ["secret", "ssh", "login", "database", "contact", "custom"],
+                        "enum": ["secret", "ssh", "login", "database", "contact", "card", "custom"],
                         "description": "A built-in entry shape; omit it for a single secret value."
                     },
                     "schema": {
@@ -239,7 +239,7 @@ pub(super) fn vault_specs() -> Vec<ToolSpec> {
                                         },
                                         "format": {
                                             "type": "string",
-                                            "enum": ["uri", "email", "multiline", "one_time_code"]
+                                            "enum": ["uri", "email", "multiline", "one_time_code", "card_number"]
                                         },
                                         "x-secret": {"type": "boolean"}
                                     },

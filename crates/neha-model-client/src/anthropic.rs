@@ -580,9 +580,17 @@ fn anthropic_body<'a>(
                 .iter()
                 .all(|message| matches!(message.role, ChatRole::Tool | ChatRole::User))
     });
+    let native_state = native_assistant
+        .and_then(|index| {
+            request.message_continuation_state(
+                &request.messages[index],
+                ProviderProtocol::AnthropicMessages,
+            )
+        })
+        .or_else(|| request.continuation_state(ProviderProtocol::AnthropicMessages));
     let mut native_blocks = native_assistant
         .filter(|_| needs_native_turn)
-        .and_then(|_| anthropic_continuation(request));
+        .and_then(|_| anthropic_blocks_from_state(native_state?));
     // Anthropic requires a tool round to keep the thinking configuration it
     // started with. If the native turn is missing, or carries no signed
     // thinking block, asking for thinking again would be rejected.
@@ -603,7 +611,7 @@ fn anthropic_body<'a>(
         if !native_thinking {
             None
         } else {
-            match stored_anthropic_budget(request) {
+            match stored_anthropic_budget_from_state(native_state) {
                 Some(stored) if stored >= 1024 && stored < max_tokens => Some(stored),
                 // A refreshed output limit can fall below the stored budget;
                 // sending it would be an invalid body.
@@ -658,7 +666,8 @@ fn anthropic_body<'a>(
                         .as_ref()
                         .map_or_else(|| anthropic_content_blocks(message), Clone::clone)
                 } else {
-                    anthropic_content_blocks(message)
+                    anthropic_retained_blocks(message, request, thinking_budget)
+                        .unwrap_or_else(|| anthropic_content_blocks(message))
                 };
                 if !blocks.is_empty() {
                     messages.push(serde_json::json!({"role": "assistant", "content": blocks}));
@@ -791,21 +800,33 @@ fn attach_message_cache_control(messages: &mut [Value]) {
     }
 }
 
+/// Whether one Anthropic content block is a thinking or redacted-thinking block.
+fn is_thinking_block(block: &Value) -> bool {
+    matches!(
+        block.get("type").and_then(Value::as_str),
+        Some("thinking" | "redacted_thinking")
+    )
+}
+
+/// Whether one Anthropic thinking block carries the cryptographic payload
+/// Anthropic requires when replaying it in a later turn.
+fn is_valid_signed_thinking_block(block: &Value) -> bool {
+    match block.get("type").and_then(Value::as_str) {
+        Some("thinking") => block
+            .get("signature")
+            .and_then(Value::as_str)
+            .is_some_and(|signature| !signature.is_empty()),
+        Some("redacted_thinking") => block
+            .get("data")
+            .and_then(Value::as_str)
+            .is_some_and(|data| !data.is_empty()),
+        _ => false,
+    }
+}
+
 /// Whether a native assistant turn carries a signed thinking block.
 fn has_signed_thinking_block(blocks: &[Value]) -> bool {
-    blocks
-        .iter()
-        .any(|block| match block.get("type").and_then(Value::as_str) {
-            Some("thinking") => block
-                .get("signature")
-                .and_then(Value::as_str)
-                .is_some_and(|signature| !signature.is_empty()),
-            Some("redacted_thinking") => block
-                .get("data")
-                .and_then(Value::as_str)
-                .is_some_and(|data| !data.is_empty()),
-            _ => false,
-        })
+    blocks.iter().any(is_valid_signed_thinking_block)
 }
 
 /// Groups the tool results that arrived since the last other Message.
@@ -841,13 +862,40 @@ fn anthropic_content_blocks(message: &ChatMessage) -> Vec<Value> {
     blocks
 }
 
-/// The raw Anthropic content blocks to replay, when this Provider supplies them.
-fn anthropic_continuation(request: &ChatRequest<'_>) -> Option<Vec<Value>> {
-    request
-        .continuation_state(ProviderProtocol::AnthropicMessages)?
-        .get("blocks")?
-        .as_array()
-        .cloned()
+/// The raw Anthropic content blocks stored in one continuation state.
+///
+/// Rejects empty block arrays so a corrupted continuation never drops an
+/// assistant turn and leaves orphaned `tool_result` blocks behind.
+fn anthropic_blocks_from_state(state: &Value) -> Option<Vec<Value>> {
+    let blocks = state.get("blocks")?.as_array()?.clone();
+    (!blocks.is_empty()).then_some(blocks)
+}
+
+/// Replays an earlier assistant step's native Anthropic blocks within the same
+/// Run so signed thinking blocks remain byte-identical across multi-step tool
+/// loops (preserving KV prefix cache) whenever thinking stays enabled with a
+/// compatible budget.
+fn anthropic_retained_blocks(
+    message: &ChatMessage,
+    request: &ChatRequest<'_>,
+    thinking_budget: Option<u32>,
+) -> Option<Vec<Value>> {
+    let state = request.message_continuation_state(message, ProviderProtocol::AnthropicMessages)?;
+    let blocks = anthropic_blocks_from_state(state)?;
+    if blocks.iter().any(is_thinking_block) {
+        if !blocks
+            .iter()
+            .filter(|block| is_thinking_block(block))
+            .all(is_valid_signed_thinking_block)
+        {
+            return None;
+        }
+        let active_budget = thinking_budget?;
+        if stored_anthropic_budget_from_state(Some(state)) != Some(active_budget) {
+            return None;
+        }
+    }
+    Some(blocks)
 }
 
 /// The thinking budget Anthropic Messages accepts for a mapped token value.
@@ -871,9 +919,8 @@ fn anthropic_budget(tokens: u32, max_output: u32) -> Option<u32> {
 ///
 /// A continuation written before the field existed names none; the current
 /// mapping then decides, as it did before.
-fn stored_anthropic_budget(request: &ChatRequest<'_>) -> Option<u32> {
-    request
-        .continuation_state(ProviderProtocol::AnthropicMessages)?
+fn stored_anthropic_budget_from_state(state: Option<&Value>) -> Option<u32> {
+    state?
         .get("thinking_budget")
         .and_then(Value::as_u64)
         .and_then(|budget| u32::try_from(budget).ok())

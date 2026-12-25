@@ -71,7 +71,6 @@ tar.workspace = true
 thiserror.workspace = true
 zeroize.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "net", "process", "rt", "sync", "time"] }
-tower = { workspace = true, features = ["util"] }
 toml.workspace = true
 tracing.workspace = true
 sad-web-push = { version = "0.12", default-features = false }

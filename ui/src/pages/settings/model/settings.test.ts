@@ -1167,6 +1167,45 @@ describe("Computer MCP configuration", () => {
     });
     expect(onComputerUpdated).not.toHaveBeenCalled();
   });
+
+  it("tests one Computer MCP server and reflects the updated state in the shared list", async () => {
+    const { settings, command, onComputerUpdated } = harness(account, config, (name) => {
+      if (name === "computer_mcp_test") {
+        return {
+          server: "alpha",
+          connected: true,
+          tool_count: 3,
+          tools: [
+            { name: "open", description: "Open page" },
+            { name: "click", description: "Click element" },
+            { name: "shot", description: "Take screenshot" },
+          ],
+        };
+      }
+      return undefined;
+    });
+    await expect(settings.testComputerMcp(local, "alpha")).resolves.toMatchObject({
+      server: "alpha",
+      connected: true,
+      tool_count: 3,
+    });
+    expect(command).toHaveBeenCalledWith(
+      "computer_mcp_test",
+      {
+        computer: "c1",
+        server: "alpha",
+      },
+      315_000,
+      undefined,
+      { idempotent: false },
+    );
+    expect(onComputerUpdated).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: "c1",
+        mcp_servers: [{ name: "alpha", state: "running", tool_count: 3 }],
+      }),
+    );
+  });
 });
 
 describe("SSH Computers", () => {

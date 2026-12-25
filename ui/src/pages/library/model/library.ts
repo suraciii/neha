@@ -12,6 +12,8 @@ import type {
   IndexEntryView,
   InstalledPackage,
   McpServer,
+  McpUrlPreviewRequest,
+  McpUrlPreviewView,
   PackageBrowseView,
   PackageView,
   Skill,
@@ -84,6 +86,10 @@ export function createLibrary(deps: LibraryDeps) {
     view: UrlPreviewView;
     directory: DirectoryMeta | null;
   } | null>(null);
+  const [personalUrlPreview, setPersonalUrlPreview] = createSignal<{
+    request: McpUrlPreviewRequest;
+    view: McpUrlPreviewView;
+  } | null>(null);
   const [directorySearch, setDirectorySearch] = createSignal<DirectorySearchView | null>(null);
   const [directorySearchBusy, setDirectorySearchBusy] = createSignal(false);
   const [directorySearchError, setDirectorySearchError] = createSignal<string | null>(null);
@@ -99,6 +105,7 @@ export function createLibrary(deps: LibraryDeps) {
   let browsePreviewToken = 0;
   let sourcePreviewToken = 0;
   let urlPreviewToken = 0;
+  let personalUrlPreviewToken = 0;
   let browseLoaded = false;
   let browseReadInFlight = false;
   let browseRefreshPending = false;
@@ -200,6 +207,7 @@ export function createLibrary(deps: LibraryDeps) {
       closeBrowsePreview();
       closeSourcePreview();
       closeUrlPreview();
+      closePersonalUrlPreview();
       clearDirectorySearch();
     },
   );
@@ -424,22 +432,38 @@ export function createLibrary(deps: LibraryDeps) {
     closeBrowsePreview();
     closeSourcePreview();
     closeUrlPreview();
+    closePersonalUrlPreview();
     setTab(next);
   }
 
-  function addIntegration(input: {
+  async function addIntegration(input: {
     name: string;
     url: string;
     scope: "space" | "user";
     token: string;
-  }): Promise<boolean> {
+  }): Promise<{ server: string; connected: boolean } | null> {
+    if (libraryBusy()) return null;
     const args: CommandArgs<"mcp_add"> = {
       name: input.name,
       url: input.url,
       scope: input.scope,
     };
     if (input.token !== "") args.credential = input.token;
-    return libraryCommand(() => commands.command("mcp_add", args));
+    beginLibraryWork();
+    setLibraryError(null);
+    let added: { server: string; connected: boolean } | null = null;
+    try {
+      const result = await commands.command("mcp_add", args);
+      if ("server" in result) {
+        added = { server: result.server, connected: result.connected };
+      }
+    } catch (reason) {
+      setLibraryError(messageFor(reason));
+    } finally {
+      endLibraryWork();
+    }
+    if (added !== null) await refreshLibraries();
+    return added;
   }
 
   function connectServer(server: string, token: string, scope: "space" | "user"): Promise<boolean> {
@@ -490,18 +514,23 @@ export function createLibrary(deps: LibraryDeps) {
   }
 
   // The client a server would sign in with is read only when an Admin opens
-  // its settings, then cached until a write makes it stale.
-  async function serverOAuthInfo(server: string, refresh = false): Promise<ServerOAuthInfo | null> {
+  // its settings (or silently probed for an unconnected auth_required server),
+  // then cached until a write makes it stale.
+  async function serverOAuthInfo(
+    server: string,
+    refresh = false,
+    silent = false,
+  ): Promise<ServerOAuthInfo | null> {
     const cached = serverOAuthInfos()[server];
     if (!refresh && cached !== undefined) return cached;
-    setLibraryError(null);
+    if (!silent) setLibraryError(null);
     try {
       const info = await commands.command("mcp_oauth_info", { server });
       setServerOAuthInfos((current) => ({ ...current, [server]: info }));
       return info;
     } catch (reason) {
       forgetServerOAuthInfo(server);
-      setLibraryError(messageFor(reason));
+      if (!silent) setLibraryError(messageFor(reason));
       return null;
     }
   }
@@ -1067,6 +1096,49 @@ export function createLibrary(deps: LibraryDeps) {
     setBrowseError(null);
   }
 
+  function personalUrlPreviewCurrent(token: number): boolean {
+    return token === personalUrlPreviewToken && section() === "plugins";
+  }
+
+  // Probes one remote MCP URL for a personal connection without recording
+  // anything. Available to any signed-in member subject to Deployment URL policy.
+  async function openPersonalUrlPreview(
+    request: McpUrlPreviewRequest,
+    fallback?: {
+      description?: string | null;
+      homepage?: string | null;
+      version?: string | null;
+    },
+  ): Promise<boolean> {
+    if (libraryBusy() || request.url.trim() === "") return false;
+    const token = ++personalUrlPreviewToken;
+    beginLibraryWork();
+    setLibraryError(null);
+    try {
+      const probed = await commands.command("mcp_preview_url", request, INDEX_PACKAGE_TIMEOUT_MS);
+      if (!personalUrlPreviewCurrent(token)) return false;
+      const view: McpUrlPreviewView = {
+        ...probed,
+        description: probed.description ?? fallback?.description ?? null,
+        homepage: probed.homepage ?? fallback?.homepage ?? null,
+        version: probed.version ?? fallback?.version ?? null,
+      };
+      setPersonalUrlPreview({ request, view });
+      return true;
+    } catch (reason) {
+      if (personalUrlPreviewCurrent(token)) setLibraryError(messageFor(reason));
+      return false;
+    } finally {
+      endLibraryWork();
+    }
+  }
+
+  function closePersonalUrlPreview(): void {
+    personalUrlPreviewToken += 1;
+    setPersonalUrlPreview(null);
+    setLibraryError(null);
+  }
+
   // Installs exactly the confirmation page's synthesized inputs and digest. A
   // URL whose metadata changed between preview and install answers another
   // digest and is refused by the Space.
@@ -1200,11 +1272,14 @@ export function createLibrary(deps: LibraryDeps) {
     setSignInFallback(url);
   }
 
-  function startSignIn(input: {
-    name: string;
-    url: string;
-    scope: "space" | "user";
-  }): Promise<void> {
+  function startSignIn(
+    input: {
+      name: string;
+      url: string;
+      scope: "space" | "user";
+    },
+    onCompleted?: (result: { server: string; connected: boolean }) => void,
+  ): Promise<void> {
     if (libraryBusy()) return Promise.resolve();
     const popup = openSignInWindow();
     setSignInFallback(null);
@@ -1214,7 +1289,7 @@ export function createLibrary(deps: LibraryDeps) {
     const args = existing
       ? { server: existing.server, scope: input.scope }
       : { name: input.name, url: input.url, scope: input.scope };
-    return runSignIn(args, popup);
+    return runSignIn(args, popup, onCompleted);
   }
 
   function startServerSignIn(server: string, scope: "space" | "user"): Promise<void> {
@@ -1229,6 +1304,7 @@ export function createLibrary(deps: LibraryDeps) {
       | { server: string; scope: "space" | "user" }
       | { name: string; url: string; scope: "space" | "user" },
     popup: Window | null,
+    onCompleted?: (result: { server: string; connected: boolean }) => void,
   ): Promise<void> {
     beginLibraryWork();
     setLibraryError(null);
@@ -1243,7 +1319,7 @@ export function createLibrary(deps: LibraryDeps) {
         { idempotent: false },
       );
       deliverSignInUrl(started.url, popup);
-      watchSignIn(started.sign_in, started.url, popup);
+      watchSignIn(started.sign_in, started.url, popup, onCompleted);
     } catch (reason) {
       closeSignInWindow(popup);
       setLibraryError(messageFor(reason));
@@ -1252,7 +1328,12 @@ export function createLibrary(deps: LibraryDeps) {
     }
   }
 
-  function watchSignIn(signIn: string, url: string, popup: Window | null): void {
+  function watchSignIn(
+    signIn: string,
+    url: string,
+    popup: Window | null,
+    onCompleted?: (result: { server: string; connected: boolean }) => void,
+  ): void {
     stopSignIn(signIn);
     const deadline = Date.now() + SIGN_IN_WINDOW_MS;
     const timer = window.setInterval(() => {
@@ -1270,7 +1351,18 @@ export function createLibrary(deps: LibraryDeps) {
             return;
           }
           settleSignIn(signIn, url);
-          if (status.state === "failed") setLibraryError(status.reason ?? t("error.generic"));
+          if (status.state === "failed") {
+            setLibraryError(status.reason ?? t("error.generic"));
+            queueLibraryRefresh();
+            return;
+          }
+          if (onCompleted) {
+            await refreshLibraries();
+            if (!disposed && status.server) {
+              onCompleted({ server: status.server, connected: status.connected });
+            }
+            return;
+          }
           queueLibraryRefresh();
         } catch (reason) {
           settleSignIn(signIn, url);
@@ -1307,6 +1399,7 @@ export function createLibrary(deps: LibraryDeps) {
     browsePreview,
     sourcePreview,
     urlPreview,
+    personalUrlPreview,
     directorySearch,
     directorySearchBusy,
     directorySearchError,
@@ -1348,6 +1441,8 @@ export function createLibrary(deps: LibraryDeps) {
       openUrlPreview,
       closeUrlPreview,
       installUrlPreview,
+      openPersonalUrlPreview,
+      closePersonalUrlPreview,
       searchDirectory,
       clearDirectorySearch,
       addSkill,

@@ -55,6 +55,7 @@ pub(crate) async fn message_send(
     command_id: Id,
     fingerprint: String,
     arguments: MessageSend,
+    source_channel: Option<neha::record::MessageSourceChannel>,
 ) -> Result<Outcome, ApiError> {
     if arguments.files.len() > neha::record::MAX_MESSAGE_FILES {
         return Err(ApiError::invalid_argument(format!(
@@ -227,6 +228,7 @@ pub(crate) async fn message_send(
             &mut plan,
             primary_bot,
             card,
+            source_channel,
         )
         .await;
     }
@@ -258,6 +260,7 @@ pub(crate) async fn message_send(
             &mut plan,
             primary_bot,
             card,
+            source_channel,
         )
         .await;
     }
@@ -282,6 +285,7 @@ pub(crate) async fn message_send(
             is_group,
             intended_thread,
             files: &lookups.files,
+            source_channel,
         },
         &route,
         cwd.as_deref(),
@@ -739,6 +743,7 @@ async fn send_template_import(
     plan: &mut LockPlan,
     primary_bot: Id,
     card: neha::record::CardData,
+    source_channel: Option<neha::record::MessageSourceChannel>,
 ) -> Result<Outcome, ApiError> {
     let message = Id::new();
     let mut message_draft =
@@ -748,7 +753,8 @@ async fn send_template_import(
             .mentions(Vec::new())
             .all_bots(false)
             .app_context(arguments.app_context.clone())
-            .files(arguments.files.clone());
+            .files(arguments.files.clone())
+            .with_source_channel(source_channel);
     if let Some(reply) = arguments.reply_to {
         message_draft = message_draft.reply_to(reply);
     }
@@ -1507,6 +1513,7 @@ struct SendInput<'a> {
     is_group: bool,
     intended_thread: Option<Id>,
     files: &'a [neha_record::state::FileView],
+    source_channel: Option<neha::record::MessageSourceChannel>,
 }
 
 /// What one send records, decided before anything is written.
@@ -1544,6 +1551,7 @@ async fn plan_send(
         is_group,
         intended_thread,
         files,
+        source_channel,
     } = *input;
     // Only a supported UI locale is recorded; an unknown or malformed tag is
     // ignored instead of reaching a Run or its prompt.
@@ -1740,7 +1748,8 @@ async fn plan_send(
             .runs(run_ids)
             .mentions(route.mentions.clone())
             .all_bots(route.all_bots)
-            .app_context(arguments.app_context.clone());
+            .app_context(arguments.app_context.clone())
+            .with_source_channel(source_channel);
     message_draft = message_draft.files(arguments.files.clone());
     if let Some(reply) = arguments.reply_to {
         message_draft = message_draft.reply_to(reply);
@@ -2438,6 +2447,7 @@ mod tests {
             neha::id::Id::new(),
             fingerprint.to_owned(),
             arguments,
+            None,
         )
         .await
         .expect("the send is accepted")
@@ -2488,6 +2498,7 @@ mod tests {
             neha::id::Id::new(),
             fingerprint.to_owned(),
             arguments,
+            None,
         )
         .await
         .expect("the send is accepted")
@@ -3553,6 +3564,7 @@ mod tests {
             Id::new(),
             "yield-refused".to_owned(),
             arguments,
+            None,
         )
         .await
         {
@@ -3692,6 +3704,7 @@ mod tests {
             is_group: true,
             intended_thread: Some(thread_root),
             files: &files,
+            source_channel: None,
         };
 
         let wake = super::queued_computer_wait(&input, bot, true, Some(thread_root), Some("zh-CN"))
@@ -3802,6 +3815,7 @@ mod tests {
                 is_group: false,
                 intended_thread: None,
                 files: &files,
+                source_channel: None,
             };
             assert!(
                 super::queued_computer_wait(&input, bot, false, None, None).is_none(),

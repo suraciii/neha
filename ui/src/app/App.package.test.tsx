@@ -953,7 +953,10 @@ describe("OAuth client settings", () => {
     expect(view.baseElement.querySelector("[data-oauth-toggle]")).toBeNull();
     expect(view.baseElement.querySelector("[data-oauth-settings]")).toBeNull();
     expect(button(view, "Sign in")).toBeTruthy();
-    expect(space.asked).not.toContain("mcp_oauth_info");
+    await waitFor(() =>
+      expect(view.baseElement.querySelector("[data-token-preferred]")).toBeTruthy(),
+    );
+    expect(view.baseElement.textContent).toContain("ask a Space Admin to configure OAuth");
   });
 
   it("copies the redirect URI and announces it", async () => {

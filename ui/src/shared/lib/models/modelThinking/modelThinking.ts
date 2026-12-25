@@ -1,8 +1,89 @@
-import type { ProviderProtocol, Thinking, ThinkingLevel } from "@/shared/api";
+import type { Model, ProviderProtocol, Thinking, ThinkingLevel } from "@/shared/api";
 
 // How much thought a Model can give, cheapest first. A level's order is the
 // same in every surface that offers the choice.
 export const THINKING_LEVELS: ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "max"];
+
+const ANTHROPIC_DEFAULT_BUDGETS: Record<Exclude<ThinkingLevel, "off">, number> = {
+  minimal: 1024,
+  low: 2048,
+  medium: 4096,
+  high: 8192,
+  max: 16384,
+};
+
+// Default API value for one thinking level under a built-in protocol.
+// `off` sends no reasoning control under every protocol.
+export function defaultThinkingApi(
+  level: ThinkingLevel,
+  protocol: ProviderProtocol | string,
+): string {
+  if (level === "off") return "";
+  if (protocol === "anthropic_messages") return String(ANTHROPIC_DEFAULT_BUDGETS[level]);
+  return level;
+}
+
+// Whether a stored thinking wire value is accepted by `protocol`.
+// `null` and blank/whitespace strings normalize to "send nothing" and are
+// valid on every protocol.
+export function thinkingValueCompatible(
+  api: string | number | null,
+  protocol: ProviderProtocol | string,
+): boolean {
+  if (api === null) return true;
+  if (typeof api === "string" && api.trim() === "") return true;
+  if (protocol === "anthropic_messages") {
+    return typeof api === "number" && Number.isInteger(api) && api >= 1024;
+  }
+  return typeof api === "string";
+}
+
+// Adapts a stored thinking mapping to `protocol`, preserving offered levels
+// (in canonical cheapest-first order), explicit `null` / blank entries, and
+// any values already compatible with `protocol`.
+export function adaptThinkingToProtocol(
+  thinking: Thinking,
+  protocol: ProviderProtocol | string,
+): Thinking {
+  const levels = thinking.levels.map((option) => {
+    if (
+      option.level === "off" ||
+      option.api === null ||
+      (typeof option.api === "string" && option.api.trim() === "")
+    ) {
+      return { level: option.level, api: null };
+    }
+    if (thinkingValueCompatible(option.api, protocol)) {
+      return {
+        level: option.level,
+        api: typeof option.api === "string" ? option.api.trim() : option.api,
+      };
+    }
+    const next = defaultThinkingApi(option.level, protocol);
+    return {
+      level: option.level,
+      api: protocol === "anthropic_messages" ? Number(next) : next,
+    };
+  });
+  levels.sort((a, b) => THINKING_LEVELS.indexOf(a.level) - THINKING_LEVELS.indexOf(b.level));
+  return { levels };
+}
+
+// Models under a Provider that carry user-customized thinking values another
+// protocol cannot read. Non-custom defaults/legacy mappings adapt silently
+// without losing user input and are excluded.
+export function modelsWithIncompatibleCustomThinking(
+  models: readonly Model[],
+  nextProtocol: ProviderProtocol | string,
+): Model[] {
+  return models.filter((model) => {
+    const stated = model.overrides?.thinking;
+    if (stated?.mode !== "mapping") return false;
+    return stated.levels.some(
+      (option) => option.level !== "off" && !thinkingValueCompatible(option.api, nextProtocol),
+    );
+  });
+}
 
 // One level of a Model's thinking mapping, as the Admin edits it: whether the
 // Model offers the level at all, and the value its Provider API receives.

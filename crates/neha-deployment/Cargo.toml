@@ -36,7 +36,6 @@ postgres = [
 axum = { workspace = true, features = ["http1", "json", "tokio", "ws"] }
 base64.workspace = true
 bytes.workspace = true
-data-encoding.workspace = true
 futures-util.workspace = true
 neha = { path = "../neha", features = ["cluster"] }
 neha-blob = { path = "../neha-blob" }
@@ -64,6 +63,7 @@ tracing.workspace = true
 uuid = { workspace = true, features = ["v7"] }
 
 [dev-dependencies]
+data-encoding.workspace = true
 hmac.workspace = true
 neha-blob = { path = "../neha-blob", features = ["test-support"] }
 neha-computer = { path = "../neha-computer" }

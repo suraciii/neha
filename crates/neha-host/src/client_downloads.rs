@@ -102,13 +102,38 @@ impl HostedSnapshot {
     }
 }
 
+/// One resolved `/downloads/<target>` lookup inside a hosted directory.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HostedTarget {
+    /// An exact versioned filename in the hosted directory.
+    Asset(HostedAsset),
+    /// A platform short-route slug (such as `android`) redirecting to the
+    /// newest asset for that platform.
+    ShortRoute(HostedAsset),
+}
+
+/// Cached hosted directory snapshot paired with a monotonic invalidation
+/// generation so an in-flight scan cannot overwrite a concurrent
+/// [`ClientDownloads::forget_snapshot`].
+#[derive(Debug, Default)]
+struct SnapshotCache {
+    snapshot: Option<HostedSnapshot>,
+    generation: u64,
+}
+
 /// One deployment's client-installer distribution.
 #[derive(Debug)]
 pub struct ClientDownloads {
     /// The Operator's plan.
     plan: ClientDownloadsPlan,
     /// The cached directory snapshot, for a hosted directory.
-    snapshot: Mutex<Option<HostedSnapshot>>,
+    ///
+    /// Held only for fast in-memory reads and swaps; disk I/O never runs
+    /// while this lock is held.
+    snapshot: Mutex<SnapshotCache>,
+    /// Serializes async directory refreshes so concurrent requests do not
+    /// trigger duplicate `spawn_blocking` directory scans.
+    refresh_lock: tokio::sync::Mutex<()>,
 }
 
 impl ClientDownloads {
@@ -139,7 +164,8 @@ impl ClientDownloads {
     pub fn from_plan(plan: ClientDownloadsPlan) -> Self {
         Self {
             plan,
-            snapshot: Mutex::new(None),
+            snapshot: Mutex::new(SnapshotCache::default()),
+            refresh_lock: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -167,6 +193,23 @@ impl ClientDownloads {
     /// The read-only status the Console shows, naming no host path.
     #[must_use]
     pub fn status(&self) -> ClientDownloadsStatus {
+        let snapshot =
+            matches!(self.plan, ClientDownloadsPlan::Hosted { .. }).then(|| self.snapshot());
+        self.status_from_snapshot(snapshot.as_ref())
+    }
+
+    /// Async counterpart to [`Self::status`] that performs any hosted
+    /// directory stat or scan off the Tokio worker threads.
+    pub async fn status_async(&self) -> ClientDownloadsStatus {
+        let snapshot = if matches!(self.plan, ClientDownloadsPlan::Hosted { .. }) {
+            Some(self.snapshot_async().await)
+        } else {
+            None
+        };
+        self.status_from_snapshot(snapshot.as_ref())
+    }
+
+    fn status_from_snapshot(&self, snapshot: Option<&HostedSnapshot>) -> ClientDownloadsStatus {
         let source = self.plan.source();
         match &self.plan {
             ClientDownloadsPlan::Off => ClientDownloadsStatus {
@@ -176,7 +219,8 @@ impl ClientDownloads {
                 platforms: Vec::new(),
             },
             ClientDownloadsPlan::Hosted { .. } => {
-                let snapshot = self.snapshot();
+                let empty = HostedSnapshot::default();
+                let snapshot = snapshot.unwrap_or(&empty);
                 ClientDownloadsStatus {
                     source,
                     disabled: false,
@@ -217,11 +261,38 @@ impl ClientDownloads {
         origin: &str,
         qr_origin: Option<&str>,
     ) -> Option<ClientDownloadsConfig> {
+        let snapshot =
+            matches!(self.plan, ClientDownloadsPlan::Hosted { .. }).then(|| self.snapshot());
+        self.config_from_snapshot(origin, qr_origin, snapshot.as_ref())
+    }
+
+    /// Async counterpart to [`Self::config_for`] that performs any hosted
+    /// directory stat or scan off the Tokio worker threads.
+    pub async fn config_for_async(
+        &self,
+        origin: &str,
+        qr_origin: Option<&str>,
+    ) -> Option<ClientDownloadsConfig> {
+        let snapshot = if matches!(self.plan, ClientDownloadsPlan::Hosted { .. }) {
+            Some(self.snapshot_async().await)
+        } else {
+            None
+        };
+        self.config_from_snapshot(origin, qr_origin, snapshot.as_ref())
+    }
+
+    fn config_from_snapshot(
+        &self,
+        origin: &str,
+        qr_origin: Option<&str>,
+        snapshot: Option<&HostedSnapshot>,
+    ) -> Option<ClientDownloadsConfig> {
         let origin = origin.trim_end_matches('/');
         match &self.plan {
             ClientDownloadsPlan::Off => None,
             ClientDownloadsPlan::Hosted { .. } => {
-                let snapshot = self.snapshot();
+                let empty = HostedSnapshot::default();
+                let snapshot = snapshot.unwrap_or(&empty);
                 let files = snapshot.platform_files();
                 let mut config = ClientDownloadsConfig {
                     source: ClientDownloadSource::Hosted,
@@ -303,6 +374,15 @@ impl ClientDownloads {
         self.snapshot().assets.get(filename).cloned()
     }
 
+    /// Async counterpart to [`Self::hosted_asset`] that performs any hosted
+    /// directory stat or scan off the Tokio worker threads.
+    pub async fn hosted_asset_async(&self, filename: &str) -> Option<HostedAsset> {
+        let ClientDownloadsPlan::Hosted { .. } = &self.plan else {
+            return None;
+        };
+        self.snapshot_async().await.assets.get(filename).cloned()
+    }
+
     /// Maps one short route slug to the asset it currently names.
     ///
     /// Returns `None` for a slug that is not a platform slot, and for a slot the
@@ -320,6 +400,37 @@ impl ClientDownloads {
             .map(|asset| (*asset).clone())
     }
 
+    /// Async counterpart to [`Self::hosted_short_route`] that performs any
+    /// hosted directory stat or scan off the Tokio worker threads.
+    pub async fn hosted_short_route_async(&self, slug: &str) -> Option<HostedAsset> {
+        let platform = ClientDownloadPlatform::from_slug(slug)?;
+        let ClientDownloadsPlan::Hosted { .. } = &self.plan else {
+            return None;
+        };
+        let snapshot = self.snapshot_async().await;
+        snapshot
+            .platform_files()
+            .get(&platform)
+            .map(|asset| (*asset).clone())
+    }
+
+    /// Resolves one `/downloads/<target>` segment against a single async
+    /// snapshot, preferring an exact filename match over a platform slug.
+    pub async fn resolve_hosted_target_async(&self, target: &str) -> Option<HostedTarget> {
+        let ClientDownloadsPlan::Hosted { .. } = &self.plan else {
+            return None;
+        };
+        let snapshot = self.snapshot_async().await;
+        if let Some(asset) = snapshot.assets.get(target).cloned() {
+            return Some(HostedTarget::Asset(asset));
+        }
+        let platform = ClientDownloadPlatform::from_slug(target)?;
+        snapshot
+            .platform_files()
+            .get(&platform)
+            .map(|asset| HostedTarget::ShortRoute((*asset).clone()))
+    }
+
     /// Returns the configured hosted directory, when the plan is hosted.
     #[must_use]
     pub fn hosted_directory(&self) -> Option<&Path> {
@@ -329,29 +440,89 @@ impl ClientDownloads {
         }
     }
 
+    fn fresh_cached_snapshot(
+        &self,
+        directory_mtime: Option<SystemTime>,
+        now: SystemTime,
+    ) -> Result<HostedSnapshot, u64> {
+        let cached = match self.snapshot.lock() {
+            Ok(cached) => cached,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if let Some(snapshot) = cached.snapshot.as_ref().filter(|snapshot| {
+            snapshot.directory_mtime == directory_mtime
+                && now
+                    .duration_since(snapshot.taken_at)
+                    .is_ok_and(|age| age < SNAPSHOT_TTL)
+        }) {
+            Ok(snapshot.clone())
+        } else {
+            Err(cached.generation)
+        }
+    }
+
+    fn store_snapshot(&self, expected_generation: u64, snapshot: HostedSnapshot) {
+        let mut cached = match self.snapshot.lock() {
+            Ok(cached) => cached,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if cached.generation == expected_generation {
+            cached.snapshot = Some(snapshot);
+        }
+    }
+
     /// Returns the current snapshot, re-reading the directory when the cached
     /// one expired or the directory changed.
     fn snapshot(&self) -> HostedSnapshot {
         let ClientDownloadsPlan::Hosted { dir } = &self.plan else {
             return HostedSnapshot::default();
         };
-        let mut cached = match self.snapshot.lock() {
-            Ok(cached) => cached,
-            Err(poisoned) => poisoned.into_inner(),
-        };
         let now = SystemTime::now();
         let directory_mtime = std::fs::metadata(dir).and_then(|meta| meta.modified()).ok();
-        let fresh = cached.as_ref().is_some_and(|snapshot| {
-            snapshot.directory_mtime == directory_mtime
-                && now
-                    .duration_since(snapshot.taken_at)
-                    .is_ok_and(|age| age < SNAPSHOT_TTL)
-        });
-        if fresh {
-            return cached.clone().unwrap_or_default();
-        }
+        let generation = match self.fresh_cached_snapshot(directory_mtime, now) {
+            Ok(snapshot) => return snapshot,
+            Err(generation) => generation,
+        };
         let snapshot = scan_directory(dir, directory_mtime);
-        *cached = Some(snapshot.clone());
+        self.store_snapshot(generation, snapshot.clone());
+        snapshot
+    }
+
+    /// Async counterpart to [`Self::snapshot`]: never runs `std::fs` calls on a
+    /// Tokio worker thread and never holds `std::sync::Mutex` across I/O.
+    async fn snapshot_async(&self) -> HostedSnapshot {
+        let ClientDownloadsPlan::Hosted { dir } = &self.plan else {
+            return HostedSnapshot::default();
+        };
+        let dir_for_stat = dir.clone();
+        let directory_mtime = tokio::task::spawn_blocking(move || {
+            std::fs::metadata(&dir_for_stat)
+                .and_then(|meta| meta.modified())
+                .ok()
+        })
+        .await
+        .ok()
+        .flatten();
+        if let Ok(snapshot) = self.fresh_cached_snapshot(directory_mtime, SystemTime::now()) {
+            return snapshot;
+        }
+        let _refresh = self.refresh_lock.lock().await;
+        let generation = match self.fresh_cached_snapshot(directory_mtime, SystemTime::now()) {
+            Ok(snapshot) => return snapshot,
+            Err(generation) => generation,
+        };
+        let dir_for_scan = dir.clone();
+        let Ok(snapshot) = tokio::task::spawn_blocking(move || {
+            let current_mtime = std::fs::metadata(&dir_for_scan)
+                .and_then(|meta| meta.modified())
+                .ok();
+            scan_directory(&dir_for_scan, current_mtime)
+        })
+        .await
+        else {
+            return HostedSnapshot::default();
+        };
+        self.store_snapshot(generation, snapshot.clone());
         snapshot
     }
 
@@ -360,9 +531,12 @@ impl ClientDownloads {
     /// Tests use this to prove a dropped build is picked up without a restart.
     #[doc(hidden)]
     pub fn forget_snapshot(&self) {
-        if let Ok(mut cached) = self.snapshot.lock() {
-            *cached = None;
-        }
+        let mut cached = match self.snapshot.lock() {
+            Ok(cached) => cached,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        cached.snapshot = None;
+        cached.generation = cached.generation.wrapping_add(1);
     }
 }
 
@@ -846,6 +1020,63 @@ mod tests {
                 .duration_since(SystemTime::UNIX_EPOCH)
                 .is_ok(),
             "the etag stamp is a wall-clock second"
+        );
+    }
+
+    #[tokio::test]
+    async fn async_hosted_accessors_match_sync_and_refresh_off_worker_threads() {
+        let directory = tempfile::tempdir().expect("a temp directory");
+        write_asset(directory.path(), "Neha-2026.12.1-release.apk", b"apk-v1");
+        let distribution = hosted(directory.path());
+
+        let status = distribution.status_async().await;
+        assert_eq!(status.source, ClientDownloadSource::Hosted);
+        assert_eq!(status.version.as_deref(), Some("2026.12.1"));
+        assert_eq!(status.platforms, vec![ClientDownloadPlatform::Android]);
+
+        let config = distribution
+            .config_for_async("https://neha.example.com", None)
+            .await
+            .expect("hosted config");
+        assert_eq!(
+            config.android_apk.as_deref(),
+            Some("https://neha.example.com/downloads/Neha-2026.12.1-release.apk")
+        );
+        assert_eq!(
+            distribution
+                .hosted_asset_async("Neha-2026.12.1-release.apk")
+                .await
+                .map(|asset| asset.size),
+            Some(6)
+        );
+        assert_eq!(
+            distribution
+                .hosted_short_route_async("android")
+                .await
+                .map(|asset| asset.filename),
+            Some("Neha-2026.12.1-release.apk".to_owned())
+        );
+        assert!(matches!(
+            distribution
+                .resolve_hosted_target_async("Neha-2026.12.1-release.apk")
+                .await,
+            Some(super::HostedTarget::Asset(asset)) if asset.size == 6
+        ));
+        assert!(matches!(
+            distribution.resolve_hosted_target_async("android").await,
+            Some(super::HostedTarget::ShortRoute(asset))
+                if asset.filename == "Neha-2026.12.1-release.apk"
+        ));
+
+        // Dropping a newer build invalidates the snapshot on the next async read.
+        write_asset(directory.path(), "Neha-2026.12.2-release.apk", b"apk-v2");
+        distribution.forget_snapshot();
+        assert_eq!(
+            distribution
+                .hosted_short_route_async("android")
+                .await
+                .map(|asset| asset.filename),
+            Some("Neha-2026.12.2-release.apk".to_owned())
         );
     }
 }

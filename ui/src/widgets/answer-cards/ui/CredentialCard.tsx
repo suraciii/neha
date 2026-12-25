@@ -14,6 +14,7 @@ import { t } from "@/shared/i18n";
 import type { CredentialSubmission } from "@/shared/lib/vault";
 import {
   hasStrongReuseMatch,
+  isCardExpired,
   vaultDefaults,
   vaultEntryPreview,
   vaultPublicValues,
@@ -23,6 +24,7 @@ import {
   vaultTemplateLabel,
   vaultValidationErrors,
 } from "@/shared/lib/vault";
+import Badge from "@/shared/ui/Badge";
 import Button from "@/shared/ui/Button";
 import Checkbox from "@/shared/ui/Checkbox";
 import DialogShell from "@/shared/ui/DialogShell";
@@ -146,11 +148,14 @@ export function CredentialDialog(props: CredentialDialogProps) {
   // One-off requests and requests with no compatible saved entries have only
   // the filling path.
   const activeMode = () => (!ephemeralOnly() && candidates().length > 0 ? mode() : "new");
-  // Consumer templates (login, contact) and one-off forms hide internal Vault
-  // slugs; technical credentials (SSH, database, API keys, custom) keep one
-  // quiet reference line in the dialog.
+  // Consumer templates (login, card, contact) and one-off forms hide internal
+  // Vault slugs; technical credentials (SSH, database, API keys, custom) keep
+  // one quiet reference line in the dialog.
   const showTechnicalMeta = () =>
-    !ephemeralOnly() && props.request.template !== "login" && props.request.template !== "contact";
+    !ephemeralOnly() &&
+    props.request.template !== "login" &&
+    props.request.template !== "card" &&
+    props.request.template !== "contact";
 
   function clearDraftSecrets(): void {
     setSecrets({});
@@ -494,7 +499,12 @@ export function CredentialDialog(props: CredentialDialogProps) {
                     onChange={() => setChosen(entry.entry)}
                   >
                     <span class="credential__entry-text">
-                      <span class="credential__entry-label">{entry.label}</span>
+                      <span class="credential__entry-label">
+                        {entry.label}{" "}
+                        <Show when={entry.template === "card" && isCardExpired(entry.values)}>
+                          <Badge tone="danger">{t("vault.card.expired")}</Badge>
+                        </Show>
+                      </span>
                       <span class="credential__entry-meta">
                         <Show
                           when={preview()}
@@ -619,7 +629,12 @@ export default function CredentialCard(props: CredentialCardProps) {
       >
         <div class="credential__row">
           <div class="credential__icon" aria-hidden="true">
-            <Icon name={ephemeralOnly() ? "lock" : "key"} size="md" />
+            <Icon
+              name={
+                ephemeralOnly() ? "lock" : props.request.template === "card" ? "credit-card" : "key"
+              }
+              size="md"
+            />
           </div>
           <div class="credential__summary">
             <h2 class="credential__title">{props.request.label}</h2>

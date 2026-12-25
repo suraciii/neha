@@ -105,7 +105,13 @@ When the file is over the limit or the upload fails, the Chat says so and keeps 
 
 ## Reference a folder by path
 
-To point a Bot at a folder on your computer, drag the folder into the message box. In the Neha desktop app, when the Bot you are writing to (or a Bot member in a Group) works on this computer, the composer inserts the folder's path at the caret as plain text and no File is attached. Otherwise, including in a browser, for a Bot on another computer, or when the path cannot be resolved, nothing is attached and the composer shows one line: **To reference a folder, drag it into the Neha desktop app or paste its path.** You can also type or paste a path. Dragging a regular file still attaches it as a File.
+To point a Bot at a folder on your computer, drag the folder into the message box. In the Neha desktop app, when the Bot you are writing to (or a Bot member in a Group) works on this computer, the composer inserts the folder's path at the caret as plain text and no File is attached. Otherwise, including in a browser, for a Bot on another computer, or when the path cannot be resolved, nothing is attached and the composer shows one line: **To reference a folder, drag it into the Neha desktop app or paste its path.** You can also type or paste a path.
+
+Dragging a regular file attaches it as a File by default (up to 32 MiB). In the Neha desktop app, when the Bot works on this computer, dropping a file larger than 32 MiB automatically inserts its local path instead of failing the upload, and holding **Shift** while dragging any file inserts its local path directly so the Bot can read or edit it in place without uploading a copy.
+
+## Export a conversation
+
+To export a full Chat or readable Group as Markdown without spending Model tokens, open the Bot's profile menu (or the Group's More menu) and choose **Export conversation**, or run `neha chat export --out chat.md`.
 
 ## Let the Bot take and deliver
 

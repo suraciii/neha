@@ -920,8 +920,8 @@ describe("conversation entries", () => {
     for (const id of ["agent-dsh", "agent-backend", "agent-ended"]) {
       const row = element<HTMLElement>(view.container, `[data-session='${id}']`);
       const entry = row.querySelector(".process-actions .coding-conv-entry");
-      expect(entry?.textContent, id).toBe("View conversation");
-      expect(entry?.querySelector("use")?.getAttribute("href"), id).toBe("/sprite.svg#i-message");
+      expect(entry?.textContent, id).toBe("Coding chat");
+      expect(entry?.querySelector("use")?.getAttribute("href"), id).toBe("/sprite.svg#i-coding");
       // The row itself is never a nested button around its own controls.
       expect(row.querySelector("button > button"), id).toBeNull();
     }

@@ -110,7 +110,7 @@
     flex: 0 0 auto;
   }
 
-  @media (max-width: 360px) {
+  @media (max-width: 560px) {
     .auth__email-row {
       flex-wrap: wrap;
     }

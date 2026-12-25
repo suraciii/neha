@@ -175,10 +175,12 @@ const DIRECT_RELAY_TITLE = "Relay for access away from home (Optional)";
 // open form.
 function directRelayFold(view: ReturnType<typeof render>): HTMLDetailsElement {
   const folds = Array.from(
-    view.container.querySelectorAll<HTMLDetailsElement>(".desktop__remote-access details"),
+    view.container.querySelectorAll<HTMLDetailsElement>(
+      ".desktop__remote-access details.desktop__remote-direct",
+    ),
   );
   if (folds.length !== 1) {
-    throw new Error(`expected one fold under Remote Access, saw ${folds.length}`);
+    throw new Error(`expected one direct-relay fold under Remote Access, saw ${folds.length}`);
   }
   const fold = folds[0];
   if (!fold) throw new Error("no direct relay fold in the launcher");
@@ -915,7 +917,11 @@ describe("DesktopLauncher", () => {
     remoteBridges({ enabled: true, mode: "proxy", externalOrigin: "https://pc.example" }, [local]);
     const view = render(() => <DesktopLauncher />);
     await openRemoteAccessView(view);
-    const disclosure = () => button(view, t("desktop.remoteAccess.web.title")) as HTMLButtonElement;
+    const disclosure = () => {
+      const found = view.getByText(t("desktop.remoteAccess.web.title")).closest("summary");
+      if (!found) throw new Error("missing web & relay disclosure trigger");
+      return found;
+    };
 
     expect(disclosure().getAttribute("aria-expanded")).toBe("true");
     expect(view.container.querySelector('input[name="remote_access_origin"]')).toBeTruthy();

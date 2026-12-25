@@ -5,9 +5,8 @@ const path = require("node:path");
 const { test } = require("node:test");
 const { EventEmitter, once } = require("node:events");
 const childProcess = require("node:child_process");
-const vm = require("node:vm");
 
-const { exposeMain } = require("./support/main-harness");
+const { createDesktopShell } = require("../src/main");
 
 const {
   CREDENTIAL_REJECTED,
@@ -585,62 +584,54 @@ test("the native menu follows the daemon without a Stop for this computer", {
     },
     // No window, view or tray API: reporting activity needs only the native menu.
   };
-  const src = path.join(__dirname, "../src");
-  const context = vm.createContext({
-    __nehaTestBridge: {},
-    __dirname: src,
-    console: { error() {} },
-    setTimeout,
-    clearTimeout,
-    process: {
-      env: { NEHA_LOG: "off", NEHA_LOG_FORMAT: "text", NEHA_BIN: FAKE_CLI },
-      platform: process.platform,
-      stdout: { write() {} },
-      stderr: { write() {} },
-    },
-    require(name) {
-      if (name === "electron") return electron;
-      if (name === "./logs")
-        return {
-          redactText: String,
-          configure: () => ({ info() {}, scope: () => ({ error() {} }) }),
-        };
-      if (name === "node:child_process")
-        return {
-          ...childProcess,
-          spawn(binary, args, options) {
-            assert.equal(binary, process.execPath, "the configured script runs under this Node");
-            assert.equal(args[0], FAKE_CLI);
-            assert.deepEqual([...args.slice(1, 3)], ["computer", "run"]);
-            assert.equal(options.env.NEHA_LOG_FORMAT, "json");
-            assert.match(options.env.NEHA_LOG, /neha::computer::status=debug/);
-            assert.match(options.env.NEHA_LOG, /neha::computer=debug/);
-            assert.equal(options.env.NEHA_DESKTOP_STOP_ON_EOF, "1");
-            assert.equal(options.stdio[0], "pipe");
-            // A signal or forced exit cannot send the fixture's final release.
-            // Each viewer must observe cleanup before its connection closes.
-            const fixture = `process.stdin.pipe(process.stderr, { end: false });
+  const shell = createDesktopShell({
+    electron,
+    electronModule: electron,
+    lib: {
+      console: { error() {} },
+      logs: {
+        redactText: String,
+        redactUrl: String,
+        configure: () => ({ info() {}, scope: () => ({ error() {} }) }),
+        logFile: () => path.join(home, "neha-desktop.log"),
+        tail: () => "",
+      },
+      spawn(binary, args, options) {
+        assert.equal(binary, process.execPath, "the configured script runs under this Node");
+        assert.equal(args[0], FAKE_CLI);
+        assert.deepEqual([...args.slice(1, 3)], ["computer", "run"]);
+        assert.equal(options.env.NEHA_LOG_FORMAT, "json");
+        assert.match(options.env.NEHA_LOG, /neha::computer::status=debug/);
+        assert.match(options.env.NEHA_LOG, /neha::computer=debug/);
+        assert.equal(options.env.NEHA_DESKTOP_STOP_ON_EOF, "1");
+        assert.equal(options.stdio[0], "pipe");
+        // A signal or forced exit cannot send the fixture's final release.
+        // Each viewer must observe cleanup before its connection closes.
+        const fixture = `process.stdin.pipe(process.stderr, { end: false });
           process.stdin.once("end", () => {
             for (const fd of [3, 4]) require("node:fs").writeSync(fd, "released");
           });`;
-            daemon = childProcess.spawn(process.execPath, ["-e", fixture], {
-              stdio: ["pipe", "pipe", "pipe", "pipe", "pipe"],
-              windowsHide: true,
-            });
-            return daemon;
-          },
-        };
-      return require(name.startsWith("./") ? path.join(src, name) : name);
+        daemon = childProcess.spawn(process.execPath, ["-e", fixture], {
+          stdio: ["pipe", "pipe", "pipe", "pipe", "pipe"],
+          windowsHide: true,
+        });
+        return daemon;
+      },
+    },
+    process: {
+      env: { NEHA_LOG: "off", NEHA_LOG_FORMAT: "text", NEHA_BIN: FAKE_CLI },
+      platform: process.platform,
+      pid: process.pid,
+      argv: [],
+      stdout: { write() {} },
+      stderr: { write() {} },
     },
   });
-  vm.runInContext(fs.readFileSync(path.join(src, "main.js"), "utf8"), context);
-  exposeMain(context);
+  shell.start();
+  const { ctx } = shell;
   // The in-use state must lapse on its own once the Action stream stops.
-  vm.runInContext("REMOTE_ACTION_ACTIVE_MS = 40", context);
-  vm.runInContext(
-    'runLocalComputer(computerController("local"), "http://127.0.0.1:7337")',
-    context,
-  );
+  ctx.REMOTE_ACTION_ACTIVE_MS = 40;
+  ctx.runLocalComputer(ctx.computerController("local"), "http://127.0.0.1:7337");
   assert.equal(menu[0].label, "Offline");
   const emit = async (event, fields, label) => {
     const next = once(updates, "menu");
@@ -701,7 +692,7 @@ test("the native menu follows the daemon without a Stop for this computer", {
   const closed = once(daemon, "close");
   // Quit and update still stop this computer through the controller; the user
   // menu no longer offers it.
-  await vm.runInContext('stopController(computerController("local"))', context);
+  await ctx.stopController(ctx.computerController("local"));
   assert.deepEqual(await Promise.all(releases), ["released", "released"]);
   assert.deepEqual(await closed, [0, null]);
   assert.equal(menu[0].label, "Offline");
@@ -709,6 +700,66 @@ test("the native menu follows the daemon without a Stop for this computer", {
     menu.find((item) => item.label === "Stop Local Computer"),
     undefined,
   );
+});
+
+test("stopComputerDaemon respects injected kill and spawnSync hooks for synthetic PIDs", async () => {
+  // Unix forced stop uses injected kill + ps spawnSync instead of OS process.kill.
+  const unixKills = [];
+  const unixPsCalls = [];
+  const unixChild = new EventEmitter();
+  unixChild.pid = 999991;
+  unixChild.exitCode = null;
+  unixChild.signalCode = null;
+  unixChild.stdin = { writableEnded: false, end() {} };
+  const unixStop = stopComputerDaemon(unixChild, {
+    force: true,
+    platform: "darwin",
+    log: () => {},
+    kill(pid, signal) {
+      unixKills.push([pid, signal]);
+    },
+    spawnSync(command, args) {
+      unixPsCalls.push([command, args]);
+      return {
+        status: 0,
+        stdout:
+          "999991 1 999991 Mon Jan 1 00:00:00 2026\n999992 999991 999992 Mon Jan 1 00:00:01 2026\n",
+      };
+    },
+  });
+  unixChild.emit("close", null, "SIGKILL");
+  await unixStop;
+  assert.equal(unixPsCalls.length, 2);
+  assert.equal(unixPsCalls[0][0], "/bin/ps");
+  assert.deepEqual(unixKills, [
+    [-999992, "SIGKILL"],
+    [999992, "SIGKILL"],
+    [-999991, "SIGKILL"],
+    [999991, "SIGKILL"],
+  ]);
+
+  // Windows forced stop uses injected spawnSync instead of real taskkill.
+  const winSpawns = [];
+  const winChild = new EventEmitter();
+  winChild.pid = 999993;
+  winChild.exitCode = null;
+  winChild.signalCode = null;
+  winChild.stdin = { writableEnded: false, end() {} };
+  const winStop = stopComputerDaemon(winChild, {
+    force: true,
+    platform: "win32",
+    log: () => {},
+    kill() {
+      assert.fail("Windows stop must use taskkill, not process.kill");
+    },
+    spawnSync(command, args) {
+      winSpawns.push([command, args]);
+      return { status: 0, stdout: "", stderr: "" };
+    },
+  });
+  winChild.emit("close", 1, null);
+  await winStop;
+  assert.deepEqual(winSpawns, [["taskkill", ["/PID", "999993", "/T", "/F"]]]);
 });
 
 test("a stalled daemon is terminated on timeout or on a second Stop", {

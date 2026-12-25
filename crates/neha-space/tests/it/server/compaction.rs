@@ -68,12 +68,30 @@ async fn a_long_chat_compacts_before_the_run() {
     let summary_request = &requests[4];
     let summary_messages = summary_request["messages"].as_array().unwrap();
     assert_eq!(summary_messages[0]["role"], "system");
+    // The rule was written during turn 0 (after turn 0's trigger seq), so it
+    // rides turn 1's Chat history instead of mutating the frozen system prompt;
+    // the summary reuses that exact frozen system prompt for KV-cache parity,
+    // and compaction then promotes the rule into `requests[5]`'s system prompt.
+    assert_eq!(
+        summary_messages[0]["content"], requests[0]["messages"][0]["content"],
+        "the summary reuses the Run's frozen system prompt: {summary_request}"
+    );
+    assert_eq!(
+        requests[2]["messages"][0]["content"], requests[0]["messages"][0]["content"],
+        "turn 1 keeps the same frozen system prompt after turn 0 wrote a rule"
+    );
     assert!(
-        summary_messages[0]["content"]
-            .as_str()
+        requests[2]["messages"]
+            .as_array()
             .unwrap()
-            .contains(rule),
-        "the summary reuses the Run's own system prompt: {summary_request}"
+            .iter()
+            .skip(1)
+            .any(|message| message["content"]
+                .as_str()
+                .unwrap_or_default()
+                .contains(rule)),
+        "turn 1 receives the window-delta rule inside Chat history: {}",
+        requests[2]
     );
     assert_eq!(
         summary_messages[1]["content"], sent[0],

@@ -6,7 +6,7 @@
 use thiserror::Error;
 
 /// The schema version this build writes.
-pub const SCHEMA_VERSION: i64 = 71;
+pub const SCHEMA_VERSION: i64 = 72;
 
 /// Space schema version that introduced `cluster_nodes.compute_pool` and pool isolation.
 ///
@@ -97,6 +97,16 @@ pub const BOT_WORKSPACE_DIR_RESERVATIONS_SCHEMA_VERSION: i64 = 70;
 /// value reads as "no conversation captured yet".
 pub const CODING_CONVERSATION_SCHEMA_VERSION: i64 = 71;
 
+/// Space schema version that added the `messages.source_channel` column.
+///
+/// The column is nullable and additive, so a schema 71 reader keeps its
+/// explicit column lists and a missing value reads as "no external channel
+/// delivered this Message". A writer names it only once
+/// `min_reader_version` reaches this version, because `MessageAdded` refuses
+/// unknown fields: an N-1 reader would otherwise fail to decode the event
+/// during a mixed-version rollout.
+pub const MESSAGE_SOURCE_CHANNEL_SCHEMA_VERSION: i64 = 72;
+
 const _: () = assert!(COMPUTE_POOLS_SPACE_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(EVENT_RETENTION_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(DIGEST_WATERMARKS_SCHEMA_VERSION <= SCHEMA_VERSION);
@@ -107,6 +117,7 @@ const _: () = assert!(COMPUTER_UPDATE_POLICY_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(BOT_USAGE_TOTALS_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(BOT_WORKSPACE_DIR_RESERVATIONS_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(CODING_CONVERSATION_SCHEMA_VERSION <= SCHEMA_VERSION);
+const _: () = assert!(MESSAGE_SOURCE_CHANNEL_SCHEMA_VERSION <= SCHEMA_VERSION);
 
 /// Returns the PostgreSQL schema version this process presents during a
 /// mixed-version rollout. Production builds always present [`SCHEMA_VERSION`].

@@ -360,6 +360,7 @@ fn sample_rows() -> Vec<(Box<dyn ProjectionRow>, Value)> {
             automation_json: Some("automation_json-281".to_owned()),
             bot_id: None,
             files_json: Some("files_json-283".to_owned()),
+            source_channel: None,
         }),
         sample(ThreadRow {
             thread_id: "thread_id-284".to_owned(),

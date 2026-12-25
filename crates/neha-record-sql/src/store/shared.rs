@@ -151,10 +151,27 @@ macro_rules! common_record_backend_methods {
         })
     }
 
-    fn background_processes_for_conversation( &self, computer: Id, acting_user_id: Id, chat_id: Id, agent_tool: String,
-        agent_session_id: String, limit: usize, ) -> BoxFuture<'_, Result<Vec<background::BackgroundProcessRow>, StoreError>> {
+    fn background_processes_for_chat( &self, chat: Id, ) -> BoxFuture<'_, Result<Vec<background::BackgroundProcessRow>, StoreError>> {
         Box::pin(async move {
-            self.read_op(move |mut exec| Box::pin(async move { background::background_processes_for_conversation(&mut exec, computer, acting_user_id, chat_id, &agent_tool, &agent_session_id, limit).await }))
+            self.read_op(move |mut exec| Box::pin(async move { background::background_processes_for_chat(&mut exec, chat).await }))
+                .await
+                .map_err(StoreError::from)
+        })
+    }
+
+    fn background_processes_for_acting_user( &self, acting_user: Id, ) -> BoxFuture<'_, Result<Vec<background::BackgroundProcessRow>, StoreError>> {
+        Box::pin(async move {
+            self.read_op(move |mut exec| Box::pin(async move { background::background_processes_for_acting_user(&mut exec, acting_user).await }))
+                .await
+                .map_err(StoreError::from)
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn background_processes_for_conversation( &self, computer: Id, acting_user_id: Id, chat_id: Id, bot_id: Id,
+        thread_id: Option<Id>, agent_tool: String, agent_session_id: String, limit: usize, ) -> BoxFuture<'_, Result<Vec<background::BackgroundProcessRow>, StoreError>> {
+        Box::pin(async move {
+            self.read_op(move |mut exec| Box::pin(async move { background::background_processes_for_conversation(&mut exec, computer, acting_user_id, chat_id, bot_id, thread_id, &agent_tool, &agent_session_id, limit).await }))
                 .await
                 .map_err(StoreError::from)
         })
@@ -553,6 +570,14 @@ macro_rules! common_record_backend_methods {
     fn has_encrypted_rows(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
         Box::pin(async move {
             self.read_op(move |mut exec| Box::pin(async move { auxiliary::has_encrypted_rows(&mut exec).await }))
+                .await
+                .map_err(StoreError::from)
+        })
+    }
+
+    fn message_source_channel_writable(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
+        Box::pin(async move {
+            self.read_op(move |mut exec| Box::pin(async move { crate::store::message_source_channel_writable(&mut exec).await }))
                 .await
                 .map_err(StoreError::from)
         })

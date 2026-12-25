@@ -370,6 +370,7 @@ async fn deployment_providers_space_credits_metering_and_initial_credit_anti_abu
             model_name: "hosted-pro",
             model_priced: true,
             acting_user: owner_local.id,
+            skip_when_low_budget: false,
             now: neha::time::Timestamp::now(),
         })
         .await;
@@ -404,6 +405,7 @@ async fn deployment_providers_space_credits_metering_and_initial_credit_anti_abu
             model_name: "hosted-pro",
             model_priced: true,
             acting_user: owner_local.id,
+            skip_when_low_budget: false,
             now: neha::time::Timestamp::now(),
         })
         .await;
@@ -429,6 +431,7 @@ async fn deployment_providers_space_credits_metering_and_initial_credit_anti_abu
             model_name: "hosted-pro",
             model_priced: true,
             acting_user: owner_local.id,
+            skip_when_low_budget: false,
             now: neha::time::Timestamp::now(),
         })
         .await;

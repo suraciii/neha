@@ -211,7 +211,11 @@ pub(super) struct TranscribeQuery {
     duration_ms: Option<u64>,
     provider: Option<Id>,
     model: Option<Id>,
+    model_name: Option<String>,
     chat: Option<Id>,
+    timestamps: Option<String>,
+    language: Option<String>,
+    details: Option<String>,
 }
 
 /// The JSON body of one read-aloud request.
@@ -363,16 +367,94 @@ pub(super) async fn transcribe(
             "a voice transcription is already in progress; wait for it to finish",
         ));
     };
-    let media_type = normalize_content_type(&headers)?;
+    execute_transcribe(
+        &server, account.id, None, &headers, query, body, true, false,
+    )
+    .await
+}
+
+/// Transcribes one audio file for a Bot's Run, billed to its Acting User.
+pub(super) async fn bot_transcribe(
+    State(server): State<Arc<SpaceServer>>,
+    headers: HeaderMap,
+    query: Result<Query<TranscribeQuery>, QueryRejection>,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let (token, _) = super::files::bot_bearer(&server, &headers).await?;
+    let bot_name = {
+        let state = server
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        if !super::files::bot_reads_conversation(&state, &token) {
+            return Err(ApiError::not_found("no such Conversation"));
+        }
+        state
+            .bots
+            .get(&token.bot)
+            .map(|bot| bot.name.clone())
+            .unwrap_or_else(|| token.bot.to_string())
+    };
+    {
+        let context = server.command_context();
+        crate::commands::admit_write_gate(&context, token.acting, true).await?;
+    }
+    let permits = server.bot_transcribe_permits(token.acting);
+    let Ok(_permit) = permits.try_acquire_owned() else {
+        return Err(ApiError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            ErrorCode::RateLimited,
+            "too many concurrent audio transcriptions; retry after one finishes",
+        ));
+    };
+    execute_transcribe(
+        &server,
+        token.acting,
+        Some((token.bot, bot_name, token.run)),
+        &headers,
+        query,
+        body,
+        false,
+        true,
+    )
+    .await
+}
+
+/// Runs one HTTP speech-to-text request for a signed-in User or a Bot Run.
+#[allow(clippy::too_many_arguments)]
+async fn execute_transcribe(
+    server: &Arc<SpaceServer>,
+    acting: Id,
+    bot: Option<(Id, String, Id)>,
+    headers: &HeaderMap,
+    query: Result<Query<TranscribeQuery>, QueryRejection>,
+    body: Result<Bytes, BytesRejection>,
+    allow_polish: bool,
+    include_metadata: bool,
+) -> Result<Json<Value>, ApiError> {
+    let media_type = normalize_content_type(headers)?;
     let bytes = recording_bytes(body)?;
     let Query(query) = query
         .map_err(|_| ApiError::invalid_argument("the voice request parameters are not valid"))?;
-    let selection = match (query.provider, query.model) {
-        (Some(provider), Some(model)) => Some((provider, model)),
-        (None, None) => None,
-        _ => {
+    let selection = match (query.provider, query.model, query.model_name.as_deref()) {
+        (Some(provider), Some(model), None) => TranscribeSelection::Exact(provider, model),
+        (None, None, None) => TranscribeSelection::Auto,
+        (None, None, Some(name)) => {
+            let trimmed = name.trim();
+            if trimmed.is_empty() {
+                TranscribeSelection::Auto
+            } else {
+                TranscribeSelection::ByName(trimmed.to_owned())
+            }
+        }
+        (Some(_), None, None) | (None, Some(_), None) => {
             return Err(ApiError::invalid_argument(
                 "a voice Model override needs both provider and model",
+            ));
+        }
+        (Some(_), Some(_), Some(_)) | (Some(_), None, Some(_)) | (None, Some(_), Some(_)) => {
+            return Err(ApiError::invalid_argument(
+                "a voice Model override cannot combine model_name with provider or model",
             ));
         }
     };
@@ -380,12 +462,24 @@ pub(super) async fn transcribe(
         .duration_ms
         .unwrap_or(0)
         .min(MAX_DURATION_MILLISECONDS);
-    let polish = query.polish.as_deref().is_some_and(flag_enabled);
+    let polish = allow_polish && query.polish.as_deref().is_some_and(flag_enabled);
+    let timestamps = query.timestamps.as_deref().is_some_and(flag_enabled);
+    let details =
+        include_metadata || timestamps || query.details.as_deref().is_some_and(flag_enabled);
+    // Request verbose_json whenever timestamps were asked for OR when an
+    // external CLI/Bot caller sends no duration_ms hint, so minute-priced
+    // Models (like whisper-1) report their duration for accurate billing.
+    let request_verbose = timestamps || (details && query.duration_ms.is_none());
+    let language = parse_language_hint(query.language.as_deref())?;
 
-    let candidates = candidates_for_role(&server, account.id, SpeechRole::Transcribe).await?;
-    let candidate = choose_candidate(candidates, selection, NO_TRANSCRIPTION_MODEL)?;
-    let target = resolve_target(&server, &candidate, SpeechRole::Transcribe).await?;
-    let meter = usage_meter(&server, account.id, &target, SpeechRole::Transcribe);
+    let candidates = candidates_for_role(server, acting, SpeechRole::Transcribe).await?;
+    let candidate = choose_transcribe_candidate(candidates, selection)?;
+    let target = resolve_target(server, &candidate, SpeechRole::Transcribe).await?;
+    let meter = usage_meter(server, acting, &target, SpeechRole::Transcribe);
+    let meter = match bot {
+        Some((bot_id, bot_name, run_id)) => meter.with_bot(bot_id, bot_name).with_run(run_id),
+        None => meter,
+    };
 
     let reservation = meter
         .begin_attempt(CallEstimate {
@@ -410,23 +504,19 @@ pub(super) async fn transcribe(
         })?;
 
     let provider = target.provider_id.to_string();
-    let reply = match server
-        .model
-        .transcribe(&TranscribeRequest {
-            base_url: &target.base_url,
-            api_key: &target.api_key,
-            model: &target.model_name,
-            provider: &provider,
-            provider_scope: target.scope,
-            protocol: target.protocol,
-            media_type,
-            audio: bytes.as_ref(),
-        })
-        .await
+    let reply = match transcribe_with_fallback(
+        server,
+        &target,
+        &provider,
+        media_type,
+        bytes.as_ref(),
+        request_verbose,
+        language.as_deref(),
+    )
+    .await
     {
         Ok(reply) => reply,
-        Err(error) => {
-            let (api_error, kind, status) = voice_error(error, TRANSCRIPTION);
+        Err((api_error, kind, status)) => {
             tracing::warn!(
                 target: "neha::voice",
                 event = "voice.transcribe",
@@ -444,6 +534,8 @@ pub(super) async fn transcribe(
         text,
         usage,
         audio_milliseconds,
+        language: detected_language,
+        segments,
     } = reply;
     // The Provider's reported duration wins. A Provider that reports none is
     // billed from the bounded client duration, which the query already
@@ -458,7 +550,7 @@ pub(super) async fn transcribe(
     // call is billed, and the composer decides how to ask for another take.
     let raw_text = text.trim().to_owned();
     let text = if polish && !raw_text.is_empty() {
-        polish_transcript(&server, account.id, query.chat, &raw_text).await
+        polish_transcript(server, acting, query.chat, &raw_text).await
     } else {
         raw_text.clone()
     };
@@ -471,13 +563,136 @@ pub(super) async fn transcribe(
         model = %target.model_name,
         duration_ms = billed_audio_ms,
         polished,
+        timestamps,
+        segments = segments.len(),
         empty = raw_text.is_empty(),
         "voice transcription finished"
     );
-    Ok(Json(json!({
-        "raw_text": raw_text,
-        "text": text,
-    })))
+    if !details {
+        return Ok(Json(json!({
+            "raw_text": raw_text,
+            "text": text,
+        })));
+    }
+    let mut payload = serde_json::Map::new();
+    payload.insert("raw_text".to_owned(), json!(raw_text));
+    payload.insert("text".to_owned(), json!(text));
+    payload.insert("model".to_owned(), json!(target.model_name));
+    payload.insert("provider".to_owned(), json!(target.provider_label));
+    if let Some(detected) = detected_language {
+        payload.insert("language".to_owned(), json!(detected));
+    }
+    if let Some(ms) = audio_milliseconds {
+        payload.insert("duration_ms".to_owned(), json!(ms));
+    }
+    if timestamps {
+        payload.insert("segments".to_owned(), json!(segments));
+    }
+    Ok(Json(Value::Object(payload)))
+}
+
+/// How one transcription request picks its Model.
+enum TranscribeSelection {
+    Auto,
+    Exact(Id, Id),
+    ByName(String),
+}
+
+/// Validates an optional ISO-639 language hint (e.g. `en`, `zh`, `zh-CN`).
+fn parse_language_hint(raw: Option<&str>) -> Result<Option<String>, ApiError> {
+    let Some(value) = raw.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    let valid = (2..=16).contains(&value.len())
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        && value
+            .bytes()
+            .next()
+            .is_some_and(|byte| byte.is_ascii_alphabetic());
+    if !valid {
+        return Err(ApiError::invalid_argument(
+            "the language code must be 2 to 16 ASCII letters, digits, or hyphens (for example en or zh)",
+        ));
+    }
+    Ok(Some(value.to_owned()))
+}
+
+/// Selects one transcription candidate by exact `(provider, model)` ids, by
+/// Model name, or automatically.
+fn choose_transcribe_candidate(
+    candidates: Vec<Candidate>,
+    selection: TranscribeSelection,
+) -> Result<Candidate, ApiError> {
+    match selection {
+        TranscribeSelection::Auto => choose_candidate(candidates, None, NO_TRANSCRIPTION_MODEL),
+        TranscribeSelection::Exact(provider, model) => {
+            choose_candidate(candidates, Some((provider, model)), NO_TRANSCRIPTION_MODEL)
+        }
+        TranscribeSelection::ByName(wanted) => {
+            let needle = wanted.to_ascii_lowercase();
+            candidates
+                .into_iter()
+                .find(|candidate| {
+                    candidate.model.name.trim().to_ascii_lowercase() == needle
+                        || candidate
+                            .model
+                            .display_name
+                            .as_deref()
+                            .is_some_and(|display| display.trim().to_ascii_lowercase() == needle)
+                })
+                .ok_or_else(|| {
+                    ApiError::invalid_argument(format!(
+                        "the selected speech-to-text Model {wanted:?} is not available"
+                    ))
+                })
+        }
+    }
+}
+
+/// Transcribes one recording, falling back once from `verbose_json` timestamps
+/// to plain transcription when the Provider rejects the verbose format.
+async fn transcribe_with_fallback(
+    server: &SpaceServer,
+    target: &Target,
+    provider: &str,
+    media_type: &str,
+    audio: &[u8],
+    timestamps: bool,
+    language: Option<&str>,
+) -> Result<TranscribeReply, (ApiError, &'static str, Option<u16>)> {
+    let build = |with_timestamps| TranscribeRequest {
+        base_url: &target.base_url,
+        api_key: &target.api_key,
+        model: &target.model_name,
+        provider,
+        provider_scope: target.scope,
+        protocol: target.protocol,
+        media_type,
+        audio,
+        timestamps: with_timestamps,
+        language,
+    };
+    match server.model.transcribe(&build(timestamps)).await {
+        Ok(reply) => return Ok(reply),
+        Err(ModelError::Request {
+            status: 400..=499, ..
+        }) if timestamps => {}
+        Err(error) => return Err(voice_error(error, TRANSCRIPTION)),
+    }
+    tracing::info!(
+        target: "neha::voice",
+        event = "voice.transcribe",
+        provider_scope = target.scope.as_str(),
+        model = %target.model_name,
+        "the Provider refused verbose_json timestamps; retrying plain transcription once"
+    );
+    server
+        .model
+        .transcribe(&build(false))
+        .await
+        .map_err(|error| voice_error(error, TRANSCRIPTION))
 }
 
 /// Reads one reply aloud and streams the audio back.

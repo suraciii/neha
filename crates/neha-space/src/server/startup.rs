@@ -1220,6 +1220,7 @@ impl SpaceServer {
             workers_running: AtomicU64::new(0),
             uploads: Mutex::new(std::collections::HashMap::new()),
             voice_locks: Mutex::new(std::collections::HashMap::new()),
+            bot_transcribe_permits: Mutex::new(std::collections::HashMap::new()),
             speech_locks: Mutex::new(std::collections::HashMap::new()),
             voice_session_locks: Mutex::new(std::collections::HashMap::new()),
             ui,
@@ -1285,6 +1286,23 @@ impl SpaceServer {
     /// while one runs is refused `429` instead of queueing behind it.
     pub(super) fn voice_lock(&self, account: Id) -> Arc<tokio::sync::Mutex<()>> {
         Self::account_lock(&self.voice_locks, account)
+    }
+
+    /// Returns a per-Account semaphore bounding concurrent Bot audio
+    /// transcriptions (4 in flight) so parallel Subagents can transcribe
+    /// without blocking User dictation or exhausting Space memory.
+    pub(super) fn bot_transcribe_permits(&self, account: Id) -> Arc<tokio::sync::Semaphore> {
+        let mut locks = self
+            .bot_transcribe_permits
+            .lock()
+            .expect("bot transcribe semaphore map");
+        if let Some(sem) = locks.get(&account).and_then(std::sync::Weak::upgrade) {
+            return sem;
+        }
+        locks.retain(|_, sem| sem.strong_count() > 0);
+        let sem = Arc::new(tokio::sync::Semaphore::new(4));
+        locks.insert(account, Arc::downgrade(&sem));
+        sem
     }
 
     /// Returns the lock that serializes read-aloud requests for one Account.
@@ -1802,6 +1820,7 @@ impl SpaceServer {
                 "/api/chats/{chat}/files",
                 post(file_upload).layer(DefaultBodyLimit::max(MAX_FILE_BYTES as usize)),
             )
+            .route("/api/chats/{chat}/export", get(super::export::export_chat))
             .route("/api/files/{id}", get(file_download))
             .route("/api/files/{id}/preview", get(file_preview))
             .route(
@@ -1834,6 +1853,12 @@ impl SpaceServer {
                 get(run_action_image),
             )
             .route("/api/bot/messages", post(bot_message))
+            .route(
+                "/api/bot/audio/transcribe",
+                post(crate::server::voice::bot_transcribe).layer(DefaultBodyLimit::max(
+                    crate::server::voice::MAX_VOICE_AUDIO_BYTES,
+                )),
+            )
             .route("/api/bot/library", get(bot_library))
             .route("/api/bot/board", get(bot_board_read))
             .route("/api/bot/tasks", get(bot_task_list))
@@ -3582,6 +3607,7 @@ mod projected_store_tests {
             created_at: 0,
             last_seen: 0,
             credential_source: None,
+            channel_kind: None,
         };
         let Json(report) = diagnostics(State(server.clone()), Authed { account, session })
             .await

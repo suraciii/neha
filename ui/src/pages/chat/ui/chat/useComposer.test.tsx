@@ -1045,6 +1045,135 @@ describe("the composer's pending attachments", () => {
     const second = mountComposer({ bot: namedBot("b1", "p1", "Sage"), keep });
     expect(second.controller.attachments().map((attachment) => attachment.id)).toEqual([kept?.id]);
   });
+
+  it("references an oversized dropped file by local path in the desktop app", async () => {
+    const resolveFile = vi.fn(async () => "/Users/ada/H/listening-exam.mp3");
+    Object.defineProperty(window, "nehaDesktop", {
+      configurable: true,
+      value: {
+        openSpaces: () => {},
+        localComputerId: vi.fn(async () => "p1"),
+        resolveDroppedFolderPath: vi.fn(async () => null),
+        resolveDroppedFilePath: resolveFile,
+      },
+    });
+    const { controller, state } = mountComposer({ bot: namedBot("b1", "p1", "Sage") });
+    const big = new File(["audio"], "listening-exam.mp3", { type: "audio/mpeg" });
+    Object.defineProperty(big, "size", { value: 40 * 1024 * 1024 });
+    const event = {
+      shiftKey: false,
+      preventDefault: vi.fn(),
+      dataTransfer: {
+        files: [big],
+        items: [{ webkitGetAsEntry: () => ({ isDirectory: false }), getAsFile: () => big }],
+      },
+    } as unknown as DragEvent;
+
+    controller.onDrop(event);
+    await waitFor(() => expect(state.draft).toBe("`/Users/ada/H/listening-exam.mp3` "));
+    expect(resolveFile).toHaveBeenCalledWith(big);
+    expect(controller.attachments()).toEqual([]);
+    expect(controller.dropNotice()).toBe("Large file referenced by local path on this computer.");
+  });
+
+  it("references any dropped file by local path when Shift is held in the desktop app", async () => {
+    const resolveFile = vi.fn(async () => "H:\\9班cz听前文本理解.pptx");
+    Object.defineProperty(window, "nehaDesktop", {
+      configurable: true,
+      value: {
+        openSpaces: () => {},
+        localComputerId: vi.fn(async () => "p1"),
+        resolveDroppedFolderPath: vi.fn(async () => null),
+        resolveDroppedFilePath: resolveFile,
+      },
+    });
+    const { controller, state } = mountComposer({ bot: namedBot("b1", "p1", "Sage") });
+    const small = new File(["pptx"], "9班cz听前文本理解.pptx");
+    const event = {
+      shiftKey: true,
+      preventDefault: vi.fn(),
+      dataTransfer: {
+        files: [small],
+        items: [{ webkitGetAsEntry: () => ({ isDirectory: false }), getAsFile: () => small }],
+      },
+    } as unknown as DragEvent;
+
+    controller.onDrop(event);
+    await waitFor(() => expect(state.draft).toBe("`H:\\9班cz听前文本理解.pptx` "));
+    expect(resolveFile).toHaveBeenCalledWith(small);
+    expect(controller.attachments()).toEqual([]);
+    expect(controller.dropNotice()).toBeNull();
+  });
+
+  it("attaches normal files and references oversized files by local path in a mixed drop", async () => {
+    const resolveFile = vi.fn(async () => "/Users/ada/huge.mp3");
+    Object.defineProperty(window, "nehaDesktop", {
+      configurable: true,
+      value: {
+        openSpaces: () => {},
+        localComputerId: vi.fn(async () => "p1"),
+        resolveDroppedFolderPath: vi.fn(async () => null),
+        resolveDroppedFilePath: resolveFile,
+      },
+    });
+    const { controller, state } = mountComposer({ bot: namedBot("b1", "p1", "Sage") });
+    const small = new File(["notes"], "notes.txt", { type: "text/plain" });
+    const big = new File(["audio"], "huge.mp3", { type: "audio/mpeg" });
+    Object.defineProperty(big, "size", { value: 40 * 1024 * 1024 });
+    const event = {
+      shiftKey: false,
+      preventDefault: vi.fn(),
+      dataTransfer: {
+        files: [small, big],
+        items: [
+          { webkitGetAsEntry: () => ({ isDirectory: false }), getAsFile: () => small },
+          { webkitGetAsEntry: () => ({ isDirectory: false }), getAsFile: () => big },
+        ],
+      },
+    } as unknown as DragEvent;
+
+    controller.onDrop(event);
+    await waitFor(() => expect(state.draft).toBe("`/Users/ada/huge.mp3` "));
+    expect(resolveFile).toHaveBeenCalledTimes(1);
+    expect(resolveFile).toHaveBeenCalledWith(big);
+    expect(controller.attachments().map((item) => item.file.name)).toEqual(["notes.txt"]);
+  });
+
+  it("keeps browser oversized drops on the upload error path and never uploads on Shift drop", async () => {
+    Reflect.deleteProperty(window, "nehaDesktop");
+    const { controller, state } = mountComposer({ bot: namedBot("b1", "p1", "Sage") });
+    const big = new File(["audio"], "huge.mp3", { type: "audio/mpeg" });
+    Object.defineProperty(big, "size", { value: 40 * 1024 * 1024 });
+    controller.onDrop({
+      shiftKey: false,
+      preventDefault: vi.fn(),
+      dataTransfer: {
+        files: [big],
+        items: [{ webkitGetAsEntry: () => ({ isDirectory: false }), getAsFile: () => big }],
+      },
+    } as unknown as DragEvent);
+    await waitFor(() =>
+      expect(controller.attachments().map((item) => item.file.name)).toEqual(["huge.mp3"]),
+    );
+    expect(state.draft).toBe("");
+    controller.setAttachments([]);
+
+    const small = new File(["notes"], "notes.txt", { type: "text/plain" });
+    controller.onDrop({
+      shiftKey: true,
+      preventDefault: vi.fn(),
+      dataTransfer: {
+        files: [small],
+        items: [{ webkitGetAsEntry: () => ({ isDirectory: false }), getAsFile: () => small }],
+      },
+    } as unknown as DragEvent);
+    await waitFor(() =>
+      expect(controller.dropNotice()).toBe(
+        "To reference a file by local path, drag it into the Neha desktop app or paste its path.",
+      ),
+    );
+    expect(controller.attachments()).toEqual([]);
+  });
 });
 
 describe("isImageFile", () => {

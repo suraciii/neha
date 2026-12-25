@@ -35,6 +35,10 @@
     overscroll-behavior: contain;
   }
 
+  :root[data-theme="dark"] .all-tasks__body {
+    background: var(--bg);
+  }
+
   .all-tasks__banner,
   .all-tasks__loading {
     width: min(100%, 1380px);

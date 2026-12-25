@@ -317,12 +317,7 @@ pub fn encode_image(
     bytes: &[u8],
     format: neha::computer::PictureFormat,
 ) -> Result<Picture, String> {
-    let format = match format {
-        neha::computer::PictureFormat::Png => image::ImageFormat::Png,
-        neha::computer::PictureFormat::Jpeg => image::ImageFormat::Jpeg,
-        neha::computer::PictureFormat::WebP => image::ImageFormat::WebP,
-        neha::computer::PictureFormat::Gif => image::ImageFormat::Gif,
-    };
+    let format = image_format(format);
     let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(16_384);
@@ -343,6 +338,20 @@ pub fn encode_image(
     })
 }
 
+/// Maps the domain's recognized raster format to the decoder's own.
+///
+/// The domain owns recognition ([`neha::computer::picture_format`]) and this
+/// one function owns the translation, so a decoder reader, a vision encode, and
+/// a header sniff can never disagree about which codec reads which format.
+fn image_format(format: neha::computer::PictureFormat) -> image::ImageFormat {
+    match format {
+        neha::computer::PictureFormat::Png => image::ImageFormat::Png,
+        neha::computer::PictureFormat::Jpeg => image::ImageFormat::Jpeg,
+        neha::computer::PictureFormat::WebP => image::ImageFormat::WebP,
+        neha::computer::PictureFormat::Gif => image::ImageFormat::Gif,
+    }
+}
+
 /// The longest edge a picture sent to a vision Model keeps, in pixels.
 ///
 /// A vision Model reads more pixels than a screenshot mapping needs; these
@@ -359,7 +368,16 @@ pub const VISION_MAX_PICTURE_BYTES: usize = 300 * 1024;
 ///
 /// A phone photo is larger than the picture a Model reads, but a decoder must
 /// still be bounded: a small compressed image can expand without limit.
-const VISION_SOURCE_MAX_EDGE: u32 = 16_384;
+pub const VISION_SOURCE_MAX_EDGE: u32 = 16_384;
+
+/// The most pixels a source image may have when it is decoded for vision.
+///
+/// Forty megapixels is above every still camera this build expects and far
+/// below what a decompression bomb or a distorted canvas declares. The byte
+/// bound alone cannot refuse those: a few kilobytes can declare gigapixels, and
+/// decoding them would exhaust the machine. A caller compares a header's
+/// declared size against this before it spends a decode.
+pub const VISION_SOURCE_MAX_PIXELS: u64 = 40_000_000;
 
 /// The largest allocation one bounded vision decode may ask for.
 const VISION_DECODE_ALLOC: u64 = 128 * 1024 * 1024;
@@ -497,12 +515,7 @@ fn encode_vision_jpeg(
 pub fn encode_vision(bytes: &[u8]) -> Result<Picture, String> {
     let format = neha::computer::picture_format(bytes)
         .ok_or_else(|| "the image is not a PNG, JPEG, WebP, or GIF".to_owned())?;
-    let format = match format {
-        neha::computer::PictureFormat::Png => image::ImageFormat::Png,
-        neha::computer::PictureFormat::Jpeg => image::ImageFormat::Jpeg,
-        neha::computer::PictureFormat::WebP => image::ImageFormat::WebP,
-        neha::computer::PictureFormat::Gif => image::ImageFormat::Gif,
-    };
+    let format = image_format(format);
     let (decoded, _) = decode_with_orientation(
         bytes,
         format,
@@ -528,6 +541,26 @@ pub fn encode_vision(bytes: &[u8]) -> Result<Picture, String> {
         )
     };
     encode_vision_jpeg(&frame, display_width, display_height)
+}
+
+/// Reads the size an image's header declares, without decoding its pixels.
+///
+/// Callers decide what a source may cost before they spend a decode on it: a
+/// few compressed kilobytes can declare gigapixels, so a caller compares the
+/// answer against [`VISION_SOURCE_MAX_EDGE`] and [`VISION_SOURCE_MAX_PIXELS`].
+/// That is why this is deliberately uncapped and still answers for a source the
+/// vision pipeline refuses; bytes no recognized raster starts with, an empty
+/// slice, or a header that does not parse yield `None`.
+#[must_use]
+pub fn sniff_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    if bytes.is_empty() {
+        return None;
+    }
+    let format = image_format(neha::computer::picture_format(bytes)?);
+    image::ImageReader::with_format(std::io::Cursor::new(bytes), format)
+        .into_dimensions()
+        .ok()
+        .filter(|&(width, height)| width > 0 && height > 0)
 }
 
 /// Composites transparency onto white before JPEG drops the alpha channel.
@@ -672,9 +705,9 @@ mod tests {
 
     use super::{
         MAX_EDGE, MAX_PICTURE_BYTES, Picture, VISION_MAX_EDGE, VISION_MAX_PICTURE_BYTES,
-        encode_captured, encode_picture, encode_picture_owned, encode_vision, fit, from_encoded,
-        from_jpeg, is_black, is_blank, is_rgb_black, is_rgb_blank, vision_from_jpeg,
-        vision_from_jpeg_header,
+        VISION_SOURCE_MAX_EDGE, VISION_SOURCE_MAX_PIXELS, encode_captured, encode_picture,
+        encode_picture_owned, encode_vision, fit, from_encoded, from_jpeg, is_black, is_blank,
+        is_rgb_black, is_rgb_blank, sniff_dimensions, vision_from_jpeg, vision_from_jpeg_header,
     };
 
     /// A display's pixels with one red pixel at `(x, y)` and black elsewhere.
@@ -943,6 +976,38 @@ mod tests {
         bytes
     }
 
+    /// A PNG whose IHDR declares `width` by `height` without storing pixels.
+    ///
+    /// A header is all [`sniff_dimensions`] reads, so a bomb can be described
+    /// in a few dozen bytes; building a real 48-megapixel buffer here would
+    /// cost the test the very allocation the production path refuses.
+    fn png_header(width: u32, height: u32) -> Vec<u8> {
+        let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+        let mut ihdr = Vec::with_capacity(13);
+        ihdr.extend_from_slice(&width.to_be_bytes());
+        ihdr.extend_from_slice(&height.to_be_bytes());
+        // 8 bits per channel, RGB, deflate, filter 0, no interlace.
+        ihdr.extend_from_slice(&[8, 2, 0, 0, 0]);
+        bytes.extend_from_slice(&13_u32.to_be_bytes());
+        bytes.extend_from_slice(b"IHDR");
+        bytes.extend_from_slice(&ihdr);
+        bytes.extend_from_slice(&png_crc(b"IHDR", &ihdr).to_be_bytes());
+        // A decoder reads until the first IDAT, so the header needs one present
+        // even though it declares no compressed rows.
+        bytes.extend_from_slice(&0_u32.to_be_bytes());
+        bytes.extend_from_slice(b"IDAT");
+        bytes.extend_from_slice(&png_crc(b"IDAT", &[]).to_be_bytes());
+        bytes
+    }
+
+    /// The CRC-32 an image chunk carries over its kind and contents.
+    fn png_crc(kind: &[u8], contents: &[u8]) -> u32 {
+        let mut crc = flate2::Crc::new();
+        crc.update(kind);
+        crc.update(contents);
+        crc.sum()
+    }
+
     /// Prefixes a JPEG with an EXIF orientation entry, as a camera writes it.
     fn with_exif_orientation(jpeg: &[u8], orientation: u16) -> Vec<u8> {
         assert_eq!(&jpeg[..2], &[0xff, 0xd8], "a JPEG start of image");
@@ -1163,6 +1228,63 @@ mod tests {
             assert_eq!((picture.display_width, picture.display_height), (32, 64));
             assert_eq!(picture.bytes, header, "a cache hit keeps the cached bytes");
         }
+    }
+
+    #[test]
+    fn a_header_sniff_reads_a_real_picture_size() {
+        let (width, height) = (4000, 3000);
+        // A solid frame keeps the fixture cheap to encode at twelve megapixels.
+        let source = png_bytes(
+            &vec![0_u8; width as usize * height as usize * 3],
+            width,
+            height,
+        );
+        assert_eq!(
+            sniff_dimensions(&source),
+            Some((width, height)),
+            "a twelve-megapixel source reports its own size"
+        );
+        assert!(u64::from(width) * u64::from(height) < VISION_SOURCE_MAX_PIXELS);
+    }
+
+    #[test]
+    fn a_header_sniff_still_answers_for_a_source_the_pipeline_refuses() {
+        // 8000x6000 is 48 megapixels: over the bound the vision path refuses.
+        // The sniff must name it anyway, because the refusal is the caller's
+        // decision and a sniff that returned `None` would be indistinguishable
+        // from bytes no decoder reads.
+        let (width, height) = (8000, 6000);
+        let declared = u64::from(width) * u64::from(height);
+        assert!(declared > VISION_SOURCE_MAX_PIXELS);
+        assert_eq!(
+            sniff_dimensions(&png_header(width, height)),
+            Some((width, height)),
+            "an oversized source is described, not hidden"
+        );
+
+        let (wide, tall) = (VISION_SOURCE_MAX_EDGE + 1, 2);
+        assert_eq!(
+            sniff_dimensions(&png_header(wide, tall)),
+            Some((wide, tall)),
+            "an over-long edge is described too"
+        );
+    }
+
+    #[test]
+    fn a_header_sniff_refuses_bytes_that_are_not_a_picture() {
+        assert!(
+            sniff_dimensions(b"").is_none(),
+            "empty bytes declare nothing"
+        );
+        assert!(sniff_dimensions(b"not an image").is_none());
+        assert!(
+            sniff_dimensions(b"\x89PNG\r\n\x1a\n").is_none(),
+            "a signature without a parsable header is no picture"
+        );
+        assert!(
+            sniff_dimensions(&png_header(0, 0)).is_none(),
+            "a header declaring no pixels is no picture"
+        );
     }
 
     #[test]

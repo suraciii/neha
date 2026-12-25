@@ -1032,6 +1032,15 @@ impl ProjectedStore {
         self.inner.record.quota_policy().await
     }
 
+    /// Returns whether a Message may name its external channel source now.
+    ///
+    /// SQLite always may; PostgreSQL waits until `min_reader_version` reaches
+    /// the schema that added `messages.source_channel`, so no N-1 reader has
+    /// to decode a field it refuses.
+    pub async fn message_source_channel_writable(&self) -> Result<bool, StoreError> {
+        self.inner.record.message_source_channel_writable().await
+    }
+
     /// Applies one targeted `space_quota_policy` update and records its command
     /// result in one atomic transaction.
     pub async fn set_quota_policy_with_command(
@@ -1383,6 +1392,9 @@ impl RecordBackend for ProjectedStore {
     }
     fn build_schema_version(&self) -> i64 {
         self.inner.record.build_schema_version()
+    }
+    fn message_source_channel_writable(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
+        self.inner.record.message_source_channel_writable()
     }
     fn attach_projected_for_test(&self, _projected: &Arc<ProjectedStore>) {
         self.inner.record.attach_projected_for_test(_projected)
@@ -1752,16 +1764,33 @@ impl RecordBackend for ProjectedStore {
             .record
             .background_processes_for_computer(computer)
     }
+    fn background_processes_for_chat(
+        &self,
+        chat: Id,
+    ) -> BoxFuture<'_, Result<Vec<BackgroundProcessRow>, StoreError>> {
+        self.inner.record.background_processes_for_chat(chat)
+    }
+    fn background_processes_for_acting_user(
+        &self,
+        acting_user: Id,
+    ) -> BoxFuture<'_, Result<Vec<BackgroundProcessRow>, StoreError>> {
+        self.inner
+            .record
+            .background_processes_for_acting_user(acting_user)
+    }
     fn background_processes_all(
         &self,
     ) -> BoxFuture<'_, Result<Vec<BackgroundProcessRow>, StoreError>> {
         self.inner.record.background_processes_all()
     }
+    #[allow(clippy::too_many_arguments)]
     fn background_processes_for_conversation(
         &self,
         computer: Id,
         acting_user_id: Id,
         chat_id: Id,
+        bot_id: Id,
+        thread_id: Option<Id>,
         agent_tool: String,
         agent_session_id: String,
         limit: usize,
@@ -1770,6 +1799,8 @@ impl RecordBackend for ProjectedStore {
             computer,
             acting_user_id,
             chat_id,
+            bot_id,
+            thread_id,
             agent_tool,
             agent_session_id,
             limit,

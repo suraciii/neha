@@ -528,6 +528,10 @@ async fn upgrades_a_schema_sixty_nine_database_to_seventy_one_with_unicode_folde
         .await
         .unwrap();
     }
+    sqlx::query("ALTER TABLE messages DROP COLUMN source_channel")
+        .execute(&mut connection)
+        .await
+        .unwrap();
     sqlx::query("DELETE FROM meta WHERE key = 'workspace_dir_table_seq'")
         .execute(&mut connection)
         .await
@@ -629,6 +633,10 @@ async fn upgrades_a_schema_sixty_nine_database_expands_legacy_flat_folders_and_a
         .await
         .unwrap();
     }
+    sqlx::query("ALTER TABLE messages DROP COLUMN source_channel")
+        .execute(&mut connection)
+        .await
+        .unwrap();
     sqlx::query("DELETE FROM meta WHERE key = 'workspace_dir_table_seq'")
         .execute(&mut connection)
         .await
@@ -912,6 +920,10 @@ async fn current_schema_requires_auxiliary_catalog_and_refuses_damaged_opens() {
         .await
         .unwrap();
     }
+    sqlx::query("ALTER TABLE messages DROP COLUMN source_channel")
+        .execute(&mut opened)
+        .await
+        .unwrap();
     sqlx::query("PRAGMA user_version = 69")
         .execute(&mut opened)
         .await

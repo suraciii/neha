@@ -3,15 +3,20 @@ import { lazy } from "solid-js";
 
 export {
   type ComputerDetailRequest,
+  type ComputerMcpDraftRequest,
   clearComputerAddRequest,
   clearComputerDetailRequest,
+  clearComputerMcpDraftRequest,
   clearModelConfigRequest,
   computerDetailRequest,
+  computerMcpDraftRequest,
   consumeComputerDetail,
+  consumeComputerMcpDraft,
   effectiveSettingsSection,
   normalizeSettingsSection,
   requestComputerAdd,
   requestComputerDetail,
+  requestComputerMcpDraft,
   requestModelConfig,
   type SettingsSection,
 } from "./model/route";

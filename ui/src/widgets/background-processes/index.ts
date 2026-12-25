@@ -9,3 +9,5 @@ export {
   default as CodingConversationView,
   ViewConversationButton,
 } from "./ui/CodingConversationView";
+export { type CodingDirectoryProps, default as CodingDirectory } from "./ui/CodingDirectory";
+export { CodingSummaryBar, type CodingSummaryBarProps } from "./ui/CodingSummaryBar";

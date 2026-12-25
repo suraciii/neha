@@ -14,11 +14,16 @@ covers their configuration, CLI, and ready-to-copy templates.
 ## Connect a server
 
 ```bash
+neha mcp preview https://docs.example.com/mcp
 neha mcp add docs https://docs.example.com/mcp
 NEHA_MCP_TOKEN=… neha mcp add docs https://docs.example.com/mcp
 NEHA_MCP_TOKEN=… neha mcp add docs https://docs.example.com/mcp --scope user
 neha mcp list
 ```
+
+`neha mcp preview <url>` probes a remote Streamable HTTP endpoint for its
+name, description, public tools, and sign-in requirement without recording
+anything; any signed-in member may run it when custom MCP URLs are enabled.
 
 The name is unique in the Space, and holds letters, digits, and `-` only. The
 address is required: an HTTP address is `https`, or `http` on the Space's own
@@ -86,9 +91,11 @@ ID Metadata Document (below), or need a preconfigured OAuth client instead.
 An official remote MCP server that supports neither dynamic registration nor a
 Client ID Metadata Document, such as GitHub's, still connects on a personal or
 self-hosted Space with a personal access token: through **Use access token** on
-the server's Plugin page, or `NEHA_MCP_TOKEN` with `neha mcp add`. A team
-Deployment can also use personal access tokens, or its Operator can preconfigure
-the OAuth client below.
+the server's Plugin page (which the web client highlights as the primary action
+when OAuth discovery reports that a preconfigured client is required, keeping
+**OAuth client settings** folded), or `NEHA_MCP_TOKEN` with `neha mcp add`. A
+team Deployment can also use personal access tokens, or its Operator can
+preconfigure the OAuth client below.
 
 An Admin configures the Space's client for one server:
 
@@ -280,15 +287,18 @@ authorization server refuses a refresh, the row shows Sign-in required and
 offers Sign in again; the Bot reports the same state instead of claiming the
 server is absent.
 
-An Admin adds a Space HTTP server from its MCP address: **Manual add → Custom
-MCP** asks for the address and an optional name, previews the server's name,
-icon, description, public tools, and sign-in requirement, and adds the
-synthesized Plugin after confirmation. A one-member Space defaults the Admin's
-connection access to the Space. A User adds a personal server with the name,
-address, and token form, or connects a Space server with their own credential
-from Manual add, Added, or the Plugin details. When the Deployment's Operator
-disables custom MCP URLs, the form is hidden and says directory and index
-packages remain available.
+An Admin adds a Space HTTP server from its MCP address: the header's **Add**
+action (or **More actions → Manual add → Custom MCP**) asks for the address and
+an optional name, previews the server's name, icon, description, public tools,
+and sign-in requirement, and adds the synthesized Plugin after confirmation. A
+personal Local Deployment keeps the same URL preview and synthesized Plugin
+flow while hiding the Space/personal scope choice. A Member's personal server
+(or an Admin choosing personal scope) probes the URL first to show its
+suggested name, tools, and sign-in requirement before adding or signing in,
+opens the new server in Added, and enables it once for a single owned Bot (or
+the Bot whose settings opened Plugins). When the Deployment's Operator disables
+custom MCP URLs, the form is hidden and says directory and index packages
+remain available.
 
 When the Deployment enables a public MCP directory, Discover offers **Search
 public MCP directory**. A search runs only when submitted, needs at least three

@@ -35,6 +35,9 @@ pub struct RunUsageMeter {
     model_id: Id,
     model_name: String,
     pricing: Option<ModelPricing>,
+    /// Whether this meter's calls may be skipped quietly instead of refused
+    /// once the remaining budget falls below a fifth of its limit.
+    skip_when_low_budget: bool,
     sequence: Arc<AtomicU64>,
 }
 
@@ -77,6 +80,7 @@ impl RunUsageMeter {
             model_id,
             model_name,
             pricing,
+            skip_when_low_budget: false,
             sequence: Arc::new(AtomicU64::new(0)),
         }
     }
@@ -125,6 +129,7 @@ impl RunUsageMeter {
             model_id,
             model_name,
             pricing,
+            skip_when_low_budget: false,
             sequence: Arc::new(AtomicU64::new(0)),
         }
     }
@@ -133,6 +138,18 @@ impl RunUsageMeter {
     #[must_use]
     pub fn with_reservations(mut self, reservations: Arc<QuotaReservations>) -> Self {
         self.reservations = Some(reservations);
+        self
+    }
+
+    /// Marks this meter's calls as optional, so a nearly spent budget skips
+    /// them quietly instead of refusing them loudly.
+    ///
+    /// Only background assists ask for this: their answer is a convenience
+    /// whose fallback is deterministic, so the last fifth of a Member's budget
+    /// is better left to the Run the Member is waiting on.
+    #[must_use]
+    pub fn skipping_when_low_budget(mut self) -> Self {
+        self.skip_when_low_budget = true;
         self
     }
 
@@ -178,6 +195,7 @@ impl RunUsageMeter {
             model_id,
             model_name,
             pricing,
+            skip_when_low_budget: self.skip_when_low_budget,
             sequence: Arc::clone(&self.sequence),
         })
     }
@@ -203,6 +221,7 @@ impl RunUsageMeter {
             model_id: self.model_id,
             model_name: self.model_name.clone(),
             pricing: self.pricing.clone(),
+            skip_when_low_budget: self.skip_when_low_budget,
             sequence: Arc::clone(&self.sequence),
         })
     }
@@ -245,6 +264,7 @@ impl RunUsageMeter {
             model_id,
             model_name,
             pricing,
+            skip_when_low_budget: false,
             sequence: Arc::new(AtomicU64::new(0)),
         }
     }
@@ -288,6 +308,7 @@ impl RunUsageMeter {
             model_id,
             model_name,
             pricing,
+            skip_when_low_budget: false,
             sequence: Arc::new(AtomicU64::new(0)),
         }
     }
@@ -298,6 +319,14 @@ impl RunUsageMeter {
     pub fn with_bot(mut self, bot_id: Id, bot_name: String) -> Self {
         self.bot_id = Some(bot_id);
         self.bot_name = Some(bot_name);
+        self
+    }
+
+    /// Attributes this meter's ledger rows to one Run, such as a Bot shell
+    /// transcription invoked during an active Run.
+    #[must_use]
+    pub fn with_run(mut self, run_id: Id) -> Self {
+        self.run_id = Some(run_id);
         self
     }
 
@@ -551,6 +580,7 @@ impl UsageMeter for RunUsageMeter {
                 model_name: &self.model_name,
                 model_priced: self.pricing.is_some(),
                 acting_user: self.acting_user_id,
+                skip_when_low_budget: self.skip_when_low_budget,
                 now: self.clock.now(),
             };
             check_and_reserve_quota(context, reserve)

@@ -62,6 +62,7 @@ test("the trusted bridges map each method to its own channel", async () => {
   await page.exposed.nehaDesktop.getPreferences();
   await page.exposed.nehaDesktop.setLocale(null);
   await page.exposed.nehaDesktop.setTimeZone("Asia/Shanghai");
+  await page.exposed.nehaDesktop.setTheme("dark");
   await page.exposed.nehaSpaces.list();
   await page.exposed.nehaSpaces.open("https://acme.example.com");
   await page.exposed.nehaSpaces.add("https://studio.example.com");
@@ -94,6 +95,7 @@ test("the trusted bridges map each method to its own channel", async () => {
       CHANNELS.getPreferences,
       CHANNELS.setLocale,
       CHANNELS.setTimeZone,
+      CHANNELS.setTheme,
       CHANNELS.spacesList,
       CHANNELS.spacesOpen,
       CHANNELS.spacesAdd,
@@ -126,16 +128,16 @@ test("the trusted bridges map each method to its own channel", async () => {
       trustedProxies: "127.0.0.1,::1",
     },
   ]);
-  assert.deepEqual(JSON.parse(JSON.stringify(page.calls[23])), [
+  assert.deepEqual(JSON.parse(JSON.stringify(page.calls[24])), [
     CHANNELS.updaterSetReceiveBeta,
     true,
   ]);
-  assert.deepEqual(JSON.parse(JSON.stringify(page.calls[24])), [
+  assert.deepEqual(JSON.parse(JSON.stringify(page.calls[25])), [
     CHANNELS.updaterInstall,
     { confirmed: true },
   ]);
-  assert.deepEqual(Array.from(page.calls[27]), [CHANNELS.errorRetry]);
-  assert.deepEqual(Array.from(page.calls[28]), [CHANNELS.errorOpenLauncher]);
+  assert.deepEqual(Array.from(page.calls[28]), [CHANNELS.errorRetry]);
+  assert.deepEqual(Array.from(page.calls[29]), [CHANNELS.errorOpenLauncher]);
   page.exposed.nehaSpaces.onChanged(() => {});
   page.exposed.nehaSpaces.onLayout(() => {});
   page.exposed.nehaUpdater.onChanged(() => {});
@@ -170,6 +172,7 @@ test("the Space bridge maps each method to its own channel", async () => {
   await page.exposed.nehaDesktop.pickLocalFolder();
   await page.exposed.nehaDesktop.openLocalWorkspace("Neha");
   await page.exposed.nehaDesktop.resolveDroppedFolderPath({});
+  await page.exposed.nehaDesktop.resolveDroppedFilePath({});
   await page.exposed.nehaDesktop.openSpaceFile(
     "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b",
     "Report.pdf",
@@ -179,11 +182,16 @@ test("the Space bridge maps each method to its own channel", async () => {
     "Report.pdf",
   );
   await page.exposed.nehaDesktop.saveSpaceExportAs("neha-space-export.tar.gz");
+  await page.exposed.nehaDesktop.saveChatExportAs(
+    "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b",
+    "Neha.md",
+  );
   await page.exposed.nehaDesktop.hostedRoot();
   await page.exposed.nehaDesktop.openYourSpaces();
   await page.exposed.nehaDesktop.getPreferences();
   await page.exposed.nehaDesktop.setLocale("zh-CN");
   await page.exposed.nehaDesktop.setTimeZone(null);
+  await page.exposed.nehaDesktop.setTheme("light");
   await page.exposed.nehaDesktop.reportCompanionSnapshot({ signedIn: true, bots: [] });
   await page.exposed.nehaDesktop.getCompanionSettings();
   await page.exposed.nehaDesktop.setCompanionSettings({ orbVisible: false });
@@ -200,14 +208,17 @@ test("the Space bridge maps each method to its own channel", async () => {
       CHANNELS.pickLocalFolder,
       CHANNELS.openLocalWorkspace,
       CHANNELS.verifyDroppedFolder,
+      CHANNELS.verifyDroppedFile,
       CHANNELS.openSpaceFile,
       CHANNELS.saveSpaceFileAs,
       CHANNELS.saveSpaceExportAs,
+      CHANNELS.saveChatExportAs,
       CHANNELS.hostedRoot,
       CHANNELS.openYourSpaces,
       CHANNELS.getPreferences,
       CHANNELS.setLocale,
       CHANNELS.setTimeZone,
+      CHANNELS.setTheme,
       CHANNELS.companionSnapshot,
       CHANNELS.companionSettings,
       CHANNELS.companionSettingsSet,

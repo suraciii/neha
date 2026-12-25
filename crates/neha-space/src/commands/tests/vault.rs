@@ -496,6 +496,7 @@ async fn a_vault_command_fingerprint_is_keyed_with_the_space_master_key() {
         created_at: 0,
         last_seen: 0,
         credential_source: None,
+        channel_kind: None,
     };
     let set = secret_set("sk-live-value");
     let unkeyed = super::super::fingerprint(&CommandCall::VaultSet(set.clone())).unwrap();
@@ -2606,6 +2607,7 @@ async fn a_foreign_caller_cannot_tell_a_recorded_vault_value_from_a_guess() {
         created_at: 0,
         last_seen: 0,
         credential_source: None,
+        channel_kind: None,
     };
     let saved = super::super::vault_set(
         &context,
@@ -4836,6 +4838,7 @@ async fn reasoning_redaction_erases_current_and_historical_values_before_reads()
         created_at: 0,
         last_seen: 0,
         credential_source: None,
+        channel_kind: None,
     };
     let trace = super::super::execute(
         &space.context(),
@@ -4983,6 +4986,7 @@ async fn reasoning_that_reassembles_a_vault_value_is_hidden_before_reads() {
         created_at: 0,
         last_seen: 0,
         credential_source: None,
+        channel_kind: None,
     };
     let trace = super::super::execute(
         &space.context(),
@@ -6064,6 +6068,7 @@ async fn deleting_a_bot_removes_its_runs_one_off_values() {
         created_at: 0,
         last_seen: 0,
         credential_source: None,
+        channel_kind: None,
     };
     let request = vault_request(&space, owner.clone(), bot, chat, run, "site-api-key", None).await;
     super::super::vault_submit(
@@ -6177,6 +6182,7 @@ async fn the_scoped_submit_command_routes_its_value_and_scope() {
         created_at: 0,
         last_seen: 0,
         credential_source: None,
+        channel_kind: None,
     };
     let request = vault_request(&space, owner.clone(), bot, chat, run, "site-api-key", None).await;
     let submitted = super::super::execute(
@@ -6218,6 +6224,7 @@ async fn the_scoped_submit_command_routes_its_value_and_scope() {
         created_at: 0,
         last_seen: 0,
         credential_source: None,
+        channel_kind: None,
     };
     let submitted = super::super::execute(
         &context,
@@ -8111,6 +8118,7 @@ async fn a_summary_carrying_a_vault_secret_is_dropped_from_recorded_events() {
         created_at: 0,
         last_seen: 0,
         credential_source: None,
+        channel_kind: None,
     };
     let owner_account = Account {
         id: owner,
@@ -8440,6 +8448,7 @@ async fn a_process_start_label_with_a_vault_secret_is_scrubbed_before_dispatch()
         created_at: 0,
         last_seen: 0,
         credential_source: None,
+        channel_kind: None,
     };
     let owner_account = Account {
         id: owner,
@@ -8534,5 +8543,170 @@ async fn a_process_start_label_with_a_vault_secret_is_scrubbed_before_dispatch()
             neha_computer::ActionStatus::Succeeded,
             "{stopped:?}"
         );
+    }
+}
+
+#[tokio::test]
+async fn payment_card_commands_derive_metadata_forbid_spoofing_and_skip_shell_env() {
+    let (space, owner, bot, _chat, _run, _command) = vault_space().await;
+    let context = space.context();
+
+    // Client-supplied derived card fields (`brand`, `last4`) are rejected on `vault_set`.
+    let spoofed = super::super::vault_set(
+        &context,
+        &owner,
+        Id::new(),
+        "set-card-spoofed".to_owned(),
+        neha::surface::VaultSet {
+            kind: neha::vault::VaultKind::Secret,
+            name: "travel-card".to_owned(),
+            label: "Travel".to_owned(),
+            hint: String::new(),
+            value: None,
+            template: Some(neha::vault::VaultTemplate::Card),
+            schema: None,
+            values: Some(BTreeMap::from([
+                ("exp_month".to_owned(), json!(8)),
+                ("exp_year".to_owned(), json!(2028)),
+                ("brand".to_owned(), json!("FakeBrand")),
+                ("last4".to_owned(), json!("0000")),
+            ])),
+            secrets: Some(BTreeMap::from([
+                (
+                    "card_number".to_owned(),
+                    "4242 4242 4242 4242".to_owned().into(),
+                ),
+                ("cvv".to_owned(), "123".to_owned().into()),
+            ])),
+            bots: Some(neha::vault::VaultBots::Chosen(vec![bot])),
+        },
+    )
+    .await;
+    assert!(
+        spoofed.is_err(),
+        "vault_set must reject client-supplied brand/last4"
+    );
+
+    // Saving a card with an empty hint derives brand/last4 and omits shell env vars.
+    let saved = super::super::vault_set(
+        &context,
+        &owner,
+        Id::new(),
+        "set-card".to_owned(),
+        neha::surface::VaultSet {
+            kind: neha::vault::VaultKind::Secret,
+            name: "travel-card".to_owned(),
+            label: "Travel".to_owned(),
+            hint: String::new(),
+            value: None,
+            template: Some(neha::vault::VaultTemplate::Card),
+            schema: None,
+            values: Some(BTreeMap::from([
+                ("exp_month".to_owned(), json!(8)),
+                ("exp_year".to_owned(), json!(2028)),
+            ])),
+            secrets: Some(BTreeMap::from([
+                (
+                    "card_number".to_owned(),
+                    "4242 4242 4242 4242".to_owned().into(),
+                ),
+                ("cvv".to_owned(), "123".to_owned().into()),
+            ])),
+            bots: Some(neha::vault::VaultBots::Chosen(vec![bot])),
+        },
+    )
+    .await
+    .unwrap();
+    let entry = answered_entry(&saved);
+    {
+        let state = space.plane.state.read().unwrap();
+        let view = state.vault_entry(entry).expect("card entry exists");
+        assert_eq!(view.template, Some(neha::vault::VaultTemplate::Card));
+        assert_eq!(view.hint, "");
+        assert!(
+            view.variables().is_empty(),
+            "cards must expose no shell env variables"
+        );
+        let values = view.values.as_ref().expect("card public values");
+        assert_eq!(values.get("brand"), Some(&json!("Visa")));
+        assert_eq!(values.get("last4"), Some(&json!("4242")));
+    }
+
+    // Shell delivery excludes the payment card completely.
+    let (env, unreadable) = super::super::secret_environment(
+        space.plane.store.as_ref(),
+        &space.plane.state,
+        space.plane.secrets.as_ref(),
+        owner.id,
+        bot,
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(env.is_empty());
+    assert!(unreadable.is_empty());
+
+    // Direct patches to derived metadata are refused; expiry updates work.
+    assert!(
+        super::super::vault_update(
+            &context,
+            &owner,
+            Id::new(),
+            "spoof-brand".to_owned(),
+            neha::surface::VaultUpdate {
+                entry,
+                label: None,
+                hint: None,
+                bots: None,
+                values: Some(BTreeMap::from([("brand".to_owned(), json!("Amex"))])),
+                expected_bots: None,
+            },
+        )
+        .await
+        .is_err()
+    );
+    super::super::vault_update(
+        &context,
+        &owner,
+        Id::new(),
+        "update-expiry".to_owned(),
+        neha::surface::VaultUpdate {
+            entry,
+            label: None,
+            hint: None,
+            bots: None,
+            values: Some(BTreeMap::from([
+                ("exp_month".to_owned(), json!(11)),
+                ("exp_year".to_owned(), json!(2030)),
+            ])),
+            expected_bots: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    // Replacing card_number re-derives brand and last4 in the updated entry.
+    super::super::vault_replace(
+        &context,
+        &owner,
+        Id::new(),
+        "replace-card".to_owned(),
+        entry,
+        None,
+        Some(BTreeMap::from([(
+            "card_number".to_owned(),
+            "5555-5555-5555-4444".to_owned().into(),
+        )])),
+    )
+    .await
+    .unwrap();
+    {
+        let state = space.plane.state.read().unwrap();
+        let view = state.vault_entry(entry).expect("card entry exists");
+        let values = view.values.as_ref().expect("card public values");
+        assert_eq!(values.get("brand"), Some(&json!("Mastercard")));
+        assert_eq!(values.get("last4"), Some(&json!("4444")));
+        assert_eq!(values.get("exp_month"), Some(&json!(11)));
+        assert_eq!(values.get("exp_year"), Some(&json!(2030)));
     }
 }

@@ -74,10 +74,29 @@
   .host__main {
     width: min(var(--measure-read), 100%);
     margin: 0 auto;
-    padding: clamp(28px, 6vw, 64px) var(--gutter-page) 72px;
+    padding: clamp(28px, 6vw, 64px) calc(var(--gutter-page) + var(--safe-right))
+      calc(72px + var(--safe-bottom)) calc(var(--gutter-page) + var(--safe-left));
     display: flex;
     flex-direction: column;
     gap: 28px;
+  }
+
+  /* When an entry view owns its own AuthShell header and page padding, let it
+     span the full viewport cleanly instead of nesting inside the 720px main box. */
+  .host__main--own-header {
+    width: 100%;
+    max-width: none;
+    margin: 0;
+    padding: 0;
+    gap: 0;
+  }
+
+  .host__main--own-header > .banner {
+    width: min(
+      calc(100% - 2 * var(--gutter-page) - var(--safe-left) - var(--safe-right)),
+      var(--measure-read)
+    );
+    margin: calc(var(--sp-4) + var(--safe-top)) auto 0;
   }
 
   /* The terminal approval fills the height between the Host bar and the
@@ -613,10 +632,11 @@
     flex-wrap: wrap;
   }
 
-  /* A management surface's title keeps the title step; section headings step
-     down beneath it so h1 > h2 holds everywhere. */
+  /* Match the other Console sections (Spaces, Invitations, Account) so h1 stays
+     steady across sidebar navigation. */
   .host__admin-head h1 {
-    font-size: var(--text-title);
+    font-size: var(--text-display);
+    line-height: 1.25;
   }
 
   .host__admin h2 {
@@ -1599,7 +1619,7 @@
     }
   }
 
-  @media (max-width: 360px) {
+  @media (max-width: 560px) {
     .host__email-field {
       grid-template-columns: minmax(0, 1fr);
       gap: var(--sp-2);

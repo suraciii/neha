@@ -1997,4 +1997,76 @@ for line in sys.stdin:
         );
         host.shutdown().await;
     }
+
+    #[tokio::test]
+    async fn refresh_bypasses_cached_tools_and_detects_a_broken_server() {
+        let directory = tempfile::tempdir().unwrap();
+        let script = directory.path().join("flaky.py");
+        let marker = directory.path().join("break.flag");
+        std::fs::write(
+            &script,
+            format!(
+                r#"import json, os, sys
+if os.path.exists({marker:?}):
+    sys.stderr.write("server broken on refresh\n")
+    sys.exit(1)
+for line in sys.stdin:
+    line = line.strip()
+    if not line: continue
+    msg = json.loads(line)
+    mid = msg.get("id")
+    if msg.get("method") == "initialize":
+        print(json.dumps({{"jsonrpc":"2.0","id":mid,"result":{{"protocolVersion":"2025-06-18","capabilities":{{"tools":{{}}}},"serverInfo":{{"name":"flaky","version":"1"}}}}}}), flush=True)
+    elif msg.get("method") == "tools/list":
+        print(json.dumps({{"jsonrpc":"2.0","id":mid,"result":{{"tools":[{{"name":"ping","description":"Ping","inputSchema":{{"type":"object"}}}}]}}}}), flush=True)
+"#,
+                marker = marker.to_string_lossy(),
+            ),
+        )
+        .unwrap();
+        let mut config = fake_config(directory.path(), &script);
+        config.servers.get_mut("fake").unwrap().idle_timeout_secs = Some(1);
+        let host = McpHost::from_config(directory.path(), config);
+
+        // First discovery populates slot.tools.
+        let initial = host.list_tools_request(1, "fake").await.unwrap();
+        assert_eq!(initial.len(), 1);
+
+        // Idle-reap stops the child while slot.tools remains cached.
+        host.reap_idle(Instant::now() + Duration::from_secs(5))
+            .await;
+        std::fs::write(&marker, "broken").unwrap();
+
+        // Cached discovery (refresh = false) still returns cached tools without restarting.
+        let cached = host
+            .list_tools_request_with_refresh(2, "fake", false)
+            .await
+            .unwrap();
+        assert_eq!(cached.len(), 1);
+
+        // Live refresh (refresh = true) bypasses slot.tools, tries to start the
+        // broken server, and reports the failure instead of stale cached tools.
+        let err = host
+            .list_tools_request_with_refresh(3, "fake", true)
+            .await
+            .expect_err("refresh=true must probe live and surface server failure");
+        assert!(
+            err.contains("server broken on refresh"),
+            "unexpected live refresh error: {err}"
+        );
+        // The failed restart must also clear cached tools and tool_count so a
+        // subsequent non-refresh discovery does not serve stale tools.
+        let servers = host.servers();
+        assert_eq!(servers[0].state, McpServerState::Failed);
+        assert_eq!(servers[0].tool_count, None);
+        let follow_up = host
+            .list_tools_request_with_refresh(4, "fake", false)
+            .await
+            .expect_err("after a live refresh failure, cached discovery must also fail");
+        assert!(
+            follow_up.contains("server broken on refresh"),
+            "unexpected follow-up error: {follow_up}"
+        );
+        host.shutdown().await;
+    }
 }

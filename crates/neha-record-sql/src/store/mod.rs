@@ -263,6 +263,32 @@ pub(crate) async fn usage_totals_readable(
     }
 }
 
+/// Returns whether a Message may name its external channel source in this
+/// database right now.
+///
+/// SQLite migrates synchronously on open, so it always may. PostgreSQL runs
+/// a rolling upgrade: a Schema-72 Pod may serve a database whose
+/// `min_reader_version` is still 71 until `migrate-schema --contract`
+/// advances it. `MessageAdded` refuses unknown fields, so an N-1 reader would
+/// fail to decode the event if a writer named `source_channel` while that old
+/// Pod is still alive. A writer reads the gate once per command, outside its
+/// append transaction: the floor only ever moves up, so a value read just
+/// before the flip at worst drops one attribution, and no writer keeps naming
+/// the field after `--contract`.
+pub(crate) async fn message_source_channel_writable(
+    exec: &mut crate::db::DbExec<'_>,
+) -> Result<bool, SqlError> {
+    match exec.dialect() {
+        crate::db::Dialect::Sqlite => Ok(true),
+        #[cfg(feature = "postgres")]
+        crate::db::Dialect::Postgres => {
+            let mut q = exec.sql();
+            q.push("SELECT min_reader_version FROM neha_schema LIMIT 1");
+            Ok(exec.fetch_i64(q).await? >= neha::schema::MESSAGE_SOURCE_CHANNEL_SCHEMA_VERSION)
+        }
+    }
+}
+
 #[cfg(any(test, feature = "test-support"))]
 static REFUSED_BACKGROUND_INSERTS: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashSet<(neha::id::Id, String)>>,

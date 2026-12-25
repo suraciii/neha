@@ -348,21 +348,12 @@ async fn selected_vault_values(
             ..VaultSelection::default()
         });
     };
-    let (environment, unreadable) =
-        secret_environment(store, state, secrets, acting, bot, Some(run)).await?;
-    let mut selection = VaultSelection {
-        environment: secret_pairs_from_plain(system_env),
-        secret_files: Vec::new(),
-        entries: Vec::with_capacity(environment.len()),
-        values: Vec::new(),
-        unreadable,
-    };
-    for secret in environment {
-        selection.environment.extend(secret.variables);
-        selection.secret_files.extend(secret.files);
-        selection.entries.push(secret.entry);
-        selection.values.extend(secret.values);
-    }
+    let mut selection =
+        crate::vault::secret_action_selection(store, state, secrets, acting, bot, Some(run))
+            .await?;
+    let mut env = secret_pairs_from_plain(system_env);
+    env.extend(selection.environment);
+    selection.environment = env;
 
     Ok(selection)
 }
@@ -1352,5 +1343,140 @@ mod tests {
             "a one-off credential ends with its Run"
         );
         assert_eq!(redactor.cache_rebuilds(), 7);
+    }
+
+    #[tokio::test]
+    async fn payment_card_skips_shell_env_but_redacts_in_action_and_reasoning_paths() {
+        let (space, owner, computer, bot, _chat, run) = protocol_space().await;
+        let api_entry = Id::new();
+        let card_entry = Id::new();
+
+        let api_secret = "sk-api-shell-deliverable-8899";
+        let card_number = "4532015112830366";
+        let card_cvv = "942";
+
+        save_entry(
+            &space,
+            owner,
+            api_entry,
+            "api-key",
+            api_secret,
+            VaultBots::All,
+            None,
+            None,
+        )
+        .await;
+
+        let card_sealed = Id::new();
+        let card_payload = json!({
+            "card_number": card_number,
+            "cvv": card_cvv,
+        })
+        .to_string();
+        let card_ciphertext = space
+            .plane
+            .secrets
+            .seal_vault_value(card_entry, owner, card_sealed, &card_payload)
+            .unwrap();
+        let card_saved = VaultSaved {
+            entry: card_entry,
+            owner,
+            kind: VaultKind::Secret,
+            name: "travel-card".to_owned(),
+            label: "Travel card".to_owned(),
+            hint: String::new(),
+            bots: VaultBots::All,
+            request: None,
+            replaced: None,
+            sealed: Some(card_sealed),
+            template: Some(neha::vault::VaultTemplate::Card),
+            schema: None,
+            values: Some(std::collections::BTreeMap::from([
+                ("exp_month".to_owned(), json!(8)),
+                ("exp_year".to_owned(), json!(2028)),
+                ("brand".to_owned(), json!("Visa")),
+                ("last4".to_owned(), json!("0366")),
+            ])),
+            ephemeral_run: None,
+        };
+        space
+            .record_with_vault(
+                Id::new(),
+                "vault-card-redaction-save-card",
+                vec![
+                    EventDraft::new(
+                        EventKind::VaultSaved,
+                        Author::User(owner),
+                        serde_json::to_value(card_saved).unwrap(),
+                    )
+                    .at_version(2)
+                    .acting(owner),
+                ],
+                json!({}),
+                vec![neha_record_sql::store::VaultValueWrite::Upsert {
+                    entry: card_entry,
+                    owner,
+                    sealed: card_sealed,
+                    ciphertext: card_ciphertext,
+                }],
+            )
+            .await;
+
+        let selection = super::selected_vault_values(
+            &space.plane.state,
+            space.plane.store.as_ref(),
+            Some(&space.plane.secrets),
+            &[],
+            owner,
+            bot,
+            run,
+        )
+        .await
+        .expect("selected vault values");
+
+        // Shell environment carries the API key, never the payment card.
+        assert_eq!(selection.entries, vec![api_entry]);
+        assert!(
+            selection
+                .environment
+                .iter()
+                .any(|(k, v)| k == "API_KEY" && v.as_str() == api_secret)
+        );
+        assert!(
+            selection
+                .environment
+                .iter()
+                .all(|(_, v)| v.as_str() != card_number && v.as_str() != card_cvv),
+            "payment card fields must never enter shell environment"
+        );
+        // Both card_number and cvv still enter the scrubber value set.
+        assert!(
+            selection.values.iter().any(|v| v.as_str() == card_number),
+            "card_number must be scrubbed in action outputs"
+        );
+        assert!(
+            selection.values.iter().any(|v| v.as_str() == card_cvv),
+            "cvv must be scrubbed in action outputs"
+        );
+
+        let redactor = VaultReasoningRedactor::new(
+            None,
+            Vec::new(),
+            &space.plane.state,
+            space.plane.store.as_ref(),
+            Some(&space.plane.secrets),
+            computer,
+            bot,
+            owner,
+            run,
+        );
+        let scrubbed = redactor
+            .review_texts(vec![format!("paid with {card_number} and {api_secret}")])
+            .await
+            .unwrap();
+        assert_eq!(
+            scrubbed,
+            vec!["paid with [redacted] and [redacted]".to_owned()]
+        );
     }
 }

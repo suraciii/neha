@@ -13,7 +13,7 @@ import { BotAvatar, type BotState as BotAvatarState, MemberPictures } from "@/en
 import type { ChatStatus, Commands, RunStatus } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { botStateOf } from "@/shared/lib/bots";
-import { createProcessList } from "@/shared/lib/computers";
+import { createProcessList, type ProcessList } from "@/shared/lib/computers";
 import { canManageGroup } from "@/shared/lib/domain";
 import { dateTimeLabel } from "@/shared/lib/format";
 import type { AudioPlaybackController, AudioPlaybackInstance } from "@/shared/lib/interaction";
@@ -123,6 +123,7 @@ type ChatHeaderProps = Pick<
   canJumpToWait: () => boolean;
   onOpenMembers: () => void;
   onGroupAction: (action: GroupAction) => void;
+  onExportGroup?: () => void;
   groupView: GroupView;
   onGroupView: (view: GroupView) => void;
   canvasOpen: boolean;
@@ -134,6 +135,11 @@ type ChatHeaderProps = Pick<
   // welcome card's language switch up here so the card keeps its room.
   firstRunWelcome?: boolean;
   narrowColumn?: boolean;
+  /** The Chat page's shared process list; a standalone header reads its own. */
+  processList?: ProcessList;
+  /** Whether the scope has any readable coding conversation, running or ended. */
+  codingAvailable?: boolean;
+  onOpenCoding?: () => void;
 };
 
 function subagentStatus(status: RunStatus): string {
@@ -465,9 +471,8 @@ export default function ChatHeader(props: ChatHeaderProps) {
   // this header. Only a running one earns the pill. The Chat header is not the
   // Group Thread surface (the Thread draws its own head), so this stays the
   // Conversation-level read.
-  const processList = createProcessList(props.commands, () => ({
-    chat: props.conversationId,
-  }));
+  const processList =
+    props.processList ?? createProcessList(props.commands, () => ({ chat: props.conversationId }));
   const runningProcessesHere = processList.running;
 
   const phoneViewport = createMediaQuery("(max-width: 560px)");
@@ -477,7 +482,9 @@ export default function ChatHeader(props: ChatHeaderProps) {
     phoneViewport() ||
     (!props.group &&
       props.narrowColumn === true &&
-      (background().length > 0 || runningProcessesHere().length > 0));
+      (background().length > 0 ||
+        runningProcessesHere().length > 0 ||
+        props.codingAvailable === true));
   // The shell hands the Chat the whole viewport below this width, so the
   // welcome's language choice moves into this header through the same band.
   const narrowViewport = createNarrowViewport();
@@ -648,7 +655,8 @@ export default function ChatHeader(props: ChatHeaderProps) {
     !props.group &&
     ((available() && props.bot && screenReady()) ||
       background().length > 0 ||
-      runningProcessesHere().length > 0);
+      runningProcessesHere().length > 0 ||
+      props.codingAvailable === true);
   const menuLabel = () =>
     props.group ? t("group.more", { name: props.group.name }) : t("chat.more");
 
@@ -697,9 +705,9 @@ export default function ChatHeader(props: ChatHeaderProps) {
         icon="more"
         label={menuLabel()}
         ref={(element) => setMoreMenuTrigger(element)}
-        size="lg"
+        size="md"
         shape="circle"
-        variant={props.group ? "outline" : "ghost"}
+        variant={props.group ? "quiet" : "ghost"}
         ariaHasPopup="menu"
         ariaExpanded={moreMenu()}
         onClick={() => setMoreMenu((open) => !open)}
@@ -766,6 +774,17 @@ export default function ChatHeader(props: ChatHeaderProps) {
             }}
           />
         </Show>
+        <Show when={props.codingAvailable === true && props.onOpenCoding}>
+          <MenuItem
+            icon="coding"
+            label={t("chat.coding.entry")}
+            data-phone-action="coding"
+            onSelect={() => {
+              setMoreMenu(false);
+              props.onOpenCoding?.();
+            }}
+          />
+        </Show>
         <Show when={props.group}>
           {(group) => (
             <>
@@ -780,6 +799,17 @@ export default function ChatHeader(props: ChatHeaderProps) {
                 disabled={groupNotifications.busy()}
                 onSelect={() => void groupNotifications.toggle()}
               />
+              <Show when={props.onExportGroup}>
+                <MenuItem
+                  icon="download"
+                  label={t("chat.export.action")}
+                  data-group-action="export"
+                  onSelect={() => {
+                    setMoreMenu(false);
+                    props.onExportGroup?.();
+                  }}
+                />
+              </Show>
               <Show when={canManageGroup(group(), props.account) && props.onGroupSettings}>
                 <MenuItem
                   icon="gear"
@@ -827,9 +857,9 @@ export default function ChatHeader(props: ChatHeaderProps) {
           class="chat__back"
           icon="chevron-left"
           label={t("chat.back")}
-          size="lg"
+          size="md"
           shape="circle"
-          variant={phoneViewport() && !props.group ? "ghost" : "outline"}
+          variant={phoneViewport() && !props.group ? "ghost" : "quiet"}
           onClick={props.onBack}
         />
       </div>
@@ -1011,7 +1041,7 @@ export default function ChatHeader(props: ChatHeaderProps) {
               icon="pause"
               label={pauseLabel()}
               title={pauseLabel()}
-              size="lg"
+              size="md"
               shape="circle"
               variant="primary"
               data-audio-topbar-pause="true"

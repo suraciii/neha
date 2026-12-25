@@ -892,6 +892,32 @@ function createIpc({ ctx, electron, lib }) {
     );
   }
 
+  /**
+   * Downloads one Chat's or readable Group's Markdown export from this Space.
+   * @param {IpcInvokeEvent} event
+   * @param {string} key
+   * @param {string} chatId
+   */
+  async function downloadChatExport(event, key, chatId) {
+    return downloadSpaceResource(
+      event,
+      key,
+      `/api/chats/${chatId}/export`,
+      "text/markdown, text/plain, */*",
+      DOWNLOAD_TIMEOUT_MS,
+    );
+  }
+
+  /** The Markdown name the native save dialog proposes for a Chat export.
+   * @param {unknown} value
+   */
+  function chatExportFileName(value) {
+    const requested =
+      typeof value === "string" && value.trim() !== "" ? value.trim() : "neha-chat-export.md";
+    const named = /\.md$/i.test(requested) ? requested : `${requested}.md`;
+    return safeFileName(named);
+  }
+
   /** The archive name the native dialog proposes: one safe `.tar.gz` file name.
    * @param {unknown} value
    */
@@ -1397,6 +1423,19 @@ function createIpc({ ctx, electron, lib }) {
       },
     );
 
+    ipcMain.handle(
+      CHANNELS.setTheme,
+      (/** @type {IpcInvokeEvent} */ event, /** @type {unknown} */ theme) => {
+        if (!isPreferenceSender(/** @type {IpcInvokeEvent} */ event)) return { ok: false };
+        try {
+          return ctx.setTheme(theme);
+        } catch (error) {
+          ctx.log("the interface theme could not be saved:", messageOf(error));
+          return { ok: false };
+        }
+      },
+    );
+
     // A Space page's own narrow methods.
     ipcMain.handle(
       CHANNELS.spaceOpenPicker,
@@ -1643,6 +1682,24 @@ function createIpc({ ctx, electron, lib }) {
         if (!path.isAbsolute(candidate) || CONTROL_CHARACTERS.test(candidate)) return null;
         try {
           return fs.statSync(candidate).isDirectory() ? candidate : null;
+        } catch {
+          return null;
+        }
+      },
+    );
+
+    // Same trust boundary as `verifyDroppedFolder`, for referencing a regular
+    // local file by path (oversized files or explicit Shift-drop on Local Computers).
+    ipcMain.handle(
+      CHANNELS.verifyDroppedFile,
+      (/** @type {IpcInvokeEvent} */ event, /** @type {unknown} */ candidate) => {
+        const key = ctx.keyOf(event.sender);
+        if (key === null || !mayOpenFolderPickerNow(/** @type {IpcInvokeEvent} */ event, key))
+          return null;
+        if (typeof candidate !== "string" || candidate === "") return null;
+        if (!path.isAbsolute(candidate) || CONTROL_CHARACTERS.test(candidate)) return null;
+        try {
+          return fs.statSync(candidate).isFile() ? candidate : null;
         } catch {
           return null;
         }
@@ -1920,6 +1977,90 @@ function createIpc({ ctx, electron, lib }) {
           return { ok: false, error: "The Space data could not be exported." };
         } finally {
           exportDialogOpen = false;
+        }
+      },
+    );
+
+    // Exports one Chat or readable Group as Markdown through a native save
+    // dialog. Writes to a sibling `.tmp` file and renames only on completion.
+    let chatExportDialogOpen = false;
+    ipcMain.handle(
+      CHANNELS.saveChatExportAs,
+      async (
+        /** @type {IpcInvokeEvent} */ event,
+        /** @type {unknown} */ chatId,
+        /** @type {unknown} */ fileName,
+      ) => {
+        const key = ctx.keyOf(event.sender);
+        if (key === null || !mayUseSpaceFilesNow(/** @type {IpcInvokeEvent} */ event, key)) {
+          return { ok: false, error: "This page cannot export conversations from this Space." };
+        }
+        if (!isValidFileId(chatId)) {
+          return { ok: false, error: "That conversation is not available." };
+        }
+        if (chatExportDialogOpen) {
+          return { ok: false, error: "Another conversation export is already in progress." };
+        }
+        chatExportDialogOpen = true;
+        try {
+          const options = {
+            defaultPath: chatExportFileName(fileName),
+            filters: [{ name: "Markdown", extensions: ["md"] }],
+          };
+          const result = ctx.mainWindow
+            ? await dialog.showSaveDialog(ctx.mainWindow, options)
+            : await dialog.showSaveDialog(options);
+          if (
+            !result ||
+            result.canceled ||
+            typeof result.filePath !== "string" ||
+            result.filePath === ""
+          ) {
+            return { ok: true, canceled: true };
+          }
+          if (!mayUseSpaceFilesNow(/** @type {IpcInvokeEvent} */ event, key)) {
+            return { ok: false, error: "This page can no longer export from this Space." };
+          }
+          const target = result.filePath;
+          const temporary = path.join(
+            path.dirname(target),
+            `.neha-${randomBytes(8).toString("hex")}.tmp`,
+          );
+          try {
+            const downloaded = await downloadChatExport(
+              /** @type {IpcInvokeEvent} */ event,
+              key,
+              chatId,
+            );
+            await writeDownload(
+              downloaded.response,
+              temporary,
+              downloaded.signal,
+              MAX_DOWNLOAD_BYTES,
+            );
+            if (
+              ctx.keyOf(event.sender) !== key ||
+              !mayUseSpaceFilesNow(/** @type {IpcInvokeEvent} */ event, key)
+            ) {
+              try {
+                fs.rmSync(temporary, { force: true });
+              } catch {}
+              return { ok: false, error: "This page can no longer export from this Space." };
+            }
+            fs.renameSync(temporary, target);
+          } catch (error) {
+            try {
+              fs.rmSync(temporary, { force: true });
+            } catch {}
+            ctx.log("the conversation could not be exported:", messageOf(error));
+            return { ok: false, error: "That conversation could not be exported." };
+          }
+          return { ok: true, path: target };
+        } catch (error) {
+          ctx.log("the conversation export save dialog could not open:", messageOf(error));
+          return { ok: false, error: "That conversation could not be exported." };
+        } finally {
+          chatExportDialogOpen = false;
         }
       },
     );

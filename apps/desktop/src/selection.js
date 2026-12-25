@@ -25,7 +25,7 @@ const LOCAL_KEY = "local";
  * @typedef {{ url: string, label?: string, name?: string, addressMode?: "single_origin" | "subdomain", rootOrigin?: string, customDomain?: boolean, catalog?: boolean, localComputer?: boolean, direct?: DirectEntry }} RemoteEntry
  * @typedef {{ localComputer?: boolean }} LocalEntry
  * @typedef {{ enabled: boolean, orbVisible: boolean, shortcut: string | null, orbPosition: { x: number, y: number } | null, lastBotBySpace: Record<string, string> }} CompanionConfig
- * @typedef {{ local: LocalEntry | null, remotes: RemoteEntry[], dismissed: string[], roots: string[], last: string | null, quitOnClose: boolean, keepRunningNoticeSeen: boolean, locale: "en-US" | "zh-CN" | null, timeZone: string | null, remoteAccess: RemoteAccessConfig, companion: CompanionConfig }} Model
+ * @typedef {{ local: LocalEntry | null, remotes: RemoteEntry[], dismissed: string[], roots: string[], last: string | null, quitOnClose: boolean, keepRunningNoticeSeen: boolean, locale: "en-US" | "zh-CN" | null, timeZone: string | null, theme: "light" | "dark" | null, remoteAccess: RemoteAccessConfig, companion: CompanionConfig }} Model
  * @typedef {{ activeKey?: string | null, waiting?: Record<string, any>, online?: Record<string, any>, thisComputer?: Record<string, any>, computerOnline?: Record<string, any>, localLabel?: string, localHost?: string }} SpaceListState
  */
 
@@ -106,7 +106,7 @@ const COMPANION_SPECIAL_KEYS = new Map([
   ["right", "Right"],
   ["plus", "Plus"],
 ]);
-const COMPANION_PUNCTUATION_KEY = /^[.,/;'\[\]\\\-=`]$/;
+const COMPANION_PUNCTUATION_KEY = /^[.,/;'[\]\\\-=`]$/;
 const MAX_COMPANION_BOT_MEMORY = 32;
 const FORBIDDEN_OBJECT_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
@@ -1018,6 +1018,7 @@ function emptyModel() {
     keepRunningNoticeSeen: false,
     locale: null,
     timeZone: null,
+    theme: null,
     remoteAccess: emptyRemoteAccess(),
     companion: emptyCompanion(),
   };
@@ -1773,6 +1774,7 @@ function readV3(body) {
   model.keepRunningNoticeSeen = body.keepRunningNoticeSeen === true;
   model.locale = validLocale(body.locale);
   model.timeZone = validTimeZone(body.timeZone);
+  model.theme = validTheme(body.theme);
   model.companion = readCompanion(body.companion);
   const dismissed = new Set(model.dismissed);
   if (Array.isArray(body.dismissed)) {
@@ -1920,6 +1922,7 @@ function serialize(model) {
   if (model.keepRunningNoticeSeen === true) body.keepRunningNoticeSeen = true;
   if (validLocale(model.locale) !== null) body.locale = model.locale;
   if (validTimeZone(model.timeZone) !== null) body.timeZone = model.timeZone;
+  if (validTheme(model.theme) !== null) body.theme = model.theme;
   const companion = readCompanion(model.companion);
   if (!isDefaultCompanion(companion)) {
     /** @type {Record<string, unknown>} */
@@ -2009,6 +2012,30 @@ function setTimeZone(model, value) {
   const safe = validTimeZone(value);
   if (safe === null) return model;
   return { ...model, timeZone: safe };
+}
+
+/**
+ * Normalizes a persisted UI theme preference. Only explicit `"light"` and
+ * `"dark"` values are stored; `"system"` or anything else resolves to `null`.
+ * @param {unknown} value
+ * @returns {"light" | "dark" | null}
+ */
+function validTheme(value) {
+  return value === "light" || value === "dark" ? value : null;
+}
+
+/**
+ * Records the user's explicit UI theme preference (`"light"` or `"dark"`), or
+ * clears it to follow the operating system (`null` or `"system"`).
+ * @param {Model} model
+ * @param {unknown} value
+ * @returns {Model}
+ */
+function setTheme(model, value) {
+  if (value === null || value === "system") return { ...model, theme: null };
+  const safe = validTheme(value);
+  if (safe === null) return model;
+  return { ...model, theme: safe };
 }
 
 /**
@@ -2669,6 +2696,8 @@ module.exports = {
   setCompanionLastBot,
   setLocale,
   setTimeZone,
+  setTheme,
+  validTheme,
   setQuitOnClose,
   setKeepRunningNoticeSeen,
   setRemoteBootstrap,

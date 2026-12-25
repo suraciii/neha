@@ -52,6 +52,69 @@ use super::{memory_pause, subagent_pause};
 const DELETE_CREDENTIAL_REFUSAL: &str =
     "Bots cannot delete Vault credentials; ask the user to remove it in Vault settings.";
 
+/// The sentence a delivery Run reads instead of ending silently.
+///
+/// The Run read a finished Subagent's work the User asked for; ending with the
+/// silent sentinel would swallow the only answer the User gets.
+const SILENT_REPLY_NUDGE: &str = "You just read a Subagent's finished work. Answer the User now with the outcome and where the deliverable is; do not end with NO_REPLY.";
+
+/// Whether a delivery Run still owes the User its plain answer.
+///
+/// Deliberately narrow: it covers a Run the Space started only to hand one
+/// finished Subagent's work to a private Chat, and asks whether that delivery
+/// is still the whole of what the User is waiting for. Anything that already
+/// spoke to the User, delegates more work, or leaves another child working is a
+/// step toward the answer, not the answer.
+fn delivery_owes_the_user_an_answer(state: &State, run: Id) -> bool {
+    let Some(view) = state.runs.get(&run) else {
+        return false;
+    };
+    // Only a delivery to a private Chat answers one User turn nobody else
+    // reads; a Group or Board Thread shows the child's work itself.
+    if view.origin != neha::record::RunOrigin::SubagentDelivery
+        || view.origin_standing_work.is_some()
+        || neha_record::state::StateAccess::container_kind(state, view.chat)
+            != Some(neha_record::state::ContainerKind::Chat)
+    {
+        return false;
+    }
+    // A Handoff or a presented Card already changed what the User sees, so a
+    // silent end is accounted for there.
+    if state.run_handed_off_without_later_steer(run)
+        || state.view_presented_view_card_without_later_steer(view)
+    {
+        return false;
+    }
+    // A Run that spawned or continued a child is still working: the answer it
+    // read is an intermediate result it reports later.
+    if state.run_replies(run).iter().any(|reply| {
+        reply.calls.iter().any(|call| {
+            call.tool == neha::tool::SUBAGENT_SPAWN || call.tool == neha::tool::SUBAGENT_SEND
+        })
+    }) {
+        return false;
+    }
+    // A child still working will report something the User waits for, so this
+    // reply is not that report either.
+    let thread = state.run_thread(view);
+    !state.runs.values().any(|run| {
+        run.subagent.is_some()
+            && run.status.is_active()
+            && run.bot == view.bot
+            && run.chat == view.chat
+            && run.acting == view.acting
+            && state.run_thread(run) == thread
+    })
+}
+
+/// Whether a delivery among `readable` is one this request did not read.
+///
+/// A sibling the User waits on is still unread, so a reply that reads only part
+/// of the delivered work is a step toward the answer rather than the answer.
+fn an_unread_delivery_remains(readable: &[RunView], consumed: &[Id]) -> bool {
+    readable.iter().any(|child| !consumed.contains(&child.id))
+}
+
 /// Returns the refusal a retired Vault tool call records, when the tool is
 /// retired.
 fn retired_vault_refusal(tool: &str) -> Option<&'static str> {
@@ -480,6 +543,142 @@ impl RunRecorder<'_, '_> {
             neha_loop::Dispatched::default(),
         ))
     }
+
+    /// The finished Subagent Runs this Run may read now.
+    ///
+    /// One authority for both [`Recorder::deliveries`] and the silent-reply
+    /// guard: they must agree on which children count as read, or a Run would
+    /// answer the User while a delivery it can see stays unread.
+    async fn readable_deliveries(&self) -> Result<Vec<RunView>, LoopError> {
+        // The Run's own scope is a point read; the finished Subagents are read
+        // from the projection so a long-lived Space never scans its Hot Runs.
+        let scope = {
+            let state = self
+                .log
+                .state()
+                .read()
+                .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+            let Some(run) = state.runs.get(&self.log.run) else {
+                return Ok(Vec::new());
+            };
+            if run.subagent.is_some() {
+                return Ok(Vec::new());
+            }
+            PendingDeliveryQuery {
+                bot: run.bot,
+                chat: Some(run.chat),
+                acting: Some(run.acting),
+                // A main Run reads a stopped child's answer too.
+                cancelled: true,
+            }
+        };
+        let candidates = self
+            .log
+            .store()
+            .reader()
+            .pending_deliveries(scope)
+            .await
+            .map_err(|error| {
+                LoopError::Record(format!("the deliveries cannot be read: {error}"))
+            })?;
+        // Which results this Run may read is a Board Task question. The claim
+        // is resolved from the record before the read lock is taken, so the
+        // walk may read a binding that only the projection holds.
+        let (chat, thread) = {
+            let state = self
+                .log
+                .state()
+                .read()
+                .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+            let run = state
+                .runs
+                .get(&self.log.run)
+                .ok_or_else(|| LoopError::Record("the parent run is gone".to_owned()))?;
+            (run.chat, state.run_thread(run))
+        };
+        let task = self
+            .log
+            .store()
+            .reader()
+            .task_for_thread(chat, thread)
+            .await
+            .map_err(|error| LoopError::Record(error.to_string()))?;
+        let chain = match &task {
+            Some(task) => Some(
+                neha_record::state::task_chain::resolve(
+                    &self.log.store().reader(),
+                    self.log.state(),
+                    task,
+                )
+                .await
+                .map_err(|error| LoopError::Record(error.to_string()))?,
+            ),
+            None => None,
+        };
+        // Which result a Run may read is one question per child, answered from
+        // the claim this caller resolved. The claim reads what its own claim
+        // spawned; a result an ordinary Run spawned is read only by a Run
+        // outside that claim. A parent the record cannot name may belong to a
+        // cancelled claim, so it reads as neither.
+        // A delivery Run queued for the claim may read before the queue binds
+        // it, so its recorded predecessor counts as membership too.
+        let reader_parent = {
+            let state = self
+                .log
+                .state()
+                .read()
+                .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+            state
+                .runs
+                .get(&self.log.run)
+                .and_then(|run| run.subagent_parent)
+        };
+        let reader_is_claim = chain.as_ref().is_some_and(|chain| {
+            chain.is_claim(self.log.run)
+                || reader_parent.is_some_and(|parent| chain.is_claim(parent))
+        });
+        let allowed = match (&task, &chain) {
+            (Some(_), Some(chain)) => {
+                let mut allowed = std::collections::HashSet::new();
+                for child in &candidates {
+                    let readable = match child.subagent_parent {
+                        Some(parent) if chain.is_claim(parent) => reader_is_claim,
+                        Some(parent) => {
+                            !reader_is_claim
+                                && self
+                                    .log
+                                    .run_view(parent)
+                                    .await
+                                    .map_err(|error| LoopError::Record(error.to_string()))?
+                                    .is_some_and(|parent| {
+                                        !neha_record::state::task_chain::is_claim_run(&parent)
+                                    })
+                        }
+                        None => false,
+                    };
+                    if readable {
+                        allowed.insert(child.id);
+                    }
+                }
+                Some(allowed)
+            }
+            (None, _) => None,
+            // A claim the record cannot walk proves no right to read.
+            (Some(_), None) => Some(std::collections::HashSet::new()),
+        };
+        let state = self
+            .log
+            .state()
+            .read()
+            .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+        Ok(deliveries_in_thread(
+            &state,
+            self.log.run,
+            candidates,
+            chain.as_ref(),
+            allowed.as_ref(),
+        ))
+    }
 }
 
 /// What the anti-exfiltration gate decided for one `web_fetch` call.
@@ -779,135 +978,8 @@ impl Recorder for RunRecorder<'_, '_> {
     }
 
     async fn deliveries(&mut self) -> Result<Vec<neha_loop::Delivery>, LoopError> {
-        // The Run's own scope is a point read; the finished Subagents are read
-        // from the projection so a long-lived Space never scans its Hot Runs.
-        let scope = {
-            let state = self
-                .log
-                .state()
-                .read()
-                .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
-            let Some(run) = state.runs.get(&self.log.run) else {
-                return Ok(Vec::new());
-            };
-            if run.subagent.is_some() {
-                return Ok(Vec::new());
-            }
-            PendingDeliveryQuery {
-                bot: run.bot,
-                chat: Some(run.chat),
-                acting: Some(run.acting),
-                // A main Run reads a stopped child's answer too.
-                cancelled: true,
-            }
-        };
-        let candidates = self
-            .log
-            .store()
-            .reader()
-            .pending_deliveries(scope)
-            .await
-            .map_err(|error| {
-                LoopError::Record(format!("the deliveries cannot be read: {error}"))
-            })?;
-        // Which results this Run may read is a Board Task question. The claim
-        // is resolved from the record before the read lock is taken, so the
-        // walk may read a binding that only the projection holds.
-        let (chat, thread) = {
-            let state = self
-                .log
-                .state()
-                .read()
-                .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
-            let run = state
-                .runs
-                .get(&self.log.run)
-                .ok_or_else(|| LoopError::Record("the parent run is gone".to_owned()))?;
-            (run.chat, state.run_thread(run))
-        };
-        let task = self
-            .log
-            .store()
-            .reader()
-            .task_for_thread(chat, thread)
-            .await
-            .map_err(|error| LoopError::Record(error.to_string()))?;
-        let chain = match &task {
-            Some(task) => Some(
-                neha_record::state::task_chain::resolve(
-                    &self.log.store().reader(),
-                    self.log.state(),
-                    task,
-                )
-                .await
-                .map_err(|error| LoopError::Record(error.to_string()))?,
-            ),
-            None => None,
-        };
-        // Which result a Run may read is one question per child, answered from
-        // the claim this caller resolved. The claim reads what its own claim
-        // spawned; a result an ordinary Run spawned is read only by a Run
-        // outside that claim. A parent the record cannot name may belong to a
-        // cancelled claim, so it reads as neither.
-        // A delivery Run queued for the claim may read before the queue binds
-        // it, so its recorded predecessor counts as membership too.
-        let reader_parent = {
-            let state = self
-                .log
-                .state()
-                .read()
-                .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
-            state
-                .runs
-                .get(&self.log.run)
-                .and_then(|run| run.subagent_parent)
-        };
-        let reader_is_claim = chain.as_ref().is_some_and(|chain| {
-            chain.is_claim(self.log.run)
-                || reader_parent.is_some_and(|parent| chain.is_claim(parent))
-        });
-        let allowed = match (&task, &chain) {
-            (Some(_), Some(chain)) => {
-                let mut allowed = std::collections::HashSet::new();
-                for child in &candidates {
-                    let readable = match child.subagent_parent {
-                        Some(parent) if chain.is_claim(parent) => reader_is_claim,
-                        Some(parent) => {
-                            !reader_is_claim
-                                && self
-                                    .log
-                                    .run_view(parent)
-                                    .await
-                                    .map_err(|error| LoopError::Record(error.to_string()))?
-                                    .is_some_and(|parent| {
-                                        !neha_record::state::task_chain::is_claim_run(&parent)
-                                    })
-                        }
-                        None => false,
-                    };
-                    if readable {
-                        allowed.insert(child.id);
-                    }
-                }
-                Some(allowed)
-            }
-            (None, _) => None,
-            // A claim the record cannot walk proves no right to read.
-            (Some(_), None) => Some(std::collections::HashSet::new()),
-        };
+        let children = self.readable_deliveries().await?;
         let (deliveries, tainted, external): (Vec<neha_loop::Delivery>, bool, bool) = {
-            let state = self
-                .log
-                .state()
-                .read()
-                .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
-            let children = deliveries_in_thread(
-                &state,
-                self.log.run,
-                candidates,
-                chain.as_ref(),
-                allowed.as_ref(),
-            );
             // A Subagent's answer is text this Run did not write. Only a child
             // whose durable flag is `Some(false)` is known clean: a missing
             // flag (a record written before it existed) fails closed.
@@ -935,6 +1007,26 @@ impl Recorder for RunRecorder<'_, '_> {
             self.external_taint = true;
         }
         Ok(deliveries)
+    }
+
+    async fn silent_reply_nudge(&mut self, consumed_deliveries: &[Id]) -> Option<String> {
+        // The delivery read below is async, so the record lock is released
+        // before it: the guard re-reads State on its own.
+        let owed = self
+            .log
+            .state()
+            .read()
+            .is_ok_and(|state| delivery_owes_the_user_an_answer(&state, self.log.run));
+        if !owed {
+            return None;
+        }
+        // A sibling the User waits on is still unread, so this reply cannot be
+        // the whole answer: the next request carries that sibling too.
+        let readable = self.readable_deliveries().await.ok()?;
+        if an_unread_delivery_remains(&readable, consumed_deliveries) {
+            return None;
+        }
+        Some(SILENT_REPLY_NUDGE.to_owned())
     }
 
     async fn step(
@@ -2662,13 +2754,19 @@ impl Recorder for RunRecorder<'_, '_> {
         else {
             return Ok(None);
         };
-        self.log
+        let compaction_seq = self
+            .log
             .record_compaction(thread, up_to_seq, summary.clone())
             .await?;
         // Advance the Run's captured Chat-history cursors to match the
         // shortened projection: a later overflow compaction in the same Run
         // must address only the unsummarized Chat Messages that remain.
         self.log.history_cursors.drain(..summarized);
+        // Promote memories committed through this compaction into the rebuilt
+        // system prompt so the next Run's `history_memory_floor` matches it.
+        if self.log.parts.capabilities.memory_cutoff_seq.is_some() {
+            self.log.parts.capabilities.memory_cutoff_seq = compaction_seq.or(Some(up_to_seq));
+        }
         // The silent turn may have written notes: the next request reads the
         // prompt rebuilt from the record.
         let system = self.refresh_instruction().await;
@@ -2760,10 +2858,288 @@ mod tests {
 
     use super::{
         DELETE_CREDENTIAL_REFUSAL, ReasoningRedactor, WebFetchGate, WebUrlSecret,
-        apply_web_activity_taint, document_refusal, percent_decode_url, retired_vault_refusal,
-        space_served_without_approval, web_fetch_card_draft, web_fetch_gate, web_fetch_url_secret,
-        with_web_activities,
+        an_unread_delivery_remains, apply_web_activity_taint, delivery_owes_the_user_an_answer,
+        document_refusal, percent_decode_url, retired_vault_refusal, space_served_without_approval,
+        web_fetch_card_draft, web_fetch_gate, web_fetch_url_secret, with_web_activities,
     };
+
+    /// A minimal Chat with `bot` in it.
+    fn chat(id: Id, owner: Id, bot: Id) -> neha_record::state::ChatView {
+        serde_json::from_value(json!({"id": id, "owner": owner, "bot": bot})).expect("a Chat view")
+    }
+
+    /// A Group with `bot` in it.
+    fn group(id: Id, owner: Id, bot: Id) -> neha_record::state::GroupView {
+        serde_json::from_value(json!({
+            "id": id,
+            "owner": owner,
+            "name": "Project",
+            "members": [{"member": {"kind": "bot", "id": bot}, "role": "post"}],
+        }))
+        .expect("a Group view")
+    }
+
+    /// A standalone Board, the container kind a Task Thread lives in.
+    fn board(id: Id, owner: Id) -> neha_record::state::BoardView {
+        serde_json::from_value(json!({
+            "board": id,
+            "owner": owner,
+            "name": "Tasks",
+            "claimants": [],
+            "tags": [],
+            "created": neha::time::Timestamp::UNIX_EPOCH.to_string(),
+            "standalone": true,
+        }))
+        .expect("a Board view")
+    }
+
+    /// One Run of `bot` acting for `owner` in `chat`, in a given origin.
+    fn run_view(
+        chat: Id,
+        bot: Id,
+        owner: Id,
+        origin: neha::record::RunOrigin,
+    ) -> neha_record::state::RunView {
+        let mut run: neha_record::state::RunView = serde_json::from_value(json!({
+            "id": Id::new(),
+            "chat": chat,
+            "bot": bot,
+            "acting": owner,
+            "command": Id::new(),
+            "message": Id::new(),
+            "seq": "1",
+            "status": "running",
+            "reply": null,
+            "usage": null,
+            "error": null,
+            "approval": null,
+            "vault_request": null,
+            "question": null,
+            "cwd": null,
+            "cwd_writable": false,
+            "once_grant": null,
+            "steps": [],
+            "actions": [],
+            "plan": [],
+        }))
+        .expect("a Run view");
+        run.origin = origin;
+        run
+    }
+
+    /// A started `SubagentDelivery` Run in a private Chat, with the record it
+    /// delivers into: the state a nudge would be asked about.
+    fn delivery_state() -> (neha_record::state::State, neha_record::state::RunView) {
+        let owner = Id::new();
+        let bot = Id::new();
+        let chat_id = Id::new();
+        let mut state = neha_record::state::State::default();
+        state.chats.insert(chat_id, chat(chat_id, owner, bot));
+        let mut run = run_view(
+            chat_id,
+            bot,
+            owner,
+            neha::record::RunOrigin::SubagentDelivery,
+        );
+        run.status = neha_record::state::RunStatus::Running;
+        run.started = Some(neha::seq::Seq::from_i64(2).unwrap());
+        state.runs.insert(run.id, run.clone());
+        (state, run)
+    }
+
+    #[test]
+    fn a_chat_delivery_run_with_nothing_left_to_read_owes_the_user_an_answer() {
+        let (state, run) = delivery_state();
+        assert!(delivery_owes_the_user_an_answer(&state, run.id));
+    }
+
+    #[test]
+    fn a_group_delivery_run_answers_its_thread_not_the_user() {
+        let (mut state, run) = delivery_state();
+        let owner = run.acting;
+        let bot = run.bot;
+        state.chats.clear();
+        state.groups.insert(run.chat, group(run.chat, owner, bot));
+        assert!(
+            !delivery_owes_the_user_an_answer(&state, run.id),
+            "a Group Thread shows the child's work itself"
+        );
+    }
+
+    #[test]
+    fn a_board_delivery_run_answers_its_task_thread_not_the_user() {
+        let (mut state, run) = delivery_state();
+        let owner = run.acting;
+        state.chats.clear();
+        state.boards.insert(run.chat, board(run.chat, owner));
+        assert!(
+            !delivery_owes_the_user_an_answer(&state, run.id),
+            "a Board Task Thread shows the child's work itself"
+        );
+    }
+
+    #[test]
+    fn a_scheduled_delivery_run_keeps_its_quiet_end() {
+        let (mut state, run) = delivery_state();
+        state.runs.get_mut(&run.id).unwrap().origin_standing_work = Some(Id::new());
+        assert!(
+            !delivery_owes_the_user_an_answer(&state, run.id),
+            "Standing Work decides for itself whether it speaks"
+        );
+    }
+
+    #[test]
+    fn a_delivery_run_that_presented_a_card_keeps_its_quiet_end() {
+        let (mut state, run) = delivery_state();
+        let mut action: neha_record::state::ActionView = serde_json::from_value(json!({
+            "id": Id::new(),
+            "step": 1,
+            "tool": neha::tool::PRESENT_CARD,
+            "arguments": {},
+            "status": "succeeded",
+            "output": "",
+            "truncated": false,
+            "omitted_bytes": 0,
+            "error": null,
+        }))
+        .expect("an Action view");
+        action.server = None;
+        state.runs.get_mut(&run.id).unwrap().actions.push(action);
+        assert!(
+            !delivery_owes_the_user_an_answer(&state, run.id),
+            "a presented Card is what the User reads instead"
+        );
+    }
+
+    #[test]
+    fn a_delivery_run_that_handed_off_keeps_its_quiet_end() {
+        let (mut state, run) = delivery_state();
+        state.handed_off_runs.insert(run.id);
+        assert!(
+            !delivery_owes_the_user_an_answer(&state, run.id),
+            "the Bot that received the handoff answers the User"
+        );
+    }
+
+    #[test]
+    fn a_delivery_run_that_delegated_again_is_still_working() {
+        let (mut state, run) = delivery_state();
+        state.replies.insert(
+            run.id,
+            vec![neha::record::RunReply {
+                run: run.id,
+                step: 1,
+                consumed_steers: Vec::new(),
+                content: None,
+                calls: vec![neha::record::RecordedCall {
+                    call: "spawn".to_owned(),
+                    tool: neha::tool::SUBAGENT_SPAWN.to_owned(),
+                    server: None,
+                    model_name: None,
+                    arguments: json!({}),
+                    refused: None,
+                }],
+                usage: None,
+                decision: None,
+                consumed_deliveries: Vec::new(),
+                web_activities: Vec::new(),
+            }],
+        );
+        assert!(
+            !delivery_owes_the_user_an_answer(&state, run.id),
+            "the answer it read is an intermediate result it reports later"
+        );
+    }
+
+    #[test]
+    fn a_delivery_run_with_a_child_still_working_waits_for_it() {
+        let (mut state, run) = delivery_state();
+        let mut child = run_view(
+            run.chat,
+            run.bot,
+            run.acting,
+            neha::record::RunOrigin::Subagent,
+        );
+        child.subagent = Some(Id::new());
+        child.message = run.message;
+        state.runs.insert(child.id, child);
+        assert!(
+            !delivery_owes_the_user_an_answer(&state, run.id),
+            "the working child will report something the User waits for"
+        );
+    }
+
+    #[test]
+    fn a_finished_child_does_not_hold_the_delivery_run_open() {
+        let (mut state, run) = delivery_state();
+        let mut child = run_view(
+            run.chat,
+            run.bot,
+            run.acting,
+            neha::record::RunOrigin::Subagent,
+        );
+        child.subagent = Some(Id::new());
+        child.message = run.message;
+        child.status = neha_record::state::RunStatus::Running;
+        state.runs.insert(child.id, child.clone());
+        assert!(!delivery_owes_the_user_an_answer(&state, run.id));
+        state.runs.get_mut(&child.id).unwrap().status = neha_record::state::RunStatus::Succeeded;
+        assert!(
+            delivery_owes_the_user_an_answer(&state, run.id),
+            "a finished child is the work this Run delivers, not a wait"
+        );
+    }
+
+    #[test]
+    fn a_child_of_another_chat_or_acting_user_does_not_hold_the_delivery_run_open() {
+        let (mut state, run) = delivery_state();
+        let mut elsewhere = run_view(
+            Id::new(),
+            run.bot,
+            run.acting,
+            neha::record::RunOrigin::Subagent,
+        );
+        elsewhere.subagent = Some(Id::new());
+        state.runs.insert(elsewhere.id, elsewhere);
+        let mut other_user = run_view(
+            run.chat,
+            run.bot,
+            Id::new(),
+            neha::record::RunOrigin::Subagent,
+        );
+        other_user.subagent = Some(Id::new());
+        state.runs.insert(other_user.id, other_user);
+        assert!(
+            delivery_owes_the_user_an_answer(&state, run.id),
+            "another Conversation's or User's work is not this delivery's wait"
+        );
+    }
+
+    #[test]
+    fn an_unread_sibling_delivery_holds_the_answer_back() {
+        let (_, run) = delivery_state();
+        let mut read = run_view(
+            run.chat,
+            run.bot,
+            run.acting,
+            neha::record::RunOrigin::Subagent,
+        );
+        read.subagent = Some(Id::new());
+        let mut unread = read.clone();
+        unread.id = Id::new();
+        assert!(
+            !an_unread_delivery_remains(std::slice::from_ref(&read), &[read.id]),
+            "the request read the only delivered child"
+        );
+        assert!(
+            an_unread_delivery_remains(&[read.clone(), unread], &[read.id]),
+            "a sibling the User waits on is still unread"
+        );
+        assert!(
+            !an_unread_delivery_remains(&[], &[]),
+            "no delivery leaves nothing to wait for"
+        );
+    }
 
     #[test]
     fn a_retired_delete_credential_call_is_refused_politely() {

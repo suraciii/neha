@@ -68,6 +68,10 @@ pub const CLI_ARTIFACT_KIND: &str = "cli";
 /// `desktop/{filename}`, so every `latest*.yml`, installer, and blockmap has
 /// its own signed filename, SHA-256, and size.
 pub const DESKTOP_ARTIFACT_KIND: &str = "desktop";
+/// The reserved manifest namespace for the Desktop and Android installers the
+/// public download routes serve. Each key is `client/{slot}`, and the Computer
+/// update routes never distribute one.
+pub const CLIENT_ARTIFACT_KIND: &str = "client";
 /// How long a Desktop feed ticket authorizes downloads.
 pub const DESKTOP_TICKET_TTL: Duration = ticket::TICKET_TTL;
 /// The cache directory under the Space home when no override names one.
@@ -500,11 +504,18 @@ impl ComputerUpdates {
 
     /// Looks one manifest artifact up in the cache, starting its fill when
     /// it is absent.
+    ///
+    /// A request outside the CLI namespace is refused before any source is
+    /// consulted, so a cold official source never starts its manifest preheat
+    /// for a Desktop or client entry.
     pub(crate) async fn artifact(
         self: &Arc<Self>,
         target_triple: &str,
         kind: &str,
     ) -> Result<ArtifactOutcome, UpdateError> {
+        if !is_cli_artifact(target_triple, kind) {
+            return Err(not_a_cli_artifact(target_triple, kind));
+        }
         let release = match self.ready_release() {
             Ok(release) => release,
             Err(UpdateError::Preparing) if self.official.is_some() => {
@@ -702,32 +713,23 @@ impl ComputerUpdates {
         self.fills_running.fetch_sub(1, Ordering::SeqCst);
     }
 
-    /// Finds the artifact `{target}/{kind}` in `release` and its cached bytes.
+    /// Finds the CLI artifact `{target}/{kind}` in `release` and its cached
+    /// bytes.
     async fn locate(
         self: &Arc<Self>,
         release: &Arc<SignedRelease>,
         target_triple: &str,
         kind: &str,
     ) -> Result<(ReleaseArtifact, Option<CachedArtifact>), UpdateError> {
-        let absent = || UpdateError::NoArtifact {
-            target: target_triple.to_owned(),
-            kind: kind.to_owned(),
-        };
-        if target_triple.is_empty()
-            || target_triple == DESKTOP_ARTIFACT_KIND
-            || target_triple.len() > MAX_TARGET_TRIPLE_BYTES
-            || !target_triple.bytes().all(|byte| {
-                byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_'
-            })
-        {
-            return Err(absent());
+        if !is_cli_artifact(target_triple, kind) {
+            return Err(not_a_cli_artifact(target_triple, kind));
         }
         let Some(artifact) = release
             .manifest
             .artifacts
             .get(&format!("{target_triple}/{kind}"))
         else {
-            return Err(absent());
+            return Err(not_a_cli_artifact(target_triple, kind));
         };
         let key = release.artifact_key(target_triple, kind, artifact);
         let cached = match self.cache.lookup(&key).await {
@@ -1162,6 +1164,31 @@ async fn pack_self_binary_into(
         Err(error) => Err(UpdateError::Source(format!(
             "{source}the archive could not be cached: {error}"
         ))),
+    }
+}
+
+/// Whether `{target}/{kind}` names a CLI archive a Computer installs: the kind
+/// is [`CLI_ARTIFACT_KIND`] and the target is a target triple, never one of
+/// the reserved namespaces [`DESKTOP_ARTIFACT_KIND`] and
+/// [`CLIENT_ARTIFACT_KIND`]. The manifest envelope and the artifact route
+/// share this one rule, so the envelope never advertises a key the route
+/// refuses.
+fn is_cli_artifact(target_triple: &str, kind: &str) -> bool {
+    kind == CLI_ARTIFACT_KIND
+        && !target_triple.is_empty()
+        && target_triple != DESKTOP_ARTIFACT_KIND
+        && target_triple != CLIENT_ARTIFACT_KIND
+        && target_triple.len() <= MAX_TARGET_TRIPLE_BYTES
+        && target_triple.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_'
+        })
+}
+
+/// The refusal every non-CLI `{target}/{kind}` request answers.
+fn not_a_cli_artifact(target_triple: &str, kind: &str) -> UpdateError {
+    UpdateError::NoArtifact {
+        target: target_triple.to_owned(),
+        kind: kind.to_owned(),
     }
 }
 

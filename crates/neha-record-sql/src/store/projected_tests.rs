@@ -3971,7 +3971,7 @@ async fn pg_workspace_rows(
 
 #[cfg(feature = "postgres")]
 #[tokio::test]
-async fn postgres_workspace_dir_bridge_tracks_min_reader_and_reconciles_once() {
+async fn postgres_message_source_channel_round_trips_and_the_write_gate_tracks_min_reader() {
     let Some(url) = crate::postgres::test_database_url() else {
         return;
     };
@@ -3979,9 +3979,161 @@ async fn postgres_workspace_dir_bridge_tracks_min_reader_and_reconciles_once() {
     let admin = crate::postgres::test_admin_pool(&url, &schema)
         .await
         .unwrap();
-    // Expanded (pre-contract) Schema 70 database: version 69 and reader gate 69.
-    sqlx::query("UPDATE neha_schema SET version = 69, min_reader_version = 69")
+    let space = Id::new();
+    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
+    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    let (owner, computer, bot, chat) = (Id::new(), Id::new(), Id::new(), Id::new());
+    let (weixin, telegram, legacy) = (Id::new(), Id::new(), Id::new());
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "source-channel:seed".to_owned(),
+            vec![
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(owner),
+                    json!({"display_name": "Ada", "is_admin": true}),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({
+                        "computer": computer,
+                        "owner": owner,
+                        "kind": "managed",
+                        "workspace": "/tmp/workspace",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({
+                        "bot": bot,
+                        "owner": owner,
+                        "name": "Scout",
+                        "computer": computer,
+                        "chat": chat,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(owner),
+                    json!({"chat": chat, "owner": owner, "bot": bot}),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({
+                        "message": weixin,
+                        "chat": chat,
+                        "text": "from WeChat",
+                        "source_channel": "weixin",
+                    }),
+                )
+                .at_version(6),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({
+                        "message": telegram,
+                        "chat": chat,
+                        "text": "from Telegram",
+                        "source_channel": "telegram",
+                    }),
+                )
+                .at_version(6),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({
+                        "message": legacy,
+                        "chat": chat,
+                        "text": "typed in Neha",
+                    }),
+                ),
+            ],
+        ))
+        .await
+        .unwrap();
+    let channel_of = |messages: &[neha_record::state::MessageView], message: Id| {
+        messages
+            .iter()
+            .find(|view| view.id == message)
+            .and_then(|view| view.source_channel)
+    };
+    let messages = record
+        .reader()
+        .messages_after(chat, None, Seq::ZERO, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        channel_of(&messages, weixin),
+        Some(neha::record::MessageSourceChannel::Weixin)
+    );
+    assert_eq!(
+        channel_of(&messages, telegram),
+        Some(neha::record::MessageSourceChannel::Telegram)
+    );
+    assert_eq!(channel_of(&messages, legacy), None);
+
+    // A row whose attribution is absent reads as none.
+    {
+        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE messages SET source_channel = NULL WHERE message_id = $1")
+            .bind(weixin.to_string())
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
+    let messages = record
+        .reader()
+        .messages_after(chat, None, Seq::ZERO, None)
+        .await
+        .unwrap();
+    assert_eq!(channel_of(&messages, weixin), None);
+
+    // The write gate follows min_reader_version: a Schema-72 writer keeps the
+    // attribution out of the event until `--contract` advances the reader
+    // floor, so no N-1 Pod decodes a field it refuses.
+    assert!(
+        record.message_source_channel_writable().await.unwrap(),
+        "a contracted schema 72 database accepts the attribution"
+    );
+    sqlx::query("UPDATE neha_schema SET min_reader_version = 71")
         .execute(&admin)
+        .await
+        .unwrap();
+    assert!(
+        !record.message_source_channel_writable().await.unwrap(),
+        "the gate closes while the reader floor is 71"
+    );
+    sqlx::query("UPDATE neha_schema SET min_reader_version = 72")
+        .execute(&admin)
+        .await
+        .unwrap();
+    assert!(record.message_source_channel_writable().await.unwrap());
+
+    drop(projected);
+    let record = Arc::try_unwrap(record).ok().expect("single record handle");
+    record.close().await.unwrap();
+    admin.close().await;
+    pool.close().await;
+    crate::postgres::drop_test_schema(&url, &schema)
+        .await
+        .unwrap();
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn postgres_workspace_dir_table_is_authoritative_without_the_legacy_bridge() {
+    let Some(url) = crate::postgres::test_database_url() else {
+        return;
+    };
+    let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+    let admin = crate::postgres::test_admin_pool(&url, &schema)
         .await
         .unwrap();
     let space = Id::new();
@@ -4022,8 +4174,6 @@ async fn postgres_workspace_dir_bridge_tracks_min_reader_and_reconciles_once() {
         ))
         .await
         .unwrap();
-    let setup_seq = projected.last_seq().await.unwrap();
-    let setup_seq_text = setup_seq.as_i64().to_string();
     assert_eq!(
         pg_workspace_rows(&pool, space).await,
         vec![(
@@ -4032,31 +4182,19 @@ async fn postgres_workspace_dir_bridge_tracks_min_reader_and_reconciles_once() {
             Some(bot.to_string())
         )]
     );
-    assert_eq!(
-        pg_bridge_meta(&pool, space, "workspace_dir_table_seq").await,
-        Some(setup_seq_text.clone())
-    );
-    assert_eq!(
-        pg_bridge_meta(&pool, space, "used_bot_workspace_dirs_complete_seq").await,
-        Some(setup_seq_text)
-    );
-    assert_eq!(
-        pg_bridge_meta(&pool, space, "used_bot_workspace_dirs")
-            .await
-            .as_deref(),
-        Some("[\"über\"]")
-    );
-    let by_computer: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> =
-        serde_json::from_str(
-            &pg_bridge_meta(&pool, space, "used_bot_workspace_dirs_by_computer")
-                .await
-                .unwrap(),
-        )
-        .unwrap();
-    assert!(
-        by_computer[&computer.to_string()].contains("über"),
-        "the legacy per-Computer map mirrors the Unicode-lowercased table key"
-    );
+    for key in [
+        "workspace_dir_table_seq",
+        "used_bot_workspace_dirs",
+        "used_bot_workspace_dirs_by_computer",
+        "used_bot_workspace_dir_owners_by_computer",
+        "used_bot_workspace_dirs_complete_seq",
+    ] {
+        assert_eq!(
+            pg_bridge_meta(&pool, space, key).await,
+            None,
+            "an authoritative Space writes no retired legacy bridge marker: {key}"
+        );
+    }
 
     projected
         .append(AppendRequest::new(
@@ -4081,186 +4219,12 @@ async fn postgres_workspace_dir_bridge_tracks_min_reader_and_reconciles_once() {
             (target.to_string(), "über".to_owned(), Some(bot.to_string())),
         ]
     );
-    let owners: std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>> =
-        serde_json::from_str(
-            &pg_bridge_meta(&pool, space, "used_bot_workspace_dir_owners_by_computer")
-                .await
-                .unwrap(),
-        )
-        .unwrap();
-    for side in [computer, target] {
-        assert_eq!(
-            owners
-                .get(&side.to_string())
-                .and_then(|owners| owners.get("über")),
-            Some(&bot.to_string()),
-            "the legacy owner map tracks the moved Bot on {side}"
-        );
-    }
 
-    // Close the writer and simulate an N-1 Pod takeover: the table marker is
-    // stale and only the legacy meta maps carry the new reservation.
+    // Stale legacy meta left by an older release must never be replayed into
+    // the authoritative table, and later appends must not rewrite it.
     drop(projected);
     let record = Arc::try_unwrap(record).ok().expect("single record handle");
     record.close().await.unwrap();
-    pg_set_bridge_meta(&pool, space, "workspace_dir_table_seq", "0").await;
-    pg_set_bridge_meta(
-        &pool,
-        space,
-        "used_bot_workspace_dirs",
-        r#"["über","legacy"]"#,
-    )
-    .await;
-    pg_set_bridge_meta(
-        &pool,
-        space,
-        "used_bot_workspace_dirs_by_computer",
-        &json!({
-            computer.to_string(): ["über", "legacy"],
-            target.to_string(): ["über"],
-        })
-        .to_string(),
-    )
-    .await;
-    pg_set_bridge_meta(
-        &pool,
-        space,
-        "used_bot_workspace_dir_owners_by_computer",
-        &json!({
-            computer.to_string(): {"über": bot.to_string()},
-            target.to_string(): {"über": bot.to_string()},
-        })
-        .to_string(),
-    )
-    .await;
-    pg_set_bridge_meta(
-        &pool,
-        space,
-        "used_bot_workspace_dirs_complete_seq",
-        &setup_seq.as_i64().to_string(),
-    )
-    .await;
-    // Reopening while min_reader_version is 69 reconciles the lagging table
-    // from bots + legacy meta and aligns workspace_dir_table_seq.
-    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
-    let expected = vec![
-        (computer.to_string(), "legacy".to_owned(), None),
-        (
-            computer.to_string(),
-            "über".to_owned(),
-            Some(bot.to_string()),
-        ),
-        (target.to_string(), "legacy".to_owned(), None),
-        (target.to_string(), "über".to_owned(), Some(bot.to_string())),
-    ];
-    assert_eq!(
-        pg_workspace_rows(&pool, space).await,
-        expected,
-        "open while min_reader_version < 70 reconciles once from legacy meta + bots"
-    );
-    let projection_seq = pg_bridge_meta(&pool, space, "projection_seq").await;
-    assert_eq!(
-        pg_bridge_meta(&pool, space, "workspace_dir_table_seq").await,
-        projection_seq
-    );
-
-    // While `min_reader_version` is still 69, `catch_up_projections` replaying
-    // a Bot creation batch must also rewrite the legacy `used_bot_workspace_dirs*`
-    // maps before advancing `used_bot_workspace_dirs_complete_seq`, so a
-    // subsequent N-1 Pod takeover sees the caught-up reservation.
-    let before_catchup_seq = projected.last_seq().await.unwrap();
-    let catchup_bot = Id::new();
-    let catchup_chat = Id::new();
-    record
-        .append(AppendRequest::new(
-            Id::new(),
-            "bridge:raw-catchup".to_owned(),
-            vec![
-                EventDraft::new(
-                    EventKind::BotCreated,
-                    Author::User(owner),
-                    json!({"bot": catchup_bot, "owner": owner, "name": "CatchUp",
-                           "computer": computer, "chat": catchup_chat,
-                           "workspace_dir": "CatchUp"}),
-                ),
-                EventDraft::new(
-                    EventKind::ChatCreated,
-                    Author::User(owner),
-                    json!({"chat": catchup_chat, "owner": owner, "bot": catchup_bot}),
-                ),
-            ],
-        ))
-        .await
-        .unwrap();
-    // Restore the projection trust marker to `before_catchup_seq` so reopening
-    // enters `catch_up_projections` for the raw events above.
-    pg_set_bridge_meta(
-        &pool,
-        space,
-        "projection_seq",
-        &before_catchup_seq.as_i64().to_string(),
-    )
-    .await;
-    pg_set_bridge_meta(
-        &pool,
-        space,
-        "hot_state_manifest_version",
-        neha_record::projection::manifest::HOT_STATE_MANIFEST_VERSION,
-    )
-    .await;
-    pg_set_bridge_meta(
-        &pool,
-        space,
-        "max_authority_kind_version",
-        &crate::projection::MAX_AUTHORITY_KIND_VERSION.to_string(),
-    )
-    .await;
-    drop(projected);
-    let record = Arc::try_unwrap(record).ok().expect("single record handle");
-    record.close().await.unwrap();
-
-    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
-    let after_catchup_seq = projected.last_seq().await.unwrap();
-    assert!(after_catchup_seq > before_catchup_seq);
-    let mut expected = expected;
-    expected.push((
-        computer.to_string(),
-        "catchup".to_owned(),
-        Some(catchup_bot.to_string()),
-    ));
-    expected.sort();
-    assert_eq!(
-        pg_workspace_rows(&pool, space).await,
-        expected,
-        "catch-up writes the caught-up Bot reservation into the table"
-    );
-    let caught_up_flat: Vec<String> = serde_json::from_str(
-        &pg_bridge_meta(&pool, space, "used_bot_workspace_dirs")
-            .await
-            .unwrap(),
-    )
-    .unwrap();
-    assert!(
-        caught_up_flat.contains(&"catchup".to_owned()),
-        "catch-up while min_reader_version < 70 must rewrite legacy meta before advancing complete_seq: {caught_up_flat:?}"
-    );
-    assert_eq!(
-        pg_bridge_meta(&pool, space, "used_bot_workspace_dirs_complete_seq").await,
-        Some(after_catchup_seq.as_i64().to_string())
-    );
-
-    // Contract flips the global gate to 70. A later open with stale legacy
-    // meta and a lagging table marker must NOT reconcile, and appends must not
-    // write legacy metadata.
-    drop(projected);
-    let record = Arc::try_unwrap(record).ok().expect("single record handle");
-    record.close().await.unwrap();
-    sqlx::query("UPDATE neha_schema SET version = 70, min_reader_version = 70")
-        .execute(&admin)
-        .await
-        .unwrap();
     pg_set_bridge_meta(&pool, space, "workspace_dir_table_seq", "0").await;
     pg_set_bridge_meta(&pool, space, "used_bot_workspace_dirs", r#"["ghost"]"#).await;
     pg_set_bridge_meta(&pool, space, "used_bot_workspace_dirs_by_computer", "{}").await;
@@ -4275,14 +4239,29 @@ async fn postgres_workspace_dir_bridge_tracks_min_reader_and_reconciles_once() {
     let projected = ProjectedStore::open(record.clone()).await.unwrap();
     assert_eq!(
         pg_workspace_rows(&pool, space).await,
-        expected,
-        "open after contract must not replay stale legacy meta"
+        vec![
+            (
+                computer.to_string(),
+                "über".to_owned(),
+                Some(bot.to_string())
+            ),
+            (target.to_string(), "über".to_owned(), Some(bot.to_string())),
+        ],
+        "open must not replay stale legacy folder meta"
+    );
+    assert_eq!(
+        pg_bridge_meta(&pool, space, "used_bot_workspace_dirs")
+            .await
+            .as_deref(),
+        Some("[\"ghost\"]"),
+        "open never rewrites the retired legacy folder meta"
     );
     assert_eq!(
         pg_bridge_meta(&pool, space, "workspace_dir_table_seq").await,
         Some("0".to_owned()),
-        "open after contract does not touch the retired bridge marker"
+        "open never touches the retired bridge marker"
     );
+
     projected
         .append(AppendRequest::new(
             Id::new(),
@@ -4308,12 +4287,12 @@ async fn postgres_workspace_dir_bridge_tracks_min_reader_and_reconciles_once() {
             .await
             .as_deref(),
         Some("[\"ghost\"]"),
-        "post-contract appends write no legacy folder meta"
+        "appends write no retired legacy folder meta"
     );
     assert_eq!(
         pg_bridge_meta(&pool, space, "workspace_dir_table_seq").await,
         Some("0".to_owned()),
-        "post-contract appends do not advance the retired bridge marker"
+        "appends do not advance the retired bridge marker"
     );
 
     drop(projected);

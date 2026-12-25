@@ -1971,6 +1971,20 @@ pub async fn prepare_recovery_snapshot(
     mcp: &McpCatalog,
     pictures: &HashMap<String, Picture>,
 ) -> Result<RecoveryPlan, String> {
+    prepare_recovery_snapshot_with_memory_cutoff(store, state, run, mcp, pictures, None).await
+}
+
+/// Builds a recovery plan while optionally re-attaching window-delta memories
+/// (`entry.seq > memory_cutoff_seq`) onto the Chat-history prefix so a steered
+/// continuation keeps parity with its already-frozen system prompt.
+pub async fn prepare_recovery_snapshot_with_memory_cutoff(
+    store: &ProjectedStore,
+    state: neha_record::state::StateRef<'_>,
+    run: &neha_record::state::RunView,
+    mcp: &McpCatalog,
+    pictures: &HashMap<String, Picture>,
+    memory_cutoff_seq: Option<neha::seq::Seq>,
+) -> Result<RecoveryPlan, String> {
     let prerequisite_evidence =
         super::prompt::load_prerequisite_evidence(store, state, run.id).await;
     let run_approvals = store
@@ -1978,37 +1992,69 @@ pub async fn prepare_recovery_snapshot(
         .approvals_for_run(run.id)
         .await
         .map_err(|error| error.to_string())?;
-    let (snapshot, state) = super::prompt::load_history_snapshot(store, state, run.id)
-        .await
-        .map_err(|error| error.to_string())?;
-    let run = state
-        .runs
-        .get(&run.id)
-        .cloned()
-        .ok_or_else(|| "the Run is gone".to_owned())?;
-    let (history, history_cursors) = if run.subagent.is_some() {
-        (
-            super::prompt::subagent_history_from_snapshot(&snapshot, &run),
-            Vec::new(),
-        )
+    let bot_memories = if run.subagent.is_none() && memory_cutoff_seq.is_some() {
+        store
+            .reader()
+            .bot_memories(run.bot, true)
+            .await
+            .unwrap_or_default()
     } else {
-        (
-            super::prompt::history_messages_from_snapshot(
-                &snapshot,
-                &state,
-                Some(run.message),
-                &prerequisite_evidence,
-            ),
-            super::prompt::history_cursors_from_snapshot(&snapshot, Some(run.message)),
-        )
+        Vec::new()
     };
+    let (snapshot, run, mut history, history_cursors, has_summary) = {
+        let (snapshot, state_guard) = super::prompt::load_history_snapshot(store, state, run.id)
+            .await
+            .map_err(|error| error.to_string())?;
+        let run = state_guard
+            .runs
+            .get(&run.id)
+            .cloned()
+            .ok_or_else(|| "the Run is gone".to_owned())?;
+        let (history, history_cursors, has_summary) = if run.subagent.is_some() {
+            (
+                super::prompt::subagent_history_from_snapshot(&snapshot, &run),
+                Vec::new(),
+                false,
+            )
+        } else {
+            let has_summary = super::prompt::history_memory_window(&snapshot, Some(run.message))
+                .is_some_and(|window| window.has_summary);
+            (
+                super::prompt::history_messages_from_snapshot(
+                    &snapshot,
+                    &state_guard,
+                    Some(run.message),
+                    &prerequisite_evidence,
+                ),
+                super::prompt::history_cursors_from_snapshot(&snapshot, Some(run.message)),
+                has_summary,
+            )
+        };
+        (snapshot, run, history, history_cursors, has_summary)
+    };
+    if run.subagent.is_none()
+        && let Some(cutoff) = memory_cutoff_seq
+    {
+        super::prompt::attach_window_memories(
+            state,
+            run.bot,
+            run.chat,
+            run.acting,
+            &bot_memories,
+            &history_cursors,
+            &mut history,
+            has_summary,
+            cutoff,
+        );
+    }
+    let state_guard = state.read().map_err(|_| "state lock poisoned".to_owned())?;
     let input = RecoveryInput {
         history,
         history_cursors,
         snapshot,
         mcp,
     };
-    prepare_recovery_with(&state, &run, &run_approvals, input, pictures)
+    prepare_recovery_with(&state_guard, &run, &run_approvals, input, pictures)
 }
 
 #[cfg(test)]

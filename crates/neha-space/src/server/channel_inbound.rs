@@ -236,6 +236,12 @@ pub async fn handle(server: &Arc<SpaceServer>, inbound: ChannelInbound) -> Resul
         created_at: now,
         last_seen: now,
         credential_source: None,
+        // The connection kind is the one authority for a Message's origin
+        // attribution; nothing on the Wire may name it.
+        channel_kind: Some(match connection.kind {
+            ChannelKind::Weixin => neha::record::MessageSourceChannel::Weixin,
+            ChannelKind::Telegram => neha::record::MessageSourceChannel::Telegram,
+        }),
     };
     tracing::debug!(
         target: "neha::channel",

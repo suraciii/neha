@@ -784,7 +784,7 @@ impl Hosting {
             // The whole cold-Owner wait, including the first attempt and every
             // wake/provision call under it, is one bounded deadline below the
             // Gateway's response timeout.
-            let deadline = tokio::time::Instant::now() + self.member_provision_wait;
+            let deadline = tokio::time::Instant::now() + self.member_provision_wait();
             let provision = match tokio::time::timeout_at(
                 deadline,
                 self.deliver_member_provision_once(space_id, account_id, display_name, invitation),

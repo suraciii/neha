@@ -53,7 +53,10 @@ mod resolve;
 pub(super) use self::connect::{provider_add, provider_connect};
 #[allow(unused_imports)]
 pub(super) use self::models::ProviderModelsChange;
-pub(super) use self::models::{edit_provider_models, model_reset, model_set, model_set_enabled};
+pub(super) use self::models::{
+    adapt_provider_models_for_protocol, edit_provider_models, model_reset, model_set,
+    model_set_enabled,
+};
 pub(super) use self::preview::{catalog_search, catalog_show, provider_preview, provider_test};
 pub(super) use self::refresh::provider_refresh;
 

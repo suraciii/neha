@@ -2,7 +2,7 @@
 // permissions, the one Advanced fold, and the confirmations that stop, reset,
 // or remove it. The section owns which Computer is open and the page
 // navigation; this view owns the page's drafts, menu, and focus handbacks.
-import { createSignal, For, Show } from "solid-js";
+import { createSignal, For, onCleanup, Show } from "solid-js";
 import { type Computer, computerOffersScreen } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import {
@@ -93,6 +93,10 @@ export default function ComputerDetailView(props: {
   const [openDevice, setOpenDevice] = createSignal<string | null>(null);
   let renameInputElement: HTMLInputElement | undefined;
   let renameFormElement: HTMLFieldSetElement | undefined;
+  let alive = true;
+  onCleanup(() => {
+    alive = false;
+  });
 
   const detailState: ComputersDetailState = {
     workspace: {
@@ -254,7 +258,7 @@ export default function ComputerDetailView(props: {
       target.kind === "ssh"
         ? await sectionProps.onUpdateSsh({ computer: target.id, sharing })
         : await sectionProps.onShare(target.id, sharing);
-    if (saved) {
+    if (saved && alive && computer().id === target.id) {
       sectionProps.onNote(
         sharing === "shared"
           ? "settings.computers.share.done"
@@ -285,6 +289,7 @@ export default function ComputerDetailView(props: {
   async function reset(target: string) {
     if (sectionProps.busy) return;
     if (await sectionProps.onReset(target)) {
+      if (!alive || computer().id !== target) return;
       setArmedReset(null);
       sectionProps.onNote("settings.computers.reset.done");
     }
@@ -312,7 +317,9 @@ export default function ComputerDetailView(props: {
 
   async function stopDesktop(target: string) {
     if (sectionProps.busy) return;
-    if (await sectionProps.onStop(target)) setArmedDesktopStop(null);
+    if (await sectionProps.onStop(target)) {
+      if (alive && computer().id === target) setArmedDesktopStop(null);
+    }
   }
 
   function toggleDevice(target: string) {
@@ -850,6 +857,7 @@ export default function ComputerDetailView(props: {
         }
         onGetMcpConfig={sectionProps.onGetMcpConfig}
         onSetMcpConfig={sectionProps.onSetMcpConfig}
+        onTestMcp={sectionProps.onTestMcp}
       />
 
       {renderConfirmations(computer)}

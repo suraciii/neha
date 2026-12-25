@@ -103,6 +103,8 @@ const core = {
   "auth.spaceInvite.openDesktop": "Open in Neha Desktop",
   "auth.spaceInvite.desktopHint":
     "Needs the Neha desktop app. You can also continue in the browser.",
+  "auth.spaceInvite.desktopOpened":
+    "Handed off to Neha Desktop. If the app did not open, choose Join in browser below.",
   "auth.spaceInvite.joinWithName": "Join Space with this name",
   "auth.spaceInvite.landing": "Collaboration target",
   "auth.spaceInvite.landing.board": "Board “{title}”",
@@ -343,13 +345,15 @@ const core = {
   "clientApps.close": "Close",
   "clientApps.connect.openSettings": "Open Connect phone settings",
   "clientApps.connect.afterInstall":
-    "After installing, pair this space in Settings, then Account, then Connect a phone.",
+    "After installing, pair this Space in Settings, then Account, then Connect a phone.",
   "clientApps.connect.directAfterInstall":
     "After installing, pair in Settings, then Account, then Connect a phone, and scan the direct code on the same network.",
   "clientApps.connect.switchSpaces":
     "After installing, scan this deployment address to add every Space at once.",
   "clientApps.desktop.connectHint":
     "It signs in through your browser and keeps the Space in the menu bar.",
+  "clientApps.windows.connectHint":
+    "It signs in through your browser and keeps the Space in the system tray.",
   "clientApps.desktop.localLoopback":
     "This Space runs on this computer only. The desktop app can run a Local Space itself; to reach this one from another device, turn on remote access or LAN direct access first.",
   "clientApps.desktop.openInstalled": "Open in the desktop app",

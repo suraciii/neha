@@ -290,6 +290,15 @@ pub enum QuotaRefusal {
     SpaceCreditSuspended,
     /// The Operator globally paused Deployment hosted Models.
     DeploymentPaused,
+    /// An optional background assist call yielded because the finite budget
+    /// that pays for it is nearly spent.
+    ///
+    /// This is an internal signal, not a User-facing refusal: an assist helper
+    /// asked for its call to be skipped once less than a fifth of the budget
+    /// remained, so it falls back to its deterministic output without billing
+    /// anything. No code shows its message to a User, and no User-visible Model
+    /// call asks for the skip at all; those keep the refusal variants above.
+    LowBudgetSkipped,
     /// The Space or Control Plane store could not be read to verify quotas (fail-closed).
     StoreUnavailable,
 }
@@ -335,6 +344,12 @@ impl QuotaRefusal {
             Self::DeploymentPaused => {
                 "Deployment hosted Models are paused by the Operator; switch to a Space or Personal Model or try again later".to_owned()
             }
+            // Internal only: the assist caller degrades silently and discards
+            // this text, so it stays a terse explanation rather than the
+            // actionable sentence every User-facing refusal carries.
+            Self::LowBudgetSkipped => {
+                "the optional assist call was skipped because the remaining budget is low".to_owned()
+            }
             Self::StoreUnavailable => {
                 "cannot verify Space spending quota right now; please try again".to_owned()
             }
@@ -343,6 +358,9 @@ impl QuotaRefusal {
 
     /// Drops the Member's exact monthly amounts so the refusal may be shown in
     /// a Group conversation every Member can read.
+    ///
+    /// [`QuotaRefusal::LowBudgetSkipped`] carries no Member amounts and falls
+    /// into the catch-all below unchanged.
     #[must_use]
     pub fn privacy_safe(self) -> Self {
         match self {

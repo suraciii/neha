@@ -209,7 +209,7 @@ export default function ScreenDock(props: {
         icon="minus"
         label={t("screen.zoomOut")}
         class="screen__tool"
-        size="lg"
+        size="md"
         disabled={props.atFit}
         onClick={props.onZoomOut}
       />
@@ -222,7 +222,7 @@ export default function ScreenDock(props: {
         icon="plus"
         label={t("screen.zoomIn")}
         class="screen__tool"
-        size="lg"
+        size="md"
         disabled={props.atCeiling}
         onClick={props.onZoomIn}
       />
@@ -259,7 +259,7 @@ export default function ScreenDock(props: {
         icon="clipboard"
         label={t("screen.paste")}
         class="screen__tool screen__paste"
-        size="lg"
+        size="md"
         variant="soft"
         onClick={() => props.onPaste()}
       />
@@ -272,7 +272,7 @@ export default function ScreenDock(props: {
         icon="key"
         label={t("screen.vault")}
         class="screen__tool screen__vault-btn"
-        size="lg"
+        size="md"
         variant="soft"
         data-vault-trigger
         ariaHasPopup="dialog"
@@ -288,7 +288,7 @@ export default function ScreenDock(props: {
         icon="keyboard"
         label={t("screen.keyboard")}
         class="screen__tool screen__keyboard"
-        size="lg"
+        size="md"
         variant="soft"
         onClick={props.onKeyboard}
       />
@@ -348,7 +348,7 @@ export default function ScreenDock(props: {
         icon={props.expanded ? "collapse" : "expand"}
         label={props.expanded ? t("screen.collapse") : t("screen.expand")}
         class="screen__tool"
-        size="lg"
+        size="md"
         onClick={props.onExpand}
       />
     );
@@ -376,7 +376,7 @@ export default function ScreenDock(props: {
                       icon="keyboard"
                       label={t("screen.keys.show")}
                       class="screen__tool screen__keys-btn"
-                      size="lg"
+                      size="md"
                       variant="soft"
                       data-keys-trigger
                       ariaHasPopup="dialog"

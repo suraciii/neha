@@ -322,6 +322,84 @@ pub(super) async fn bot_mcp(
 const EMPTY_MCP_ADDRESS: &str =
     "an MCP server's address is required: an https address, or http on the Space's own loopback";
 
+/// Probes one remote Streamable HTTP MCP server URL without recording it.
+///
+/// Any signed-in member may probe a URL when custom MCP URLs are enabled (or
+/// when the URL is verified against the enabled public directory), so personal
+/// MCP setup sees the server's name, tools, and sign-in need before adding it.
+pub(super) async fn mcp_preview_url(
+    context: &CommandContext<'_>,
+    account: &Account,
+    request: neha::plugin::McpUrlPreviewRequest,
+) -> Result<Outcome, ApiError> {
+    let deployment = context.deployment_plugins().await?;
+    super::plugins::check_url_policy(&deployment.plugins, request.from_public_directory)?;
+    let url = request.url.trim().to_owned();
+    let requested_name = match request
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+    {
+        Some(raw) => {
+            if !neha::record::McpServerAdded::valid_name(raw) {
+                return Err(ApiError::invalid_argument(format!(
+                    "an MCP server name is 1 to {} letters, digits, or hyphens",
+                    neha::record::MAX_MCP_NAME_BYTES
+                )));
+            }
+            Some(raw.to_owned())
+        }
+        None => None,
+    };
+    if !neha::record::McpServerAdded::valid_url(&url) {
+        return Err(ApiError::invalid_argument(
+            "an MCP server URL uses https:// (or http:// on loopback) with no query or fragment",
+        ));
+    }
+    if !deployment.plugins.allow_custom_mcp_urls {
+        super::plugins::verify_directory_provenance(
+            context,
+            &deployment.plugins,
+            &url,
+            &request.headers,
+            request.directory_query.as_deref(),
+            requested_name.as_deref(),
+        )
+        .await?;
+    }
+    let _ = account;
+    let details = crate::discovery::read_remote_mcp_details(&url, &context.config.policy.security)
+        .await
+        .map_err(super::plugins::discovery_error)?;
+    let name = requested_name.unwrap_or(details.name);
+    let tool_count = details.tools.len();
+    let tools = super::plugins::preview_url_tools(&details.tools);
+    let view = neha::plugin::McpUrlPreviewView {
+        url,
+        name,
+        title: details.title,
+        description: details.description,
+        version: details.version,
+        homepage: details.website_url,
+        auth_required: details.auth_required,
+        tools,
+        tool_count,
+        resource_name: details.resource_name.as_deref().and_then(|text| {
+            super::plugins::clean_preview_text(text, super::plugins::MAX_PREVIEW_TEXT_CHARS)
+        }),
+        resource_documentation: details.resource_documentation,
+    };
+    let result = serde_json::to_value(&view)
+        .map_err(|_| ApiError::internal("the MCP URL preview is not serializable"))?;
+    Ok(Outcome {
+        committed: None,
+        result,
+        queued: Vec::new(),
+        events: Vec::new(),
+    })
+}
+
 /// Connects an MCP server for the Space or one User.
 pub(super) async fn mcp_add(
     context: &CommandContext<'_>,

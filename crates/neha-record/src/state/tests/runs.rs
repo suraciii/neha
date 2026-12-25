@@ -5426,6 +5426,18 @@ fn legacy_failure_sentences_name_their_class_and_other_text_names_none() {
             "quota_exceeded",
         ));
     }
+    // `LowBudgetSkipped` is the one quota refusal that never becomes a Run
+    // sentence: an optional assist call turns it into silence, so no User reads
+    // it and it names no failure class. This keeps the internal signal out of
+    // the User-visible vocabulary when a variant is added.
+    assert_eq!(
+        legacy_error_code(&format!(
+            "I could not answer: {}",
+            QuotaRefusal::LowBudgetSkipped.message()
+        )),
+        None,
+        "the internal low-budget skip must never read as a User-visible failure"
+    );
     let classes: Vec<&str> = [
         RunFailureCode::Truncated,
         RunFailureCode::Filtered,

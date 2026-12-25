@@ -4,6 +4,15 @@
     border-radius: var(--r-xl);
     background: var(--card-surface);
     box-shadow: var(--elev-card);
+    --line: var(--card-line);
+    --line-soft: var(--card-line);
+    --line-strong: var(--control-line);
+    --sunken: var(--card-surface-subtle);
+    --raised: var(--card-surface-subtle);
+    --accent-soft: var(--card-pill-active);
+    --attention-soft: var(--card-pill-active);
+    --accent-line: var(--card-line);
+    --attention-line: var(--card-line);
   }
 
   @media (forced-colors: active) {
@@ -57,6 +66,12 @@
     text-align: start;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  button.task-card__title {
+    display: block;
+    min-height: var(--h-ctl-sm);
+    line-height: var(--h-ctl-sm);
   }
 
   button.task-card__title:hover {

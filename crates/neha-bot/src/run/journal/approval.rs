@@ -1047,8 +1047,8 @@ fn plan_approval_bound_with_taint(
             // An ambiguous form still offers the range its first word names:
             // the User answering "Always allow" widens exactly that prefix,
             // and the Ask rule it cannot cover stays for other forms. An
-            // unattended Run's answer never lasts.
-            let lasting = owner_trusted
+            // unattended Run's answer or a forced secret blind-fill never lasts.
+            let lasting = (!forced_secret_fill && owner_trusted)
                 .then(|| lasting_scope_at(judged, judged_cwd, style))
                 .flatten();
             let lasting_scope_display = lasting.as_ref().map(display_scope);

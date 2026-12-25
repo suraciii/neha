@@ -2354,7 +2354,7 @@ describe("a standalone Board", () => {
     const sageSwitch = () =>
       [...dialog().querySelectorAll<HTMLElement>(".board-settings__choice")]
         .find((row) => row.textContent?.includes("Sage"))
-        ?.querySelector<HTMLInputElement>('input[role="switch"]');
+        ?.querySelector<HTMLInputElement>('input[type="checkbox"]');
     await waitFor(() => expect(sageSwitch()?.checked).toBe(true));
     // Turning its claiming off in Advanced saves it without a claim.
     await waitFor(() => expect(sageSwitch()?.disabled).toBe(false));
@@ -2409,7 +2409,7 @@ describe("a standalone Board", () => {
     const sageSwitch = () =>
       [...dialog().querySelectorAll<HTMLElement>(".board-settings__choice")]
         .find((row) => row.textContent?.includes("Sage"))
-        ?.querySelector<HTMLInputElement>('input[role="switch"]');
+        ?.querySelector<HTMLInputElement>('input[type="checkbox"]');
     await waitFor(() => expect(sageSwitch()).toBeTruthy());
     await waitFor(() =>
       expect(within(dialog()).getByRole("button", { name: t("boards.save") })).toBeTruthy(),
@@ -4130,7 +4130,8 @@ describe("a standalone Board", () => {
     expect(document.querySelector(".task-dialog__error-state")).toBeNull();
 
     // The Board list answers again without this Board (revoked or deleted):
-    // the old snapshot must not revive it.
+    // the old snapshot must not revive it, not even for the frame while the
+    // Space's own answer is still on its way.
     space.refuse.board_list = undefined;
     space.boards = [];
     record("neha.board.grant_revoked", {

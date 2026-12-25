@@ -1045,8 +1045,9 @@ fn current_owner_vault_value(
 /// serves a view. A public field resolves from the entry's `values` projection
 /// without opening its sealed bytes; a secret field is unsealed in memory,
 /// retrying a bounded number of generations when a replacement lands during
-/// the read. Every failure is value-free: it names the entry or field, never
-/// a value or ciphertext.
+/// the read. Payment cards also accept the formatted `"expiry"` field (`MM/YY`)
+/// computed from `exp_month` and `exp_year`. Every failure is value-free: it
+/// names the entry or field, never a value or ciphertext.
 pub async fn resolve_owner_vault_field<S: VaultValueSource + ?Sized>(
     store: &S,
     state: StateRef<'_>,
@@ -1069,6 +1070,29 @@ pub async fn resolve_owner_vault_field<S: VaultValueSource + ?Sized>(
                 "no Vault entry named \"{entry_name}\" is available to you"
             ));
         };
+        if view.template == Some(VaultTemplate::Card) && field == "expiry" {
+            let month = view
+                .values
+                .as_ref()
+                .and_then(|values| values.get("exp_month"))
+                .and_then(Value::as_i64);
+            let year = view
+                .values
+                .as_ref()
+                .and_then(|values| values.get("exp_year"))
+                .and_then(Value::as_i64);
+            let (Some(month), Some(year)) = (month, year) else {
+                return Err(format!(
+                    "the Vault entry \"{entry_name}\" has no value for field \"expiry\""
+                ));
+            };
+            let formatted = format!("{month:02}/{:02}", year.rem_euclid(100));
+            return Ok(ResolvedVaultField {
+                entry: view.entry,
+                field: "expiry".to_owned(),
+                value: SecretString::from(formatted),
+            });
+        }
         let schema = view.entry_schema();
         let field = fillable_field(entry_name, schema.as_ref(), field)?;
         (view.clone(), field)
@@ -1419,7 +1443,10 @@ pub async fn secret_environment<S: VaultValueSource + ?Sized>(
     bot: Id,
     run: Option<Id>,
 ) -> Result<(Vec<SecretEnv>, Vec<UnreadableSecret>), String> {
-    let entries = vault_secret_entries(state, owner, bot, run)?;
+    let entries: Vec<_> = vault_secret_entries(state, owner, bot, run)?
+        .into_iter()
+        .filter(|(_, view)| view.allows_shell_delivery())
+        .collect();
     let ids: Vec<Id> = entries.iter().map(|(selected, _)| selected.entry).collect();
     let mut values = store
         .vault_values_for(&ids)
@@ -1522,6 +1549,138 @@ pub async fn secret_environment<S: VaultValueSource + ?Sized>(
     Ok((environment, unreadable))
 }
 
+/// Resolves both shell/script delivery and full output-redaction values in one
+/// batch store query.
+///
+/// Entries excluded from shell delivery (such as payment cards) never enter
+/// `environment`, `secret_files`, or shell-delivery `entries`, while their
+/// secret fields still enter `values` (and `unreadable` when corrupt) so every
+/// shell, web, MCP, subagent, and reasoning output redacts them.
+#[allow(clippy::too_many_arguments)]
+pub async fn secret_action_selection<S: VaultValueSource + ?Sized>(
+    store: &S,
+    state: StateRef<'_>,
+    sealer: &dyn VaultSealer,
+    owner: Id,
+    bot: Id,
+    run: Option<Id>,
+) -> Result<VaultSelection, String> {
+    let entries = vault_secret_entries(state, owner, bot, run)?;
+    let ids: Vec<Id> = entries.iter().map(|(selected, _)| selected.entry).collect();
+    let mut values = store
+        .vault_values_for(&ids)
+        .await
+        .map_err(|error| format!("cannot read the Vault entries: {error}"))?;
+    let mut selection = VaultSelection::default();
+    for (selected, view) in entries {
+        let name = view.name.clone();
+        let schema = view.entry_schema();
+        let shell_deliverable = view.allows_shell_delivery();
+        let variables = if shell_deliverable {
+            match entry_variables(&name, schema.as_ref()) {
+                Ok(variables) => Some(variables),
+                Err(_) => {
+                    tracing::warn!(
+                        target: "neha::vault",
+                        event = "vault.fail",
+                        entry = %selected.entry,
+                        name = %name,
+                        "cannot derive a Vault entry's delivery variables; leaving it out of the delivery"
+                    );
+                    continue;
+                }
+            }
+        } else {
+            None
+        };
+        match read_selected_vault_value(
+            store,
+            state,
+            sealer,
+            owner,
+            bot,
+            run,
+            selected,
+            &mut values,
+        )
+        .await?
+        {
+            VaultRead::Value(plaintext) => {
+                if let Some(variables) = variables {
+                    let Some(fields) = decode_secret_values_clearing(schema.as_ref(), &plaintext)
+                    else {
+                        tracing::warn!(
+                            target: "neha::vault",
+                            event = "vault.fail",
+                            entry = %selected.entry,
+                            name = %name,
+                            "cannot decode a Vault entry's sealed values; leaving it out of the delivery"
+                        );
+                        selection.unreadable.push(UnreadableSecret {
+                            entry: selected.entry,
+                            name,
+                            sealed: selected.sealed,
+                        });
+                        continue;
+                    };
+                    for variable in variables {
+                        let Some(value) = fields.get(&variable.field) else {
+                            continue;
+                        };
+                        if value.as_str().is_empty() {
+                            continue;
+                        }
+                        selection.values.push(value.clone());
+                        if variable.file {
+                            selection
+                                .secret_files
+                                .push((variable.variable, value.clone()));
+                        } else {
+                            selection
+                                .environment
+                                .push((variable.variable, value.clone()));
+                        }
+                    }
+                    selection.entries.push(selected.entry);
+                } else {
+                    let Some(fields) = scrub_field_values(schema.as_ref(), &plaintext) else {
+                        tracing::warn!(
+                            target: "neha::vault",
+                            event = "vault.fail",
+                            entry = %selected.entry,
+                            name = %name,
+                            "cannot decode a Vault entry's sealed values; leaving it out of the scrubber"
+                        );
+                        selection.unreadable.push(UnreadableSecret {
+                            entry: selected.entry,
+                            name,
+                            sealed: selected.sealed,
+                        });
+                        continue;
+                    };
+                    selection.values.extend(fields);
+                }
+            }
+            VaultRead::Unreadable(sealed) => {
+                tracing::warn!(
+                    target: "neha::vault",
+                    event = "vault.fail",
+                    entry = %selected.entry,
+                    name = %name,
+                    "cannot read a Vault entry; leaving it out of the selection"
+                );
+                selection.unreadable.push(UnreadableSecret {
+                    entry: selected.entry,
+                    name,
+                    sealed,
+                });
+            }
+            VaultRead::Unavailable => {}
+        }
+    }
+    Ok(selection)
+}
+
 /// Resolves only the Vault values and audit entries a scrubber needs, without
 /// building or holding shell environment and secret-file deliveries.
 ///
@@ -1549,16 +1708,6 @@ pub async fn secret_scrubber_selection<S: VaultValueSource + ?Sized>(
     for (selected, view) in entries {
         let name = view.name.clone();
         let schema = view.entry_schema();
-        let Ok(variables) = entry_variables(&name, schema.as_ref()) else {
-            tracing::warn!(
-                target: "neha::vault",
-                event = "vault.fail",
-                entry = %selected.entry,
-                name = %name,
-                "cannot derive a Vault entry's delivery variables; leaving it out of the scrubber"
-            );
-            continue;
-        };
         match read_selected_vault_value(
             store,
             state,
@@ -1572,8 +1721,7 @@ pub async fn secret_scrubber_selection<S: VaultValueSource + ?Sized>(
         .await?
         {
             VaultRead::Value(plaintext) => {
-                let Some(fields) = decode_secret_values_clearing(schema.as_ref(), &plaintext)
-                else {
+                let Some(fields) = scrub_field_values(schema.as_ref(), &plaintext) else {
                     tracing::warn!(
                         target: "neha::vault",
                         event = "vault.fail",
@@ -1588,15 +1736,7 @@ pub async fn secret_scrubber_selection<S: VaultValueSource + ?Sized>(
                     });
                     continue;
                 };
-                for variable in variables {
-                    let Some(value) = fields.get(&variable.field) else {
-                        continue;
-                    };
-                    if value.as_str().is_empty() {
-                        continue;
-                    }
-                    selection.values.push(value.clone());
-                }
+                selection.values.extend(fields);
                 selection.entries.push(selected.entry);
             }
             VaultRead::Unreadable(sealed) => {
@@ -2150,5 +2290,93 @@ mod tests {
         };
         let values: &[SecretString] = &selection.values;
         assert_eq!(values[0].as_str(), "selection-secret");
+    }
+
+    #[tokio::test]
+    async fn payment_cards_never_enter_shell_env_but_are_scrubbed_and_fill_expiry() {
+        let mut fixture = VaultFixture::new();
+        let owner = fixture.owner;
+        let bot = Id::new();
+        let _card = fixture.record_entry(
+            "travel-card",
+            Some(VaultTemplate::Card),
+            None,
+            Some(json!({
+                "exp_month": 8,
+                "exp_year": 2028,
+                "brand": "Visa",
+                "last4": "4242",
+            })),
+            &sealed_json(&[("card_number", "4242424242424242"), ("cvv", "987")]),
+        );
+
+        let (env, unreadable) = secret_environment(
+            &fixture.store,
+            &fixture.state,
+            &PlaintextSealer,
+            owner,
+            bot,
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(env.is_empty(), "payment cards must never enter shell env");
+        assert!(unreadable.is_empty());
+
+        let scrubbed = secret_scrubber_selection(
+            &fixture.store,
+            &fixture.state,
+            &PlaintextSealer,
+            owner,
+            bot,
+            None,
+        )
+        .await
+        .unwrap();
+        let scrub_values: Vec<&str> = scrubbed.values.iter().map(SecretString::as_str).collect();
+        assert!(scrub_values.contains(&"4242424242424242"));
+        assert!(scrub_values.contains(&"987"));
+
+        // Combined action selection excludes payment cards from shell env/files/audit
+        // while keeping card secrets in `values` so shell, web, MCP, and reasoning scrub them.
+        let action = secret_action_selection(
+            &fixture.store,
+            &fixture.state,
+            &PlaintextSealer,
+            owner,
+            bot,
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(action.environment.is_empty());
+        assert!(action.secret_files.is_empty());
+        assert!(action.entries.is_empty());
+        let action_scrub: Vec<&str> = action.values.iter().map(SecretString::as_str).collect();
+        assert!(action_scrub.contains(&"4242424242424242"));
+        assert!(action_scrub.contains(&"987"));
+
+        let expiry = resolve_owner_vault_field(
+            &fixture.store,
+            &fixture.state,
+            &PlaintextSealer,
+            owner,
+            "travel-card",
+            "expiry",
+        )
+        .await
+        .unwrap();
+        assert_eq!(expiry.value.as_str(), "08/28");
+        let pan = resolve_owner_vault_field(
+            &fixture.store,
+            &fixture.state,
+            &PlaintextSealer,
+            owner,
+            "travel-card",
+            "card_number",
+        )
+        .await
+        .unwrap();
+        assert_eq!(pan.value.as_str(), "4242424242424242");
     }
 }

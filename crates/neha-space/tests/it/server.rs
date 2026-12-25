@@ -1377,6 +1377,7 @@ fn test_session() -> neha_space::identity::Session {
         created_at: 0,
         last_seen: 0,
         credential_source: None,
+        channel_kind: None,
     }
 }
 
@@ -4040,21 +4041,6 @@ async fn answer_next_action_with_access(
     reply_action(device, id, ActionStatus::Succeeded, output).await;
 
     (action, working_dir, access)
-}
-
-/// Returns whether no approval appears for a Chat while a run works.
-///
-/// Each poll finishes its command, so a poll never cancels a frame the
-/// next command would read as its answer.
-async fn waits_without_approval(socket: &mut Socket, chat: Id) -> bool {
-    for _ in 0..50 {
-        if !approvals_in(socket, Some(chat)).await.is_empty() {
-            return false;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
-
-    true
 }
 
 /// Returns the `action.started` events of one run.

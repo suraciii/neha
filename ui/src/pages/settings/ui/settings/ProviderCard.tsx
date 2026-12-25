@@ -13,6 +13,8 @@ import { vendorDisplayName } from "@/shared/lib/domain";
 import { messageFor, providerWriteError } from "@/shared/lib/errors";
 import {
   modelEnabled,
+  modelLabel,
+  modelsWithIncompatibleCustomThinking,
   providerDisplayName,
   providerEnabled,
   providerHost,
@@ -118,6 +120,28 @@ export default function ProviderCard(props: {
   const [testing, setTesting] = createSignal(false);
   const [testResult, setTestResult] = createSignal<ProviderTestResult | null>(null);
   const [saving, setSaving] = createSignal(false);
+  const adaptedCustomModels = createMemo(() =>
+    !editing() || editProtocol() === props.provider.protocol
+      ? []
+      : modelsWithIncompatibleCustomThinking(props.models, editProtocol()),
+  );
+  const protocolResetHint = () => {
+    const affected = adaptedCustomModels();
+    if (affected.length === 0) return "";
+    const protocol = protocolLabel(editProtocol());
+    const separator = locale().startsWith("zh") ? "、" : ", ";
+    if (affected.length <= 2) {
+      return t("settings.providers.edit.protocolThinkingReset", {
+        protocol,
+        models: affected.map(modelLabel).join(separator),
+      });
+    }
+    return t("settings.providers.edit.protocolThinkingResetMany", {
+      protocol,
+      models: affected.slice(0, 2).map(modelLabel).join(separator),
+      count: affected.length,
+    });
+  };
   const [query, setQuery] = createSignal("");
   const [onlyEnabled, setOnlyEnabled] = createSignal(false);
   // A row disabled while the Enabled filter is on stays put with its own undo,
@@ -522,6 +546,11 @@ export default function ProviderCard(props: {
                     </Select>
                   </Field>
                 </div>
+                <Show when={protocolResetHint()}>
+                  <p class="field__hint" role="status">
+                    {protocolResetHint()}
+                  </p>
+                </Show>
                 <Field label={t("settings.providers.metadataVendor")}>
                   <VendorPicker
                     name="provider_metadata_vendor"

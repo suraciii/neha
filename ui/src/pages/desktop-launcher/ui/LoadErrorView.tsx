@@ -1,6 +1,7 @@
 import { createSignal, onSettled, Show } from "solid-js";
 import { launcherBridge } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
+import { watchSystemTheme } from "@/shared/lib/interaction";
 import Banner from "@/shared/ui/Banner";
 import Brand from "@/shared/ui/Brand";
 import Button from "@/shared/ui/Button";
@@ -26,7 +27,9 @@ export default function LoadErrorView() {
   let retryButton: HTMLButtonElement | undefined;
 
   onSettled(() => {
+    const stopTheme = watchSystemTheme();
     queueMicrotask(() => retryButton?.focus());
+    return () => stopTheme();
   });
 
   async function run(action: "retry" | "launcher") {

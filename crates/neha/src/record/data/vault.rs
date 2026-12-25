@@ -78,7 +78,7 @@ impl VaultRequested {
         vault::check_kind_usable(self.kind)?;
         vault::check_name(&self.name)?;
         vault::check_label(&self.label)?;
-        vault::check_hint(&self.purpose)?;
+        vault::check_purpose(&self.purpose)?;
         if self.step == 0 {
             return Err(EventDataError::Data(
                 "a Vault request starts at step 1 or later".to_owned(),

@@ -2,6 +2,8 @@ import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { setLocale, t } from "@/shared/i18n";
+import { setTheme, THEME_MEDIA_QUERY } from "@/shared/lib/interaction";
+import { stubDesktopBridge, stubMatchMedia } from "@/test/browserEnv";
 import LoadErrorView, { loadErrorRequested } from "./LoadErrorView";
 
 function installBridge(
@@ -12,20 +14,20 @@ function installBridge(
 ) {
   const errorRetry = vi.fn(overrides.errorRetry ?? (async () => ({ ok: true })));
   const errorOpenLauncher = vi.fn(overrides.errorOpenLauncher ?? (async () => ({ ok: true })));
-  (window as Window).nehaDesktop = {
+  stubDesktopBridge({
     chooseLocal: vi.fn(async () => ({ ok: true })),
     connectRemote: vi.fn(async () => ({ ok: true })),
     errorRetry,
     errorOpenLauncher,
     platform: "linux",
-  };
+  });
   return { errorRetry, errorOpenLauncher };
 }
 
 afterEach(() => {
   cleanup();
-  delete (window as { nehaDesktop?: unknown }).nehaDesktop;
   flush(() => setLocale("en-US"));
+  flush(() => setTheme("system"));
 });
 
 describe("LoadErrorView", () => {
@@ -89,5 +91,21 @@ describe("LoadErrorView", () => {
     expect(view.getByRole("heading", { level: 1 }).textContent).toBe("无法打开此页面");
     expect(view.getByRole("button", { name: "重试" })).toBeTruthy();
     expect(view.getByRole("button", { name: "切换 Space" })).toBeTruthy();
+  });
+
+  it("follows live OS theme changes while mounted and cleans up on unmount", () => {
+    const device = stubMatchMedia({ theme: "light" });
+    try {
+      installBridge();
+      flush(() => setTheme("system"));
+      const view = render(() => <LoadErrorView />);
+      expect(document.documentElement.dataset.theme).toBe("light");
+      flush(() => device.setTheme("dark"));
+      expect(document.documentElement.dataset.theme).toBe("dark");
+      view.unmount();
+      expect(device.listenerCount(THEME_MEDIA_QUERY)).toBe(0);
+    } finally {
+      device.restore();
+    }
   });
 });

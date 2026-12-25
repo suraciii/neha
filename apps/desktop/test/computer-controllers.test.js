@@ -1,16 +1,16 @@
 // Multi-Space Local Computer controllers, the native consent gate, and the
 // aggregation the menu, tray, and updater read.
 const assert = require("node:assert/strict");
+const childProcess = require("node:child_process");
+const { createHash } = require("node:crypto");
 const fs = require("node:fs");
 const http = require("node:http");
 const path = require("node:path");
 const { test } = require("node:test");
-const vm = require("node:vm");
 
-const childProcess = require("node:child_process");
-const { createHash } = require("node:crypto");
-const { fakeComputerChild, flush, loadMain } = require("./support/main-harness");
 const { readPairings } = require("../src/local-computer");
+const selection = require("../src/selection");
+const { createTestShell, fakeComputerChild, flush } = require("./support/shell-harness");
 
 const FAKE_CLI = path.join(__dirname, "support", "fake-neha.js");
 // The CLI's view of the table, which keeps tokens out; `raw` reads the file
@@ -70,11 +70,8 @@ function seedSpace(main, key) {
     origin: key,
     online: true,
   };
-  main.context.__entry = entry;
-  vm.runInContext(
-    "spaces.set(__entry.key, __entry); model = selection.withRemote(model, __entry.url);",
-    main.context,
-  );
+  main.ctx.spaces.set(entry.key, entry);
+  main.ctx.model = selection.withRemote(main.ctx.model, entry.url);
   return { entry, webContents, sent, closes: () => closes };
 }
 
@@ -87,24 +84,18 @@ function seedLocalSpace(main, origin) {
     loadURL: async () => {},
     getURL: () => `${origin}/`,
   };
-  main.context.__localPage = webContents;
-  vm.runInContext(
-    `
-      spaces.set("local", {
-        key: "local",
-        view: { webContents: __localPage },
-        waiting: 0,
-        lastUsed: 0,
-        url: ${JSON.stringify(`${origin}/`)},
-        origin: ${JSON.stringify(origin)},
-        online: true,
-      });
-      localOrigin = ${JSON.stringify(origin)};
-      localListening = ${JSON.stringify(origin)};
-      model.local = { localComputer: true };
-    `,
-    main.context,
-  );
+  main.ctx.spaces.set("local", {
+    key: "local",
+    view: { webContents },
+    waiting: 0,
+    lastUsed: 0,
+    url: `${origin}/`,
+    origin,
+    online: true,
+  });
+  main.ctx.localOrigin = origin;
+  main.ctx.localListening = origin;
+  main.ctx.model.local = { localComputer: true };
   return { webContents, sent };
 }
 
@@ -148,47 +139,25 @@ function installVerifiedDriver(home) {
   fs.writeFileSync(path.join(directory, "SHA256SUMS"), `${sums.join("\n")}\n`);
 }
 
-function loadControllerMain(t, options = {}) {
-  const main = loadMain(t, options);
-  vm.runInContext(`binaryPath = () => ${JSON.stringify(FAKE_CLI)};`, main.context);
-  // A daemon that closes during teardown schedules its automatic restart; stop
-  // that timer so it cannot outlive the test's own context.
-  t.after(() => {
-    try {
-      vm.runInContext(
-        `
-          for (const controller of computerControllers.values()) {
-            if (controller.restartTimer !== undefined) {
-              clearTimeout(controller.restartTimer);
-              controller.restartTimer = undefined;
-            }
-          }
-        `,
-        main.context,
-      );
-    } catch {}
-  });
+function createControllerShell(t, options = {}) {
+  const main = createTestShell(t, options);
+  main.ctx.binaryPath = () => FAKE_CLI;
   return main;
 }
 
 /** An in-memory ticket and pairing command for the explicit reconnect. */
 function stubTicketPipeline(main) {
-  vm.runInContext(
-    `
-      __tickets = 0;
-      __pairs = 0;
-      requestTicket = async () => {
-        __tickets += 1;
-        return "ticket";
-      };
-      writeTicketFile = async () => "/tmp/local-computer.ticket";
-      runPairing = async () => {
-        __pairs += 1;
-        return true;
-      };
-    `,
-    main.context,
-  );
+  const counts = { tickets: 0, pairs: 0 };
+  main.ctx.requestTicket = async () => {
+    counts.tickets += 1;
+    return "ticket";
+  };
+  main.ctx.writeTicketFile = async () => "/tmp/local-computer.ticket";
+  main.ctx.runPairing = async () => {
+    counts.pairs += 1;
+    return true;
+  };
+  return counts;
 }
 
 function closeAll(t, spawned) {
@@ -198,10 +167,7 @@ function closeAll(t, spawned) {
 }
 
 function run(main, key) {
-  vm.runInContext(
-    `runLocalComputer(computerController(${JSON.stringify(key)}), ${JSON.stringify(key)})`,
-    main.context,
-  );
+  main.ctx.runLocalComputer(main.ctx.computerController(key), key);
 }
 
 async function publish(child, event, fields = {}) {
@@ -263,10 +229,7 @@ async function until(check, message, timeoutMs = 4000) {
 }
 
 function controllerState(main, key, property) {
-  return vm.runInContext(
-    `(() => { const controller = computerControllers.get(${JSON.stringify(key)}); return controller?.${property}; })()`,
-    main.context,
-  );
+  return main.ctx.computerControllers.get(key)?.[property];
 }
 
 function menuSubmenu(main) {
@@ -284,13 +247,13 @@ function menuItem(template, label) {
 }
 
 function registerIpc(main) {
-  vm.runInContext("registerIpc()", main.context);
+  main.ctx.registerIpc();
 }
 
 test("cold start keeps every paired Space online and switching stops none", async (t) => {
   const spawned = fakeSpawn();
   closeAll(t, spawned);
-  const main = loadControllerMain(t, { childProcess: { spawn: spawned.spawn } });
+  const main = createControllerShell(t, { childProcess: { spawn: spawned.spawn } });
   const origin = "http://neha-0123456789abcdef.localhost:7444";
   seedLocalSpace(main, origin);
   seedSpace(main, ACME);
@@ -309,10 +272,10 @@ test("cold start keeps every paired Space online and switching stops none", asyn
   registerIpc(main);
 
   // The Local Space's own computer starts with its Space's login watcher.
-  vm.runInContext(`watchForLocalLogin(${JSON.stringify(origin)})`, main.context);
+  main.ctx.watchForLocalLogin(origin);
   await until(() => spawned.calls.length === 1, "the Local Space watcher starts its computer");
   // Every saved remote Space this computer was paired with starts on its own.
-  vm.runInContext("startSavedComputerControllers()", main.context);
+  main.ctx.startSavedComputerControllers();
   await until(() => spawned.calls.length === 3, "every saved paired Space started its daemon");
   assert.equal(
     spawned.calls.some((call) => cliArgs(call)[1] === "pair"),
@@ -350,7 +313,7 @@ test("cold start keeps every paired Space online and switching stops none", asyn
   );
 
   const updates = [];
-  main.context.__updater = {
+  const updater = {
     getState: () => ({ status: "idle", currentVersion: "0.0.0", progress: 0 }),
     subscribe: () => () => {},
     applySpaceUpdate: async (request) => {
@@ -358,7 +321,7 @@ test("cold start keeps every paired Space online and switching stops none", asyn
       return { ok: true };
     },
   };
-  vm.runInContext("desktopUpdater = __updater", main.context);
+  main.ctx.desktopUpdater = updater;
   const handoff = {
     service: "neha-computer",
     target: "neha::computer",
@@ -389,12 +352,11 @@ test("cold start keeps every paired Space online and switching stops none", asyn
   // An already-in-progress Space-triggered update logs quietly without popping
   // an error dialog over an active download/install.
   const dialogs = [];
-  main.context.__recordDialog = (opts) => {
+  main.ctx.showMessageDialog = (opts) => {
     dialogs.push(opts);
     return Promise.resolve({ response: 0 });
   };
-  vm.runInContext("showMessageDialog = __recordDialog", main.context);
-  main.context.__updater.applySpaceUpdate = async () => ({
+  updater.applySpaceUpdate = async () => ({
     ok: false,
     status: "downloading",
     message: "Another update operation is in progress.",
@@ -408,7 +370,7 @@ test("cold start keeps every paired Space online and switching stops none", asyn
 
   // A Space-triggered update that genuinely fails or throws surfaces a concise
   // dialog instead of failing silently in logs.
-  main.context.__updater.applySpaceUpdate = async () => ({
+  updater.applySpaceUpdate = async () => ({
     ok: false,
     reason: "download-failed",
     error: "network down",
@@ -421,7 +383,7 @@ test("cold start keeps every paired Space online and switching stops none", asyn
   assert.equal(dialogs[0].type, "error");
   assert.equal(dialogs[0].message, "Neha update failed");
 
-  main.context.__updater.applySpaceUpdate = async () => {
+  updater.applySpaceUpdate = async () => {
     throw new Error("boom");
   };
   bySpace
@@ -432,10 +394,9 @@ test("cold start keeps every paired Space online and switching stops none", asyn
   assert.equal(dialogs[1].message, "Neha update failed");
 
   // Switching to another Space, or to the Local Space, stops no daemon.
-  vm.runInContext(
-    "showMainWindow = () => {}; showSpace = async () => {}; openLocalSpace = async () => {};",
-    main.context,
-  );
+  main.ctx.showMainWindow = () => {};
+  main.ctx.showSpace = async () => {};
+  main.ctx.openLocalSpace = async () => {};
   const items = main.menu();
   menuItem(items, "studio.example.com").click();
   menuItem(items, "This computer").click();
@@ -451,7 +412,7 @@ test("cold start keeps every paired Space online and switching stops none", asyn
 
   // The Spaces list marks each joined Space as this computer and reports the
   // local daemon's online state.
-  const entries = vm.runInContext("spaceEntries().spaces", main.context);
+  const entries = main.ctx.spaceEntries().spaces;
   const rows = new Map(entries.map((entry) => [entry.key, entry]));
   assert.deepEqual(
     entries.map((entry) => [entry.key, entry.thisComputer, entry.computerOnline]).sort(),
@@ -468,12 +429,12 @@ test("cold start keeps every paired Space online and switching stops none", asyn
 test("a saved Space without a pairing record is never started or paired", async (t) => {
   const spawned = fakeSpawn();
   closeAll(t, spawned);
-  const main = loadControllerMain(t, { childProcess: { spawn: spawned.spawn } });
+  const main = createControllerShell(t, { childProcess: { spawn: spawned.spawn } });
   seedSpace(main, ACME);
   seedSpace(main, STUDIO);
   pair(main.home, STUDIO, "p-studio", path.join(main.home, "workspaces", "studio"));
 
-  vm.runInContext("startSavedComputerControllers()", main.context);
+  main.ctx.startSavedComputerControllers();
   await until(() => spawned.calls.length === 1, "the paired Space started");
   await flush();
   assert.deepEqual(
@@ -486,7 +447,7 @@ test("a saved Space without a pairing record is never started or paired", async 
     false,
     "an unpaired Space is never silently paired",
   );
-  const entries = vm.runInContext("spaceEntries().spaces", main.context);
+  const entries = main.ctx.spaceEntries().spaces;
   const unpaired = entries.find((entry) => entry.key === ACME);
   assert.equal(unpaired.thisComputer, false);
   assert.equal(unpaired.computerOnline, false);
@@ -498,8 +459,8 @@ test("a saved Space without a pairing record is never started or paired", async 
 test("a daemon waiting on an update reports the state without a short restart", async (t) => {
   const spawned = fakeSpawn();
   closeAll(t, spawned);
-  const main = loadControllerMain(t, { childProcess: { spawn: spawned.spawn } });
-  vm.runInContext("COMPUTER_CONNECT_TIMEOUT_MS = 25;", main.context);
+  const main = createControllerShell(t, { childProcess: { spawn: spawned.spawn } });
+  main.ctx.COMPUTER_CONNECT_TIMEOUT_MS = 25;
   seedSpace(main, ACME);
   pair(main.home, ACME, "p-acme", path.join(main.home, "workspaces", "acme"));
   t.mock.timers.enable({ apis: ["setTimeout"] });
@@ -521,7 +482,7 @@ test("a daemon waiting on an update reports the state without a short restart", 
     await flush();
     assert.equal(controllerState(main, ACME, "status"), "Needs update");
     assert.equal(menuSubmenu(main)[0].label, "Needs update");
-    assert.equal(vm.runInContext("aggregateComputerStatus()", main.context), "Needs update");
+    assert.equal(main.ctx.aggregateComputerStatus(), "Needs update");
     // The start watchdog would stop a daemon that missed its greeting; an
     // update state is a live daemon handling its own retry and must survive it.
     t.mock.timers.tick(60);
@@ -538,11 +499,11 @@ test("a daemon waiting on an update reports the state without a short restart", 
     await publishConnectFailure(child, "space_outdated");
     assert.equal(controllerState(main, ACME, "status"), "Space needs update");
     assert.equal(menuSubmenu(main)[0].label, "Space needs update");
-    assert.equal(vm.runInContext("aggregateComputerStatus()", main.context), "Space needs update");
+    assert.equal(main.ctx.aggregateComputerStatus(), "Space needs update");
 
     await publish(child, "computer.connected");
     assert.equal(controllerState(main, ACME, "status"), "Online");
-    assert.equal(vm.runInContext("aggregateComputerStatus()", main.context), "Online");
+    assert.equal(main.ctx.aggregateComputerStatus(), "Online");
   } finally {
     t.mock.timers.reset();
   }
@@ -551,12 +512,13 @@ test("a daemon waiting on an update reports the state without a short restart", 
 test("a paired remote Space stops retrying after the Space rejects its credential", async (t) => {
   const spawned = fakeSpawn();
   closeAll(t, spawned);
-  const main = loadControllerMain(t, { childProcess: { spawn: spawned.spawn } });
-  vm.runInContext("COMPUTER_RESTART_BASE_MS = 5; COMPUTER_RESTART_MAX_MS = 20;", main.context);
+  const main = createControllerShell(t, { childProcess: { spawn: spawned.spawn } });
+  main.ctx.COMPUTER_RESTART_BASE_MS = 5;
+  main.ctx.COMPUTER_RESTART_MAX_MS = 20;
   const acme = seedSpace(main, ACME);
   pair(main.home, ACME, "p-acme", path.join(main.home, "workspaces", "acme"));
 
-  vm.runInContext("startSavedComputerControllers()", main.context);
+  main.ctx.startSavedComputerControllers();
   await until(() => spawned.calls.length === 1, "the paired remote Space started");
   await publishConnectFailure(spawned.children[0], "credential");
   assert.equal(controllerState(main, ACME, "credentialRejected"), true);
@@ -570,13 +532,10 @@ test("a paired remote Space stops retrying after the Space rejects its credentia
   // The rejection is terminal: a close, a driver restart, or the keep-alive
   // loop must not bring the daemon back.
   spawned.children[0].emit("close", 1, null);
-  vm.runInContext(
-    `restartControllerDaemon(computerController(${JSON.stringify(ACME)}))`,
-    main.context,
-  );
+  main.ctx.restartControllerDaemon(main.ctx.computerController(ACME));
   await new Promise((resolve) => setTimeout(resolve, 40));
   assert.equal(spawned.calls.length, 1, "a rejected credential is never restarted automatically");
-  const entries = vm.runInContext("spaceEntries().spaces", main.context);
+  const entries = main.ctx.spaceEntries().spaces;
   const row = entries.find((entry) => entry.key === ACME);
   assert.equal(
     row.thisComputer,
@@ -596,7 +555,7 @@ test("an explicit Add replaces a pairing record the Space has dropped", async (t
   closeAll(t, spawned);
   const repaired = "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a9f";
   const fetches = [];
-  const main = loadControllerMain(t, {
+  const main = createControllerShell(t, {
     childProcess: { spawn: spawned.spawn },
     dialogResponse: 1,
     fetch: async (url, options) => {
@@ -624,12 +583,9 @@ test("an explicit Add replaces a pairing record the Space has dropped", async (t
   const acme = seedSpace(main, ACME);
   const workspace = path.join(main.home, "workspaces", "acme");
   pair(main.home, ACME, "p-acme", workspace);
-  vm.runInContext("installDriver = () => {};", main.context);
   const pushedVisibility = [];
-  main.context.refreshSpaceLists = () => {
-    const row = vm
-      .runInContext("spaceEntries().spaces", main.context)
-      .find((entry) => entry.key === ACME);
+  main.ctx.refreshSpaceLists = () => {
+    const row = main.ctx.spaceEntries().spaces.find((entry) => entry.key === ACME);
     pushedVisibility.push({
       thisComputer: row?.thisComputer,
       computerOnline: row?.computerOnline,
@@ -640,7 +596,7 @@ test("an explicit Add replaces a pairing record the Space has dropped", async (t
 
   // The saved pairing was refused by the Space (for example after a Remove
   // from another client), so its daemon stopped and waits for an explicit Add.
-  vm.runInContext("startSavedComputerControllers()", main.context);
+  main.ctx.startSavedComputerControllers();
   await until(() => spawned.calls.length === 1, "the saved pairing started");
   await publishConnectFailure(spawned.children[0], "credential");
   assert.equal(controllerState(main, ACME, "credentialRejected"), true);
@@ -689,7 +645,7 @@ test("an explicit Add replaces a pairing record the Space has dropped", async (t
     () => controllerState(main, ACME, "credentialRejected") === false,
     "the repaired pairing clears the refused credential state",
   );
-  assert.equal(vm.runInContext("model.remotes[0]?.localComputer", main.context), true);
+  assert.equal(main.ctx.model.remotes[0]?.localComputer, true);
   // The refresh pushed during finishLocalComputerPairing must fire *after*
   // clearing credentialRejected so picker/launcher lists see thisComputer: true
   // right away instead of staying stuck on false until the daemon connects.
@@ -701,18 +657,15 @@ test("an explicit Add replaces a pairing record the Space has dropped", async (t
 });
 
 test("the crash backoff is exponential and bounded", (t) => {
-  const main = loadControllerMain(t);
+  const main = createControllerShell(t);
   assert.deepEqual(
-    [0, 1, 2, 6, 20].map((attempt) =>
-      vm.runInContext(`computerRestartDelay(${attempt})`, main.context),
-    ),
+    [0, 1, 2, 6, 20].map((attempt) => main.ctx.computerRestartDelay(attempt)),
     [1_000, 2_000, 4_000, 60_000, 60_000],
   );
-  vm.runInContext("COMPUTER_RESTART_BASE_MS = 100; COMPUTER_RESTART_MAX_MS = 400;", main.context);
+  main.ctx.COMPUTER_RESTART_BASE_MS = 100;
+  main.ctx.COMPUTER_RESTART_MAX_MS = 400;
   assert.deepEqual(
-    [0, 1, 2, 3, 10].map((attempt) =>
-      vm.runInContext(`computerRestartDelay(${attempt})`, main.context),
-    ),
+    [0, 1, 2, 3, 10].map((attempt) => main.ctx.computerRestartDelay(attempt)),
     [100, 200, 400, 400, 400],
   );
 });
@@ -720,11 +673,12 @@ test("the crash backoff is exponential and bounded", (t) => {
 test("Quit cleanup cancels a crash restart that has not fired yet", async (t) => {
   const spawned = fakeSpawn();
   closeAll(t, spawned);
-  const main = loadControllerMain(t, { childProcess: { spawn: spawned.spawn } });
-  vm.runInContext("COMPUTER_RESTART_BASE_MS = 500; COMPUTER_RESTART_MAX_MS = 1_000;", main.context);
+  const main = createControllerShell(t, { childProcess: { spawn: spawned.spawn } });
+  main.ctx.COMPUTER_RESTART_BASE_MS = 500;
+  main.ctx.COMPUTER_RESTART_MAX_MS = 1_000;
   seedSpace(main, ACME);
   pair(main.home, ACME, "p-acme", path.join(main.home, "workspaces", "acme"));
-  vm.runInContext("startSavedComputerControllers()", main.context);
+  main.ctx.startSavedComputerControllers();
   await until(() => spawned.calls.length === 1, "the paired remote Space started");
 
   t.mock.timers.enable({ apis: ["setTimeout"] });
@@ -742,7 +696,7 @@ test("Quit cleanup cancels a crash restart that has not fired yet", async (t) =>
       undefined,
       "the crashed daemon queued a restart",
     );
-    await vm.runInContext("stopAllLocalComputers({ force: true })", main.context);
+    await main.ctx.stopAllLocalComputers({ force: true });
     t.mock.timers.tick(1_000);
     await flush();
     assert.equal(spawned.calls.length, 1, "Quit cleanup leaves no pending restart behind");
@@ -755,7 +709,7 @@ test("Quit cleanup cancels a crash restart that has not fired yet", async (t) =>
 test("the native consent dialog gates pairing and no renderer URL is accepted", async (t) => {
   const spawned = fakeSpawn();
   const fetches = [];
-  const main = loadControllerMain(t, {
+  const main = createControllerShell(t, {
     childProcess: { spawn: spawned.spawn },
     dialogResponse: 0,
     fetch: async (url, options) => {
@@ -764,7 +718,6 @@ test("the native consent dialog gates pairing and no renderer URL is accepted", 
     },
   });
   const { webContents } = seedSpace(main, ACME);
-  vm.runInContext("installDriver = () => {};", main.context);
   registerIpc(main);
 
   const cancelled = await main.ipc.get("desktop:local-computer-connect")({
@@ -795,7 +748,7 @@ test("a pairing refuses an unavailable Workspace before creating its directory",
   const spawned = fakeSpawn();
   closeAll(t, spawned);
   const fetches = [];
-  const main = loadControllerMain(t, {
+  const main = createControllerShell(t, {
     childProcess: { spawn: spawned.spawn },
     dialogResponse: 1,
     fetch: async (url) => {
@@ -804,8 +757,7 @@ test("a pairing refuses an unavailable Workspace before creating its directory",
     },
   });
   const acme = seedSpace(main, ACME);
-  vm.runInContext("installDriver = () => {};", main.context);
-  main.context.workspaceMountProblem = () => "The disk /mnt/usb is not connected.";
+  main.ctx.workspaceMountProblem = () => "The disk /mnt/usb is not connected.";
   registerIpc(main);
   const workspaceDir = path.join(main.home, "workspaces", "acme-example-com-c737c17900f285ac");
 
@@ -822,8 +774,8 @@ test("a pairing refuses an unavailable Workspace before creating its directory",
   assert.equal(spawned.calls.length, 0);
 
   // A conflicting Workspace is refused before the directory is created too.
-  main.context.workspaceMountProblem = () => null;
-  main.context.workspaceConflict = () => true;
+  main.ctx.workspaceMountProblem = () => null;
+  main.ctx.workspaceConflict = () => true;
   const conflicted = await main.ipc.get("desktop:local-computer-connect")({
     sender: acme.webContents,
   });
@@ -837,7 +789,7 @@ test("the sender chooses the Space, and the code is approved for that one only",
   closeAll(t, spawned);
   const fetches = [];
   const driverCalls = [];
-  const main = loadControllerMain(t, {
+  const main = createControllerShell(t, {
     childProcess: { spawn: spawned.spawn },
     dialogResponse: 1,
     fetch: async (url, options) => {
@@ -865,11 +817,7 @@ test("the sender chooses the Space, and the code is approved for that one only",
   });
   const acme = seedSpace(main, ACME);
   const studio = seedSpace(main, STUDIO);
-  main.context.__driverCalls = driverCalls;
-  vm.runInContext(
-    "installDriver = (controller) => __driverCalls.push(controller.key);",
-    main.context,
-  );
+  main.ctx.installDriver = (controller) => driverCalls.push(controller.key);
   registerIpc(main);
 
   const [acmeResult, studioResult] = await Promise.all([
@@ -932,9 +880,8 @@ test("the sender chooses the Space, and the code is approved for that one only",
     ["computer", "run", "--space", ACME],
     ["computer", "run", "--space", STUDIO],
   ]);
-  const model = vm.runInContext("model", main.context);
   assert.deepEqual(
-    model.remotes
+    main.ctx.model.remotes
       .map((entry) => [entry.url.replace(/\/$/, ""), entry.localComputer === true])
       .sort(),
     [
@@ -947,16 +894,17 @@ test("the sender chooses the Space, and the code is approved for that one only",
 test("removing a Space stops its daemon and forgets only its pairing", async (t) => {
   const spawned = fakeSpawn();
   closeAll(t, spawned);
-  const main = loadControllerMain(t, { childProcess: { spawn: spawned.spawn } });
+  const main = createControllerShell(t, { childProcess: { spawn: spawned.spawn } });
   const acme = seedSpace(main, ACME);
   seedSpace(main, STUDIO);
   pair(main.home, ACME, "p-acme", path.join(main.home, "workspaces", "acme"));
   pair(main.home, STUDIO, "p-studio", path.join(main.home, "workspaces", "studio"));
   run(main, ACME);
   run(main, STUDIO);
-  vm.runInContext("showSpace = async () => {}; showLauncher = async () => {};", main.context);
+  main.ctx.showSpace = async () => {};
+  main.ctx.showLauncher = async () => {};
 
-  const removing = vm.runInContext(`removeSpace(${JSON.stringify(ACME)})`, main.context);
+  const removing = main.ctx.removeSpace(ACME);
   await flush();
   spawned.children[0].emit("close", 0, null);
   const result = await removing;
@@ -968,9 +916,8 @@ test("removing a Space stops its daemon and forgets only its pairing", async (t)
     saved.spaces.map((entry) => entry.space_key),
     [STUDIO],
   );
-  const model = vm.runInContext("model", main.context);
   assert.deepEqual(
-    model.remotes.map((entry) => entry.url.replace(/\/$/, "")),
+    main.ctx.model.remotes.map((entry) => entry.url.replace(/\/$/, "")),
     [STUDIO],
   );
   assert.equal(acme.closes(), 1, "the removed Space's view closed");
@@ -979,7 +926,7 @@ test("removing a Space stops its daemon and forgets only its pairing", async (t)
 test("the menu, tray summary, and updater read every controller", async (t) => {
   const spawned = fakeSpawn();
   closeAll(t, spawned);
-  const main = loadControllerMain(t, { childProcess: { spawn: spawned.spawn } });
+  const main = createControllerShell(t, { childProcess: { spawn: spawned.spawn } });
   seedSpace(main, ACME);
   seedSpace(main, STUDIO);
   pair(main.home, ACME, "p-acme", path.join(main.home, "workspaces", "acme"));
@@ -990,34 +937,34 @@ test("the menu, tray summary, and updater read every controller", async (t) => {
   await publish(spawned.children[1], "computer.connected");
 
   assert.equal(menuSubmenu(main)[0].label, "Online (2 Spaces)");
-  assert.equal(vm.runInContext("aggregateComputerStatus()", main.context), "Online (2 Spaces)");
-  assert.equal(vm.runInContext("updaterLocalState().computerRunning", main.context), true);
-  assert.equal(vm.runInContext("updaterLocalState().remoteSession", main.context), false);
-  assert.equal(vm.runInContext("hasLocalServices()", main.context), true);
+  assert.equal(main.ctx.aggregateComputerStatus(), "Online (2 Spaces)");
+  assert.equal(main.ctx.updaterLocalState().computerRunning, true);
+  assert.equal(main.ctx.updaterLocalState().remoteSession, false);
+  assert.equal(main.ctx.hasLocalServices(), true);
 
   await publish(spawned.children[0], "computer.control.changed", { viewers: 1, controlled: true });
   assert.equal(menuSubmenu(main)[0].label, "Controlled remotely");
-  assert.equal(vm.runInContext("aggregateComputerStatus()", main.context), "Controlled remotely");
-  assert.equal(vm.runInContext("updaterLocalState().remoteSession", main.context), true);
+  assert.equal(main.ctx.aggregateComputerStatus(), "Controlled remotely");
+  assert.equal(main.ctx.updaterLocalState().remoteSession, true);
 
-  const cleanup = vm.runInContext("cleanup()", main.context);
+  const cleanup = main.ctx.cleanup();
   await flush();
   for (const child of spawned.children) child.emit("close", 0, null);
   await cleanup;
-  assert.equal(vm.runInContext("hasLocalServices()", main.context), false);
-  assert.equal(vm.runInContext("updaterLocalState().computerRunning", main.context), false);
-  assert.equal(vm.runInContext("cleanupDone", main.context), true);
+  assert.equal(main.ctx.hasLocalServices(), false);
+  assert.equal(main.ctx.updaterLocalState().computerRunning, false);
+  assert.equal(main.ctx.cleanupDone, true);
 });
 
 test("a remote Action names its Space in the read-only menu", async (t) => {
   const spawned = fakeSpawn();
   closeAll(t, spawned);
-  const main = loadControllerMain(t, { childProcess: { spawn: spawned.spawn } });
+  const main = createControllerShell(t, { childProcess: { spawn: spawned.spawn } });
   seedSpace(main, ACME);
   seedSpace(main, STUDIO);
   pair(main.home, ACME, "p-acme", path.join(main.home, "workspaces", "acme"));
   pair(main.home, STUDIO, "p-studio", path.join(main.home, "workspaces", "studio"));
-  vm.runInContext(`activeKey = ${JSON.stringify(ACME)};`, main.context);
+  main.ctx.activeKey = ACME;
   run(main, ACME);
   run(main, STUDIO);
   // The managed daemon must report its action records, not only its status.
@@ -1025,18 +972,12 @@ test("a remote Action names its Space in the read-only menu", async (t) => {
   await publish(spawned.children[0], "computer.connected");
   await publish(spawned.children[1], "computer.connected");
   assert.equal(menuSubmenu(main)[0].label, "Online");
-  assert.equal(vm.runInContext("aggregateComputerStatus()", main.context), "Online (2 Spaces)");
+  assert.equal(main.ctx.aggregateComputerStatus(), "Online (2 Spaces)");
 
   await publishAction(spawned.children[0], computerId("p-acme"), "running", "started");
   assert.equal(menuSubmenu(main)[0].label, "In use by acme.example.com");
-  assert.equal(
-    vm.runInContext("aggregateComputerStatus()", main.context),
-    "In use by acme.example.com",
-  );
-  assert.equal(
-    vm.runInContext(`controllerInUse(computerController(${JSON.stringify(ACME)}))`, main.context),
-    true,
-  );
+  assert.equal(main.ctx.aggregateComputerStatus(), "In use by acme.example.com");
+  assert.equal(main.ctx.controllerInUse(main.ctx.computerController(ACME)), true);
   assert.deepEqual(
     menuSubmenu(main).filter((item) => /Stop|Start|Connect/.test(item.label ?? "")),
     [],
@@ -1045,41 +986,37 @@ test("a remote Action names its Space in the read-only menu", async (t) => {
 
   await publishAction(spawned.children[1], computerId("p-studio"), "running", "started");
   assert.equal(
-    vm.runInContext("aggregateComputerStatus()", main.context),
+    main.ctx.aggregateComputerStatus(),
     "In use by acme.example.com, studio.example.com",
   );
   assert.equal(menuSubmenu(main)[0].label, "In use by acme.example.com");
 
   await publishAction(spawned.children[1], computerId("p-studio"), "cancelled", "cancelled");
   assert.equal(controllerState(main, STUDIO, "activity"), undefined);
-  assert.equal(
-    vm.runInContext("aggregateComputerStatus()", main.context),
-    "In use by acme.example.com",
-  );
+  assert.equal(main.ctx.aggregateComputerStatus(), "In use by acme.example.com");
   await publish(spawned.children[0], "computer.disconnected");
   await publish(spawned.children[1], "computer.disconnected");
   assert.equal(controllerState(main, ACME, "activity"), undefined);
-  assert.equal(vm.runInContext("aggregateComputerStatus()", main.context), "Offline");
+  assert.equal(main.ctx.aggregateComputerStatus(), "Offline");
 });
 
 test("a Local Space pairing follows the new port without pairing again", async (t) => {
   const spawned = fakeSpawn();
   closeAll(t, spawned);
-  const main = loadControllerMain(t, { childProcess: { spawn: spawned.spawn } });
+  const main = createControllerShell(t, { childProcess: { spawn: spawned.spawn } });
   const origin = "http://neha-0123456789abcdef.localhost:7444";
   const workspace = path.join(main.home, "workspace");
   pair(main.home, "http://neha-0123456789abcdef.localhost", "p-local", workspace);
   const file = path.join(main.home, "computer", "computer.json");
   const before = raw(file).spaces[0];
   assert.equal(before.space_url, "http://neha-0123456789abcdef.localhost");
-  vm.runInContext(
-    `localOrigin = ${JSON.stringify(origin)}; model.local = { localComputer: true };`,
-    main.context,
-  );
-  main.context.__signal = new AbortController().signal;
-  await vm.runInContext(
-    `startLocalComputer(computerController("local"), ${JSON.stringify(origin)}, { value: "cookie" }, __signal)`,
-    main.context,
+  main.ctx.localOrigin = origin;
+  main.ctx.model.local = { localComputer: true };
+  await main.ctx.startLocalComputer(
+    main.ctx.computerController("local"),
+    origin,
+    { value: "cookie" },
+    new AbortController().signal,
   );
   const saved = raw(file).spaces[0];
   assert.equal(saved.space_url, origin);
@@ -1102,7 +1039,7 @@ test("a pairing for another Space is not treated as this Local Space's", async (
   closeAll(t, spawned);
   const spawn = spawned.spawn;
   let call = 0;
-  const main = loadControllerMain(t, {
+  const main = createControllerShell(t, {
     childProcess: {
       spawn: (binary, args, options) => {
         const child = spawn(binary, args, options);
@@ -1114,20 +1051,21 @@ test("a pairing for another Space is not treated as this Local Space's", async (
   });
   pair(main.home, ACME, "p-acme", path.join(main.home, "workspaces", "acme"));
   const origin = "http://neha-0123456789abcdef.localhost:7444";
-  vm.runInContext(
-    `
-      localOrigin = ${JSON.stringify(origin)};
-      localListening = "http://127.0.0.1:7337";
-      model.local = { localComputer: true };
-      requestTicket = async (url) => { __ticketUrl = url; return "ticket"; };
-      writeTicketFile = async () => "/tmp/local-computer.ticket";
-    `,
-    main.context,
-  );
-  main.context.__signal = new AbortController().signal;
-  await vm.runInContext(
-    `startLocalComputer(computerController("local"), ${JSON.stringify(origin)}, { value: "cookie" }, __signal)`,
-    main.context,
+  let ticketUrl;
+  main.ctx.localOrigin = origin;
+  main.ctx.localListening = "http://127.0.0.1:7337";
+  main.ctx.model.local = { localComputer: true };
+  main.ctx.requestTicket = async (url) => {
+    ticketUrl = url;
+    return "ticket";
+  };
+  main.ctx.writeTicketFile = async () => "/tmp/local-computer.ticket";
+
+  await main.ctx.startLocalComputer(
+    main.ctx.computerController("local"),
+    origin,
+    { value: "cookie" },
+    new AbortController().signal,
   );
   assert.equal(spawned.calls.length, 1, "the other Space's record is not this Local Space's");
   const pairing = cliArgs(spawned.calls[0]);
@@ -1135,7 +1073,7 @@ test("a pairing for another Space is not treated as this Local Space's", async (
   assert.equal(pairing[4], origin);
   assert.equal(controllerState(main, "local", "daemon"), undefined);
   assert.equal(
-    vm.runInContext("__ticketUrl", main.context),
+    ticketUrl,
     origin,
     "the ticket request uses the canonical origin so sendSpaceRequest preserves its Host header",
   );
@@ -1169,28 +1107,26 @@ test("startLocalComputer requests a ticket with the canonical .localhost Host ag
   const origin = `http://neha-0123456789abcdef.localhost:${port}`;
   const spawned = fakeSpawn();
   closeAll(t, spawned);
-  const main = loadControllerMain(t, { childProcess: { spawn: spawned.spawn } });
+  const main = createControllerShell(t, { childProcess: { spawn: spawned.spawn } });
   const config = path.join(main.home, "config");
-  vm.runInContext(
-    `
-      process.env.XDG_CONFIG_HOME = ${JSON.stringify(config)};
-      process.env.LOCALAPPDATA = ${JSON.stringify(config)};
-      process.env.APPDATA = ${JSON.stringify(config)};
-      localOrigin = ${JSON.stringify(origin)};
-      localListening = ${JSON.stringify(`http://127.0.0.1:${port}`)};
-      model.local = { localComputer: true };
-      runPairing = async (_controller, spaceUrl, file) => {
-        __pairedSpace = spaceUrl;
-        __pairedTicketFile = file;
-        return true;
-      };
-    `,
-    main.context,
-  );
-  main.context.__signal = new AbortController().signal;
-  await vm.runInContext(
-    `startLocalComputer(computerController("local"), ${JSON.stringify(origin)}, { value: "session-token" }, __signal)`,
-    main.context,
+  main.process.env.XDG_CONFIG_HOME = config;
+  main.process.env.LOCALAPPDATA = config;
+  main.process.env.APPDATA = config;
+  main.ctx.localOrigin = origin;
+  main.ctx.localListening = `http://127.0.0.1:${port}`;
+  main.ctx.model.local = { localComputer: true };
+  let pairedSpace;
+  let pairedTicketFile;
+  main.ctx.runPairing = async (_controller, spaceUrl, file) => {
+    pairedSpace = spaceUrl;
+    pairedTicketFile = file;
+    return true;
+  };
+  await main.ctx.startLocalComputer(
+    main.ctx.computerController("local"),
+    origin,
+    { value: "session-token" },
+    new AbortController().signal,
   );
   assert.deepEqual(seen, [
     {
@@ -1200,14 +1136,11 @@ test("startLocalComputer requests a ticket with the canonical .localhost Host ag
       authorization: "Bearer session-token",
     },
   ]);
-  assert.equal(vm.runInContext("__pairedSpace", main.context), origin);
-  assert.deepEqual(
-    JSON.parse(fs.readFileSync(vm.runInContext("__pairedTicketFile", main.context), "utf8")),
-    {
-      ticket: "local-ticket-ok",
-      url: origin,
-    },
-  );
+  assert.equal(pairedSpace, origin);
+  assert.deepEqual(JSON.parse(fs.readFileSync(pairedTicketFile, "utf8")), {
+    ticket: "local-ticket-ok",
+    url: origin,
+  });
 });
 
 test("watchForLocalLogin skips a 401 stale cookie across polls until a fresh login cookie lands", async (t) => {
@@ -1218,22 +1151,13 @@ test("watchForLocalLogin skips a 401 stale cookie across polls until a fresh log
     done = resolve;
   });
   const attempts = [];
-  const main = loadControllerMain(t);
+  const main = createControllerShell(t);
   main.electron.session.defaultSession.cookies.get = async () => cookies;
   const origin = "http://neha-0123456789abcdef.localhost:7444";
-  main.context.__onAttempt = (value) => {
-    attempts.push(value);
-    if (value === "expired-cookie") {
-      return {
-        ok: false,
-        status: 401,
-        message: "The Local Space did not issue a Local Computer ticket (401).",
-      };
-    }
-    done();
-    return { ok: true };
-  };
-  main.context.__onWait = () => {
+  main.ctx.localOrigin = origin;
+  main.ctx.localListening = "http://127.0.0.1:7444";
+  main.ctx.model.local = { localComputer: true };
+  main.ctx.wait = async () => {
     waitCalls += 1;
     // Keep the stale cookie alone across polls 1 and 2 so a regression that
     // retries rejected cookies fails here, then include both cookies with the
@@ -1245,18 +1169,19 @@ test("watchForLocalLogin skips a 401 stale cookie across polls until a fresh log
       ];
     }
   };
-  vm.runInContext(
-    `
-      localOrigin = ${JSON.stringify(origin)};
-      localListening = "http://127.0.0.1:7444";
-      model.local = { localComputer: true };
-      installDriver = () => {};
-      wait = async () => { __onWait(); };
-      startLocalComputer = async (_controller, _origin, cookie) => __onAttempt(cookie.value);
-    `,
-    main.context,
-  );
-  vm.runInContext(`watchForLocalLogin(${JSON.stringify(origin)})`, main.context);
+  main.ctx.startLocalComputer = async (_controller, _origin, cookie) => {
+    attempts.push(cookie.value);
+    if (cookie.value === "expired-cookie") {
+      return {
+        ok: false,
+        status: 401,
+        message: "The Local Space did not issue a Local Computer ticket (401).",
+      };
+    }
+    done();
+    return { ok: true };
+  };
+  main.ctx.watchForLocalLogin(origin);
   await finished;
   assert.equal(waitCalls, 3);
   assert.deepEqual(attempts, ["expired-cookie", "fresh-cookie"]);
@@ -1270,14 +1195,22 @@ test("watchForLocalLogin survives pre-setup 503 retries on a stale cookie and pa
     done = resolve;
   });
   const attempts = [];
-  const main = loadControllerMain(t);
+  const main = createControllerShell(t);
   main.electron.session.defaultSession.cookies.get = async () => [
     { name: "neha_host", value: activeCookie },
   ];
   const origin = "http://neha-0123456789abcdef.localhost:7444";
-  main.context.__onAttempt = (value) => {
-    attempts.push(value);
-    if (value === "pre-setup-stale-cookie") {
+  main.ctx.localOrigin = origin;
+  main.ctx.localListening = "http://127.0.0.1:7444";
+  main.ctx.model.local = { localComputer: true };
+  main.ctx.wait = async () => {
+    waitCalls += 1;
+    // Exhaust all 10 503 retries plus two idle polls before setup lands a fresh cookie.
+    if (waitCalls === 13) activeCookie = "post-setup-cookie";
+  };
+  main.ctx.startLocalComputer = async (_controller, _origin, cookie) => {
+    attempts.push(cookie.value);
+    if (cookie.value === "pre-setup-stale-cookie") {
       return {
         ok: false,
         status: 503,
@@ -1287,23 +1220,7 @@ test("watchForLocalLogin survives pre-setup 503 retries on a stale cookie and pa
     done();
     return { ok: true };
   };
-  main.context.__onWait = () => {
-    waitCalls += 1;
-    // Exhaust all 10 503 retries plus two idle polls before setup lands a fresh cookie.
-    if (waitCalls === 13) activeCookie = "post-setup-cookie";
-  };
-  vm.runInContext(
-    `
-      localOrigin = ${JSON.stringify(origin)};
-      localListening = "http://127.0.0.1:7444";
-      model.local = { localComputer: true };
-      installDriver = () => {};
-      wait = async () => { __onWait(); };
-      startLocalComputer = async (_controller, _origin, cookie) => __onAttempt(cookie.value);
-    `,
-    main.context,
-  );
-  vm.runInContext(`watchForLocalLogin(${JSON.stringify(origin)})`, main.context);
+  main.ctx.watchForLocalLogin(origin);
   await finished;
   assert.equal(waitCalls, 13);
   assert.equal(
@@ -1315,24 +1232,18 @@ test("watchForLocalLogin survives pre-setup 503 retries on a stale cookie and pa
 });
 
 test("a failed login attempt tells the Local Space page why, instead of only logging", async (t) => {
-  const main = loadControllerMain(t);
+  const main = createControllerShell(t);
   const origin = "http://neha-0123456789abcdef.localhost:7444";
   const local = seedLocalSpace(main, origin);
   main.electron.session.defaultSession.cookies.get = async () => [
     { name: "neha_host", value: "session-token" },
   ];
-  vm.runInContext(
-    `
-      installDriver = () => {};
-      startLocalComputer = async () => ({
-        ok: false,
-        message: "The saved Local Computer pairing could not be read.",
-      });
-    `,
-    main.context,
-  );
+  main.ctx.startLocalComputer = async () => ({
+    ok: false,
+    message: "The saved Local Computer pairing could not be read.",
+  });
 
-  vm.runInContext(`watchForLocalLogin(${JSON.stringify(origin)})`, main.context);
+  main.ctx.watchForLocalLogin(origin);
   await until(
     () => local.sent.some(([event]) => event === "desktop:local-computer-state"),
     "the page hears the failed start",
@@ -1346,7 +1257,7 @@ test("a failed login attempt tells the Local Space page why, instead of only log
 test("the Local Space retry starts this machine's Local Computer without a pairing code", async (t) => {
   const spawned = fakeSpawn();
   closeAll(t, spawned);
-  const main = loadControllerMain(t, { childProcess: { spawn: spawned.spawn } });
+  const main = createControllerShell(t, { childProcess: { spawn: spawned.spawn } });
   const origin = "http://neha-0123456789abcdef.localhost:7444";
   // A pairing this shell creates uses the new Local Space default.
   const workspace = path.join(main.home, "workspaces", "local");
@@ -1355,31 +1266,29 @@ test("the Local Space retry starts this machine's Local Computer without a pairi
     { name: "neha_host", value: "session-token" },
   ];
   registerIpc(main);
-  stubTicketPipeline(main);
-  vm.runInContext(
-    `
-      __paired = false;
-      pairingFor = () => (__paired ? {
-        computer: "p-local",
-        workspace: ${JSON.stringify(workspace)},
-        space_key: "http://neha-0123456789abcdef.localhost",
-        space_url: ${JSON.stringify(origin)},
-      } : null);
-      runPairing = async () => { __pairs += 1; __paired = true; return true; };
-    `,
-    main.context,
-  );
+  const counts = stubTicketPipeline(main);
+  let paired = false;
+  main.ctx.pairingFor = () =>
+    paired
+      ? {
+          computer: "p-local",
+          workspace,
+          space_key: "http://neha-0123456789abcdef.localhost",
+          space_url: origin,
+        }
+      : null;
+  main.ctx.runPairing = async () => {
+    counts.pairs += 1;
+    paired = true;
+    return true;
+  };
 
   const result = await main.ipc.get("desktop:local-computer-retry")({
     sender: local.webContents,
   });
   assert.equal(result.ok, true, JSON.stringify(result));
-  assert.equal(
-    vm.runInContext("__tickets ?? 0", main.context),
-    1,
-    "the explicit retry asks for a fresh ticket",
-  );
-  assert.equal(vm.runInContext("__pairs ?? 0", main.context), 1, "…and rebuilds the pairing");
+  assert.equal(counts.tickets, 1, "the explicit retry asks for a fresh ticket");
+  assert.equal(counts.pairs, 1, "…and rebuilds the pairing");
   assert.equal(spawned.calls.length, 1);
   assert.deepEqual(cliArgs(spawned.calls[0]), [
     "computer",
@@ -1411,7 +1320,7 @@ test("the Local Space retry starts this machine's Local Computer without a pairi
 test("the Local Space retry refuses a page without its signed-in session", async (t) => {
   const spawned = fakeSpawn();
   closeAll(t, spawned);
-  const main = loadControllerMain(t, { childProcess: { spawn: spawned.spawn } });
+  const main = createControllerShell(t, { childProcess: { spawn: spawned.spawn } });
   const origin = "http://neha-0123456789abcdef.localhost:7444";
   const local = seedLocalSpace(main, origin);
   const acme = seedSpace(main, ACME);
@@ -1444,7 +1353,7 @@ test("the Local Space retry refuses a page without its signed-in session", async
 test("a failed Local Space retry sends the page a reason with no path or secret", async (t) => {
   const spawned = fakeSpawn({ failFirstRun: true });
   closeAll(t, spawned);
-  const main = loadControllerMain(t, { childProcess: { spawn: spawned.spawn } });
+  const main = createControllerShell(t, { childProcess: { spawn: spawned.spawn } });
   const origin = "http://neha-0123456789abcdef.localhost:7444";
   const local = seedLocalSpace(main, origin);
   pair(
@@ -1477,7 +1386,7 @@ test("a failed Local Space retry sends the page a reason with no path or secret"
 test("an explicit retry reuses a saved pairing and only restarts the daemon", async (t) => {
   const spawned = fakeSpawn();
   closeAll(t, spawned);
-  const main = loadControllerMain(t, { childProcess: { spawn: spawned.spawn } });
+  const main = createControllerShell(t, { childProcess: { spawn: spawned.spawn } });
   const origin = "http://neha-0123456789abcdef.localhost:7444";
   const local = seedLocalSpace(main, origin);
   pair(
@@ -1489,14 +1398,14 @@ test("an explicit retry reuses a saved pairing and only restarts the daemon", as
   main.electron.session.defaultSession.cookies.get = async () => [
     { name: "neha_host", value: "session-token" },
   ];
-  stubTicketPipeline(main);
+  const counts = stubTicketPipeline(main);
   registerIpc(main);
 
   // The automatic path starts the saved pairing: no ticket, no new pairing.
-  vm.runInContext(`watchForLocalLogin(${JSON.stringify(origin)})`, main.context);
+  main.ctx.watchForLocalLogin(origin);
   await until(() => spawned.calls.length === 1, "the watcher starts the saved pairing");
-  assert.equal(vm.runInContext("__tickets ?? 0", main.context), 0);
-  assert.equal(vm.runInContext("__pairs ?? 0", main.context), 0);
+  assert.equal(counts.tickets, 0);
+  assert.equal(counts.pairs, 0);
 
   // The daemon is gone by the time the User asks from the page.
   spawned.children[0].emit("close", 0, null);
@@ -1505,20 +1414,17 @@ test("an explicit retry reuses a saved pairing and only restarts the daemon", as
     sender: local.webContents,
   });
   assert.equal(result.ok, true, JSON.stringify(result));
-  assert.equal(
-    vm.runInContext("__tickets ?? 0", main.context),
-    0,
-    "a saved pairing that was not refused is reused",
-  );
-  assert.equal(vm.runInContext("__pairs ?? 0", main.context), 0);
+  assert.equal(counts.tickets, 0, "a saved pairing that was not refused is reused");
+  assert.equal(counts.pairs, 0);
   assert.equal(spawned.calls.length, 2, "the retry starts the saved pairing again");
 });
 
 test("a daemon that exits unexpectedly comes back on its own", async (t) => {
   const spawned = fakeSpawn();
   closeAll(t, spawned);
-  const main = loadControllerMain(t, { childProcess: { spawn: spawned.spawn } });
-  vm.runInContext("COMPUTER_RESTART_BASE_MS = 5; COMPUTER_RESTART_MAX_MS = 20;", main.context);
+  const main = createControllerShell(t, { childProcess: { spawn: spawned.spawn } });
+  main.ctx.COMPUTER_RESTART_BASE_MS = 5;
+  main.ctx.COMPUTER_RESTART_MAX_MS = 20;
   const origin = "http://neha-0123456789abcdef.localhost:7444";
   const local = seedLocalSpace(main, origin);
   pair(
@@ -1532,7 +1438,7 @@ test("a daemon that exits unexpectedly comes back on its own", async (t) => {
   ];
   registerIpc(main);
 
-  vm.runInContext(`watchForLocalLogin(${JSON.stringify(origin)})`, main.context);
+  main.ctx.watchForLocalLogin(origin);
   await until(() => spawned.calls.length === 1, "the saved pairing started");
   await until(() => controllerState(main, "local", "watcher") === undefined, "the watcher ended");
   spawned.children[0].emit("close", 1, null);
@@ -1560,7 +1466,7 @@ test("a daemon that exits unexpectedly comes back on its own", async (t) => {
 test("a retry after a silent spawn restarts the live daemon", async (t) => {
   const spawned = fakeSpawn();
   closeAll(t, spawned);
-  const main = loadControllerMain(t, { childProcess: { spawn: spawned.spawn } });
+  const main = createControllerShell(t, { childProcess: { spawn: spawned.spawn } });
   const origin = "http://neha-0123456789abcdef.localhost:7444";
   const local = seedLocalSpace(main, origin);
   pair(
@@ -1573,7 +1479,7 @@ test("a retry after a silent spawn restarts the live daemon", async (t) => {
     { name: "neha_host", value: "session-token" },
   ];
   registerIpc(main);
-  stubTicketPipeline(main);
+  const counts = stubTicketPipeline(main);
   const retry = main.ipc.get("desktop:local-computer-retry");
 
   const first = await retry({ sender: local.webContents });
@@ -1588,14 +1494,14 @@ test("a retry after a silent spawn restarts the live daemon", async (t) => {
   const result = await second;
   assert.equal(result.ok, true, JSON.stringify(result));
   assert.equal(spawned.calls.length, 2, "the retry restarts the live daemon");
-  assert.equal(vm.runInContext("__tickets ?? 0", main.context), 0);
-  assert.equal(vm.runInContext("__pairs ?? 0", main.context), 0);
+  assert.equal(counts.tickets, 0);
+  assert.equal(counts.pairs, 0);
 });
 
 test("a rejected credential waits for the User to repair the pairing", async (t) => {
   const spawned = fakeSpawn();
   closeAll(t, spawned);
-  const main = loadControllerMain(t, { childProcess: { spawn: spawned.spawn } });
+  const main = createControllerShell(t, { childProcess: { spawn: spawned.spawn } });
   const origin = "http://neha-0123456789abcdef.localhost:7444";
   const local = seedLocalSpace(main, origin);
   pair(
@@ -1607,10 +1513,10 @@ test("a rejected credential waits for the User to repair the pairing", async (t)
   main.electron.session.defaultSession.cookies.get = async () => [
     { name: "neha_host", value: "session-token" },
   ];
-  stubTicketPipeline(main);
+  const counts = stubTicketPipeline(main);
   registerIpc(main);
 
-  vm.runInContext(`watchForLocalLogin(${JSON.stringify(origin)})`, main.context);
+  main.ctx.watchForLocalLogin(origin);
   await until(() => spawned.calls.length === 1, "the saved pairing started");
   await publishConnectFailure(spawned.children[0], "credential");
   assert.equal(controllerState(main, "local", "credentialRejected"), true);
@@ -1621,14 +1527,14 @@ test("a rejected credential waits for the User to repair the pairing", async (t)
   assert.match(failed[1].message, /Connect this computer again/i);
 
   // Neither a driver restart nor the daemon's close may revive it.
-  vm.runInContext(`computerController("local").restartRequested = true;`, main.context);
-  vm.runInContext(`restartControllerDaemon(computerController("local"))`, main.context);
+  main.ctx.computerController("local").restartRequested = true;
+  main.ctx.restartControllerDaemon(main.ctx.computerController("local"));
   spawned.children[0].emit("close", 0, null);
   await flush();
   assert.equal(spawned.calls.length, 1, "a rejected credential is never restarted automatically");
 
   // A fresh watcher, such as returning to the Local Space, stays idle.
-  vm.runInContext(`watchForLocalLogin(${JSON.stringify(origin)})`, main.context);
+  main.ctx.watchForLocalLogin(origin);
   await flush();
   assert.equal(spawned.calls.length, 1);
 
@@ -1648,8 +1554,8 @@ test("a rejected credential waits for the User to repair the pairing", async (t)
     sender: local.webContents,
   });
   assert.equal(retried.ok, true, JSON.stringify(retried));
-  assert.equal(vm.runInContext("__tickets ?? 0", main.context), 1);
-  assert.equal(vm.runInContext("__pairs ?? 0", main.context), 1);
+  assert.equal(counts.tickets, 1);
+  assert.equal(counts.pairs, 1);
   assert.equal(controllerState(main, "local", "credentialRejected"), false);
 
   // The daemon's own connected report, not its spawn, turns the page online.
@@ -1684,21 +1590,21 @@ test("a rejected credential waits for the User to repair the pairing", async (t)
 test("the Local Space retry ignores the saved local preference and the menu offers no controls", async (t) => {
   const spawned = fakeSpawn();
   closeAll(t, spawned);
-  const main = loadControllerMain(t, { childProcess: { spawn: spawned.spawn } });
+  const main = createControllerShell(t, { childProcess: { spawn: spawned.spawn } });
   const origin = "http://neha-0123456789abcdef.localhost:7444";
   const local = seedLocalSpace(main, origin);
-  stubTicketPipeline(main);
+  const counts = stubTicketPipeline(main);
   main.electron.session.defaultSession.cookies.get = async () => [
     { name: "neha_host", value: "session-token" },
   ];
   registerIpc(main);
   const retry = main.ipc.get("desktop:local-computer-retry");
 
-  vm.runInContext(`model = selection.withLocal(model, { localComputer: false });`, main.context);
-  vm.runInContext(`activeKey = "local";`, main.context);
-  const active = vm.runInContext(`activeComputerState()`, main.context);
+  main.ctx.model = selection.withLocal(main.ctx.model, { localComputer: false });
+  main.ctx.activeKey = "local";
+  const active = main.ctx.activeComputerState();
   assert.deepEqual(Object.keys(active).sort(), ["inUse", "key", "label", "status"]);
-  vm.runInContext("installMenu()", main.context);
+  main.ctx.installMenu();
   assert.deepEqual(
     menuSubmenu(main).filter((item) => /Start|Stop|Connect/.test(item.label ?? "")),
     [],
@@ -1711,25 +1617,25 @@ test("the Local Space retry ignores the saved local preference and the menu offe
     "This computer was stopped from the menu. Start it there.",
     "a stale stop or preference no longer dead-ends the page",
   );
-  assert.equal(
-    vm.runInContext("__pairs", main.context),
-    1,
-    "the retry attempted to pair this computer",
-  );
+  assert.equal(counts.pairs, 1, "the retry attempted to pair this computer");
 });
 
 test("the Local Space retry re-checks the page after reading its session", async (t) => {
   const spawned = fakeSpawn();
   closeAll(t, spawned);
-  const main = loadControllerMain(t, { childProcess: { spawn: spawned.spawn } });
+  const main = createControllerShell(t, { childProcess: { spawn: spawned.spawn } });
   const origin = "http://neha-0123456789abcdef.localhost:7444";
   const local = seedLocalSpace(main, origin);
   registerIpc(main);
   const retry = main.ipc.get("desktop:local-computer-retry");
   const nextOrigin = "http://neha-ffffffffffffffff.localhost:7444";
   const mutations = [
-    () => vm.runInContext(`localOrigin = ${JSON.stringify(nextOrigin)};`, main.context),
-    () => vm.runInContext(`spaces.delete("local");`, main.context),
+    () => {
+      main.ctx.localOrigin = nextOrigin;
+    },
+    () => {
+      main.ctx.spaces.delete("local");
+    },
   ];
   main.electron.session.defaultSession.cookies.get = async () => {
     mutations.shift()?.();
@@ -1748,28 +1654,25 @@ test("the Local Space retry re-checks the page after reading its session", async
 test("the pairing ticket file holds the issued ticket and the Space origin", async (t) => {
   const spawned = fakeSpawn();
   closeAll(t, spawned);
-  const main = loadControllerMain(t, { childProcess: { spawn: spawned.spawn } });
+  const main = createControllerShell(t, { childProcess: { spawn: spawned.spawn } });
   const origin = "http://neha-0123456789abcdef.localhost:7444";
   const config = path.join(main.home, "config");
-  vm.runInContext(
-    `
-      process.env.XDG_CONFIG_HOME = ${JSON.stringify(config)};
-      process.env.LOCALAPPDATA = ${JSON.stringify(config)};
-      process.env.APPDATA = ${JSON.stringify(config)};
-      localOrigin = ${JSON.stringify(origin)};
-      localListening = null;
-      model.local = { localComputer: true };
-      requestTicket = async () => "issued-ticket";
-      runPairing = async () => true;
-    `,
-    main.context,
+  main.process.env.XDG_CONFIG_HOME = config;
+  main.process.env.LOCALAPPDATA = config;
+  main.process.env.APPDATA = config;
+  main.ctx.localOrigin = origin;
+  main.ctx.localListening = null;
+  main.ctx.model.local = { localComputer: true };
+  main.ctx.requestTicket = async () => "issued-ticket";
+  main.ctx.runPairing = async () => true;
+
+  await main.ctx.startLocalComputer(
+    main.ctx.computerController("local"),
+    origin,
+    { value: "cookie" },
+    new AbortController().signal,
   );
-  main.context.__signal = new AbortController().signal;
-  await vm.runInContext(
-    `startLocalComputer(computerController("local"), ${JSON.stringify(origin)}, { value: "cookie" }, __signal)`,
-    main.context,
-  );
-  const file = vm.runInContext("ticketFileFor(localOrigin)", main.context);
+  const file = main.ctx.ticketFileFor(main.ctx.localOrigin);
   assert.ok(file, "the canonical Local Space address names a ticket file");
   assert.deepEqual(
     JSON.parse(fs.readFileSync(file, "utf8")),
@@ -1779,14 +1682,14 @@ test("the pairing ticket file holds the issued ticket and the Space origin", asy
 });
 
 test("a Local Space start failure shows calm copy while the log keeps details", async (t) => {
-  const main = loadControllerMain(t);
-  const raw = "spawn failed: /home/ada/.local/share/neha/secret";
-  vm.runInContext(`showLocalStartFailure(new Error(${JSON.stringify(raw)}))`, main.context);
+  const main = createControllerShell(t);
+  const rawMessage = "spawn failed: /home/ada/.local/share/neha/secret";
+  main.ctx.showLocalStartFailure(new Error(rawMessage));
   assert.deepEqual(main.errors.at(-1), {
     title: "Neha could not start",
     message: "The Local Space could not start. Try again.",
   });
-  assert.ok(main.logLines.some((line) => line.includes(raw)));
+  assert.ok(main.logLines.some((line) => line.includes(rawMessage)));
   assert.ok(
     main.logLines.some((line) => line.includes("neha-desktop.log")),
     "the log keeps the log-file path for follow-up",
@@ -1796,17 +1699,15 @@ test("a Local Space start failure shows calm copy while the log keeps details", 
 test("a driver-install restart starts a new daemon, while a deliberate stop does not", async (t) => {
   const spawned = fakeSpawn();
   closeAll(t, spawned);
-  const main = loadControllerMain(t, { childProcess: { spawn: spawned.spawn } });
-  vm.runInContext("COMPUTER_RESTART_BASE_MS = 5; COMPUTER_RESTART_MAX_MS = 20;", main.context);
+  const main = createControllerShell(t, { childProcess: { spawn: spawned.spawn } });
+  main.ctx.COMPUTER_RESTART_BASE_MS = 5;
+  main.ctx.COMPUTER_RESTART_MAX_MS = 20;
   seedSpace(main, ACME);
   pair(main.home, ACME, "p-acme", path.join(main.home, "workspaces", "acme"));
   run(main, ACME);
   await publish(spawned.children[0], "computer.connected");
 
-  vm.runInContext(
-    `restartControllerDaemon(computerController(${JSON.stringify(ACME)}))`,
-    main.context,
-  );
+  main.ctx.restartControllerDaemon(main.ctx.computerController(ACME));
   assert.equal(controllerState(main, ACME, "restartRequested"), true);
   spawned.children[0].emit("close", 0, null);
   await until(() => spawned.calls.length === 2, "the daemon restarts after the old one closes");
@@ -1814,10 +1715,7 @@ test("a driver-install restart starts a new daemon, while a deliberate stop does
 
   // Quit, update, and Remove stop the daemon through this path; its exit is
   // deliberate, so nothing may come back on its own.
-  const stopping = vm.runInContext(
-    `stopController(computerController(${JSON.stringify(ACME)}))`,
-    main.context,
-  );
+  const stopping = main.ctx.stopController(main.ctx.computerController(ACME));
   spawned.children[1].emit("close", 0, null);
   await stopping;
   await new Promise((resolve) => setTimeout(resolve, 30));
@@ -1832,7 +1730,7 @@ test("a dialog answered after Remove cannot spawn or write a pairing", async (t)
   const gate = new Promise((resolve) => {
     release = resolve;
   });
-  const main = loadControllerMain(t, {
+  const main = createControllerShell(t, {
     childProcess: { spawn: spawned.spawn },
     dialogResponse: async () => {
       await gate;
@@ -1840,24 +1738,17 @@ test("a dialog answered after Remove cannot spawn or write a pairing", async (t)
     },
   });
   const acme = seedSpace(main, ACME);
-  vm.runInContext(
-    `
-      installDriver = () => {};
-      showSpace = async () => {};
-      showLauncher = async () => {};
-    `,
-    main.context,
-  );
+  main.ctx.showSpace = async () => {};
+  main.ctx.showLauncher = async () => {};
   registerIpc(main);
 
   const connecting = main.ipc.get("desktop:local-computer-connect")({
     sender: acme.webContents,
   });
   await until(() => main.dialogs.length === 1, "the consent dialog opened");
-  const removing = vm.runInContext(`removeSpace(${JSON.stringify(ACME)})`, main.context);
-  const removed = await removing;
+  const removed = await main.ctx.removeSpace(ACME);
   assert.equal(removed.ok, true);
-  assert.equal(controllerState(main, ACME, undefined), undefined);
+  assert.equal(main.ctx.computerControllers.get(ACME), undefined);
   release();
   const result = await connecting;
   assert.equal(result.cancelled, true);
@@ -1869,7 +1760,7 @@ test("a failed daemon start keeps the approved pairing and retries the same Comp
   const spawned = fakeSpawn({ failFirstRun: true });
   closeAll(t, spawned);
   const pairRequests = [];
-  const main = loadControllerMain(t, {
+  const main = createControllerShell(t, {
     childProcess: { spawn: spawned.spawn },
     dialogResponse: 1,
     fetch: async (url, options) => {
@@ -1895,8 +1786,8 @@ test("a failed daemon start keeps the approved pairing and retries the same Comp
     },
   });
   const acme = seedSpace(main, ACME);
-  vm.runInContext("COMPUTER_RESTART_BASE_MS = 50; COMPUTER_RESTART_MAX_MS = 100;", main.context);
-  vm.runInContext("installDriver = () => {};", main.context);
+  main.ctx.COMPUTER_RESTART_BASE_MS = 50;
+  main.ctx.COMPUTER_RESTART_MAX_MS = 100;
   registerIpc(main);
 
   const result = await main.ipc.get("desktop:local-computer-connect")({ sender: acme.webContents });
@@ -1923,7 +1814,7 @@ test("a failed daemon start keeps the approved pairing and retries the same Comp
     "the approved Computer and credential stay saved",
   );
   assert.equal(saved[0].token, pairRequests[0].token, "the same credential stays saved");
-  assert.equal(vm.runInContext("model.remotes[0].localComputer === true", main.context), true);
+  assert.equal(main.ctx.model.remotes[0].localComputer === true, true);
 
   await until(() => spawned.calls.length === 2, "the same daemon is retried automatically");
   assert.deepEqual(cliArgs(spawned.calls[1]), ["computer", "run", "--space", ACME]);
@@ -1953,7 +1844,8 @@ test("a Stop during the daemon start keeps the committed pairing without an auto
   closeAll(t, spawned);
   const spawn = spawned.spawn;
   let stopped = false;
-  const main = loadControllerMain(t, {
+  let main;
+  main = createControllerShell(t, {
     childProcess: {
       spawn: (binary, args, options) => {
         const child = spawn(binary, args, options);
@@ -1963,10 +1855,7 @@ test("a Stop during the daemon start keeps the committed pairing without an auto
           // Win the race inside the spawn event, before startControllerDaemon
           // resolves and finishLocalComputerPairing checks its session again.
           child.once("spawn", () => {
-            vm.runInContext(
-              `stopController(computerController(${JSON.stringify(ACME)}), { force: true })`,
-              main.context,
-            );
+            main.ctx.stopController(main.ctx.computerController(ACME), { force: true });
           });
         }
         return child;
@@ -1995,7 +1884,6 @@ test("a Stop during the daemon start keeps the committed pairing without an auto
     },
   });
   const acme = seedSpace(main, ACME);
-  vm.runInContext("installDriver = () => {};", main.context);
   registerIpc(main);
 
   const result = await main.ipc.get("desktop:local-computer-connect")({ sender: acme.webContents });
@@ -2014,7 +1902,7 @@ test("a Stop during the daemon start keeps the committed pairing without an auto
     [[ACME, computerId("p-acme")]],
     "the committed approved Computer stays saved",
   );
-  assert.equal(vm.runInContext("model.remotes[0].localComputer === true", main.context), true);
+  assert.equal(main.ctx.model.remotes[0].localComputer === true, true);
   assert.equal(controllerState(main, ACME, "daemon"), undefined);
   assert.equal(controllerState(main, ACME, "restartTimer"), undefined);
 
@@ -2027,7 +1915,7 @@ test("a repair that cannot save the Space rolls back before the commit point", a
   const spawned = fakeSpawn();
   closeAll(t, spawned);
   const repaired = "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a9e";
-  const main = loadControllerMain(t, {
+  const main = createControllerShell(t, {
     childProcess: { spawn: spawned.spawn },
     dialogResponse: 1,
     fetch: async (url) => {
@@ -2054,14 +1942,11 @@ test("a repair that cannot save the Space rolls back before the commit point", a
   const acme = seedSpace(main, ACME);
   const workspace = path.join(main.home, "workspaces", "acme");
   pair(main.home, ACME, "p-acme", workspace);
-  vm.runInContext("installDriver = () => {};", main.context);
   const pushes = [];
-  main.context.refreshSpaceLists = () => {
+  main.ctx.refreshSpaceLists = () => {
     const file = path.join(main.home, "computer", "computer.json");
     const savedSpaces = fs.existsSync(file) ? read(file).spaces.map((entry) => entry.computer) : [];
-    const row = vm
-      .runInContext("spaceEntries().spaces", main.context)
-      .find((entry) => entry.key === ACME);
+    const row = main.ctx.spaceEntries().spaces.find((entry) => entry.key === ACME);
     pushes.push({
       thisComputer: row?.thisComputer,
       computerOnline: row?.computerOnline,
@@ -2072,7 +1957,7 @@ test("a repair that cannot save the Space rolls back before the commit point", a
   registerIpc(main);
 
   // Reject the saved pairing first.
-  vm.runInContext("startSavedComputerControllers()", main.context);
+  main.ctx.startSavedComputerControllers();
   await until(() => spawned.calls.length === 1, "the saved pairing started");
   await publishConnectFailure(spawned.children[0], "credential");
   spawned.children[0].emit("close", 1, null);
@@ -2088,7 +1973,7 @@ test("a repair that cannot save the Space rolls back before the commit point", a
   // Saving the Space's flag is the last write before the pairing commits; fail
   // it to exercise the pre-commit rollback path.
   acme.sent.length = 0;
-  main.context.writeModel = () => {
+  main.ctx.writeModel = () => {
     throw new Error("simulated model write failure");
   };
   const daemonCalls = spawned.calls.length;
@@ -2111,7 +1996,7 @@ test("a repair that cannot save the Space rolls back before the commit point", a
   assert.equal(spawned.calls.length, daemonCalls, "a failed write starts no daemon");
   assert.equal(controllerState(main, ACME, "restartTimer"), undefined);
   assert.deepEqual(read(path.join(main.home, "computer", "computer.json")).spaces, []);
-  assert.equal(vm.runInContext("model.remotes[0].localComputer === true", main.context), false);
+  assert.equal(main.ctx.model.remotes[0].localComputer === true, false);
   assert.ok(pushes.length >= 3, "rejection, close cleanup, and rollback each pushed a refresh");
   assert.deepEqual(
     pushes.at(-1),
@@ -2128,15 +2013,16 @@ test("a repair that cannot save the Space rolls back before the commit point", a
 test("Remove reports a table that cannot be read instead of claiming success", async (t) => {
   const spawned = fakeSpawn();
   closeAll(t, spawned);
-  const main = loadControllerMain(t, { childProcess: { spawn: spawned.spawn } });
+  const main = createControllerShell(t, { childProcess: { spawn: spawned.spawn } });
   seedSpace(main, ACME);
   pair(main.home, ACME, "p-acme", path.join(main.home, "workspaces", "acme"));
   run(main, ACME);
-  vm.runInContext("showSpace = async () => {}; showLauncher = async () => {};", main.context);
+  main.ctx.showSpace = async () => {};
+  main.ctx.showLauncher = async () => {};
   const file = path.join(main.home, "computer", "computer.json");
   fs.writeFileSync(file, "{ not json");
 
-  const removing = vm.runInContext(`removeSpace(${JSON.stringify(ACME)})`, main.context);
+  const removing = main.ctx.removeSpace(ACME);
   await flush();
   spawned.children[0].emit("close", 0, null);
   const result = await removing;
@@ -2145,10 +2031,7 @@ test("Remove reports a table that cannot be read instead of claiming success", a
   assert.match(result.message, /could not be cleaned up/);
   assert.equal(fs.readFileSync(file, "utf8"), "{ not json");
   assert.equal(
-    vm.runInContext(
-      "model.remotes.some((entry) => entry.url.startsWith('https://acme'))",
-      main.context,
-    ),
+    main.ctx.model.remotes.some((entry) => entry.url.startsWith("https://acme")),
     true,
   );
 });
@@ -2158,7 +2041,7 @@ test("a completed driver install restarts the running daemon", {
 }, async (t) => {
   const spawned = fakeSpawn();
   closeAll(t, spawned);
-  const main = loadControllerMain(t, {
+  const main = createControllerShell(t, {
     childProcess: { spawn: spawned.spawn },
     allowDriverInstall: true,
   });
@@ -2166,11 +2049,8 @@ test("a completed driver install restarts the running daemon", {
   pair(main.home, ACME, "p-acme", path.join(main.home, "workspaces", "acme"));
   installVerifiedDriver(main.home);
   run(main, ACME);
-  vm.runInContext(
-    `computerController(${JSON.stringify(ACME)}).driverState = "unavailable";`,
-    main.context,
-  );
-  vm.runInContext(`installDriver(computerController(${JSON.stringify(ACME)}))`, main.context);
+  main.ctx.computerController(ACME).driverState = "unavailable";
+  main.ctx.installDriver(main.ctx.computerController(ACME));
   await until(
     () => controllerState(main, ACME, "restartRequested") === true,
     "the driver install requests a restart",
@@ -2183,14 +2063,14 @@ test("a completed driver install restarts the running daemon", {
 test("two concurrent remote Actions keep one Space in use until the last finishes", async (t) => {
   const spawned = fakeSpawn();
   closeAll(t, spawned);
-  const main = loadControllerMain(t, { childProcess: { spawn: spawned.spawn } });
+  const main = createControllerShell(t, { childProcess: { spawn: spawned.spawn } });
   seedSpace(main, ACME);
   pair(main.home, ACME, "p-acme", path.join(main.home, "workspaces", "acme"));
   t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
   try {
     run(main, ACME);
     await publish(spawned.children[0], "computer.connected");
-    vm.runInContext("REMOTE_ACTION_ACTIVE_MS = 10;", main.context);
+    main.ctx.REMOTE_ACTION_ACTIVE_MS = 10;
 
     await publishAction(spawned.children[0], computerId("p-acme"), "running", "started");
     await publishAction(spawned.children[0], computerId("p-acme"), "running", "started");
@@ -2208,10 +2088,7 @@ test("two concurrent remote Actions keep one Space in use until the last finishe
       undefined,
       "the first finish leaves the second Action working",
     );
-    assert.equal(
-      vm.runInContext(`controllerInUse(computerController(${JSON.stringify(ACME)}))`, main.context),
-      true,
-    );
+    assert.equal(main.ctx.controllerInUse(main.ctx.computerController(ACME)), true);
 
     await publishAction(spawned.children[0], computerId("p-acme"), "success", "finished");
     assert.equal(controllerState(main, ACME, "activeActions"), 0);
@@ -2224,10 +2101,7 @@ test("two concurrent remote Actions keep one Space in use until the last finishe
       undefined,
       "the idle window ends after the last Action",
     );
-    assert.equal(
-      vm.runInContext(`controllerInUse(computerController(${JSON.stringify(ACME)}))`, main.context),
-      false,
-    );
+    assert.equal(main.ctx.controllerInUse(main.ctx.computerController(ACME)), false);
   } finally {
     t.mock.timers.reset();
   }
@@ -2236,20 +2110,18 @@ test("two concurrent remote Actions keep one Space in use until the last finishe
 test("a deferred restart waits for an active Action and runs when the Space is idle", async (t) => {
   const spawned = fakeSpawn();
   closeAll(t, spawned);
-  const main = loadControllerMain(t, { childProcess: { spawn: spawned.spawn } });
+  const main = createControllerShell(t, { childProcess: { spawn: spawned.spawn } });
   seedSpace(main, ACME);
   pair(main.home, ACME, "p-acme", path.join(main.home, "workspaces", "acme"));
   t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
   try {
     run(main, ACME);
     await publish(spawned.children[0], "computer.connected");
-    vm.runInContext("REMOTE_ACTION_ACTIVE_MS = 10;", main.context);
+    main.ctx.REMOTE_ACTION_ACTIVE_MS = 10;
     const restart = (defer) =>
-      vm.runInContext(
-        `restartControllerDaemon(computerController(${JSON.stringify(ACME)}), ${
-          defer ? "{ deferIfBusy: true }" : ""
-        })`,
-        main.context,
+      main.ctx.restartControllerDaemon(
+        main.ctx.computerController(ACME),
+        defer ? { deferIfBusy: true } : undefined,
       );
 
     await publishAction(spawned.children[0], computerId("p-acme"), "running", "started");
@@ -2309,16 +2181,13 @@ test("a deferred restart waits for an active Action and runs when the Space is i
 test("a deferred restart waits while the screen is watched or controlled", async (t) => {
   const spawned = fakeSpawn();
   closeAll(t, spawned);
-  const main = loadControllerMain(t, { childProcess: { spawn: spawned.spawn } });
+  const main = createControllerShell(t, { childProcess: { spawn: spawned.spawn } });
   seedSpace(main, ACME);
   pair(main.home, ACME, "p-acme", path.join(main.home, "workspaces", "acme"));
   run(main, ACME);
   await publish(spawned.children[0], "computer.connected");
   const restart = () =>
-    vm.runInContext(
-      `restartControllerDaemon(computerController(${JSON.stringify(ACME)}), { deferIfBusy: true })`,
-      main.context,
-    );
+    main.ctx.restartControllerDaemon(main.ctx.computerController(ACME), { deferIfBusy: true });
 
   await publish(spawned.children[0], "computer.control.changed", {
     viewers: 1,
@@ -2365,25 +2234,18 @@ test("a deferred restart waits while the screen is watched or controlled", async
 test("stopping or rejecting a controller clears a deferred restart", async (t) => {
   const spawned = fakeSpawn();
   closeAll(t, spawned);
-  const main = loadControllerMain(t, { childProcess: { spawn: spawned.spawn } });
+  const main = createControllerShell(t, { childProcess: { spawn: spawned.spawn } });
   seedSpace(main, ACME);
   pair(main.home, ACME, "p-acme", path.join(main.home, "workspaces", "acme"));
   run(main, ACME);
   await publish(spawned.children[0], "computer.connected");
-  const controller = JSON.stringify(ACME);
   const defer = () =>
-    vm.runInContext(
-      `restartControllerDaemon(computerController(${controller}), { deferIfBusy: true })`,
-      main.context,
-    );
+    main.ctx.restartControllerDaemon(main.ctx.computerController(ACME), { deferIfBusy: true });
 
   await publishAction(spawned.children[0], computerId("p-acme"), "running", "started");
   defer();
   assert.equal(controllerState(main, ACME, "pendingRestart"), true);
-  const stopping = vm.runInContext(
-    `stopController(computerController(${controller}))`,
-    main.context,
-  );
+  const stopping = main.ctx.stopController(main.ctx.computerController(ACME));
   assert.equal(controllerState(main, ACME, "pendingRestart"), false);
   spawned.children[0].emit("close", 0, null);
   await stopping;
@@ -2405,18 +2267,16 @@ test("stopping or rejecting a controller clears a deferred restart", async (t) =
 test("a new daemon clears a dormant deferred restart", async (t) => {
   const spawned = fakeSpawn();
   closeAll(t, spawned);
-  const main = loadControllerMain(t, { childProcess: { spawn: spawned.spawn } });
-  vm.runInContext("COMPUTER_RESTART_BASE_MS = 5; COMPUTER_RESTART_MAX_MS = 20;", main.context);
+  const main = createControllerShell(t, { childProcess: { spawn: spawned.spawn } });
+  main.ctx.COMPUTER_RESTART_BASE_MS = 5;
+  main.ctx.COMPUTER_RESTART_MAX_MS = 20;
   seedSpace(main, ACME);
   pair(main.home, ACME, "p-acme", path.join(main.home, "workspaces", "acme"));
   run(main, ACME);
   await publish(spawned.children[0], "computer.connected");
 
   await publishAction(spawned.children[0], computerId("p-acme"), "running", "started");
-  vm.runInContext(
-    `restartControllerDaemon(computerController(${JSON.stringify(ACME)}), { deferIfBusy: true })`,
-    main.context,
-  );
+  main.ctx.restartControllerDaemon(main.ctx.computerController(ACME), { deferIfBusy: true });
   assert.equal(controllerState(main, ACME, "pendingRestart"), true);
 
   spawned.children[0].emit("close", 0, null);
@@ -2430,14 +2290,14 @@ test("a new daemon clears a dormant deferred restart", async (t) => {
 test("a repeated Offline report clears remote work and refreshes the menu", async (t) => {
   const spawned = fakeSpawn();
   closeAll(t, spawned);
-  const main = loadControllerMain(t, { childProcess: { spawn: spawned.spawn } });
+  const main = createControllerShell(t, { childProcess: { spawn: spawned.spawn } });
   seedSpace(main, ACME);
   pair(main.home, ACME, "p-acme", path.join(main.home, "workspaces", "acme"));
   run(main, ACME);
   await publish(spawned.children[0], "computer.connected");
   let menuRefreshes = 0;
-  const installMenu = main.context.installMenu;
-  main.context.installMenu = () => {
+  const installMenu = main.ctx.installMenu;
+  main.ctx.installMenu = () => {
     menuRefreshes += 1;
     installMenu();
   };
@@ -2447,32 +2307,26 @@ test("a repeated Offline report clears remote work and refreshes the menu", asyn
   await publishAction(spawned.children[0], computerId("p-acme"), "running", "started");
   assert.equal(controllerState(main, ACME, "activeActions"), 1);
   assert.notEqual(controllerState(main, ACME, "activity"), undefined);
-  assert.equal(
-    vm.runInContext(`controllerInUse(computerController(${JSON.stringify(ACME)}))`, main.context),
-    true,
-  );
+  assert.equal(main.ctx.controllerInUse(main.ctx.computerController(ACME)), true);
 
   menuRefreshes = 0;
   await publish(spawned.children[0], "computer.disconnected");
   assert.equal(controllerState(main, ACME, "status"), "Offline");
   assert.equal(controllerState(main, ACME, "activeActions"), 0);
   assert.equal(controllerState(main, ACME, "activity"), undefined);
-  assert.equal(
-    vm.runInContext(`controllerInUse(computerController(${JSON.stringify(ACME)}))`, main.context),
-    false,
-  );
+  assert.equal(main.ctx.controllerInUse(main.ctx.computerController(ACME)), false);
   assert.equal(menuRefreshes, 1, "clearing a late Action refreshes the menu");
 });
 
 test("a cancelled Action's pending restart lets the next Action start first", async (t) => {
   const spawned = fakeSpawn();
   closeAll(t, spawned);
-  const main = loadControllerMain(t, { childProcess: { spawn: spawned.spawn } });
+  const main = createControllerShell(t, { childProcess: { spawn: spawned.spawn } });
   seedSpace(main, ACME);
   pair(main.home, ACME, "p-acme", path.join(main.home, "workspaces", "acme"));
   run(main, ACME);
   await publish(spawned.children[0], "computer.connected");
-  vm.runInContext("REMOTE_ACTION_ACTIVE_MS = 10;", main.context);
+  main.ctx.REMOTE_ACTION_ACTIVE_MS = 10;
   const bot = computerId("p-acme");
   const actionLine = (fields) =>
     `${JSON.stringify({
@@ -2484,10 +2338,7 @@ test("a cancelled Action's pending restart lets the next Action start first", as
     })}\n`;
 
   await publishAction(spawned.children[0], bot, "running", "started");
-  vm.runInContext(
-    `restartControllerDaemon(computerController(${JSON.stringify(ACME)}), { deferIfBusy: true })`,
-    main.context,
-  );
+  main.ctx.restartControllerDaemon(main.ctx.computerController(ACME), { deferIfBusy: true });
   assert.equal(controllerState(main, ACME, "pendingRestart"), true);
 
   // One daemon line cancels the Action and the next line starts another in
@@ -2524,21 +2375,18 @@ test("a cancelled Action's pending restart lets the next Action start first", as
 test("an Online report does not bypass a cancelled Action's idle restart window", async (t) => {
   const spawned = fakeSpawn();
   closeAll(t, spawned);
-  const main = loadControllerMain(t, { childProcess: { spawn: spawned.spawn } });
+  const main = createControllerShell(t, { childProcess: { spawn: spawned.spawn } });
   seedSpace(main, ACME);
   pair(main.home, ACME, "p-acme", path.join(main.home, "workspaces", "acme"));
   run(main, ACME);
   await publish(spawned.children[0], "computer.connected");
-  vm.runInContext("REMOTE_ACTION_ACTIVE_MS = 100;", main.context);
+  main.ctx.REMOTE_ACTION_ACTIVE_MS = 100;
   const bot = computerId("p-acme");
   const line = (target, fields) =>
     `${JSON.stringify({ service: "neha-computer", target, ...fields })}\n`;
 
   await publishAction(spawned.children[0], bot, "running", "started");
-  vm.runInContext(
-    `restartControllerDaemon(computerController(${JSON.stringify(ACME)}), { deferIfBusy: true })`,
-    main.context,
-  );
+  main.ctx.restartControllerDaemon(main.ctx.computerController(ACME), { deferIfBusy: true });
   assert.equal(controllerState(main, ACME, "pendingRestart"), true);
 
   // The daemon cancels the Action and reports the screen back to Online in the

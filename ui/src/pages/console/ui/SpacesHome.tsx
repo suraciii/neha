@@ -537,14 +537,6 @@ export default function SpacesHome(props: SpacesHomeProps) {
                         {t("console.space_leave.action")}
                       </Button>
                     </Show>
-                    <Show when={spaceMenuItems(space).length > 0}>
-                      <ActionMenu
-                        label={t("notify.rowMenu", { name: space.name })}
-                        disabled={props.state.busy}
-                        onTrigger={(element) => menuTriggers.set(space.id, element)}
-                        items={spaceMenuItems(space)}
-                      />
-                    </Show>
                     <Button
                       variant="quiet"
                       onClick={() => props.actions.openSettings(space)}
@@ -559,6 +551,15 @@ export default function SpacesHome(props: SpacesHomeProps) {
                     >
                       {t("console.spaces.open")}
                     </Button>
+                    <Show when={spaceMenuItems(space).length > 0}>
+                      <ActionMenu
+                        label={t("notify.rowMenu", { name: space.name })}
+                        actionSize="md"
+                        disabled={props.state.busy}
+                        onTrigger={(element) => menuTriggers.set(space.id, element)}
+                        items={spaceMenuItems(space)}
+                      />
+                    </Show>
                   </div>
                 </li>
               )}

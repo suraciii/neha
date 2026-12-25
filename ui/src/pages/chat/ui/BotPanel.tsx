@@ -1,3 +1,4 @@
+import type { JSX } from "@solidjs/web";
 import {
   createEffect,
   createMemo,
@@ -24,6 +25,7 @@ import type {
   ChatStatus,
   Commands,
   Computer,
+  InstalledPackage,
   McpServer,
   MemoryList,
   Model,
@@ -42,6 +44,7 @@ import { botVoiceChoice, SPEECH_VOICES, setBotVoiceChoice } from "@/shared/audio
 import { t } from "@/shared/i18n";
 import {
   computerDisplayName,
+  supportsComputerMcp as computerSupportsMcp,
   mcpConfigErrorText,
   mcpStateKey,
   mcpToolsLabel,
@@ -61,6 +64,7 @@ import IconButton from "@/shared/ui/IconButton";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import PageHeader from "@/shared/ui/PageHeader";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
+import StatePill from "@/shared/ui/StatePill";
 import SwitchControl from "@/shared/ui/Switch";
 import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
 import type { MemorySave } from "../model/botPage";
@@ -94,6 +98,7 @@ import ComputerTab, { computerKindLabel, moveTargets } from "./botPanel/Computer
 import RulesTab from "./botPanel/RulesTab";
 import { cloneAccess, namedMembers, sameAccess } from "./botPanel/shareAccess";
 import VaultTab from "./botPanel/VaultTab";
+import { exportConversation } from "./exportConversation";
 import "./BotPanel.css";
 
 // One page of the Bot's settings. `info` is the settings home: identity,
@@ -135,7 +140,14 @@ function entrySection(
   return requested;
 }
 
-function PictureEditButton(props: { label: string; disabled?: boolean; onClick: () => void }) {
+function BotPictureButton(props: {
+  name: string;
+  picture?: Bot["picture"];
+  label: string;
+  editing?: boolean;
+  disabled?: boolean;
+  onClick: () => void;
+}) {
   const [anchor, setAnchor] = createSignal<HTMLButtonElement>();
   const tip = useTooltip({
     content: () => props.label,
@@ -149,7 +161,9 @@ function PictureEditButton(props: { label: string; disabled?: boolean; onClick: 
     <>
       <button
         ref={setAnchor}
-        class="bot-settings__edit-picture"
+        class={`bot-settings__avatar-button${
+          props.editing ? " bot-settings__avatar-button--editing" : ""
+        }`}
         type="button"
         data-bot-picture
         aria-label={props.label}
@@ -161,13 +175,68 @@ function PictureEditButton(props: { label: string; disabled?: boolean; onClick: 
         onBlur={tip.onFocusOut}
         onClick={props.onClick}
       >
-        <Icon name="edit" size="sm" />
+        <BotAvatar
+          name={props.name}
+          size="xl"
+          picture={props.picture}
+          class="bot-settings__avatar"
+        />
+        <span class="bot-settings__avatar-veil" aria-hidden="true">
+          <Icon name="edit" size="sm" />
+        </span>
       </button>
       <TooltipPopover
         anchor={anchor()}
         open={tip.open()}
         tooltipId={tip.tooltipId}
         content={props.label}
+        onClose={tip.hide}
+      />
+    </>
+  );
+}
+
+function ShareButton(props: {
+  class: string;
+  ariaLabel: string;
+  tooltip: string;
+  disabled?: boolean;
+  onClick: () => void;
+  children: JSX.Element;
+}) {
+  const [anchor, setAnchor] = createSignal<HTMLButtonElement>();
+  const tip = useTooltip({
+    content: () => props.tooltip,
+    anchor,
+    disabled: () => Boolean(props.disabled),
+    describe: () => false,
+    keyboardFocusOnly: true,
+  });
+
+  return (
+    <>
+      <button
+        ref={setAnchor}
+        class={props.class}
+        type="button"
+        data-bot-share
+        aria-haspopup="dialog"
+        aria-label={props.ariaLabel}
+        disabled={props.disabled}
+        onMouseEnter={tip.onMouseEnter}
+        onMouseLeave={tip.onMouseLeave}
+        onPointerDown={tip.onPointerDown}
+        onFocus={tip.onFocusIn}
+        onBlur={tip.onFocusOut}
+        onClick={props.onClick}
+      >
+        {props.children}
+      </button>
+      <TooltipPopover
+        anchor={anchor()}
+        open={tip.open()}
+        tooltipId={tip.tooltipId}
+        content={props.tooltip}
         onClose={tip.hide}
       />
     </>
@@ -217,6 +286,7 @@ interface BotPanelProps {
   // none leaves the page to its opening read and its own writes.
   vaultEvents?: number;
   bot: Bot | null;
+  chatId?: string | null;
   computer: Computer | null;
   // The Computers this Space knows, which is where a Bot may move.
   computers: Computer[];
@@ -234,10 +304,13 @@ interface BotPanelProps {
   // The Space's Users, so the owner row names the owner. A Space can be read by
   // a User who does not read the People list, so an unknown owner stays unnamed.
   users: User[];
-  // The skills and MCP servers the Space lists, so Tools names the ones this
-  // Bot has enabled.
+  // The skills, MCP servers, and installed packages the Space lists, so Tools
+  // lets the owner toggle them directly for this Bot.
   skills: Skill[];
   mcps: McpServer[];
+  packages?: InstalledPackage[];
+  /** Whether this Space runs worker-backed Hosted Computers with a daemon. */
+  computeSupported?: boolean;
   // What the Bot's Chat is doing now, and the Run the page follows.
   status: ChatStatus;
   activity: RunActivity | null;
@@ -254,7 +327,8 @@ interface BotPanelProps {
   // refusal keeps its reason for the inline sharing error.
   onAccess: (access: BotAccess) => WriteOutcome | Promise<WriteOutcome>;
   onResponseMode: (mode: ResponseMode) => Promise<boolean>;
-  onManagePlugins: () => void;
+  onToggleTools?: (serverIds: string[], skillIds: string[], enabled: boolean) => Promise<boolean>;
+  onManagePlugins: (tab?: "discover" | "added") => void;
   onRequestDelete: () => void;
   // Opens the Bot's 1:1 Chat and asks it for a clean template to share. Owner
   // only, and absent for the Primary Bot.
@@ -359,6 +433,13 @@ export default function BotPanel(props: BotPanelProps) {
     );
   const entryValue = createMemo(entry);
   const [section, setSection] = createSignal<Section>(untrack(entryValue));
+  const [exportError, setExportError] = createSignal<string | null>(null);
+  createEffect(
+    () => [props.bot?.id, props.chatId] as const,
+    () => {
+      setExportError(null);
+    },
+  );
   // The Share sheet is the owner's one entry for access and copies. An old
   // share link (the panel entry or a recorded phone section) opens it directly
   // instead of the retired access page.
@@ -564,7 +645,12 @@ export default function BotPanel(props: BotPanelProps) {
   const [descriptionError, setDescriptionError] = createSignal(false);
   const [saving, setSaving] = createSignal<Promise<boolean> | null>(null);
   const editingBusy = () => props.busy || saving() !== null;
+  // External busy states (moving, resetting, deleting) disable secondary
+  // controls, whereas an in-flight inline field save lets a click on Share or
+  // the picture wait in `afterSave` instead of swallowing the click on blur.
+  const externalBusy = () => props.busy && saving() === null;
   let nameBaseline = untrack(() => props.bot?.name ?? "");
+  let descriptionBaseline = untrack(() => props.bot?.description ?? "");
   let savedTimer: ReturnType<typeof setTimeout> | undefined;
   const stopSavedTimer = () => {
     if (savedTimer !== undefined) {
@@ -635,6 +721,7 @@ export default function BotPanel(props: BotPanelProps) {
     setRevokeError(null);
     responseBaseline = props.bot?.response_mode ?? "mentions";
     nameBaseline = props.bot?.name ?? "";
+    descriptionBaseline = props.bot?.description ?? "";
     setDraft(draftOf(props.bot));
     setSection(untrack(entryValue));
     setAdvanced(false);
@@ -647,6 +734,7 @@ export default function BotPanel(props: BotPanelProps) {
     setInstructionFlash(false);
     setInstructionError(false);
     setDescriptionError(false);
+    botNotifications.resetError();
     stopSavedTimer();
     honouredProfileRequest = null;
     // The page has just reset for this Bot, so a profile request that names it
@@ -729,15 +817,25 @@ export default function BotPanel(props: BotPanelProps) {
 
   const patch = (write: Partial<Draft>) => setDraft((current) => ({ ...current, ...write }));
   // A projection from another client updates clean fields. Untouched text must
-  // never be written back over a newer name or instructions on a later blur.
+  // never be written back over a newer name, description, or instructions on a
+  // later blur.
   createEffect(
-    () => ({ id: props.bot?.id, name: props.bot?.name ?? "", text: props.bot?.instructions ?? "" }),
-    ({ id, name, text }) => {
+    () => ({
+      id: props.bot?.id,
+      name: props.bot?.name ?? "",
+      description: props.bot?.description ?? "",
+      text: props.bot?.instructions ?? "",
+    }),
+    ({ id, name, description, text }) => {
       if (!id || id !== shown) return;
       const current = untrack(draft);
       const saved = untrack(instructionSaved);
       if (current.name === nameBaseline && name !== current.name) patch({ name });
       nameBaseline = name;
+      if (current.description === descriptionBaseline && description !== current.description) {
+        patch({ description });
+      }
+      descriptionBaseline = description;
       if (current.instructions === saved && text !== saved) {
         patch({ instructions: text });
         setInstructionSaved(text);
@@ -1065,6 +1163,62 @@ export default function BotPanel(props: BotPanelProps) {
     props.computer === null ? "" : computerDisplayName(props.computer, props.computers);
   const hasComputerMcp = () =>
     props.computer !== null && (computerMcpServers().length > 0 || computerMcpError() !== null);
+  const supportsComputerMcp = () => {
+    const current = props.computer;
+    if (current === null || !isOwner() || current.owner !== props.account.id) return false;
+    return computerSupportsMcp(current, props.computeSupported === true);
+  };
+  const showComputerMcp = () =>
+    props.computer !== null &&
+    (hasComputerMcp() || (supportsComputerMcp() && props.onOpenComputerSettings !== undefined));
+
+  const installedPackages = () => props.packages ?? [];
+  const standaloneMcps = () => props.mcps.filter((server) => server.plugin == null);
+  const standaloneSkills = () =>
+    props.skills.filter(
+      (skill) => skill.plugin == null && (skill.library === "space" || skill.bot === props.bot?.id),
+    );
+  const hasToggleableTools = () =>
+    installedPackages().length > 0 || standaloneMcps().length > 0 || standaloneSkills().length > 0;
+
+  function packageServerIdsOf(pkg: InstalledPackage): string[] {
+    return pkg.servers.map((entry) => entry.server);
+  }
+  function packageSkillIdsOf(pkg: InstalledPackage): string[] {
+    return pkg.skills.map((entry) => entry.skill);
+  }
+  function botUsesPackage(bot: Bot, pkg: InstalledPackage): boolean {
+    const servers = packageServerIdsOf(pkg);
+    const skills = packageSkillIdsOf(pkg);
+    if (servers.length === 0 && skills.length === 0) return false;
+    return (
+      servers.every((id) => bot.mcps.includes(id)) && skills.every((id) => bot.skills.includes(id))
+    );
+  }
+  function packageSummaryOf(pkg: InstalledPackage): string {
+    const serverNames = pkg.servers.map(
+      (entry) => props.mcps.find((known) => known.server === entry.server)?.name ?? entry.name,
+    );
+    const skillNamesInPkg = pkg.skills.map(
+      (entry) => props.skills.find((known) => known.id === entry.skill)?.name ?? entry.name,
+    );
+    return [...serverNames, ...skillNamesInPkg].join(", ");
+  }
+  function packageConnectionIssue(
+    pkg: InstalledPackage,
+  ): "auth_required" | "failed" | "not_connected" | null {
+    const ids = new Set(packageServerIdsOf(pkg));
+    let sawFailed = false;
+    let sawNotConnected = false;
+    for (const server of props.mcps) {
+      if (!ids.has(server.server) || server.connected) continue;
+      if (server.reason === "auth_required") return "auth_required";
+      if (server.reason === "failed" || server.reason === "unreachable") sawFailed = true;
+      else sawNotConnected = true;
+    }
+    if (sawFailed) return "failed";
+    return sawNotConnected ? "not_connected" : null;
+  }
 
   // Choosing a Model saves at once. The level stays one the new Model accepts:
   // the nearest one it offers to what the panel holds, or the Space's default
@@ -1171,6 +1325,7 @@ export default function BotPanel(props: BotPanelProps) {
       return false;
     }
     setDescriptionError(false);
+    descriptionBaseline = text;
     patch({ description: text });
     return true;
   }
@@ -1359,7 +1514,7 @@ export default function BotPanel(props: BotPanelProps) {
       items.push({
         label: t("plugins.managePlugins"),
         icon: "grid",
-        onSelect: props.onManagePlugins,
+        onSelect: () => props.onManagePlugins("added"),
       });
     }
     if (channelRowVisible()) {
@@ -1367,6 +1522,22 @@ export default function BotPanel(props: BotPanelProps) {
         label: `${t("bot.settings.channel")} · ${channelRowText()}`,
         icon: "message",
         onSelect: () => props.onOpenChannels?.(),
+      });
+    }
+    if (props.chatId) {
+      const chatId = props.chatId;
+      const exportFileName = `${known.name.trim() || "chat"}.md`;
+      items.push({
+        label: t("chat.export.action"),
+        icon: "download",
+        onSelect: () => {
+          setExportError(null);
+          void exportConversation(chatId, exportFileName).then((result) => {
+            if (!result.ok && props.chatId === chatId) {
+              setExportError(result.error ?? t("chat.export.failed"));
+            }
+          });
+        },
       });
     }
     if (isOwner() && known.primary !== true) {
@@ -1484,7 +1655,7 @@ export default function BotPanel(props: BotPanelProps) {
                 label={t("bot.settings.more")}
                 items={moreItems()}
                 actionShape="circle"
-                actionVariant="outline"
+                actionVariant="quiet"
               />
             </div>
           </Show>
@@ -1523,22 +1694,29 @@ export default function BotPanel(props: BotPanelProps) {
                       without the controls. */}
                   <div class="bot-settings__who" data-bot-identity>
                     <div class="bot-settings__photo">
-                      <BotAvatar
-                        name={bot().name}
-                        size="xl"
-                        picture={bot().picture}
-                        class="bot-settings__avatar"
-                      />
+                      <Show
+                        when={isOwner()}
+                        fallback={
+                          <BotAvatar
+                            name={bot().name}
+                            size="xl"
+                            picture={bot().picture}
+                            class="bot-settings__avatar"
+                          />
+                        }
+                      >
+                        <BotPictureButton
+                          name={bot().name}
+                          picture={bot().picture}
+                          label={t("bot.settings.picture")}
+                          editing={identityOpen()}
+                          disabled={externalBusy()}
+                          onClick={() => afterSave(() => setEditingPicture(true))}
+                        />
+                      </Show>
                       <span class="sr-only" role="status" data-bot-picture-status>
                         {describePicture(bot().picture, bot().name)}
                       </span>
-                      <Show when={isOwner()}>
-                        <PictureEditButton
-                          label={t("bot.settings.picture")}
-                          disabled={props.busy}
-                          onClick={() => setEditingPicture(true)}
-                        />
-                      </Show>
                     </div>
                     <div class="bot-settings__identity">
                       <h2 class="bot-settings__name-text" title={bot().name}>
@@ -1568,15 +1746,13 @@ export default function BotPanel(props: BotPanelProps) {
                         (!props.soloLocal || props.onShareAsTemplate !== undefined)
                       }
                     >
-                      <button
+                      <ShareButton
                         class={`bot-settings__share${
                           bot().access.kind === "owner_only" ? "" : " bot-settings__share--badged"
                         }`}
-                        type="button"
-                        data-bot-share
-                        aria-haspopup="dialog"
-                        aria-label={t("bot.share.action.aria", { name: bot().name })}
-                        disabled={props.busy}
+                        ariaLabel={t("bot.share.action.aria", { name: bot().name })}
+                        tooltip={t("bot.share.action")}
+                        disabled={externalBusy()}
                         onClick={() => afterSave(() => setShareOpen(true))}
                       >
                         <Icon name="share" size="sm" />
@@ -1607,7 +1783,7 @@ export default function BotPanel(props: BotPanelProps) {
                             </Show>
                           </span>
                         </Show>
-                      </button>
+                      </ShareButton>
                     </Show>
                   </div>
 
@@ -1668,7 +1844,7 @@ export default function BotPanel(props: BotPanelProps) {
                             setDescriptionError(false);
                           }}
                           onBlur={() => {
-                            if (draft().description.trim() !== (bot().description ?? "")) {
+                            if (draft().description.trim() !== descriptionBaseline) {
                               saveInline(saveDescription);
                             }
                           }}
@@ -1679,7 +1855,8 @@ export default function BotPanel(props: BotPanelProps) {
                               event.currentTarget.blur();
                             } else if (event.key === "Escape") {
                               event.preventDefault();
-                              patch({ description: bot().description ?? "" });
+                              setDescriptionError(false);
+                              patch({ description: descriptionBaseline });
                               event.currentTarget.blur();
                             }
                           }}
@@ -1705,6 +1882,14 @@ export default function BotPanel(props: BotPanelProps) {
                     <p class="bot-settings__primary-note" data-bot-primary-note>
                       {t("bot.primary.note")}
                     </p>
+                  </Show>
+
+                  <Show when={exportError()}>
+                    {(said) => (
+                      <Banner tone="error" class="bot-settings__warning" data-bot-export-error>
+                        {said()}
+                      </Banner>
+                    )}
                   </Show>
 
                   <Show when={unpairedHome()}>
@@ -2388,29 +2573,159 @@ export default function BotPanel(props: BotPanelProps) {
                           nothing. */}
                       <Show when={isOwner()}>
                         <h3 class="bot-section__sub">{t("bot.info.tools")}</h3>
-                        <div class="detail-list">
-                          <Row label={t("bot.info.skills")}>
+                        <Show
+                          when={props.onToggleTools !== undefined && hasToggleableTools()}
+                          fallback={
                             <Show
-                              when={skillNames().length > 0}
-                              fallback={<span>{t("bot.info.skills.none")}</span>}
+                              when={props.onToggleTools === undefined}
+                              fallback={<p class="bot-section__note">{t("bot.tools.empty")}</p>}
                             >
-                              <span>{skillNames().join(", ")}</span>
+                              <div class="detail-list">
+                                <Row label={t("bot.info.skills")}>
+                                  <Show
+                                    when={skillNames().length > 0}
+                                    fallback={<span>{t("bot.info.skills.none")}</span>}
+                                  >
+                                    <span>{skillNames().join(", ")}</span>
+                                  </Show>
+                                </Row>
+                                <Row label={t("bot.info.mcps")}>
+                                  <Show
+                                    when={mcpNames().length > 0}
+                                    fallback={<span>{t("bot.info.mcps.none")}</span>}
+                                  >
+                                    <span>{mcpNames().join(", ")}</span>
+                                  </Show>
+                                </Row>
+                              </div>
                             </Show>
-                          </Row>
-                          <Row label={t("bot.info.mcps")}>
-                            <Show
-                              when={mcpNames().length > 0}
-                              fallback={<span>{t("bot.info.mcps.none")}</span>}
-                            >
-                              <span>{mcpNames().join(", ")}</span>
-                            </Show>
-                          </Row>
-                        </div>
-                        <Button variant="link" onClick={props.onManagePlugins}>
+                          }
+                        >
+                          <ul class="bot-tools__list" data-bot-tools-list="">
+                            <For each={installedPackages()}>
+                              {(pkg) => {
+                                const servers = () => packageServerIdsOf(pkg);
+                                const skills = () => packageSkillIdsOf(pkg);
+                                const enabled = () => botUsesPackage(bot(), pkg);
+                                const issue = () =>
+                                  pkg.enabled ? packageConnectionIssue(pkg) : null;
+                                const hasComponents = () =>
+                                  servers().length > 0 || skills().length > 0;
+                                return (
+                                  <li class="bot-tools__row" data-bot-tool-package={pkg.plugin}>
+                                    <div class="bot-tools__copy">
+                                      <span class="bot-tools__name">{pkg.name}</span>
+                                      <Show when={packageSummaryOf(pkg) !== ""}>
+                                        <span class="bot-tools__meta">{packageSummaryOf(pkg)}</span>
+                                      </Show>
+                                      <Show when={!pkg.enabled}>
+                                        <StatePill state="idle" label={t("package.disabled")} />
+                                      </Show>
+                                      <Show when={issue() !== null}>
+                                        <StatePill
+                                          state={
+                                            issue() === "auth_required"
+                                              ? "attention"
+                                              : issue() === "failed"
+                                                ? "failed"
+                                                : "idle"
+                                          }
+                                          label={
+                                            issue() === "auth_required"
+                                              ? t("plugins.connection.authRequired")
+                                              : issue() === "failed"
+                                                ? t("plugins.connection.failed")
+                                                : t("plugins.connection.notConnected")
+                                          }
+                                        />
+                                      </Show>
+                                    </div>
+                                    <Show when={hasComponents()}>
+                                      <SwitchControl
+                                        checked={enabled()}
+                                        disabled={props.busy || !pkg.enabled}
+                                        ariaLabel={pkg.name}
+                                        onChange={(next) =>
+                                          void props.onToggleTools?.(servers(), skills(), next)
+                                        }
+                                      />
+                                    </Show>
+                                  </li>
+                                );
+                              }}
+                            </For>
+                            <For each={standaloneMcps()}>
+                              {(server) => {
+                                const enabled = () => bot().mcps.includes(server.server);
+                                return (
+                                  <li class="bot-tools__row" data-bot-tool-server={server.server}>
+                                    <div class="bot-tools__copy">
+                                      <span class="bot-tools__name">{server.name}</span>
+                                      <Show when={!server.connected}>
+                                        <StatePill
+                                          state={
+                                            server.reason === "auth_required"
+                                              ? "attention"
+                                              : server.reason === "failed" ||
+                                                  server.reason === "unreachable"
+                                                ? "failed"
+                                                : "idle"
+                                          }
+                                          label={
+                                            server.reason === "auth_required"
+                                              ? t("plugins.connection.authRequired")
+                                              : server.reason === "failed" ||
+                                                  server.reason === "unreachable"
+                                                ? t("plugins.connection.failed")
+                                                : t("plugins.connection.notConnected")
+                                          }
+                                        />
+                                      </Show>
+                                    </div>
+                                    <SwitchControl
+                                      checked={enabled()}
+                                      disabled={props.busy}
+                                      ariaLabel={server.name}
+                                      onChange={(next) =>
+                                        void props.onToggleTools?.([server.server], [], next)
+                                      }
+                                    />
+                                  </li>
+                                );
+                              }}
+                            </For>
+                            <For each={standaloneSkills()}>
+                              {(skill) => {
+                                const enabled = () => bot().skills.includes(skill.id);
+                                return (
+                                  <li class="bot-tools__row" data-bot-tool-skill={skill.id}>
+                                    <div class="bot-tools__copy">
+                                      <span class="bot-tools__name">{skill.name}</span>
+                                    </div>
+                                    <SwitchControl
+                                      checked={enabled()}
+                                      disabled={props.busy}
+                                      ariaLabel={skill.name}
+                                      onChange={(next) =>
+                                        void props.onToggleTools?.([], [skill.id], next)
+                                      }
+                                    />
+                                  </li>
+                                );
+                              }}
+                            </For>
+                          </ul>
+                        </Show>
+                        <Button
+                          variant="link"
+                          onClick={() =>
+                            props.onManagePlugins(hasToggleableTools() ? "added" : "discover")
+                          }
+                        >
                           {t("plugins.managePlugins")}
                         </Button>
                       </Show>
-                      <Show when={hasComputerMcp() && props.computer}>
+                      <Show when={showComputerMcp() && props.computer}>
                         {(computer) => (
                           <section
                             class="bot-tools-computer"
@@ -2421,7 +2736,18 @@ export default function BotPanel(props: BotPanelProps) {
                             <h3 class="bot-section__sub">
                               {t("bot.tools.computer.title", { computer: computerMcpName() })}
                             </h3>
-                            <Show when={computerMcpServers().length > 0}>
+                            <Show
+                              when={computerMcpServers().length > 0}
+                              fallback={
+                                <Show when={computerMcpError() === null}>
+                                  <p class="bot-section__note">
+                                    {t("bot.tools.computer.empty", {
+                                      computer: computerMcpName(),
+                                    })}
+                                  </p>
+                                </Show>
+                              }
+                            >
                               <p class="bot-section__note">{t("bot.tools.computer.note")}</p>
                               <ul class="bot-tools-computer__list">
                                 <For each={computerMcpServers()}>

@@ -1180,7 +1180,7 @@ mod tests {
                  REVOKE ALL ON FUNCTION neha_pending_worker_cleanups() FROM PUBLIC;\n\
                  GRANT EXECUTE ON FUNCTION neha_pending_worker_cleanups() TO neha_runtime;"
             );
-            for (label, damage) in [
+            let damages = [
                 ("dropped Host index", "DROP INDEX host_spaces_custom_host"),
                 (
                     "dropped Space concurrent index",
@@ -1216,11 +1216,47 @@ mod tests {
                     "re-granted DELETE on finalized events",
                     "GRANT DELETE ON events TO neha_runtime",
                 ),
-            ] {
-                sqlx::raw_sql(sqlx::AssertSqlSafe(damage))
-                    .execute(&mut *conn)
+            ];
+            // Verify every single damage trips the read-only fast path in
+            // isolation using transactional DDL rollbacks.
+            for (label, damage) in &damages {
+                let mut tx = sqlx::Connection::begin(&mut *conn).await.unwrap();
+                sqlx::raw_sql(sqlx::AssertSqlSafe(*damage))
+                    .execute(&mut *tx)
                     .await
                     .unwrap();
+                let converged =
+                    super::space_schema::current_space_schema_converged_in_tx(&mut tx, role)
+                        .await
+                        .unwrap()
+                        && super::current_host_schema_converged_in_tx(&mut tx)
+                            .await
+                            .unwrap();
+                assert!(
+                    !converged,
+                    "read-only fast path must detect {label} and fall through to convergence"
+                );
+                tx.rollback().await.unwrap();
+            }
+            // Group non-overlapping damages into three full convergence passes
+            // (splitting the three mutually-overlapping mutations of
+            // `neha_purge_space_events(UUID)`) so every object's self-heal is
+            // verified without repeating ten identical full convergences.
+            let heal_passes: [(&str, &[usize]); 3] = [
+                (
+                    "all independent baseline damages",
+                    &[0, 1, 2, 3, 6, 7, 8, 9],
+                ),
+                ("unlocked event-delete guard search_path", &[4]),
+                ("mutated event-delete guard body", &[5]),
+            ];
+            for (pass_label, indices) in heal_passes {
+                for &index in indices {
+                    sqlx::raw_sql(sqlx::AssertSqlSafe(damages[index].1))
+                        .execute(&mut *conn)
+                        .await
+                        .unwrap();
+                }
                 let converged =
                     super::space_schema::current_space_schema_converged_in_tx(&mut conn, role)
                         .await
@@ -1230,7 +1266,7 @@ mod tests {
                             .unwrap();
                 assert!(
                     !converged,
-                    "read-only fast path must detect {label} and fall through to convergence"
+                    "read-only fast path must detect {pass_label} and fall through to convergence"
                 );
                 super::initialize_connection_with_role(&mut conn, role)
                     .await
@@ -1242,7 +1278,7 @@ mod tests {
                         && super::current_host_schema_converged_in_tx(&mut conn)
                             .await
                             .unwrap(),
-                    "initialize must self-heal {label}"
+                    "initialize must self-heal {pass_label}"
                 );
             }
         }

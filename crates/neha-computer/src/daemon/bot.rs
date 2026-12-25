@@ -337,6 +337,102 @@ impl BotSession {
         print_file_put(&self.upload(path).await?, json_output)
     }
 
+    /// Transcribes one local audio file through the Space's configured voice
+    /// transcription Model, optionally requesting segment timestamps.
+    pub async fn audio_transcribe(
+        &self,
+        path: &Path,
+        timestamps: bool,
+        language: Option<&str>,
+        model: Option<&str>,
+        json_output: bool,
+    ) -> Result<()> {
+        const MAX_AUDIO_BYTES: u64 = 25 * 1024 * 1024;
+        let media_type = audio_media_type(path).with_context(|| {
+            format!(
+                "unsupported audio format for {}; use mp3, wav, m4a, mp4, ogg, webm, or aac",
+                path.display()
+            )
+        })?;
+        let mut file =
+            std::fs::File::open(path).with_context(|| format!("cannot read {}", path.display()))?;
+        let mut bytes = Vec::new();
+        use std::io::Read as _;
+        file.by_ref()
+            .take(MAX_AUDIO_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .with_context(|| format!("cannot read {}", path.display()))?;
+        if bytes.is_empty() {
+            bail!("{} is empty", path.display());
+        }
+        if bytes.len() as u64 > MAX_AUDIO_BYTES {
+            bail!(
+                "{} is over 25 MiB; audio transcription accepts at most 25 MiB per call—split long audio into shorter chunks (for example with ffmpeg) and transcribe each chunk",
+                path.display()
+            );
+        }
+        let mut query = vec![("details", "1".to_owned())];
+        if timestamps {
+            query.push(("timestamps", "1".to_owned()));
+        }
+        if let Some(language) = language.map(str::trim).filter(|s| !s.is_empty()) {
+            query.push(("language", language.to_owned()));
+        }
+        if let Some(model_name) = model.map(str::trim).filter(|s| !s.is_empty()) {
+            query.push(("model_name", model_name.to_owned()));
+        }
+        let response = accepted(
+            self.request(
+                reqwest::Method::POST,
+                format!("{}/api/bot/audio/transcribe", self.url),
+            )
+            .query(&query)
+            .header(reqwest::header::CONTENT_TYPE, media_type)
+            .bearer_auth(&self.token)
+            .body(bytes)
+            .send()
+            .await
+            .context(SPACE_UNREACHABLE)?,
+        )
+        .await?;
+        let value = response
+            .json::<Value>()
+            .await
+            .context("the Space's answer is not a transcription JSON object")?;
+        if json_output {
+            println!("{}", serde_json::to_string_pretty(&value)?);
+            return Ok(());
+        }
+        let text = value["text"].as_str().unwrap_or_default();
+        if timestamps {
+            if let Some(segments) = value["segments"].as_array()
+                && !segments.is_empty()
+            {
+                for segment in segments {
+                    let start = segment["start_ms"].as_u64().unwrap_or(0);
+                    let end = segment["end_ms"].as_u64().unwrap_or(start);
+                    let body = segment["text"].as_str().unwrap_or_default();
+                    println!(
+                        "[{} - {}] {body}",
+                        format_timestamp_ms(start),
+                        format_timestamp_ms(end)
+                    );
+                }
+                return Ok(());
+            }
+            if !text.is_empty() {
+                let model_label = value["model"].as_str().unwrap_or("the selected model");
+                eprintln!(
+                    "note: {model_label} returned plain text without segment timestamps; printing full text"
+                );
+            }
+        }
+        if !text.is_empty() {
+            println!("{text}");
+        }
+        Ok(())
+    }
+
     /// Saves one Page version, creating the Page when `page` is absent.
     pub async fn page_save(
         &self,
@@ -431,6 +527,37 @@ pub fn print_file_put(file: &FileSummary, json_output: bool) -> Result<()> {
     }
 
     Ok(())
+}
+
+/// Maps a local audio file extension to the MIME type accepted by
+/// `/api/bot/audio/transcribe`.
+fn audio_media_type(path: &Path) -> Option<&'static str> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    match ext.as_str() {
+        "mp3" => Some("audio/mpeg"),
+        "wav" => Some("audio/wav"),
+        "m4a" | "mp4" => Some("audio/mp4"),
+        "ogg" | "oga" => Some("audio/ogg"),
+        "webm" => Some("audio/webm"),
+        "aac" => Some("audio/aac"),
+        _ => None,
+    }
+}
+
+/// Formats a millisecond offset as `MM:SS.cc` (or `HH:MM:SS.cc` from one hour).
+fn format_timestamp_ms(ms: u64) -> String {
+    let total_centis = ms / 10;
+    let centis = total_centis % 100;
+    let total_secs = total_centis / 100;
+    let secs = total_secs % 60;
+    let total_mins = total_secs / 60;
+    let mins = total_mins % 60;
+    let hours = total_mins / 60;
+    if hours > 0 {
+        format!("{hours:02}:{mins:02}:{secs:02}.{centis:02}")
+    } else {
+        format!("{mins:02}:{secs:02}.{centis:02}")
+    }
 }
 
 /// Formats the one-line `neha file put` result.

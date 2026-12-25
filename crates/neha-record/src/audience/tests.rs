@@ -304,6 +304,7 @@ fn fixture() -> Fixture {
         run_summary: None,
         automation: None,
         app_context: Vec::new(),
+        source_channel: None,
     };
     let file_view = FileView {
         id: file,

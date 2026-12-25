@@ -60,6 +60,18 @@ export default function GetAppsDialog(props: GetAppsDialogProps) {
     }),
   );
   const downloads = () => guide().downloads;
+  // The desktop primary block shows the releases page itself when it has no
+  // installer to offer, so the quiet footer link would be the same control
+  // twice on one screen.
+  const releasesIsPrimary = createMemo(() => {
+    const value = guide();
+    return (
+      (value.branch === "macos" || value.branch === "windows") &&
+      macDownloadLinks(value.downloads, null) === null &&
+      windowsDownloadLink(value.downloads) === null &&
+      releasesLink(value.downloads) !== null
+    );
+  });
 
   return (
     <DialogShell
@@ -103,23 +115,29 @@ export default function GetAppsDialog(props: GetAppsDialogProps) {
           />
         </Show>
         <Show when={guide().branch === "other"}>
-          <OtherDeviceGuide guide={guide()} location={props.location} />
+          <OtherDeviceGuide guide={guide()} />
         </Show>
 
         <Show when={guide().showBrowserAlternative}>
           <BrowserInstallBlock />
         </Show>
         <Show when={guide().others.length > 0}>
-          <OtherDevices guide={guide()} location={props.location} />
+          <OtherDevices
+            guide={guide()}
+            location={props.location}
+            onOpenConnect={props.onOpenConnect}
+          />
         </Show>
-        <Show when={releasesLink(downloads())}>
-          {(link) => (
-            <p class="get-apps__releases">
-              <a href={link().href} target="_blank" rel="noopener noreferrer">
-                {t("clientApps.releases")}
-              </a>
-            </p>
-          )}
+        <Show when={!releasesIsPrimary()}>
+          <Show when={releasesLink(downloads())}>
+            {(link) => (
+              <p class="get-apps__releases">
+                <a href={link().href} target="_blank" rel="noopener noreferrer">
+                  {t("clientApps.releases")}
+                </a>
+              </p>
+            )}
+          </Show>
         </Show>
       </div>
     </DialogShell>
@@ -197,6 +215,10 @@ function DesktopGuide(props: {
   const windows = createMemo(() =>
     props.platform === "windows" ? windowsDownloadLink(props.guide.downloads) : null,
   );
+  // An HTTP dev build, or an N-1 server that only names its releases page, has
+  // no direct installer to link; the releases page is then the primary button
+  // rather than an empty action row.
+  const releases = createMemo(() => releasesLink(props.guide.downloads));
   return (
     <section class="get-apps__primary" aria-labelledby="get-apps-primary-title">
       <div class="get-apps__primary-head">
@@ -220,36 +242,65 @@ function DesktopGuide(props: {
           )}
         </Show>
         <Show when={windows()}>{(link) => <DownloadAnchor link={link()} variant="primary" />}</Show>
+        <Show when={macLinks() === null && windows() === null}>
+          <Show when={releases()}>
+            {(link) => (
+              <Button
+                href={link().href}
+                variant="primary"
+                size="sm"
+                icon="download"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                {t("clientApps.releases")}
+              </Button>
+            )}
+          </Show>
+        </Show>
       </div>
-      <DesktopHandoff guide={props.guide} />
+      <DesktopHandoff guide={props.guide} platform={props.platform} />
       <p class="get-apps__note">{t("clientApps.desktop.previewHint")}</p>
     </section>
   );
 }
 
 // The "open it in the desktop app, or copy the address" row.
-function DesktopHandoff(props: { guide: AppGuide }) {
+function DesktopHandoff(props: { guide: AppGuide; platform: "macos" | "windows" }) {
   const connectability = () => props.guide.connectability;
   return (
     <div class="get-apps__handoff">
       <Show
         when={connectability().desktopTargetOrigin}
         fallback={
-          <p class="get-apps__note">
-            {t(
-              connectability().desktopBlocker === "plain-http-lan"
-                ? "clientApps.desktop.plainHttp"
-                : "clientApps.desktop.localLoopback",
+          // No handoff target and no named reason means the deployment simply
+          // names no address a client could use; saying "this computer only"
+          // there would be a lie about a Hosted deployment.
+          <Show when={connectability().desktopBlocker}>
+            {(blocker) => (
+              <p class="get-apps__note">
+                {t(
+                  blocker() === "plain-http-lan"
+                    ? "clientApps.desktop.plainHttp"
+                    : "clientApps.desktop.localLoopback",
+                )}
+              </p>
             )}
-          </p>
+          </Show>
         }
       >
         {(origin) => (
           <>
-            <Button href={desktopOpenHref(origin())} variant="soft" size="sm" icon="download">
+            <Button href={desktopOpenHref(origin())} variant="soft" size="sm" icon="arrow-up-right">
               {t("clientApps.desktop.openInstalled")}
             </Button>
-            <p class="get-apps__note">{t("clientApps.desktop.connectHint")}</p>
+            <p class="get-apps__note">
+              {t(
+                props.platform === "windows"
+                  ? "clientApps.windows.connectHint"
+                  : "clientApps.desktop.connectHint",
+              )}
+            </p>
             <CopyableValue value={origin()} class="get-apps__copy" />
           </>
         )}
@@ -299,7 +350,7 @@ function AndroidGuide(props: {
             </div>
           </Show>
         </div>
-        <PairingHint guide={props.guide} onOpenConnect={props.onOpenConnect} />
+        <PairingHint guide={props.guide} onOpenConnect={props.onOpenConnect} showQr={false} />
       </Show>
     </section>
   );
@@ -325,8 +376,14 @@ function InstallAsAppButton() {
 }
 
 // How the installed app joins this Deployment.
-function PairingHint(props: { guide: AppGuide; onOpenConnect?: () => void }) {
+function PairingHint(props: {
+  guide: AppGuide;
+  onOpenConnect?: () => void;
+  /** Whether to draw the deployment address as a code. A phone cannot scan its own screen. */
+  showQr?: boolean;
+}) {
   const pairing = () => props.guide.connectability.androidPairing;
+  const showQr = () => props.showQr !== false;
   return (
     <>
       <Show when={pairing() === "connect"}>
@@ -344,14 +401,19 @@ function PairingHint(props: { guide: AppGuide; onOpenConnect?: () => void }) {
         {(address) => (
           <>
             <p class="get-apps__note">{t("clientApps.connect.switchSpaces")}</p>
-            <div class="get-apps__qr">
-              <LinkQr
-                value={address()}
-                label={t("clientApps.qr.deployment")}
-                class="get-apps__qr-code"
-              />
-              <CopyableValue value={address()} class="get-apps__copy" />
-            </div>
+            <Show
+              when={showQr()}
+              fallback={<CopyableValue value={address()} class="get-apps__copy" />}
+            >
+              <div class="get-apps__qr">
+                <LinkQr
+                  value={address()}
+                  label={t("clientApps.qr.deployment")}
+                  class="get-apps__qr-code"
+                />
+                <CopyableValue value={address()} class="get-apps__copy" />
+              </div>
+            </Show>
           </>
         )}
       </Show>
@@ -401,6 +463,21 @@ function ShellGuide(props: {
           {t("clientApps.android.title")}
         </h3>
         <Show when={android()}>{(link) => <DownloadAnchor link={link()} variant="primary" />}</Show>
+        {/* The desktop shell's own reader is at a computer, so the phone's
+            download code belongs here beside the installer, not in a second
+            Android block below. */}
+        <Show when={props.guide.connectability.androidQrTarget}>
+          {(target) => (
+            <div class="get-apps__qr">
+              <LinkQr
+                value={target()}
+                label={t("clientApps.qr.android")}
+                class="get-apps__qr-code"
+              />
+              <p class="get-apps__note">{t("clientApps.qr.android")}</p>
+            </div>
+          )}
+        </Show>
         <PairingHint guide={props.guide} onOpenConnect={props.onOpenConnect} />
         <Show when={loopbackOnly()}>
           <p class="get-apps__note">{t("clientApps.mobile.localLoopback")}</p>
@@ -415,10 +492,7 @@ function ShellGuide(props: {
   );
 }
 
-function OtherDeviceGuide(props: {
-  guide: AppGuide;
-  location: { origin: string; hostname: string };
-}) {
+function OtherDeviceGuide(props: { guide: AppGuide }) {
   return (
     <section class="get-apps__primary" aria-labelledby="get-apps-primary-title">
       <h3 class="get-apps__primary-title" id="get-apps-primary-title">
@@ -428,7 +502,6 @@ function OtherDeviceGuide(props: {
       <Show when={props.guide.connectability.browserInstall === "needs-https"}>
         <p class="get-apps__note">{t("clientApps.browser.https")}</p>
       </Show>
-      <OtherDevices guide={props.guide} location={props.location} />
     </section>
   );
 }
@@ -442,7 +515,11 @@ function BrowserInstallBlock() {
 }
 
 // The devices below the primary block, each with its own next step.
-function OtherDevices(props: { guide: AppGuide; location: { origin: string; hostname: string } }) {
+function OtherDevices(props: {
+  guide: AppGuide;
+  location: { origin: string; hostname: string };
+  onOpenConnect?: () => void;
+}) {
   // A phone that scanned or was handed this computer's loopback address would
   // only reach itself, so the iPhone block names an address a phone can open:
   // the external origin when the Deployment has one, this page's own origin
@@ -489,12 +566,24 @@ function OtherDevices(props: { guide: AppGuide; location: { origin: string; host
                   )}
                 </Show>
                 <p class="get-apps__note">{t("clientApps.other.androidHint")}</p>
+                {/* A computer's reader reads the code, so the phone's second
+                    step is spelled out beside the download. */}
+                <PairingHint guide={props.guide} onOpenConnect={props.onOpenConnect} showQr />
               </div>
             </Show>
             <Show when={device === "macos"}>
               <div class="get-apps__device-body">
                 <Show when={macDownloadLinks(props.guide.downloads, null)}>
-                  {(links) => <DownloadAnchor link={links().primary} variant="link" />}
+                  {(links) => (
+                    <>
+                      <DownloadAnchor link={links().primary} variant="link" />
+                      {/* Both architectures: an Intel Mac reader on an intranet
+                          with no releases page has nowhere else to go. */}
+                      <Show when={links().secondary}>
+                        {(secondary) => <DownloadAnchor link={secondary()} variant="link" />}
+                      </Show>
+                    </>
+                  )}
                 </Show>
               </div>
             </Show>

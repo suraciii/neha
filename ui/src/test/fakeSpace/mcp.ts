@@ -71,6 +71,45 @@ export function mcpCommand(ctx: FakeContext, name: string, args: unknown): unkno
         },
       } satisfies CommandResultMap["mcp_app_resource"];
     }
+    case "mcp_preview_url": {
+      const asked = args as {
+        url: string;
+        name?: string;
+        from_public_directory?: boolean;
+        directory_query?: string;
+      };
+      space.sent.push(asked);
+      if (space.browse.allow_custom_mcp_urls === false && !asked.from_public_directory) {
+        throw refuseCommand("forbidden", "this Deployment does not allow adding a custom MCP URL");
+      }
+      const preset = space.personalUrlPreviews[asked.url];
+      if (preset !== undefined) {
+        return {
+          ...preset,
+          ...(asked.name ? { name: asked.name } : {}),
+        } satisfies CommandResultMap["mcp_preview_url"];
+      }
+      let derived = "mcp-server";
+      try {
+        const host = new URL(asked.url).hostname.replace(/[^a-z0-9-]/gi, "-").toLowerCase();
+        if (host.length > 0) derived = host.slice(0, 32);
+      } catch {
+        throw refuseCommand("invalid_argument", "invalid MCP URL");
+      }
+      return {
+        url: asked.url,
+        name: asked.name?.trim() || derived,
+        title: null,
+        description: null,
+        version: null,
+        homepage: null,
+        auth_required: true,
+        tools: [],
+        tool_count: 0,
+        resource_name: null,
+        resource_documentation: null,
+      } satisfies CommandResultMap["mcp_preview_url"];
+    }
     case "mcp_add": {
       const asked = args as {
         name: string;
@@ -308,10 +347,12 @@ export function mcpCommand(ctx: FakeContext, name: string, args: unknown): unkno
               : server,
           );
         } else {
+          const createdId = nextServerId();
+          signingIn.server = createdId;
           space.servers = [
             ...space.servers,
             {
-              server: nextServerId(),
+              server: createdId,
               name: signingIn.name ?? "server",
               transport: "streamable-http",
               url: signingIn.url ?? "https://mcp.example.com",

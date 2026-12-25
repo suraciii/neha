@@ -13,7 +13,8 @@ import {
   type TaskRequestItem,
   taskPermissions,
 } from "@/shared/lib/domain";
-import { botUsageOf } from "@/test/fakeSpace";
+import { stubMatchMedia, stubScrollIntoView } from "@/test/browserEnv";
+import { botOf as buildBot } from "@/test/builders";
 import BoardTaskLanes, {
   type BoardTaskAttachment,
   BoardTaskFilter,
@@ -22,26 +23,7 @@ import BoardTaskLanes, {
 } from "./BoardLanes";
 
 function botOf(id: string, name: string): Bot {
-  return {
-    id,
-    owner: "u1",
-    name,
-    computer: "c1",
-    chat: `chat-${id}`,
-    created: "2026-01-01T00:00:00.000Z",
-    access: { kind: "owner_only" },
-    computer_access: {},
-    manage_bots: false,
-    full_access: false,
-    grants: [],
-    read_grants: [],
-    thinking: null,
-    model: null,
-    response_mode: "mentions",
-    usage: botUsageOf(),
-    skills: [],
-    mcps: [],
-  } as unknown as Bot;
+  return buildBot({ id, name, computer: "c1", chat: `chat-${id}` });
 }
 
 function task(id: string, state: TaskState, overrides: Partial<TaskView> = {}): TaskView {
@@ -143,23 +125,10 @@ function cardsIn(container: ParentNode, lane: string): string[] {
   ].map((card) => card.dataset.task ?? "");
 }
 
-const originalMatchMedia = window.matchMedia;
-const originalScrollIntoView = HTMLElement.prototype.scrollIntoView;
-
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
-  Object.defineProperty(window, "matchMedia", {
-    configurable: true,
-    writable: true,
-    value: originalMatchMedia,
-  });
-  if (originalScrollIntoView === undefined) {
-    delete (HTMLElement.prototype as { scrollIntoView?: unknown }).scrollIntoView;
-  } else {
-    HTMLElement.prototype.scrollIntoView = originalScrollIntoView;
-  }
   flush(() => setLocale("en-US"));
 });
 
@@ -573,35 +542,10 @@ describe("BoardTaskLanes cards", () => {
 });
 
 describe("BoardTaskLanes stacked current group", () => {
-  function narrowMatchMedia(reduced: boolean) {
-    return (query: string) => {
-      const listeners = new Set<(event: MediaQueryListEvent) => void>();
-      return {
-        get matches() {
-          if (query.includes("prefers-reduced-motion")) return reduced;
-          return query.includes("max-width: 900px");
-        },
-        media: query,
-        onchange: null,
-        addEventListener: (_type: string, listener: (event: MediaQueryListEvent) => void) => {
-          listeners.add(listener);
-        },
-        removeEventListener: (_type: string, listener: (event: MediaQueryListEvent) => void) => {
-          listeners.delete(listener);
-        },
-        addListener: (listener: (event: MediaQueryListEvent) => void) => listeners.add(listener),
-        removeListener: (listener: (event: MediaQueryListEvent) => void) =>
-          listeners.delete(listener),
-        dispatchEvent: () => true,
-      } as unknown as MediaQueryList;
-    };
-  }
-
   function installNarrow(reduced = false): void {
-    Object.defineProperty(window, "matchMedia", {
-      configurable: true,
-      writable: true,
-      value: narrowMatchMedia(reduced),
+    stubMatchMedia({
+      matches: (query) =>
+        query.includes("prefers-reduced-motion") ? reduced : query.includes("max-width: 900px"),
     });
   }
 
@@ -658,9 +602,7 @@ describe("BoardTaskLanes stacked current group", () => {
   }
 
   function installScrollIntoView() {
-    const mock = vi.fn();
-    HTMLElement.prototype.scrollIntoView = mock;
-    return mock;
+    return stubScrollIntoView().mock;
   }
 
   function installScrollMetrics(scroller: HTMLElement): void {

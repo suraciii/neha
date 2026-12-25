@@ -1,7 +1,10 @@
-import { fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { CompanionAction, CompanionBridge, CompanionState } from "@/shared/desktop";
+import { setTheme, THEME_MEDIA_QUERY } from "@/shared/lib/interaction";
+import { stubMatchMedia } from "@/test/browserEnv";
 import CompanionPicker from "./CompanionPicker";
 
 function pickerState(overrides: Partial<CompanionState> = {}): CompanionState {
@@ -53,7 +56,9 @@ function pickerState(overrides: Partial<CompanionState> = {}): CompanionState {
 
 describe("CompanionPicker", () => {
   afterEach(() => {
+    cleanup();
     delete window.nehaCompanion;
+    flush(() => setTheme("system"));
   });
 
   it("renders highlight block with app pill, steps on wheel, clicks to select, and drags to crop", async () => {
@@ -111,5 +116,20 @@ describe("CompanionPicker", () => {
     // Right click closes bar cleanly.
     fireEvent.contextMenu(root);
     expect(actions).toContainEqual({ type: "closeBar" });
+  });
+
+  it("follows live OS theme changes while mounted and cleans up on unmount", () => {
+    const device = stubMatchMedia({ theme: "light" });
+    try {
+      flush(() => setTheme("system"));
+      const view = render(() => <CompanionPicker />);
+      expect(document.documentElement.dataset.theme).toBe("light");
+      flush(() => device.setTheme("dark"));
+      expect(document.documentElement.dataset.theme).toBe("dark");
+      view.unmount();
+      expect(device.listenerCount(THEME_MEDIA_QUERY)).toBe(0);
+    } finally {
+      device.restore();
+    }
   });
 });

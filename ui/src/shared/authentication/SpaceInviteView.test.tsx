@@ -574,6 +574,7 @@ describe("Space invitation external sign-in", () => {
       status: "active",
       created_at: 0,
     };
+    history.replaceState(null, "", "/space-invite#space-secret");
     vi.spyOn(globalThis, "fetch")
       .mockResolvedValueOnce(answer(lookup))
       .mockResolvedValueOnce(answer({ code: "handoff-code-1234", expires_in: 600 }));
@@ -591,6 +592,12 @@ describe("Space invitation external sign-in", () => {
       ),
     );
     expect(window.localStorage.getItem("neha.invitation.preferred")).toBe("desktop");
+    expect(window.location.hash).toBe("#space-secret");
+    const notice = view.getByText(/Handed off to Neha Desktop/);
+    const browserButton = view.getByRole("button", { name: "Join in browser" });
+    expect(
+      notice.compareDocumentPosition(browserButton) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).not.toBe(0);
     expect(assign).not.toHaveBeenCalledWith("http://localhost:3000/__auth?code=handoff");
   });
 
@@ -686,6 +693,10 @@ describe("Space invitation external sign-in", () => {
     ));
     const primary = await again.findByRole("button", { name: "Join in browser" });
     expect(primary.className).toContain("btn--primary");
+    // The desktop action is still drawn quietly, so the way to get the desktop
+    // app stays beside it even after a browser-first choice.
+    expect(again.getByRole("button", { name: "Open in Neha Desktop" })).toBeTruthy();
+    expect(again.getByText(/Needs the Neha desktop app/)).toBeTruthy();
   });
 
   it("leaves a desktop-started approval to the browser", async () => {

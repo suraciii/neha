@@ -78,6 +78,8 @@
   }
 
   .model-note--action {
+    min-width: var(--h-pill-bar);
+    min-height: var(--h-pill-bar);
     padding: 2px;
     border: 0;
     border-radius: var(--r-sm);
@@ -86,6 +88,13 @@
     transition:
       color var(--dur-fast) var(--ease-soft),
       background-color var(--dur-fast) var(--ease-soft);
+  }
+
+  @media (max-width: 900px) {
+    .model-note--action {
+      min-width: var(--h-ctl-md);
+      min-height: var(--h-ctl-md);
+    }
   }
 
   .model-note--action:hover:not(:disabled) {

@@ -245,15 +245,17 @@ pub(crate) use chats::{prepare_file, prepare_file_stream, record_prepared_file};
 use computers::{
     DesktopUsage, computer_add, computer_admin_inventory, computer_admin_stop,
     computer_apply_update, computer_create, computer_delete, computer_execution_policy_set,
-    computer_mcp_config_get, computer_mcp_config_set, computer_permission_request, computer_rename,
-    computer_revoke, computer_set_update_policy, computer_ssh_create, computer_ssh_probe,
-    computer_ssh_update, computer_stop, computer_update, computer_wake, desktop_usage,
-    list_computers,
+    computer_mcp_config_get, computer_mcp_config_set, computer_mcp_test,
+    computer_permission_request, computer_rename, computer_revoke, computer_set_update_policy,
+    computer_ssh_create, computer_ssh_probe, computer_ssh_update, computer_stop, computer_update,
+    computer_wake, desktop_usage, list_computers,
 };
 pub(crate) use file_quota::{FileQuota, FileReservation};
 #[cfg(test)]
 use mcp::mcp_view;
-use mcp::{bot_mcp, mcp_add, mcp_connect, mcp_list, mcp_reader_reachable, mcp_remove};
+use mcp::{
+    bot_mcp, mcp_add, mcp_connect, mcp_list, mcp_preview_url, mcp_reader_reachable, mcp_remove,
+};
 pub(crate) use mcp_tools::McpToolsCache;
 use mcp_tools::mcp_tools;
 #[cfg(test)]
@@ -613,8 +615,25 @@ async fn execute_inner(
 ) -> Result<Outcome, ApiError> {
     let (account, fingerprint) = admission::admit(context, account, command_id, &command).await?;
     let account = &account;
+    // The only authority for a Message's external channel attribution is the
+    // Session the inbound channel authenticated, never Wire input. The backend
+    // gate keeps an N-1 reader from decoding a field it refuses during a
+    // rolling upgrade; the attribution waits for `--contract`.
+    let source_channel = match session.channel_kind {
+        Some(kind)
+            if context
+                .store
+                .message_source_channel_writable()
+                .await
+                .map_err(store_error)? =>
+        {
+            Some(kind)
+        }
+        _ => None,
+    };
+    let takeover = takeover_kind(&command);
 
-    match command {
+    let outcome = match command {
         CommandCall::NotificationList => notification_list(context, account),
         CommandCall::NotificationMute { scope, muted } => {
             notification_mute(context, account, command_id, fingerprint, scope, muted).await
@@ -833,6 +852,9 @@ async fn execute_inner(
         CommandCall::ComputerMcpConfigSet { computer, servers } => {
             let servers = servers.into_iter().map(Into::into).collect();
             computer_mcp_config_set(context, account, computer, servers).await
+        }
+        CommandCall::ComputerMcpTest { computer, server } => {
+            computer_mcp_test(context, account, computer, server).await
         }
         CommandCall::ComputerRename { computer, name } => {
             computer_rename(context, account, command_id, fingerprint, computer, name).await
@@ -1318,6 +1340,7 @@ async fn execute_inner(
                 command_id,
                 fingerprint,
                 arguments,
+                source_channel,
             )
             .await
         }
@@ -1433,6 +1456,7 @@ async fn execute_inner(
                 fingerprint,
                 question,
                 decision,
+                source_channel,
             )
             .await
         }
@@ -1476,11 +1500,20 @@ async fn execute_inner(
                 run,
                 request,
                 take_control,
+                source_channel,
             )
             .await
         }
         CommandCall::ControlRelease { bot } => {
-            control_release(context, account, command_id, fingerprint, bot).await
+            control_release(
+                context,
+                account,
+                command_id,
+                fingerprint,
+                bot,
+                source_channel,
+            )
+            .await
         }
         CommandCall::RuleList { bot } => read(context.state, |state| {
             let rules: Vec<&RuleView> = state
@@ -1559,6 +1592,7 @@ async fn execute_inner(
         CommandCall::McpAdd(arguments) => {
             mcp_add(context, account, command_id, fingerprint, arguments).await
         }
+        CommandCall::McpPreviewUrl(request) => mcp_preview_url(context, account, request).await,
         CommandCall::McpList => mcp_list(context, account).await,
         CommandCall::McpTools { server } => mcp_tools(context, account, server).await,
         CommandCall::McpAppCall(arguments) => {
@@ -1927,6 +1961,63 @@ async fn execute_inner(
             billing::space_quota_member_set(context, account, command_id, fingerprint, arguments)
                 .await
         }
+    }?;
+    // A Neha-client answer or steering is the User coming back to the client
+    // on their own; the same act over the external channel hands the Run back
+    // to the phone. Vault answers are never here: credentials cannot be typed
+    // in WeChat or Telegram, so opening Neha to fill one is a forced detour
+    // and the result still has to reach the phone.
+    for run in takeover_runs(takeover, &outcome) {
+        if session.channel_kind.is_none() {
+            context.presence.mark_run_ui_interacted(run);
+        } else {
+            context.presence.clear_run_ui_interacted(run);
+        }
+    }
+    Ok(outcome)
+}
+
+/// Which voluntary-takeover effect a command can carry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TakeoverKind {
+    /// An Approval or Question answer whose result names its Run.
+    Decision,
+    /// A User Message that may steer active Runs.
+    Send,
+    /// Every other command leaves the takeover markers alone, including
+    /// `VaultSave`, `VaultGrant`, and `VaultDecline`.
+    Other,
+}
+
+fn takeover_kind(command: &CommandCall) -> TakeoverKind {
+    match command {
+        CommandCall::ApprovalDecide { .. } | CommandCall::QuestionDecide { .. } => {
+            TakeoverKind::Decision
+        }
+        CommandCall::MessageSend(_) => TakeoverKind::Send,
+        _ => TakeoverKind::Other,
+    }
+}
+
+/// Returns the Runs a committed command took over or steered.
+fn takeover_runs(kind: TakeoverKind, outcome: &Outcome) -> Vec<Id> {
+    match kind {
+        TakeoverKind::Decision => outcome
+            .result
+            .get("run")
+            .and_then(|value| serde_json::from_value::<Id>(value.clone()).ok())
+            .into_iter()
+            .collect(),
+        TakeoverKind::Send => outcome
+            .events
+            .iter()
+            .filter(|event| event.kind == EventKind::RunSteered)
+            .filter_map(|event| match event.kind.decode(&event.data) {
+                Ok(neha::record::EventData::RunSteered(steered)) => Some(steered.run),
+                _ => None,
+            })
+            .collect(),
+        TakeoverKind::Other => Vec::new(),
     }
 }
 
@@ -2919,6 +3010,7 @@ mod prompt_tests {
 
             automation: None,
             app_context: Vec::new(),
+            source_channel: None,
         };
         let group = Id::new();
         let actor = Id::new();
@@ -3026,6 +3118,7 @@ mod prompt_tests {
 
             automation: None,
             app_context: Vec::new(),
+            source_channel: None,
         };
         let group = Id::new();
         let actor = Id::new();
@@ -3117,6 +3210,7 @@ mod prompt_tests {
 
             automation: None,
             app_context: Vec::new(),
+            source_channel: None,
         };
         let root_message = message(root, "root one", root, 1);
         let reply = message(Id::new(), "reply one", root, 2);

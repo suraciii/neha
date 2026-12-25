@@ -578,6 +578,35 @@ impl Channels {
             .cloned()
     }
 
+    /// Returns the sync mode a newly bound connection of `kind` starts with.
+    ///
+    /// The first channel the User binds follows Smart sync. When the same User
+    /// already holds another channel kind whose connection is not disabled and
+    /// follows Smart sync, a brand-new second binding starts channel-only so
+    /// one piece of work does not reach two external chats. Only a new row is
+    /// decided here: a reconnect or rebind of an existing connection keeps the
+    /// mode the User chose.
+    async fn new_connection_sync_mode(&self, user: Id, kind: ChannelKind) -> SyncMode {
+        let other_smart = self
+            .store
+            .channel_connections()
+            .await
+            .ok()
+            .is_some_and(|rows| {
+                rows.into_iter().any(|row| {
+                    row.user_id == user
+                        && row.channel_kind != kind.as_str()
+                        && ChannelStatus::parse(&row.status) != ChannelStatus::Disabled
+                        && SyncMode::parse(&row.sync_mode) == Some(SyncMode::Smart)
+                })
+            });
+        if other_smart {
+            SyncMode::WechatOnly
+        } else {
+            SyncMode::Smart
+        }
+    }
+
     /// Returns the WeChat connection of one User (or any first connection for
     /// tests written before multi-channel support).
     #[cfg(test)]
@@ -1531,7 +1560,14 @@ impl Channels {
                 row.token_generation.saturating_add(1),
             )
         } else {
-            (Id::new(), now, SyncMode::Smart, target_bot, 1)
+            (
+                Id::new(),
+                now,
+                self.new_connection_sync_mode(user, ChannelKind::Telegram)
+                    .await,
+                target_bot,
+                1,
+            )
         };
         let connection = ChannelConnection {
             id,
@@ -1651,7 +1687,14 @@ impl Channels {
                 row.token_generation.saturating_add(1),
             )
         } else {
-            (Id::new(), now, SyncMode::Smart, target_bot, 1)
+            (
+                Id::new(),
+                now,
+                self.new_connection_sync_mode(user, ChannelKind::Weixin)
+                    .await,
+                target_bot,
+                1,
+            )
         };
         let connection = ChannelConnection {
             id,
@@ -3008,6 +3051,82 @@ mod tests {
         assert_eq!(error.code(), neha::error::ErrorCode::Unavailable);
         assert!(store.channel_connections().await.unwrap().is_empty());
         assert!(channels.connections().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_second_channel_starts_channel_only_while_the_first_stays_smart() {
+        let (_directory, store, secrets) = test_store().await;
+        let user = Id::new();
+        let channels = Channels::open_with_enabled(
+            Arc::clone(&store),
+            Arc::clone(&secrets),
+            &crate::config::SecurityPolicy::default(),
+            true,
+        )
+        .await;
+
+        // The first channel a User binds follows Smart sync.
+        let weixin = channels
+            .store_confirmed(user, None, None, credentials())
+            .await
+            .unwrap();
+        assert_eq!(weixin.sync_mode, SyncMode::Smart);
+
+        // A brand-new second channel starts channel-only so one piece of work
+        // does not reach two external chats.
+        channels.state.write().unwrap().pending_telegram.insert(
+            Id::new(),
+            PendingTelegramAuth {
+                user,
+                bot_token: "123456:TEST".to_owned(),
+                bot_username: "neha_test_bot".to_owned(),
+                api_base: "https://api.telegram.org".to_owned(),
+                pairing_code: "neha_test".to_owned(),
+                offset: None,
+                target_bot: None,
+                started_at: 0,
+            },
+        );
+        let auth_id = *channels
+            .state
+            .read()
+            .unwrap()
+            .pending_telegram
+            .keys()
+            .next()
+            .unwrap();
+        let telegram = channels
+            .store_confirmed_telegram(
+                user,
+                auth_id,
+                None,
+                "123456:TEST".to_owned(),
+                "neha_test_bot".to_owned(),
+                "998877".to_owned(),
+                "chat-1".to_owned(),
+                "https://api.telegram.org".to_owned(),
+                String::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(telegram.sync_mode, SyncMode::WechatOnly);
+        assert_eq!(telegram.to_stored().sync_mode, "channel_only");
+
+        // Reconnecting the existing WeChat row keeps the mode the User chose,
+        // even though Telegram now follows Smart sync.
+        channels
+            .apply_settings(user, ChannelKind::Telegram, None, Some(SyncMode::Smart))
+            .await
+            .unwrap();
+        channels
+            .apply_settings(user, ChannelKind::Weixin, None, Some(SyncMode::WechatOnly))
+            .await
+            .unwrap();
+        let reconnected = channels
+            .store_confirmed(user, None, None, credentials())
+            .await
+            .unwrap();
+        assert_eq!(reconnected.sync_mode, SyncMode::WechatOnly);
     }
 
     #[test]

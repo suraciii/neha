@@ -1,11 +1,12 @@
 //! `neha computer mcp ...`: the machine owner's local Computer MCP servers.
 //!
-//! This command family reads and writes `<computer_home>/mcp.json` on this
-//! machine only. Nothing here talks to a Space: the Space can list and call
-//! these servers over the Computer channel, never change them. Environment
-//! entries are edited directly in the private configuration file rather than
-//! passed as flags, so a credential never enters shell history or a process
-//! list.
+//! By default this command family reads and writes `<computer_home>/mcp.json`
+//! on this machine without contacting a Space; `test --computer <COMPUTER>`
+//! sends `computer_mcp_test` through the signed-in Space to test a saved server
+//! on an online Local or worker-backed Hosted Computer. Environment entries are
+//! edited directly in the private configuration file (or in Settings) rather
+//! than passed as CLI flags, so a credential never enters shell history or a
+//! process list.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -13,7 +14,13 @@ use std::path::Path;
 use anyhow::{Result, bail};
 use clap::Subcommand;
 
+use neha::surface::CommandCall;
 use neha_computer::local::mcp::{self, McpHost, ServerConfig};
+use neha_space_api::responses::ComputerMcpTestResult;
+
+use crate::cli::output::escape_text;
+use crate::cli::resolve::resolve_computer;
+use crate::client::{self, Credential};
 
 /// The Computer MCP subcommands.
 #[derive(Subcommand)]
@@ -58,9 +65,19 @@ pub(crate) enum McpCommand {
         name: String,
     },
     /// Start one configured server and verify its handshake and tool list.
+    ///
+    /// Without `--computer`, starts the server locally from this machine's
+    /// `mcp.json`. With `--computer <COMPUTER>`, tests the saved server on
+    /// that online Computer (by ID or unique name) through the Space.
     Test {
         /// The server's configured name.
         name: String,
+        /// Test the saved server on this online Computer (ID or unique name) through the Space.
+        #[arg(long, value_name = "COMPUTER")]
+        computer: Option<String>,
+        /// Print the test result as JSON.
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -69,6 +86,17 @@ pub(super) async fn run(
     computer_home: Option<std::path::PathBuf>,
     desktop: bool,
 ) -> Result<()> {
+    if let McpCommand::Test {
+        name,
+        computer: Some(computer),
+        json,
+    } = command
+    {
+        if computer_home.is_some() || desktop {
+            bail!("--computer cannot be combined with --computer-home or --desktop");
+        }
+        return test_remote(computer, name, json).await;
+    }
     let explicit_home = computer_home.is_some();
     let directory = resolve_directory(computer_home, desktop)?;
     let path = mcp::config_path(&directory);
@@ -120,7 +148,14 @@ pub(super) async fn run(
             println!("{}", reconnect_hint());
             Ok(())
         }
-        McpCommand::Test { name } => test(&directory, &name).await,
+        McpCommand::Test {
+            name,
+            computer: None,
+            json,
+        } => test(&directory, &name, json).await,
+        McpCommand::Test {
+            computer: Some(_), ..
+        } => unreachable!("remote test handled above"),
     }
 }
 
@@ -247,12 +282,33 @@ fn add(directory: &Path, name: &str, server: ServerConfig) -> Result<()> {
     mcp::add_server(directory, name, server).map_err(anyhow::Error::msg)
 }
 
-async fn test(directory: &Path, name: &str) -> Result<()> {
+async fn test(directory: &Path, name: &str, json: bool) -> Result<()> {
+    let name = name.trim();
     let config = mcp::load_config(directory).map_err(anyhow::Error::msg)?;
     let path = mcp::config_path(directory);
     if !config.servers.contains_key(name) {
+        let message = format!(
+            "no Computer MCP server named {:?} is configured in {}",
+            name,
+            path.display()
+        );
+        if json {
+            let result = ComputerMcpTestResult {
+                server: name.to_owned(),
+                connected: false,
+                tool_count: 0,
+                tools: Vec::new(),
+                error: Some(message),
+            };
+            println!("{}", serde_json::to_string_pretty(&result)?);
+            bail!(
+                "Computer MCP server \"{}\" failed its connection test",
+                escape_text(name)
+            );
+        }
         bail!(
-            "no Computer MCP server named {name:?} is configured in {}",
+            "no Computer MCP server named \"{}\" is configured in {}",
+            escape_text(name),
             path.display()
         );
     }
@@ -261,20 +317,103 @@ async fn test(directory: &Path, name: &str) -> Result<()> {
         Ok(tools) => tools,
         Err(error) => {
             host.shutdown().await;
-            bail!("{error}\nConfiguration: {}", path.display());
+            if json {
+                let result = ComputerMcpTestResult {
+                    server: name.to_owned(),
+                    connected: false,
+                    tool_count: 0,
+                    tools: Vec::new(),
+                    error: Some(error),
+                };
+                println!("{}", serde_json::to_string_pretty(&result)?);
+                bail!(
+                    "Computer MCP server \"{}\" failed its connection test",
+                    escape_text(name)
+                );
+            }
+            bail!("{}\nConfiguration: {}", escape_text(&error), path.display());
         }
     };
     host.shutdown().await;
+    if json {
+        let result = ComputerMcpTestResult {
+            server: name.to_owned(),
+            connected: true,
+            tool_count: u32::try_from(tools.len()).unwrap_or(u32::MAX),
+            tools: tools
+                .into_iter()
+                .map(|tool| neha_space_api::responses::ComputerMcpTestTool {
+                    name: tool.name,
+                    description: tool.description,
+                })
+                .collect(),
+            error: None,
+        };
+        println!("{}", serde_json::to_string_pretty(&result)?);
+        return Ok(());
+    }
     let plural = if tools.len() == 1 { "" } else { "s" };
     println!(
-        "{name}: connected ({} tool{plural}) using {}.",
+        "{}: connected ({} tool{plural}) using {}.",
+        escape_text(name),
         tools.len(),
         path.display()
     );
     for tool in tools {
-        println!("  - {}", tool.name);
+        println!("  - {}", escape_text(&tool.name));
     }
     Ok(())
+}
+
+async fn test_remote(computer_ref: String, server: String, json: bool) -> Result<()> {
+    let credential = Credential::load()?;
+    let computer = resolve_computer(&credential, &computer_ref).await?;
+    let result: ComputerMcpTestResult = client::command_typed(
+        &credential,
+        CommandCall::ComputerMcpTest { computer, server },
+    )
+    .await?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&result)?);
+        if !result.connected {
+            bail!(
+                "Computer MCP server \"{}\" failed its connection test",
+                escape_text(&result.server)
+            );
+        }
+        return Ok(());
+    }
+    for line in remote_test_lines(&result) {
+        println!("{line}");
+    }
+    if !result.connected {
+        let reason = result
+            .error
+            .as_deref()
+            .unwrap_or("the Computer MCP server failed to start or list its tools");
+        bail!("{}", escape_text(reason));
+    }
+    Ok(())
+}
+
+fn remote_test_lines(result: &ComputerMcpTestResult) -> Vec<String> {
+    if !result.connected {
+        return Vec::new();
+    }
+    let plural = if result.tool_count == 1 { "" } else { "s" };
+    let mut lines = vec![format!(
+        "{}: connected ({} tool{plural}).",
+        escape_text(&result.server),
+        result.tool_count
+    )];
+    for tool in &result.tools {
+        lines.push(format!("  - {}", escape_text(&tool.name)));
+    }
+    let total = usize::try_from(result.tool_count).unwrap_or(result.tools.len());
+    if total > result.tools.len() {
+        lines.push(format!("  ... and {} more", total - result.tools.len()));
+    }
+    lines
 }
 
 #[cfg(test)]
@@ -522,7 +661,62 @@ for line in sys.stdin:
             },
         )
         .unwrap();
-        test(directory.path(), "fake").await.unwrap();
-        assert!(test(directory.path(), "missing").await.is_err());
+        test(directory.path(), "fake", false).await.unwrap();
+        assert!(test(directory.path(), "missing", false).await.is_err());
+    }
+
+    #[test]
+    fn remote_test_flag_parses_and_formats_connected_output() {
+        use crate::cli::{Cli, Top};
+        use clap::Parser as _;
+
+        let computer_id = neha::id::Id::new();
+        let id_text = computer_id.to_string();
+        match Cli::try_parse_from([
+            "neha",
+            "computer",
+            "mcp",
+            "test",
+            "playwright",
+            "--computer",
+            &id_text,
+            "--json",
+        ])
+        .expect("computer mcp test --computer parses")
+        .command
+        {
+            Top::Computer {
+                command:
+                    super::super::ComputerCommand::Mcp {
+                        command:
+                            McpCommand::Test {
+                                name,
+                                computer,
+                                json,
+                            },
+                        ..
+                    },
+            } => {
+                assert_eq!(name, "playwright");
+                assert_eq!(computer.as_deref(), Some(id_text.as_str()));
+                assert!(json);
+            }
+            _ => panic!("computer mcp test --computer did not parse"),
+        }
+
+        let lines = remote_test_lines(&ComputerMcpTestResult {
+            server: "playwright".to_owned(),
+            connected: true,
+            tool_count: 1,
+            tools: vec![neha_space_api::responses::ComputerMcpTestTool {
+                name: "navigate".to_owned(),
+                description: "Open a URL.".to_owned(),
+            }],
+            error: None,
+        });
+        assert_eq!(
+            lines,
+            vec!["playwright: connected (1 tool).", "  - navigate"]
+        );
     }
 }

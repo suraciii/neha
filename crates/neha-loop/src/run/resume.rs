@@ -39,6 +39,7 @@ pub(super) fn prepare_resume(
         handoff,
         skipped,
         observation_recorded,
+        continuation,
         web_activities,
         ..
     } = resume;
@@ -53,7 +54,9 @@ pub(super) fn prepare_resume(
         ));
     }
     let mut rebuilt = messages.split_off(messages.len() - from).into_iter();
-    messages.push(Message::assistant_with_calls(content, model_calls(&calls)));
+    messages.push(
+        Message::assistant_with_calls(content, model_calls(&calls)).with_continuation(continuation),
+    );
     // A replayed successful screenshot of the built-in tool carries the picture
     // it recorded: it is the observation the reply was waiting on only when the
     // record says the picture was taken after the latest handoff resume. A

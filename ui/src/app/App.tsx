@@ -86,6 +86,7 @@ import {
   clearModelConfigRequest,
   emptySettingsState,
   mergeEntries,
+  requestComputerMcpDraft,
   SettingsPage,
   type SettingsState,
 } from "@/pages/settings";
@@ -95,6 +96,7 @@ import {
   type BoardView,
   type Bot,
   Commands,
+  computerComputeSupported,
   type Group,
   isLocalDeployment,
 } from "@/shared/api";
@@ -190,6 +192,7 @@ export default function App() {
     hostIdentity,
     hostIdentityReading,
     readComputers,
+    syncDesktopCapability,
     readHostedSpace,
     handleSpaceRenamed,
     refreshHostedInvitationCount,
@@ -316,6 +319,7 @@ export default function App() {
     isMobile,
     view,
     pluginsTab,
+    pluginsTargetBot,
     setView,
     settingsOpen,
     searchOpen,
@@ -490,6 +494,18 @@ export default function App() {
     () => ["boards", "board", "all-tasks"].includes(view()),
     (boards) => {
       if (boards) void readComputers().catch(() => undefined);
+    },
+  );
+  // Plugins → Manual add routes pasted local MCP commands to an eligible
+  // Personal Computer, so opening Plugins loads Computers and compute
+  // capability lazily (without adding startup reads).
+  createEffect(
+    () => view() === "plugins",
+    (plugins) => {
+      if (plugins) {
+        void readComputers().catch(() => undefined);
+        void syncDesktopCapability().catch(() => undefined);
+      }
     },
   );
   // Choosing another Chat or Group from the Roster is an explicit navigation
@@ -713,6 +729,7 @@ export default function App() {
     vendors,
     loadMutes,
     moveBotTo,
+    setBotTools,
     notificationBusy,
     notificationMuted,
     setNotificationMuted,
@@ -741,16 +758,23 @@ export default function App() {
     selectGroup,
   } = chatRuntime;
 
-  // Starts a package's setup in the Primary Bot's Chat with its setup sentence
+  // Opens the chosen Bot's (or Primary Bot's) Chat with a starter prompt
   // waiting in the composer. Nothing is sent until the User presses Enter.
-  async function startBotPrompt(prompt: string): Promise<void> {
+  async function startBotPrompt(prompt: string, targetBot?: Bot): Promise<void> {
     const accountId = shellState.account?.id;
     if (accountId === undefined) return;
     const owned = chatState.bots.filter((bot) => bot.owner === accountId);
-    const bot = owned.find((known) => known.primary === true) ?? owned[0];
+    const bot =
+      (targetBot !== undefined ? owned.find((known) => known.id === targetBot.id) : undefined) ??
+      owned.find((known) => known.primary === true) ??
+      owned[0];
     if (bot === undefined) return;
     await openBotChat(bot, {
-      leaveSettingsTo: (chat) => setDraft(setChatState, chat.id, prompt, true),
+      leaveSettingsTo: (chat) => {
+        const existing = chatState.drafts[chat.id]?.trim() ?? "";
+        const next = existing === "" ? prompt : `${existing}\n${prompt}`;
+        setDraft(setChatState, chat.id, next, true);
+      },
     });
     queueMicrotask(() =>
       document
@@ -1974,6 +1998,11 @@ export default function App() {
                                   commands={commands}
                                   vaultEvents={vaultEvents()}
                                   bot={chatState.pageBot}
+                                  chatId={
+                                    chatState.activeChat?.bot === chatState.pageBot?.id
+                                      ? chatState.activeChat?.id
+                                      : null
+                                  }
                                   computer={chatState.pageComputer}
                                   computers={chatState.computers}
                                   models={shellState.models}
@@ -1988,6 +2017,11 @@ export default function App() {
                                   users={chatState.pageUsers}
                                   skills={chatState.pageSkills}
                                   mcps={chatState.pageMcps}
+                                  packages={chatState.pagePackages}
+                                  computeSupported={
+                                    chatState.pageComputeSupported ||
+                                    computerComputeSupported(settingsState.computersCapability)
+                                  }
                                   status={
                                     chatState.activeChat?.bot === chatState.pageBot?.id
                                       ? chatStatus()
@@ -2009,7 +2043,12 @@ export default function App() {
                                     updateBotAccess(access, { surfaceError: false })
                                   }
                                   onResponseMode={(mode) => setResponseMode(mode)}
-                                  onManagePlugins={() => openPluginsTab("added")}
+                                  onToggleTools={(serverIds, skillIds, enabled) =>
+                                    setBotTools(serverIds, skillIds, enabled)
+                                  }
+                                  onManagePlugins={(tab) =>
+                                    openPluginsTab(tab ?? "added", chatState.pageBot?.id ?? null)
+                                  }
                                   onShareAsTemplate={shareAsTemplate}
                                   templateLink={
                                     chatState.pageBot === null
@@ -2157,6 +2196,17 @@ export default function App() {
                                 onRefreshVault={() => void refreshVault()}
                                 onOpenVaultSettings={() => openSettingsLink("vault")}
                                 onStartBotPrompt={(prompt) => void startBotPrompt(prompt)}
+                                onTryWithBot={(bot, prompt) => void startBotPrompt(prompt, bot)}
+                                targetBotId={pluginsTargetBot}
+                                computers={() => chatState.computers}
+                                computeSupported={() =>
+                                  computerComputeSupported(settingsState.computersCapability)
+                                }
+                                onOpenComputerMcp={(computerId, snippet) => {
+                                  requestComputerMcpDraft(computerId, snippet);
+                                  openComputerSettings(computerId);
+                                }}
+                                onOpenComputerPairing={openComputerPairing}
                               />
                             </Loading>
                           </Show>
@@ -2189,7 +2239,27 @@ export default function App() {
                                   providers: shellState.providers,
                                   models: shellState.models,
                                 }}
-                                setComputers={(list) => updateChat({ computers: list })}
+                                setComputers={(list) =>
+                                  updateChat({
+                                    computers: list,
+                                    ...(chatState.pageComputer === null
+                                      ? {}
+                                      : {
+                                          pageComputer:
+                                            list.find(
+                                              (item) => item.id === chatState.pageComputer?.id,
+                                            ) ?? chatState.pageComputer,
+                                        }),
+                                    ...(chatState.activeComputer === null
+                                      ? {}
+                                      : {
+                                          activeComputer:
+                                            list.find(
+                                              (item) => item.id === chatState.activeComputer?.id,
+                                            ) ?? chatState.activeComputer,
+                                        }),
+                                  })
+                                }
                                 setProvidersModels={(providers, models) =>
                                   updateShell({ providers, models })
                                 }

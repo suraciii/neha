@@ -90,6 +90,8 @@ const core: Record<CoreKey, string> = {
   "auth.spaceInvite.joinBrowser": "在浏览器中加入",
   "auth.spaceInvite.openDesktop": "在 Neha 桌面端打开",
   "auth.spaceInvite.desktopHint": "需要已安装 Neha 桌面端。也可以先在浏览器中继续。",
+  "auth.spaceInvite.desktopOpened":
+    "已转交给 Neha 桌面端。如果应用没有打开，可以在下方选择「在浏览器中加入」。",
   "auth.spaceInvite.joinWithName": "使用此名称加入 Space",
   "auth.spaceInvite.landing": "协作目标",
   "auth.spaceInvite.landing.board": "看板“{title}”",
@@ -329,6 +331,7 @@ const core: Record<CoreKey, string> = {
     "安装后在「设置 → 账号 → 连接手机」中扫同一网络下的直连码即可接入。",
   "clientApps.connect.switchSpaces": "安装后扫描此部署地址，即可一次填入并同步全部 Space。",
   "clientApps.desktop.connectHint": "安装后经浏览器登录，并把该 Space 留在菜单栏。",
+  "clientApps.windows.connectHint": "安装后经浏览器登录，并把该 Space 留在系统托盘。",
   "clientApps.desktop.localLoopback":
     "该 Space 只运行在这台电脑上。桌面应用可以直接运行本地 Space；要从其他设备访问，需要先开启远程访问或局域网直连。",
   "clientApps.desktop.openInstalled": "在桌面端打开",

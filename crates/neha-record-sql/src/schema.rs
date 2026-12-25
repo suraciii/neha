@@ -348,7 +348,10 @@ pub const REQUIRED_AUXILIARY_COLUMNS: &[(&str, &[&str])] = &[
     ("usage_records", &["web_search_requests"]),
     ("run_actions", &["computer_id", "screenshot_generation"]),
     ("standing_firings", &["seq"]),
-    ("messages", &["automation_json", "bot_id", "files_json"]),
+    (
+        "messages",
+        &["automation_json", "bot_id", "files_json", "source_channel"],
+    ),
     (
         "questions",
         &[
@@ -983,6 +986,14 @@ pub const VERSION_SEVENTY_ONE_STATEMENTS: &[&str] = &[
     "ALTER TABLE background_processes ADD COLUMN conversation_snapshot TEXT",
 ];
 
+/// Version 72 adds the `messages.source_channel` column.
+///
+/// The column is nullable and additive, so a schema 71 reader keeps its
+/// explicit column lists and a missing value reads as "no external channel
+/// delivered this Message".
+pub const VERSION_SEVENTY_TWO_STATEMENTS: &[&str] =
+    &["ALTER TABLE messages ADD COLUMN source_channel TEXT"];
+
 fn parse_workspace_meta_seq(value: &str, key: &str) -> Result<Seq, SchemaError> {
     if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
         return Err(SchemaError::Database(format!(
@@ -1407,8 +1418,11 @@ pub async fn backfill_workspace_dir_reservations(
 
 /// The statements for each schema version after the schema 69 baseline, in
 /// upgrade order.
-const MIGRATIONS: [&[&str]; (SCHEMA_VERSION - OLDEST_SUPPORTED_SCHEMA_VERSION) as usize] =
-    [VERSION_SEVENTY_STATEMENTS, VERSION_SEVENTY_ONE_STATEMENTS];
+const MIGRATIONS: [&[&str]; (SCHEMA_VERSION - OLDEST_SUPPORTED_SCHEMA_VERSION) as usize] = [
+    VERSION_SEVENTY_STATEMENTS,
+    VERSION_SEVENTY_ONE_STATEMENTS,
+    VERSION_SEVENTY_TWO_STATEMENTS,
+];
 
 async fn read_version_and_gate(
     connection: &mut SqliteConnection,

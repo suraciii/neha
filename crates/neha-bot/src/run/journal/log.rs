@@ -529,16 +529,24 @@ impl<'a> RunLog<'a> {
         ))
     }
 
-    /// Appends one run command with the Bot's gate already held.
-    pub(super) async fn record_locked(&self, request: AppendRequest) -> Result<(), LoopError> {
+    /// Appends one run command with the Bot's gate already held and returns
+    /// the committed events.
+    async fn record_locked_events(&self, request: AppendRequest) -> Result<Vec<Event>, LoopError> {
         if !self.is_active()? {
             return Err(LoopError::Cancelled);
         }
-        self.plane
+        let outcome = self
+            .plane
             .store
             .append(request)
             .await
             .map_err(|error| LoopError::Record(error.to_string()))?;
+        Ok(outcome.events)
+    }
+
+    /// Appends one run command with the Bot's gate already held.
+    pub(super) async fn record_locked(&self, request: AppendRequest) -> Result<(), LoopError> {
+        self.record_locked_events(request).await?;
         Ok(())
     }
 
@@ -809,13 +817,14 @@ impl<'a> RunLog<'a> {
         messages
     }
 
-    /// Records the summary that replaces a span of the Chat's Messages.
+    /// Records the summary that replaces a span of the Chat's Messages and
+    /// returns the committed `ChatCompacted` event's `Seq`.
     pub async fn record_compaction(
         &self,
         thread: Option<Id>,
         up_to_seq: Seq,
         summary: String,
-    ) -> Result<(), LoopError> {
+    ) -> Result<Option<Seq>, LoopError> {
         let data = serde_json::to_value(Compacted {
             chat: self.chat,
             thread,
@@ -824,7 +833,14 @@ impl<'a> RunLog<'a> {
             summary: neha::computer::sanitize_nul(summary),
         })
         .map_err(|error| LoopError::Record(error.to_string()))?;
-        self.append(vec![self.bot_draft(EventKind::ChatCompacted, data)])
-            .await
+        let command = Id::new();
+        let request = AppendRequest::new(
+            command,
+            format!("run.record:{command}"),
+            vec![self.bot_draft(EventKind::ChatCompacted, data)],
+        );
+        let _gate = self.runs().gate(self.bot).await;
+        let events = self.record_locked_events(request).await?;
+        Ok(events.last().map(|event| event.seq))
     }
 }

@@ -97,6 +97,7 @@ export default function SpaceInviteView(props: SpaceInviteViewProps) {
   );
   // Which action is in flight, so only the button the person used reports it.
   const [pendingAction, setPendingAction] = createSignal<"desktop" | "browser" | null>(null);
+  const [desktopOpened, setDesktopOpened] = createSignal(false);
   // The reader who has no desktop app yet gets the same Get the app dialog the
   // signed-in pages open. A signed-out page knows its Deployment only through
   // the config the Control Plane answered, so that is every fact it hands on.
@@ -160,6 +161,7 @@ export default function SpaceInviteView(props: SpaceInviteViewProps) {
       setLookup(null);
       setFailure(null);
       setError(null);
+      setDesktopOpened(false);
       if (token === "") {
         setLoading(false);
         setFailure("invalid");
@@ -253,6 +255,7 @@ export default function SpaceInviteView(props: SpaceInviteViewProps) {
   function joinInBrowser(): void {
     rememberPreference("browser");
     setPrefersDesktop(false);
+    setDesktopOpened(false);
     setPendingAction("browser");
     void accept();
   }
@@ -287,12 +290,17 @@ export default function SpaceInviteView(props: SpaceInviteViewProps) {
     if (pending() || props.token === "" || deviceCode !== "") return;
     setPending(true);
     setPendingAction("desktop");
+    setDesktopOpened(false);
     setError(null);
     try {
       const answer = await api.desktopHandoff(props.token);
       rememberPreference("desktop");
       setPrefersDesktop(true);
-      clearFragment();
+      setDesktopOpened(true);
+      // Keep the fragment token intact while handing off to a custom URI
+      // scheme: the browser stays on this page, so if the desktop app is not
+      // installed or hits a Space name collision, returning here and choosing
+      // "Join in browser" still recovers cleanly even after a reload.
       const origin = encodeURIComponent(handoffOrigin());
       browserLocation.assign(
         `neha://join?code=${encodeURIComponent(answer.code)}&origin=${origin}`,
@@ -494,6 +502,9 @@ export default function SpaceInviteView(props: SpaceInviteViewProps) {
                   <Show when={error()}>
                     {(message) => <Banner tone="error">{message()}</Banner>}
                   </Show>
+                  <Show when={desktopOpened()}>
+                    <Banner tone="info">{t("auth.spaceInvite.desktopOpened")}</Banner>
+                  </Show>
                   <Show
                     when={deviceCode === ""}
                     fallback={
@@ -544,22 +555,23 @@ export default function SpaceInviteView(props: SpaceInviteViewProps) {
                         </Button>
                       </Show>
                     </div>
-                    <Show when={prefersDesktop()}>
-                      <p class="auth__hint">
-                        {t("auth.spaceInvite.desktopHint")}
-                        <Show when={appEntry()}>
-                          {" "}
-                          <Button
-                            variant="link"
-                            type="button"
-                            disabled={pending()}
-                            onClick={() => setAppsOpen(true)}
-                          >
-                            {t("clientApps.invite.install")}
-                          </Button>
-                        </Show>
-                      </p>
-                    </Show>
+                    {/* The desktop action is drawn in both orders, so the
+                        way to get the desktop app stays beside it either way:
+                        a reader who last chose the browser may still want it. */}
+                    <p class="auth__hint">
+                      {t("auth.spaceInvite.desktopHint")}
+                      <Show when={appEntry()}>
+                        {" "}
+                        <Button
+                          variant="link"
+                          type="button"
+                          disabled={pending()}
+                          onClick={() => setAppsOpen(true)}
+                        >
+                          {t("clientApps.invite.install")}
+                        </Button>
+                      </Show>
+                    </p>
                   </Show>
                 </form>
               )}

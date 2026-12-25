@@ -637,7 +637,15 @@ computer: string,
 /**
  * The complete server table the owner chose.
  */
-servers: Array<ComputerMcpServerConfigInput>, } } | { "name": "computer_rename", "args": {
+servers: Array<ComputerMcpServerConfigInput>, } } | { "name": "computer_mcp_test", "args": {
+/**
+ * The Computer whose local MCP server to test.
+ */
+computer: string,
+/**
+ * The configured server's name.
+ */
+server: string, } } | { "name": "computer_rename", "args": {
 /**
  * The Desktop.
  */
@@ -1284,7 +1292,7 @@ bot: string,
 /**
  * The skill.
  */
-skill: string, } } | { "name": "skill_draft_confirm", "args": SkillDraftConfirm } | { "name": "skill_draft_dismiss", "args": SkillDraftDismiss } | { "name": "skill_draft_show", "args": SkillDraftShow } | { "name": "skill_save_undo", "args": SkillSaveUndo } | { "name": "mcp_add", "args": McpAdd } | { "name": "mcp_list" } | { "name": "mcp_tools", "args": {
+skill: string, } } | { "name": "skill_draft_confirm", "args": SkillDraftConfirm } | { "name": "skill_draft_dismiss", "args": SkillDraftDismiss } | { "name": "skill_draft_show", "args": SkillDraftShow } | { "name": "skill_save_undo", "args": SkillSaveUndo } | { "name": "mcp_add", "args": McpAdd } | { "name": "mcp_preview_url", "args": McpUrlPreviewRequest } | { "name": "mcp_list" } | { "name": "mcp_tools", "args": {
 /**
  * The server whose tools to read.
  */
@@ -2205,6 +2213,81 @@ scope?: McpScope | null,
 redirect_uri?: string | null, };
 
 /**
+ * Inputs for probing a remote Streamable HTTP MCP server URL before adding a
+ * personal server connection.
+ */
+export type McpUrlPreviewRequest = {
+/**
+ * The Streamable HTTP MCP endpoint to probe.
+ */
+url: string,
+/**
+ * Optional server name override, validated against MCP server name rules.
+ */
+name?: string | null,
+/**
+ * Optional fixed non-secret headers declared by a public directory entry.
+ */
+headers?: { [key in string]: string },
+/**
+ * Whether this address came from a public MCP directory search.
+ */
+from_public_directory: boolean,
+/**
+ * Optional search hint when the entry came from a public directory.
+ */
+directory_query?: string | null, };
+
+/**
+ * What a live probe read from one remote Streamable HTTP MCP server URL.
+ */
+export type McpUrlPreviewView = {
+/**
+ * The trimmed Streamable HTTP MCP endpoint that was probed.
+ */
+url: string,
+/**
+ * Clean suggested MCP server name (1 to 32 ASCII letters, digits, or hyphens).
+ */
+name: string,
+/**
+ * Display title stated by the server, server card, or homepage, when valid.
+ */
+title: string | null,
+/**
+ * Description stated by the server, server card, or homepage, clipped.
+ */
+description: string | null,
+/**
+ * Server version stated by the handshake or server card, when valid.
+ */
+version: string | null,
+/**
+ * Validated homepage URL stated by the server or server card, when valid.
+ */
+homepage: string | null,
+/**
+ * Whether the server refused anonymous discovery with 401 or 403.
+ */
+auth_required: boolean,
+/**
+ * Bounded public tool summaries read by the probe.
+ */
+tools: Array<UrlToolView>,
+/**
+ * Total number of public tools read by the probe.
+ */
+tool_count: number,
+/**
+ * RFC 9728 protected resource name, when published after an auth refusal.
+ */
+resource_name: string | null,
+/**
+ * RFC 9728 protected resource documentation link, when valid.
+ */
+resource_documentation: string | null, };
+
+/**
  * The parameters of `message_send`.
  */
 export type MessageSend = {
@@ -2946,7 +3029,16 @@ agent_tool?: CodingAgentKind,
  * An explicit session flag in the command line fills it from the start;
  * the agent's own stream fills it when the process ends.
  */
-agent_session_id?: string, };
+agent_session_id?: string,
+/**
+ * The Message whose Run started the process, when the caller may inspect it.
+ */
+origin_message?: string,
+/**
+ * When the process was first observed to have exited, when the caller may
+ * inspect it and it has ended.
+ */
+ended_at?: string, };
 
 /**
  * The parameters of `process_session_list`.
@@ -4656,7 +4748,7 @@ name: string,
  */
 label: string,
 /**
- * When a Bot should use it.
+ * When a Bot should use it; optional and defaults to empty.
  */
 hint: string,
 /**
@@ -4861,4 +4953,4 @@ result_count: number,
 error?: string, };
 
 /** The protocol version this client states in its hello frame. */
-export const PROTOCOL_VERSION = 48;
+export const PROTOCOL_VERSION = 49;

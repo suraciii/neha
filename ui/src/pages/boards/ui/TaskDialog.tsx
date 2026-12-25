@@ -566,9 +566,18 @@ export default function TaskDialog(props: TaskDialogProps) {
       const key = taskTargetKey(target);
       if (!ready) {
         taskGeneration += 1;
-        setTask(null);
-        setReadError(null);
-        if (unavailable) setContainerLost(true);
+        if (unavailable) {
+          setTask(null);
+          setReadError(null);
+          setContainerLost(true);
+        } else if (key !== shownTaskKey) {
+          // A new Target while its container is still being verified starts
+          // from its own snapshot; the same Target keeps its last read state
+          // so a refused Board cannot flash back into view between checks.
+          shownTaskKey = key;
+          setTask(untrack(() => snapshotFor(target)));
+          setReadError(null);
+        }
         return;
       }
       if (key !== shownTaskKey) {
@@ -608,7 +617,9 @@ export default function TaskDialog(props: TaskDialogProps) {
         setVerifiedBoard(null);
         return;
       }
-      setVerificationError(null);
+      // Keep the last refusal on screen while the Space is asked again: a
+      // cleared error in the gap would revive the stale Task snapshot for a
+      // frame and let the reader act on a Board they can no longer read.
       void commands
         .command("board_show", { board: container })
         .then((answer) => {
@@ -1359,7 +1370,7 @@ export default function TaskDialog(props: TaskDialogProps) {
             <IconButton
               icon="chevron-left"
               shape="circle"
-              variant="outline"
+              variant="quiet"
               class="task-dialog__back"
               label={backLabel()}
               onClick={popTrail}
@@ -1381,7 +1392,7 @@ export default function TaskDialog(props: TaskDialogProps) {
             }}
             icon="more"
             shape="circle"
-            variant="outline"
+            variant="quiet"
             class="task-dialog__more"
             label={moreLabel()}
             ariaHasPopup="menu"
@@ -1418,7 +1429,7 @@ export default function TaskDialog(props: TaskDialogProps) {
           <IconButton
             icon="x"
             shape="circle"
-            variant="outline"
+            variant="quiet"
             class="task-dialog__close"
             label={t("boards.dialog.close")}
             onClick={closeControl}

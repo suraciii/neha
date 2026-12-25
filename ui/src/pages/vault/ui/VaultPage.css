@@ -38,6 +38,19 @@
     margin-inline-start: auto;
   }
 
+  .vault__head-search {
+    width: 176px;
+    min-width: 120px;
+  }
+
+  .vault-toolbar__scope {
+    flex: none;
+    width: auto;
+    max-width: 180px;
+    margin-inline-start: auto;
+    text-overflow: ellipsis;
+  }
+
   .vault__search-toggle[aria-expanded="true"] {
     background: var(--sunken);
     color: var(--ink);
@@ -137,6 +150,13 @@
     min-width: 0;
   }
 
+  .vault-entry__title-row {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    min-width: 0;
+  }
+
   .vault-entry__label {
     overflow: hidden;
     color: var(--ink);
@@ -145,6 +165,10 @@
     line-height: 1.4;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .vault-entry__expired {
+    flex: none;
   }
 
   .vault-entry__meta {
@@ -299,6 +323,14 @@
     min-width: 0;
     text-align: end;
     overflow-wrap: anywhere;
+  }
+
+  .vault-detail__value {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--sp-2);
   }
 
   .vault-detail__row code {

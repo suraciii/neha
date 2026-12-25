@@ -200,15 +200,17 @@ pub(super) fn check_app_and_secret_screen(
             entry.entry_schema().as_ref(),
             field.as_deref(),
         )?;
-        let authorized_in_run = entry.ephemeral_run == Some(run)
-            || match run_vault_requests {
-                Some(requests) => requests.iter().any(|request| {
-                    request.run == run
-                        && ((request.saved && request.request == entry.entry)
-                            || request.granted_entry == Some(entry.entry))
-                }),
-                None => false,
-            };
+        let always_confirm = entry.template == Some(neha::vault::VaultTemplate::Card);
+        let authorized_in_run = !always_confirm
+            && (entry.ephemeral_run == Some(run)
+                || match run_vault_requests {
+                    Some(requests) => requests.iter().any(|request| {
+                        request.run == run
+                            && ((request.saved && request.request == entry.entry)
+                                || request.granted_entry == Some(entry.entry))
+                    }),
+                    None => false,
+                });
         if !authorized_in_run {
             forced_secret_fill = true;
         }
@@ -752,6 +754,50 @@ mod tests {
             .unwrap(),
             AppSecretPreflight {
                 forced_secret_fill: false
+            }
+        );
+
+        // 4. Payment cards always require explicit one-time confirmation even
+        //    when granted or saved in the current Run.
+        let card_id = Id::new();
+        state.vault.push(VaultView {
+            entry: card_id,
+            owner,
+            kind: VaultKind::Secret,
+            name: "travel-card".to_owned(),
+            label: "Travel".to_owned(),
+            hint: String::new(),
+            bots: VaultBots::All,
+            template: Some(VaultTemplate::Card),
+            schema: None,
+            values: None,
+            ephemeral_run: Some(run),
+            sealed: Some(Id::new()),
+            seq: Seq::from_i64(3).unwrap(),
+        });
+        let card_fill_call = call(
+            neha_loop::tools::BROWSER_ACT,
+            json!({
+                "actions": [
+                    { "kind": "fill_secret", "target": "@e1", "entry": "travel-card", "field": "card_number" },
+                    { "kind": "fill_secret", "target": "@e2", "entry": "travel-card", "field": "cvv" }
+                ]
+            }),
+        );
+        assert_eq!(
+            check_app_and_secret_screen(
+                &state,
+                &apps,
+                owner,
+                bot,
+                run,
+                &computer,
+                &card_fill_call,
+                None,
+            )
+            .unwrap(),
+            AppSecretPreflight {
+                forced_secret_fill: true
             }
         );
     }

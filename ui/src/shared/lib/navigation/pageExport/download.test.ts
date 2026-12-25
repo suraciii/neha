@@ -1,21 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { stubDesktopBridge, stubObjectUrl } from "@/test/browserEnv";
 import { downloadPageHtml } from "./download";
 
 const androidWebView =
   "Mozilla/5.0 (Linux; Android 14; Pixel 8; wv) AppleWebKit/537.36 Version/4.0 Chrome/140 Mobile Safari/537.36";
 const browser =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/140 Safari/537.36";
-
-const originalCreate = Object.getOwnPropertyDescriptor(URL, "createObjectURL");
-const originalRevoke = Object.getOwnPropertyDescriptor(URL, "revokeObjectURL");
-
-function restoreUrlMethod(
-  name: "createObjectURL" | "revokeObjectURL",
-  original: PropertyDescriptor | undefined,
-) {
-  if (original) Object.defineProperty(URL, name, original);
-  else Reflect.deleteProperty(URL, name);
-}
 
 function anchorClicks(): HTMLAnchorElement[] {
   const saved: HTMLAnchorElement[] = [];
@@ -28,18 +18,11 @@ function anchorClicks(): HTMLAnchorElement[] {
 }
 
 beforeEach(() => {
-  Object.defineProperty(URL, "createObjectURL", {
-    configurable: true,
-    value: vi.fn(() => "blob:page-html"),
-  });
-  Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: vi.fn() });
+  stubObjectUrl({ url: "blob:page-html" });
 });
 
 afterEach(() => {
   vi.restoreAllMocks();
-  restoreUrlMethod("createObjectURL", originalCreate);
-  restoreUrlMethod("revokeObjectURL", originalRevoke);
-  Reflect.deleteProperty(window, "nehaDesktop");
 });
 
 describe("downloadPageHtml", () => {
@@ -81,7 +64,7 @@ describe("downloadPageHtml", () => {
 
   it("keeps the Blob path in Electron even with an Android-shaped user agent", async () => {
     vi.spyOn(navigator, "userAgent", "get").mockReturnValue(androidWebView);
-    Object.defineProperty(window, "nehaDesktop", { configurable: true, value: {} });
+    stubDesktopBridge({});
     const fetcher = vi.fn(async () => new Response("<html>offline</html>", { status: 200 }));
     const saved = anchorClicks();
 

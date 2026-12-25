@@ -278,6 +278,14 @@ async fn the_short_android_route_redirects_to_the_newest_asset() {
             .and_then(|value| value.to_str().ok()),
         Some("nosniff")
     );
+    assert_eq!(
+        response
+            .headers()
+            .get(reqwest::header::STRICT_TRANSPORT_SECURITY)
+            .and_then(|value| value.to_str().ok()),
+        Some("max-age=31536000; includeSubDomains"),
+        "a short route served over HTTPS pins its host like the asset it leads to"
+    );
     assert!(
         response.headers().get(reqwest::header::VARY).is_none(),
         "a redirect carries no Accept-Encoding variance"
@@ -286,6 +294,32 @@ async fn the_short_android_route_redirects_to_the_newest_asset() {
     // A slot the directory does not hold is a plain miss.
     let missing = fixture.get("/downloads/windows-x64", DOMAIN, None).await;
     assert_eq!(missing.status(), reqwest::StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn the_bare_prefix_is_not_found_with_or_without_its_trailing_slash() {
+    let (fixture, _downloads) =
+        fixture_with_downloads(&[("Neha-2026.12.1-release.apk", b"apk")]).await;
+    // The wildcard under the prefix does not match `/downloads/`, which would
+    // otherwise fall through to the browser shell and answer `200`.
+    for path in ["/downloads", "/downloads/"] {
+        let response = fixture.get(path, DOMAIN, None).await;
+        let status = response.status();
+        let body = response.text().await.unwrap_or_default();
+        assert_eq!(
+            status,
+            reqwest::StatusCode::NOT_FOUND,
+            "{path} must not serve the browser shell, but answered {status} with {body:.120}"
+        );
+        let head = fixture
+            .client
+            .head(format!("{}{path}", fixture.base))
+            .header(reqwest::header::HOST, DOMAIN)
+            .send()
+            .await
+            .expect("a head response");
+        assert_eq!(head.status(), reqwest::StatusCode::NOT_FOUND, "HEAD {path}");
+    }
 }
 
 #[tokio::test]

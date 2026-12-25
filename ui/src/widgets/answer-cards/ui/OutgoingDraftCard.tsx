@@ -143,6 +143,7 @@ export default function OutgoingDraftCard(props: OutgoingDraftCardProps) {
   const copyButton = () => (
     <CopyButton
       variant="quiet"
+      size="md"
       value={copyText()}
       label={t("outgoingDraft.copy")}
       copiedLabel={t("outgoingDraft.copied")}

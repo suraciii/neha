@@ -1,7 +1,9 @@
 import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { stubDesktopBridge, stubMatchMedia } from "@/test/browserEnv";
 import {
+  applyDesktopTheme,
   DARK_THEME_COLOR,
   LIGHT_THEME_COLOR,
   parseThemePreference,
@@ -28,39 +30,6 @@ function ensureThemeMeta() {
   const meta = document.createElement("meta");
   meta.name = "theme-color";
   document.head.append(meta);
-}
-
-// One MediaQueryList the test moves by hand, with the listeners the module
-// registered so the test can dispatch a device change.
-function deviceQuery() {
-  let dark = false;
-  const listeners = new Set<(event: MediaQueryListEvent) => void>();
-  return {
-    get dark() {
-      return dark;
-    },
-    set(darkPreference: boolean) {
-      dark = darkPreference;
-      const event = { matches: dark, media: THEME_MEDIA_QUERY } as MediaQueryListEvent;
-      for (const listener of [...listeners]) listener(event);
-    },
-    listeners,
-    mediaQuery(query: string): MediaQueryList {
-      return {
-        get matches() {
-          return query === THEME_MEDIA_QUERY && dark;
-        },
-        media: query,
-        onchange: null,
-        addEventListener: (_type: string, listener: (event: MediaQueryListEvent) => void) => {
-          listeners.add(listener);
-        },
-        removeEventListener: (_type: string, listener: (event: MediaQueryListEvent) => void) => {
-          listeners.delete(listener);
-        },
-      } as unknown as MediaQueryList;
-    },
-  };
 }
 
 beforeEach(ensureThemeMeta);
@@ -107,42 +76,35 @@ describe("the theme choice", () => {
   });
 
   it("follows the device while System is chosen and not when pinned", () => {
-    const device = deviceQuery();
-    const original = window.matchMedia;
-    Object.defineProperty(window, "matchMedia", {
-      configurable: true,
-      writable: true,
-      value: (query: string) => device.mediaQuery(query),
-    });
+    const device = stubMatchMedia({ theme: "light" });
     try {
       flush(() => setTheme("system"));
       const stop = watchSystemTheme();
       expect(document.documentElement.dataset.theme).toBe("light");
 
       // The device turns dark, and the open client follows it.
-      flush(() => device.set(true));
+      flush(() => device.setTheme("dark"));
       expect(resolvedTheme()).toBe("dark");
       expect(document.documentElement.dataset.theme).toBe("dark");
 
       // A pinned Light ignores the device.
       flush(() => setTheme("light"));
-      flush(() => device.set(false));
-      flush(() => device.set(true));
+      flush(() => device.setTheme("light"));
+      flush(() => device.setTheme("dark"));
       expect(resolvedTheme()).toBe("light");
       expect(document.documentElement.dataset.theme).toBe("light");
 
       stop();
-      expect(device.listeners.size).toBe(0);
+      expect(device.listenerCount(THEME_MEDIA_QUERY)).toBe(0);
     } finally {
-      Object.defineProperty(window, "matchMedia", {
-        configurable: true,
-        writable: true,
-        value: original,
-      });
+      // Restore before `afterEach` runs `setTheme("system")`, since Vitest runs
+      // `afterEach` ahead of `onTestFinished`.
+      device.restore();
     }
   });
 
   it("reads the one key the pre-paint script writes", async () => {
+    expect(document.documentElement.dataset.theme).toBe("light");
     // A stored value under a different key is not this client's choice.
     localStorage.setItem(`${THEME_STORAGE_KEY}Choice`, "dark");
     vi.resetModules();
@@ -164,5 +126,20 @@ describe("the theme choice", () => {
     // stays what the first paint carried.
     expect(document.documentElement.dataset.theme).toBe("dark");
     expect(themeMeta()?.content).toBe(DARK_THEME_COLOR);
+  });
+
+  it("syncs explicit theme choices to the desktop shell without echoing desktop updates back", () => {
+    const setDesktopTheme = vi.fn();
+    stubDesktopBridge({ setTheme: setDesktopTheme });
+
+    flush(() => setTheme("dark"));
+    expect(setDesktopTheme).toHaveBeenCalledWith("dark");
+    expect(document.documentElement.dataset.theme).toBe("dark");
+
+    setDesktopTheme.mockClear();
+    flush(() => applyDesktopTheme("light"));
+    expect(setDesktopTheme).not.toHaveBeenCalled();
+    expect(themePreference()).toBe("light");
+    expect(document.documentElement.dataset.theme).toBe("light");
   });
 });

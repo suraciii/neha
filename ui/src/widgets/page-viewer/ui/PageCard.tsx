@@ -171,10 +171,9 @@ export default function PageCard(props: PageCardProps) {
                     <Icon name="presentation" size="sm" />
                   </span>
                   <span class="page-card__text">
-                    <span class="page-card__kind">{t("page.kind")}</span>
                     <span class="page-card__title">{shown().title}</span>
                     <span class="page-card__version">
-                      {t("page.version", { version: shown().current_version })}
+                      {t("page.kind")} · {t("page.version", { version: shown().current_version })}
                     </span>
                     <Show when={updates()}>
                       <span class="page-card__updates">{t("page.updates")}</span>

@@ -44,7 +44,8 @@ pub use projection::{
 use request::final_reply;
 use request::{
     RequestConfig, RequestState, RequestStep, budget_outcome, repeated_failure_breaker_hint,
-    repeated_failure_hint, repeated_failure_stop_reply, request_step,
+    repeated_failure_hint, repeated_failure_stop_reply, repeated_success_breaker_hint,
+    repeated_success_hint, repeated_success_stop_reply, request_step,
 };
 use resume::{PreparedStep, prepare_resume};
 
@@ -791,6 +792,21 @@ pub trait Recorder {
         std::future::ready(Ok(None))
     }
 
+    /// Returns the sentence that asks a Model to answer instead of writing the
+    /// silent sentinel, when this Run must deliver what it just read.
+    ///
+    /// `consumed_deliveries` names the finished Subagent Runs the request that
+    /// produced the silent reply already read. A Space answers `Some` only when
+    /// that reply would otherwise swallow a result the User is waiting for; the
+    /// loop then retries once with the sentence and keeps the deliveries
+    /// consumed, so the retry reads the same work.
+    fn silent_reply_nudge(
+        &mut self,
+        _consumed_deliveries: &[Id],
+    ) -> impl Future<Output = Option<String>> + Send {
+        std::future::ready(None)
+    }
+
     /// Compacts the conversation into a projection the next request sends.
     ///
     /// The record keeps every Message; the returned projection is a summary of
@@ -1103,6 +1119,23 @@ const FAILURE_STREAK_BREAKER: u8 = 6;
 const BREAKER_BATCH_REFUSAL: &str = "This tool call already failed repeatedly in a row, so it \
      was not run again. Stop repeating it and explain what is blocking you to the User.";
 
+/// What the Model reads when a call that kept returning the same result is
+/// batched again after the repeated-success circuit breaker has tripped.
+///
+/// It says "returned the same result", not "failed": the call succeeded every
+/// time, and a Model told otherwise could report a failure the User never had.
+const REPEAT_BATCH_REFUSAL: &str = "This tool call already returned the same result repeatedly, \
+     so it was not run again. Stop repeating it and tell the User what you already have.";
+
+/// What the record says about a call a Model emitted on the tool-free wrap-up
+/// turn, where tools were disabled and nothing ran.
+///
+/// It names the disabled tools rather than the repeated call, because the
+/// Model may have emitted a different call this time and that one was never
+/// repeated at all.
+const WRAP_UP_TOOLS_DISABLED: &str = "Tool calls are disabled for this final reply, so this \
+     call was not run.";
+
 /// The argument keys that name what a tool acts on, most specific first.
 const FAILURE_TARGET_KEYS: [&str; 3] = ["command", "path", "name"];
 
@@ -1222,6 +1255,299 @@ impl FailureStreak {
     }
 }
 
+/// How many consecutive successes of one identical call, with an identical
+/// result, earn the convergence hint.
+///
+/// A successful call that changes nothing is the same idle spin as a failing
+/// one: the Model already has the answer it is asking for again. The two rules
+/// share the threshold so one bound decides how long a Run may drift, but each
+/// keeps its own streak: a success ends the failure one, and the two must not
+/// erase each other's state.
+const REPEAT_STREAK_THRESHOLD: u8 = FAILURE_STREAK_THRESHOLD;
+
+/// The identity of one call whose success keeps returning the same result.
+///
+/// The key names the tool, its normalized arguments, and a fingerprint of what
+/// it returned, so any of the three changing starts a new streak: a different
+/// target or a result with new text is progress, not spinning in place.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct RepeatKey {
+    tool: String,
+    /// The arguments that identify the call, canonicalized; `None` when they
+    /// are not a JSON object, so there is no field set to normalize.
+    arguments: Option<String>,
+    fingerprint: u64,
+}
+
+/// A run of consecutive successful calls of one key that returned the same
+/// result.
+///
+/// This is the success counterpart of [`FailureStreak`], and it is deliberately
+/// a separate streak: a failure streak ends the moment a call succeeds, so the
+/// two rules would otherwise erase each other's state. What they share is how a
+/// Run reacts — one hint, one tool-free wrap-up — not when they accumulate.
+#[derive(Default)]
+struct RepeatStreak {
+    key: Option<RepeatKey>,
+    count: u8,
+    /// Whether this Run already read its convergence hint. A changed key keeps
+    /// it: the Model was told once per Run, never once per streak.
+    hinted: bool,
+    /// Whether this Run already tripped its circuit breaker.
+    tripped: bool,
+    /// The step that last counted, so a batch of identical calls in one step
+    /// counts once.
+    step: Option<u32>,
+    /// The hint the next Model request reads, queued once per threshold.
+    pending_hint: Option<String>,
+}
+
+impl RepeatStreak {
+    /// Records one dispatched action's result when it succeeded.
+    ///
+    /// A failure belongs to [`FailureStreak`] and leaves this streak alone; a
+    /// tool that cannot spin in place never feeds it; a tool whose answer is
+    /// new information (`ask_user`, a takeover or credential request) ends it.
+    #[allow(clippy::too_many_arguments)]
+    fn observe_success(
+        &mut self,
+        tool: &str,
+        server: Option<Id>,
+        arguments: &Value,
+        step: u32,
+        status: ActionStatus,
+        output_text: &str,
+        pictures: &[Picture],
+    ) {
+        if status != ActionStatus::Succeeded {
+            return;
+        }
+        // A tripped breaker already decided how this Run ends. A call after it
+        // in the same step must not overwrite the key the stop reply names, drop
+        // the wrap-up hint, or re-arm the streak, so nothing is observed once
+        // the breaker is open.
+        if self.tripped {
+            return;
+        }
+        if repeats_transparently(tool) {
+            return;
+        }
+        if resets_repeat_on_success(tool) {
+            self.clear();
+            return;
+        }
+        self.observe(tool, server, arguments, step, status, output_text, pictures);
+    }
+
+    /// Records one successful call's result against the active streak.
+    ///
+    /// The same key in the same step counts once: a reply that batches five
+    /// identical calls is one decision, not five, and counting each would trip
+    /// the breaker on a single step. A new key resets the count but not the
+    /// `hinted` flag, so the Run is reminded at most once however often the
+    /// Model changes what it repeats. The caller stops feeding this streak once
+    /// the breaker trips, so a later call cannot move the key it names.
+    #[allow(clippy::too_many_arguments)]
+    fn observe(
+        &mut self,
+        tool: &str,
+        server: Option<Id>,
+        arguments: &Value,
+        step: u32,
+        status: ActionStatus,
+        output_text: &str,
+        pictures: &[Picture],
+    ) {
+        let key = RepeatKey {
+            tool: tool.to_owned(),
+            arguments: canonical_arguments(tool, server, arguments),
+            fingerprint: result_fingerprint(status, output_text, pictures),
+        };
+        if self.key.as_ref() == Some(&key) {
+            if self.step == Some(step) {
+                return;
+            }
+            self.count = self.count.saturating_add(1);
+        } else {
+            self.key = Some(key);
+            self.count = 1;
+            self.pending_hint = None;
+        }
+        self.step = Some(step);
+        if self.count == REPEAT_STREAK_THRESHOLD && !self.hinted {
+            self.hinted = true;
+            self.pending_hint = self.key.as_ref().map(repeated_success_hint);
+        }
+        if self.count >= FAILURE_STREAK_BREAKER && !self.tripped {
+            self.tripped = true;
+            self.pending_hint = self.key.as_ref().map(repeated_success_breaker_hint);
+        }
+    }
+
+    /// Ends the active streak, including a hint not yet read.
+    ///
+    /// A Steer or a successful Question changes what the Run should do next, so
+    /// what repeated before it is no longer idle spinning. The flags go too: the
+    /// Run's direction changed, and a fresh direction earns its own reminder.
+    fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Takes the convergence or breaker hint the next Model request reads.
+    fn take_hint(&mut self) -> Option<String> {
+        self.pending_hint.take()
+    }
+
+    /// Whether the circuit breaker has tripped for the active streak.
+    fn is_tripped(&self) -> bool {
+        self.tripped
+    }
+
+    /// Returns the tripped key, if the breaker is open.
+    fn tripped_key(&self) -> Option<&RepeatKey> {
+        self.tripped.then_some(self.key.as_ref()).flatten()
+    }
+
+    /// Whether another call in the same step repeats the already-tripped call.
+    fn blocks(&self, tool: &str, server: Option<Id>, arguments: &Value) -> bool {
+        self.tripped_key().is_some_and(|key| {
+            key.tool == tool && key.arguments == canonical_arguments(tool, server, arguments)
+        })
+    }
+}
+
+/// Returns the sentence a Model reads when a batched call targets a call whose
+/// circuit breaker already tripped in this step, or `None` when neither breaker
+/// covers it.
+///
+/// The failure breaker and the repeated-success breaker share the batch refusal
+/// path but not the story they tell, so the sentence follows whichever tripped.
+fn breaker_refusal(
+    failure: &FailureStreak,
+    repeat: &RepeatStreak,
+    tool: &str,
+    server: Option<Id>,
+    arguments: &Value,
+) -> Option<String> {
+    if failure.blocks(tool, arguments) {
+        Some(BREAKER_BATCH_REFUSAL.to_owned())
+    } else if repeat.blocks(tool, server, arguments) {
+        Some(REPEAT_BATCH_REFUSAL.to_owned())
+    } else {
+        None
+    }
+}
+
+/// Whether a tool's success says nothing about progress, so it neither counts
+/// nor resets a repeat streak.
+///
+/// These are the record tools that leave a durable note: writing or clearing a
+/// plan and remembering, forgetting, or reading the Memory list are how the
+/// Model records its own intent. Reading memories twice is not spinning in
+/// place, and a plan write between two identical reads must not hide them.
+fn repeats_transparently(tool: &str) -> bool {
+    matches!(
+        tool,
+        neha::tool::PLAN | neha::tool::REMEMBER | neha::tool::FORGET | neha::tool::LIST_MEMORIES
+    )
+}
+
+/// Whether a tool's successful answer is new information that ends a repeat
+/// streak.
+///
+/// A Question answers with the acting User's own words and a takeover or
+/// credential request hands control to them: after any of those the Run has new
+/// information to act on, so what it was repeating before is no longer idle
+/// spinning. Their failures still count through [`FailureStreak`].
+fn resets_repeat_on_success(tool: &str) -> bool {
+    matches!(
+        tool,
+        neha::tool::ASK_USER | neha::tool::REQUEST_TAKEOVER | neha::tool::REQUEST_CREDENTIAL
+    )
+}
+
+/// Returns the arguments that identify one call, with display-only text
+/// stripped and object keys in a fixed order.
+///
+/// Two calls mean the same thing when their identity arguments are equal, but
+/// JSON object order is not part of that meaning and the Model may reorder it.
+/// Canonicalizing here lets the streak compare values rather than text, and
+/// gives the hint one stable spelling of what was repeated.
+///
+/// `server` is the call's MCP server, when it has one. Only a built-in call
+/// carries display-only `summary`/`label` fields to strip; a server owns its
+/// arguments, so they stay whole.
+fn canonical_arguments(tool: &str, server: Option<Id>, arguments: &Value) -> Option<String> {
+    let identity = neha::tool::identity_arguments_for_tool(tool, server, arguments);
+    let Value::Object(_) = identity.as_ref() else {
+        return None;
+    };
+    let mut canonical = String::new();
+    write_canonical(&identity, &mut canonical);
+    Some(canonical)
+}
+
+/// Writes one JSON value canonically: object keys sorted, arrays in order.
+fn write_canonical(value: &Value, out: &mut String) {
+    match value {
+        Value::Object(entries) => {
+            out.push('{');
+            let mut keys: Vec<&String> = entries.keys().collect();
+            // Keys are unique, so an unstable sort is still a total order and
+            // costs no allocation beyond the list itself.
+            keys.sort_unstable();
+            for (index, key) in keys.into_iter().enumerate() {
+                if index > 0 {
+                    out.push(',');
+                }
+                out.push_str(&Value::String(key.clone()).to_string());
+                out.push(':');
+                write_canonical(&entries[key], out);
+            }
+            out.push('}');
+        }
+        Value::Array(items) => {
+            out.push('[');
+            for (index, item) in items.iter().enumerate() {
+                if index > 0 {
+                    out.push(',');
+                }
+                write_canonical(item, out);
+            }
+            out.push(']');
+        }
+        scalar => out.push_str(&scalar.to_string()),
+    }
+}
+
+/// Fingerprints exactly what one call returned: its status, the text the Model
+/// reads, and every picture's size and bytes.
+///
+/// A poll that reports new output, or a screenshot of a screen that changed,
+/// produces a different fingerprint and so resets the streak. The full JPEG
+/// bytes are hashed rather than their length, because the same screen read
+/// twice may compress to the same size while showing different pixels.
+fn result_fingerprint(status: ActionStatus, output_text: &str, pictures: &[Picture]) -> u64 {
+    use std::hash::{Hash as _, Hasher as _};
+
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    let status = match status {
+        ActionStatus::Succeeded => 0u8,
+        ActionStatus::Failed => 1,
+        ActionStatus::TimedOut => 2,
+        ActionStatus::Unknown => 3,
+    };
+    status.hash(&mut hasher);
+    output_text.hash(&mut hasher);
+    pictures.len().hash(&mut hasher);
+    for picture in pictures {
+        picture.width.hash(&mut hasher);
+        picture.height.hash(&mut hasher);
+        picture.bytes.hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
 /// Runs one Bot run to its end, or until an action waits for an approval.
 pub async fn run<R, M, Rec>(
     runtime: &R,
@@ -1286,6 +1612,10 @@ where
     // Consecutive failures of one tool call feed a light convergence hint: the
     // next Model request reminds the Model once to stop repeating the call.
     let mut failure_streak = FailureStreak::default();
+    // Repeated identical successes are the other way a Run can idle: the Model
+    // already holds the answer and asks for it again. This streak owns that
+    // rule, and shares only the thresholds and the reactions with the failures.
+    let mut repeat_streak = RepeatStreak::default();
     // A run that resumes after a User held its screen observes the screen
     // before its first input action: the coordinates the old reply assumed
     // changed with the User's own work.
@@ -1312,7 +1642,8 @@ where
         if let Some(plan) = recorder.web_search_plan().await? {
             apply_web_search_step_plan(&mut tools, &mut native_web_search, &plan);
         }
-        let breaker_wrap_up = resume.is_none() && failure_streak.is_tripped();
+        let breaker_wrap_up =
+            resume.is_none() && (failure_streak.is_tripped() || repeat_streak.is_tripped());
         let PreparedStep {
             calls,
             reply_usage,
@@ -1355,6 +1686,7 @@ where
                     overflow_compacted: &mut overflow_compacted,
                     truncation_retries: &mut truncation_retries,
                     continuation: &mut continuation,
+                    repeat: &mut repeat_streak,
                 };
                 match request_step(runtime, model, recorder, config, state).await? {
                     RequestStep::Finished(outcome) => return Ok(outcome),
@@ -1373,10 +1705,16 @@ where
             // emitted tool calls instead of text. Skip every call without
             // running it, commit the step, and stop the run cleanly.
             for (index, call) in calls.into_iter().enumerate() {
-                let text = call
-                    .recorded
-                    .refused
-                    .unwrap_or_else(|| BREAKER_BATCH_REFUSAL.to_owned());
+                let text = call.recorded.refused.unwrap_or_else(|| {
+                    if failure_streak.is_tripped() {
+                        // The failure breaker's own sentence stays exactly as it
+                        // was: a Model that batched the same failing call again
+                        // reads the wording its record already promises.
+                        BREAKER_BATCH_REFUSAL.to_owned()
+                    } else {
+                        WRAP_UP_TOOLS_DISABLED.to_owned()
+                    }
+                });
                 skipped.push(neha::record::SkippedCall {
                     call: call.recorded.call,
                     text,
@@ -1386,9 +1724,13 @@ where
             recorder
                 .step(step, reply_usage, tool_calls, skipped, web_activities)
                 .await?;
+            // Which streak tripped decides the wording: a Run that stopped on
+            // repeated failures and one that stopped on repeated identical
+            // successes are different stories for the User.
             let text = failure_streak
                 .tripped_signature()
                 .map(repeated_failure_stop_reply)
+                .or_else(|| repeat_streak.tripped_key().map(repeated_success_stop_reply))
                 .unwrap_or_else(|| {
                     "I stopped after repeating the same failing tool call.".to_owned()
                 });
@@ -1462,6 +1804,7 @@ where
                         }
                     }
                     let output = memory_result(recorder, step, &call).await?;
+                    observe_record_success(&mut repeat_streak, &call, step, &output.text);
                     messages.push(Message::tool_result(call.recorded.call, output.text));
                     continue;
                 }
@@ -1469,6 +1812,7 @@ where
                 // starts no action, and records the whole list.
                 if call.recorded.server.is_none() && tools::is_plan(&call.recorded.tool) {
                     let output = plan_result(recorder, step, &call).await?;
+                    observe_record_success(&mut repeat_streak, &call, step, &output.text);
                     messages.push(Message::tool_result(call.recorded.call, output.text));
                     continue;
                 }
@@ -1476,6 +1820,7 @@ where
                 // stops a child conversation without reaching the Computer.
                 if call.recorded.server.is_none() && tools::is_subagent(&call.recorded.tool) {
                     let output = subagent_result(recorder, step, &call).await?;
+                    observe_record_success(&mut repeat_streak, &call, step, &output.text);
                     messages.push(Message::tool_result(call.recorded.call, output.text));
                     continue;
                 }
@@ -1488,6 +1833,7 @@ where
                 if call.recorded.server.is_none() && tools::is_credential(&call.recorded.tool) {
                     match recorder.vault(step, &call.recorded).await? {
                         VaultAnswer::Answered(text) => {
+                            observe_record_success(&mut repeat_streak, &call, step, &text);
                             messages.push(Message::tool_result(call.recorded.call, text));
                             continue;
                         }
@@ -1512,6 +1858,7 @@ where
                 if call.recorded.server.is_none() && tools::is_question(&call.recorded.tool) {
                     match recorder.question(step, &call.recorded).await? {
                         QuestionAnswer::Answered(text) => {
+                            observe_record_success(&mut repeat_streak, &call, step, &text);
                             messages.push(Message::tool_result(call.recorded.call, text));
                             continue;
                         }
@@ -1541,6 +1888,7 @@ where
                         &call.parsed
                 {
                     let loaded = recorder.load_tools(step, &call.recorded, request).await?;
+                    observe_record_success(&mut repeat_streak, &call, step, &loaded.text);
                     messages.push(Message::tool_result(call.recorded.call, loaded.text));
                     for tool in loaded.tools {
                         if !tools.iter().any(|offered| offered.name == tool.name) {
@@ -1597,21 +1945,26 @@ where
                     ));
                     continue;
                 }
-                // Once the repeated-failure circuit breaker has tripped earlier
-                // in this same step, skip any remaining batched calls targeting
-                // the same failing call before approval or action recording.
+                // Once either circuit breaker has tripped earlier in this same
+                // step, skip any remaining batched calls targeting the call it
+                // tripped on, before approval or action recording. The sentence
+                // names which streak tripped: a call that kept succeeding was
+                // not a failure, and telling the Model it was invents one.
                 if call.recorded.refused.is_none()
-                    && failure_streak.blocks(&call.recorded.tool, &call.recorded.arguments)
+                    && let Some(text) = breaker_refusal(
+                        &failure_streak,
+                        &repeat_streak,
+                        &call.recorded.tool,
+                        call.recorded.server,
+                        &call.recorded.arguments,
+                    )
                 {
                     skipped.push(neha::record::SkippedCall {
                         call: call.recorded.call.clone(),
-                        text: BREAKER_BATCH_REFUSAL.to_owned(),
+                        text: text.clone(),
                         index: Some(index as u32),
                     });
-                    messages.push(Message::tool_result(
-                        call.recorded.call,
-                        BREAKER_BATCH_REFUSAL.to_owned(),
-                    ));
+                    messages.push(Message::tool_result(call.recorded.call, text));
                     continue;
                 }
                 // A reply may ask for more Actions than the Run has left, or
@@ -1763,9 +2116,13 @@ where
                 // Whether the call reached the Computer or the Space's server
                 // runtime. A call refused before that never feeds the streak.
                 let mut ran = false;
-                let breaker_refused = failure_streak
-                    .blocks(&call.recorded.tool, &effective_arguments)
-                    .then(|| BREAKER_BATCH_REFUSAL.to_owned());
+                let breaker_refused = breaker_refusal(
+                    &failure_streak,
+                    &repeat_streak,
+                    &call.recorded.tool,
+                    call.recorded.server,
+                    &effective_arguments,
+                );
                 let result = match (refused.or(breaker_refused), mismatch, effective_parsed) {
                     (Some(reason), _, _) => ActionResult::failed(reason),
                     (None, true, _) => ActionResult::failed(
@@ -1833,6 +2190,19 @@ where
                         &effective_arguments,
                         result.status,
                     );
+                    // The other way a Run idles: a call that keeps succeeding
+                    // with exactly the result the Model already read. It is a
+                    // separate streak because a success here is what clears the
+                    // failure one, and the two must not erase each other.
+                    repeat_streak.observe_success(
+                        &call.recorded.tool,
+                        call.recorded.server,
+                        &effective_arguments,
+                        step,
+                        result.status,
+                        &result.output.text,
+                        &pictures,
+                    );
                 }
                 let observation = tools::observes_screen_result(
                     &call.recorded.tool,
@@ -1857,6 +2227,12 @@ where
                 // picture the record keeps, is the observation the handoff
                 // resume asked for. It clears the guard for the next Model
                 // decision, not for this reply's remaining calls.
+                //
+                // The loop's own history keeps the picture whichever Model it
+                // serves: a handoff, a later vision Model, and a replayed step
+                // all read it. A request for a Model that reads no images drops
+                // the pixels in the projection, which also tells that Model the
+                // picture was omitted (see `project_for_model`).
                 messages.push(Message::tool_result_with_pictures(
                     call.recorded.call,
                     tool_result_text(&result),
@@ -1908,6 +2284,27 @@ where
             .checked_add(1)
             .expect("a run cannot take u32::MAX steps");
     }
+}
+
+/// Feeds one answered record tool call to the repeat streak.
+///
+/// A record tool has no [`ActionResult`]: its answer is the text it puts in the
+/// Model's conversation, so the caller passes that text as the result. A call
+/// whose arguments failed to parse is answered with a refusal rather than with
+/// the tool's own result, and a refusal is not a success to count.
+fn observe_record_success(repeat: &mut RepeatStreak, call: &StepCall, step: u32, text: &str) {
+    if call.parsed.is_err() {
+        return;
+    }
+    repeat.observe_success(
+        &call.recorded.tool,
+        call.recorded.server,
+        &call.recorded.arguments,
+        step,
+        ActionStatus::Succeeded,
+        text,
+        &[],
+    );
 }
 
 /// Runs one memory call and returns what the Model reads.

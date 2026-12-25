@@ -19,6 +19,42 @@ import type {
   ThinkingLevel,
   ThinkingOverride,
 } from "@/shared/api";
+import { modelOf } from "./fixtures";
+
+const FAKE_THINKING_ORDER: ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "max"];
+const FAKE_ANTHROPIC_BUDGETS: Record<Exclude<ThinkingLevel, "off">, number> = {
+  minimal: 1024,
+  low: 2048,
+  medium: 4096,
+  high: 8192,
+  max: 16384,
+};
+
+function adaptFakeThinking(thinking: Thinking, protocol: ProviderProtocol | string): Thinking {
+  const levels = thinking.levels.map((option) => {
+    if (
+      option.level === "off" ||
+      option.api === null ||
+      (typeof option.api === "string" && option.api.trim() === "")
+    ) {
+      return { level: option.level, api: null };
+    }
+    if (protocol === "anthropic_messages") {
+      if (typeof option.api === "number" && Number.isInteger(option.api) && option.api >= 1024) {
+        return option;
+      }
+      return { level: option.level, api: FAKE_ANTHROPIC_BUDGETS[option.level] };
+    }
+    if (typeof option.api === "string") {
+      return { level: option.level, api: option.api.trim() };
+    }
+    return { level: option.level, api: option.level };
+  });
+  levels.sort(
+    (a, b) => FAKE_THINKING_ORDER.indexOf(a.level) - FAKE_THINKING_ORDER.indexOf(b.level),
+  );
+  return { levels };
+}
 
 export interface ProviderState {
   providers: Provider[];
@@ -72,21 +108,7 @@ export function resetProviders(state: ProviderState): void {
   state.providers = [
     { id: "v1", protocol: "chat_completions", base_url: "http://provider", vendor: null },
   ];
-  state.models = [
-    {
-      id: "m1",
-      provider: "v1",
-      name: "Atlas",
-      context_limit: 128_000,
-      max_output: 8_192,
-      reads_images: false,
-      thinks: false,
-      tools: true,
-      thinking: null,
-      thinking_levels: [],
-      is_default: true,
-    },
-  ];
+  state.models = [modelOf({ is_default: true })];
   state.vendors = [];
   state.catalog = null;
   state.connects = [];
@@ -634,6 +656,9 @@ export function providerCommand(
         add_models?: { name: string }[];
         remove_models?: string[];
       };
+      const prevProtocol = state.providers.find(
+        (provider) => provider.id === asked.provider,
+      )?.protocol;
       state.providers = state.providers.map((provider) =>
         provider.id === asked.provider
           ? {
@@ -651,6 +676,38 @@ export function providerCommand(
       if (asked.api_key !== undefined) {
         state.replaces.push({ provider: asked.provider, api_key: asked.api_key });
       }
+      let adaptedModels = false;
+      if (asked.protocol !== undefined && asked.protocol !== prevProtocol) {
+        const nextProtocol = asked.protocol;
+        state.models = state.models.map((model) => {
+          if (model.provider !== asked.provider) return model;
+          const stated = model.overrides?.thinking;
+          if (stated?.mode === "disabled") return model;
+          if (stated?.mode === "mapping") {
+            const adapted = adaptFakeThinking({ levels: stated.levels }, nextProtocol);
+            if (JSON.stringify(adapted.levels) !== JSON.stringify(stated.levels)) {
+              adaptedModels = true;
+              return {
+                ...model,
+                thinking: adapted,
+                overrides: {
+                  ...model.overrides,
+                  thinking: { mode: "mapping", levels: adapted.levels },
+                },
+              };
+            }
+            return model;
+          }
+          if (model.thinking) {
+            const adapted = adaptFakeThinking(model.thinking, nextProtocol);
+            if (JSON.stringify(adapted.levels) !== JSON.stringify(model.thinking.levels)) {
+              adaptedModels = true;
+              return { ...model, thinking: adapted };
+            }
+          }
+          return model;
+        });
+      }
       const removed = new Set(asked.remove_models ?? []);
       state.models = state.models.filter(
         (model) => !(model.provider === asked.provider && removed.has(model.name)),
@@ -665,7 +722,7 @@ export function providerCommand(
       );
       state.models = [...state.models, ...added];
       emit("neha.provider.updated", { provider: asked.provider });
-      if (added.length > 0 || removed.size > 0) {
+      if (added.length > 0 || removed.size > 0 || adaptedModels) {
         emit("neha.provider.models_updated", { provider: asked.provider });
       }
       return {

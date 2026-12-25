@@ -1,25 +1,20 @@
 import { cleanup, render } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it } from "vitest";
-import type { Account, Bot, Chat, Group } from "@/shared/api";
+import type { Chat, Group } from "@/shared/api";
 import { setLocale, t } from "@/shared/i18n";
+import { accountOf, botOf, chatOf } from "@/test/builders";
 import { GroupRow } from "./Groups";
 import Roster from "./Roster";
 
-const account = { id: "u1", display_name: "Ada", is_admin: true, role: "owner" } as Account;
-const bot = { id: "b1", owner: "u1", name: "Scout", picture: null } as unknown as Bot;
-const chat = {
-  id: "h1",
-  owner: "u1",
-  bot: "b1",
+const account = accountOf();
+const bot = botOf({ picture: null });
+const chat = chatOf({
   bot_name: "Scout",
   bot_picture: null,
   bot_usable: true,
-  status: "idle",
-  active_run: null,
-  plan: null,
   background: [{ subagent: "s1", title: "Research", status: "running", run: "sub1" }],
-} as Chat;
+});
 const group = {
   id: "g1",
   owner: "u1",

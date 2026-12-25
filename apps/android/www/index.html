@@ -2,6 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
+    <meta name="color-scheme" content="light dark" />
     <meta
       name="viewport"
       content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"
@@ -12,6 +13,7 @@
     />
     <title>Neha</title>
     <link rel="stylesheet" href="styles.css" />
+    <script src="chooser-model.js" defer></script>
     <script src="chooser.js" defer></script>
   </head>
   <body class="booting">
@@ -235,7 +237,7 @@
             <select class="select" id="push-distributor"></select>
           </div>
           <ul class="push-list" id="push-spaces"></ul>
-          <p class="app-note" id="push-note" role="status" hidden></p>
+          <p class="error-banner" id="push-note" role="alert" hidden></p>
         </div>
 
         <div class="panel" id="panel-manage" hidden>
@@ -250,8 +252,8 @@
         <div class="panel" id="panel-remove" hidden>
           <p class="remove-text" id="remove-text"></p>
           <p class="remove-error" id="remove-error" role="alert" hidden></p>
-          <button class="action danger" id="remove-confirm" type="button">Remove</button>
           <button class="action plain" id="remove-cancel" type="button">Cancel</button>
+          <button class="action danger" id="remove-confirm" type="button">Remove</button>
         </div>
       </section>
     </div>

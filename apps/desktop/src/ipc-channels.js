@@ -58,9 +58,11 @@ const CHANNELS = Object.freeze({
   // authorizes every call against the page's own Space.
   openLocalWorkspace: "desktop:open-local-workspace",
   verifyDroppedFolder: "desktop:verify-dropped-folder",
+  verifyDroppedFile: "desktop:verify-dropped-file",
   openSpaceFile: "desktop:open-space-file",
   saveSpaceFileAs: "desktop:save-space-file-as",
   saveSpaceExportAs: "desktop:save-space-export-as",
+  saveChatExportAs: "desktop:save-chat-export-as",
   // A Space page's native notification and the shell's open request back.
   spaceNotify: "desktop:space-notify",
   notificationOpen: "desktop:notification-open",
@@ -70,11 +72,13 @@ const CHANNELS = Object.freeze({
   // Hosted Space or subframe never reaches it.
   spaceOpenRemoteAccess: "desktop:space-open-remote-access",
 
-  // The shell's language and time-zone preferences, shared by the trusted
-  // pages and every Space page; a broadcast tells open pages that they changed.
+  // The shell's language, time-zone, and theme preferences, shared by the
+  // trusted pages and every Space page; a broadcast tells open pages that they
+  // changed.
   getPreferences: "desktop:get-preferences",
   setLocale: "desktop:set-locale",
   setTimeZone: "desktop:set-time-zone",
+  setTheme: "desktop:set-theme",
   preferencesChanged: "desktop:preferences-changed",
 
   // The desktop companion orb and quick composer windows, plus the narrow

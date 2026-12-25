@@ -3228,3 +3228,237 @@ async fn deployment_model_synthesizes_through_its_runtime_and_enforces_credit() 
     running.shutdown().await;
     drop(directory);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn bot_audio_transcribe_supports_timestamps_billing_and_plain_fallback() {
+    let (directory, running, mut socket, owner_token, owner) = owner_setup().await;
+    let unauth = http_client()
+        .post(format!("{}/api/bot/audio/transcribe", running.url()))
+        .header(reqwest::header::CONTENT_TYPE, "audio/mpeg")
+        .body(b"audio".to_vec())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauth.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+    let stt = FakeStt::start(SttReply::Json(json!({
+        "text": "Section one. Listen carefully.",
+        "language": "en",
+        "duration": 3.5,
+        "segments": [
+            {"start": 0.0, "end": 1.2, "text": " Section one. "},
+            {"start": 1.2, "end": 3.5, "text": "Listen carefully."}
+        ]
+    })))
+    .await;
+    add_chat_default(&mut socket, "http://127.0.0.1:9/v1").await;
+    add_stt_space(
+        &mut socket,
+        "Space Voice",
+        &stt.base_url,
+        "whisper-1",
+        Some(priced(0, 0, Some(60_000))),
+    )
+    .await;
+
+    let (bot_id, chat_id, _computer) = super::create_bot(&mut socket).await;
+    let run_id = running.queue_run_for_test(bot_id, chat_id, owner);
+    let bot_token = running.issue_bot_token_for_test(neha_record::state::BotToken {
+        subagent: None,
+        bot: bot_id,
+        chat: chat_id,
+        run: run_id,
+        acting: owner,
+        expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
+    });
+
+    // User /api/voice/transcribe keeps its exact 2-field response by default,
+    // and returns extended metadata when details=1&timestamps=1 is requested.
+    let user_plain = http_client()
+        .post(format!("{}/api/voice/transcribe", running.url()))
+        .bearer_auth(&owner_token)
+        .header(reqwest::header::CONTENT_TYPE, "audio/mpeg")
+        .body(b"fake-mp3-bytes".to_vec())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(user_plain.status(), reqwest::StatusCode::OK);
+    let plain_body: Value = user_plain.json().await.unwrap();
+    assert_eq!(
+        plain_body,
+        json!({
+            "raw_text": "Section one. Listen carefully.",
+            "text": "Section one. Listen carefully."
+        })
+    );
+
+    let user_detailed = http_client()
+        .post(format!(
+            "{}/api/voice/transcribe?details=1&timestamps=1",
+            running.url()
+        ))
+        .bearer_auth(&owner_token)
+        .header(reqwest::header::CONTENT_TYPE, "audio/mpeg")
+        .body(b"fake-mp3-bytes".to_vec())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(user_detailed.status(), reqwest::StatusCode::OK);
+    let detailed_body: Value = user_detailed.json().await.unwrap();
+    assert_eq!(detailed_body["model"], json!("whisper-1"));
+    assert_eq!(detailed_body["segments"].as_array().map(Vec::len), Some(2));
+
+    let response = http_client()
+        .post(format!(
+            "{}/api/bot/audio/transcribe?timestamps=1&language=en",
+            running.url()
+        ))
+        .bearer_auth(&bot_token)
+        .header(reqwest::header::CONTENT_TYPE, "audio/mpeg")
+        .body(b"fake-mp3-bytes".to_vec())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["text"], json!("Section one. Listen carefully."));
+    assert_eq!(body["model"], json!("whisper-1"));
+    assert_eq!(body["provider"], json!("Space Voice"));
+    assert_eq!(body["language"], json!("en"));
+    assert_eq!(body["duration_ms"], json!(3500));
+    assert_eq!(
+        body["segments"],
+        json!([
+            {"start_ms": 0, "end_ms": 1200, "text": "Section one."},
+            {"start_ms": 1200, "end_ms": 3500, "text": "Listen carefully."}
+        ])
+    );
+
+    let rows = ledger_rows(&running, owner).await;
+    let bot_rows: Vec<_> = rows
+        .iter()
+        .filter(|row| {
+            row.call_kind == UsageCallKind::Transcribe
+                && row.bot_id == Some(bot_id)
+                && row.run_id == Some(run_id)
+        })
+        .collect();
+    assert_eq!(bot_rows.len(), 1, "{rows:?}");
+
+    // Oversized body (>25 MiB) is rejected before invoking any Provider.
+    let too_big = http_client()
+        .post(format!("{}/api/bot/audio/transcribe", running.url()))
+        .bearer_auth(&bot_token)
+        .header(reqwest::header::CONTENT_TYPE, "audio/mpeg")
+        .body(vec![0u8; 25 * 1024 * 1024 + 1])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(too_big.status(), reqwest::StatusCode::PAYLOAD_TOO_LARGE);
+
+    // When a Provider rejects verbose_json with 400, bot_transcribe retries
+    // plain transcription once and returns empty segments with the text.
+    let fallback_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let calls = Arc::clone(&fallback_calls);
+    let fallback_app = axum::Router::new().route(
+        "/v1/audio/transcriptions",
+        axum::routing::post(move |body: axum::body::Bytes| {
+            let calls = Arc::clone(&calls);
+            async move {
+                calls.fetch_add(1, Ordering::SeqCst);
+                let text = String::from_utf8_lossy(&body);
+                if text.contains("verbose_json") {
+                    (
+                        axum::http::StatusCode::BAD_REQUEST,
+                        axum::Json(json!({"error": {"message": "verbose_json not supported"}})),
+                    )
+                        .into_response()
+                } else {
+                    (
+                        axum::http::StatusCode::OK,
+                        axum::Json(json!({"text": "Fallback plain text"})),
+                    )
+                        .into_response()
+                }
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let fallback_addr = listener.local_addr().unwrap();
+    let fallback_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, fallback_app).await;
+    });
+    add_stt_space(
+        &mut socket,
+        "Plain Voice",
+        &format!("http://{fallback_addr}/v1"),
+        "gpt-transcribe-plain",
+        None,
+    )
+    .await;
+
+    let response = http_client()
+        .post(format!(
+            "{}/api/bot/audio/transcribe?timestamps=1&model_name=gpt-transcribe-plain",
+            running.url()
+        ))
+        .bearer_auth(&bot_token)
+        .header(reqwest::header::CONTENT_TYPE, "audio/mpeg")
+        .body(b"fake-mp3-bytes".to_vec())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["text"], json!("Fallback plain text"));
+    assert_eq!(body["segments"], json!([]));
+    assert_eq!(fallback_calls.load(Ordering::SeqCst), 2);
+
+    // Revoking the acting User's Group membership mid-Run rejects transcription.
+    let (member_id, _member_token) = add_joined_member(&running, "Bob").await;
+    let created_group = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::GroupCreate(neha::surface::GroupCreate {
+            name: "Revoke Test".to_owned(),
+            description: None,
+            users: vec![member_id],
+            bots: vec![bot_id],
+            public: false,
+        }),
+    )
+    .await;
+    let group_id: Id = serde_json::from_value(created_group["group"].clone()).unwrap();
+    let group_run = running.queue_run_for_test(bot_id, group_id, member_id);
+    let group_bot_token = running.issue_bot_token_for_test(neha_record::state::BotToken {
+        subagent: None,
+        bot: bot_id,
+        chat: group_id,
+        run: group_run,
+        acting: member_id,
+        expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
+    });
+    let _ = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::GroupMemberRemove {
+            group: group_id,
+            member: neha::record::GroupMemberRef::User { id: member_id },
+        },
+    )
+    .await;
+    let refused = http_client()
+        .post(format!("{}/api/bot/audio/transcribe", running.url()))
+        .bearer_auth(&group_bot_token)
+        .header(reqwest::header::CONTENT_TYPE, "audio/mpeg")
+        .body(b"fake-mp3-bytes".to_vec())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+    fallback_task.abort();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+    drop(directory);
+}

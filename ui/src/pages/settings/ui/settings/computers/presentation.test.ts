@@ -105,7 +105,8 @@ describe("the desktop installer the Add Computer page offers", () => {
       macArchitecture: null,
     });
     expect(offer.package).toBeNull();
-    expect(offer.releases).toBe(FULL.releases_url);
+    // Nor a releases page that would only repeat the app the reader is in.
+    expect(offer.releases).toBeNull();
   });
 
   it("falls back to the releases page, and to nothing at all once downloads are off", () => {

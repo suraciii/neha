@@ -52,6 +52,7 @@ const CHANNELS = __CHANNELS__;
  *   getPreferences: () => Promise<unknown>,
  *   setLocale: (locale: unknown, options?: LocaleOptions) => Promise<unknown>,
  *   setTimeZone: (timeZone: unknown) => Promise<unknown>,
+ *   setTheme: (theme: unknown) => Promise<unknown>,
  *   onPreferencesChanged: (callback: (preferences: unknown) => void) => () => void,
  *   platform: string,
  * }} TrustedDesktopBridge
@@ -95,9 +96,11 @@ const CHANNELS = __CHANNELS__;
  *   pickLocalFolder: () => Promise<unknown>,
  *   openLocalWorkspace: (botFolder?: unknown) => Promise<unknown>,
  *   resolveDroppedFolderPath: (file: File) => Promise<string | null>,
+ *   resolveDroppedFilePath: (file: File) => Promise<string | null>,
  *   openSpaceFile: (fileId: unknown, fileName: unknown) => Promise<unknown>,
  *   saveSpaceFileAs: (fileId: unknown, fileName: unknown) => Promise<unknown>,
  *   saveSpaceExportAs: (fileName: unknown) => Promise<unknown>,
+ *   saveChatExportAs: (chatId: unknown, fileName: unknown) => Promise<unknown>,
  *   onLocalComputerState: (callback: (payload: unknown) => void) => () => void,
  *   notify: (payload: NotifyPayload | null | undefined) => void,
  *   onNotificationOpen: (callback: (target: unknown) => void) => () => void,
@@ -109,6 +112,7 @@ const CHANNELS = __CHANNELS__;
  *   getPreferences: () => Promise<unknown>,
  *   setLocale: (locale: unknown, options?: LocaleOptions) => Promise<unknown>,
  *   setTimeZone: (timeZone: unknown) => Promise<unknown>,
+ *   setTheme: (theme: unknown) => Promise<unknown>,
  *   onPreferencesChanged: (callback: (preferences: unknown) => void) => () => void,
  *   reportCompanionSnapshot: (snapshot: unknown) => Promise<unknown>,
  *   onCompanionCommand: (callback: (command: unknown) => void) => () => void,
@@ -251,6 +255,11 @@ if (pageKind === "companion" && window.location.protocol === "neha:") {
         CHANNELS.setTimeZone,
         timeZone === null ? null : typeof timeZone === "string" ? timeZone : undefined,
       ),
+    setTheme: (theme) =>
+      ipcRenderer.invoke(
+        CHANNELS.setTheme,
+        theme === null ? null : typeof theme === "string" ? theme : undefined,
+      ),
     // A change from another view or the native menu re-renders this page
     // without another request.
     onPreferencesChanged: (callback) => {
@@ -374,6 +383,18 @@ if (pageKind === "companion" && window.location.protocol === "neha:") {
       const verified = await ipcRenderer.invoke(CHANNELS.verifyDroppedFolder, candidate);
       return typeof verified === "string" && verified !== "" ? verified : null;
     },
+    resolveDroppedFilePath: async (file) => {
+      if (typeof webUtils?.getPathForFile !== "function") return null;
+      let candidate;
+      try {
+        candidate = webUtils.getPathForFile(file);
+      } catch {
+        return null;
+      }
+      if (typeof candidate !== "string" || candidate === "") return null;
+      const verified = await ipcRenderer.invoke(CHANNELS.verifyDroppedFile, candidate);
+      return typeof verified === "string" && verified !== "" ? verified : null;
+    },
     // A File from this Space: the main process downloads it with this page's
     // session from the Space's own origin, then opens or reveals it.
     openSpaceFile: (fileId, fileName) =>
@@ -394,6 +415,14 @@ if (pageKind === "companion" && window.location.protocol === "neha:") {
     saveSpaceExportAs: (fileName) =>
       ipcRenderer.invoke(
         CHANNELS.saveSpaceExportAs,
+        typeof fileName === "string" ? fileName : "",
+      ),
+    // Exports one Chat or readable Group as Markdown through a native save
+    // dialog, using this page's session from the Space's own origin.
+    saveChatExportAs: (chatId, fileName) =>
+      ipcRenderer.invoke(
+        CHANNELS.saveChatExportAs,
+        typeof chatId === "string" ? chatId : "",
         typeof fileName === "string" ? fileName : "",
       ),
     onLocalComputerState: (callback) => {
@@ -459,6 +488,11 @@ if (pageKind === "companion" && window.location.protocol === "neha:") {
       ipcRenderer.invoke(
         CHANNELS.setTimeZone,
         timeZone === null ? null : typeof timeZone === "string" ? timeZone : undefined,
+      ),
+    setTheme: (theme) =>
+      ipcRenderer.invoke(
+        CHANNELS.setTheme,
+        theme === null ? null : typeof theme === "string" ? theme : undefined,
       ),
     onPreferencesChanged: (callback) => {
       const listener = channelListener(callback);
