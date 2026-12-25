@@ -1168,6 +1168,8 @@ async fn a_primary_bot_builds_surveys_and_routes_to_a_solo_board() {
             assignee: None,
             tags: Vec::new(),
             needs: vec![ready_task],
+            file_ids: None,
+            source_chat: None,
         },
     )
     .await;
@@ -1200,6 +1202,8 @@ async fn a_primary_bot_builds_surveys_and_routes_to_a_solo_board() {
             assignee: Some(worker),
             tags: Vec::new(),
             needs: Vec::new(),
+            file_ids: None,
+            source_chat: None,
         },
     )
     .await;
@@ -2386,6 +2390,8 @@ async fn a_later_step_failure_reports_and_wakes_what_committed() {
             assignee: None,
             tags: Vec::new(),
             needs: Vec::new(),
+            file_ids: None,
+            source_chat: None,
         },
     )
     .await;

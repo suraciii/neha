@@ -383,6 +383,8 @@ pub(super) async fn task(command: TaskCommand) -> Result<()> {
                     assignee,
                     tags,
                     needs,
+                    file_ids: None,
+                    source_chat: None,
                 },
             )
             .await?;

@@ -72,7 +72,7 @@ pub(crate) use board::{
     schedule_for_bot, schedule_ready_containers, set_state_from_bot, settle_from_bot,
     task_create_from_bot,
 };
-pub(crate) use page::{board_library, read_library_pages};
+pub(crate) use page::read_library_pages;
 
 use neha_computer::LocalRuntime;
 
@@ -1028,6 +1028,8 @@ async fn execute_inner(
             assignee,
             tags,
             needs,
+            file_ids,
+            source_chat,
         } => {
             board::task_create(
                 CommandEnvelope {
@@ -1045,6 +1047,8 @@ async fn execute_inner(
                     title,
                     state,
                     start_run: start_run.unwrap_or(false),
+                    file_ids: file_ids.unwrap_or_default(),
+                    source_chat,
                 },
             )
             .await

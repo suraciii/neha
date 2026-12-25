@@ -844,8 +844,8 @@ fn handoff_guidance(container: &str) -> String {
         "\n\nHandoffs: in this {container}, ordinary final text posts in the current Thread and \
          naming another Bot does not wake it. To hand the next stage to exactly one Bot, call \
          `handoff_to_bot` with {{\"to\":\"<bot id or exact Bot name>\",\"text\":\"...\"}}; after \
-         a successful handoff, end your turn. For parallel or multi-stage work use Board Tasks \
-         with `task_create` rather than handoff chains. Read the `neha:doc` reference \
+         a successful handoff, end your turn. For parallel or multi-stage work use Tasks \
+         (`task_create` or `task_attach`) rather than handoff chains. Read the `neha:doc` reference \
          `collaboration` for the loop limit and handoff rules."
     )
 }
@@ -2131,6 +2131,15 @@ fn model_message_with_text(
                     .map_or_else(|| id.to_string(), |user| user.display_name.clone()),
                 text
             )),
+            Author::Bot(id) if id == bot && message.thread_id == Some(message.id) => {
+                // A Group/Board Thread root authored by this same Bot (e.g. a
+                // self-assigned Task created via `create_task` or `task_create`)
+                // is an incoming brief, not a prior Assistant reply. Mapping it
+                // here keeps history and compaction consistent, keeps every
+                // conversation starting with `user`, and lets `trigger_date_note`
+                // and inline vision attachments bind cleanly.
+                LoopMessage::user(text)
+            }
             Author::Bot(id) if id == bot => LoopMessage::assistant(text),
             Author::Bot(id) => LoopMessage::user(format!(
                 "[Bot: {}]\n{}",
@@ -2674,7 +2683,8 @@ fn current_turn_user_messages(
 ) -> Vec<&neha_record::state::MessageView> {
     let mut messages: Vec<&neha_record::state::MessageView> = Vec::new();
     if let Some(message) = snapshot.message(run_message)
-        && matches!(message.author, Author::User(_))
+        && (matches!(message.author, Author::User(_))
+            || (snapshot.group && message.thread_id == Some(message.id)))
     {
         messages.push(message);
     }
@@ -3345,13 +3355,19 @@ pub fn format_task_context(task: &neha_record::state::TaskView) -> Option<String
              `task_set_state(task=\"{id}\", state=\"ready\")`.",
             id = task.task
         )),
-        TaskState::Claimed => Some(format!(
-            "{TASK_CONTEXT_PREFIX} Task {title_part}({id}) is `claimed` (delegated delivery). \
-             Protect the User's attention: execute autonomously, surface only genuine blockers, \
-             approvals, or questions, and deliver the verified outcome concisely. If major \
-             re-alignment is needed, call `task_set_state(task=\"{id}\", state=\"draft\")`.",
-            id = task.task
-        )),
+        TaskState::Claimed | TaskState::Blocked
+            if task.state == TaskState::Claimed
+                || task.active_run.is_some()
+                || task.claimed_by.is_some() =>
+        {
+            Some(format!(
+                "{TASK_CONTEXT_PREFIX} Task {title_part}({id}) is `claimed` (delegated delivery). \
+                 Protect the User's attention: execute autonomously, surface only genuine blockers, \
+                 approvals, or questions, and deliver the verified outcome concisely. If major \
+                 re-alignment is needed, call `task_set_state(task=\"{id}\", state=\"draft\")`.",
+                id = task.task
+            ))
+        }
         _ => None,
     }
 }
@@ -5783,6 +5799,7 @@ mod tests {
             // Bot guide.
             "available_plugins",
             "plugin",
+            "file_ids",
             "landing_kind",
             "landing_id",
             "label",
@@ -6771,6 +6788,44 @@ mod tests {
             1,
             "the current turn carries the non-vision note once"
         );
+    }
+
+    #[tokio::test]
+    async fn bot_authored_group_thread_root_attaches_inline_vision_picture() {
+        let mut fixture = fixture(true, false);
+        let sha_one = test_sha("bot-root-shot");
+        let file = add_file(&mut fixture, "shot.png", "image/png", &sha_one, 8);
+        let root = Id::new();
+        apply(
+            &mut fixture.state,
+            EventKind::MessageAdded,
+            Author::Bot(fixture.bot),
+            Some(fixture.owner),
+            json!({
+                "message": root,
+                "chat": fixture.chat,
+                "text": "Review this mobile screenshot",
+                "file": file,
+                "mentions": [],
+                "all_bots": false,
+            }),
+            9,
+        );
+        fixture.state.runs.get_mut(&fixture.run).unwrap().message = root;
+        let blobs = FakeVisionBlobs::new(&[(&sha_one, picture_of_len(8, 3))]);
+        let mut snapshot = snapshot_of(&fixture, root, 20, Vec::new());
+        snapshot.group = true;
+        let mut history =
+            history_messages_from_snapshot(&snapshot, &fixture.state, Some(root), &HashMap::new());
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].role, LoopRole::User);
+
+        let turn = super::current_turn_user_indices(&snapshot, &fixture.state, root, &history);
+        assert_eq!(turn, vec![(root, 0)]);
+        super::attach_current_turn_pictures(&mut history, &snapshot, &turn, true, &blobs).await;
+
+        assert_eq!(history[0].pictures.len(), 1);
+        assert_eq!(blobs.calls(), vec![sha_one]);
     }
 
     #[test]
@@ -11463,6 +11518,18 @@ mod tests {
         assert!(claimed_untitled.contains(&format!(
             "task_set_state(task=\"{task_id}\", state=\"draft\")"
         )));
+
+        let mut blocked_active = make_task(TaskState::Blocked, Some("Waiting on subagent"));
+        blocked_active.active_run = Some(Id::new());
+        let blocked_active_ctx =
+            format_task_context(&blocked_active).expect("active blocked task keeps claimed anchor");
+        assert!(blocked_active_ctx.contains("`claimed` (delegated delivery)"));
+
+        let mut blocked_claimed = make_task(TaskState::Blocked, Some("Waiting on approval"));
+        blocked_claimed.claimed_by = Some(Id::new());
+        let blocked_claimed_ctx = format_task_context(&blocked_claimed)
+            .expect("claimed blocked task keeps claimed anchor");
+        assert!(blocked_claimed_ctx.contains("`claimed` (delegated delivery)"));
 
         for inactive in [
             TaskState::Ready,

@@ -9,7 +9,8 @@
 
 use neha::id::Id;
 use neha::record::{
-    MAX_BOARD_CANVAS_BYTES, MAX_DESCRIPTION_CHARS, MAX_GROUP_CANVAS_BYTES, TaskState,
+    MAX_BOARD_CANVAS_BYTES, MAX_DESCRIPTION_CHARS, MAX_GROUP_CANVAS_BYTES, MAX_MESSAGE_FILES,
+    TaskState,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -99,6 +100,9 @@ pub struct SelfCreateTaskArguments {
     /// Optional dependency Task ids in the same Group.
     #[serde(default)]
     pub needs: Vec<Id>,
+    /// Optional File ids from this Chat to forward onto the new Task's root Message.
+    #[serde(default)]
+    pub file_ids: Vec<Id>,
 }
 
 /// One parsed self-container call.
@@ -250,6 +254,12 @@ pub fn create_task_spec() -> ToolSpec {
                 "needs": {
                     "type": "array",
                     "items": { "type": "string" }
+                },
+                "file_ids": {
+                    "type": "array",
+                    "maxItems": MAX_MESSAGE_FILES,
+                    "items": { "type": "string", "format": "uuid" },
+                    "description": "Optional File ids from this Chat to attach to the new Task's root Message."
                 }
             },
             "required": ["group", "text"],
@@ -375,6 +385,11 @@ pub fn parse_self_container(name: &str, arguments: &str) -> Result<SelfContainer
             }
             if args.start_run && args.state != Some(TaskState::Draft) {
                 return Err("start_run is only valid when state is \"draft\"".to_owned());
+            }
+            if args.file_ids.len() > MAX_MESSAGE_FILES {
+                return Err(format!(
+                    "create_task accepts at most {MAX_MESSAGE_FILES} file_ids"
+                ));
             }
             Ok(SelfContainerCall::CreateTask(args))
         }

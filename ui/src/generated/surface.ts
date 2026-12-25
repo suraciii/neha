@@ -843,7 +843,15 @@ tags: Array<string>,
 /**
  * Tasks that must complete first.
  */
-needs: Array<string>, } } | { "name": "task_promote", "args": {
+needs: Array<string>,
+/**
+ * Optional File ids from a readable Conversation to attach to the new Task's root Message.
+ */
+file_ids?: Array<string>,
+/**
+ * Optional originating 1:1 Chat to post a clickable `task_ref` Card back into.
+ */
+source_chat?: string, } } | { "name": "task_promote", "args": {
 /**
  * The root Message.
  */

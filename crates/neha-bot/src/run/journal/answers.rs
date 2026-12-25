@@ -1121,6 +1121,11 @@ pub fn space_management_summary(
             } else if arguments.clear_description {
                 changes.push("no description".to_owned());
             }
+            match arguments.archived {
+                Some(true) => changes.push("archive".to_owned()),
+                Some(false) => changes.push("restore".to_owned()),
+                None => {}
+            }
             let label = named.unwrap_or_else(|| arguments.group.to_string());
             if changes.is_empty() {
                 format!("Update Group {label:?}")
@@ -1284,20 +1289,25 @@ pub fn space_management_summary(
             )
         }
         Management::RouteToBoard(arguments) => {
-            let board = named.unwrap_or_else(|| arguments.board.to_string());
+            let target = named.unwrap_or_else(|| arguments.board.to_string());
             match (&arguments.canvas, &arguments.task) {
                 (Some(canvas), None) => {
                     let mode = match canvas.mode {
                         neha_loop::tools::BoardCanvasMode::Append => "Append to",
                         neha_loop::tools::BoardCanvasMode::Replace => "Replace",
                     };
-                    format!("{mode} Canvas on Board {board:?}")
+                    format!("{mode} Canvas on {target:?}")
                 }
-                (None, Some(task)) => format!(
-                    "Create Task {:?} on Board {board:?}",
-                    sanitize_text(&task.text)
-                ),
-                _ => format!("Route to Board {board:?}"),
+                (None, Some(task)) => {
+                    let label = task
+                        .title
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|title| !title.is_empty())
+                        .unwrap_or(&task.text);
+                    format!("Create Task {:?} in {target:?}", sanitize_text(label))
+                }
+                _ => format!("Route to {target:?}"),
             }
         }
         Management::AddComputer(arguments) => match &arguments.name {

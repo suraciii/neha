@@ -284,6 +284,8 @@ async fn a_user_cannot_leave_a_plain_group_task_without_an_assignee() {
                 assignee: None,
                 tags: Vec::new(),
                 needs: Vec::new(),
+                file_ids: None,
+                source_chat: None,
             })
             .await
             .unwrap_err(),
@@ -302,6 +304,8 @@ async fn a_user_cannot_leave_a_plain_group_task_without_an_assignee() {
             assignee: None,
             tags: Vec::new(),
             needs: Vec::new(),
+            file_ids: None,
+            source_chat: None,
         })
         .await
         .unwrap();
@@ -321,6 +325,8 @@ async fn clearing_the_assignee_of_a_plain_group_task_is_refused() {
                 assignee: Some(scope.helper),
                 tags: Vec::new(),
                 needs: Vec::new(),
+                file_ids: None,
+                source_chat: None,
             })
             .await
             .unwrap();
@@ -641,6 +647,8 @@ async fn a_plan_enforces_limits_keys_and_existing_needs_and_historical_tasks_rep
             assignee: None,
             tags: Vec::new(),
             needs: Vec::new(),
+            file_ids: None,
+            source_chat: None,
         })
         .await
         .unwrap();
@@ -666,6 +674,8 @@ async fn a_plan_enforces_limits_keys_and_existing_needs_and_historical_tasks_rep
             assignee: helper,
             tags: Vec::new(),
             needs: Vec::new(),
+            file_ids: None,
+            source_chat: None,
         })
         .await
         .unwrap();
@@ -943,6 +953,8 @@ async fn archiving_a_board_schedules_queued_bots_other_ready_boards() {
             assignee: None,
             tags: Vec::new(),
             needs: Vec::new(),
+            file_ids: None,
+            source_chat: None,
         })
         .await
         .unwrap();
@@ -1001,6 +1013,8 @@ async fn draft_tasks_never_auto_claim_and_support_start_run_attach_set_state_and
             assignee: Some(scope.helper),
             tags: vec!["design".to_owned()],
             needs: Vec::new(),
+            file_ids: None,
+            source_chat: None,
         })
         .await
         .unwrap();
@@ -1024,6 +1038,8 @@ async fn draft_tasks_never_auto_claim_and_support_start_run_attach_set_state_and
             assignee: Some(scope.helper),
             tags: Vec::new(),
             needs: Vec::new(),
+            file_ids: None,
+            source_chat: None,
         })
         .await
         .unwrap();
@@ -1210,6 +1226,8 @@ async fn draft_tasks_never_auto_claim_and_support_start_run_attach_set_state_and
                 assignee: Some(scope.helper),
                 tags: Vec::new(),
                 needs: Vec::new(),
+                file_ids: None,
+                source_chat: None,
             })
             .await
             .is_err()

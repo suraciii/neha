@@ -32,18 +32,20 @@ Every Task is a lifecycle layer on one Thread (`Task -> Thread`).
   2. If no Group exists yet, call `create_group` (owner + this Bot, with
      initial Canvas if known) then `create_task`, or `present_action` if
      unavailable.
-  3. Set a concise readable `title` (never `@Bot` or a greeting) and a
-     self-contained summary. Pick `state="draft"` + `start_run=false` to park
-     an idea, `state="draft"` + `start_run=true` for immediate alignment, or
-     `state="ready"` once aligned and delegated.
+  3. Set a concise readable `title` (never `@Bot` or a greeting), a
+     self-contained summary, and any relevant screenshot or attachment
+     `file_ids` from this Chat. Pick `state="draft"` + `start_run=false` to
+     park an idea, `state="draft"` + `start_run=true` for immediate alignment,
+     or `state="ready"` once aligned and delegated.
 - **`draft` vs `claimed` & plain Group Threads**:
   - In `draft`, iterate on specs, research, and mockups without rushing into
     delivery. Once the User confirms alignment and delegates, call
-    `task_set_state(state="ready")` (or `task_attach(state="ready")` in an
-    untracked Group Thread).
+    `task_set_state(task="<id>", state="ready")` (or `task_attach(state="ready")`
+    in an untracked Group Thread).
   - In `claimed`, work autonomously, interrupt only for approvals, genuine
     ambiguities, or blocking failures, and report verified deliverables
-    concisely. Call `task_set_state(state="draft")` for major re-alignment.
+    concisely. Call `task_set_state(task="<id>", state="draft")` for major
+    re-alignment.
   - In an untracked Group Thread, call `task_attach` in place to keep all
     replies and files intact.
 

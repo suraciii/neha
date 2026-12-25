@@ -77,6 +77,7 @@ async fn task_origin_for_run(
         bot: log.bot,
         origin_message,
         external_taint,
+        source_chat: Some(log.chat),
     })
 }
 
@@ -192,63 +193,72 @@ async fn serve(
                     .await?;
             (Ok(outcome.result), outcome.queued)
         }
-        SpaceManagementCall::CreateGroup(arguments) => {
-            let mut outcome = crate::commands::group_create(
+        SpaceManagementCall::CreateGroup(_)
+        | SpaceManagementCall::UpdateGroup(_)
+        | SpaceManagementCall::CreateBoard(_)
+        | SpaceManagementCall::UpdateBoard(_)
+        | SpaceManagementCall::RouteToBoard(_) => {
+            let task_origin = task_origin_for_run(plane, log).await?;
+            let (mut result, queued) = run_composed(
                 &context,
                 &account,
-                command,
-                fingerprint,
-                GroupCreate {
-                    name: arguments.name,
-                    description: arguments.description,
-                    users: arguments.users,
-                    bots: arguments.bots,
-                    public: arguments.public,
-                },
+                action,
+                &fingerprint,
+                &call_for_steps,
+                task_origin,
             )
-            .await?;
-            let mut queued = outcome.queued;
-            if let Some(content) = arguments.canvas
-                && !content.is_empty()
-                && let Some(group_id) = outcome
-                    .result
-                    .get("group")
+            .await;
+            if let (Ok(value), SpaceManagementCall::RouteToBoard(route)) =
+                (&mut result, &call_for_steps)
+                && let Some(task_args) = &route.task
+                && context.state.read().is_ok_and(|state| {
+                    state.container_kind(log.chat) == Some(neha_record::state::ContainerKind::Chat)
+                })
+                && let Some(task_id) = value
+                    .get("task")
+                    .and_then(Value::as_str)
+                    .and_then(|raw| raw.parse::<Id>().ok())
+                && let Some(thread_id) = value
+                    .get("message")
                     .and_then(Value::as_str)
                     .and_then(|raw| raw.parse::<Id>().ok())
             {
-                let canvas_cmd = step_command(action, "canvas");
-                let canvas_outcome = Box::pin(crate::commands::group_canvas_save(
+                let final_state: neha::record::TaskState = value
+                    .get("state")
+                    .cloned()
+                    .and_then(|raw| serde_json::from_value(raw).ok())
+                    .unwrap_or(neha::record::TaskState::Ready);
+                let card_title = super::runs::self_containers::fallback_task_card_title(
+                    task_args.title.as_deref(),
+                    &task_args.text,
+                );
+                match Box::pin(super::runs::self_containers::post_task_ref_card(
                     &context,
-                    &account,
-                    canvas_cmd,
-                    format!("space-group-canvas:{group_id}:{}", content.len()),
-                    group_id,
-                    0,
-                    content,
+                    log,
+                    b"space-route-task-card",
+                    action,
+                    task_id,
+                    route.board,
+                    thread_id,
+                    card_title,
+                    final_state,
                 ))
-                .await?;
-                queued.extend(canvas_outcome.queued);
-                if let Some(object) = outcome.result.as_object_mut() {
-                    object.insert("canvas_saved".to_owned(), json!(true));
+                .await
+                {
+                    Ok(card_message) => {
+                        if let Some(object) = value.as_object_mut() {
+                            object.insert("card_message".to_owned(), json!(card_message));
+                        }
+                    }
+                    Err(error) => {
+                        result = Err(sanitise_management_error(error).with_prelude(format!(
+                            "already committed: Task {task_id}; do not repeat it"
+                        )));
+                    }
                 }
             }
-            (Ok(outcome.result), queued)
-        }
-        SpaceManagementCall::UpdateGroup(arguments) => {
-            let outcome = crate::commands::group_update(
-                &context,
-                &account,
-                command,
-                fingerprint,
-                GroupUpdate {
-                    group: arguments.group,
-                    name: arguments.name,
-                    description: arguments.description,
-                    clear_description: arguments.clear_description,
-                },
-            )
-            .await?;
-            (Ok(outcome.result), outcome.queued)
+            let result = record_composed(plane, log, command, &fingerprint, result).await;
+            (result, queued)
         }
         SpaceManagementCall::AddGroupMember(arguments) => {
             let outcome = crate::commands::group_member_add(
@@ -311,69 +321,6 @@ async fn serve(
             )
             .await?;
             (Ok(outcome.result), outcome.queued)
-        }
-        SpaceManagementCall::CreateBoard(_)
-        | SpaceManagementCall::UpdateBoard(_)
-        | SpaceManagementCall::RouteToBoard(_) => {
-            let task_origin = task_origin_for_run(plane, log).await?;
-            let (mut result, queued) = run_composed(
-                &context,
-                &account,
-                action,
-                &fingerprint,
-                &call_for_steps,
-                task_origin,
-            )
-            .await;
-            if let (Ok(value), SpaceManagementCall::RouteToBoard(route)) =
-                (&mut result, &call_for_steps)
-                && let Some(task_args) = &route.task
-                && context.state.read().is_ok_and(|state| {
-                    state.container_kind(log.chat) == Some(neha_record::state::ContainerKind::Chat)
-                })
-                && let Some(task_id) = value
-                    .get("task")
-                    .and_then(Value::as_str)
-                    .and_then(|raw| raw.parse::<Id>().ok())
-                && let Some(thread_id) = value
-                    .get("message")
-                    .and_then(Value::as_str)
-                    .and_then(|raw| raw.parse::<Id>().ok())
-            {
-                let final_state: neha::record::TaskState = value
-                    .get("state")
-                    .cloned()
-                    .and_then(|raw| serde_json::from_value(raw).ok())
-                    .unwrap_or(neha::record::TaskState::Ready);
-                let card_title = super::runs::self_containers::fallback_task_card_title(
-                    task_args.title.as_deref(),
-                    &task_args.text,
-                );
-                match Box::pin(super::runs::self_containers::post_task_ref_card(
-                    &context,
-                    log,
-                    b"space-route-task-card",
-                    action,
-                    task_id,
-                    route.board,
-                    thread_id,
-                    card_title,
-                    final_state,
-                ))
-                .await
-                {
-                    Ok(card_message) => {
-                        if let Some(object) = value.as_object_mut() {
-                            object.insert("card_message".to_owned(), json!(card_message));
-                        }
-                    }
-                    Err(error) => {
-                        result = Err(error);
-                    }
-                }
-            }
-            let result = record_composed(plane, log, command, &fingerprint, result).await;
-            (result, queued)
         }
         SpaceManagementCall::AddComputer(_) => {
             let (result, queued) = run_add_computer(
@@ -597,9 +544,13 @@ async fn record_composite(
         .map_err(crate::commands::store_error)
 }
 
-/// One step of a composed Board write.
+/// One step of a composed Board or Group write.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BoardStep {
+    CreateGroup,
+    GroupCanvas,
+    GroupFields,
+    GroupArchive,
     Create,
     Canvas,
     Task(usize),
@@ -615,6 +566,10 @@ impl BoardStep {
     /// Returns the deterministic label this step's command uses.
     fn label(self) -> String {
         match self {
+            Self::CreateGroup => "group-create".to_owned(),
+            Self::GroupCanvas => "group-canvas".to_owned(),
+            Self::GroupFields => "group-update".to_owned(),
+            Self::GroupArchive => "group-archive".to_owned(),
             Self::Create => "create".to_owned(),
             Self::Canvas => "canvas".to_owned(),
             Self::Task(index) => format!("task-{index}"),
@@ -630,6 +585,17 @@ impl BoardStep {
     /// Returns what this step committed, for a partial-failure message.
     fn committed(self, call: &SpaceManagementCall, result: &Value) -> String {
         match self {
+            Self::CreateGroup => format!("Group {}", result["group"]),
+            Self::GroupCanvas => "the Group Canvas".to_owned(),
+            Self::GroupFields => "the Group fields".to_owned(),
+            Self::GroupArchive => match call {
+                SpaceManagementCall::UpdateGroup(arguments) => match arguments.archived {
+                    Some(true) => "the Group archive state (archived)".to_owned(),
+                    Some(false) => "the Group archive state (restored)".to_owned(),
+                    None => "the Group archive state".to_owned(),
+                },
+                _ => "the Group archive state".to_owned(),
+            },
             Self::Create => format!("Board {}", result["board"]),
             Self::Canvas => "the Board Canvas".to_owned(),
             Self::Task(_) | Self::RouteTask => format!("Task {}", result["task"]),
@@ -665,9 +631,39 @@ impl BoardStep {
     }
 }
 
-/// Returns the ordered steps one composed Board write runs.
+/// Returns the ordered steps one composed Board or Group write runs.
 fn board_steps(call: &SpaceManagementCall) -> Option<Vec<BoardStep>> {
     match call {
+        SpaceManagementCall::CreateGroup(arguments) => {
+            let mut steps = vec![BoardStep::CreateGroup];
+            if arguments
+                .canvas
+                .as_deref()
+                .is_some_and(|content| !content.is_empty())
+            {
+                steps.push(BoardStep::GroupCanvas);
+            }
+            Some(steps)
+        }
+        SpaceManagementCall::UpdateGroup(arguments) => {
+            let mut steps = Vec::new();
+            // Restore an archived Group before editing its fields, because
+            // `group_update` rejects writes while archived; archive after
+            // applying field updates.
+            if arguments.archived == Some(false) {
+                steps.push(BoardStep::GroupArchive);
+            }
+            if arguments.name.is_some()
+                || arguments.description.is_some()
+                || arguments.clear_description
+            {
+                steps.push(BoardStep::GroupFields);
+            }
+            if arguments.archived == Some(true) {
+                steps.push(BoardStep::GroupArchive);
+            }
+            Some(steps)
+        }
         SpaceManagementCall::CreateBoard(arguments) => {
             let mut steps = vec![BoardStep::Create];
             if arguments.canvas.is_some() {
@@ -704,9 +700,10 @@ fn board_steps(call: &SpaceManagementCall) -> Option<Vec<BoardStep>> {
     }
 }
 
-/// Returns the Board a composed write starts from; a create makes one.
+/// Returns the Board or Group a composed write starts from; a create makes one.
 fn board_of(call: &SpaceManagementCall) -> Option<Id> {
     match call {
+        SpaceManagementCall::UpdateGroup(arguments) => Some(arguments.group),
         SpaceManagementCall::UpdateBoard(arguments) => Some(arguments.board),
         SpaceManagementCall::RouteToBoard(arguments) => Some(arguments.board),
         _ => None,
@@ -745,6 +742,37 @@ fn role_tag(role: neha::record::GroupRole) -> &'static str {
 /// Returns the final answer of a composed write from its step results.
 fn board_composite(call: &SpaceManagementCall, results: &[Value]) -> Value {
     match call {
+        SpaceManagementCall::CreateGroup(arguments) => {
+            let mut answer = results.first().cloned().unwrap_or_else(|| json!({}));
+            let canvas_saved = arguments
+                .canvas
+                .as_deref()
+                .is_some_and(|content| !content.is_empty())
+                && results.len() > 1;
+            if let Some(object) = answer.as_object_mut()
+                && canvas_saved
+            {
+                object.insert("canvas_saved".to_owned(), json!(true));
+            }
+            answer
+        }
+        SpaceManagementCall::UpdateGroup(arguments) => {
+            let mut changed = Vec::new();
+            if arguments.name.is_some()
+                || arguments.description.is_some()
+                || arguments.clear_description
+            {
+                changed.push("fields");
+            }
+            if arguments.archived.is_some() {
+                changed.push("archived");
+            }
+            json!({
+                "group": arguments.group,
+                "changed": changed,
+                "archived": arguments.archived,
+            })
+        }
         SpaceManagementCall::CreateBoard(arguments) => {
             let board = results
                 .first()
@@ -956,6 +984,65 @@ async fn run_board_step(
 ) -> Result<crate::commands::Outcome, ApiError> {
     let command = step_command(action, &step.label());
     match (call, step) {
+        (SpaceManagementCall::CreateGroup(arguments), BoardStep::CreateGroup) => {
+            crate::commands::group_create(
+                context,
+                account,
+                command,
+                fingerprint.to_owned(),
+                GroupCreate {
+                    name: arguments.name.clone(),
+                    description: arguments.description.clone(),
+                    users: arguments.users.clone(),
+                    bots: arguments.bots.clone(),
+                    public: arguments.public,
+                },
+            )
+            .await
+        }
+        (SpaceManagementCall::CreateGroup(arguments), BoardStep::GroupCanvas) => {
+            let group = board.ok_or_else(|| ApiError::internal("the created Group is missing"))?;
+            let content = arguments.canvas.clone().unwrap_or_default();
+            Box::pin(crate::commands::group_canvas_save(
+                context,
+                account,
+                command,
+                fingerprint.to_owned(),
+                group,
+                0,
+                content,
+            ))
+            .await
+        }
+        (SpaceManagementCall::UpdateGroup(arguments), BoardStep::GroupFields) => {
+            crate::commands::group_update(
+                context,
+                account,
+                command,
+                fingerprint.to_owned(),
+                GroupUpdate {
+                    group: arguments.group,
+                    name: arguments.name.clone(),
+                    description: arguments.description.clone(),
+                    clear_description: arguments.clear_description,
+                },
+            )
+            .await
+        }
+        (SpaceManagementCall::UpdateGroup(arguments), BoardStep::GroupArchive) => {
+            let archived = arguments
+                .archived
+                .ok_or_else(|| ApiError::internal("the Group archive step has no state"))?;
+            crate::commands::group_archive(
+                context,
+                account,
+                command,
+                fingerprint.to_owned(),
+                arguments.group,
+                archived,
+            )
+            .await
+        }
         (SpaceManagementCall::CreateBoard(arguments), BoardStep::Create) => {
             crate::commands::board_create(
                 envelope(context, account, command, fingerprint),
@@ -996,6 +1083,8 @@ async fn run_board_step(
                     title: task.title.clone(),
                     state: task.state,
                     start_run: task.start_run,
+                    file_ids: task.file_ids.clone(),
+                    source_chat: None,
                 },
                 task_origin,
             )
@@ -1074,6 +1163,8 @@ async fn run_board_step(
                     title: task.title.clone(),
                     state: task.state,
                     start_run: task.start_run,
+                    file_ids: task.file_ids.clone(),
+                    source_chat: None,
                 },
                 task_origin,
             )
@@ -1142,6 +1233,10 @@ async fn run_composed(
             board = outcome.result["board"]
                 .as_str()
                 .and_then(|board| board.parse::<Id>().ok());
+        } else if step == BoardStep::CreateGroup {
+            board = outcome.result["group"]
+                .as_str()
+                .and_then(|group| group.parse::<Id>().ok());
         }
         queued.extend(outcome.queued);
         committed.push(step.committed(call, &outcome.result));
@@ -1714,6 +1809,8 @@ pub(crate) async fn recover_composite(
     plane: &CommandPlane,
     action: Id,
     acting: Id,
+    run_bot: Id,
+    run_chat: Id,
     call: &SpaceManagementCall,
     fingerprint: &str,
 ) -> Result<Option<Value>, neha_record_sql::store::StoreError> {
@@ -1741,7 +1838,54 @@ pub(crate) async fn recover_composite(
         };
         results.push(result);
     }
-    Ok(Some(board_composite(call, &results)))
+    let mut answer = board_composite(call, &results);
+    // If a `space_route_to_board` Task creation from a 1:1 Chat committed its
+    // Task step before a crash prevented posting its `task_ref` Card, finish
+    // the idempotent Card write now so the Chat link is never lost on recovery.
+    if let SpaceManagementCall::RouteToBoard(route) = call
+        && let Some(task_args) = &route.task
+        && plane.state.read().is_ok_and(|state| {
+            state.container_kind(run_chat) == Some(neha_record::state::ContainerKind::Chat)
+        })
+        && let Some(task_id) = answer
+            .get("task")
+            .and_then(Value::as_str)
+            .and_then(|raw| raw.parse::<Id>().ok())
+        && let Some(thread_id) = answer
+            .get("message")
+            .and_then(Value::as_str)
+            .and_then(|raw| raw.parse::<Id>().ok())
+    {
+        let final_state: neha::record::TaskState = answer
+            .get("state")
+            .cloned()
+            .and_then(|raw| serde_json::from_value(raw).ok())
+            .unwrap_or(neha::record::TaskState::Ready);
+        let card_title = super::runs::self_containers::fallback_task_card_title(
+            task_args.title.as_deref(),
+            &task_args.text,
+        );
+        let context = plane.context(action);
+        if let Ok(card_message) = super::runs::self_containers::post_task_ref_card_raw(
+            &context,
+            run_bot,
+            acting,
+            run_chat,
+            b"space-route-task-card",
+            action,
+            task_id,
+            route.board,
+            thread_id,
+            card_title,
+            final_state,
+        )
+        .await
+            && let Some(object) = answer.as_object_mut()
+        {
+            object.insert("card_message".to_owned(), json!(card_message));
+        }
+    }
+    Ok(Some(answer))
 }
 
 /// Rebuilds a Local Computer claim's answer from its add and optional rename
@@ -2366,18 +2510,74 @@ async fn read(
             Ok(json!({"computers": list_computers(&state, plane, log.acting)}))
         }
         SpaceManagementCall::ListGroups => {
+            let group_ids: Vec<Id> = {
+                let state = plane
+                    .state
+                    .read()
+                    .map_err(|_| ApiError::internal("state lock"))?;
+                check_authority_state(&state, log)?;
+                state
+                    .group_order
+                    .iter()
+                    .copied()
+                    .filter(|group| state.reads_group(*group, log.acting).is_some())
+                    .take(MAX_LISTED_BOARDS)
+                    .collect()
+            };
+            let task_counts = plane
+                .store
+                .reader()
+                .task_state_counts_for_groups(&group_ids)
+                .await
+                .map_err(crate::commands::store_error)?;
             let state = plane
                 .state
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
             check_authority_state(&state, log)?;
+            let mut counts_by_group = std::collections::HashMap::<Id, BoardTaskCounts>::new();
+            for (group, states) in &task_counts {
+                let entry = counts_by_group.entry(*group).or_default();
+                for (task_state, count) in states {
+                    for _ in 0..*count {
+                        entry.add(*task_state);
+                    }
+                }
+            }
+            let all_readable: Vec<&neha_record::state::GroupView> = state
+                .group_order
+                .iter()
+                .filter_map(|group| state.reads_group(*group, log.acting))
+                .collect();
+            let truncated = all_readable.len() > MAX_LISTED_BOARDS;
+            let groups = all_readable
+                .into_iter()
+                .take(MAX_LISTED_BOARDS)
+                .map(|group| {
+                    let counts = counts_by_group.get(&group.id).cloned().unwrap_or_default();
+                    let mut row = json!({
+                        "id": group.id,
+                        "name": group.name,
+                        "owner": group.owner,
+                        "archived": group.archived,
+                        "created": group.created,
+                        "members": group.members,
+                        "everyone": group.everyone,
+                        "tasks": counts.json(),
+                        "canvas_present": group.canvas.as_ref().is_some_and(|canvas| !canvas.content.trim().is_empty()),
+                    });
+                    if let Some(description) = &group.description {
+                        row["description"] = json!(description);
+                    }
+                    if let Some(board_id) = group.board_id {
+                        row["board_id"] = json!(board_id);
+                    }
+                    row
+                })
+                .collect::<Vec<_>>();
             Ok(json!({
-                "groups": state
-                    .group_order
-                    .iter()
-                    .filter_map(|group| state.reads_group(*group, log.acting))
-                    .cloned()
-                    .collect::<Vec<_>>()
+                "groups": groups,
+                "truncated": truncated,
             }))
         }
         SpaceManagementCall::ListBoards => {
@@ -2594,40 +2794,80 @@ async fn read_board(
     arguments: ReadBoardArguments,
 ) -> Result<Value, ApiError> {
     let include_canvas = arguments.include_canvas.unwrap_or(true);
-    let board = arguments.board;
-    let (view, canvas, claimants) = {
+    let container = arguments.board;
+    let (board_meta, canvas) = {
         let state = plane
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         check_authority_state(&state, log)?;
-        let view = state
-            .reads_board(board, log.acting)
-            .cloned()
-            .ok_or_else(|| ApiError::not_found("no such Board"))?;
-        let claimants = view
-            .claimants
-            .iter()
-            .map(|bot| bot_ref(&state, log.acting, *bot))
-            .collect::<Vec<_>>();
-        let canvas = if include_canvas {
-            view.canvas.as_ref().map(|canvas| {
-                json!({
-                    "revision": canvas.revision,
-                    "content": canvas.content,
-                    "updated_at": canvas.updated_at,
-                    "updated_by": canvas.updated_by,
+        if let Some(view) = state.reads_board(container, log.acting) {
+            let claimants = view
+                .claimants
+                .iter()
+                .map(|bot| bot_ref(&state, log.acting, *bot))
+                .collect::<Vec<_>>();
+            let canvas = if include_canvas {
+                view.canvas.as_ref().map(|canvas| {
+                    json!({
+                        "revision": canvas.revision,
+                        "content": canvas.content,
+                        "updated_at": canvas.updated_at,
+                        "updated_by": canvas.updated_by,
+                    })
                 })
-            })
+            } else {
+                None
+            };
+            let mut meta = json!({
+                "board": view.board,
+                "kind": "board",
+                "name": view.name,
+                "owner": view.owner,
+                "archived": view.archived,
+                "created": view.created,
+                "tags": view.tags,
+                "claimants": claimants,
+            });
+            if let Some(description) = &view.description {
+                meta["description"] = json!(description);
+            }
+            (meta, canvas)
+        } else if let Some(group) = state.reads_group(container, log.acting) {
+            let canvas = if include_canvas {
+                group.canvas.as_ref().map(|canvas| {
+                    json!({
+                        "revision": canvas.revision,
+                        "content": canvas.content,
+                        "updated_at": canvas.updated_at,
+                        "updated_by": canvas.updated_by,
+                    })
+                })
+            } else {
+                None
+            };
+            let mut meta = json!({
+                "board": group.id,
+                "kind": "group",
+                "name": group.name,
+                "owner": group.owner,
+                "archived": group.archived,
+                "created": group.created,
+                "tags": [],
+                "claimants": [],
+            });
+            if let Some(description) = &group.description {
+                meta["description"] = json!(description);
+            }
+            (meta, canvas)
         } else {
-            None
-        };
-        (view, canvas, claimants)
+            return Err(ApiError::not_found("no such Board or Group"));
+        }
     };
-    // The Task list is the Board's own read path, so a Grant change between
+    // The Task list is the container's own read path, so a Grant change between
     // the two reads refuses the Tasks instead of exposing them.
     let tasks =
-        crate::commands::list_from_bot(plane.store.as_ref(), &plane.state, board, log.acting)
+        crate::commands::list_from_bot(plane.store.as_ref(), &plane.state, container, log.acting)
             .await?;
     let tasks = serde_json::from_value::<Vec<TaskView>>(tasks)
         .map_err(|_| ApiError::internal("the Task read returned no Tasks"))?;
@@ -2636,9 +2876,11 @@ async fn read_board(
     let tasks_truncated = selected.len() < tasks_total;
     let account = plane.acting_account(log.acting)?;
     let context = plane.context(action);
-    let library = crate::commands::board_library(&context, &account, board, None, None, None)
-        .await?
-        .result;
+    let library = crate::commands::page::container_library(
+        &context, &account, container, None, None, None, true,
+    )
+    .await?
+    .result;
     let library = serde_json::from_value::<BoardLibraryResult>(library)
         .map_err(|_| ApiError::internal("the Library read returned no Library"))?;
     let pages = library
@@ -2674,20 +2916,8 @@ async fn read_board(
     // A management capability revoked while the reads ran ends the answer:
     // the check and the returned data are the same authority.
     check_authority(log)?;
-    let mut board = json!({
-        "board": view.board,
-        "name": view.name,
-        "owner": view.owner,
-        "archived": view.archived,
-        "created": view.created,
-        "tags": view.tags,
-        "claimants": claimants,
-    });
-    if let Some(description) = &view.description {
-        board["description"] = json!(description);
-    }
     let mut answer = json!({
-        "board": board,
+        "board": board_meta,
         "tasks": selected,
         "tasks_total": tasks_total,
         "tasks_truncated": tasks_truncated,
@@ -2706,40 +2936,42 @@ const DEFAULT_CONTEXT_TAIL: u32 = 20;
 /// The most Thread Messages one context read ever returns.
 const MAX_CONTEXT_TAIL: u32 = 50;
 
-/// Reads one Task Thread tail or one Library Page body from a readable Board.
+/// Reads one Thread tail or one Library Page body from a readable Board or Group.
 ///
-/// The caller may read the Board, so every object it names is checked against
-/// that Board: a Thread that belongs elsewhere and a Page the Board does not
-/// own both answer `not_found`, exactly as an unknown id does. The final check
-/// fences a Grant revoked while the reads ran.
+/// The caller may read the Board or Group, so every object it names is checked
+/// against that container: a Thread that belongs elsewhere and a Page the
+/// container does not own both answer `not_found`, exactly as an unknown id
+/// does. The final check fences a Grant revoked while the reads ran.
 async fn read_context(
     plane: &CommandPlane,
     log: &RunLog<'_>,
     arguments: ReadContextArguments,
 ) -> Result<Value, ApiError> {
-    let board = arguments.board;
+    let container = arguments.board;
     {
         let state = plane
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         check_authority_state(&state, log)?;
-        state
-            .reads_board(board, log.acting)
-            .ok_or_else(|| ApiError::not_found("no such Board"))?;
+        if state.reads_board(container, log.acting).is_none()
+            && state.reads_group(container, log.acting).is_none()
+        {
+            return Err(ApiError::not_found("no such Board or Group"));
+        }
     }
     let answer = match (arguments.thread, arguments.page) {
         (Some(thread), None) => {
             read_thread_tail(
                 plane,
-                board,
+                container,
                 thread,
                 arguments.tail,
                 arguments.before_seq.and_then(neha::seq::Seq::from_i64),
             )
             .await?
         }
-        (None, Some(page)) => read_library_page(plane, log.acting, board, page).await?,
+        (None, Some(page)) => read_library_page(plane, log.acting, container, page).await?,
         _ => {
             return Err(ApiError::invalid_argument(
                 "read exactly one Thread or Page",
@@ -2751,9 +2983,11 @@ async fn read_context(
         .read()
         .map_err(|_| ApiError::internal("state lock"))?;
     check_authority_state(&state, log)?;
-    state
-        .reads_board(board, log.acting)
-        .ok_or_else(|| ApiError::not_found("no such Board"))?;
+    if state.reads_board(container, log.acting).is_none()
+        && state.reads_group(container, log.acting).is_none()
+    {
+        return Err(ApiError::not_found("no such Board or Group"));
+    }
     Ok(answer)
 }
 

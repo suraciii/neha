@@ -101,6 +101,38 @@ pub(crate) async fn post_task_ref_card(
     card_title: String,
     final_state: TaskState,
 ) -> Result<Id, ApiError> {
+    post_task_ref_card_raw(
+        context,
+        log.bot,
+        log.acting,
+        log.chat,
+        domain_tag,
+        action,
+        task_id,
+        group_id,
+        thread_id,
+        card_title,
+        final_state,
+    )
+    .await
+}
+
+/// Posts an idempotent clickable `task_ref` Card using explicit `(bot, acting, chat)`
+/// ids so startup crash recovery can finish an interrupted Task-card write.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn post_task_ref_card_raw(
+    context: &crate::commands::CommandContext<'_>,
+    bot: Id,
+    acting: Id,
+    chat: Id,
+    domain_tag: &[u8],
+    action: Id,
+    task_id: Id,
+    group_id: Id,
+    thread_id: Id,
+    card_title: String,
+    final_state: TaskState,
+) -> Result<Id, ApiError> {
     let card_cmd = Id::from_deterministic(0, &[domain_tag, action.as_uuid().as_bytes()]);
     let card_message = Id::new();
     let card_input = serde_json::to_value(TaskCardReference {
@@ -113,10 +145,10 @@ pub(crate) async fn post_task_ref_card(
     .map_err(json_error)?;
     let card_draft = EventDraft::new(
         EventKind::MessageAdded,
-        Author::Bot(log.bot),
+        Author::Bot(bot),
         json!({
             "message": card_message,
-            "chat": log.chat,
+            "chat": chat,
             "text": "",
             "mentions": [],
             "all_bots": false,
@@ -126,7 +158,7 @@ pub(crate) async fn post_task_ref_card(
             },
         }),
     )
-    .acting(log.acting);
+    .acting(acting);
     let card_appended = append(
         context.store,
         card_cmd,
@@ -181,12 +213,12 @@ pub(crate) async fn execute(
     };
 
     if matches!(call, SelfContainerCall::ListMyGroups) {
-        let mut groups: Vec<(Id, String, Option<String>)> = {
+        let mut containers: Vec<(Id, &'static str, String, Option<String>)> = {
             let state = plane
                 .state
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
-            state
+            let mut rows: Vec<(Id, &'static str, String, Option<String>)> = state
                 .groups
                 .values()
                 .filter(|group| {
@@ -198,11 +230,42 @@ pub(crate) async fn execute(
                             .container_role(group.id, log.acting)
                             .is_some_and(|role| role.includes(GroupRole::Post))
                 })
-                .map(|group| (group.id, group.name.clone(), group.description.clone()))
-                .collect()
+                .map(|group| {
+                    (
+                        group.id,
+                        "group",
+                        group.name.clone(),
+                        group.description.clone(),
+                    )
+                })
+                .collect();
+            rows.extend(
+                state
+                    .boards
+                    .values()
+                    .filter(|board| {
+                        board.standalone
+                            && !board.archived
+                            && state
+                                .bot_container_role(board.board, log.bot)
+                                .is_some_and(|role| role.includes(GroupRole::Post))
+                            && state
+                                .container_role(board.board, log.acting)
+                                .is_some_and(|role| role.includes(GroupRole::Post))
+                    })
+                    .map(|board| {
+                        (
+                            board.board,
+                            "board",
+                            board.name.clone(),
+                            board.description.clone(),
+                        )
+                    }),
+            );
+            rows
         };
-        groups.sort_by(|left, right| left.1.cmp(&right.1).then_with(|| left.0.cmp(&right.0)));
-        let group_ids: Vec<Id> = groups.iter().map(|(id, _, _)| *id).collect();
+        containers.sort_by(|left, right| left.2.cmp(&right.2).then_with(|| left.0.cmp(&right.0)));
+        let group_ids: Vec<Id> = containers.iter().map(|(id, _, _, _)| *id).collect();
         let tasks = if group_ids.is_empty() {
             Vec::new()
         } else {
@@ -217,11 +280,12 @@ pub(crate) async fn execute(
         for task in tasks {
             *counts.entry(task.group).or_insert(0) += 1;
         }
-        let listed: Vec<Value> = groups
+        let listed: Vec<Value> = containers
             .into_iter()
-            .map(|(group, name, description)| {
+            .map(|(group, kind, name, description)| {
                 let mut item = json!({
                     "group": group,
+                    "kind": kind,
                     "name": name,
                     "task_count": counts.get(&group).copied().unwrap_or(0),
                 });
@@ -281,7 +345,7 @@ pub(crate) async fn execute(
                     0,
                     &[b"self-container-board-canvas", action.as_uuid().as_bytes()],
                 );
-                let canvas_outcome = crate::commands::board_canvas_save(
+                let canvas_outcome = match crate::commands::board_canvas_save(
                     CommandEnvelope {
                         context: &context,
                         account: &account,
@@ -292,7 +356,18 @@ pub(crate) async fn execute(
                     0,
                     content,
                 )
-                .await?;
+                .await
+                {
+                    Ok(outcome) => outcome,
+                    Err(error) => {
+                        for bot in queued {
+                            plane.runs.enqueue_deps(log.deps, bot);
+                        }
+                        return Err(error.with_prelude(format!(
+                            "already committed: Board {board_id}; do not repeat it"
+                        )));
+                    }
+                };
                 queued.extend(canvas_outcome.queued);
                 canvas_saved = true;
             }
@@ -338,7 +413,7 @@ pub(crate) async fn execute(
                     0,
                     &[b"self-container-group-canvas", action.as_uuid().as_bytes()],
                 );
-                let canvas_outcome = crate::commands::group_canvas_save(
+                let canvas_outcome = match crate::commands::group_canvas_save(
                     &context,
                     &account,
                     canvas_cmd,
@@ -347,7 +422,18 @@ pub(crate) async fn execute(
                     0,
                     content,
                 )
-                .await?;
+                .await
+                {
+                    Ok(outcome) => outcome,
+                    Err(error) => {
+                        for bot in queued {
+                            plane.runs.enqueue_deps(log.deps, bot);
+                        }
+                        return Err(error.with_prelude(format!(
+                            "already committed: Group {group_id}; do not repeat it"
+                        )));
+                    }
+                };
                 queued.extend(canvas_outcome.queued);
                 canvas_saved = true;
             }
@@ -416,11 +502,14 @@ pub(crate) async fn execute(
                     title: title.clone(),
                     state: arguments.state,
                     start_run: arguments.start_run,
+                    file_ids: arguments.file_ids,
+                    source_chat: None,
                 },
                 BotTaskOrigin {
                     bot: log.bot,
                     origin_message: run_message,
                     external_taint,
+                    source_chat: Some(log.chat),
                 },
             )
             .await?;
@@ -446,7 +535,7 @@ pub(crate) async fn execute(
 
             // Post a live clickable Task Reference Card into the 1:1 Chat so
             // the User can jump straight into the Task's Thread.
-            let card_message = post_task_ref_card(
+            let card_message = match post_task_ref_card(
                 &context,
                 log,
                 b"self-container-task-card",
@@ -457,7 +546,19 @@ pub(crate) async fn execute(
                 card_title,
                 final_state,
             )
-            .await?;
+            .await
+            {
+                Ok(id) => id,
+                Err(error) => {
+                    for bot in outcome.queued {
+                        plane.runs.enqueue_deps(log.deps, bot);
+                    }
+                    return Err(error.with_prelude(format!(
+                        "already committed: Task {task_id} in Group {}; do not repeat it",
+                        arguments.group
+                    )));
+                }
+            };
 
             let mut result = json!({
                 "task": task_id,

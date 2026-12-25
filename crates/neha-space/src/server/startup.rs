@@ -3084,7 +3084,7 @@ async fn record_recovered_management(
             }
             None => {
                 let Some(result) = crate::commands::management::recover_composite(
-                    plane, action.id, run.acting, &call, &expected,
+                    plane, action.id, run.acting, run.bot, run.chat, &call, &expected,
                 )
                 .await?
                 else {

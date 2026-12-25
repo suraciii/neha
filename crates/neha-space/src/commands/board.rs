@@ -173,4 +173,7 @@ pub(crate) struct BotTaskOrigin {
     pub(crate) origin_message: Option<Id>,
     /// Whether the creating Run had read external content.
     pub(crate) external_taint: bool,
+    /// The Conversation the creating Run was running in, used to scope
+    /// forwarded `file_ids` strictly to that Conversation.
+    pub(crate) source_chat: Option<Id>,
 }

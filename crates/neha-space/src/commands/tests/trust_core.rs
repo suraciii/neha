@@ -649,6 +649,7 @@ async fn route_to_board_records_the_bot_origin_and_passes_taint_to_the_claiming_
                 assignee: None,
                 tags: Vec::new(),
                 needs: Vec::new(),
+                file_ids: Vec::new(),
             }),
         }),
     )
@@ -761,6 +762,7 @@ async fn create_board_tasks_records_bot_author_and_does_not_taint_a_clean_run() 
                 assignee: Some(bot),
                 tags: Vec::new(),
                 needs: Vec::new(),
+                file_ids: Vec::new(),
             }],
         }),
     )

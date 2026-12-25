@@ -111,6 +111,8 @@ async fn board_command_edges_refuse_empty_updates_and_replay_deletion_tails_once
             assignee: None,
             tags: Vec::new(),
             needs: Vec::new(),
+            file_ids: None,
+            source_chat: None,
         },
     )
     .await;
@@ -286,6 +288,8 @@ async fn standalone_board_claims_require_its_own_tags_claimants_and_bot_grants()
         state: None,
         start_run: None,
         needs: vec![],
+        file_ids: None,
+        source_chat: None,
     };
     // A plain Group refuses an unassigned Task outright.
     let refused = try_command(&mut socket, Id::new(), create(group, tags.clone()))
@@ -404,6 +408,8 @@ async fn standalone_board_archive_with_succeeded_parent_and_running_child_return
             assignee: None,
             tags: Vec::new(),
             needs: vec![task1],
+            file_ids: None,
+            source_chat: None,
         },
     )
     .await;
@@ -563,6 +569,8 @@ async fn create_task_claimed(
             assignee,
             tags: Vec::new(),
             needs: Vec::new(),
+            file_ids: None,
+            source_chat: None,
         },
     )
     .await;
@@ -1532,6 +1540,8 @@ async fn multiuser_group_board_task_credentials_and_control_request_boundaries()
                 assignee: None,
                 tags: Vec::new(),
                 needs: Vec::new(),
+                file_ids: None,
+                source_chat: None,
             },
         )
         .await;
@@ -1748,6 +1758,8 @@ async fn board_task_holds_settlement_for_parallel_subagents_and_a_child_approval
                 assignee: Some(bot),
                 tags: Vec::new(),
                 needs: vec![task],
+                file_ids: None,
+                source_chat: None,
             },
         )
         .await["task"],
@@ -1861,6 +1873,8 @@ async fn an_assigned_board_task_runs_even_when_its_bot_is_not_a_claimant() {
             assignee: Some(bot),
             tags: vec!["other".to_owned()],
             needs: Vec::new(),
+            file_ids: None,
+            source_chat: None,
         },
     )
     .await;
@@ -1893,6 +1907,8 @@ async fn a_grant_a_claimant_or_a_tag_change_wakes_a_ready_board_task() {
         assignee: None,
         tags,
         needs: Vec::new(),
+        file_ids: None,
+        source_chat: None,
     };
     let claimant_task =
         id_of(&command(&mut socket, Id::new(), create(claimant_board, Vec::new())).await["task"]);
@@ -1969,6 +1985,8 @@ async fn ready_task(socket: &mut Socket, board: Id, text: &str) -> Id {
             assignee: None,
             tags: Vec::new(),
             needs: Vec::new(),
+            file_ids: None,
+            source_chat: None,
         },
     )
     .await;
@@ -2091,6 +2109,8 @@ async fn a_restart_claims_a_ready_task_for_an_idle_claimant() {
             assignee: None,
             tags: Vec::new(),
             needs: Vec::new(),
+            file_ids: None,
+            source_chat: None,
         },
     )
     .await;
@@ -2208,6 +2228,8 @@ async fn deleting_an_assigned_bot_clears_its_board_task_for_a_claimant() {
             assignee: Some(victim),
             tags: Vec::new(),
             needs: Vec::new(),
+            file_ids: None,
+            source_chat: None,
         },
     )
     .await;
@@ -2296,6 +2318,8 @@ async fn a_replayed_bot_deletion_still_wakes_its_board() {
             assignee: Some(victim),
             tags: Vec::new(),
             needs: Vec::new(),
+            file_ids: None,
+            source_chat: None,
         },
     )
     .await;
@@ -2361,6 +2385,8 @@ async fn a_legacy_attached_board_still_honors_its_tag_filter() {
         assignee: None,
         tags,
         needs: Vec::new(),
+        file_ids: None,
+        source_chat: None,
     };
     let mismatched = id_of(
         &command(
@@ -2414,6 +2440,8 @@ async fn a_committed_board_update_wakes_its_task_when_the_retry_runs() {
             assignee: None,
             tags: Vec::new(),
             needs: Vec::new(),
+            file_ids: None,
+            source_chat: None,
         },
     )
     .await;
@@ -4838,6 +4866,8 @@ async fn a_departing_member_cancels_the_task_they_own_on_another_users_bot() {
             assignee: None,
             tags: Vec::new(),
             needs: Vec::new(),
+            file_ids: None,
+            source_chat: None,
         },
     )
     .await;
@@ -4977,6 +5007,8 @@ async fn a_departing_member_cancels_a_task_claimed_after_the_first_stop() {
             assignee: None,
             tags: Vec::new(),
             needs: Vec::new(),
+            file_ids: None,
+            source_chat: None,
         },
     )
     .await;
@@ -5107,6 +5139,8 @@ async fn a_departing_members_release_does_not_reset_a_task_that_settled_first() 
             assignee: Some(bot),
             tags: Vec::new(),
             needs: Vec::new(),
+            file_ids: None,
+            source_chat: None,
         },
     )
     .await;
@@ -5261,6 +5295,8 @@ async fn board_stop_authority_ends_with_the_binding() {
             assignee: None,
             tags: Vec::new(),
             needs: Vec::new(),
+            file_ids: None,
+            source_chat: None,
         },
     )
     .await;
@@ -5651,6 +5687,8 @@ async fn a_bot_completes_a_board_task_while_conversing_in_chat() {
             assignee: None,
             tags: Vec::new(),
             needs: Vec::new(),
+            file_ids: None,
+            source_chat: None,
         },
     )
     .await;
@@ -5713,6 +5751,8 @@ async fn board_spreads_ready_tasks_to_claimant_with_fewest_active_lanes() {
             assignee: None,
             tags: Vec::new(),
             needs: Vec::new(),
+            file_ids: None,
+            source_chat: None,
         },
     )
     .await;
@@ -5758,6 +5798,8 @@ async fn stopping_a_queued_board_task_run_lets_another_idle_claimant_claim_it() 
             assignee: None,
             tags: Vec::new(),
             needs: Vec::new(),
+            file_ids: None,
+            source_chat: None,
         },
     )
     .await;
@@ -5951,6 +5993,8 @@ async fn solo_board_bot_runs_parallel_tasks_up_to_concurrency_limit_and_multi_bo
             assignee: None,
             tags: Vec::new(),
             needs: Vec::new(),
+            file_ids: None,
+            source_chat: None,
         },
     )
     .await;
@@ -5990,6 +6034,8 @@ async fn solo_board_bot_runs_parallel_tasks_up_to_concurrency_limit_and_multi_bo
             assignee: None,
             tags: Vec::new(),
             needs: Vec::new(),
+            file_ids: None,
+            source_chat: None,
         },
     )
     .await;

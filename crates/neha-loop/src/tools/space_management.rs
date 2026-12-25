@@ -448,12 +448,14 @@ pub fn space_management_risk(
             }
         }
         SpaceManagementCall::UpdateBot(_)
-        | SpaceManagementCall::CreateGroup(_)
         | SpaceManagementCall::UpdateGroup(_)
         | SpaceManagementCall::CreateBoard(_)
         | SpaceManagementCall::UpdateBoard(_)
         | SpaceManagementCall::RouteToBoard(_)
         | SpaceManagementCall::SubscribeGroupBot(_) => SpaceManagementRisk::Allow,
+        SpaceManagementCall::CreateGroup(_) if approval.all_named_bots_owned => {
+            SpaceManagementRisk::Allow
+        }
         SpaceManagementCall::UpdateComputer(_) => SpaceManagementRisk::Allow,
         SpaceManagementCall::GrantComputer(_) | SpaceManagementCall::MoveBot(_)
             if binding_shortcut(approval) =>
@@ -910,6 +912,9 @@ pub struct UpdateGroupArguments {
     /// Whether the description goes back to none.
     #[serde(default)]
     pub clear_description: bool,
+    /// True to archive the Group, false to restore it.
+    #[serde(default)]
+    pub archived: Option<bool>,
 }
 
 /// The arguments of `space_update_bot`.
@@ -1086,6 +1091,9 @@ pub struct BoardTaskArguments {
     /// Tasks that must complete first.
     #[serde(default)]
     pub needs: Vec<Id>,
+    /// Optional File ids from the current Conversation to attach to the Task's root Message.
+    #[serde(default)]
+    pub file_ids: Vec<Id>,
 }
 
 /// The arguments of `space_update_board`.
@@ -1234,7 +1242,7 @@ pub fn space_management_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: SPACE_LIST_GROUPS.to_owned(),
-            description: "List the Groups you may read, with their members and Bot subscriptions. This never reads Group Messages."
+            description: "List the Groups you may read: id, name, description, archive state, members, Bot subscriptions, Task counts by state, and whether each Group has a Canvas. This never reads Group Messages or Canvas bodies."
                 .to_owned(),
             parameters: json!({"type": "object", "properties": {}, "additionalProperties": false}),
         },
@@ -1453,7 +1461,13 @@ pub fn space_management_specs() -> Vec<ToolSpec> {
                             },
                             "assignee": bot(),
                             "tags": {"type": "array", "items": {"type": "string"}},
-                            "needs": {"type": "array", "items": {"type": "string", "format": "uuid"}}
+                            "needs": {"type": "array", "items": {"type": "string", "format": "uuid"}},
+                            "file_ids": {
+                                "type": "array",
+                                "maxItems": neha::record::MAX_MESSAGE_FILES,
+                                "items": {"type": "string", "format": "uuid"},
+                                "description": "Optional File ids from this Chat to attach to the new Task's root Message."
+                            }
                         },
                         "required": ["text"],
                         "additionalProperties": false
@@ -1471,15 +1485,19 @@ pub fn space_management_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: SPACE_READ_BOARD.to_owned(),
-            description: "Read one Board you can read: its description, its Canvas unless include_canvas is false, its Tasks, and its recent Library Pages and Files. This never reads private Chats or Memory."
+            description: "Read one Board or Group you can read: its description, its Canvas unless include_canvas is false, its Tasks, and its recent Library Pages and Files. This never reads private Chats or Memory."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "board": board(),
+                    "board": {
+                        "type": "string",
+                        "format": "uuid",
+                        "description": "The readable Board or Group identifier."
+                    },
                     "include_canvas": {
                         "type": "boolean",
-                        "description": "Set false to omit the Canvas body and keep the Board, Task, and Library metadata."
+                        "description": "Set false to omit the Canvas body and keep the Board/Group, Task, and Library metadata."
                     }
                 },
                 "required": ["board"],
@@ -1488,7 +1506,7 @@ pub fn space_management_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: SPACE_UPDATE_GROUP.to_owned(),
-            description: "Change a Group you manage: its name or one-line description. These routine metadata changes run unasked in an attended Chat."
+            description: "Change a Group you manage: its name, one-line description, or archive state. These routine changes run unasked in an attended Chat."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
@@ -1496,7 +1514,8 @@ pub fn space_management_specs() -> Vec<ToolSpec> {
                     "group": group(),
                     "name": {"type": "string", "minLength": 1, "maxLength": 80},
                     "description": description(),
-                    "clear_description": clear_description()
+                    "clear_description": clear_description(),
+                    "archived": {"type": "boolean"}
                 },
                 "required": ["group"],
                 "additionalProperties": false
@@ -1504,12 +1523,16 @@ pub fn space_management_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: SPACE_READ_CONTEXT.to_owned(),
-            description: "Read one Task Thread's recent Messages or one Library Page's body from a Board you can read. Name exactly one of thread or page. This never reads private Chats, Memory, or a Page you cannot read."
+            description: "Read one Thread's recent Messages or one Library Page's body from a Board or Group you can read. Name exactly one of thread or page. This never reads private Chats, Memory, or a Page you cannot read."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "board": board(),
+                    "board": {
+                        "type": "string",
+                        "format": "uuid",
+                        "description": "The readable Board or Group identifier."
+                    },
                     "thread": {
                         "type": "string",
                         "description": "The Task Thread to read, when reading a Thread."
@@ -1964,6 +1987,17 @@ fn validate_management_call(call: &SpaceManagementCall) -> Result<(), String> {
                     .to_owned(),
             );
         }
+        SpaceManagementCall::CreateBoard(arguments)
+            if arguments
+                .tasks
+                .iter()
+                .any(|task| task.file_ids.len() > neha::record::MAX_MESSAGE_FILES) =>
+        {
+            return Err(format!(
+                "a Task accepts at most {} file_ids",
+                neha::record::MAX_MESSAGE_FILES
+            ));
+        }
         SpaceManagementCall::UpdateBoard(arguments)
             if arguments.name.as_ref().is_some_and(|name| {
                 name.trim().is_empty() || name.len() > 80 || name.chars().any(char::is_control)
@@ -1986,7 +2020,8 @@ fn validate_management_call(call: &SpaceManagementCall) -> Result<(), String> {
         SpaceManagementCall::UpdateGroup(arguments)
             if arguments.name.is_none()
                 && arguments.description.is_none()
-                && !arguments.clear_description =>
+                && !arguments.clear_description
+                && arguments.archived.is_none() =>
         {
             return Err("a Group update needs a change".to_owned());
         }
@@ -2046,6 +2081,17 @@ fn validate_management_call(call: &SpaceManagementCall) -> Result<(), String> {
                 "a Board Canvas needs bounded Markdown without NUL, and a Task needs text"
                     .to_owned(),
             );
+        }
+        SpaceManagementCall::RouteToBoard(arguments)
+            if arguments
+                .task
+                .as_ref()
+                .is_some_and(|task| task.file_ids.len() > neha::record::MAX_MESSAGE_FILES) =>
+        {
+            return Err(format!(
+                "a Task accepts at most {} file_ids",
+                neha::record::MAX_MESSAGE_FILES
+            ));
         }
         SpaceManagementCall::ReadContext(arguments) => {
             match (arguments.thread, arguments.page) {

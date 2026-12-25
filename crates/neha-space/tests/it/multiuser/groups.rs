@@ -1302,6 +1302,8 @@ async fn group_tasks_promote_reassign_and_refuse_unauthorized_assignment() {
             assignee: Some(other_bot),
             tags: Vec::new(),
             needs: Vec::new(),
+            file_ids: None,
+            source_chat: None,
         },
     )
     .await;
@@ -1482,6 +1484,8 @@ async fn group_tasks_promote_reassign_and_refuse_unauthorized_assignment() {
             assignee: Some(other_bot),
             tags: Vec::new(),
             needs: Vec::new(),
+            file_ids: None,
+            source_chat: None,
         },
     )
     .await;
@@ -1530,6 +1534,8 @@ async fn group_tasks_promote_reassign_and_refuse_unauthorized_assignment() {
                 assignee: Some(bot),
                 tags: Vec::new(),
                 needs: Vec::new(),
+                file_ids: None,
+                source_chat: None,
             },
         )
         .await
@@ -1826,6 +1832,8 @@ async fn a_group_board_claims_tasks_and_unlocks_dependencies() {
             assignee: None,
             tags: Vec::new(),
             needs: Vec::new(),
+            file_ids: None,
+            source_chat: None,
         },
     )
     .await;
@@ -1868,6 +1876,8 @@ async fn a_group_board_claims_tasks_and_unlocks_dependencies() {
             assignee: None,
             tags: Vec::new(),
             needs: vec![first_task],
+            file_ids: None,
+            source_chat: None,
         },
     )
     .await;
@@ -1948,6 +1958,8 @@ async fn a_group_board_claims_tasks_and_unlocks_dependencies() {
             assignee: None,
             tags: Vec::new(),
             needs: Vec::new(),
+            file_ids: None,
+            source_chat: None,
         },
     )
     .await;

@@ -2994,3 +2994,77 @@ fn retained_blocks_reject_disabled_thinking_bad_budgets_unsigned_thinking_and_em
         assert_eq!(msgs[1]["content"][0]["id"], "call-1", "{label}");
     }
 }
+
+#[test]
+fn anthropic_body_merges_consecutive_assistant_turns_and_guards_leading_assistant() {
+    let mut req = anthropic_request("http://localhost");
+    req.thinking = None;
+    req.tools.clear();
+    req.messages = vec![
+        ChatMessage::new(ChatRole::Assistant, "first"),
+        ChatMessage::new(ChatRole::Assistant, "second"),
+        ChatMessage::new(ChatRole::User, "follow up"),
+    ];
+    let (body, _) = super::anthropic_body(&req, &crate::Reasoning::None, true, false, false);
+    let wire = serde_json::to_value(&body).unwrap();
+    let msgs = wire["messages"].as_array().unwrap();
+    assert_eq!(msgs.len(), 3);
+    assert_eq!(msgs[0]["role"], "user");
+    assert_eq!(msgs[1]["role"], "assistant");
+    let assistant_blocks = msgs[1]["content"].as_array().unwrap();
+    assert_eq!(assistant_blocks.len(), 2);
+    assert_eq!(assistant_blocks[0]["text"], "first");
+    assert_eq!(assistant_blocks[1]["text"], "second");
+    assert_eq!(msgs[2]["role"], "user");
+
+    // When a second consecutive assistant turn carries signed thinking blocks,
+    // keep it intact at index 0 behind a synthetic User separator rather than
+    // concatenating after earlier text blocks (which Anthropic rejects with 400).
+    let mut thinking_req = anthropic_request("https://api.anthropic.com/v1");
+    thinking_req.provider = "prov-1";
+    thinking_req.model = "claude-sonnet-4";
+    thinking_req.max_output = Some(16_384);
+    let signed_cont = neha::Continuation {
+        protocol: "anthropic_messages".to_owned(),
+        provider: "prov-1".to_owned(),
+        model: "claude-sonnet-4".to_owned(),
+        state: json!({
+            "thinking_budget": 1024,
+            "blocks": [
+                {"type": "thinking", "thinking": "step 1", "signature": "sig-1"},
+                {"type": "tool_use", "id": "call-1", "name": "read_file", "input": {}}
+            ]
+        }),
+    };
+    thinking_req.continuation = Some(signed_cont.clone());
+    thinking_req.messages = vec![
+        ChatMessage::new(ChatRole::User, "start"),
+        ChatMessage::new(ChatRole::Assistant, "plain prior"),
+        ChatMessage::assistant_calls(
+            None,
+            vec![ChatToolCall {
+                id: "call-1".to_owned(),
+                name: "read_file".to_owned(),
+                arguments: "{}".to_owned(),
+            }],
+        )
+        .with_continuation(Some(signed_cont)),
+        ChatMessage::tool_result("call-1", "ok"),
+    ];
+    let (body, _) = super::anthropic_body(
+        &thinking_req,
+        &crate::Reasoning::Budget(1024),
+        true,
+        false,
+        false,
+    );
+    let wire = serde_json::to_value(&body).unwrap();
+    let msgs = wire["messages"].as_array().unwrap();
+    assert_eq!(msgs.len(), 5);
+    assert_eq!(msgs[0]["role"], "user");
+    assert_eq!(msgs[1]["role"], "assistant");
+    assert_eq!(msgs[2]["role"], "user");
+    assert_eq!(msgs[3]["role"], "assistant");
+    assert_eq!(msgs[3]["content"][0]["type"], "thinking");
+    assert_eq!(msgs[4]["role"], "user");
+}

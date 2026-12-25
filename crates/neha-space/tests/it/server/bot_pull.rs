@@ -131,6 +131,8 @@ async fn a_group_bot_token_pulls_its_own_container_only() {
                 assignee: Some(bot),
                 tags: vec!["ops".to_owned()],
                 needs: Vec::new(),
+                file_ids: None,
+                source_chat: None,
             },
         )
         .await["task"]
@@ -180,6 +182,8 @@ async fn a_group_bot_token_pulls_its_own_container_only() {
                 assignee: None,
                 tags: Vec::new(),
                 needs: Vec::new(),
+                file_ids: None,
+                source_chat: None,
             },
         )
         .await["task"]
@@ -570,6 +574,8 @@ async fn a_board_bot_token_reads_its_board_and_its_tasks() {
                 assignee: None,
                 tags: Vec::new(),
                 needs: Vec::new(),
+                file_ids: None,
+                source_chat: None,
             },
         )
         .await["task"]
@@ -646,6 +652,8 @@ async fn a_bot_task_list_skips_a_task_without_its_hot_row() {
                     assignee: None,
                     tags: Vec::new(),
                     needs: Vec::new(),
+                    file_ids: None,
+                    source_chat: None,
                 },
             )
             .await["task"]

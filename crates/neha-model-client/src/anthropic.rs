@@ -670,7 +670,42 @@ fn anthropic_body<'a>(
                         .unwrap_or_else(|| anthropic_content_blocks(message))
                 };
                 if !blocks.is_empty() {
-                    messages.push(serde_json::json!({"role": "assistant", "content": blocks}));
+                    let is_thinking = |block: &Value| {
+                        matches!(
+                            block["type"].as_str(),
+                            Some("thinking" | "redacted_thinking")
+                        )
+                    };
+                    let last_is_assistant = messages
+                        .last()
+                        .is_some_and(|entry| entry["role"] == "assistant");
+                    let can_merge = last_is_assistant
+                        && messages
+                            .last()
+                            .and_then(|entry| entry["content"].as_array())
+                            .is_some_and(|existing| {
+                                !existing.iter().any(is_thinking)
+                                    && !existing.iter().any(|b| b["type"] == "tool_use")
+                            })
+                        && !blocks.iter().any(is_thinking);
+                    if can_merge {
+                        if let Some(existing) = messages
+                            .last_mut()
+                            .and_then(|entry| entry["content"].as_array_mut())
+                        {
+                            existing.extend(blocks);
+                        }
+                    } else {
+                        if last_is_assistant {
+                            // Keep signed thinking or tool_use assistant turns
+                            // intact at index 0 by inserting a User separator.
+                            messages.push(serde_json::json!({
+                                "role": "user",
+                                "content": [{"type": "text", "text": "[Continued]"}],
+                            }));
+                        }
+                        messages.push(serde_json::json!({"role": "assistant", "content": blocks}));
+                    }
                 }
             }
             ChatRole::Tool => {
@@ -696,6 +731,20 @@ fn anthropic_body<'a>(
         }
     }
     flush_tool_results(&mut messages, &mut tool_results);
+    // Anthropic requires the first message in `messages` to have role `user`.
+    // Guard against any edge case where history starts with an assistant turn.
+    if messages
+        .first()
+        .is_some_and(|entry| entry["role"] == "assistant")
+    {
+        messages.insert(
+            0,
+            serde_json::json!({
+                "role": "user",
+                "content": [{"type": "text", "text": "[Continued]"}],
+            }),
+        );
+    }
 
     let system = system_text(request);
     // A private call that an endpoint refused keeps its tools off: without

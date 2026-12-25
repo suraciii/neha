@@ -2162,6 +2162,7 @@ pub(crate) async fn chat_read(
             .ok_or_else(|| ApiError::not_found("no such Chat"))?;
     }
     fill_run_summaries(context.store, context.state, account.id, &mut messages).await?;
+    enrich_task_ref_cards(context.store, context.state, account.id, &mut messages).await?;
     {
         let state = context
             .state
@@ -2178,6 +2179,88 @@ pub(crate) async fn chat_read(
         queued: Vec::new(),
         events: Vec::new(),
     })
+}
+
+/// Refreshes embedded `task_ref` Cards in one batched Task query so 1:1 Chat
+/// history reflects each Task's live state and readable title rather than the
+/// static snapshot written when the Card was created.
+async fn enrich_task_ref_cards(
+    store: &ProjectedStore,
+    state: neha_record::state::StateRef<'_>,
+    account: Id,
+    messages: &mut [neha_record::state::MessageView],
+) -> Result<(), ApiError> {
+    let mut task_ids: Vec<Id> = Vec::new();
+    for message in messages.iter() {
+        let Some(card) = message
+            .card
+            .as_ref()
+            .filter(|card| card.kind == neha::record::TASK_CARD_KIND)
+        else {
+            continue;
+        };
+        let Some(task_id) = card
+            .input
+            .as_ref()
+            .and_then(|input| input.get("task"))
+            .and_then(serde_json::Value::as_str)
+            .and_then(|raw| raw.parse::<Id>().ok())
+        else {
+            continue;
+        };
+        if !task_ids.contains(&task_id) {
+            task_ids.push(task_id);
+        }
+    }
+    if task_ids.is_empty() {
+        return Ok(());
+    }
+    let live_tasks = store
+        .reader()
+        .tasks_by_ids(&task_ids)
+        .await
+        .map_err(store_error)?;
+    let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+    for message in messages.iter_mut() {
+        let Some(card) = message
+            .card
+            .as_mut()
+            .filter(|card| card.kind == neha::record::TASK_CARD_KIND)
+        else {
+            continue;
+        };
+        let Some(task_id) = card
+            .input
+            .as_ref()
+            .and_then(|input| input.get("task"))
+            .and_then(serde_json::Value::as_str)
+            .and_then(|raw| raw.parse::<Id>().ok())
+        else {
+            continue;
+        };
+        let Some(task) = live_tasks.get(&task_id) else {
+            continue;
+        };
+        if !state.reads_container(task.group, account) {
+            continue;
+        }
+        if let Some(input) = card
+            .input
+            .as_mut()
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            input.insert("state".to_owned(), json!(task.state));
+            if let Some(title) = task
+                .title
+                .as_deref()
+                .map(str::trim)
+                .filter(|title| !title.is_empty())
+            {
+                input.insert("title".to_owned(), json!(title));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Reads a bounded page (or one targeted Message) of a Conversation's Messages.
@@ -2242,6 +2325,7 @@ pub(crate) async fn conversation_read(
         }
     }
     fill_run_summaries(context.store, context.state, account.id, &mut messages).await?;
+    enrich_task_ref_cards(context.store, context.state, account.id, &mut messages).await?;
     let is_threaded = {
         let state = context
             .state

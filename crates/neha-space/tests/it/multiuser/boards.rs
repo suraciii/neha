@@ -1062,6 +1062,8 @@ async fn failed_task_cancel_revoked_bot_claimant_promote_oracle_and_board_tombst
             assignee: Some(other_bot),
             tags: Vec::new(),
             needs: Vec::new(),
+            file_ids: None,
+            source_chat: None,
         },
     )
     .await;
@@ -1288,6 +1290,8 @@ async fn member_leave_cancels_their_unfinished_tasks_only_where_they_lose_post()
             assignee: Some(bot),
             tags: Vec::new(),
             needs: Vec::new(),
+            file_ids: None,
+            source_chat: None,
         },
     )
     .await["task"]);
@@ -1302,6 +1306,8 @@ async fn member_leave_cancels_their_unfinished_tasks_only_where_they_lose_post()
             assignee: Some(bot),
             tags: Vec::new(),
             needs: Vec::new(),
+            file_ids: None,
+            source_chat: None,
         },
     )
     .await["task"]);
@@ -1316,6 +1322,8 @@ async fn member_leave_cancels_their_unfinished_tasks_only_where_they_lose_post()
             assignee: None,
             tags: Vec::new(),
             needs: Vec::new(),
+            file_ids: None,
+            source_chat: None,
         },
     )
     .await["task"]);
@@ -1330,6 +1338,8 @@ async fn member_leave_cancels_their_unfinished_tasks_only_where_they_lose_post()
             assignee: Some(bot),
             tags: Vec::new(),
             needs: vec![group_root],
+            file_ids: None,
+            source_chat: None,
         },
     )
     .await["task"]);
@@ -1344,6 +1354,8 @@ async fn member_leave_cancels_their_unfinished_tasks_only_where_they_lose_post()
             assignee: Some(bot),
             tags: Vec::new(),
             needs: vec![public_root],
+            file_ids: None,
+            source_chat: None,
         },
     )
     .await["task"]);
@@ -1358,6 +1370,8 @@ async fn member_leave_cancels_their_unfinished_tasks_only_where_they_lose_post()
             assignee: None,
             tags: Vec::new(),
             needs: Vec::new(),
+            file_ids: None,
+            source_chat: None,
         },
     )
     .await["task"]);
@@ -1462,6 +1476,8 @@ async fn member_leave_cancels_a_claimed_task_in_the_stop_transaction() {
             assignee: Some(bot),
             tags: Vec::new(),
             needs: Vec::new(),
+            file_ids: None,
+            source_chat: None,
         },
     )
     .await["task"]);
@@ -1608,6 +1624,8 @@ async fn member_leave_schedules_surviving_claimant_for_released_board_task() {
             assignee: None,
             tags: Vec::new(),
             needs: Vec::new(),
+            file_ids: None,
+            source_chat: None,
         },
     )
     .await["task"]);

@@ -281,6 +281,8 @@ impl RunSpace {
                 assignee: Some(self.bot),
                 tags: Vec::new(),
                 needs: Vec::new(),
+                file_ids: None,
+                source_chat: None,
             },
         )
         .await
