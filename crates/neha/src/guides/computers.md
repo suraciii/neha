@@ -24,8 +24,8 @@ Local Computer in the owner's solo private chat. Pick it when work needs that
 machine's files, tools, or screen.
 
 **SSH Computer**: a host the Space signs in to over SSH to work in the remote
-account's files and tools. It has no `neha` CLI, Vault shell injection,
-background terminal, Screen, or folder grants. Writable SSH defaults to
+account's files and tools. It has no `neha` CLI, no Vault shell injection,
+no background terminal, no Screen, and no folder grants. Writable SSH defaults to
 `Ask every time` (or `Run directly`); read-only refuses execution and writes
 while allowing reads. Pick it for an SSH-reachable remote server without a daemon.
 
