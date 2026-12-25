@@ -686,6 +686,10 @@ describe("Space invitation external sign-in", () => {
     ));
     const primary = await again.findByRole("button", { name: "Join in browser" });
     expect(primary.className).toContain("btn--primary");
+    // The desktop action is still drawn quietly, so the way to get the desktop
+    // app stays beside it even after a browser-first choice.
+    expect(again.getByRole("button", { name: "Open in Neha Desktop" })).toBeTruthy();
+    expect(again.getByText(/Needs the Neha desktop app/)).toBeTruthy();
   });
 
   it("leaves a desktop-started approval to the browser", async () => {

@@ -7,9 +7,12 @@
 // person confirms the deployment before the shell spends the code.
 //
 // A web page also hands over the address it is showing with
-// `neha://open?origin=…`. A saved Space opens at once; a Subdomain
-// deployment's root opens its bridge-less Console and is never saved as a
-// Space; any other Space is added only after the person confirms.
+// `neha://open?origin=…`. A saved Space opens at once. Any other address is
+// confirmed before the shell sends anything to it, so a page cannot make the
+// app probe a host the person has not agreed to reach. Only then is the
+// address classified: a Subdomain deployment's root opens its bridge-less
+// Console and is never saved as a Space; every other address is added as a
+// Space.
 
 const { messages: desktopMessages } = require("./i18n");
 
@@ -139,34 +142,32 @@ module.exports = function createDesktopLink({ ctx, electron, lib }) {
   }
 
   /**
-   * Asks the person before a link acts: spending its code, opening a Space,
-   * or opening a deployment's Console.
-   * @param {"invitation" | "space" | "root"} kind
+   * Asks the person before a link acts: spending its code, or opening an
+   * address.
+   *
+   * An open link asks once, before the shell has asked the address what it
+   * is. Whether the app may reach it is the same question whether it turns
+   * out to be a Space or a deployment's Console, and the answer comes only
+   * from a request that question gates. The copy names the address rather
+   * than a Space because the kind is exactly what has not been learned yet.
+   * @param {"invitation" | "address"} kind
    * @param {string} origin
    */
   function confirmLink(kind, origin) {
     const copy = desktopMessages(ctx.effectiveLocale?.(), ctx.appIdentity?.productName);
     /** @type {DialogText} */
-    let text;
-    if (kind === "root") {
-      text = {
-        title: copy.linkOpenRootTitle,
-        message: copy.linkOpenRootMessage,
-        detail: copy.linkOpenRootDetail(origin),
-      };
-    } else if (kind === "space") {
-      text = {
-        title: copy.linkOpenSpaceTitle,
-        message: copy.linkOpenSpaceMessage,
-        detail: copy.linkConfirmDetail(origin),
-      };
-    } else {
-      text = {
-        title: copy.linkConfirmTitle,
-        message: copy.linkConfirmMessage,
-        detail: copy.linkConfirmDetail(origin),
-      };
-    }
+    const text =
+      kind === "address"
+        ? {
+            title: copy.linkOpenAddressTitle,
+            message: copy.linkOpenAddressMessage,
+            detail: copy.linkConfirmDetail(origin),
+          }
+        : {
+            title: copy.linkConfirmTitle,
+            message: copy.linkConfirmMessage,
+            detail: copy.linkConfirmDetail(origin),
+          };
     return ask(text);
   }
 
@@ -221,33 +222,13 @@ module.exports = function createDesktopLink({ ctx, electron, lib }) {
   }
 
   /**
-   * Whether `origin` is itself the root of a Subdomain deployment.
-   *
-   * That root serves the bridge-less Console, never a Space. Only a
-   * `subdomain` answer that names `origin` as its own root qualifies: a Space
-   * beneath the root answers with the root's origin instead.
-   * @param {string} origin
-   */
-  async function isDeploymentRoot(origin) {
-    if (typeof ctx.fetchHostConfig !== "function") return false;
-    let config;
-    try {
-      config = await ctx.fetchHostConfig(origin);
-    } catch {
-      return false;
-    }
-    if (config?.address_mode !== "subdomain") return false;
-    const claimed = /** @type {{ root_origin?: unknown } | null} */ (config)?.root_origin;
-    return typeof claimed === "string" && selection.normalizedRoot(claimed) === origin;
-  }
-
-  /**
    * Opens the address an open link names.
    *
-   * A saved Space opens at once. Any other origin is classified the way the
-   * Android shell classifies one: a Subdomain deployment's root opens in the
-   * root view and is never saved as a Space, while every other origin is a
-   * Space, added only after the person confirms.
+   * A saved Space opens at once. Any other address is confirmed first; the
+   * classification that follows belongs to `addRemoteSpace`, the one place
+   * that knows a Subdomain deployment's root opens in the bridge-less root
+   * view and is never saved as a Space. Asking only after the person agreed
+   * is the point: a link cannot make the app contact a host unasked.
    * @param {string} origin
    */
   async function open(origin) {
@@ -258,13 +239,7 @@ module.exports = function createDesktopLink({ ctx, electron, lib }) {
         await ctx.showSpace(origin);
         return;
       }
-      if (await isDeploymentRoot(origin)) {
-        if (!(await confirmLink("root", origin))) return;
-        ctx.showMainWindow();
-        await ctx.openRoot(origin, `${origin}/`);
-        return;
-      }
-      if (!(await confirmLink("space", origin))) return;
+      if (!(await confirmLink("address", origin))) return;
       ctx.showMainWindow();
       await ctx.addRemoteSpace(origin);
     } catch (error) {

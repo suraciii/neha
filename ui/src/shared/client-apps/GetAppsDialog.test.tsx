@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, screen, within } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -52,6 +52,19 @@ function desktopShellEnv() {
     maxTouchPoints: 0,
     standalone: false,
     desktopShell: true,
+  });
+}
+
+const MAC_UA =
+  "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36";
+
+function macEnv() {
+  return clientEnvironmentFrom({
+    userAgent: MAC_UA,
+    navigatorPlatform: "MacIntel",
+    maxTouchPoints: 0,
+    standalone: false,
+    desktopShell: false,
   });
 }
 
@@ -252,5 +265,162 @@ describe("the dialog's quick jumps", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Go to notification settings" }));
     expect(onOpenNotifications).toHaveBeenCalledOnce();
+  });
+});
+
+describe("a desktop browser with no desktop installer", () => {
+  it("shows the browser install block instead of an empty desktop card", () => {
+    renderDialog({
+      env: macEnv(),
+      downloads: { downloads: null, disabled: true },
+    });
+
+    // No empty Desktop app card, and no "this computer only" claim about a
+    // Hosted deployment with downloads turned off.
+    expect(screen.queryByText("Desktop app")).toBeNull();
+    expect(screen.queryByText(/This Space runs on this computer only/)).toBeNull();
+    expect(screen.getByText("Install this page as an app")).toBeTruthy();
+  });
+
+  it("keeps the Android download when a Hosted directory serves only the APK", () => {
+    renderDialog({
+      env: macEnv(),
+      downloads: { downloads: { source: "hosted", android_apk: APK }, disabled: false },
+    });
+
+    expect(screen.queryByText("Desktop app")).toBeNull();
+    expect(screen.getAllByRole("link", { name: "Download the Android app" }).length).toBe(1);
+  });
+
+  it("links the releases page as the primary button when that is all there is", () => {
+    const releases = "https://github.com/suraciii/neha/releases";
+    renderDialog({
+      env: macEnv(),
+      downloads: { downloads: { source: "official", releases_url: releases }, disabled: false },
+    });
+
+    // The primary section's own action, not the quiet footer link that exists
+    // on every dialog: with no installer the section would otherwise offer
+    // nothing at all.
+    const section = screen.getByRole("region", { name: "Desktop app" });
+    const links = within(section).getAllByRole("link", { name: "All downloads and versions" });
+    expect(links.length).toBe(1);
+    const link = links[0];
+    if (!link) throw new Error("no releases link in the primary section");
+    expect(link.getAttribute("href")).toBe(releases);
+    expect(link.getAttribute("target")).toBe("_blank");
+    expect(link.getAttribute("rel")).toBe("noopener noreferrer");
+    // The footer would repeat the same control on one screen, so the releases
+    // page appears exactly once in the whole dialog.
+    expect(screen.getAllByRole("link", { name: "All downloads and versions" }).length).toBe(1);
+  });
+});
+
+describe("the other-devices block is drawn once", () => {
+  it("does not repeat the block under a browser primary", () => {
+    renderDialog({
+      env: macEnv(),
+      downloads: { downloads: null, disabled: true },
+    });
+
+    expect(screen.getAllByText("Other devices").length).toBe(1);
+    expect(document.querySelectorAll("#get-apps-other-title").length).toBeLessThanOrEqual(1);
+  });
+
+  it("keeps one Android download in the desktop shell and keeps its code there", () => {
+    renderDialog({
+      env: desktopShellEnv(),
+      downloads: {
+        downloads: {
+          source: "hosted",
+          android_apk: APK,
+          android_qr_url: "https://neha.example.com/downloads/android",
+        },
+        disabled: false,
+      },
+    });
+
+    expect(screen.getAllByRole("link", { name: "Download the Android app" }).length).toBe(1);
+    expect(screen.getByRole("img", { name: "Scan to download the Android app" })).toBeTruthy();
+  });
+});
+
+describe("the Android pairing step", () => {
+  it("never draws a scan code on the phone's own screen", () => {
+    renderDialog({
+      env: androidEnv(),
+      deployment: {
+        deployment_mode: "cluster",
+        address_mode: "subdomain",
+        root_origin: "https://neha.example.com",
+        connect_enabled: false,
+      },
+      location: HTTPS,
+      downloads: { downloads: { source: "hosted", android_apk: APK }, disabled: false },
+    });
+
+    expect(
+      screen.getByText(
+        "After installing, scan this deployment address to add every Space at once.",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByRole("img", { name: "Scan to open this deployment" })).toBeNull();
+    // The address is still copyable.
+    expect(screen.getAllByText("https://neha.example.com").length).toBeGreaterThan(0);
+  });
+
+  it("gives a computer reader both the Android download code and the pairing step", () => {
+    renderDialog({
+      env: macEnv(),
+      deployment: {
+        deployment_mode: "cluster",
+        address_mode: "subdomain",
+        root_origin: "https://neha.example.com",
+        connect_enabled: false,
+      },
+      location: HTTPS,
+      downloads: {
+        downloads: {
+          source: "hosted",
+          android_apk: APK,
+          android_qr_url: "https://neha.example.com/downloads/android",
+        },
+        disabled: false,
+      },
+    });
+
+    // The download code for the phone, and the deployment address code it
+    // scans after installing.
+    expect(screen.getByRole("img", { name: "Scan to download the Android app" })).toBeTruthy();
+    expect(screen.getByRole("img", { name: "Scan to open this deployment" })).toBeTruthy();
+    expect(screen.getAllByText("https://neha.example.com").length).toBeGreaterThan(0);
+  });
+});
+
+describe("the other-device links", () => {
+  it("offers both Mac architectures to a Windows reader on an intranet deployment", () => {
+    renderDialog({
+      env: clientEnvironmentFrom({
+        userAgent:
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
+        navigatorPlatform: "Win32",
+        maxTouchPoints: 0,
+        standalone: false,
+        desktopShell: false,
+      }),
+      downloads: {
+        downloads: {
+          source: "hosted",
+          macos_arm64: "https://neha.example.com/downloads/Neha-2026.12.1-mac-arm64.dmg",
+          macos_x64: "https://neha.example.com/downloads/Neha-2026.12.1-mac-x64.dmg",
+          windows_x64: "https://neha.example.com/downloads/Neha-Setup-2026.12.1.exe",
+        },
+        disabled: false,
+      },
+    });
+
+    // No releases page here: the Intel link is the only way to the other Mac build.
+    expect(screen.getByRole("link", { name: "Apple Silicon version" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Intel Mac version" })).toBeTruthy();
   });
 });

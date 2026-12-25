@@ -261,6 +261,8 @@ async function bootShell(
       now += ms;
     },
     readSaved: () => JSON.parse(fs.readFileSync(modelFile, "utf8")),
+    readSavedIfAny: () =>
+      fs.existsSync(modelFile) ? JSON.parse(fs.readFileSync(modelFile, "utf8")) : null,
     ctx: exposeContext ? context.__nehaTestBridge.published.ctx : null,
   };
 }
@@ -968,6 +970,113 @@ test("adding a SingleOrigin Console address saves the Space and opens it bridge-
   assert.equal(
     shell.readSaved().remotes.some((entry) => entry.url.includes("default.")),
     false,
+  );
+});
+
+test("adding a Subdomain deployment's bare root by address opens bridge-less and saves no Space", async (t) => {
+  const root = "https://neha.example.com";
+  const shell = await bootShell(t, {
+    onRequest: async (origin, options) => {
+      if (origin === root && options.path === "/api/host/config") {
+        return {
+          status: 200,
+          body: JSON.stringify({
+            address_mode: "subdomain",
+            deployment_mode: "standalone",
+            root_origin: root,
+          }),
+        };
+      }
+      return { status: 404, body: "" };
+    },
+    // The launcher's connect flow finds no session at the root, so the bare
+    // address takes the in-app path to addRemoteSpace.
+    onFetch: async (url) =>
+      url === `${root}/api/host/config`
+        ? new Response("Not found", { status: 404 })
+        : new Response(JSON.stringify({ spaces: [] }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          }),
+  });
+  const launcherView = shell.views.find((view) =>
+    view.webContents.loads.includes("neha://ui/desktop.html"),
+  );
+  assert.ok(launcherView);
+  assert.deepEqual(
+    await shell.ipc.get("desktop:connect-remote")({ sender: launcherView.webContents }, root),
+    { ok: true },
+  );
+  await flush();
+  await flush();
+
+  const rootView = shell.views.find((view) =>
+    view.options.webPreferences.additionalArguments.includes("--neha-root"),
+  );
+  assert.ok(rootView, "the bare root opens in the bridge-less root view");
+  assert.equal(rootView.webContents.url, `${root}/`);
+  assert.equal(
+    shell.views.some(
+      (view) =>
+        view.options.webPreferences.additionalArguments.includes("--neha-space") &&
+        view.webContents.loads.some((url) => url.startsWith(root)),
+    ),
+    false,
+    "no Space renderer ever loads the Console root",
+  );
+  const saved = shell.readSaved();
+  assert.deepEqual(saved.remotes, [], "the Console root is never saved as a Space");
+  assert.deepEqual(saved.roots, [root], "the root the app reached is remembered");
+});
+
+test("a bare root whose config read fails is refused, never saved as a Space", async (t) => {
+  const root = "https://neha.example.com";
+  // The deployment root answers its page, but /api/host/config cannot be
+  // read (a timeout or a dropped connection). The address must be refused
+  // rather than guessed into a bridged Space, because whether it is a
+  // Subdomain Console root is exactly what could not be learned.
+  const shell = await bootShell(t, {
+    onRequest: async (origin, options) => {
+      if (origin === root && options.path === "/api/host/config") {
+        throw new Error("the Space did not answer");
+      }
+      if (origin === root && options.path === "/api/space/bootstrap") {
+        return { status: 404, body: "" };
+      }
+      return { status: 404, body: "" };
+    },
+    onFetch: async (url) =>
+      url === `${root}/api/host/config`
+        ? new Response("Not found", { status: 404 })
+        : new Response(JSON.stringify({ spaces: [] }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          }),
+  });
+  const launcherView = shell.views.find((view) =>
+    view.webContents.loads.includes("neha://ui/desktop.html"),
+  );
+  assert.ok(launcherView);
+  const result = await shell.ipc.get("desktop:connect-remote")(
+    { sender: launcherView.webContents },
+    root,
+  );
+  assert.equal(result.ok, false, "the address is refused, not added");
+  await flush();
+  await flush();
+  // No model was written at all: a refused address leaves the saved list as
+  // it was, not with an empty remotes array that replaced it.
+  assert.equal(
+    shell.readSavedIfAny(),
+    null,
+    "nothing was saved as a Space, and no root was remembered either",
+  );
+  assert.equal(
+    shell.views.some((view) =>
+      view.options.webPreferences.additionalArguments.includes("--neha-space"),
+    ),
+    false,
+    "no bridged Space renderer opened for the refused address",
   );
 });
 

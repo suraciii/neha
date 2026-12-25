@@ -133,8 +133,28 @@ enum VersionRequest {
 
 impl VersionRequest {
     /// Reads the version options: `--version` wins, then `--channel`, then
-    /// this build's version.
+    /// this build's own version, which only a release build carries.
     fn resolve(version: Option<&str>, channel: Option<Channel>) -> Result<Self> {
+        Self::resolve_for_build(
+            version,
+            channel,
+            build_info::is_release_build(),
+            build_info::APP_VERSION,
+        )
+    }
+
+    /// [`Self::resolve`] around one build's facts, so a test can name either
+    /// kind of build.
+    ///
+    /// A development build's version is whatever the workspace manifest says,
+    /// which names no published release, so it is refused in favour of the two
+    /// flags that do name one.
+    fn resolve_for_build(
+        version: Option<&str>,
+        channel: Option<Channel>,
+        release_build: bool,
+        app_version: &str,
+    ) -> Result<Self> {
         match (version, channel) {
             (Some(raw), _) => {
                 let version = CalVer::from_str(raw).map_err(|error| {
@@ -143,11 +163,14 @@ impl VersionRequest {
                 Ok(Self::Exact(version))
             }
             (None, Some(channel)) => Ok(Self::Channel(channel)),
+            (None, None) if !release_build => Err(anyhow::anyhow!(
+                "this is a development build ({app_version}), which names no published \
+                 release; pass --version or --channel"
+            )),
             (None, None) => Ok(Self::Exact(
-                CalVer::from_str(build_info::APP_VERSION).map_err(|_| {
+                CalVer::from_str(app_version).map_err(|_| {
                     anyhow::anyhow!(
-                        "this build has no release version ({}); pass --version or --channel",
-                        build_info::APP_VERSION
+                        "this build has no release version ({app_version}); pass --version or --channel"
                     )
                 })?,
             )),
@@ -302,23 +325,35 @@ pub(super) async fn run(command: DownloadsCommand) -> Result<()> {
         Limits::default(),
     )
     .await?;
+    finish(&report, options.platforms.len())
+}
+
+/// Prints one sync's report and fails it when anything was skipped.
+///
+/// Every skipped platform and every failed cleanup already has its line, so
+/// the error only counts them and points at those lines; a sync whose every
+/// platform landed but whose cleanup failed names the cleanup alone.
+fn finish(report: &Report, platforms: usize) -> Result<()> {
     for line in &report.lines {
         println!("{line}");
     }
-    let mut summary = format!(
-        "{} of {} platforms could not be synced",
-        report.failed_slots.len(),
-        options.platforms.len()
-    );
+    let mut problems = Vec::new();
+    if !report.failed_slots.is_empty() {
+        problems.push(format!(
+            "{} of {platforms} platforms could not be synced",
+            report.failed_slots.len()
+        ));
+    }
     if !report.cleanup_errors.is_empty() {
-        summary.push_str(&format!(
-            " and {} earlier installer(s) could not be removed",
+        problems.push(format!(
+            "{} earlier installer(s) could not be removed",
             report.cleanup_errors.len()
         ));
     }
     ensure!(
-        report.failed_slots.is_empty() && report.cleanup_errors.is_empty(),
-        "{summary}; the skipped lines above name each file, and nothing was replaced without verification"
+        problems.is_empty(),
+        "{}; the lines above name each file, and nothing was replaced without verification",
+        problems.join(" and ")
     );
     Ok(())
 }
@@ -590,6 +625,13 @@ async fn sync(options: &SyncOptions, fetcher: &impl Fetcher, limits: Limits) -> 
                 .lines
                 .push(format!("Removed {name} (an earlier {}).", slot.slug()));
         }
+        // Each failure is its own line, so the command's closing summary can
+        // point at the lines above for the file it names.
+        for error in &errors {
+            report
+                .lines
+                .push(format!("Earlier installer left in place: {error}"));
+        }
         report.cleanup_errors.extend(errors);
     }
     Ok(report)
@@ -641,12 +683,23 @@ fn feed_versions(feed: &str, upstream: &str) -> Vec<CalVer> {
 
 /// The entry without its `<content>` elements, whose HTML may quote
 /// third-party URLs; `None` when one is unterminated, so the entry is skipped.
+///
+/// A self-closing `<content .../>` holds no HTML and has no closing tag, so it
+/// ends at its own `>`; searching on for `</content>` would drop the entry.
 fn without_content(entry: &str) -> Option<String> {
     let mut kept = String::with_capacity(entry.len());
     let mut rest = entry;
     while let Some(start) = rest.find("<content") {
         kept.push_str(&rest[..start]);
         let after_tag = start + rest[start..].find('>')?;
+        // A well-formed opening tag ends with its name or a closing quote, so
+        // a `/` right before the `>` marks a self-closing element; a slash
+        // inside an attribute value, such as `xml:base="https://host/"`, sits
+        // before the quote and never ends the tag.
+        if rest[..after_tag].ends_with('/') {
+            rest = &rest[after_tag + 1..];
+            continue;
+        }
         let after_close = after_tag + rest[after_tag..].find("</content>")? + "</content>".len();
         rest = &rest[after_close..];
     }
@@ -1385,6 +1438,41 @@ mod tests {
         assert_eq!(Channel::Stable.newest(&mixed), Some(calver("2026.12.2")));
     }
 
+    #[test]
+    fn a_self_closing_content_element_keeps_its_entry() {
+        let entry = |version: &str, content: &str| {
+            format!(
+                "<entry><id>tag:github.com,2008:Repository/1/v{version}</id>\
+                 <link rel=\"alternate\" href=\"{UPSTREAM}/tag/v{version}\"/>{content}</entry>"
+            )
+        };
+        let feed = [
+            "<feed>",
+            // No body, closed in its own opening tag.
+            &entry("2026.12.3", "<content type=\"html\"/>"),
+            // A slash after the last quote still closes the element...
+            &entry("2026.12.4", "<content xml:base=\"https://github.com/\"/>"),
+            // ...while one inside the attribute value does not.
+            &entry(
+                "2026.12.5",
+                "<content xml:base=\"https://github.com/\">notes</content>",
+            ),
+            // An element that never closes still drops its entry.
+            &entry("2026.12.6", "<content type=\"html\">unterminated"),
+            "</feed>",
+        ]
+        .join("\n");
+        let spelled: Vec<String> = feed_versions(&feed, UPSTREAM)
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(
+            spelled,
+            ["2026.12.3", "2026.12.4", "2026.12.5"],
+            "a self-closing content element keeps its entry; an unterminated one drops it"
+        );
+    }
+
     #[tokio::test]
     async fn a_channel_resolves_its_version_from_the_feed_and_an_empty_feed_is_an_error() {
         let mut fetcher = MemoryFetcher::release(&ALL);
@@ -1439,11 +1527,55 @@ mod tests {
     }
 
     #[test]
-    fn the_version_defaults_to_this_build_and_refuses_anything_the_release_script_refuses() {
+    fn the_version_defaults_to_this_build_only_on_a_release_build() {
+        // A release build's own version is the default.
         assert_eq!(
-            VersionRequest::resolve(None, None).expect("this build's version"),
-            VersionRequest::Exact(calver(build_info::APP_VERSION))
+            VersionRequest::resolve_for_build(None, None, true, "2026.12.1")
+                .expect("this build's version"),
+            VersionRequest::Exact(calver("2026.12.1"))
         );
+        assert_eq!(
+            VersionRequest::resolve_for_build(None, None, true, "2026.12.1-beta.2")
+                .expect("a Beta release build"),
+            VersionRequest::Exact(calver("2026.12.1-beta.2"))
+        );
+        // A development build's version names no published release, so it is
+        // refused in favour of the flags that name one.
+        let error = VersionRequest::resolve_for_build(None, None, false, "2026.12.1")
+            .expect_err("a development build has no default version");
+        let message = error.to_string();
+        assert!(
+            message.contains("development build")
+                && message.contains("2026.12.1")
+                && message.contains("--version")
+                && message.contains("--channel"),
+            "{message}"
+        );
+        // Either flag still decides on either kind of build.
+        assert_eq!(
+            VersionRequest::resolve_for_build(Some("2026.12.2"), None, false, "2026.12.1")
+                .expect("--version"),
+            VersionRequest::Exact(calver("2026.12.2"))
+        );
+        assert_eq!(
+            VersionRequest::resolve_for_build(None, Some(Channel::Stable), false, "2026.12.1")
+                .expect("--channel"),
+            VersionRequest::Channel(Channel::Stable)
+        );
+        // The real entry point follows the build it was compiled into.
+        let actual = VersionRequest::resolve(None, None);
+        if build_info::is_release_build() {
+            assert_eq!(
+                actual.expect("a release build's version"),
+                VersionRequest::Exact(calver(build_info::APP_VERSION))
+            );
+        } else {
+            assert!(actual.is_err(), "a development build names no release");
+        }
+    }
+
+    #[test]
+    fn the_version_flag_refuses_anything_the_release_script_refuses() {
         assert_eq!(
             VersionRequest::resolve(Some("2026.12.1-beta.2"), None).expect("a Beta"),
             VersionRequest::Exact(calver("2026.12.1-beta.2"))
@@ -1496,7 +1628,9 @@ mod tests {
     fn a_missing_or_symlinked_directory_is_refused_and_never_created() {
         let root = tempfile::tempdir().expect("a temporary directory");
         let missing = root.path().join("downloads");
-        let error = SyncOptions::new(missing.clone(), None, None, None, UPSTREAM, false)
+        // A named version keeps the build's own, which a test build does not
+        // carry, out of what this test is about.
+        let error = SyncOptions::new(missing.clone(), Some(VERSION), None, None, UPSTREAM, false)
             .expect_err("a missing directory");
         assert!(error.to_string().contains("cannot inspect"), "{error}");
         assert!(!missing.exists(), "a mistyped --dir is never created");
@@ -1506,10 +1640,11 @@ mod tests {
             fs::create_dir(&real).expect("a directory");
             let link = root.path().join("link");
             std::os::unix::fs::symlink(&real, &link).expect("a symbolic link");
-            let error = SyncOptions::new(link, None, None, None, UPSTREAM, false)
+            let error = SyncOptions::new(link, Some(VERSION), None, None, UPSTREAM, false)
                 .expect_err("a symbolic link");
             assert!(error.to_string().contains("symbolic link"), "{error}");
-            SyncOptions::new(real, None, None, None, UPSTREAM, false).expect("a directory");
+            SyncOptions::new(real, Some(VERSION), None, None, UPSTREAM, false)
+                .expect("a directory");
         }
     }
 
@@ -1605,6 +1740,115 @@ mod tests {
             ["Neha-2026.11.1-release.apk", "Neha-2026.12.1-release.apk"]
         );
         assert!(report.lines.iter().any(|line| line.contains("--keep-old")));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_cleanup_failure_is_its_own_report_line_and_the_installer_stays() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        // Restores the directory for the temporary-directory cleanup, whatever
+        // the test does meanwhile.
+        struct Unlock(PathBuf);
+        impl Drop for Unlock {
+            fn drop(&mut self) {
+                let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o700));
+            }
+        }
+
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        // Both installers are already current, so the sync writes nothing and
+        // only its cleanup runs; the earlier Android package is what it fails
+        // to remove from a directory this process may only read.
+        fs::write(dir.path().join(DMG), asset_body(DMG)).expect("the current installer");
+        fs::write(dir.path().join(APK), asset_body(APK)).expect("the current installer");
+        let earlier = dir.path().join("Neha-2026.11.1-release.apk");
+        fs::write(&earlier, "earlier").expect("an earlier installer");
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o500))
+            .expect("a read-only directory");
+        let _unlock = Unlock(dir.path().to_path_buf());
+        // The premise: this process cannot remove from the directory. A
+        // privileged runner can, and then there is nothing to assert here.
+        let removable_while_locked = fs::remove_file(&earlier).is_ok();
+        if removable_while_locked {
+            fs::write(&earlier, "earlier").expect("the earlier installer again");
+            eprintln!("skipped: this runner removes files from a 0o500 directory as root");
+            return;
+        }
+
+        let fetcher = MemoryFetcher::release(&ALL);
+        let report = sync(
+            &options(dir.path(), "macos-arm64,android", false),
+            &fetcher,
+            Limits::default(),
+        )
+        .await
+        .expect("a sync");
+        assert!(report.failed_slots.is_empty(), "{:?}", report.failed_slots);
+        assert_eq!(
+            report.cleanup_errors.len(),
+            1,
+            "{:?}",
+            report.cleanup_errors
+        );
+        assert!(
+            report.cleanup_errors[0].contains("Neha-2026.11.1-release.apk"),
+            "{}",
+            report.cleanup_errors[0]
+        );
+        assert!(
+            report.lines.iter().any(|line| {
+                line.contains("Earlier installer left in place")
+                    && line.contains("Neha-2026.11.1-release.apk")
+            }),
+            "the failure is printed, naming the file: {:?}",
+            report.lines
+        );
+        assert!(
+            earlier.is_file(),
+            "an installer that cannot be removed stays in place"
+        );
+    }
+
+    #[test]
+    fn the_closing_summary_names_each_problem_without_counting_what_succeeded() {
+        let platforms = ClientDownloadPlatform::ALL.len();
+        finish(&Report::default(), platforms).expect("nothing was skipped");
+
+        // A failed cleanup alone: every platform synced, so none is counted.
+        let mut report = Report::default();
+        report
+            .cleanup_errors
+            .push("cannot remove Neha-2026.11.1-release.apk: denied".to_owned());
+        let error = finish(&report, platforms).expect_err("a failed cleanup fails the command");
+        let message = error.to_string();
+        assert!(
+            message.starts_with("1 earlier installer(s) could not be removed;"),
+            "{message}"
+        );
+        assert!(!message.contains("0 of 4 platforms"), "{message}");
+
+        // A skipped platform alone, then both problems in one summary.
+        let mut report = Report::default();
+        report.failed_slots.push(ClientDownloadPlatform::Android);
+        let error = finish(&report, platforms).expect_err("a skipped platform fails the command");
+        assert!(
+            error
+                .to_string()
+                .starts_with("1 of 4 platforms could not be synced;"),
+            "{error}"
+        );
+        report
+            .cleanup_errors
+            .push("cannot read /srv/downloads: denied".to_owned());
+        let error = finish(&report, platforms).expect_err("both problems fail the command");
+        assert!(
+            error.to_string().starts_with(
+                "1 of 4 platforms could not be synced and 1 earlier installer(s) could not be \
+                 removed;"
+            ),
+            "{error}"
+        );
     }
 
     #[tokio::test]

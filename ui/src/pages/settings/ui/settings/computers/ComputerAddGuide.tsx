@@ -263,7 +263,7 @@ export default function ComputerAddGuide(props: { ctx: ComputersViewContext }) {
                         variant="quiet"
                         class="computer-guide__download"
                         href={desktopOpenHref(address())}
-                        icon="download"
+                        icon="arrow-up-right"
                       >
                         {t("clientApps.desktop.openInstalled")}
                       </Button>

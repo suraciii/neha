@@ -50,8 +50,10 @@ export function desktopInstallOffer(input: {
 }): DesktopInstallOffer {
   const view = effectiveClientDownloads(input.downloads);
   const releases = releasesLink(view)?.href ?? null;
-  // Neha Desktop never offers its own installer again.
-  if (view === null || input.env.inNehaDesktopApp) return { package: null, releases };
+  // Neha Desktop never offers its own installer again, nor a releases page
+  // that would only repeat the app the reader is already in.
+  if (input.env.inNehaDesktopApp) return { package: null, releases: null };
+  if (view === null) return { package: null, releases };
   if (input.env.platform === "macos") {
     const links = macDownloadLinks(view, input.macArchitecture);
     return {

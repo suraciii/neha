@@ -572,18 +572,23 @@ impl SignedRelease {
 
     /// The transport envelope `GET /api/computer/update/manifest` serves.
     ///
-    /// Desktop feed entries live behind the ticketed desktop feed endpoint and
-    /// are omitted from the CLI artifact map so callers never bypass ticket
-    /// verification.
+    /// Only CLI archive keys reach the download map: the Desktop feed's
+    /// `desktop/*` entries live behind the ticketed desktop feed endpoint, and
+    /// the `client/*` installers behind the public download routes, so callers
+    /// never bypass ticket verification or pull a desktop package into the
+    /// CLI cache. The signed manifest itself is still served verbatim, since
+    /// its signature covers every entry.
     pub(crate) fn envelope(&self) -> UpdateManifestResponse {
         let prefix = ARTIFACT_PATH_PREFIX.trim_end_matches('/');
-        let desktop_prefix = format!("{}/", super::DESKTOP_ARTIFACT_KIND);
         let artifacts = self
             .manifest
             .artifacts
-            .keys()
-            .filter(|key| !key.starts_with(&desktop_prefix))
-            .map(|key| (key.clone(), format!("{prefix}/{key}")))
+            .iter()
+            .filter(|(key, _)| {
+                key.split_once('/')
+                    .is_some_and(|(target, kind)| super::is_cli_artifact(target, kind))
+            })
+            .map(|(key, _)| (key.clone(), format!("{prefix}/{key}")))
             .collect();
         UpdateManifestResponse {
             source_kind: self.kind,

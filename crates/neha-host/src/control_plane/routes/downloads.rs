@@ -11,7 +11,9 @@
 //! Both are public: a phone that scans a QR code has no Session, and the
 //! "install, then sign in" flow the Console offers depends on that. Nothing here
 //! reads a request body, so an unauthenticated caller gains only the ability to
-//! download the Operator's published installers.
+//! download the Operator's published installers. The bare prefix answers `404`
+//! with or without its trailing slash, so it never falls through to the browser
+//! shell.
 
 use axum::body::Body;
 use axum::extract::{Path as PathParams, State};
@@ -35,13 +37,16 @@ pub fn router() -> axum::Router<std::sync::Arc<crate::control_plane::ControlPlan
     // One wildcard route catches every spelling under the prefix, including a
     // doubled slash or an encoded separator. Those must answer `404` rather
     // than falling through to the browser shell, and the handler refuses any
-    // target that is not one segment.
+    // target that is not one segment. The bare prefix is routed with and
+    // without its trailing slash for the same reason: a catch-all does not
+    // match `/downloads/`, which would otherwise serve the browser shell.
     axum::Router::new()
         .route(
             "/downloads/{*target}",
             axum::routing::get(download).head(download_head),
         )
         .route("/downloads", axum::routing::get(not_found).head(not_found))
+        .route("/downloads/", axum::routing::get(not_found).head(not_found))
 }
 
 /// Answers one download request.
@@ -108,6 +113,7 @@ async fn serve(
                         axum::http::header::X_CONTENT_TYPE_OPTIONS,
                         HeaderValue::from_static("nosniff"),
                     );
+                    add_hsts_if_https(response_headers, hosting, headers);
                     response
                 }
                 Err(_) => no_such_file(),
@@ -123,7 +129,8 @@ fn no_such_file() -> Response {
     HostApiError::not_found("no such download").into_response()
 }
 
-/// Opens one asset without following a link at its final component.
+/// Opens one asset without following a link at its final component, on the
+/// blocking pool: a slow or cold disk never stalls an async worker.
 ///
 /// The directory scan already refuses a symlink, but a file replaced after the
 /// snapshot was taken would otherwise be followed. Each platform refuses that
@@ -264,10 +271,6 @@ async fn asset_response(
 }
 
 /// Adds the media type, disposition, cache, and transport-security headers.
-///
-/// HSTS is set only when the request reached this deployment over HTTPS, which
-/// mirrors the browser shell's static-file policy: a plain-HTTP loopback
-/// development listener must not pin a browser to HTTPS for that host.
 fn add_download_headers(
     headers: &mut HeaderMap,
     asset: &HostedAsset,
@@ -288,26 +291,50 @@ fn add_download_headers(
         axum::http::header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
     );
-    let secure = hosting
-        .external_origin()
-        .is_some_and(|origin| origin.starts_with("https://"))
-        || hosting.config.origin.starts_with("https://");
-    let host_over_https = request_headers
-        .get(axum::http::header::HOST)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|host| {
-            hosting
-                .external_origin()
-                .is_some_and(|origin| neha_net::authority::same_authority(origin, host, "https"))
-                || hosting.config.origin.starts_with("https://")
-        });
-    if secure && host_over_https {
+    add_hsts_if_https(headers, hosting, request_headers);
+    Some(())
+}
+
+/// Pins the request's host to HTTPS when the request reached this deployment
+/// over it, the same decision for an asset and for a short-route redirect.
+fn add_hsts_if_https(
+    headers: &mut HeaderMap,
+    hosting: &crate::control_plane::ControlPlane,
+    request_headers: &HeaderMap,
+) {
+    if over_https(
+        hosting.external_origin(),
+        &hosting.config.origin,
+        &hosting.config.domain,
+        request_headers,
+    ) {
         headers.insert(
             STRICT_TRANSPORT_SECURITY,
             HeaderValue::from_static("max-age=31536000; includeSubDomains"),
         );
     }
-    Some(())
+}
+
+/// Whether a request reached the deployment over HTTPS, which is when
+/// `Strict-Transport-Security` is set: the request names the external HTTPS
+/// origin, or the deployment's own origin is HTTPS. This mirrors the browser
+/// shell's static-file policy, so a plain-HTTP loopback development listener
+/// never pins a browser to HTTPS for its host.
+///
+/// A request without a `Host` header, as HTTP/2 behind some proxies carries
+/// none, names the deployment's own domain.
+fn over_https(
+    external_origin: Option<&str>,
+    config_origin: &str,
+    config_domain: &str,
+    request_headers: &HeaderMap,
+) -> bool {
+    let host = request_headers
+        .get(axum::http::header::HOST)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or(config_domain);
+    external_origin.is_some_and(|origin| neha_net::authority::same_authority(origin, host, "https"))
+        || config_origin.starts_with("https://")
 }
 
 /// A single byte range the server can answer for one file.
@@ -412,14 +439,76 @@ fn if_none_match(headers: &HeaderMap, etag: &HeaderValue) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{ResolvedRange, open_asset, resolve_range};
-    use axum::http::header::RANGE;
+    use super::{ResolvedRange, open_asset, over_https, resolve_range};
+    use axum::http::header::{HOST, RANGE};
     use axum::http::{HeaderMap, HeaderValue};
 
     fn range_headers(value: &str) -> HeaderMap {
         let mut headers = HeaderMap::new();
         headers.insert(RANGE, HeaderValue::from_str(value).expect("a range header"));
         headers
+    }
+
+    fn host_headers(value: &str) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(HOST, HeaderValue::from_str(value).expect("a host header"));
+        headers
+    }
+
+    #[test]
+    fn hsts_follows_the_request_host_and_falls_back_to_the_deployment_domain() {
+        let https = "https://neha.test";
+        let loopback = "http://127.0.0.1:4040";
+        let external = Some("https://neha.example");
+        // An HTTPS deployment origin pins every host its routes answer.
+        assert!(over_https(
+            None,
+            https,
+            "neha.test",
+            &host_headers("neha.test")
+        ));
+        assert!(over_https(
+            None,
+            https,
+            "neha.test",
+            &host_headers("other.test")
+        ));
+        assert!(
+            over_https(None, https, "neha.test", &HeaderMap::new()),
+            "a request without a Host header names the deployment's own domain"
+        );
+        // A plain-HTTP deployment is pinned only by its external HTTPS origin.
+        assert!(over_https(
+            external,
+            loopback,
+            "localhost",
+            &host_headers("neha.example")
+        ));
+        assert!(!over_https(
+            external,
+            loopback,
+            "localhost",
+            &host_headers("localhost")
+        ));
+        assert!(!over_https(
+            external,
+            loopback,
+            "localhost",
+            &HeaderMap::new()
+        ));
+        assert!(!over_https(
+            None,
+            loopback,
+            "localhost",
+            &host_headers("localhost")
+        ));
+        // An external origin on plain HTTP pins nothing.
+        assert!(!over_https(
+            Some("http://neha.example"),
+            loopback,
+            "localhost",
+            &host_headers("neha.example")
+        ));
     }
 
     #[test]

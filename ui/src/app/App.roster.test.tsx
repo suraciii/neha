@@ -751,11 +751,14 @@ describe("App roster", () => {
     // shared Settings dialog as "Settings"; the Account has left Settings.
     flush(() => fireEvent.click(element(view, ".roster__account")));
     const items = Array.from(view.baseElement.querySelectorAll<HTMLElement>(".action-menu__item"));
+    // An N-1 fallback names the official releases page, so the entry is here
+    // even when the Deployment serves no installer of its own.
     expect(items.map((item) => item.textContent)).toEqual([
       "Account & security",
       "Your Spaces",
       "Administration",
       "Settings",
+      "Get the app",
       "Sign out",
     ]);
     const hrefOf = (label: string) => {
@@ -779,12 +782,13 @@ describe("App roster", () => {
     await waitFor(() => expect(view.baseElement.querySelector(".action-menu")).toBeTruthy());
 
     // A Local Deployment has no Console: the menu keeps the Space's own
-    // Settings and Sign out, with the Local label.
+    // Settings and Sign out, with the Local label. The Get the app entry stays
+    // because the official releases page is always somewhere to send a reader.
     expect(
       Array.from(view.baseElement.querySelectorAll<HTMLElement>(".action-menu__item")).map(
         (item) => item.textContent,
       ),
-    ).toEqual(["Settings", "Sign out"]);
+    ).toEqual(["Settings", "Get the app", "Sign out"]);
   });
 
   it("offers Get the app under Settings and above Sign out when the Deployment serves an installer", async () => {

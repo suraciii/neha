@@ -33,10 +33,13 @@ function shell(
   const requests = [];
   const dialogs = [];
   const logs = [];
+  // The order the shell did things in, for assertions about what leads.
+  const events = [];
   const electron = {
     dialog: {
       showMessageBox: async (...args) => {
-        dialogs.push(args.length);
+        dialogs.push(args[args.length - 1]);
+        events.push("dialog");
         return { response: confirm };
       },
     },
@@ -51,21 +54,26 @@ function shell(
   };
   const ctx = {
     addRemoteSpace: async (url) => {
+      events.push("add");
       opened.push(url);
       if (add) await add(url);
     },
     fetchHostConfig: async (origin) => {
+      events.push("probe");
       probes.push(origin);
       return typeof hostConfig === "function" ? hostConfig(origin) : hostConfig;
     },
     model,
     openRoot: async (value, url) => {
+      events.push("root");
       roots.push([value, url]);
     },
     showMainWindow: () => {
+      events.push("window");
       windows.push(1);
     },
     showSpace: async (key) => {
+      events.push("show");
       shown.push(key);
     },
     log: (...args) => {
@@ -80,7 +88,7 @@ function shell(
       selection,
     },
   });
-  return { link, opened, shown, roots, windows, probes, requests, dialogs, logs };
+  return { link, opened, shown, roots, windows, probes, requests, dialogs, logs, events };
 }
 
 test("a join link redeems its code and opens the Space it names", async () => {
@@ -237,28 +245,34 @@ test("an open link opens a saved Space without asking", async () => {
   assert.deepEqual(dialogs, []);
 });
 
-test("a Subdomain deployment root opens its Console in the root view and is never saved", async () => {
-  const { link, opened, shown, roots, windows, probes, dialogs } = shell(noRequest, {
+test("an open link confirms once and hands the address to the one classifier", async () => {
+  // The root-versus-Space decision belongs to addRemoteSpace (and is covered
+  // by space-store.test.js); the link must not probe or classify on its own,
+  // so the rule has one implementation and one request.
+  const { link, opened, shown, roots, windows, probes, dialogs, events } = shell(noRequest, {
     hostConfig: { address_mode: "subdomain", root_origin: `${ROOT}/` },
   });
   link.markDesktopLinkReady();
   await link.handleDesktopLink(openLink(ROOT));
   await flush();
-  assert.deepEqual(roots, [[ROOT, `${ROOT}/`]]);
+  assert.deepEqual(events, ["dialog", "window", "add"]);
+  assert.match(dialogs[0].detail, new RegExp(`^From ${ROOT}\\.`), "the dialog names the address");
+  assert.deepEqual(probes, [], "the link itself probes nothing");
+  assert.deepEqual(roots, []);
   assert.deepEqual(windows, [1]);
-  assert.deepEqual(opened, [], "the Console must never be saved as a Space");
+  assert.deepEqual(opened, [ROOT]);
   assert.deepEqual(shown, []);
-  assert.deepEqual(probes, [ROOT]);
   assert.equal(dialogs.length, 1);
 });
 
-test("a Space beneath a deployment root is an ordinary unsaved Space", async () => {
-  const { link, opened, shown, roots, dialogs } = shell(noRequest, {
+test("a Space beneath a deployment root is handed over the same way", async () => {
+  const { link, opened, shown, roots, dialogs, events } = shell(noRequest, {
     hostConfig: { address_mode: "subdomain", root_origin: ROOT },
   });
   link.markDesktopLinkReady();
   await link.handleDesktopLink(openLink(SPACE));
   await flush();
+  assert.deepEqual(events, ["dialog", "window", "add"]);
   assert.deepEqual(opened, [SPACE]);
   assert.deepEqual(roots, []);
   assert.deepEqual(shown, []);
@@ -276,22 +290,18 @@ test("an unsaved Space is added only after the person confirms", async () => {
       hostConfig: { address_mode: "subdomain" },
       origin: "https://unproven.example",
     },
-    {
-      hostConfig: () => {
-        throw new Error("the deployment config could not be read");
-      },
-      origin: "https://offline.example",
-    },
     { hostConfig: null, origin: "http://localhost:7612" },
   ];
   for (const { hostConfig, origin } of cases) {
-    const { link, opened, shown, roots, windows, probes, dialogs } = shell(noRequest, {
+    const { link, opened, shown, roots, windows, probes, dialogs, events } = shell(noRequest, {
       hostConfig,
     });
     link.markDesktopLinkReady();
     await link.handleDesktopLink(openLink(origin));
     await flush();
-    assert.deepEqual(probes, [origin], `${origin} is classified first`);
+    assert.deepEqual(events, ["dialog", "window", "add"], origin);
+    assert.deepEqual(probes, [], `${origin} is not probed before the confirmation`);
+    assert.match(dialogs[0].detail, new RegExp(`^From ${origin}\\.`), `${origin} is named`);
     assert.deepEqual(opened, [origin]);
     assert.deepEqual(windows, [1]);
     assert.deepEqual(roots, []);
@@ -300,16 +310,19 @@ test("an unsaved Space is added only after the person confirms", async () => {
   }
 });
 
-test("a person who declines the confirmation opens nothing", async () => {
-  const { link, opened, shown, roots, windows, dialogs } = shell(noRequest, {
-    confirm: 0,
-    hostConfig: { address_mode: "subdomain", root_origin: ROOT },
-  });
+test("a person who declines sends nothing to the address and opens nothing", async () => {
+  const { link, opened, shown, roots, windows, dialogs, probes, requests, events } = shell(
+    noRequest,
+    { confirm: 0, hostConfig: { address_mode: "subdomain", root_origin: ROOT } },
+  );
   link.markDesktopLinkReady();
   await link.handleDesktopLink(openLink(ROOT));
   await link.handleDesktopLink(openLink(SPACE));
   await flush();
+  assert.deepEqual(events, ["dialog", "dialog"]);
   assert.equal(dialogs.length, 2);
+  assert.deepEqual(probes, [], "a declined address is never probed");
+  assert.deepEqual(requests, [], "a declined address is never requested");
   assert.deepEqual(roots, []);
   assert.deepEqual(opened, []);
   assert.deepEqual(shown, []);

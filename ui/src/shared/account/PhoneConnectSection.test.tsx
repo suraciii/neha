@@ -411,6 +411,11 @@ describe("PhoneConnectSection", () => {
     expect(screen.getByText("Can't scan?").closest("details")?.compareDocumentPosition(fold)).toBe(
       Node.DOCUMENT_POSITION_FOLLOWING,
     );
+    // The iPhone step sits outside the installer fold: it is about the other
+    // phone the reader may hold, and does not need an Android installer.
+    expect(
+      screen.getByText("Add this page to your Home Screen in Safari.").closest("details"),
+    ).toBeNull();
     fireEvent.click(fold.querySelector("summary") as HTMLElement);
     flush();
     expect(fold.open).toBe(true);
