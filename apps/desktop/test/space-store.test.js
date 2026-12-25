@@ -156,6 +156,19 @@ test("a deployment that cannot be asked refuses its bare origin instead of savin
   assert.deepEqual(ctx.model.remotes, []);
 });
 
+test("a config answer that is not JSON refuses the bare origin too", async () => {
+  // A proxy or captive portal can answer 200 with an HTML page. That is not
+  // the deployment saying "not a Hosted deployment", so it is refused like
+  // any other unreadable answer rather than guessed into a Space.
+  const { store, ctx, calls } = remoteStore(null, {
+    realConfig: true,
+    sendSpaceRequest: async () => ({ status: 200, body: "<html>sign in to the network</html>" }),
+  });
+  await assert.rejects(store.addRemoteSpace(ROOT), /could not be read/);
+  assert.deepEqual(calls, [], "nothing after the unreadable answer: no probe, no write, no show");
+  assert.deepEqual(ctx.model.remotes, []);
+});
+
 test("a deployment that answers the config with an error status stays an ordinary Space", async () => {
   // An older Space has no /api/host/config at all; that is an answer, not a
   // failure, and it must keep the pre-existing behavior of adding the Space.

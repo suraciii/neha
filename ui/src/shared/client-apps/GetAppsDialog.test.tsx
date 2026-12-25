@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, screen, within } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -299,16 +299,20 @@ describe("a desktop browser with no desktop installer", () => {
       downloads: { downloads: { source: "official", releases_url: releases }, disabled: false },
     });
 
-    // The primary action row itself, not the quiet footer link that exists on
-    // every dialog: with no installer the row would otherwise be empty.
-    const primary = document.querySelector(".get-apps__actions");
-    const link = primary?.querySelector("a");
-    expect(link).not.toBeNull();
-    expect(link?.getAttribute("href")).toBe(releases);
-    expect(link?.getAttribute("target")).toBe("_blank");
-    expect(link?.getAttribute("rel")).toBe("noopener noreferrer");
-    // The footer would repeat the same control on one screen.
-    expect(document.querySelector(".get-apps__releases")).toBeNull();
+    // The primary section's own action, not the quiet footer link that exists
+    // on every dialog: with no installer the section would otherwise offer
+    // nothing at all.
+    const section = screen.getByRole("region", { name: "Desktop app" });
+    const links = within(section).getAllByRole("link", { name: "All downloads and versions" });
+    expect(links.length).toBe(1);
+    const link = links[0];
+    if (!link) throw new Error("no releases link in the primary section");
+    expect(link.getAttribute("href")).toBe(releases);
+    expect(link.getAttribute("target")).toBe("_blank");
+    expect(link.getAttribute("rel")).toBe("noopener noreferrer");
+    // The footer would repeat the same control on one screen, so the releases
+    // page appears exactly once in the whole dialog.
+    expect(screen.getAllByRole("link", { name: "All downloads and versions" }).length).toBe(1);
   });
 });
 
