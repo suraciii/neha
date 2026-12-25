@@ -101,8 +101,14 @@ pub(super) async fn socket(
                 // The upgrade callback runs in a new task; task-locals do not
                 // cross the spawn, so this task enters its own command root.
                 crate::commands::command_root(
-                    handle_socket(socket, server, account, session, browser_origin)
-                        .instrument(span.clone()),
+                    Box::pin(handle_socket(
+                        socket,
+                        server,
+                        account,
+                        session,
+                        browser_origin,
+                    ))
+                    .instrument(span.clone()),
                 )
                 .await;
                 span.in_scope(|| {
@@ -389,6 +395,7 @@ async fn handle_socket(
     // before the socket handler returns so no `SpaceServer` handle outlives it.
     const MAX_CONCURRENT_PROBE_COMMANDS: usize = 4;
     let mut bg_commands: tokio::task::JoinSet<()> = tokio::task::JoinSet::new();
+    let mut read_commands: tokio::task::JoinSet<ReadTaskOutcome> = tokio::task::JoinSet::new();
     let mut heartbeat = tokio::time::interval(HEARTBEAT);
     heartbeat.tick().await;
 
@@ -402,6 +409,11 @@ async fn handle_socket(
             // the server handle that keeps the home lock.
             _ = stopping.recv() => break,
             Some(_) = bg_commands.join_next(), if !bg_commands.is_empty() => {}
+            Some(joined) = read_commands.join_next(), if !read_commands.is_empty() => {
+                if handle_read_task_outcome(joined, &server, &mut stopping).await {
+                    break;
+                }
+            }
             // A subscription forwarder that hit a record or liveness failure
             // ends the connection instead of leaving it heartbeating without
             // an active subscription. Queue closure and a replaced queue keep
@@ -594,6 +606,45 @@ async fn handle_socket(
                         if send(&out, ServerFrame::Accepted { id }).await.is_err() {
                             break;
                         }
+                        let command_span = tracing::info_span!(
+                            target: "neha::command",
+                            "command",
+                            command_id = %id,
+                            otel.kind = "internal",
+                        );
+                        command_span.in_scope(|| {
+                            tracing::debug!(target: "neha::command", event = "command.start", command_id = %id, "a command started");
+                        });
+                        if commands::is_read_only(&command) {
+                            if wait_for_read_slot(
+                                &mut read_commands,
+                                &server,
+                                &account,
+                                &session,
+                                &out,
+                                &mut stopping,
+                                &mut revocations,
+                            )
+                            .await
+                            {
+                                break;
+                            }
+                            read_commands.spawn(crate::commands::command_root(
+                                Box::pin(run_read_command(
+                                    server.clone(),
+                                    account.clone(),
+                                    session.clone(),
+                                    browser_origin.clone(),
+                                    out.clone(),
+                                    connection.id(),
+                                    id,
+                                    command,
+                                    command_span,
+                                ))
+                                .instrument(tracing::Span::current()),
+                            ));
+                            continue;
+                        }
                         // A session a command ended must not act again even if
                         // the broadcast of its removal was lost.
                         match server.session_is_live_with_source(account.id, &session).await {
@@ -629,15 +680,6 @@ async fn handle_socket(
                                 break;
                             }
                         }
-                        let command_span = tracing::info_span!(
-                            target: "neha::command",
-                            "command",
-                            command_id = %id,
-                            otel.kind = "internal",
-                        );
-                        command_span.in_scope(|| {
-                            tracing::debug!(target: "neha::command", event = "command.start", command_id = %id, "a command started");
-                        });
                         if matches!(command, neha::surface::CommandCall::ComputerMcpTest { .. }) {
                             while bg_commands.try_join_next().is_some() {}
                             if bg_commands.len() >= MAX_CONCURRENT_PROBE_COMMANDS {
@@ -669,7 +711,7 @@ async fn handle_socket(
                             let bg_origin = browser_origin.clone();
                             let bg_out = out.clone();
                             let conn_id = connection.id();
-                            bg_commands.spawn(async move {
+                            bg_commands.spawn(crate::commands::command_root(async move {
                                 let mut context = bg_server.command_context_for_connection(conn_id);
                                 context.browser_origin = bg_origin;
                                 let outcome = commands::execute(
@@ -722,7 +764,7 @@ async fn handle_socket(
                                         .await;
                                     }
                                 }
-                            });
+                            }));
                             continue;
                         }
                         let mut context = server.command_context_for_connection(connection.id());
@@ -796,6 +838,8 @@ async fn handle_socket(
     }
 
     drop(connection_guard);
+    read_commands.abort_all();
+    while read_commands.join_next().await.is_some() {}
     bg_commands.abort_all();
     while bg_commands.join_next().await.is_some() {}
     if let Some(task) = forwarder.take() {
@@ -806,6 +850,196 @@ async fn handle_socket(
     }
     drop(out);
     let _ = writer.await;
+}
+
+/// Strictly read-only commands (workspace reads and external read probes
+/// such as `chat_suggestions` / `provider_test`) run concurrently up to this
+/// per-connection cap while mutating commands stay FIFO inline in `handle_socket`,
+/// preserving `W1 -> W2` and read-your-own-writes (`W -> R`) ordering.
+const MAX_CONCURRENT_READ_COMMANDS: usize = 16;
+
+/// Outcome of a concurrent read-only WebSocket command task.
+enum ReadTaskOutcome {
+    /// The command answered (Confirmed or Error) and the connection stays open.
+    Done,
+    /// Session liveness check reported the session was revoked.
+    SessionGone,
+    /// The Space store closed during a Pod drain; close cleanly with `1012`.
+    DrainClose,
+    /// Writing a frame failed or an internal liveness error closed the socket.
+    WriteFailed,
+}
+
+/// Processes a finished read-only command task. Returns `true` when the socket
+/// loop should exit.
+async fn handle_read_task_outcome(
+    joined: Result<ReadTaskOutcome, tokio::task::JoinError>,
+    server: &SpaceServer,
+    stopping: &mut tokio::sync::broadcast::Receiver<()>,
+) -> bool {
+    match joined {
+        Ok(ReadTaskOutcome::Done) => false,
+        Ok(ReadTaskOutcome::DrainClose) => {
+            wait_for_drain_close(server, stopping).await;
+            true
+        }
+        Ok(ReadTaskOutcome::SessionGone | ReadTaskOutcome::WriteFailed) => true,
+        Err(error) if error.is_cancelled() => false,
+        Err(_) => true,
+    }
+}
+
+/// Reaps finished read tasks and applies backpressure when the per-connection
+/// read cap is reached. Returns `true` when the socket loop should exit.
+async fn wait_for_read_slot(
+    read_commands: &mut tokio::task::JoinSet<ReadTaskOutcome>,
+    server: &Arc<SpaceServer>,
+    account: &Account,
+    session: &crate::identity::Session,
+    out: &mpsc::Sender<OutboundFrame>,
+    stopping: &mut tokio::sync::broadcast::Receiver<()>,
+    revocations: &mut tokio::sync::broadcast::Receiver<neha::id::Id>,
+) -> bool {
+    while let Some(joined) = read_commands.try_join_next() {
+        if handle_read_task_outcome(joined, server, stopping).await {
+            return true;
+        }
+    }
+    while read_commands.len() >= MAX_CONCURRENT_READ_COMMANDS {
+        tokio::select! {
+            biased;
+            _ = stopping.recv() => return true,
+            revoked = revocations.recv() => {
+                if super::sessions::revocation_ends(server, account.id, session, revoked).await {
+                    let _ = send(
+                        out,
+                        ServerFrame::Error {
+                            id: None,
+                            code: ErrorCode::Unauthorized,
+                            message: "this session was removed".to_owned(),
+                        },
+                    )
+                    .await;
+                    return true;
+                }
+            }
+            Some(joined) = read_commands.join_next() => {
+                if handle_read_task_outcome(joined, server, stopping).await {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Runs one read-only WebSocket command in its own task so `handle_socket`'s
+/// future does not inline `commands::execute` into the connection stack frame.
+#[allow(clippy::too_many_arguments)]
+async fn run_read_command(
+    server: Arc<SpaceServer>,
+    account: Account,
+    session: crate::identity::Session,
+    browser_origin: String,
+    out: mpsc::Sender<OutboundFrame>,
+    connection_id: neha::id::Id,
+    id: neha::id::Id,
+    command: neha::surface::CommandCall,
+    command_span: tracing::Span,
+) -> ReadTaskOutcome {
+    use tracing::Instrument as _;
+
+    match server
+        .session_is_live_with_source(account.id, &session)
+        .await
+    {
+        Ok(true) => {}
+        Ok(false) => {
+            let _ = send(
+                &out,
+                ServerFrame::Error {
+                    id: None,
+                    code: ErrorCode::Unauthorized,
+                    message: "this session was removed".to_owned(),
+                },
+            )
+            .await;
+            return ReadTaskOutcome::SessionGone;
+        }
+        Err(error) => {
+            if server.pod_draining() && (server.is_closed() || server.store.is_closed()) {
+                return ReadTaskOutcome::DrainClose;
+            }
+            let _ = send(
+                &out,
+                ServerFrame::Error {
+                    id: Some(id),
+                    code: ErrorCode::Internal,
+                    message: error.to_string(),
+                },
+            )
+            .await;
+            return ReadTaskOutcome::WriteFailed;
+        }
+    }
+    let mut context = server.command_context_for_connection(connection_id);
+    context.browser_origin = browser_origin;
+    let outcome = commands::execute(&context, &account, &session, id, command)
+        .instrument(command_span.clone())
+        .await;
+    match outcome {
+        Ok(outcome) => {
+            debug_assert!(
+                outcome.committed.is_none() && outcome.queued.is_empty(),
+                "read-only command must not commit events or queue runs"
+            );
+            if send(
+                &out,
+                ServerFrame::Confirmed {
+                    id,
+                    result: outcome.result,
+                },
+            )
+            .await
+            .is_err()
+            {
+                return ReadTaskOutcome::WriteFailed;
+            }
+            ReadTaskOutcome::Done
+        }
+        Err(error) => {
+            if server.pod_draining()
+                && error.code() == ErrorCode::Unavailable
+                && (server.is_closed() || server.store.is_closed())
+            {
+                return ReadTaskOutcome::DrainClose;
+            }
+            command_span.in_scope(|| {
+                tracing::warn!(
+                    target: "neha::command",
+                    event = "command.fail",
+                    command_id = %id,
+                    code = ?error.code(),
+                    "a command failed"
+                );
+            });
+            crate::metrics::install().ws_command_error(&format!("{:?}", error.code()));
+            if send(
+                &out,
+                ServerFrame::Error {
+                    id: Some(id),
+                    code: error.code(),
+                    message: error.to_string(),
+                },
+            )
+            .await
+            .is_err()
+            {
+                return ReadTaskOutcome::WriteFailed;
+            }
+            ReadTaskOutcome::Done
+        }
+    }
 }
 
 /// Builds the handshake answer for a client's `hello` version against one

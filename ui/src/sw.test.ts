@@ -4,7 +4,7 @@ import { runInNewContext } from "node:vm";
 
 import { describe, expect, it, vi } from "vitest";
 
-const SHELL = "neha-shell-v12";
+const SHELL = "neha-shell-v13";
 const SHELL_HTML =
   '<!doctype html><meta name="neha-client" content="space"><div id="root"></div><script src="/assets/app.js"></script>';
 const LAST_GOOD = "<!doctype html><p>last good shell</p>";
@@ -40,6 +40,7 @@ function fakeWorker(
 ) {
   const handlers = new Map<string, Handler>();
   const stores = new Map<string, Map<string, Response>>();
+  const cachePuts: string[] = [];
   const keyOf = (key: unknown) =>
     new URL(
       typeof key === "string" ? key : (key as { url: string }).url,
@@ -53,7 +54,9 @@ function fakeWorker(
     }
     return {
       put: async (key: unknown, response: Response) => {
-        store!.set(keyOf(key), response.clone());
+        const normalized = keyOf(key);
+        cachePuts.push(normalized);
+        store!.set(normalized, response.clone());
       },
       add: async (key: string) => {
         const response = await fetchImpl(key);
@@ -112,6 +115,7 @@ function fakeWorker(
     handlers,
     cacheFor,
     cacheApi,
+    cachePuts,
     fetchMock,
     clients,
     showNotification,
@@ -370,6 +374,71 @@ describe("the installed shell worker", () => {
     const response = await resource(worker.handlers, "/assets/app.js");
     expect(await response.text()).toBe("old asset");
     expect(worker.fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("serves cached fonts and icons without hitting the network", async () => {
+    const worker = fakeWorker(async () => new Response("fresh"));
+    await worker.cacheFor(SHELL).put("/fonts/Inter-latin.woff2", new Response("cached font"));
+    await worker.cacheFor(SHELL).put("/icons/neha-mark.png", new Response("cached icon"));
+
+    expect(await (await resource(worker.handlers, "/fonts/Inter-latin.woff2")).text()).toBe(
+      "cached font",
+    );
+    expect(await (await resource(worker.handlers, "/icons/neha-mark.png")).text()).toBe(
+      "cached icon",
+    );
+    expect(worker.fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("skips refetching already-cached assets and redundant shell writes when refreshing the shell", async () => {
+    const baseShell = (title: string) =>
+      `<!doctype html><title>${title}</title><meta name="neha-client" content="space"><link rel="stylesheet" href="/assets/app-123.css"><link rel="preload" as="image" href="/assets/sprite-123.svg"><div id="root"></div><script src="/assets/app-123.js"></script>`;
+    const initial = baseShell("Neha");
+    const renamed = baseShell("Work");
+    expect(renamed).not.toBe(initial);
+
+    let currentHtml = renamed;
+    const worker = fakeWorker(async (input) => {
+      const url = typeof input === "string" ? input : (input as { url?: string }).url;
+      if (url === "/" || (url && new URL(url).pathname === "/")) {
+        return new Response(currentHtml, {
+          status: 200,
+          headers: { "content-type": "text/html" },
+        });
+      }
+      throw new Error(`unexpected asset fetch: ${String(url)}`);
+    });
+    const cache = worker.cacheFor(SHELL);
+    await cache.put("/", new Response(initial, { headers: { "content-type": "text/html" } }));
+    await cache.put(
+      "/assets/app-123.js",
+      new Response("console.log(1)", { headers: { "content-type": "text/javascript" } }),
+    );
+    await cache.put(
+      "/assets/app-123.css",
+      new Response("body{}", { headers: { "content-type": "text/css" } }),
+    );
+    await cache.put(
+      "/assets/sprite-123.svg",
+      new Response("<svg></svg>", { headers: { "content-type": "image/svg+xml" } }),
+    );
+
+    worker.cachePuts.length = 0;
+
+    // 1) A renamed Space updates `/` without refetching already-cached `/assets/*`.
+    const renamedResponse = await navigate(worker.handlers, "/");
+    expect(await renamedResponse.text()).toBe(renamed);
+    expect(await (await cache.match("/"))?.text()).toBe(renamed);
+    expect(worker.fetchMock).toHaveBeenCalledTimes(1);
+    expect(worker.cachePuts).toEqual(["https://space.example.com/"]);
+
+    // 2) Re-navigating with identical HTML skips rewriting `/` in CacheStorage.
+    worker.cachePuts.length = 0;
+    currentHtml = renamed;
+    const repeatResponse = await navigate(worker.handlers, "/");
+    expect(await repeatResponse.text()).toBe(renamed);
+    expect(worker.fetchMock).toHaveBeenCalledTimes(2);
+    expect(worker.cachePuts).toEqual([]);
   });
 
   it("does not install an error page as the shell", async () => {

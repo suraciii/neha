@@ -310,6 +310,10 @@ async fn start(
             "gateway.listener_exited",
             "the Gateway listener task stopped unexpectedly",
         );
+        use axum::serve::ListenerExt as _;
+        let listener = listener.tap_io(|stream| {
+            let _ = stream.set_nodelay(true);
+        });
         let graceful = axum::serve(listener, router).with_graceful_shutdown(async move {
             let _ = shutdown_rx.wait_for(|shutdown| *shutdown).await;
         });

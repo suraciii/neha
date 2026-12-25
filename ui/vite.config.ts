@@ -1,3 +1,6 @@
+import { createHash } from "node:crypto";
+import { readFileSync, rmSync } from "node:fs";
+import { basename, extname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import solid from "@solidjs/vite-plugin";
 import type { Plugin } from "vite";
@@ -29,13 +32,105 @@ function deferEntryStyles(): Plugin {
   };
 }
 
+// Content-hashes the static boot and icon sprite files into `/assets/*` during
+// production builds so they receive `immutable` caching and never force
+// blocking revalidation round-trips, while keeping `ui/public/` intact for dev,
+// Vitest, and strict CSP (`script-src 'self'; style-src 'self'`).
+function hashStaticAssets(): Plugin {
+  const uiDir = fileURLToPath(new URL(".", import.meta.url));
+  const publicDir = resolve(uiDir, "public");
+  let outDir = resolve(uiDir, "dist");
+  let isBuild = false;
+  const names = ["theme-boot.js", "boot.css", "boot.js", "sprite.svg"] as const;
+  type StaticName = (typeof names)[number];
+  const entries = new Map<StaticName, { source: Buffer; fileName: string; url: string }>();
+
+  function loadEntries(): void {
+    if (entries.size > 0) return;
+    for (const name of names) {
+      const source = readFileSync(resolve(publicDir, name));
+      const hash = createHash("sha256").update(source).digest("hex").slice(0, 8);
+      const ext = extname(name);
+      const stem = basename(name, ext);
+      const fileName = `assets/${stem}-${hash}${ext}`;
+      entries.set(name, { source, fileName, url: `/${fileName}` });
+    }
+  }
+
+  function entryOf(name: StaticName): { source: Buffer; fileName: string; url: string } {
+    loadEntries();
+    const entry = entries.get(name);
+    if (!entry) throw new Error(`missing static asset: ${name}`);
+    return entry;
+  }
+
+  return {
+    name: "neha-hash-static-assets",
+    config(_config, env) {
+      isBuild = env.command === "build";
+      if (isBuild) {
+        return {
+          define: {
+            __NEHA_SPRITE_URL__: JSON.stringify(entryOf("sprite.svg").url),
+          },
+        };
+      }
+      return {
+        define: {
+          __NEHA_SPRITE_URL__: JSON.stringify("/sprite.svg"),
+        },
+      };
+    },
+    configResolved(config) {
+      isBuild = config.command === "build";
+      outDir = resolve(config.root, config.build.outDir);
+    },
+    generateBundle() {
+      if (!isBuild) return;
+      loadEntries();
+      for (const { fileName, source } of entries.values()) {
+        this.emitFile({ type: "asset", fileName, source });
+      }
+    },
+    transformIndexHtml: {
+      order: "post",
+      handler(html, ctx) {
+        if (!isBuild) return html;
+        let next = html
+          .replace(/src="\/theme-boot\.js"/g, `src="${entryOf("theme-boot.js").url}"`)
+          .replace(/href="\/boot\.css"/g, `href="${entryOf("boot.css").url}"`)
+          .replace(/src="\/boot\.js"/g, `src="${entryOf("boot.js").url}"`);
+        if (
+          ctx.path === "/index.html" ||
+          ctx.path.endsWith("/index.html") ||
+          ctx.path === "/console.html" ||
+          ctx.path.endsWith("/console.html")
+        ) {
+          const sprite = entryOf("sprite.svg").url;
+          next = next.replace(
+            "</head>",
+            `    <link rel="preload" as="image" type="image/svg+xml" href="${sprite}" />\n  </head>`,
+          );
+        }
+        return next;
+      },
+    },
+    closeBundle() {
+      if (!isBuild) return;
+      for (const name of names) {
+        rmSync(resolve(outDir, name), { force: true });
+      }
+    },
+  };
+}
+
 export default defineConfig({
   css: {
     // Vite 8 bundles Lightning CSS. The native nesting and the cascade layers
     // the client authors are lowered here, and one compressor handles both.
     transformer: "lightningcss",
   },
-  plugins: [solid(), deferEntryStyles()],
+  plugins: [solid(), deferEntryStyles(), hashStaticAssets()],
   resolve: {
     // The client is organized by Feature-Sliced Design; `@/` names `src/` so a
     // slice can be imported without counting directory levels.

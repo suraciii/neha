@@ -5,6 +5,7 @@
 }
 
 {$NEHA_RELAY_DOMAIN} {
+	encode zstd gzip
 	reverse_proxy relay:8080
 }
 
@@ -12,5 +13,6 @@ https:// {
 	tls {
 		on_demand
 	}
+	encode zstd gzip
 	reverse_proxy relay:8080
 }

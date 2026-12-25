@@ -4546,3 +4546,112 @@ async fn a_signed_in_space_names_the_pwa_shell_and_manifest() {
         "{anonymous_shell}"
     );
 }
+
+#[tokio::test]
+async fn host_shell_caches_fonts_and_icons_and_answers_304_on_matching_etag() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let ui = directory.path().join("ui");
+    std::fs::create_dir_all(ui.join("assets")).expect("assets dir");
+    std::fs::create_dir_all(ui.join("fonts")).expect("fonts dir");
+    std::fs::create_dir_all(ui.join("icons")).expect("icons dir");
+    std::fs::write(
+        ui.join("console.html"),
+        "<!doctype html><html class=\"console-page\"><title>Neha</title></html>",
+    )
+    .expect("console.html");
+    std::fs::write(ui.join("fonts/Inter-latin.woff2"), b"woff2-bytes").expect("font");
+    std::fs::write(ui.join("icons/neha-mark.png"), b"png-bytes").expect("icon");
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("listener");
+    let address = listener.local_addr().expect("addr");
+    let config = Config {
+        root: directory.path().to_path_buf(),
+        storage: Storage::Local,
+        domain: DOMAIN.to_owned(),
+        origin: ORIGIN.to_owned(),
+        external_origin: None,
+        ui: Some(ui),
+        multi_space: true,
+        worker_config: None,
+        mailer: None,
+    };
+    let running = Hosting::start_for_test(
+        config,
+        listener,
+        neha_space::config::DeploymentMode::Standalone,
+    )
+    .await
+    .expect("hosting");
+
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .expect("client");
+
+    let font = client
+        .get(format!("http://{address}/fonts/Inter-latin.woff2"))
+        .header("host", DOMAIN)
+        .send()
+        .await
+        .expect("font GET");
+    assert_eq!(font.status(), StatusCode::OK);
+    assert_eq!(
+        font.headers()
+            .get("cache-control")
+            .and_then(|value| value.to_str().ok()),
+        Some("public, max-age=604800")
+    );
+    let font_etag = font
+        .headers()
+        .get("etag")
+        .and_then(|value| value.to_str().ok())
+        .expect("font ETag")
+        .to_owned();
+
+    let font_304 = client
+        .get(format!("http://{address}/fonts/Inter-latin.woff2"))
+        .header("host", DOMAIN)
+        .header("if-none-match", &font_etag)
+        .send()
+        .await
+        .expect("font conditional GET");
+    assert_eq!(font_304.status(), StatusCode::NOT_MODIFIED);
+    assert_eq!(
+        font_304
+            .headers()
+            .get("etag")
+            .and_then(|value| value.to_str().ok()),
+        Some(font_etag.as_str())
+    );
+    assert_eq!(
+        font_304
+            .headers()
+            .get("cache-control")
+            .and_then(|value| value.to_str().ok()),
+        Some("public, max-age=604800")
+    );
+    assert!(
+        font_304.headers().contains_key("content-security-policy"),
+        "304 must retain Host security headers"
+    );
+    assert!(font_304.bytes().await.expect("304 body").is_empty());
+
+    let icon = client
+        .get(format!("http://{address}/icons/neha-mark.png"))
+        .header("host", DOMAIN)
+        .send()
+        .await
+        .expect("icon GET");
+    assert_eq!(icon.status(), StatusCode::OK);
+    assert_eq!(
+        icon.headers()
+            .get("cache-control")
+            .and_then(|value| value.to_str().ok()),
+        Some("public, max-age=86400")
+    );
+    assert!(icon.headers().contains_key("etag"));
+
+    running.shutdown().await;
+}

@@ -105,13 +105,15 @@ interface IconProps {
   class?: string;
 }
 
+const SPRITE_URL = typeof __NEHA_SPRITE_URL__ === "string" ? __NEHA_SPRITE_URL__ : "/sprite.svg";
+
 export default function Icon(props: IconProps) {
   return (
     <svg
       class={`icon ${props.size ? `icon--${props.size}` : ""} ${props.class ?? ""}`}
       aria-hidden="true"
     >
-      <use href={`/sprite.svg#i-${props.name}`} />
+      <use href={`${SPRITE_URL}#i-${props.name}`} />
     </svg>
   );
 }

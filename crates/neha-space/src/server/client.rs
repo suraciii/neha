@@ -4,11 +4,12 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use axum::extract::{FromRequestParts, State};
-use axum::http::header::{CACHE_CONTROL, COOKIE, HOST, ORIGIN, VARY};
+use axum::http::header::{CACHE_CONTROL, COOKIE, ETAG, HOST, ORIGIN, VARY};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri};
 use axum::response::{Html, IntoResponse, Response};
 use neha::error::ErrorCode;
+use sha2::{Digest as _, Sha256};
 
 use crate::identity::Account;
 
@@ -109,7 +110,13 @@ pub(super) async fn client_file(
             bytes = pwa_named_manifest(&bytes, &name);
         }
     }
-    let mut response = ([(axum::http::header::CONTENT_TYPE, content_type)], bytes).into_response();
+    let etag = content_etag(&bytes);
+    let mut response = if super::files::if_none_match(&headers, &etag) {
+        StatusCode::NOT_MODIFIED.into_response()
+    } else {
+        ([(axum::http::header::CONTENT_TYPE, content_type)], bytes).into_response()
+    };
+    response.headers_mut().insert(ETAG, etag);
     response
         .headers_mut()
         .insert(CACHE_CONTROL, HeaderValue::from_static(cache));
@@ -119,6 +126,24 @@ pub(super) async fn client_file(
             .insert(VARY, HeaderValue::from_static("Cookie"));
     }
     response
+}
+
+/// Returns a deterministic strong ETag for served static client bytes.
+///
+/// Computed from the final response bytes (after any per-Space HTML or
+/// manifest rewriting) so sign-in, sign-out, or a Space rename invalidates a
+/// conditional `304` cleanly across replicas.
+#[doc(hidden)]
+pub fn content_etag(bytes: &[u8]) -> HeaderValue {
+    use std::fmt::Write as _;
+    let digest = Sha256::digest(bytes);
+    let mut hex = String::with_capacity(digest.len() * 2 + 2);
+    hex.push('"');
+    for byte in digest {
+        let _ = write!(hex, "{byte:02x}");
+    }
+    hex.push('"');
+    HeaderValue::from_str(&hex).expect("hex sha256 ETag is valid ASCII")
 }
 
 /// Returns the name a signed-in member reads as this Space's own name.
@@ -901,5 +926,124 @@ mod tests {
                 "{entry} returns to the Space root"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn client_file_returns_etag_and_304_on_if_none_match() {
+        use std::sync::Arc;
+
+        use axum::body::Body;
+        use axum::http::header::{CACHE_CONTROL, ETAG, HOST, IF_NONE_MATCH, VARY};
+        use axum::http::{Request, StatusCode};
+        use tower::ServiceExt as _;
+
+        let home_dir = tempfile::tempdir().unwrap();
+        let ui_dir = tempfile::tempdir().unwrap();
+        let index_path = ui_dir.path().join("index.html");
+        std::fs::write(&index_path, "<!doctype html><title>Neha</title>").unwrap();
+
+        let home = crate::home::Home::open(home_dir.path()).unwrap();
+        let mut server = super::SpaceServer::open(home).await.unwrap();
+        server.ui = Some(ui_dir.path().to_path_buf());
+        let host = server.browser_host.clone();
+        let server = Arc::new(server);
+
+        let first = server
+            .router()
+            .oneshot(
+                Request::builder()
+                    .uri("/")
+                    .header(HOST, &host)
+                    .extension(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+                        [127, 0, 0, 1],
+                        12345,
+                    ))))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(first.status(), StatusCode::OK);
+        let etag = first
+            .headers()
+            .get(ETAG)
+            .and_then(|value| value.to_str().ok())
+            .expect("client_file sets ETag")
+            .to_owned();
+
+        let revalidated = server
+            .router()
+            .oneshot(
+                Request::builder()
+                    .uri("/")
+                    .header(HOST, &host)
+                    .header(IF_NONE_MATCH, &etag)
+                    .extension(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+                        [127, 0, 0, 1],
+                        12345,
+                    ))))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(revalidated.status(), StatusCode::NOT_MODIFIED);
+        assert_eq!(
+            revalidated
+                .headers()
+                .get(ETAG)
+                .and_then(|value| value.to_str().ok()),
+            Some(etag.as_str())
+        );
+        assert_eq!(
+            revalidated
+                .headers()
+                .get(CACHE_CONTROL)
+                .and_then(|value| value.to_str().ok()),
+            Some("private, no-cache")
+        );
+        assert_eq!(
+            revalidated
+                .headers()
+                .get(VARY)
+                .and_then(|value| value.to_str().ok()),
+            Some("Cookie")
+        );
+        assert!(
+            revalidated
+                .headers()
+                .contains_key("content-security-policy"),
+            "304 must retain Space security headers"
+        );
+        let empty = axum::body::to_bytes(revalidated.into_body(), 1024)
+            .await
+            .unwrap();
+        assert!(empty.is_empty());
+
+        std::fs::write(&index_path, "<!doctype html><title>Updated</title>").unwrap();
+        let updated = server
+            .router()
+            .oneshot(
+                Request::builder()
+                    .uri("/")
+                    .header(HOST, &host)
+                    .header(IF_NONE_MATCH, &etag)
+                    .extension(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+                        [127, 0, 0, 1],
+                        12345,
+                    ))))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(updated.status(), StatusCode::OK);
+        assert_ne!(
+            updated
+                .headers()
+                .get(ETAG)
+                .and_then(|value| value.to_str().ok()),
+            Some(etag.as_str())
+        );
     }
 }
