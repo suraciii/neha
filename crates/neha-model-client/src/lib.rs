@@ -122,6 +122,10 @@ pub struct ChatMessage {
     /// A tool result carries at most one screenshot; a User Message carries
     /// the pictures attached to the turn.
     pub images: Vec<ChatImage>,
+    /// Provider-native assistant turn state retained across steps of one Run
+    /// so multi-step tool rounds preserve signed thinking blocks and prefix
+    /// caching.
+    pub continuation: Option<neha::Continuation>,
 }
 
 impl ChatMessage {
@@ -134,6 +138,7 @@ impl ChatMessage {
             tool_calls: Vec::new(),
             tool_call_id: None,
             images: Vec::new(),
+            continuation: None,
         }
     }
 
@@ -146,7 +151,15 @@ impl ChatMessage {
             tool_calls,
             tool_call_id: None,
             images: Vec::new(),
+            continuation: None,
         }
+    }
+
+    /// Attaches provider-native assistant continuation state to this Message.
+    #[must_use]
+    pub fn with_continuation(mut self, continuation: Option<neha::Continuation>) -> Self {
+        self.continuation = continuation;
+        self
     }
 
     /// Builds a tool result Message.
@@ -158,6 +171,7 @@ impl ChatMessage {
             tool_calls: Vec::new(),
             tool_call_id: Some(tool_call_id.into()),
             images: Vec::new(),
+            continuation: None,
         }
     }
 
@@ -301,6 +315,25 @@ impl ChatRequest<'_> {
     /// identity check that makes the state safe to read belongs here.
     fn continuation_state(&self, protocol: ProviderProtocol) -> Option<&Value> {
         let continuation = self.continuation.as_ref()?;
+        self.matching_continuation_state(continuation, protocol)
+    }
+
+    /// The native state attached to one assistant Message when it was produced
+    /// by this same Provider, Model, and protocol.
+    fn message_continuation_state<'a>(
+        &self,
+        message: &'a ChatMessage,
+        protocol: ProviderProtocol,
+    ) -> Option<&'a Value> {
+        let continuation = message.continuation.as_ref()?;
+        self.matching_continuation_state(continuation, protocol)
+    }
+
+    fn matching_continuation_state<'a>(
+        &self,
+        continuation: &'a neha::Continuation,
+        protocol: ProviderProtocol,
+    ) -> Option<&'a Value> {
         if continuation.protocol != protocol_wire(protocol)
             || continuation.provider != self.provider
             || continuation.model != self.model

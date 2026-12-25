@@ -2799,3 +2799,228 @@ async fn anthropic_proxy_opaque_400_strips_native_and_caches_only_on_success() {
     ));
     task_fail.abort();
 }
+
+#[test]
+fn multi_step_tool_round_preserves_signed_thinking_blocks_across_earlier_assistant_turns() {
+    let step1_cont = neha::Continuation {
+        protocol: "anthropic_messages".to_owned(),
+        provider: "prov-1".to_owned(),
+        model: "claude-sonnet-4".to_owned(),
+        state: json!({
+            "thinking_budget": 4096,
+            "blocks": [
+                {"type": "thinking", "thinking": "first step plan", "signature": "sig-1"},
+                {"type": "tool_use", "id": "call-1", "name": "shell", "input": {"command": "ls"}}
+            ]
+        }),
+    };
+    let step2_cont = neha::Continuation {
+        protocol: "anthropic_messages".to_owned(),
+        provider: "prov-1".to_owned(),
+        model: "claude-sonnet-4".to_owned(),
+        state: json!({
+            "thinking_budget": 4096,
+            "blocks": [
+                {"type": "thinking", "thinking": "second step plan", "signature": "sig-2"},
+                {"type": "tool_use", "id": "call-2", "name": "shell", "input": {"command": "pwd"}}
+            ]
+        }),
+    };
+    let mut request = anthropic_request("https://api.anthropic.com/v1");
+    request.provider = "prov-1";
+    request.model = "claude-sonnet-4";
+    request.max_output = Some(16_384);
+    request.continuation = Some(step2_cont.clone());
+    request.messages = vec![
+        ChatMessage::new(ChatRole::System, "be brief"),
+        ChatMessage::new(ChatRole::User, "inspect workspace"),
+        ChatMessage::assistant_calls(
+            None,
+            vec![ChatToolCall {
+                id: "call-1".to_owned(),
+                name: "shell".to_owned(),
+                arguments: r#"{"command":"ls"}"#.to_owned(),
+            }],
+        )
+        .with_continuation(Some(step1_cont)),
+        ChatMessage::tool_result("call-1", "Cargo.toml"),
+        ChatMessage::assistant_calls(
+            None,
+            vec![ChatToolCall {
+                id: "call-2".to_owned(),
+                name: "shell".to_owned(),
+                arguments: r#"{"command":"pwd"}"#.to_owned(),
+            }],
+        )
+        .with_continuation(Some(step2_cont)),
+        ChatMessage::tool_result("call-2", "/workspace"),
+    ];
+
+    let (body, budget) = super::anthropic_body(
+        &request,
+        &crate::Reasoning::Budget(4096),
+        true,
+        false,
+        false,
+    );
+    assert_eq!(budget, Some(4096));
+    let wire = serde_json::to_value(&body).unwrap();
+    let messages = wire["messages"].as_array().unwrap();
+    // Both step 1 (index 1) and step 2 (index 3) retain their signed thinking
+    // blocks so the prefix remains append-only across multi-step tool rounds.
+    assert_eq!(messages[1]["role"], "assistant");
+    assert_eq!(messages[1]["content"][0]["type"], "thinking");
+    assert_eq!(messages[1]["content"][0]["signature"], "sig-1");
+    assert_eq!(messages[3]["role"], "assistant");
+    assert_eq!(messages[3]["content"][0]["type"], "thinking");
+    assert_eq!(messages[3]["content"][0]["signature"], "sig-2");
+
+    // Switching to another model drops provider/model-mismatched continuations
+    // cleanly without emitting orphaned thinking blocks.
+    request.model = "claude-opus-4";
+    let (switched, switched_budget) = super::anthropic_body(
+        &request,
+        &crate::Reasoning::Budget(4096),
+        true,
+        false,
+        false,
+    );
+    assert_eq!(switched_budget, None);
+    let switched_wire = serde_json::to_value(&switched).unwrap();
+    let switched_msgs = switched_wire["messages"].as_array().unwrap();
+    assert_eq!(switched_msgs[1]["content"][0]["type"], "tool_use");
+    assert_eq!(switched_msgs[3]["content"][0]["type"], "tool_use");
+}
+
+#[test]
+fn retained_blocks_reject_disabled_thinking_bad_budgets_unsigned_thinking_and_empty_blocks() {
+    let make_req = |earlier_state: serde_json::Value, latest_cont: Option<neha::Continuation>| {
+        let mut request = anthropic_request("https://api.anthropic.com/v1");
+        request.provider = "prov-1";
+        request.model = "claude-sonnet-4";
+        request.max_output = Some(16_384);
+        request.continuation = latest_cont.clone();
+        request.messages = vec![
+            ChatMessage::new(ChatRole::System, "be brief"),
+            ChatMessage::new(ChatRole::User, "inspect workspace"),
+            ChatMessage::assistant_calls(
+                None,
+                vec![ChatToolCall {
+                    id: "call-1".to_owned(),
+                    name: "shell".to_owned(),
+                    arguments: r#"{"command":"ls"}"#.to_owned(),
+                }],
+            )
+            .with_continuation(Some(neha::Continuation {
+                protocol: "anthropic_messages".to_owned(),
+                provider: "prov-1".to_owned(),
+                model: "claude-sonnet-4".to_owned(),
+                state: earlier_state,
+            })),
+            ChatMessage::tool_result("call-1", "Cargo.toml"),
+            ChatMessage::assistant_calls(
+                None,
+                vec![ChatToolCall {
+                    id: "call-2".to_owned(),
+                    name: "shell".to_owned(),
+                    arguments: r#"{"command":"pwd"}"#.to_owned(),
+                }],
+            )
+            .with_continuation(latest_cont),
+            ChatMessage::tool_result("call-2", "/workspace"),
+        ];
+        request
+    };
+    let valid_latest = Some(neha::Continuation {
+        protocol: "anthropic_messages".to_owned(),
+        provider: "prov-1".to_owned(),
+        model: "claude-sonnet-4".to_owned(),
+        state: json!({
+            "thinking_budget": 4096,
+            "blocks": [
+                {"type": "thinking", "thinking": "step 2", "signature": "sig-2"},
+                {"type": "tool_use", "id": "call-2", "name": "shell", "input": {"command": "pwd"}}
+            ]
+        }),
+    });
+
+    // 1. Thinking disabled (`latest_cont == None` -> `thinking_budget == None`):
+    // earlier signed thinking must not be emitted.
+    let disabled_req = make_req(
+        json!({
+            "thinking_budget": 4096,
+            "blocks": [
+                {"type": "thinking", "thinking": "step 1", "signature": "sig-1"},
+                {"type": "tool_use", "id": "call-1", "name": "shell", "input": {"command": "ls"}}
+            ]
+        }),
+        None,
+    );
+    let (body, budget) =
+        super::anthropic_body(&disabled_req, &crate::Reasoning::None, true, false, false);
+    assert_eq!(budget, None);
+    let wire = serde_json::to_value(&body).unwrap();
+    assert_eq!(wire["messages"][1]["content"][0]["type"], "tool_use");
+
+    // 2. Mismatched budget, missing budget, unsigned thinking, empty redacted
+    // thinking, and empty `blocks: []` all fall back cleanly to synthesized
+    // `tool_use` blocks without dropping the assistant message.
+    for (label, bad_state) in [
+        (
+            "mismatched budget",
+            json!({
+                "thinking_budget": 2048,
+                "blocks": [
+                    {"type": "thinking", "thinking": "step 1", "signature": "sig-1"},
+                    {"type": "tool_use", "id": "call-1", "name": "shell", "input": {"command": "ls"}}
+                ]
+            }),
+        ),
+        (
+            "missing stored budget",
+            json!({
+                "blocks": [
+                    {"type": "thinking", "thinking": "step 1", "signature": "sig-1"},
+                    {"type": "tool_use", "id": "call-1", "name": "shell", "input": {"command": "ls"}}
+                ]
+            }),
+        ),
+        (
+            "unsigned thinking block",
+            json!({
+                "thinking_budget": 4096,
+                "blocks": [
+                    {"type": "thinking", "thinking": "unsigned"},
+                    {"type": "tool_use", "id": "call-1", "name": "shell", "input": {"command": "ls"}}
+                ]
+            }),
+        ),
+        (
+            "empty redacted_thinking data",
+            json!({
+                "thinking_budget": 4096,
+                "blocks": [
+                    {"type": "redacted_thinking", "data": ""},
+                    {"type": "tool_use", "id": "call-1", "name": "shell", "input": {"command": "ls"}}
+                ]
+            }),
+        ),
+        (
+            "empty blocks array",
+            json!({"thinking_budget": 4096, "blocks": []}),
+        ),
+    ] {
+        let req = make_req(bad_state, valid_latest.clone());
+        let (body, budget) =
+            super::anthropic_body(&req, &crate::Reasoning::Budget(4096), true, false, false);
+        assert_eq!(budget, Some(4096), "{label}");
+        let wire = serde_json::to_value(&body).unwrap();
+        let msgs = wire["messages"].as_array().unwrap();
+        assert_eq!(
+            msgs[1]["role"], "assistant",
+            "{label}: assistant turn must not be dropped"
+        );
+        assert_eq!(msgs[1]["content"][0]["type"], "tool_use", "{label}");
+        assert_eq!(msgs[1]["content"][0]["id"], "call-1", "{label}");
+    }
+}

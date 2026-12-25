@@ -844,6 +844,30 @@ pub(crate) async fn finish_run(
         neha_bot::run::load_background_sessions(store, state, &history_snapshot).await;
     let history_cursors =
         neha_bot::run::history_cursors_from_snapshot(&history_snapshot, Some(pending.message));
+    let memory_window = if pending.subagent.is_some() {
+        None
+    } else {
+        neha_bot::run::history_memory_window(&history_snapshot, Some(pending.message))
+    };
+    let memory_cutoff_seq = memory_window.map(|window| window.cutoff_seq);
+    if let Some(window) = memory_window {
+        let bot_memories = store
+            .reader()
+            .bot_memories(pending.bot.id, true)
+            .await
+            .unwrap_or_default();
+        neha_bot::run::attach_window_memories(
+            state,
+            pending.bot.id,
+            pending.chat.id(),
+            pending.acting,
+            &bot_memories,
+            &history_cursors,
+            &mut history,
+            window.has_summary,
+            window.cutoff_seq,
+        );
+    }
     neha_bot::run::append_background_sessions(&mut history, background_sessions.as_deref());
     neha_bot::run::append_interrupted_handoff(&mut history, interrupted_handoff.as_deref());
     let deployment_oauth_clients =
@@ -902,7 +926,8 @@ pub(crate) async fn finish_run(
             prerequisite_evidence,
             capabilities: neha_bot::run::prompt_capabilities(&pending, offered.screens)
                 .with_channel_plain_text(channel_plain_text)
-                .with_hosted_computer_availability(hosted_computer_availability(plane, &pending)),
+                .with_hosted_computer_availability(hosted_computer_availability(plane, &pending))
+                .with_memory_cutoff_seq(memory_cutoff_seq),
             runtime: deps.plane.runtime.clone(),
         },
         history_cursors: history_cursors.clone(),
@@ -927,7 +952,7 @@ pub(crate) async fn finish_run(
         .with_budget_guard(&budget)
         .with_usage_meter(meter.for_compaction())
         .with_cache_key(cache_key);
-    let (mut history, history_cursors) = compact_history(
+    let (mut history, history_cursors, memory_cutoff_seq) = compact_history(
         store,
         state,
         &log,
@@ -958,6 +983,7 @@ pub(crate) async fn finish_run(
             offered,
             meter: Some(meter),
             channel_plain_text: Some(channel_plain_text),
+            memory_cutoff_seq,
         },
     ))
     .await
@@ -982,6 +1008,10 @@ pub(crate) struct FinishInput {
     pub(super) meter: Option<Arc<neha_record::billing::RunUsageMeter>>,
     /// Already-resolved plain-text channel origin when coming from `finish_run`.
     pub(super) channel_plain_text: Option<bool>,
+    /// Baseline memory cutoff for the system prompt when window-delta memories
+    /// were attached to `history` (`None` on recovery or Subagent Runs, which
+    /// keep all active memories in the system prompt).
+    pub(super) memory_cutoff_seq: Option<neha::seq::Seq>,
 }
 
 pub(crate) async fn finish_run_with(
@@ -1001,6 +1031,7 @@ pub(crate) async fn finish_run_with(
         offered,
         meter,
         channel_plain_text,
+        memory_cutoff_seq,
     } = input;
     let store: &ProjectedStore = plane.store.as_ref();
     let state: neha_record::state::StateRef<'_> = &plane.state;
@@ -1293,7 +1324,8 @@ pub(crate) async fn finish_run_with(
             prerequisite_evidence,
             capabilities: neha_bot::run::prompt_capabilities(&pending, offered.screens)
                 .with_channel_plain_text(channel_plain_text)
-                .with_hosted_computer_availability(hosted_computer_availability(plane, &pending)),
+                .with_hosted_computer_availability(hosted_computer_availability(plane, &pending))
+                .with_memory_cutoff_seq(memory_cutoff_seq),
             runtime: deps.plane.runtime.clone(),
         },
         history_cursors,

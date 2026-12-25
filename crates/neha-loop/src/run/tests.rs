@@ -6432,3 +6432,70 @@ async fn a_resumed_step_uses_the_refreshed_web_tools() {
         "the resumed step refreshes its tools too, before the next request"
     );
 }
+
+#[tokio::test]
+async fn multi_step_tool_round_retains_each_assistant_turns_continuation() {
+    let cont1 = Continuation {
+        protocol: "anthropic_messages".to_owned(),
+        provider: "prov-1".to_owned(),
+        model: "claude-sonnet-4".to_owned(),
+        state: json!({
+            "thinking_budget": 4096,
+            "blocks": [
+                {"type": "thinking", "thinking": "step 1", "signature": "sig-1"},
+                {"type": "tool_use", "id": "call-1", "name": "shell", "input": {"command": "echo 1"}}
+            ]
+        }),
+    };
+    let cont2 = Continuation {
+        protocol: "anthropic_messages".to_owned(),
+        provider: "prov-1".to_owned(),
+        model: "claude-sonnet-4".to_owned(),
+        state: json!({
+            "thinking_budget": 4096,
+            "blocks": [
+                {"type": "thinking", "thinking": "step 2", "signature": "sig-2"},
+                {"type": "tool_use", "id": "call-2", "name": "shell", "input": {"command": "echo 2"}}
+            ]
+        }),
+    };
+    let mut step1 =
+        calls_reply(vec![call("call-1", "shell", json!({"command": "echo 1"}))]).unwrap();
+    step1.continuation = Some(cont1.clone());
+    let mut step2 =
+        calls_reply(vec![call("call-2", "shell", json!({"command": "echo 2"}))]).unwrap();
+    step2.continuation = Some(cont2.clone());
+    let model = FakeModel::with(vec![Ok(step1), Ok(step2), reply("all done")]);
+    let mut recorder = TestRecorder::default();
+
+    let (text, _usage, succeeded) = reply_outcome(
+        run(
+            &FakeRuntime::default(),
+            &model,
+            &mut recorder,
+            RunRequest::new("system", vec![Message::user("run two steps")], 100),
+        )
+        .await,
+    );
+
+    assert_eq!(text, "all done");
+    assert!(succeeded);
+    let requests = model.requests.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    let step3_assistants: Vec<&Message> = requests[2]
+        .messages
+        .iter()
+        .filter(|message| message.role == Role::Assistant)
+        .collect();
+    assert_eq!(step3_assistants.len(), 2);
+    assert_eq!(
+        step3_assistants[0].continuation.as_ref(),
+        Some(&cont1),
+        "earlier assistant turn keeps its continuation across later steps of the same Run"
+    );
+    assert_eq!(
+        step3_assistants[1].continuation.as_ref(),
+        Some(&cont2),
+        "latest assistant turn keeps its own continuation"
+    );
+}

@@ -405,7 +405,22 @@ fn responses_body<'a>(
         .messages
         .iter()
         .rposition(|message| message.role == ChatRole::Assistant);
+    let mut replayed_last_assistant = false;
+    for (index, message) in request.messages.iter().enumerate() {
+        if message.role == ChatRole::Assistant
+            && let Some(items) = responses_items_from_state(
+                request.message_continuation_state(message, ProviderProtocol::OpenAiResponses),
+            )
+        {
+            normalized[index] = items;
+            if Some(index) == last_assistant {
+                replayed_last_assistant = true;
+            }
+        }
+    }
+
     if let Some(index) = last_assistant
+        && !replayed_last_assistant
         && index + 1 < request.messages.len()
         && request.messages[index + 1..]
             .iter()
@@ -470,12 +485,13 @@ fn responses_body<'a>(
 }
 
 /// The raw OpenAI Responses items to replay, when this Provider supplies them.
+fn responses_items_from_state(state: Option<&Value>) -> Option<Vec<Value>> {
+    let items = state?.get("items")?.as_array()?.clone();
+    (!items.is_empty()).then_some(items)
+}
+
 fn responses_continuation(request: &ChatRequest<'_>) -> Option<Vec<Value>> {
-    request
-        .continuation_state(ProviderProtocol::OpenAiResponses)?
-        .get("items")?
-        .as_array()
-        .cloned()
+    responses_items_from_state(request.continuation_state(ProviderProtocol::OpenAiResponses))
 }
 
 /// One OpenAI Responses stream event, decoded without an intermediate JSON tree

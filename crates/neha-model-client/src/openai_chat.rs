@@ -43,8 +43,6 @@ pub(super) async fn chat_completions(
                 .get(index + 1)
                 .is_some_and(|message| message.role == ChatRole::Tool)
         });
-    let server_tool_calls = native_continuation.and_then(|state| state.get("server_tool_calls"));
-    let annotations = native_continuation.and_then(|state| state.get("annotations"));
     for (index, message) in request.messages.iter().enumerate() {
         if message.role != ChatRole::Tool {
             push_tool_pictures(&mut messages, &mut pictures);
@@ -66,6 +64,13 @@ pub(super) async fn chat_completions(
             }));
             Some(WireContent::Parts(parts))
         };
+        let message_native = (message.role == ChatRole::Assistant)
+            .then(|| {
+                request
+                    .message_continuation_state(message, request.protocol)
+                    .or_else(|| (Some(index) == native_assistant).then_some(native_continuation)?)
+            })
+            .flatten();
         messages.push(WireMessage {
             role: message.role,
             content,
@@ -75,16 +80,8 @@ pub(super) async fn chat_completions(
                 Some(message.tool_calls.iter().map(WireToolCall::from).collect())
             },
             tool_call_id: message.tool_call_id.as_deref(),
-            server_tool_calls: if Some(index) == native_assistant {
-                server_tool_calls
-            } else {
-                None
-            },
-            annotations: if Some(index) == native_assistant {
-                annotations
-            } else {
-                None
-            },
+            server_tool_calls: message_native.and_then(|state| state.get("server_tool_calls")),
+            annotations: message_native.and_then(|state| state.get("annotations")),
         });
         if !message.images.is_empty() && message.role == ChatRole::Tool {
             pictures.push((

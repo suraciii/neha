@@ -162,16 +162,21 @@ pub async fn compact_history(
     history: Vec<LoopMessage>,
     history_cursors: Vec<crate::run::HistoryCursor>,
     snapshot: &neha_record::store::read::HistorySnapshot,
-) -> (Vec<LoopMessage>, Vec<crate::run::HistoryCursor>) {
+) -> (
+    Vec<LoopMessage>,
+    Vec<crate::run::HistoryCursor>,
+    Option<neha::seq::Seq>,
+) {
+    let initial_memory_cutoff = log.parts.capabilities.memory_cutoff_seq;
     if pending.subagent.is_some() || pending.model.context_limit == 0 {
-        return (history, history_cursors);
+        return (history, history_cursors, initial_memory_cutoff);
     }
     // The stop command signals this channel after it records the Run's end.
     let (_cancel_hold, mut cancel) = log.runs().hold_cancel(pending.run);
     let Some(threshold) =
         neha_loop::context_threshold(pending.model.context_limit, pending.model.max_output)
     else {
-        return (history, history_cursors);
+        return (history, history_cursors, initial_memory_cutoff);
     };
     // Pressure compaction keeps the input budget's retention share of recent
     // Chat history raw; a short conversation stays whole.
@@ -205,7 +210,7 @@ pub async fn compact_history(
     // cached prefix or counted in its budget.
     let tools = web_offered_tools(pending, &offered.tools);
     if neha_loop::estimate_tokens_with_system(Some(&system), &history, &tools) < threshold {
-        return (history, history_cursors);
+        return (history, history_cursors, initial_memory_cutoff);
     }
     // The Bot-reply gate keeps the event history: every Bot write in the
     // Thread after the prior summary counts, even when a later human write
@@ -233,24 +238,24 @@ pub async fn compact_history(
             .await
         {
             Ok(replied) => replied,
-            Err(_) => return (history, history_cursors),
+            Err(_) => return (history, history_cursors, initial_memory_cutoff),
         },
     };
     let plan = {
         let Ok(state) = state.read() else {
-            return (history, history_cursors);
+            return (history, history_cursors, initial_memory_cutoff);
         };
         compaction_span_from_snapshot(snapshot, &state, Some(pending.message), bot_replied, retain)
     };
     let Some(plan) = plan else {
-        return (history, history_cursors);
+        return (history, history_cursors, initial_memory_cutoff);
     };
     // A stop that landed while the plan was read starts no Model work. This
     // run attempts one compaction: a summary that fails after a flush that
     // wrote notes leaves the notes in the record and the run with its
     // original history; the loop does not flush the same cut again.
     if cancel.is_cancelled() {
-        return (history, history_cursors);
+        return (history, history_cursors, initial_memory_cutoff);
     }
     log.attempted.store(true, Ordering::SeqCst);
     let tainted = super::auto_review::run_tainted(store, state, pending.run).await;
@@ -263,11 +268,11 @@ pub async fn compact_history(
             .await;
         let notes = tokio::select! {
             biased;
-            _ = cancel.cancelled() => return (history, history_cursors),
+            _ = cancel.cancelled() => return (history, history_cursors, initial_memory_cutoff),
             notes = compactor.flush(&conversation, &tools) => notes,
         };
         if cancel.is_cancelled() {
-            return (history, history_cursors);
+            return (history, history_cursors, initial_memory_cutoff);
         }
         log.write_flushed_notes(notes).await;
     }
@@ -276,14 +281,14 @@ pub async fn compact_history(
     // while it is in flight ends it: the Run the User ended gets no compaction.
     let summary = tokio::select! {
         biased;
-        _ = cancel.cancelled() => return (history, history_cursors),
+        _ = cancel.cancelled() => return (history, history_cursors, initial_memory_cutoff),
         summary = compactor.summarize(Some(&system), &plan.span, &tools) => summary,
     };
     let Some(summary) = summary else {
-        return (history, history_cursors);
+        return (history, history_cursors, initial_memory_cutoff);
     };
     if cancel.is_cancelled() {
-        return (history, history_cursors);
+        return (history, history_cursors, initial_memory_cutoff);
     }
     if let Err(error) = log
         .record_compaction(plan.thread, plan.up_to_seq, summary)
@@ -296,20 +301,47 @@ pub async fn compact_history(
             error_message = scrub_error(&error.to_string()).as_str(),
             "cannot record a compaction"
         );
-        return (history, history_cursors);
+        return (history, history_cursors, initial_memory_cutoff);
     }
-    let Ok((snapshot, state)) = load_history_snapshot(store, state, pending.run).await else {
-        return (history, history_cursors);
+    let (mut history, history_cursors, memory_window) = {
+        let Ok((snapshot, state_guard)) = load_history_snapshot(store, state, pending.run).await
+        else {
+            return (history, history_cursors, initial_memory_cutoff);
+        };
+        let history = history_messages_from_snapshot(
+            &snapshot,
+            &state_guard,
+            Some(pending.message),
+            &log.parts.prerequisite_evidence,
+        );
+        let history_cursors =
+            crate::run::history_cursors_from_snapshot(&snapshot, Some(pending.message));
+        let memory_window = crate::run::history_memory_window(&snapshot, Some(pending.message));
+        (history, history_cursors, memory_window)
     };
-    let history = history_messages_from_snapshot(
-        &snapshot,
-        &state,
-        Some(pending.message),
-        &log.parts.prerequisite_evidence,
-    );
-    let history_cursors =
-        crate::run::history_cursors_from_snapshot(&snapshot, Some(pending.message));
-    (history, history_cursors)
+    if let Some(window) = memory_window {
+        let updated_memories = store
+            .reader()
+            .bot_memories(pending.bot.id, true)
+            .await
+            .unwrap_or_default();
+        crate::run::attach_window_memories(
+            state,
+            pending.bot.id,
+            pending.chat.id(),
+            pending.acting,
+            &updated_memories,
+            &history_cursors,
+            &mut history,
+            window.has_summary,
+            window.cutoff_seq,
+        );
+    }
+    (
+        history,
+        history_cursors,
+        memory_window.map(|window| window.cutoff_seq),
+    )
 }
 
 /// Finishes a recovered run whose final answer is already in the record.
@@ -1042,6 +1074,7 @@ async fn steered_continuation(
     computer: &dyn BotComputerPort,
     pending: &PendingRun,
     mcp: &McpCatalog,
+    memory_cutoff_seq: Option<neha::seq::Seq>,
 ) -> Result<Option<SteeredContinuation>, BotError> {
     let current = state
         .read()
@@ -1056,9 +1089,16 @@ async fn steered_continuation(
         return Ok(None);
     }
     let pictures = replay_pictures(blobs, computer, &current).await;
-    let plan = super::recovery::prepare_recovery_snapshot(store, state, &current, mcp, &pictures)
-        .await
-        .map_err(BotError::internal)?;
+    let plan = super::recovery::prepare_recovery_snapshot_with_memory_cutoff(
+        store,
+        state,
+        &current,
+        mcp,
+        &pictures,
+        memory_cutoff_seq,
+    )
+    .await
+    .map_err(BotError::internal)?;
     let RecoveryPlan::Continue(plan) = plan else {
         return Err(BotError::internal(
             "a steered run was not planned to continue",
@@ -1599,12 +1639,13 @@ pub async fn execute_run<R: RunActionRuntime>(
                             .cloned()
                             .ok_or_else(|| BotError::internal("the run is gone"))?;
                         let pictures = replay_pictures(blobs, computer, &current).await;
-                        match super::recovery::prepare_recovery_snapshot(
+                        match super::recovery::prepare_recovery_snapshot_with_memory_cutoff(
                             store,
                             state,
                             &current,
                             &offered.mcp,
                             &pictures,
+                            log.parts.capabilities.memory_cutoff_seq,
                         )
                         .await
                         {
@@ -1660,6 +1701,7 @@ pub async fn execute_run<R: RunActionRuntime>(
                                             computer,
                                             &pending,
                                             &offered.mcp,
+                                            log.parts.capabilities.memory_cutoff_seq,
                                         )
                                         .await?
                                         else {
@@ -2037,9 +2079,16 @@ pub async fn execute_run<R: RunActionRuntime>(
                 // steer for this step's boundary. The Run keeps the Bot's
                 // execution place while this continuation works, so a second
                 // Message sent during it steers the same Run.
-                let Some(next) =
-                    steered_continuation(store, state, blobs, computer, &pending, &recorder.mcp)
-                        .await?
+                let Some(next) = steered_continuation(
+                    store,
+                    state,
+                    blobs,
+                    computer,
+                    &pending,
+                    &recorder.mcp,
+                    recorder.log.parts.capabilities.memory_cutoff_seq,
+                )
+                .await?
                 else {
                     return Ok(Finished::Cancelled);
                 };
