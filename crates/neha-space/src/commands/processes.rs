@@ -46,6 +46,18 @@ const REDACTION_RULES_WITHHELD: &str =
 /// The most earlier turns one stitched conversation carries.
 const MAX_HISTORY_TURNS: usize = 20;
 
+/// How long a person's stop waits to read the conversation it is ending.
+///
+/// The Computer answers a conversation peek from its own session record, so a
+/// healthy one answers at once. A silent or wedged Computer must not hold the
+/// stop: the snapshot is best-effort, while the stop is the action asked for.
+const STOP_CONVERSATION_TIMEOUT: std::time::Duration = if cfg!(any(test, feature = "test-support"))
+{
+    std::time::Duration::from_millis(250)
+} else {
+    std::time::Duration::from_secs(3)
+};
+
 /// Lists the background processes one caller may see.
 pub(crate) async fn process_session_list(
     context: &CommandContext<'_>,
@@ -649,6 +661,35 @@ async fn inspect_scrubber(
     })
 }
 
+/// Reads the live coding conversation one stop is about to end.
+///
+/// A stop forgets the Computer's session at once, so the exit notice that
+/// follows can no longer read a coding agent's conversation. The live turn is
+/// therefore read and scrubbed before the stop reaches the Computer, and kept
+/// only once the stop was accepted. The read is bounded: a Computer that does
+/// not answer loses its snapshot, never the stop.
+async fn capture_stopping_conversation(
+    context: &CommandContext<'_>,
+    row: &BackgroundProcessRow,
+) -> Option<String> {
+    if row.conversation_snapshot.is_some() || row_agent_kind(row).is_none() {
+        return None;
+    }
+    // Resolve the rules before reading: the Computer must never be asked for
+    // text this Space cannot scrub.
+    let scrubber = inspect_scrubber(context, row.acting_user_id, row)
+        .await
+        .ok()?;
+    let turn = tokio::time::timeout(
+        STOP_CONVERSATION_TIMEOUT,
+        read_conversation_turn(context, row),
+    )
+    .await
+    .ok()?
+    .ok()??;
+    neha_bot::process_events::captured_snapshot(&turn, Some(&scrubber), true, true)
+}
+
 /// Stops one process the caller may stop.
 pub(crate) async fn process_session_stop(
     context: &CommandContext<'_>,
@@ -675,6 +716,10 @@ pub(crate) async fn process_session_stop(
         ));
     }
     if row.status == BackgroundProcessStatus::Running {
+        // The Computer forgets a stopped session immediately, so the exit
+        // path's capture finds nothing left to read. Keep the live turn here,
+        // and store it only when the stop was accepted.
+        let stopped_snapshot = capture_stopping_conversation(context, &row).await;
         // Mark the stop before the Computer hears it: an in-process Computer
         // reports the session's end synchronously, and that wake must already
         // see why the process ended. Concurrent stops share this mark; a
@@ -691,6 +736,28 @@ pub(crate) async fn process_session_stop(
         context
             .processes
             .finish_user_stop(row.computer_id, &row.session_id, true);
+        if let Some(snapshot) = stopped_snapshot {
+            let agent_session_id =
+                decode_snapshot(&snapshot).and_then(|stored| stored.agent_session_id);
+            if let Err(error) = context
+                .store
+                .set_background_conversation(
+                    row.computer_id,
+                    row.session_id.clone(),
+                    agent_session_id,
+                    Some(snapshot),
+                )
+                .await
+            {
+                tracing::warn!(
+                    target: "neha::process",
+                    event = "process.conversation_write_failed",
+                    computer = %row.computer_id,
+                    error = %error,
+                    "a stopped coding agent's conversation snapshot could not be recorded"
+                );
+            }
+        }
     }
     context
         .links

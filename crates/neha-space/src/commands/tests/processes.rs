@@ -442,6 +442,196 @@ async fn a_failed_stop_rolls_back_its_user_stop_mark() {
     );
 }
 
+/// A person's stop forgets the Computer's session at once, so the exit path
+/// cannot read the conversation afterwards. The stop command keeps the live
+/// scrubbed turn itself, and the reader finds it on the ended row.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_keeps_the_scrubbed_conversation_the_exit_cannot_read() {
+    let fixture = Fixture::open().await;
+    fixture.space.plane.runs.stop();
+    let context = fixture.space.context();
+    let author = fixture.account(fixture.owner, false);
+    seal_launch(&fixture, "s-1", &LaunchSecrets::default()).await;
+    let process = coding_row(&fixture, "s-1", BackgroundProcessStatus::Running, None).await;
+    let (frames, mut outgoing) = tokio::sync::mpsc::channel(8);
+    let link = fixture.space.plane.links.connect_with_version(
+        fixture.computer,
+        frames,
+        AccessCapabilities::UNSUPPORTED,
+        None,
+        None,
+        ScreenDeclaration::default(),
+        neha_computer::channel::CHANNEL_VERSION,
+        None,
+    );
+    let live = peek_conversation(
+        "s-1",
+        neha::coding_conversation::CodingConversationTurn {
+            agent_session_id: Some("session-7".to_owned()),
+            prompt: Some("fix the build".to_owned()),
+            replies: vec!["half done".to_owned()],
+            status: neha::coding_conversation::CodingTurnStatus::Running,
+            live_status: Some(neha::coding_conversation::CodingLiveStatus::Editing),
+            ..neha::coding_conversation::CodingConversationTurn::default()
+        },
+    );
+    let caller = session();
+    let (result, ()) = tokio::join!(
+        execute(
+            &context,
+            &author,
+            &caller,
+            Id::new(),
+            CommandCall::ProcessSessionStop(ProcessSessionStop {
+                computer: fixture.computer,
+                session_id: "s-1".to_owned(),
+            }),
+        ),
+        async {
+            answer_peek(std::sync::Arc::clone(&link), &mut outgoing, live).await;
+            let frame = tokio::time::timeout(std::time::Duration::from_secs(2), outgoing.recv())
+                .await
+                .expect("the Computer hears the stop")
+                .expect("the link stays open");
+            let HostFrame::ProcessStopScope { session, .. } = frame else {
+                panic!("expected a session-scoped stop, got {frame:?}");
+            };
+            assert_eq!(session, Some("s-1".to_owned()));
+        },
+    );
+    assert_eq!(result.unwrap().result["stopped"], json!(true));
+    let stored = fixture
+        .space
+        .plane
+        .store
+        .background_process(fixture.computer, "s-1".to_owned())
+        .await
+        .unwrap()
+        .unwrap();
+    let snapshot = stored
+        .conversation_snapshot
+        .expect("the stop keeps the conversation it ended");
+    let kept: neha::coding_conversation::CodingConversationTurn =
+        serde_json::from_str(&snapshot).unwrap();
+    assert_eq!(
+        kept.status,
+        neha::coding_conversation::CodingTurnStatus::Stopped
+    );
+    assert_eq!(kept.error, None);
+    assert_eq!(kept.live_status, None);
+    assert_eq!(kept.replies, vec!["half done".to_owned()]);
+
+    // The Computer's session is gone when the exit arrives; the reader still
+    // answers the stopped turn from the row instead of reporting it expired.
+    let scope = neha_bot::process_events::EventScope::from_deps(fixture.space.deps());
+    neha_bot::process_events::handle(
+        &scope,
+        fixture.computer,
+        neha_bot::process_events::PendingEvent::Ended(neha_computer::SessionEnded {
+            bot: fixture.bot_owner.to_string(),
+            run: Id::new().to_string(),
+            session: "s-1".to_owned(),
+            owner_key: Some(process.owner_key.clone()),
+            exit_code: None,
+            signal: Some("SIGKILL".to_owned()),
+            stop_reason: None,
+            snapshot: Some("half done\n".to_owned()),
+        }),
+    )
+    .await;
+    let snapshot: ProcessSessionSnapshot = serde_json::from_value(
+        execute(
+            &context,
+            &author,
+            &session(),
+            Id::new(),
+            CommandCall::ProcessSessionInspect(ProcessSessionInspect {
+                computer: fixture.computer,
+                session_id: "s-1".to_owned(),
+                view: ProcessSessionView::Conversation,
+            }),
+        )
+        .await
+        .unwrap()
+        .result,
+    )
+    .unwrap();
+    let conversation = snapshot.conversation.expect("the ended row answers");
+    assert_eq!(
+        conversation.status,
+        neha::coding_conversation::CodingTurnStatus::Stopped
+    );
+    assert_eq!(conversation.turns[0].replies, vec!["half done".to_owned()]);
+}
+
+/// A Computer that never answers the conversation peek must not hold the
+/// stop: the snapshot is best-effort, while the stop itself must still land.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_silent_computer_still_hears_the_stop() {
+    let fixture = Fixture::open().await;
+    let context = fixture.space.context();
+    let author = fixture.account(fixture.owner, false);
+    seal_launch(&fixture, "s-2", &LaunchSecrets::default()).await;
+    coding_row(&fixture, "s-2", BackgroundProcessStatus::Running, None).await;
+    let (frames, mut outgoing) = tokio::sync::mpsc::channel(8);
+    let _link = fixture.space.plane.links.connect_with_version(
+        fixture.computer,
+        frames,
+        AccessCapabilities::UNSUPPORTED,
+        None,
+        None,
+        ScreenDeclaration::default(),
+        neha_computer::channel::CHANNEL_VERSION,
+        None,
+    );
+    let caller = session();
+    let (result, ()) = tokio::join!(
+        execute(
+            &context,
+            &author,
+            &caller,
+            Id::new(),
+            CommandCall::ProcessSessionStop(ProcessSessionStop {
+                computer: fixture.computer,
+                session_id: "s-2".to_owned(),
+            }),
+        ),
+        async {
+            let mut saw_stop = false;
+            let mut saw_peek = false;
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+            while !saw_stop {
+                let frame = tokio::time::timeout_at(deadline, outgoing.recv())
+                    .await
+                    .expect("the stop does not wait on the unanswered peek")
+                    .expect("the link stays open");
+                match frame {
+                    HostFrame::ProcessPeek { .. } => saw_peek = true,
+                    HostFrame::ProcessStopScope { session, .. } => {
+                        assert_eq!(session, Some("s-2".to_owned()));
+                        saw_stop = true;
+                    }
+                    _ => {}
+                }
+            }
+            assert!(saw_peek, "the stop still tried to keep the conversation");
+        },
+    );
+    assert_eq!(result.unwrap().result["stopped"], json!(true));
+    let stored = fixture
+        .space
+        .plane
+        .store
+        .background_process(fixture.computer, "s-2".to_owned())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        stored.conversation_snapshot, None,
+        "an unanswered conversation is never stored"
+    );
+}
+
 /// A second stop racing the first inserts no mark, so its own failure must
 /// not roll back the first stop's mark.
 #[tokio::test(flavor = "multi_thread")]
