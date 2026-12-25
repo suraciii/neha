@@ -168,7 +168,7 @@ impl CancelToken {
 
     fn cancel(&self) {
         self.cancelled.store(true, Ordering::SeqCst);
-        let _ = self.sender.send(true);
+        self.sender.send_replace(true);
     }
 
     fn is_cancelled(&self) -> bool {

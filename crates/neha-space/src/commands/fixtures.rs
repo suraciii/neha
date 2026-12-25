@@ -53,6 +53,12 @@ pub(crate) struct TestSpace {
     pub(crate) _directory: tempfile::TempDir,
 }
 
+impl Drop for TestSpace {
+    fn drop(&mut self) {
+        self.plane.runs.stop();
+    }
+}
+
 /// Fluent builder for [`TestSpace`].
 pub(crate) struct TestSpaceBuilder {
     authority: Arc<dyn crate::seam::SessionAuthority>,

@@ -128,7 +128,7 @@ impl RunningRelay {
             .lock()
             .expect("the registry lock is not poisoned")
             .begin_shutdown();
-        let _ = state.shutdown.send(true);
+        state.shutdown.send_replace(true);
         let drained = tokio::time::timeout(SHUTDOWN_GRACE, async {
             let _ = tokio::join!(&mut public_task, &mut internal_task);
             while state.active_tunnels.load(Ordering::Acquire) > 0 {

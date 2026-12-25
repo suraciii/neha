@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Enforce Rust test-hygiene ratchets across `crates/*/src/**/*.rs`.
+"""Enforce Rust test-hygiene and watch-channel invariants across `crates/`.
 
-Checks two deterministic invariants with zero Rust compilation, reusing the
+Checks three deterministic invariants with zero Rust compilation, reusing the
 Rust comment/string/cfg scanner in `scripts/check_arch.py`:
 
 1. **No new unkeyed mutable global test `static`s**:
@@ -21,8 +21,15 @@ Rust comment/string/cfg scanner in `scripts/check_arch.py`:
    `Argon2`, `Params::new`, `allow_loopback`, `allow_private_endpoints`).
    Benign no-op pause stubs and visibility re-exports are ignored.
 
-Both checks enforce shrinking exact-match allowlists: any new violation fails
-and any stale allowlist entry fails so the ratchets only tighten.
+3. **No `.send(...)` on dropped-receiver `tokio::sync::watch::channel` senders**:
+   Across `crates/*/{src,tests}/**/*.rs`, when a `watch::channel` immediately
+   drops its initial `Receiver` (`watch::channel(...).0` or
+   `let (tx, _) = watch::channel(...)`), calling `.send(...)` fails without
+   storing the value whenever `receiver_count() == 0`. Call `.send_replace(...)`
+   instead (zero allowlist).
+
+Checks 1 and 2 enforce shrinking exact-match allowlists: any new violation
+fails and any stale allowlist entry fails so the ratchets only tighten.
 """
 
 from __future__ import annotations
@@ -707,6 +714,294 @@ def check_production_test_splits(
     return problems
 
 
+WATCH_FIELD_DOT0_RE = re.compile(
+    r"(?<![A-Za-z0-9_:])([A-Za-z_][A-Za-z0-9_]*)\s*:\s*"
+    r"(?:(?:tokio::sync|sync)::)?watch::channel\b",
+)
+WATCH_LET_DOT0_RE = re.compile(
+    r"\blet\s+(?:mut\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*(?::[^=;]+)?=\s*"
+    r"(?:(?:tokio::sync|sync)::)?watch::channel\b",
+)
+WATCH_LET_WILDCARD_RE = re.compile(
+    r"\blet\s*\(\s*(?:mut\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*,\s*_\s*\)\s*"
+    r"(?::[^=;]+)?=\s*(?:(?:tokio::sync|sync)::)?watch::channel\b",
+)
+WATCH_DOT0_SUFFIX_RE = re.compile(r"\s*\.\s*0\b")
+_STRUCT_LITERAL_FORBIDDEN_PREV = frozenset(
+    {
+        "enum",
+        "fn",
+        "for",
+        "if",
+        "impl",
+        "match",
+        "mod",
+        "struct",
+        "trait",
+        "union",
+        "while",
+    }
+)
+
+
+def _scan_watch_channel_call_end(code: str, pos: int) -> int | None:
+    """From right after `watch::channel`, skip optional `::<T>` and `(args)`."""
+    i = pos
+    n = len(code)
+    while i < n and code[i].isspace():
+        i += 1
+    if code.startswith("::", i):
+        i += 2
+        while i < n and code[i].isspace():
+            i += 1
+        if i >= n or code[i] != "<":
+            return None
+        depth = 0
+        while i < n:
+            ch = code[i]
+            if ch == "<":
+                depth += 1
+            elif ch == ">" and (i == 0 or code[i - 1] != "-"):
+                depth -= 1
+                if depth == 0:
+                    i += 1
+                    break
+            i += 1
+        else:
+            return None
+        while i < n and code[i].isspace():
+            i += 1
+    if i >= n or code[i] != "(":
+        return None
+    return _scan_parenthesized(code, i)
+
+
+def _enclosing_delimiter(code: str, pos: int) -> tuple[str, int] | None:
+    """Return `(opener, opener_pos)` of the nearest unmatched `{`, `(`, or `[` enclosing `pos`."""
+    closing = {")": "(", "]": "[", "}": "{"}
+    stack: list[str] = []
+    i = pos - 1
+    while i >= 0:
+        ch = code[i]
+        if ch in closing:
+            stack.append(closing[ch])
+        elif ch in "([{":
+            if stack and stack[-1] == ch:
+                stack.pop()
+            elif not stack:
+                return (ch, i)
+            else:
+                return None
+        i -= 1
+    return None
+
+
+def _is_struct_literal_brace(code: str, brace_pos: int) -> bool:
+    """Return True iff `{` at `brace_pos` opens a struct or enum-variant literal."""
+    i = brace_pos - 1
+    while i >= 0 and code[i].isspace():
+        i -= 1
+    if i < 0:
+        return False
+    # Skip optional generic arguments `Foo::<T> { ... }` / `Foo<T> { ... }`.
+    if code[i] == ">" and (i == 0 or code[i - 1] not in ("=", "-")):
+        depth = 0
+        while i >= 0:
+            ch = code[i]
+            if ch in ";{}":
+                return False
+            if ch == ">" and (i == 0 or code[i - 1] not in ("=", "-")):
+                depth += 1
+            elif ch == "<":
+                depth -= 1
+                if depth == 0:
+                    i -= 1
+                    break
+            i -= 1
+        else:
+            return False
+        while i >= 0 and code[i].isspace():
+            i -= 1
+        if i >= 1 and code[i - 1 : i + 1] == "::":
+            i -= 2
+            while i >= 0 and code[i].isspace():
+                i -= 1
+    if i < 0 or not (code[i].isalnum() or code[i] == "_"):
+        return False
+    end = i + 1
+    while i >= 0 and (code[i].isalnum() or code[i] == "_"):
+        i -= 1
+    ident = code[i + 1 : end]
+    # Structs, enum variants, and `Self` all start with an uppercase ASCII letter.
+    if not ident or not ident[0].isupper():
+        return False
+    # Walk back past any path prefix (`a::b::Type`) and reject type/control-flow
+    # declarations (`struct Foo {`, `if FLAG {`, `match X {`, etc.).
+    j = i
+    while True:
+        while j >= 0 and code[j].isspace():
+            j -= 1
+        if j >= 1 and code[j - 1 : j + 1] == "::":
+            j -= 2
+            while j >= 0 and code[j].isspace():
+                j -= 1
+            while j >= 0 and (code[j].isalnum() or code[j] == "_"):
+                j -= 1
+            continue
+        break
+    if j >= 0 and (code[j].isalnum() or code[j] == "_"):
+        prev_end = j + 1
+        while j >= 0 and (code[j].isalnum() or code[j] == "_"):
+            j -= 1
+        if code[j + 1 : prev_end] in _STRUCT_LITERAL_FORBIDDEN_PREV:
+            return False
+    return True
+
+
+def _enclosing_block_span(code: str, pos: int) -> tuple[int, int]:
+    """Return `(open_brace, close_brace_exclusive)` of the `{ ... }` enclosing `pos`."""
+    depth = 0
+    open_brace = -1
+    i = pos - 1
+    while i >= 0:
+        ch = code[i]
+        if ch == "}":
+            depth += 1
+        elif ch == "{":
+            if depth == 0:
+                open_brace = i
+                break
+            depth -= 1
+        i -= 1
+    if open_brace < 0:
+        return (0, len(code))
+    depth = 0
+    j = open_brace
+    while j < len(code):
+        ch = code[j]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return (open_brace, j + 1)
+        j += 1
+    return (open_brace, len(code))
+
+
+def find_dropped_watch_sends(root: Path) -> list[tuple[str, int, str]]:
+    """Find `.send(...)` calls on `watch::channel` senders whose initial receiver was dropped."""
+    crates_dir = root / "crates"
+    if not crates_dir.is_dir():
+        return []
+    findings: list[tuple[str, int, str]] = []
+    for crate_dir in sorted(crates_dir.iterdir()):
+        if not crate_dir.is_dir():
+            continue
+        for sub in ("src", "tests"):
+            sub_dir = crate_dir / sub
+            if not sub_dir.is_dir():
+                continue
+            for path in sorted(sub_dir.rglob("*.rs")):
+                raw = path.read_text(encoding="utf-8")
+                if "watch::channel" not in raw:
+                    continue
+                code = strip_comments_and_strings(raw)
+                starts = _line_starts(code)
+                rel = path.relative_to(root).as_posix()
+
+                field_names: set[str] = set()
+                local_bindings: list[tuple[str, int, int]] = []
+
+                for match in WATCH_FIELD_DOT0_RE.finditer(code):
+                    call_end = _scan_watch_channel_call_end(code, match.end())
+                    if call_end is not None and WATCH_DOT0_SUFFIX_RE.match(code, call_end):
+                        name = match.group(1)
+                        if not name.startswith("_"):
+                            field_names.add(name)
+
+                for match in WATCH_LET_DOT0_RE.finditer(code):
+                    call_end = _scan_watch_channel_call_end(code, match.end())
+                    if call_end is not None:
+                        suffix = WATCH_DOT0_SUFFIX_RE.match(code, call_end)
+                        if suffix is not None:
+                            name = match.group(1)
+                            if not name.startswith("_"):
+                                _, block_end = _enclosing_block_span(code, match.start())
+                                local_bindings.append((name, suffix.end(), block_end))
+
+                for match in WATCH_LET_WILDCARD_RE.finditer(code):
+                    call_end = _scan_watch_channel_call_end(code, match.end())
+                    if call_end is not None:
+                        name = match.group(1)
+                        if not name.startswith("_"):
+                            _, block_end = _enclosing_block_span(code, match.start())
+                            local_bindings.append((name, call_end, block_end))
+
+                # Detect local dropped-rx watch senders stored into struct fields
+                # (`field: name` or shorthand `Struct { ..., name, ... }`).
+                for name, decl_end, block_end in local_bindings:
+                    tail = code[decl_end:block_end]
+                    for assign in re.finditer(
+                        rf"(?<![A-Za-z0-9_:])([A-Za-z_][A-Za-z0-9_]*)\s*:\s*"
+                        rf"{re.escape(name)}(?=\s*[,}}])",
+                        tail,
+                    ):
+                        delim = _enclosing_delimiter(code, decl_end + assign.start())
+                        if (
+                            delim is not None
+                            and delim[0] == "{"
+                            and _is_struct_literal_brace(code, delim[1])
+                        ):
+                            field_names.add(assign.group(1))
+                    for short in re.finditer(
+                        rf"(?:[{{,]\s*)({re.escape(name)})(?=\s*[,}}])",
+                        tail,
+                    ):
+                        delim = _enclosing_delimiter(code, decl_end + short.start(1))
+                        if (
+                            delim is not None
+                            and delim[0] == "{"
+                            and _is_struct_literal_brace(code, delim[1])
+                        ):
+                            field_names.add(name)
+                            break
+
+                seen: set[tuple[int, str]] = set()
+                for field in sorted(field_names):
+                    send_re = re.compile(rf"\.\s*{re.escape(field)}\s*\.\s*send\s*\(")
+                    for hit in send_re.finditer(code):
+                        lineno = _line_of(starts, hit.start())
+                        if (lineno, field) not in seen:
+                            seen.add((lineno, field))
+                            findings.append((rel, lineno, field))
+
+                for name, decl_end, block_end in local_bindings:
+                    tail = code[decl_end:block_end]
+                    send_re = re.compile(
+                        rf"(?<!\.)(?<![A-Za-z0-9_]){re.escape(name)}\s*\.\s*send\s*\("
+                    )
+                    for hit in send_re.finditer(tail):
+                        lineno = _line_of(starts, decl_end + hit.start())
+                        if (lineno, name) not in seen:
+                            seen.add((lineno, name))
+                            findings.append((rel, lineno, name))
+
+    findings.sort()
+    return findings
+
+
+def check_dropped_watch_sends(root: Path) -> list[str]:
+    problems: list[str] = []
+    for rel, lineno, name in find_dropped_watch_sends(root):
+        problems.append(
+            f"{rel}:{lineno}: `.send(...)` on dropped-receiver `watch::channel` sender `{name}` "
+            "(when `receiver_count() == 0`, `watch::Sender::send` drops the value; "
+            "use `.send_replace(...)` instead)"
+        )
+    return problems
+
+
 def run_checks(
     root: Path,
     static_allowlist: frozenset[tuple[str, str]] = UNKEYED_TEST_STATIC_ALLOWLIST,
@@ -716,6 +1011,7 @@ def run_checks(
     problems: list[str] = []
     problems.extend(check_unkeyed_test_statics(root, static_allowlist, _cache=cache))
     problems.extend(check_production_test_splits(root, split_allowlist, _cache=cache))
+    problems.extend(check_dropped_watch_sends(root))
     return problems
 
 

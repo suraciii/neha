@@ -2646,19 +2646,28 @@ async fn a_sweep_calibrates_a_session_the_computer_no_longer_runs() {
         neha_space::test_support::server::active_managed_sessions(&running, computer),
         1
     );
-    // The periodic sweep asks this Computer what it runs.
+    // The periodic sweep asks this Computer what it runs. Keep answering
+    // `ProcessList` until the calibration clears the phantom session so an
+    // occasional slow reply past the fast 250ms frame timeout retries cleanly
+    // on the next sweep tick.
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
-    loop {
-        let frame = tokio::time::timeout(
-            std::time::Duration::from_secs(5),
+    let mut saw_process_list = false;
+    while neha_space::test_support::server::active_managed_sessions(&running, computer) > 0 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "{}",
+            if saw_process_list {
+                "the calibration corrected the count"
+            } else {
+                "the sweep asks the Computer about its sessions"
+            }
+        );
+        let Ok(frame) = tokio::time::timeout(
+            std::time::Duration::from_millis(50),
             next_host_frame(&mut device),
         )
-        .await;
-        let Ok(frame) = frame else {
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "the sweep asks the Computer about its sessions"
-            );
+        .await
+        else {
             continue;
         };
         if let HostFrame::ProcessList {
@@ -2668,6 +2677,7 @@ async fn a_sweep_calibrates_a_session_the_computer_no_longer_runs() {
             ..
         } = frame
         {
+            saw_process_list = true;
             assert_eq!(listed_bot, bot.to_string());
             assert_eq!(listed_run, run.to_string());
             // A daemon keeps a session it no longer runs so that the output
@@ -2697,17 +2707,12 @@ async fn a_sweep_calibrates_a_session_the_computer_no_longer_runs() {
                 },
             )
             .await;
-            break;
         }
     }
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
-    while neha_space::test_support::server::active_managed_sessions(&running, computer) > 0 {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "the calibration corrected the count"
-        );
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
+    assert!(
+        saw_process_list,
+        "the sweep asks the Computer about its sessions"
+    );
 
     device.close(None).await.unwrap();
     socket.close(None).await.unwrap();

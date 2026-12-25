@@ -809,7 +809,7 @@ impl Supervisor {
     /// stops Local Workers; the tasks are aborted so a pull hung on Docker's
     /// stream cannot outlive the process.
     pub async fn shutdown(&self) {
-        let _ = self.image_pull_shutdown.send(true);
+        self.image_pull_shutdown.send_replace(true);
         let tasks: Vec<tokio::task::JoinHandle<()>> = {
             let mut tasks = self
                 .image_pull_tasks
