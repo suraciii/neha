@@ -36,7 +36,7 @@ const COPY = {
     approval: "等待你的审批。",
     credential: "等待你提供凭证。",
     question: "有一个问题要问你。",
-    takeover: "等待你接管屏幕。",
+    takeover: "等待你控制屏幕。",
     automation_stopped: "你创建的自动化已停止。",
     computer_update: "有一台电脑需要更新。",
     title: {

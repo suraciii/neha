@@ -17,7 +17,7 @@ must never unlock two Spaces. Without a KEK, each Space keeps its own
 `secrets/master.key`; a Standalone or Cluster Deployment can seal that key under
 its deployment KEK.
 
-A Hosted Computer runs in a worker container owned by its Space. The Supervisor
+A Hosted Computer runs in a Worker owned by its Space. The Supervisor
 checks the `space_id` and mounts only that Space's working directories; a worker never
 sees another Space's home. Production deployments must set
 `NEHA_WORKER_SUPERVISOR_URL`; without it Hosted Computers run inside the Neha
@@ -828,7 +828,7 @@ neha space export --offline --to /path/neha-space-export.tar.gz \
 
 Online mode is the default even when `NEHA_HOME` is set in the environment.
 Pass `--offline` (which defaults `--data` to `NEHA_HOME`) or `--data <dir>` to
-read a stopped Local Space directly from disk. A Local deployment root holds
+read a stopped Local Space directly from disk. A Local Deployment data directory holds
 `spaces/<id>/` for each Space; a single Space is chosen automatically, while
 several Spaces need `--space <id>`. A legacy single-Space root with
 `db/neha.sqlite3` directly under it also works. Stop the Space before running
@@ -882,7 +882,7 @@ The snapshot covers `NEHA_HOME` only. Deployment environment variables
 (`NEHA_DOMAIN`, mail, Supervisor token), the compose `.env`, TLS, and Caddy
 configuration live outside it and must be backed up separately. External File
 stores (S3) are snapshotted by the provider's own tooling; the snapshot records
-their configuration but does not copy object bytes. Worker containers are not
+their configuration but does not copy object bytes. Workers are not
 copied; rebuild them after a restore.
 
 Restore with `neha deployment restore --from <snapshot> --data <root>`. The

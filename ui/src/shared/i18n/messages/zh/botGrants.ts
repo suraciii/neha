@@ -9,7 +9,7 @@ const botGrants: Record<BotGrantsKey, string> = {
   "botGrants.add.none": "没有可添加的电脑。请先在设置中配对本机，或添加 SSH 电脑。",
   "botGrants.local": "本地",
   "botGrants.noExtra": "无额外文件夹",
-  "botGrants.note": "这些电脑只会在你自己的私聊中、由你本人发起时使用。",
+  "botGrants.note": "这些电脑只会在你自己的聊天中、由你本人发起时使用。",
   "botGrants.remove": "移除对 {computer} 的授权",
   "botGrants.remove.failed": "无法移除这次电脑授权。",
   "botGrants.rules.saved.gone": "目标电脑已移除 · 暂不生效",

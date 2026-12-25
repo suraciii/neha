@@ -695,7 +695,7 @@ const MEMORY_LONG_DOCS_SSH_THREADED: &str =
 
 const MEMORY_OWNER_SCOPE: &str = " This is your owner's Chat; its rules are your owner's. When the owner repeats or states a standing formatting standard or preference, save it concisely as a `rule` (and note briefly what you remembered); for a reusable multi-step procedure, check `neha:doc` reference `skill_authoring` before offering to save a Skill.";
 const MEMORY_USER_SCOPE: &str =
-    " This is another User's private Chat; only your owner writes owner entries.";
+    " This is another User's Chat; only your owner writes owner entries.";
 const MEMORY_GROUP_SCOPE: &str = " This is a Group; only a member who may post writes its memory.";
 const MEMORY_BOARD_SCOPE: &str = " This is a Board; only a member who may post writes its memory.";
 
@@ -1225,7 +1225,7 @@ fn multi_computer_prompt(
     let container_label = match neha_record::state::StateAccess::container_kind(&*state, run.chat) {
         Some(neha_record::state::ContainerKind::Group) => "this solo Group",
         Some(neha_record::state::ContainerKind::Board) => "this solo Board",
-        _ => "this private Chat",
+        _ => "this Chat",
     };
     let mut text = format!("\n\nComputers available in {container_label}:");
     text.push_str(&format!(
@@ -1486,13 +1486,13 @@ pub fn unavailable_mcp_prompt(unavailable: &[UnavailableMcp]) -> String {
             "unreachable" => "the server did not answer; ask the User to check it in Plugins",
             "failed" => "the server could not be used; ask the User to check it in Plugins",
             "computer_unreachable" => {
-                "the Computer's local MCP server did not answer; call load_tools with its `computer:<server>` name to try starting it, and ask its owner to check mcp.json on that Computer"
+                "the Computer MCP server did not answer; call load_tools with its `computer:<server>` name to try starting it, and ask its owner to check mcp.json on that Computer"
             }
             "computer_timeout" => {
-                "the Computer's local MCP server did not list its tools in time; it keeps starting in the background — call load_tools with its `computer:<server>` name when you need it, and ask its owner to check mcp.json on that Computer"
+                "the Computer MCP server did not list its tools in time; it keeps starting in the background — call load_tools with its `computer:<server>` name when you need it, and ask its owner to check mcp.json on that Computer"
             }
             "computer_failed" => {
-                "the Computer's local MCP server failed; call load_tools with its `computer:<server>` name to try starting it, and ask its owner to check mcp.json on that Computer"
+                "the Computer MCP server failed; call load_tools with its `computer:<server>` name to try starting it, and ask its owner to check mcp.json on that Computer"
             }
             _ => "this deployment refuses it; tell the User what the deployment refuses",
         };

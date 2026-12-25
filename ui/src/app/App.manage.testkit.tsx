@@ -388,7 +388,7 @@ export async function openComputers(view: View): Promise<void> {
 // top scope switch, which only an Admin of a Space with Hosted Computers sees.
 export async function openSpaceComputers(view: View): Promise<void> {
   await openComputers(view);
-  chooseSettingsScope(view, "Space computers");
+  chooseSettingsScope(view, "Hosted Computers");
   await waitFor(() => expect(element(view, ".settings-space-computers")).toBeTruthy());
   await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
 }

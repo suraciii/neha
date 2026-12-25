@@ -1258,7 +1258,7 @@ describe("Computer MCP paste, test, and draft handoff", () => {
       { computeSupported: true },
     );
     expect(hostedView.view.container.querySelector(".computer-mcp__hint")?.textContent).toContain(
-      "isolated cloud container",
+      "isolated Hosted Computer",
     );
   });
 

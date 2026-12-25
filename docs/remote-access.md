@@ -287,7 +287,7 @@ After a phone connects and is signed in, open the Space, then add it to the Home
 - On iPhone and iPad, open the Space in Safari, tap Share, then Add to Home Screen.
 - On Android, open the Space in Chrome, open the menu, then tap Install app or Add to Home screen.
 
-Add the Space itself, not the sign-in page. A multi-Space Deployment adds each Space from its own address: each installs as its own app, and on iPhone and iPad the icons can share one Home Screen folder. Do not add the Console at the deployment root. On iPhone and iPad, Web Push works only from a Home Screen app (iOS 16.4 or later): open the Space from the Home Screen, then enable notifications in Settings → Preferences → Notifications. [Notifications](notifications.md) covers the steps.
+Add the Space itself, not the sign-in page. A multi-Space Deployment adds each Space from its own address: each installs as its own app, and on iPhone and iPad the icons can share one Home Screen folder. Do not add the Console at the Control Plane origin. On iPhone and iPad, Web Push works only from a Home Screen app (iOS 16.4 or later): open the Space from the Home Screen, then enable notifications in Settings → Preferences → Notifications. [Notifications](notifications.md) covers the steps.
 
 The Home Screen name follows the Space name, which for a Local Space defaults to the computer name. On iPhone and iPad, iOS fixes the Home Screen name when you add the app. After you rename the Space, reload or reopen it, delete the old Home Screen icon, and add the Space again to update the name.
 

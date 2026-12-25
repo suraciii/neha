@@ -115,14 +115,14 @@ describe("ChatModelOnboarding for a first missing Model", () => {
     );
     expect(view.container.querySelector("[data-onboarding-open-models]")).toBeNull();
     expect(element(view.container, ".chat-onboarding__personal-hint").textContent).toBe(
-      "Personal models are only for your own private chat with this Bot.",
+      "Personal models are only for your own Chat with this Bot.",
     );
     const toggle = element<HTMLButtonElement>(view.container, "[data-onboarding-personal-toggle]");
     expect(toggle.textContent).toBe("Connect my personal model");
     flush(() => fireEvent.click(toggle));
     expect(view.container.querySelector(".provider-connect")).toBeTruthy();
     expect(view.container.textContent).toContain(
-      "Personal models are only for your own private chat with this Bot.",
+      "Personal models are only for your own Chat with this Bot.",
     );
   });
 

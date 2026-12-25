@@ -1,6 +1,6 @@
 # Computer use
 
-Operate a Local Computer's desktop with `app_windows`, `app_observe`, and
+Operate a Local Computer's Screen with `app_windows`, `app_observe`, and
 `app_act`. Prefer a CLI, API, or file edit when it can finish the task.
 
 ## Disruption levels
@@ -14,7 +14,7 @@ Operate a Local Computer's desktop with `app_windows`, `app_observe`, and
 3. **Level 2 — foreground.** `activate` takes focus from the User. Use it only
    when Level 4 and `show` cannot work, the target is not in use, and the task
    allows it; never call it in a loop to retry a failed observation.
-4. **Level 1 — system input.** The assistant never requests system input;
+4. **Level 1 — system input.** The Bot never requests system input;
    tell the User which step needs their mouse or keyboard instead.
 
 Leave the User's windows as you found them. Never read password managers or
@@ -66,12 +66,12 @@ after all steps succeed. `wait` sleeps 1–25000 ms.
 - `SCREENSHOT_REQUIRED`: absolute coordinates need an `app_observe` with
   `screenshot: true`; or use `relative: true` / an element ref.
 - `WINDOW_CHANGED`: the window moved or resized. Observe again before input.
-- `INPUT_GAP_TIMEOUT` / `DESKTOP_QUEUE_TIMEOUT`: the desktop was busy or the
+- `INPUT_GAP_TIMEOUT` / `DESKTOP_QUEUE_TIMEOUT`: the Screen was busy or the
   User is typing. Wait briefly, observe, then retry once.
 - `FOREGROUND_REQUIRED`, `WINDOW_ON_OTHER_SPACE`, `PERMISSION_DENIED`: follow
   the message and ask the User rather than repeating the action.
 - `INPUT_CLEANUP_UNCONFIRMED`: stop input and ask the User to check the
-  desktop for stuck keys or buttons.
+  Screen for stuck keys or buttons.
 
 ## Old drivers
 

@@ -22,8 +22,8 @@ noisy work inside your own context.
 
 Every Task is a lifecycle layer on one Thread (`Task -> Thread`).
 
-- **Keep in 1:1 Chat**: quick questions, guidelines/memory, and one-off checks.
-- **Track in a Group** (owner's 1:1 Chat — load `containers`: `list_my_groups`,
+- **Keep in Chat**: quick questions, guidelines/memory, and one-off checks.
+- **Track in a Group** (owner's Chat — load `containers`: `list_my_groups`,
   `create_group`, `create_task`, `create_board`, `present_action`): use for
   parallel topics, multi-turn design alignment, deferred ideas, or delegated
   delivery.
@@ -76,7 +76,7 @@ no `neha` binary or Vault shell injection; use Space tools.
   (up to 25 MiB per call; split longer audio).
 - `neha chat export [--out FILE]` exports the Conversation as Markdown.
 
-Use Workspace for drafts and Library for durable output; never print the run
+Use the Working directory for drafts and Library for durable output; never print the run
 token. Use `library_search` to find Files or Pages by name. `neha guide` works
 offline with no credentials.
 

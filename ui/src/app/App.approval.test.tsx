@@ -231,9 +231,9 @@ describe("App with approvals", () => {
     const view = await openChat();
     await waitFor(() => expect(view.container.querySelector(".approval")).toBeTruthy());
 
-    flush(() => fireEvent.click(view.getByRole("button", { name: "Permission settings" })));
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Approval settings" })));
     await waitFor(() => expect(element(view, ".settings")).toBeTruthy());
-    expect(element(view, ".settings__pane").getAttribute("aria-label")).toBe("Permissions");
+    expect(element(view, ".settings__pane").getAttribute("aria-label")).toBe("Approvals");
     expect(space.decisions).toEqual([]);
     expect(space.approvals).toHaveLength(1);
 

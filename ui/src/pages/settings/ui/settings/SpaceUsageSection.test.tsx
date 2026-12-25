@@ -526,7 +526,7 @@ describe("SpaceUsageSection bill", () => {
       ).toBe("30m");
     }
 
-    click(view.getByRole("button", { name: "Space Computers" }));
+    click(view.getByRole("button", { name: "Hosted Computers" }));
     expect(
       ledgerRow(view, "Default Computer").querySelector(
         ".usage-ledger__amount, .space-usage__member-amount",
@@ -582,7 +582,7 @@ describe("SpaceUsageSection bill", () => {
       "true",
     );
     expect(ledgerRow(view, "Chat")).toBeTruthy();
-    click(view.getByRole("button", { name: "Space Computers" }));
+    click(view.getByRole("button", { name: "Hosted Computers" }));
     expect(ledgerRow(view, "Default Computer").textContent).toContain("$0.40");
     expect(ledgerRow(view, "Default Computer").textContent).toContain("Linus");
     expect(ledgerRow(view, "Build").textContent).toContain("—");
@@ -622,7 +622,7 @@ describe("SpaceUsageSection bill", () => {
     expect(memberRow.textContent).toContain("1h");
     expect(memberRow.textContent).not.toContain("$0.00 · 1h");
 
-    click(view.getByRole("button", { name: "Space Computers" }));
+    click(view.getByRole("button", { name: "Hosted Computers" }));
     expect(
       ledgerRow(view, "Build").querySelector(".usage-ledger__amount, .space-usage__member-amount")
         ?.textContent,

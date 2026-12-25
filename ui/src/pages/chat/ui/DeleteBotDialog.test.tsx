@@ -60,7 +60,7 @@ describe("DeleteBotDialog", () => {
     if (!consequences) throw new Error("no consequences list");
     expect(dialog.getAttribute("aria-describedby")).toBe(consequences.id);
     expect(consequences.textContent).toContain(
-      "Its private Chats, Pages, memory, and Automations are removed.",
+      "Its Chats, Pages, memory, and Automations are removed.",
     );
     await waitFor(() => expect(document.activeElement).toBe(dialog.querySelector(".btn--quiet")));
 

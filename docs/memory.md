@@ -25,7 +25,7 @@ Memory belongs to the Bot, not to a Chat. It stays with the Bot when the owner [
 
 ## Instructions
 
-The owner sets the Bot's instructions under **Working instructions** in its settings. Instructions apply in every Chat and Group, and they are not memory entries: they use no memory capacity. Only the owner changes them. Your Primary Bot asks for approval before it changes an existing Bot's instructions through its management tools. In a clean, attended private Chat, a new Bot's first instructions are part of its creation and do not ask. They still ask in a tainted Run, in a Group or Board, in a Run you did not start, when the new Bot's Computer is set to Run directly, or under an Ask rule.
+The owner sets the Bot's instructions under **Working instructions** in its settings. Instructions apply in every Chat and Group, and they are not memory entries: they use no memory capacity. Only the owner changes them. Your Primary Bot asks for approval before it changes an existing Bot's instructions through its management tools. In a clean, attended Chat, a new Bot's first instructions are part of its creation and do not ask. They still ask in a tainted Run, in a Group or Board, in a Run you did not start, when the new Bot's Computer is set to Run directly, or under an Ask rule.
 
 ## Where an entry applies
 
@@ -131,7 +131,7 @@ The Bot answers from the entries that apply to that request, and it removes an e
 
 A Guideline (kind `rule` in the CLI and wire format) and an Approval rule do different work. A Guideline is a lasting instruction: it tells the Bot how to behave. An Approval rule (an Ask rule or Allow rule) is a permission gate: it decides whether the Bot asks before a Computer Action.
 
-For a Bot on a Local Computer, the Bot's **Approval rules** tab shows its saved rules, and **Manage in Permissions** opens **Settings → Permissions**, where **Tool permissions** manages them; `neha rule` manages them too. [Approvals](approvals.md) covers them. Memory entries are on the **Memory** page, and `neha bot memory` reads them.
+For a Bot on a Local Computer, the Bot's **Approval rules** tab shows its saved rules, and **Manage in Approvals** opens **Settings → Approvals**, where **Approval rules** manages them; `neha rule` manages them too. [Approvals](approvals.md) covers them. Memory entries are on the **Memory** page, and `neha bot memory` reads them.
 
 Always allow writes no memory. See [Approvals](approvals.md) for its lasting effect.
 

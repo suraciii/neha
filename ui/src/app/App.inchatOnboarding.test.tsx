@@ -136,7 +136,7 @@ describe("In-chat Primary Bot onboarding", () => {
     // The personal-model step says plainly that it only serves this Bot's
     // private Chat, and no Admin settings exit appears to a Member.
     expect(element(view, ".chat-onboarding__personal-hint").textContent).toBe(
-      "Personal models are only for your own private chat with this Bot.",
+      "Personal models are only for your own Chat with this Bot.",
     );
     expect(view.container.querySelector("[data-onboarding-open-models]")).toBeNull();
     expect(view.container.querySelector(".composer__input")).toBeNull();

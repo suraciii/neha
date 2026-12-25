@@ -3756,7 +3756,7 @@ describe("the screen's remaining f1 regressions", () => {
       "You have the screen",
     );
     flush(() => setLocale("zh-CN"));
-    expect(view.container.querySelector(".screen__takeover")?.textContent).toBe("已接管");
+    expect(view.container.querySelector(".screen__takeover")?.textContent).toBe("正在控制屏幕");
     fireEvent.click(ariaButton(view, "开始输入"));
     flush();
     expect(ariaButton(view, "右方向键")).toBeTruthy();

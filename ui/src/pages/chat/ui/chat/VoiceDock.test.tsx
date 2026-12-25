@@ -230,7 +230,7 @@ describe("VoiceDock", () => {
 
     for (const [kind, text] of [
       ["credential", "Fill in the credential on the card"],
-      ["takeover", "Take over on the card"],
+      ["takeover", "Take control on the card"],
     ] as const) {
       dock.setWaiting({ kind, summary: "On the card" });
       expect(hint()).toBe(text);

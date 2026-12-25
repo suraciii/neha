@@ -271,7 +271,7 @@ const console = {
   "console.admin.system.mail.sent": "Test email sent to {to}.",
   "console.admin.system.mail.title": "Mail delivery test",
   "console.admin.system.mail.unconfigured": "No mail transport is configured for this deployment.",
-  "console.admin.system.maxSpaces": "Max Spaces",
+  "console.admin.system.maxSpaces": "Space quota",
   "console.admin.system.mode": "Deployment mode",
   "console.admin.system.mode.cluster": "Cluster",
   "console.admin.system.mode.local": "Local",

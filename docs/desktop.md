@@ -38,7 +38,7 @@ Opening another Space never starts your Local Space automatically.
 
 When you open your Local Space in Neha Desktop, Neha automatically starts and pairs your machine as a Local Computer:
 
-- **Explicit consent first**: New Local Computers start in **Ask once** mode. The first time a Bot tries to run a command or use file tools on your computer, Neha asks in Chat whether to allow only that Bot (**Only `<Bot>`**) or all your Bots (**Allow all my Bots** / **Allow all Bots on `<Computer>`**). You can change this policy at any time under **Settings → Permissions → My computers** or on the Computer's page in **Settings → Computers**.
+- **Explicit consent first**: New Local Computers start in **Ask once** mode. The first time a Bot tries to run a command or use file tools on your computer, Neha asks in Chat whether to allow only that Bot (**Only `<Bot>`**) or all your Bots (**Allow all my Bots** / **Allow all Bots on `<Computer>`**). You can change this policy at any time under **Settings → Approvals → My computers** or on the Computer's page in **Settings → Computers**.
 - **Working directory**: Bots on your Local Computer work in their own folders under `~/.neha/local` (macOS) or `%USERPROFILE%\.neha\local` (Windows). You can change the working directory root in **Settings → Computers**.
 - **Adding this computer to a Hosted Space**: Open that Space, go to **Settings → Computers**, and choose **Add this computer**. Neha asks for confirmation before pairing.
 - **Status**: The **Local Computer** menu and menu bar or system tray icon show whether your machine is online, idle, or being watched or controlled by a Bot.

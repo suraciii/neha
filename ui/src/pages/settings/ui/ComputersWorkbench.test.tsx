@@ -140,7 +140,7 @@ describe("ComputersWorkbench scope switch", () => {
     const full = renderWorkbench();
     const group = within(full.getByRole("group", { name: "Computers shown" }));
     expect(group.getByRole("button", { name: "My computers" })).toBeTruthy();
-    expect(group.getByRole("button", { name: "Space computers" })).toBeTruthy();
+    expect(group.getByRole("button", { name: "Hosted Computers" })).toBeTruthy();
     full.unmount();
 
     const solo = renderWorkbench({ soloLocal: true });
@@ -176,7 +176,7 @@ describe("ComputersWorkbench scope switch", () => {
     expect(view.container.querySelector(".computers")).toBeTruthy();
     expect(view.container.querySelector(".settings-space-computers")).toBeNull();
 
-    press(view.getByRole("button", { name: "Space computers" }));
+    press(view.getByRole("button", { name: "Hosted Computers" }));
     await waitFor(() =>
       expect(view.container.querySelector(".settings-space-computers")).toBeTruthy(),
     );
@@ -184,16 +184,16 @@ describe("ComputersWorkbench scope switch", () => {
     expect(view.container.querySelector(".computers")).toBeNull();
     // The Personal head (its Add action and Back) is released with the pane.
     expect(head()).toBeNull();
-    expect(view.getByRole("button", { name: "Space computers" }).getAttribute("aria-pressed")).toBe(
-      "true",
-    );
+    expect(
+      view.getByRole("button", { name: "Hosted Computers" }).getAttribute("aria-pressed"),
+    ).toBe("true");
 
     press(view.getByRole("button", { name: "My computers" }));
     await waitFor(() => expect(head()?.action).toBeTruthy());
     expect(view.container.querySelector(".computers")).toBeTruthy();
     expect(onRefreshAdminComputers).toHaveBeenCalledTimes(1);
 
-    press(view.getByRole("button", { name: "Space computers" }));
+    press(view.getByRole("button", { name: "Hosted Computers" }));
     await waitFor(() => expect(onRefreshAdminComputers).toHaveBeenCalledTimes(2));
   });
 
@@ -254,7 +254,7 @@ describe("ComputersWorkbench scope switch", () => {
     await waitFor(() => expect(view.container.querySelector(".computers-add")).toBeNull());
     await waitFor(() => expect(head()?.action).toBeTruthy());
 
-    press(view.getByRole("button", { name: "Space computers" }));
+    press(view.getByRole("button", { name: "Hosted Computers" }));
     await waitFor(() =>
       expect(view.container.querySelector(".settings-space-computers")).toBeTruthy(),
     );
@@ -279,7 +279,7 @@ describe("ComputersWorkbench scope switch", () => {
     spaceComputersState.setArmedAdminStop("a1");
     const view = renderWorkbench({ state, spaceComputersState });
 
-    press(view.getByRole("button", { name: "Space computers" }));
+    press(view.getByRole("button", { name: "Hosted Computers" }));
     await waitFor(() =>
       expect(view.container.querySelector(".settings-space-computers")).toBeTruthy(),
     );

@@ -23,7 +23,7 @@
     <string name="error_address_empty">请输入你的 Space 地址。</string>
     <string name="error_address_invalid">请输入 Space 地址，例如 https://space.example.com。</string>
     <string name="error_address_credentials">Space 地址不能包含登录凭证。</string>
-    <string name="error_address_scheme">远程 Space 需要使用加密的 https:// 地址；仅本机地址可以使用 http://。</string>
+    <string name="error_address_scheme">托管 Space 需要使用加密的 https:// 地址；仅本机地址可以使用 http://。</string>
     <string name="error_address_host">该地址没有指定 Space 主机。</string>
     <string name="error_space_not_saved">此设备未保存该 Space。</string>
     <string name="error_scan_bundled_only">仅在 Neha 应用内可扫码。</string>

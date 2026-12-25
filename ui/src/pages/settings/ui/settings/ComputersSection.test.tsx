@@ -4243,7 +4243,7 @@ describe("ComputersSection execution policy", () => {
     expect(choices.map((choice) => choice.value)).toEqual(["allow", "ask_first", "ask_every"]);
     expect(
       within(detail).getByText(
-        "Runs your actions directly in private Chats and solo Groups or Boards; Auto review still checks changes after reading external content.",
+        "Runs your actions directly in your Chats and solo Groups or Boards; Auto review still checks changes after reading external content.",
       ),
     ).toBeTruthy();
   });

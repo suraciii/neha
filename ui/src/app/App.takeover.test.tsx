@@ -103,7 +103,7 @@ describe("the takeover Card", () => {
     await waitFor(() => expect(card(view)).toBeTruthy());
 
     expect(card(view)?.textContent).toContain("Scout");
-    expect(card(view)?.textContent).toContain("asks you to take over");
+    expect(card(view)?.textContent).toContain("asks you to take control");
     // The takeover Card draws the same d20 as the Chat header.
     expect(card(view)?.querySelector("svg[data-die-value]")?.getAttribute("data-die-value")).toBe(
       "13",
@@ -115,7 +115,9 @@ describe("the takeover Card", () => {
       "Not now",
     ]);
     // The header names the wait where it names an Approval's.
-    expect(element(view, ".chat__attention").textContent).toContain("Waiting for you to take over");
+    expect(element(view, ".chat__attention").textContent).toContain(
+      "Waiting for you to take control",
+    );
 
     press(view, "Not now");
     await waitFor(() =>

@@ -6,9 +6,9 @@ the Streamable HTTP transport of the Model Context Protocol and launches no
 Space sends the request, records the answer as the action's result, and keeps
 the credential in its own Vault.
 
-Computer-local MCP servers are separate: a Computer's owner configures them
+Computer MCP servers are separate: a Computer's owner configures them
 from that Computer's Settings page or on the machine itself, and a Bot reaches
-them over the Computer's channel without any Space Vault credential. [Computers](computer.md#computer-local-mcp-servers)
+them over the Computer's channel without any Space Vault credential. [Computers](computer.md#computer-mcp-servers)
 covers their configuration, CLI, and ready-to-copy templates.
 
 ## Connect a server
@@ -167,7 +167,7 @@ public client needs no
 `client_secret_env`; a confidential one presents its secret with
 `client_secret_basic` unless `auth_method = "client_secret_post"` says
 otherwise. A provider that rejects the RFC 8707 `resource` parameter can turn
-it off with `send_resource = false` on its entry. A Space client offers the
+it off with `send_resource = false` on its entry. A Space view offers the
 same method and resource choices; changing either drops the stored credential
 the same way changing the client does.
 
@@ -240,7 +240,7 @@ belongs in Skill scripts, and a long-running local tool belongs in Computer MCP.
 The report never repeats the entry's command, arguments, environment, or key,
 and the rest of the Plugin still loads. [Plugins](plugins.md) covers how a
 Plugin brings a server, and
-[Computers](computer.md#computer-local-mcp-servers) covers Computer MCP.
+[Computers](computer.md#computer-mcp-servers) covers Computer MCP.
 
 A record written before the retirement still opens: its `stdio` server appears
 in `neha mcp list` and the Plugins view as not connected with the same fixed

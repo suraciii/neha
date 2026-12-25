@@ -144,9 +144,9 @@ describe("App roster", () => {
     );
     expect(items[0]).toBe("New Bot");
     expect(items[1]).toContain("New Group");
-    expect(items[1]).toContain("Discussion, handoffs, and shared notes");
+    expect(items[1]).toContain("Discussion, Handoffs, and shared Canvas");
     expect(items[2]).toContain("New Board");
-    expect(items[2]).toContain("Parallel Tasks, documents, and deliverables");
+    expect(items[2]).toContain("Parallel Tasks, Canvas, and Library");
     const newBot = element<HTMLButtonElement>(view, '[role="menuitem"]');
     expect(newBot.getAttribute("aria-keyshortcuts")).toBe("Meta+Alt+N Control+Alt+N");
     // Escape closes the menu and gives the focus back to the plus.

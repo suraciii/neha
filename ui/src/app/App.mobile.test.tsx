@@ -528,7 +528,7 @@ describe("the mobile client", () => {
     await waitFor(() => expect(view.baseElement.querySelector(".admin-computers")).toBeTruthy());
     expect(element(view, ".dialog__title").textContent).toBe("Computers");
     expect(history.state?.section).toBe("space-computers");
-    expect(panelText(view, "Space Computers")).toContain("Hosted Computer limits");
+    expect(panelText(view, "Hosted Computers")).toContain("Hosted Computer limits");
     expect(view.baseElement.querySelector('[name="computer_name"]')).toBeNull();
     expect(space.asked).toContain("computer_admin_inventory");
     expect(history.length).toBe(before);

@@ -5,8 +5,7 @@ Local, and SSH. Pick one for the access the work needs.
 
 ## Compare the three kinds
 
-**Hosted Computer**: runs on the Space's machine (Space process or worker
-container) with no pairing. Its shell has the `neha` CLI, Vault values reach
+**Hosted Computer**: runs on the Space's machine (Space process or Worker) with no pairing. Its shell has the `neha` CLI, Vault values reach
 shell and skill scripts, user-space tools under `$HOME` (`$HOME/.local/bin`,
 `$HOME/.cargo/bin`, `npm install -g`) join `PATH`, and background terminals
 work. It cannot read the User's files or install system packages (read-only
@@ -18,8 +17,7 @@ isolated coding runs.
 server) that dials out to the Space, with no inbound port. After owner consent,
 commands and file tools run natively as that user with no host sandbox, so
 installed coding agents (`dsh`, `pi`, `claude`, `codex`, `agy`, `opencode`)
-and the machine's toolchains work there. Set its policy in **Settings →
-Personal → Personal Computers** (`Run directly`, `Ask once`, `Ask every time`;
+and the machine's toolchains work there. Set its policy in **Settings → Computers** (`Run directly`, `Ask once`, `Ask every time`;
 new machines start at `Ask once`). Background terminals work on a Home Local
 Computer (Run-bound in a Subagent) and on an eligible Granted Local Computer in
 the owner's solo private conversation. Pick it when work needs that machine's
@@ -58,8 +56,8 @@ one the Operator allowlisted. Policy refusals happen before any card is shown.
 2. The command prints an eight-character Pairing code as `XXXX-XXXX` and
    waits; keep `neha computer run` running (the desktop app starts it for a
    Local Space).
-3. The User claims the code in **Settings → Personal → Personal Computers →
-   Add a computer → Pair another computer**, with `neha computer add <code>`,
+3. The User claims the code in **Settings → Computers → Add your own computer →
+   Pair via command line**, with `neha computer add <code>`,
    or by pasting it to you. As Primary Bot, call
    `space_add_computer(code, name?)` with the code and an optional name; the
    User approves a card showing the pairing code and optional name, then the
@@ -90,8 +88,7 @@ is true; say why when it is false. Add one in Chat:
 3. A one-off entry is destroyed after successful creation and at Run end. A
    saved Vault `ssh` entry shared with the Bot also works and is preserved.
 
-In **Settings → Personal → Personal Computers → Add a computer → Connect over
-SSH**, or from the CLI, `neha computer ssh probe <user@host>` prints a host's
+In **Settings → Computers → Add your own computer → Connect over SSH**, or from the CLI, `neha computer ssh probe <user@host>` prints a host's
 SHA-256 fingerprint, `neha computer ssh add` to record the Computer after the
 User confirms the fingerprint and sign-in works,
 `neha computer ssh update <computer> --read-only on`, and

@@ -62,7 +62,7 @@ function focusables(view: View): HTMLElement[] {
 
 async function openPermissions() {
   const view = renderApp();
-  await openSettingsSection(view, "Permissions", "approvals");
+  await openSettingsSection(view, "Approvals", "approvals");
   await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
   return view;
 }
@@ -106,12 +106,12 @@ describe("the Settings dialog", () => {
     history.replaceState(null, "", "/settings/approvals");
     const view = renderApp();
     await waitFor(() =>
-      expect(element(view, ".settings__pane").getAttribute("aria-label")).toBe("Permissions"),
+      expect(element(view, ".settings__pane").getAttribute("aria-label")).toBe("Approvals"),
     );
-    expect(settingsSection(view, "Permissions", "approvals").getAttribute("aria-current")).toBe(
+    expect(settingsSection(view, "Approvals", "approvals").getAttribute("aria-current")).toBe(
       "page",
     );
-    await waitFor(() => expect(panelText(view, "Permissions")).toContain("Approval mode"));
+    await waitFor(() => expect(panelText(view, "Approvals")).toContain("Approval mode"));
   });
 
   it("only saves the Space review Model after confirmation", async () => {
@@ -129,7 +129,7 @@ describe("the Settings dialog", () => {
     space.refuse.space_review_model_set = new Error("denied");
     await saveReviewModel(view);
     await waitFor(() =>
-      expect(panelText(view, "Permissions")).toContain("The approval model was not saved."),
+      expect(panelText(view, "Approvals")).toContain("The approval model was not saved."),
     );
     expect(permissionButton(view, /^Approval model: Default model/)).toBeTruthy();
     expect(space.reviewModelSets).toEqual([]);
@@ -156,7 +156,7 @@ describe("the Settings dialog", () => {
     space.omitReviewModelFields = true;
     space.approvalMode = "auto";
     const view = await openPermissions();
-    const content = panelText(view, "Permissions");
+    const content = panelText(view, "Approvals");
     expect(content).toContain("Approval mode");
     expect(content).toContain("No usable approval model");
   });
@@ -167,11 +167,11 @@ describe("the Settings dialog", () => {
     space.approvalMode = "auto";
     const view = await openPermissions();
     await waitFor(() =>
-      expect(panelText(view, "Permissions")).toContain(
+      expect(panelText(view, "Approvals")).toContain(
         "This Space does not report its approval model.",
       ),
     );
-    expect(panelText(view, "Permissions")).not.toContain("No usable approval model");
+    expect(panelText(view, "Approvals")).not.toContain("No usable approval model");
   });
 
   it("confirms before relaxing the payment rule and can restore it directly", async () => {
@@ -193,7 +193,7 @@ describe("the Settings dialog", () => {
 
   it("keeps the exception draft when canceling composition or dismissing the discard prompt", async () => {
     const view = await openPermissions();
-    flush(() => fireEvent.click(permissionButton(view, /Add rule.*Always ask me/)));
+    flush(() => fireEvent.click(permissionButton(view, /Add exception.*Ask first/)));
     const input = within(element<HTMLElement>(view, ".settings__pane")).getByRole("textbox");
     const draft = "发送报价前";
     input.focus();
@@ -212,7 +212,7 @@ describe("the Settings dialog", () => {
   it("adds and removes a plain-language exception without changing approval mode", async () => {
     const view = await openPermissions();
     const scope = element<HTMLElement>(view, ".settings__pane");
-    flush(() => fireEvent.click(permissionButton(view, /Add rule.*Always ask me/)));
+    flush(() => fireEvent.click(permissionButton(view, /Add exception.*Ask first/)));
     const input = within(scope).getByRole("textbox");
     flush(() => fireEvent.input(input, { target: { value: "Ask before sending invoices" } }));
     flush(() => fireEvent.click(permissionButton(view, /^Add$/)));
@@ -220,15 +220,15 @@ describe("the Settings dialog", () => {
       expect(space.exceptionAdds).toEqual([{ effect: "ask", text: "Ask before sending invoices" }]),
     );
     await waitFor(() =>
-      expect(panelText(view, "Permissions")).toContain("Ask before sending invoices"),
+      expect(panelText(view, "Approvals")).toContain("Ask before sending invoices"),
     );
 
-    flush(() => fireEvent.click(permissionButton(view, /^Remove rule/)));
+    flush(() => fireEvent.click(permissionButton(view, /^Remove exception/)));
     expect(space.exceptionRemoves).toEqual([]);
     flush(() => fireEvent.click(permissionButton(view, /^Remove$/)));
     await waitFor(() => expect(space.exceptionRemoves).toEqual(["exception-1"]));
     await waitFor(() =>
-      expect(panelText(view, "Permissions")).not.toContain("Ask before sending invoices"),
+      expect(panelText(view, "Approvals")).not.toContain("Ask before sending invoices"),
     );
   });
 
@@ -236,7 +236,7 @@ describe("the Settings dialog", () => {
     space.approvalMode = "auto";
     const view = await openPermissions();
     const scope = within(element<HTMLElement>(view, ".settings__pane"));
-    const addAllow = /Add rule.*Can be auto-approved/;
+    const addAllow = /Add exception.*Never ask/;
     flush(() => fireEvent.click(permissionButton(view, addAllow)));
     const input = scope.getByRole("textbox");
     flush(() => fireEvent.input(input, { target: { value: "Allow routine status updates" } }));
@@ -361,9 +361,7 @@ describe("the Settings dialog", () => {
   it("follows another client's review Model change while Permissions is open", async () => {
     offerReviewModels();
     const view = await openPermissions();
-    await waitFor(() =>
-      expect(panelText(view, "Permissions")).toContain("No usable approval model"),
-    );
+    await waitFor(() => expect(panelText(view, "Approvals")).toContain("No usable approval model"));
 
     space.reviewModelConfigured = "m2";
     space.reviewModelEffective = { id: "m2", name: "mini", source: "space" };
@@ -396,8 +394,8 @@ describe("the Settings dialog", () => {
     await drain();
     expect(reads()).toBe(elsewhere);
 
-    flush(() => fireEvent.click(settingsSection(view, "Permissions", "approvals")));
-    await waitFor(() => expect(panelText(view, "Permissions")).toContain("Approval mode"));
+    flush(() => fireEvent.click(settingsSection(view, "Approvals", "approvals")));
+    await waitFor(() => expect(panelText(view, "Approvals")).toContain("Approval mode"));
     await waitFor(() => expect(permissionButton(view, /^Approval model: Mini$/)).toBeTruthy());
   });
 
@@ -617,7 +615,7 @@ describe("the Settings dialog", () => {
   it("keeps an unfinished exception when phone Back is canceled", async () => {
     mobile();
     const view = await openPermissions();
-    flush(() => fireEvent.click(permissionButton(view, /Add rule.*Always ask me/)));
+    flush(() => fireEvent.click(permissionButton(view, /Add exception.*Ask first/)));
     const input = within(element<HTMLElement>(view, ".settings__pane")).getByRole("textbox");
     flush(() => fireEvent.input(input, { target: { value: "Sending an invoice" } }));
 
@@ -632,7 +630,7 @@ describe("the Settings dialog", () => {
     history.back();
     const discard = await within(view.baseElement).findByRole("button", { name: "Discard" });
     flush(() => fireEvent.click(discard));
-    await waitFor(() => expect(document.activeElement).toBe(settingsSection(view, "Permissions")));
+    await waitFor(() => expect(document.activeElement).toBe(settingsSection(view, "Approvals")));
     expect(view.baseElement.querySelector(".settings__pane")).toBeNull();
     expect(space.exceptionAdds).toEqual([]);
   });
@@ -666,7 +664,7 @@ describe("the Settings dialog", () => {
       ["Models", "models"],
       ["Computers", "computers"],
       ["Channels", "channels"],
-      ["Permissions", "approvals"],
+      ["Approvals", "approvals"],
       ["Vault", "vault"],
       ["Usage", "usage"],
       ["Members", "members"],
@@ -694,7 +692,7 @@ describe("the Settings dialog", () => {
     }));
     expect(listed).toEqual([
       {
-        sections: ["Preferences", "Models", "Computers", "Channels", "Permissions", "Vault"],
+        sections: ["Preferences", "Models", "Computers", "Channels", "Approvals", "Vault"],
       },
       {
         sections: ["Usage", "Members & invitations"],
@@ -807,7 +805,7 @@ describe("the Settings dialog", () => {
     await waitFor(() => expect(panelText(view, "Computers")).toContain("Fresh Box"));
     await waitFor(() => expect(reads("computer_list")).toBeGreaterThan(personalReads));
     await waitFor(() => expect(reads("computer_admin_inventory")).toBeGreaterThan(inventoryReads));
-    chooseSettingsScope(view, "Space computers");
+    chooseSettingsScope(view, "Hosted Computers");
     await waitFor(() =>
       expect(view.baseElement.querySelector(".admin-computers")?.textContent).toContain(
         "Fresh Box",
@@ -850,7 +848,7 @@ describe("the Settings dialog", () => {
     space.adminComputers = [adminComputer("fresh", "Fresh Box")];
     flush(() => fireEvent.click(settingsSection(view, "Computers", "computers")));
     await drain();
-    chooseSettingsScope(view, "Space computers");
+    chooseSettingsScope(view, "Hosted Computers");
     await drain();
     // Both fresh reads are still held, so the Space list cannot show the stale
     // answer that was dropped.
@@ -889,7 +887,7 @@ describe("the Settings dialog", () => {
     await openSettingsSurface(view);
     flush(() => fireEvent.click(settingsSection(view, "Computers", "computers")));
     await drain();
-    chooseSettingsScope(view, "Space computers");
+    chooseSettingsScope(view, "Hosted Computers");
     await drain();
 
     space.adminComputers = [adminComputer("new", "Newest Box")];
@@ -1049,7 +1047,7 @@ describe("the Settings dialog", () => {
     await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
     expect(view.baseElement.querySelectorAll(".settings__item")).toHaveLength(8);
     flush(() => fireEvent.click(settingsSection(view, "Computers", "computers")));
-    chooseSettingsScope(view, "Space computers");
+    chooseSettingsScope(view, "Hosted Computers");
     await waitFor(() => expect(view.baseElement.querySelector(".admin-computers")).toBeTruthy());
     await waitFor(() =>
       expect(view.baseElement.querySelector(".admin-computers")?.textContent).toContain(

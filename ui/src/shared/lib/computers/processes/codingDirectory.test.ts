@@ -874,7 +874,7 @@ describe("coding directory ordering and maps", () => {
     const ordered = build(items, { ...options, threadOrder: ["t2"] });
     expect(ordered.groups.map((group) => group.key)).toEqual(["t2", "", "t1"]);
     expect(ordered.groups.map((group) => group.title)).toEqual([
-      "Topic",
+      "Thread",
       "Chats in this group",
       "Images",
     ]);
