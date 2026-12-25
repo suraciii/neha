@@ -6,7 +6,12 @@ import LocaleSwitch from "@/shared/ui/LocaleSwitch";
 import PageHeader from "@/shared/ui/PageHeader";
 import "./auth.css";
 
-export default function AuthShell(props: { title: string; hint?: string; children: JSX.Element }) {
+export default function AuthShell(props: {
+  title: string;
+  hint?: string;
+  homeHref?: string;
+  children: JSX.Element;
+}) {
   return (
     <div class="auth">
       {/* One single-line entry head across the page, on the shared 52px page
@@ -15,7 +20,7 @@ export default function AuthShell(props: { title: string; hint?: string; childre
       <PageHeader
         class="auth__head"
         measure="read"
-        start={<Brand href="/" />}
+        start={<Brand href={props.homeHref ?? "/"} />}
         actions={<LocaleSwitch />}
       />
 

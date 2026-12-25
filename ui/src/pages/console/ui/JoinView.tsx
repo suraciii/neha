@@ -3,6 +3,7 @@
 import { createEffect, createSignal, Show } from "solid-js";
 import type { ExternalProviderView } from "@/shared/api";
 import {
+  authHomeHref,
   clearOAuthError,
   createResendCooldown,
   ExternalProviders,
@@ -19,6 +20,7 @@ export interface JoinViewProps {
   inviteToken: string;
   account: { email: string | null; display_name?: string; space_quota?: number } | null;
   config: {
+    address_mode?: string;
     email_delivery?: boolean;
     password_login?: boolean;
     external_providers?: ExternalProviderView[];
@@ -77,6 +79,8 @@ export default function JoinView(props: JoinViewProps) {
     return cooldown.active() ? `${label} (${cooldown.remaining()}s)` : label;
   };
 
+  const backHref = () => authHomeHref(props.config);
+
   return (
     <Show
       when={props.inviteToken}
@@ -91,7 +95,7 @@ export default function JoinView(props: JoinViewProps) {
             )}
           </Show>
           <p class="host__muted">{t("console.join.missing")}</p>
-          <Button variant="quiet" href="/">
+          <Button variant="quiet" href={backHref()}>
             {t("console.join.back")}
           </Button>
         </section>
@@ -117,7 +121,7 @@ export default function JoinView(props: JoinViewProps) {
             tone="error"
             class="host__error"
             action={
-              <Button variant="quiet" href="/">
+              <Button variant="quiet" href={backHref()}>
                 {t("console.join.back")}
               </Button>
             }

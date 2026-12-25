@@ -1911,13 +1911,13 @@ function createWindows({ ctx, electron, lib }) {
    * @param {string | null} [returnKey]
    * @param {{ rememberRoot?: boolean }} [options]
    */
-  async function openRoot(value, url = `${value}/`, returnKey = null, options = {}) {
+  async function openRoot(value, url, returnKey = null, options = {}) {
     if (!ctx.mainWindow) throw new Error("the desktop window is not open");
     const root = selection.normalizedRoot(value);
     if (root === null) throw new Error("this Space has no deployment root");
     let target;
     try {
-      target = new URL(url);
+      target = new URL(url ?? `${root}/console`);
     } catch {
       throw new Error("the deployment root address is not valid");
     }

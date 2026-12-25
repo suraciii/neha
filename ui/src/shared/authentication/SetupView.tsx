@@ -6,7 +6,7 @@ import Button from "@/shared/ui/Button";
 import { Field, Input } from "@/shared/ui/Field";
 import PasswordInput from "@/shared/ui/PasswordInput";
 import AuthShell from "./AuthShell";
-import { clearFragment, entryError, identifierLabel } from "./model";
+import { authHomeHref, clearFragment, entryError, identifierLabel } from "./model";
 
 export interface SetupViewProps {
   config: DeploymentConfig | null;
@@ -64,7 +64,7 @@ export default function SetupView(props: SetupViewProps) {
   }
 
   return (
-    <AuthShell title={title()} hint={hint()}>
+    <AuthShell title={title()} hint={hint()} homeHref={authHomeHref(props.config)}>
       <form
         class="form"
         aria-busy={pending() ? "true" : "false"}

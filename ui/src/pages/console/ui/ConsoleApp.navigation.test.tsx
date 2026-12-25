@@ -1,4 +1,4 @@
-import { fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { fireEvent, render, waitFor, within } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setLocale } from "@/shared/i18n";
@@ -113,6 +113,121 @@ describe("Console navigation", () => {
     );
     expect(window.location.pathname).toBe("/console/admin");
     expect(view.baseElement.querySelector('nav a[href^="/console/admin"]')).toBeNull();
+    const back = within(view.getByRole("main")).getByRole<HTMLAnchorElement>("link", {
+      name: "Your Spaces",
+    });
+    expect(back.getAttribute("href")).toBe("/console/spaces");
+    flush(() => fireEvent.click(back));
+    await waitFor(() => expect(window.location.pathname).toBe("/console/spaces"));
+  });
+
+  it("returns a non-Operator on a single-origin Administration page to the Space root", async () => {
+    window.history.replaceState(null, "", "/console/admin");
+    mockHostApi({
+      account,
+      auth: {
+        uxMode: "single",
+        addressMode: "single_origin",
+        deploymentMode: "standalone",
+        consoleCapabilities: consoleCapabilitiesOf({ default_section: "account" }),
+      },
+    });
+    const view = render(() => <ConsoleApp />);
+
+    await waitFor(() =>
+      expect(view.getByRole("heading", { name: "Operator access required" })).toBeTruthy(),
+    );
+    const back = within(view.getByRole("main")).getByRole<HTMLAnchorElement>("link", {
+      name: "Back to Space",
+    });
+    expect(back.getAttribute("href")).toBe("/");
+  });
+
+  it("lands on the default Console section after signing in from /login", async () => {
+    window.history.replaceState(null, "", "/login");
+    mockHostApi({
+      account: null,
+      auth: {
+        loginAccount: account,
+        consoleCapabilities: consoleCapabilitiesOf(),
+      },
+    });
+    const view = render(() => <ConsoleApp />);
+
+    await submitLogin(view.container, "owner@example.test");
+
+    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
+    expect(window.location.pathname).toBe("/console/spaces");
+  });
+
+  it("lands on the default Console section after completing setup on /setup", async () => {
+    window.history.replaceState(null, "", "/setup#setup-secret");
+    let initialized = false;
+    let signedIn: TestAccount | null = null;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const path = new URL(url, window.location.origin).pathname;
+      if (path === "/api/host/config") {
+        return new Response(
+          JSON.stringify({
+            initialized,
+            ux_mode: "multi",
+            address_mode: "subdomain",
+            deployment_mode: "cluster",
+            require_email: true,
+            domain: "example.test",
+            root_origin: window.location.origin,
+            email_delivery: false,
+            email_otp_enabled: false,
+            registration_mode: "invite_only",
+            default_space_quota: 1,
+            initial_credit_enabled: false,
+            passkey_enabled: false,
+            password_login: true,
+            default_space_id: null,
+            external_providers: [],
+            account: signedIn,
+            console: consoleCapabilitiesOf(),
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (path === "/api/host/setup") {
+        initialized = true;
+        signedIn = operator;
+        return new Response(JSON.stringify(operator), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (path === "/api/host/spaces") {
+        return new Response(JSON.stringify({ spaces: [] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({}), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    });
+
+    const view = render(() => <ConsoleApp />);
+
+    const identifier = await view.findByLabelText("Email");
+    flush(() => fireEvent.input(identifier, { target: { value: "owner@example.test" } }));
+    flush(() =>
+      fireEvent.input(view.getByLabelText("Display name"), { target: { value: "Owner" } }),
+    );
+    flush(() =>
+      fireEvent.input(view.getByLabelText("Password"), {
+        target: { value: "correct horse battery" },
+      }),
+    );
+    flush(() => fireEvent.submit(formWithInput(view.container, 'input[name="identifier"]')));
+
+    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
+    expect(window.location.pathname).toBe("/console/spaces");
   });
 
   it("sends a Local Deployment's Console entry file back to the Space", async () => {

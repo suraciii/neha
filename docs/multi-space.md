@@ -323,6 +323,41 @@ certificate and key. Point `NEHA_CADDYFILE` at the local file and inject the
 provider credential through a Compose override. A single-Space deployment keeps the default `deploy/Caddyfile`. Without the
 wildcard certificate, browsers cannot reach individual built-in subdomains.
 
+### Serve a custom homepage at `/`
+
+By default, Neha serves the Console at `/` on the root domain, so self-hosted
+deployments work with no extra routing rules.
+
+If you want your reverse proxy to serve a custom homepage or portal at
+`https://example.com/` while keeping one-level Space subdomains
+(`https://<address>.example.com`), forward these root-domain paths to the Neha
+listener and keep `*.example.com` proxied in full:
+
+- Console and entry routes: `/console`, `/console/*`, `/console.html`,
+  `/host.html`, `/admin`, `/admin/*`, `/account`, `/your-spaces`, `/login`,
+  `/register`, `/invite`, `/space-invite`, `/setup`, `/reset`, `/device`
+- API, downloads, and probes: `/api/*`, `/downloads/*`, `/healthz`, `/readyz`
+- Console browser assets: `/assets/*`, `/fonts/*`, `/icons/*`, `/theme-boot.js`,
+  `/sprite.svg`, `/favicon.ico`
+
+Place the custom homepage's own static assets under a distinct prefix (such as
+`/site/*`) so they do not collide with Neha's `/assets/*`, `/fonts/*`,
+`/icons/*`, or root files, and keep `NEHA_PUBLIC_PAGES_ORIGIN` on a separate
+origin outside `example.com` and `*.example.com`.
+
+```caddyfile
+example.com {
+	@neha path /console /console/* /console.html /host.html /admin /admin/* /account /your-spaces /login /register /invite /space-invite /setup /reset /device /api/* /downloads/* /healthz /readyz /assets/* /fonts/* /icons/* /theme-boot.js /sprite.svg /favicon.ico
+	handle @neha {
+		reverse_proxy space:7337
+	}
+	handle {
+		root * /srv/homepage
+		file_server
+	}
+}
+```
+
 ## Custom Space domains
 
 When wildcard certificates are unavailable or a team needs its own hostname, a

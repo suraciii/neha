@@ -91,7 +91,7 @@ test("renameSpace refuses the Local Space with a code", (t) => {
   });
 });
 
-test("adding a Subdomain deployment's bare root opens the bridge-less root view and saves nothing", async () => {
+test("adding a Subdomain deployment's bare root opens the bridge-less root view at /console and saves nothing", async () => {
   const { store, ctx, calls } = remoteStore({
     address_mode: "subdomain",
     deployment_mode: "standalone",
@@ -100,9 +100,50 @@ test("adding a Subdomain deployment's bare root opens the bridge-less root view 
   await store.addRemoteSpace(ROOT);
   assert.deepEqual(calls, [
     ["config", ROOT],
-    ["root", ROOT, `${ROOT}/`],
+    ["root", ROOT, `${ROOT}/console`],
   ]);
   assert.deepEqual(ctx.model.remotes, [], "the Console root is never saved as a Space");
+});
+
+test("adding a Subdomain bare root with a custom homepage at / still opens /console via /api/host/config", async () => {
+  const { store, ctx, calls } = remoteStore(null, {
+    realConfig: true,
+    sendSpaceRequest: async (origin, options) => {
+      assert.equal(origin, ROOT);
+      if (options.path === "/api/host/config") {
+        return {
+          status: 200,
+          body: JSON.stringify({
+            address_mode: "subdomain",
+            deployment_mode: "standalone",
+            root_origin: ROOT,
+          }),
+        };
+      }
+      return { status: 200, body: "<!doctype html><h1>Custom Homepage</h1>" };
+    },
+  });
+  await store.addRemoteSpace(ROOT);
+  assert.deepEqual(calls, [["root", ROOT, `${ROOT}/console`]]);
+  assert.deepEqual(
+    ctx.model.remotes,
+    [],
+    "a root with a custom homepage is never saved as a Space",
+  );
+});
+
+test("adding a Subdomain deployment's invitation link preserves the explicit path and fragment", async () => {
+  const { store, ctx, calls } = remoteStore({
+    address_mode: "subdomain",
+    deployment_mode: "standalone",
+    root_origin: ROOT,
+  });
+  await store.addRemoteSpace(`${ROOT}/invite#tok`);
+  assert.deepEqual(calls, [
+    ["config", ROOT],
+    ["root", ROOT, `${ROOT}/invite#tok`],
+  ]);
+  assert.deepEqual(ctx.model.remotes, []);
 });
 
 test("a bare origin is a Space unless the deployment names it as its own root", async () => {

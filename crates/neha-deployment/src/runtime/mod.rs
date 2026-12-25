@@ -2127,6 +2127,26 @@ impl DeploymentRuntime {
     }
 
     #[cfg(test)]
+    pub(crate) async fn start_for_test_with_auth_and_private_endpoints(
+        config: Config,
+        listener: TcpListener,
+        deployment: neha_space::config::DeploymentMode,
+        auth: neha_space::config::AuthConfig,
+    ) -> Result<RunningHosting, HostingError> {
+        Self::start_for_test_inner_with_options(
+            config,
+            listener,
+            deployment,
+            Some(auth),
+            None,
+            None,
+            crate::channel::ChannelRuntimeConfig::for_test(),
+            true,
+        )
+        .await
+    }
+
+    #[cfg(test)]
     async fn start_for_test_inner(
         config: Config,
         listener: TcpListener,
@@ -2176,10 +2196,35 @@ impl DeploymentRuntime {
         client_downloads: Option<neha_host::client_downloads::ClientDownloads>,
         channel_config: crate::channel::ChannelRuntimeConfig,
     ) -> Result<RunningHosting, HostingError> {
+        Self::start_for_test_inner_with_options(
+            config,
+            listener,
+            deployment,
+            auth,
+            default_local_space_name,
+            client_downloads,
+            channel_config,
+            false,
+        )
+        .await
+    }
+
+    #[cfg(test)]
+    #[allow(clippy::too_many_arguments)]
+    async fn start_for_test_inner_with_options(
+        config: Config,
+        listener: TcpListener,
+        deployment: neha_space::config::DeploymentMode,
+        auth: Option<neha_space::config::AuthConfig>,
+        default_local_space_name: Option<String>,
+        client_downloads: Option<neha_host::client_downloads::ClientDownloads>,
+        channel_config: crate::channel::ChannelRuntimeConfig,
+        allow_private_endpoints: bool,
+    ) -> Result<RunningHosting, HostingError> {
         let normalized_domain = config.domain.trim_end_matches('.').to_ascii_lowercase();
         let workers =
             neha_space::config::WorkerPlan::from_parts(config.worker_config.clone(), false);
-        let policy = DeploymentPolicy::resolve(
+        let mut policy = DeploymentPolicy::resolve(
             deployment,
             config.multi_space,
             Some(&normalized_domain),
@@ -2188,6 +2233,9 @@ impl DeploymentRuntime {
             None,
         )
         .map_err(|error| HostingError::Message(error.to_string()))?;
+        if allow_private_endpoints {
+            policy.security.allow_private_endpoints = true;
+        }
         let proxy = ProxyConfig::from_env(deployment).map_err(HostingError::Message)?;
         let plan = neha_space::DeploymentPlan {
             deployment,

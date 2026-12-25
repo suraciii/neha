@@ -29,6 +29,7 @@ import ExternalProviders from "./ExternalProviders";
 import { clearOAuthError, oauthErrorCode, oauthErrorText } from "./external";
 import {
   accountLabel,
+  authHomeHref,
   clearFragment,
   entryError,
   invitationError,
@@ -423,8 +424,14 @@ export default function SpaceInviteView(props: SpaceInviteViewProps) {
     return t("auth.spaceInvite.lookupFailed");
   };
 
+  const homeHref = () => authHomeHref(props.config);
+
   return (
-    <AuthShell title={t("auth.spaceInvite.title")} hint={t("auth.spaceInvite.hint")}>
+    <AuthShell
+      title={t("auth.spaceInvite.title")}
+      hint={t("auth.spaceInvite.hint")}
+      homeHref={homeHref()}
+    >
       <Show when={loading()}>
         <Banner tone="info">{t("auth.spaceInvite.lookupLoading")}</Banner>
       </Show>
@@ -452,7 +459,7 @@ export default function SpaceInviteView(props: SpaceInviteViewProps) {
                   {t("common.retry")}
                 </Button>
               </Show>
-              <Button variant="quiet" href="/">
+              <Button variant="quiet" href={homeHref()}>
                 {t("auth.spaceInvite.back")}
               </Button>
             </>

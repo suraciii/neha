@@ -6,7 +6,7 @@ import Button from "@/shared/ui/Button";
 import { Field, Input } from "@/shared/ui/Field";
 import PasswordInput from "@/shared/ui/PasswordInput";
 import AuthShell from "./AuthShell";
-import { entryError, normalizeCode } from "./model";
+import { authHomeHref, entryError, normalizeCode } from "./model";
 
 export default function ResetView(props: { config: DeploymentConfig | null }) {
   const [email, setEmail] = createSignal("");
@@ -61,7 +61,11 @@ export default function ResetView(props: { config: DeploymentConfig | null }) {
   }
 
   return (
-    <AuthShell title={t("auth.reset.title")} hint={t("auth.reset.hint")}>
+    <AuthShell
+      title={t("auth.reset.title")}
+      hint={t("auth.reset.hint")}
+      homeHref={authHomeHref(props.config)}
+    >
       <Show
         when={available()}
         fallback={

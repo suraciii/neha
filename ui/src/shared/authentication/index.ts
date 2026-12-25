@@ -15,6 +15,7 @@ export {
 } from "./external";
 export { default as LoginView } from "./LoginView";
 export {
+  authHomeHref,
   clearFragment,
   type EntryMode,
   entryError,

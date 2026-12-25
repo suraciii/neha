@@ -791,7 +791,11 @@ module.exports = function createSpaceStore({ ctx, electron, lib }) {
         config?.address_mode === "subdomain" &&
         (location.pathname !== "/" || selection.normalizedRoot(claimed) === key);
       if (deploymentRoot) {
-        await ctx.openRoot(key, location.href);
+        const targetUrl =
+          location.pathname === "/" && location.search === "" && location.hash === ""
+            ? `${key}/console`
+            : location.href;
+        await ctx.openRoot(key, targetUrl);
         return;
       }
       // A SingleOrigin Hosted Deployment serves its Console and its one

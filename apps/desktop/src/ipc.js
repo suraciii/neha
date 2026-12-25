@@ -1092,7 +1092,7 @@ function createIpc({ ctx, electron, lib }) {
         };
       }
       try {
-        await ctx.openRoot(source.root, `${source.root}/`, source.key);
+        await ctx.openRoot(source.root, `${source.root}/console`, source.key);
         return { ok: true };
       } catch (error) {
         return { ok: false, code: "spaces.root.open_failed", message: messageOf(error) };
@@ -1115,7 +1115,7 @@ function createIpc({ ctx, electron, lib }) {
         };
       }
       try {
-        await ctx.openRoot(target.root, `${target.root}/`, target.key);
+        await ctx.openRoot(target.root, `${target.root}/console`, target.key);
         ctx.closePicker();
         return { ok: true };
       } catch (error) {

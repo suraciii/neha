@@ -908,7 +908,7 @@ impl ControlPlane {
         let target = match (pending.return_to.clone(), space_url) {
             (Some(return_to), _) => return_to,
             (None, Some(url)) => url,
-            (None, None) => "/".to_owned(),
+            (None, None) => self.default_signed_in_location().to_owned(),
         };
         Ok(ExternalStep {
             location: target,
@@ -994,6 +994,19 @@ impl ControlPlane {
         step
     }
 
+    /// The default post-sign-in destination when no explicit `return_to` was requested.
+    ///
+    /// Single-origin deployments open the one Space at `/`; multi-Space
+    /// deployments open `/console` directly so a reverse proxy can serve a
+    /// custom homepage at `/` without catching signed-in Accounts.
+    fn default_signed_in_location(&self) -> &'static str {
+        if self.single_origin() {
+            "/"
+        } else {
+            "/console"
+        }
+    }
+
     /// Answers one signed-in Account with its Session cookie.
     ///
     /// The Account itself is not read again: the Session cookie is the whole
@@ -1006,7 +1019,10 @@ impl ControlPlane {
         headers: &axum::http::HeaderMap,
     ) -> ExternalStep {
         ExternalStep {
-            location: pending.return_to.clone().unwrap_or_else(|| "/".to_owned()),
+            location: pending
+                .return_to
+                .clone()
+                .unwrap_or_else(|| self.default_signed_in_location().to_owned()),
             cookies: vec![self.session_cookie(headers, &token)],
         }
     }

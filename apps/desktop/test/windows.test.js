@@ -917,6 +917,18 @@ test("a root load failure leaves the trusted error page in place after openRoot"
   assert.equal(windows.activeView(), ctx.errorView);
 });
 
+test("openRoot defaults to /console and normalizes a trailing slash on the root origin", async () => {
+  const { windows, ctx } = makeWindows();
+  ctx.rememberRoot = () => {};
+  windows.createWindow();
+
+  await windows.openRoot("https://root.example/");
+  assert.equal(ctx.rootView.webContents.loads.at(-1), "https://root.example/console");
+
+  await windows.openRoot("https://root.example", "https://root.example/invite#tok");
+  assert.equal(ctx.rootView.webContents.loads.at(-1), "https://root.example/invite#tok");
+});
+
 test("a Space commit while the error page is showing restores the real page", () => {
   const { windows, ctx } = makeWindows();
   windows.createWindow();

@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from "vitest";
 import { ApiError, api, type DeploymentConfig, type HostAccount } from "@/shared/api";
@@ -54,10 +54,18 @@ describe("LoginView device code", () => {
 describe("LoginView entry head", () => {
   it("uses the shared page header with the Brand and the language switch", () => {
     const view = render(() => <LoginView config={baseConfig} onAuthed={() => {}} />);
-    const head = view.container.querySelector("header.page__head.auth__head");
-    expect(head).toBeTruthy();
-    expect(head?.querySelector(".brand")).toBeTruthy();
-    expect(head?.querySelector(".locale-switch")).toBeTruthy();
+    const head = view.getByRole("banner");
+    expect(within(head).getByRole("link").getAttribute("href")).toBe("/console");
+    expect(within(head).getByRole("combobox", { name: "Language" })).toBeTruthy();
+    cleanup();
+
+    const single = render(() => (
+      <LoginView
+        config={{ ...baseConfig, ux_mode: "single", address_mode: "single_origin" }}
+        onAuthed={() => {}}
+      />
+    ));
+    expect(within(single.getByRole("banner")).getByRole("link").getAttribute("href")).toBe("/");
   });
 });
 
