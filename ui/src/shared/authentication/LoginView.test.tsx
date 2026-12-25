@@ -259,6 +259,139 @@ describe("LoginView email-code entry", () => {
       />
     ));
     expect(invited.getByLabelText("Password")).toBeTruthy();
+    expect(
+      invited.getByRole<HTMLButtonElement>("button", { name: "Sign in with email code" }),
+    ).toBeTruthy();
+  });
+
+  it("lets an existing Account sign in with an email code to accept a Space invitation", async () => {
+    history.replaceState(null, "", "/login?join=1#space-secret");
+    const requestCode = vi.spyOn(api, "requestLoginCode").mockResolvedValue({ sent: true });
+    const verifyCode = vi.spyOn(api, "verifyLoginCode").mockResolvedValue({
+      id: "a1",
+      email: "ada@example.test",
+      username: null,
+      email_verified: true,
+      display_name: "Ada",
+      is_operator: false,
+      space_quota: 1,
+      status: "active",
+      created_at: 0,
+    });
+    const acceptInvite = vi
+      .spyOn(api, "acceptSpaceInvitation")
+      .mockResolvedValue({ url: "https://team.example.test/__auth?code=handoff" });
+    const assign = vi.spyOn(browserLocation, "assign").mockImplementation(() => {});
+
+    const view = render(() => (
+      <LoginView config={otpConfig} invitationToken="space-secret" onAuthed={() => {}} />
+    ));
+    flush(() =>
+      fireEvent.click(
+        view.getByRole<HTMLButtonElement>("button", { name: "Sign in with email code" }),
+      ),
+    );
+    flush(() =>
+      fireEvent.input(view.getByLabelText("Email"), { target: { value: "ada@example.test" } }),
+    );
+    const form = view.container.querySelector("form");
+    if (!form) throw new Error("expected login form");
+    flush(() => fireEvent.submit(form));
+
+    await waitFor(() => expect(requestCode).toHaveBeenCalledWith("ada@example.test"));
+    const codeInput = await view.findByLabelText("Verification code");
+    expect(window.location.hash).toBe("#space-secret");
+
+    flush(() => fireEvent.input(codeInput, { target: { value: "123456" } }));
+    flush(() => fireEvent.submit(form));
+
+    await waitFor(() => expect(verifyCode).toHaveBeenCalledWith("ada@example.test", "123456"));
+    expect(window.location.hash).toBe("");
+    await waitFor(() => expect(acceptInvite).toHaveBeenCalledWith("space-secret"));
+    await waitFor(() =>
+      expect(assign).toHaveBeenCalledWith("https://team.example.test/__auth?code=handoff"),
+    );
+  });
+
+  it("clears the fragment when signing in with a passkey on an OTP-first passwordless deployment", async () => {
+    history.replaceState(null, "", "/invite#account-secret");
+    const passkeyStart = vi
+      .spyOn(api, "passkeyLoginStart")
+      .mockResolvedValue({ challenge: "c1", options: {} as PublicKeyCredentialRequestOptions });
+    vi.spyOn(api, "passkeyLoginFinish").mockResolvedValue({
+      id: "a1",
+      email: "ada@example.test",
+      username: null,
+      email_verified: true,
+      display_name: "Ada",
+      is_operator: false,
+      space_quota: 1,
+      status: "active",
+      created_at: 0,
+    });
+    const originalCreds = navigator.credentials;
+    Object.defineProperty(navigator, "credentials", {
+      configurable: true,
+      value: {
+        get: vi.fn().mockResolvedValue({
+          id: "cred-1",
+          rawId: new Uint8Array([1]).buffer,
+          type: "public-key",
+          response: {
+            authenticatorData: new Uint8Array([1]).buffer,
+            clientDataJSON: new Uint8Array([1]).buffer,
+            signature: new Uint8Array([1]).buffer,
+            userHandle: null,
+          },
+          getClientExtensionResults: () => ({}),
+        }),
+      },
+    });
+    const originalPublicKey = globalThis.PublicKeyCredential;
+    const originalSecureContext = window.isSecureContext;
+    Object.defineProperty(window, "isSecureContext", {
+      configurable: true,
+      value: true,
+    });
+    Object.defineProperty(globalThis, "PublicKeyCredential", {
+      configurable: true,
+      value: function PublicKeyCredential() {},
+    });
+    const onAuthed = vi.fn();
+    try {
+      const view = render(() => (
+        <LoginView
+          config={{
+            ...otpConfig,
+            password_login: false,
+            passkey_enabled: true,
+          }}
+          accountInvitationToken="account-secret"
+          clearFragmentOnSubmit
+          onAuthed={onAuthed}
+        />
+      ));
+      flush(() =>
+        fireEvent.input(view.getByLabelText("Email"), { target: { value: "ada@example.test" } }),
+      );
+      flush(() => fireEvent.click(view.getByRole("button", { name: "Use a passkey" })));
+      await waitFor(() => expect(passkeyStart).toHaveBeenCalledWith("ada@example.test"));
+      expect(window.location.hash).toBe("");
+      await waitFor(() => expect(onAuthed).toHaveBeenCalledTimes(1));
+    } finally {
+      Object.defineProperty(navigator, "credentials", {
+        configurable: true,
+        value: originalCreds,
+      });
+      Object.defineProperty(window, "isSecureContext", {
+        configurable: true,
+        value: originalSecureContext,
+      });
+      Object.defineProperty(globalThis, "PublicKeyCredential", {
+        configurable: true,
+        value: originalPublicKey,
+      });
+    }
   });
 
   it("counts the resend down for a minute and restarts it when the email changes", async () => {

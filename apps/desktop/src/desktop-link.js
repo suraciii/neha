@@ -199,25 +199,33 @@ module.exports = function createDesktopLink({ ctx, electron, lib }) {
 
   /**
    * Tells the person a link could not open, without repeating its code.
-   * @param {"invitation" | "open"} kind
+   * @param {"invitation" | "invitation_name_taken" | "open"} kind
    * @param {string} origin
    * @param {string} [reason] why the address failed, when known
    */
   function reportFailure(kind, origin, reason) {
     const copy = desktopMessages(ctx.effectiveLocale?.(), ctx.appIdentity?.productName);
     /** @type {DialogText} */
-    const text =
-      kind === "open"
-        ? {
-            title: copy.linkOpenFailedTitle,
-            message: copy.linkOpenFailedMessage,
-            detail: copy.linkOpenFailedDetail(origin, reason ?? ""),
-          }
-        : {
-            title: copy.linkFailedTitle,
-            message: copy.linkFailedMessage,
-            detail: copy.linkFailedDetail(origin),
-          };
+    let text;
+    if (kind === "open") {
+      text = {
+        title: copy.linkOpenFailedTitle,
+        message: copy.linkOpenFailedMessage,
+        detail: copy.linkOpenFailedDetail(origin, reason ?? ""),
+      };
+    } else if (kind === "invitation_name_taken") {
+      text = {
+        title: copy.linkNameTakenTitle,
+        message: copy.linkNameTakenMessage,
+        detail: copy.linkNameTakenDetail(origin),
+      };
+    } else {
+      text = {
+        title: copy.linkFailedTitle,
+        message: copy.linkFailedMessage,
+        detail: copy.linkFailedDetail(origin),
+      };
+    }
     return report(text);
   }
 
@@ -268,8 +276,20 @@ module.exports = function createDesktopLink({ ctx, electron, lib }) {
         },
       );
       if (!response.ok) {
+        let errorCode = "";
+        try {
+          const failure = await response.json();
+          if (typeof failure?.code === "string") errorCode = failure.code;
+        } catch {
+          // A non-JSON error body falls back to the generic failure dialog.
+        }
         ctx.log(`a Space link was refused (${response.status})`);
-        await reportFailure("invitation", link.origin);
+        await reportFailure(
+          response.status === 409 && errorCode === "name_taken"
+            ? "invitation_name_taken"
+            : "invitation",
+          link.origin,
+        );
         return;
       }
       const body = await response.json();

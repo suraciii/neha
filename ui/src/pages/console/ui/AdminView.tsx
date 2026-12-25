@@ -195,6 +195,9 @@ export default function AdminView(props: AdminViewProps) {
             onChange={setDraftMode}
           />
         </Field>
+        <Show when={props.singleSpace && draftMode() === "invite_only"}>
+          <p class="host__muted">{t("console.admin.admission.inviteOnlySingleHint")}</p>
+        </Show>
         <Show when={!props.singleSpace && draftMode() === "open"}>
           <Field label={t("console.admin.admission.quota")} class="host__admission-quota">
             <Input

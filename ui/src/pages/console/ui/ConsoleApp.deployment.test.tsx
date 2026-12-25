@@ -3184,10 +3184,12 @@ describe("ConsoleApp administration", () => {
       expect(String(url)).not.toBe("/api/host/admin/spaces");
     }
 
-    // Access tab edits Registration mode without Space quota.
+    // Access tab edits Registration mode without Space quota and points
+    // Invite-only single-Space Operators to the Space's Members & invitations.
     flush(() => fireEvent.click(view.getByRole("tab", { name: "Access" })));
     await waitFor(() => expect(view.baseElement.textContent).toContain("Registration"));
     expect(view.baseElement.textContent).not.toContain("Default Space quota");
+    expect(view.baseElement.textContent).toContain("Members & invitations");
 
     // System tab includes Hosted Compute controls when workers are enabled.
     flush(() => fireEvent.click(view.getByRole("tab", { name: "System" })));

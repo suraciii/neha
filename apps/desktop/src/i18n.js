@@ -409,6 +409,10 @@ function buildEnglishMessages(appName) {
     linkFailedMessage: "This invitation could not open",
     linkFailedDetail: (/** @type {string} */ origin) =>
       `The link from ${origin} may have expired. Return to the invitation page and try again.`,
+    linkNameTakenTitle: "Choose another name for this Space",
+    linkNameTakenMessage: "Your display name is already used in this Space",
+    linkNameTakenDetail: (/** @type {string} */ origin) =>
+      `Return to the invitation page at ${origin} in your browser and choose Join in browser to pick another name for this Space.`,
     linkOpenAddressTitle: `Open address in ${appName}`,
     linkOpenAddressMessage: `Open this address in ${appName}?`,
     linkOpenFailedTitle: "Address could not open",
@@ -560,6 +564,10 @@ function buildChineseMessages(appName) {
     linkFailedMessage: "无法打开这个邀请",
     linkFailedDetail: (/** @type {string} */ origin) =>
       `来自 ${origin} 的链接可能已过期。请回到邀请页面再试一次。`,
+    linkNameTakenTitle: "请为此 Space 换一个名称",
+    linkNameTakenMessage: "你的显示名已在此 Space 中被使用",
+    linkNameTakenDetail: (/** @type {string} */ origin) =>
+      `请回到浏览器中 ${origin} 的邀请页面，选择「在浏览器中加入」并为此 Space 指定另一个显示名。`,
     linkOpenAddressTitle: `在 ${appName} 中打开地址`,
     linkOpenAddressMessage: `在 ${appName} 中打开这个地址？`,
     linkOpenFailedTitle: "无法打开该地址",
