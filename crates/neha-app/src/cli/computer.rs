@@ -989,7 +989,7 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
 fn control_release_line(result: &ControlReleaseResult) -> String {
     let bot = result.bot;
     if result.action == "withdrawn" {
-        format!("Withdrew the takeover request for Bot {bot}.")
+        format!("Withdrew the control request for Bot {bot}.")
     } else {
         format!("Released the screen of Bot {bot}.")
     }
@@ -2031,7 +2031,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             super::control_release_line(&withdrawn),
-            format!("Withdrew the takeover request for Bot {bot}.")
+            format!("Withdrew the control request for Bot {bot}.")
         );
     }
 

@@ -45,8 +45,8 @@ export interface CalibrationDeps {
   isSettled(run: string): boolean;
   noteRun(run: string, chat: string, bot?: string | null): void;
   isSubagentRun(run: string | null | undefined): boolean;
-  takeoverRevision(): number;
-  takeoverRevisionOf(run: string): number;
+  controlRequestRevision(): number;
+  controlRequestRevisionOf(run: string): number;
   vaultRevisionOf(id: string): number;
   vaultAnswered(id: string): boolean;
   readVault(): Promise<VaultList | null>;
@@ -174,7 +174,7 @@ export function createCalibrationRuntime(deps: CalibrationDeps) {
       const knownQuestions = new Set(Object.keys(deps.chat.questions));
       const knownTakeovers = new Set(
         Object.entries(deps.chat.waits)
-          .filter(([, wait]) => wait.reason === "takeover" && wait.answer !== "not_now")
+          .filter(([, wait]) => wait.reason === "control_request" && wait.answer !== "not_now")
           .map(([run]) => run),
       );
       // The identities the page held before this read. A write-back only
@@ -190,8 +190,9 @@ export function createCalibrationRuntime(deps: CalibrationDeps) {
       // catches a confirmation or withdrawal of any Run during the read,
       // including one that was already withdrawn before the read and therefore
       // kept an old per-Run value.
-      const startTakeoverRevision = deps.takeoverRevision();
-      const takeoverChanged = (run: string) => deps.takeoverRevisionOf(run) > startTakeoverRevision;
+      const startTakeoverRevision = deps.controlRequestRevision();
+      const controlRequestChanged = (run: string) =>
+        deps.controlRequestRevisionOf(run) > startTakeoverRevision;
       // A Vault refresh may land while the attention answer is on its way; the
       // revision snapshot must predate the await so that refresh's new request
       // is not pruned by a read that never saw it.
@@ -250,7 +251,7 @@ export function createCalibrationRuntime(deps: CalibrationDeps) {
           if (deps.isSettled(item.run)) continue;
           // A Run confirmed or withdrawn while this answer was in flight keeps
           // that newer projection; an older answer may not revive its wait.
-          if (takeoverChanged(item.run)) continue;
+          if (controlRequestChanged(item.run)) continue;
           deps.noteRun(item.run, item.conversation, item.bot);
           if (!deps.isSubagentRun(item.run)) {
             seedRun(deps.setChatState, item.conversation, item.run, "waiting");
@@ -310,11 +311,11 @@ export function createCalibrationRuntime(deps: CalibrationDeps) {
         // refresh or a screen-wait read) survives; a later answer names it.
         for (const kind of ["questions", "approvals", "requests", "takeovers"] as const) {
           for (const id of knownAttention[kind]) {
-            if (kind === "takeovers" && takeoverChanged(id)) continue;
+            if (kind === "takeovers" && controlRequestChanged(id)) continue;
             if (!(id in listedAttention[kind])) delete draft.attention[kind][id];
           }
           for (const [id, conversation] of Object.entries(listedAttention[kind])) {
-            if (kind === "takeovers" && takeoverChanged(id)) continue;
+            if (kind === "takeovers" && controlRequestChanged(id)) continue;
             draft.attention[kind][id] = conversation;
           }
         }
@@ -374,8 +375,8 @@ export function createCalibrationRuntime(deps: CalibrationDeps) {
         // no longer lists (answered, withdrawn, or no longer answerable) stops
         // counting.
         for (const [run, wait] of Object.entries(draft.waits)) {
-          if (wait.reason !== "takeover" || wait.answer === "not_now") continue;
-          if (takeoverChanged(run)) continue;
+          if (wait.reason !== "control_request" || wait.answer === "not_now") continue;
+          if (controlRequestChanged(run)) continue;
           if (knownTakeovers.has(run) && !listedTakeoverRuns.has(run)) delete draft.waits[run];
         }
       });

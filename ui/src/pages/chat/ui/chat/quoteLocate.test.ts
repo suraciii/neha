@@ -255,7 +255,7 @@ describe("message timeline quote locate", () => {
       timeline = createMessageTimeline(props, {
         approvalCards: () => [],
         waiting: createMemo(() => []),
-        takeover: () => null,
+        controlRequest: () => null,
       });
     });
     disposers.push(dispose);

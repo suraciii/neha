@@ -65,13 +65,13 @@ import {
   ACTION_CARD_KIND,
   ActionBarCard,
   ApprovalCard,
+  ControlRequestCard,
   CredentialCard,
   GroupApprovalCard,
   INVITATION_CARD_KIND,
   InvitationCard,
   QuestionCard,
   TASK_CARD_KIND,
-  TakeoverCard,
   TaskRefCard,
   type TaskRefCardReference,
 } from "@/widgets/answer-cards";
@@ -213,7 +213,7 @@ export default function TaskThread(props: TaskThreadProps) {
   const [busyApproval, setBusyApproval] = createSignal<string | null>(null);
   const [busyQuestion, setBusyQuestion] = createSignal<string | null>(null);
   const [busyCredential, setBusyCredential] = createSignal<string | null>(null);
-  const [busyTakeover, setBusyTakeover] = createSignal(false);
+  const [busyTakeover, setBusyControlRequest] = createSignal(false);
   const [cardError, setCardError] = createSignal<string | null>(null);
   const [cardsError, setCardsError] = createSignal<string | null>(null);
   const [localComputerId, setLocalComputerId] = createSignal<string | null | undefined>(undefined);
@@ -493,7 +493,7 @@ export default function TaskThread(props: TaskThreadProps) {
         setBusyApproval(null);
         setBusyQuestion(null);
         setBusyCredential(null);
-        setBusyTakeover(false);
+        setBusyControlRequest(false);
         lastEvent = events;
         lastRefresh = refresh;
         lastActiveRun = activeRun;
@@ -677,7 +677,7 @@ export default function TaskThread(props: TaskThreadProps) {
     if (
       current === null ||
       props.task.owner !== props.account.id ||
-      current.reason !== "takeover" ||
+      current.reason !== "control_request" ||
       current.answer === "not_now" ||
       current.request == null
     ) {
@@ -864,14 +864,14 @@ export default function TaskThread(props: TaskThreadProps) {
     }
   }
 
-  async function decideTakeover(takeControl: boolean): Promise<void> {
+  async function decideControlRequest(takeControl: boolean): Promise<void> {
     const current = takeover();
     if (current === null || busyTakeover()) return;
     const visit = visitGeneration;
-    setBusyTakeover(true);
+    setBusyControlRequest(true);
     setCardError(null);
     try {
-      await props.commands.command("takeover_decide", {
+      await props.commands.command("control_decide", {
         run: current.run,
         request: current.request,
         take_control: takeControl,
@@ -882,7 +882,7 @@ export default function TaskThread(props: TaskThreadProps) {
     } catch (reason) {
       if (visit === visitGeneration) setCardError(commandError(reason));
     } finally {
-      if (visit === visitGeneration) setBusyTakeover(false);
+      if (visit === visitGeneration) setBusyControlRequest(false);
     }
   }
 
@@ -1259,7 +1259,7 @@ export default function TaskThread(props: TaskThreadProps) {
                 <Show when={takeover()}>
                   {(current) => (
                     <>
-                      <TakeoverCard
+                      <ControlRequestCard
                         botName={botName(taskBot()?.id ?? runBot())}
                         botPicture={taskBot()?.picture}
                         text={current().text}
@@ -1267,7 +1267,7 @@ export default function TaskThread(props: TaskThreadProps) {
                         pending={busyTakeover()}
                         canControl={canControl()}
                         readOnly={archived()}
-                        onDecide={(takeControl) => void decideTakeover(takeControl)}
+                        onDecide={(takeControl) => void decideControlRequest(takeControl)}
                       />
                       <p class="task-dialog__note">{t("boards.thread.controlScreen")}</p>
                       <Show when={taskBot()}>

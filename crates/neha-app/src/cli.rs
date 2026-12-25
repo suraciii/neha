@@ -374,10 +374,10 @@ enum Top {
         #[command(subcommand)]
         command: Option<attention::DigestCommand>,
     },
-    /// Decline a waiting screen-takeover request.
-    Takeover {
+    /// Decline a waiting screen control request.
+    Control {
         #[command(subcommand)]
-        command: run::TakeoverCommand,
+        command: run::ControlCommand,
     },
     /// List, show, answer, or skip Questions.
     Question {
@@ -560,7 +560,7 @@ async fn run_command_inner(cli: Cli) -> Result<()> {
         Top::Approval { command } => approvals::approval(command).await,
         Top::Attention { json } => attention::attention(json).await,
         Top::Digest { command } => attention::digest(command).await,
-        Top::Takeover { command } => run::takeover(command).await,
+        Top::Control { command } => run::control(command).await,
         Top::Question { command } => approvals::question(command).await,
         Top::Automation { command } => automation::automation(command).await,
         Top::Rule { command } => approvals::rule(command).await,
@@ -1344,8 +1344,8 @@ fn waiting_question_advice(run: Id, question: Id, conversation: Id, group: bool)
 }
 
 /// The line that tells a script a run waits for a takeover answer.
-fn takeover_advice(run: Id) -> String {
-    format!("run {run} is waiting for takeover; answer it in the web app")
+fn control_request_advice(run: Id) -> String {
+    format!("run {run} is waiting for screen control; answer it in the web app")
 }
 
 /// The line that says how a terminal gives a held screen back.
@@ -1368,7 +1368,7 @@ const TAKEOVER_OPTIONS: &str = "Take control in the web app, or type `n` for Not
 
 /// One line of a terminal's answer to a takeover request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum TakeoverChoice {
+enum ControlRequestChoice {
     /// The User takes the screen in the web app; the command keeps following.
     TakeControl,
     /// Let the Bot continue without the User.
@@ -1376,13 +1376,13 @@ enum TakeoverChoice {
 }
 
 /// Maps one line of input to an answer to a takeover request.
-fn takeover_choice_from_input(line: &str) -> Option<TakeoverChoice> {
+fn control_request_choice_from_input(line: &str) -> Option<ControlRequestChoice> {
     // The answer is two words at most; the spacing between them is not part
     // of the choice.
     let words = line.split_whitespace().collect::<Vec<_>>().join(" ");
     match words.to_lowercase().as_str() {
-        "now" => Some(TakeoverChoice::TakeControl),
-        "n" | "not now" => Some(TakeoverChoice::NotNow),
+        "now" => Some(ControlRequestChoice::TakeControl),
+        "n" | "not now" => Some(ControlRequestChoice::NotNow),
         _ => None,
     }
 }
@@ -1391,10 +1391,10 @@ fn takeover_choice_from_input(line: &str) -> Option<TakeoverChoice> {
 ///
 /// `None` means the terminal closed without an answer, which leaves the run
 /// waiting for another client.
-fn read_takeover_choice(
+fn read_control_request_choice(
     input: &mut impl BufRead,
     output: &mut impl Write,
-) -> Result<Option<TakeoverChoice>> {
+) -> Result<Option<ControlRequestChoice>> {
     loop {
         write!(output, "{TAKEOVER_OPTIONS} ")?;
         output.flush()?;
@@ -1402,7 +1402,7 @@ fn read_takeover_choice(
         if input.read_line(&mut line)? == 0 {
             return Ok(None);
         }
-        if let Some(choice) = takeover_choice_from_input(&line) {
+        if let Some(choice) = control_request_choice_from_input(&line) {
             return Ok(Some(choice));
         }
         writeln!(output, "answer now, not now, or n.")?;
@@ -1467,11 +1467,11 @@ async fn follow_run(
                     // in the web app or by `neha computer control release`.
                     return false;
                 }
-                if reason == Some(neha::record::RunWaitReason::Takeover) {
+                if reason == Some(neha::record::RunWaitReason::ControlRequest) {
                     // An accepted request waits for the screen, which only
                     // the web app can take; another request is asked about.
                     if wait.and_then(|wait| wait.answer)
-                        == Some(neha::record::TakeoverAnswer::TakeControl)
+                        == Some(neha::record::ControlAnswer::TakeControl)
                     {
                         if !control_reported {
                             control_reported = true;
@@ -1535,7 +1535,7 @@ async fn follow_run(
             let Some(request) = wait.request else {
                 // A record written before a request had an identity cannot be
                 // answered from a terminal.
-                println!("{}", takeover_advice(run));
+                println!("{}", control_request_advice(run));
                 return Ok(Follow::Waiting);
             };
             handled_takeover = Some(request.to_string());
@@ -1544,7 +1544,7 @@ async fn follow_run(
                 escape_text(&sentence)
             );
             if !std::io::stdin().is_terminal() {
-                println!("{}", takeover_advice(run));
+                println!("{}", control_request_advice(run));
                 return Ok(Follow::Waiting);
             }
             let choice = {
@@ -1552,18 +1552,18 @@ async fn follow_run(
                 let mut input = stdin.lock();
                 let stdout = std::io::stdout();
                 let mut output = stdout.lock();
-                read_takeover_choice(&mut input, &mut output)?
+                read_control_request_choice(&mut input, &mut output)?
             };
             match choice {
                 None => {
-                    println!("{}", takeover_advice(run));
+                    println!("{}", control_request_advice(run));
                     return Ok(Follow::Waiting);
                 }
-                Some(TakeoverChoice::NotNow) => {
-                    let _: neha_space::commands::responses::TakeoverDecision =
+                Some(ControlRequestChoice::NotNow) => {
+                    let _: neha_space::commands::responses::ControlDecision =
                         client::command_typed(
                             credential,
-                            CommandCall::TakeoverDecide {
+                            CommandCall::ControlDecide {
                                 run,
                                 request,
                                 take_control: false,
@@ -1573,7 +1573,7 @@ async fn follow_run(
                     // The answer is resolved; a later request asks again.
                     handled_takeover = None;
                 }
-                Some(TakeoverChoice::TakeControl) => {
+                Some(ControlRequestChoice::TakeControl) => {
                     println!("Take control in the web app; this command keeps following the run.");
                 }
             }

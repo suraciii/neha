@@ -347,10 +347,10 @@ pub(crate) async fn resume_run(
     plane: &CommandPlane,
     deps: &RunDeps,
     run: &neha_record::state::RunView,
-    recovered_at_takeover: bool,
+    recovered_at_control_request: bool,
 ) -> Result<Finished, ApiError> {
     let mut screen_lease_guard = crate::screens::RunScreenLeaseGuard::new(&plane.screens, run.id);
-    let result = resume_run_inner(plane, deps, run, recovered_at_takeover).await;
+    let result = resume_run_inner(plane, deps, run, recovered_at_control_request).await;
     if matches!(result, Ok(Finished::SteersPending)) {
         screen_lease_guard.keep();
     }
@@ -361,7 +361,7 @@ async fn resume_run_inner(
     plane: &CommandPlane,
     deps: &RunDeps,
     run: &neha_record::state::RunView,
-    recovered_at_takeover: bool,
+    recovered_at_control_request: bool,
 ) -> Result<Finished, ApiError> {
     let store: &ProjectedStore = plane.store.as_ref();
     let state: neha_record::state::StateRef<'_> = &plane.state;
@@ -551,7 +551,8 @@ async fn resume_run_inner(
         ))
         .await;
     }
-    let recovering = matches!(resume_kind, Some(ResumeKind::Recovering)) || recovered_at_takeover;
+    let recovering =
+        matches!(resume_kind, Some(ResumeKind::Recovering)) || recovered_at_control_request;
     if !recovering {
         tracing::warn!(
             target: "neha::runs",

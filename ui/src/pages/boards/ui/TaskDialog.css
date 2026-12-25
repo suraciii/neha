@@ -198,7 +198,7 @@
 
   .task-dialog__cards .approval,
   .task-dialog__cards .question,
-  .task-dialog__cards .takeover {
+  .task-dialog__cards .control-request {
     margin: 0;
   }
 

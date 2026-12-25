@@ -25,8 +25,8 @@ use neha_channel::{ChannelKind, InboundMedia, MediaKind};
 use super::SpaceServer;
 use super::channel_outbound as outbound;
 use crate::channel::batch::{
-    parse_skill_draft_tag_token, parse_takeover_tag_token, parse_vault_tag_token, short_id_hex,
-    takeover_tag, vault_tag,
+    control_request_tag, parse_control_request_tag_token, parse_skill_draft_tag_token,
+    parse_vault_tag_token, short_id_hex, vault_tag,
 };
 use crate::channel::copy::{self, ChannelLocale};
 use crate::channel::{
@@ -83,7 +83,7 @@ pub(crate) enum ControlText {
         tag: String,
     },
     /// A decline addressed to one Takeover request by `#T<8hex>`.
-    TaggedTakeoverDecline {
+    TaggedControlRequestDecline {
         /// The lowercase hex tag without the `#T` prefix.
         tag: String,
     },
@@ -117,8 +117,8 @@ enum Pending {
         /// Only a single-choice Question maps a bare number to an option.
         single_choice: bool,
     },
-    /// A takeover request.
-    Takeover { run: Id, request: Id },
+    /// A control request.
+    ControlRequest { run: Id, request: Id },
     /// A credential request.
     Vault { request: Id },
 }
@@ -319,7 +319,7 @@ pub(crate) fn classify_text(text: &str) -> ControlText {
         return ControlText::TaggedVaultDecline { tag };
     }
     if let Some(tag) = parse_tagged_takeover_decline(text) {
-        return ControlText::TaggedTakeoverDecline { tag };
+        return ControlText::TaggedControlRequestDecline { tag };
     }
     if let Some((save, tag)) = parse_tagged_skill_draft(text) {
         return ControlText::TaggedSkillDraft { save, tag };
@@ -410,13 +410,13 @@ fn parse_tagged_takeover_decline(text: &str) -> Option<String> {
     if tokens.len() != 2 {
         return None;
     }
-    if let Some(tag) = parse_takeover_tag_token(tokens[1])
-        && declines_takeover(tokens[0])
+    if let Some(tag) = parse_control_request_tag_token(tokens[1])
+        && declines_control_request(tokens[0])
     {
         return Some(tag);
     }
-    if let Some(tag) = parse_takeover_tag_token(tokens[0])
-        && declines_takeover(tokens[1])
+    if let Some(tag) = parse_control_request_tag_token(tokens[0])
+        && declines_control_request(tokens[1])
     {
         return Some(tag);
     }
@@ -584,8 +584,8 @@ async fn handle_callback(
             crate::channel::service::DeliveredCardKind::Question,
             question,
         )),
-        Some(CallbackAction::TakeoverDecline { request }) => Some((
-            crate::channel::service::DeliveredCardKind::Takeover,
+        Some(CallbackAction::ControlRequestDecline { request }) => Some((
+            crate::channel::service::DeliveredCardKind::ControlRequest,
             request,
         )),
         Some(CallbackAction::VaultDecline { request }) => {
@@ -726,15 +726,15 @@ async fn handle_callback(
                 }
             }
         }
-        Some(CallbackAction::TakeoverDecline { request }) => {
+        Some(CallbackAction::ControlRequestDecline { request }) => {
             let run_id = server.state.read().ok().and_then(|state| {
                 state
                     .runs
                     .values()
                     .find(|run| {
                         run.waiting.as_ref().is_some_and(|w| {
-                            outbound::takeover_wait_pending(w) && w.request == Some(request)
-                        }) && state.takeover_refusal(run, account.id).is_none()
+                            outbound::control_request_wait_pending(w) && w.request == Some(request)
+                        }) && state.control_request_refusal(run, account.id).is_none()
                     })
                     .map(|run| run.id)
             });
@@ -745,7 +745,7 @@ async fn handle_callback(
                     session,
                     inbound,
                     b"cb-takeover-decline",
-                    CommandCall::TakeoverDecide {
+                    CommandCall::ControlDecide {
                         run,
                         request,
                         take_control: false,
@@ -753,7 +753,7 @@ async fn handle_callback(
                 )
                 .await
                 {
-                    Ok(_) => (copy::takeover_declined(locale).to_owned(), true),
+                    Ok(_) => (copy::control_request_declined(locale).to_owned(), true),
                     Err(error) => (copy::action_not_completed(locale, &error), false),
                 },
                 None => (copy::callback_already_settled(locale).to_owned(), true),
@@ -815,7 +815,7 @@ enum CallbackAction {
     Approval { approval: Id, kind: TagKind },
     QuestionOption { question: Id, index: usize },
     QuestionSkip { question: Id },
-    TakeoverDecline { request: Id },
+    ControlRequestDecline { request: Id },
     VaultDecline { request: Id },
 }
 
@@ -849,7 +849,7 @@ fn parse_callback_data(data: &str) -> Option<CallbackAction> {
                 index,
             })
         }
-        ("t", "0") => Some(CallbackAction::TakeoverDecline { request: id }),
+        ("t", "0") => Some(CallbackAction::ControlRequestDecline { request: id }),
         ("v", "0") => Some(CallbackAction::VaultDecline { request: id }),
         _ => None,
     }
@@ -917,7 +917,7 @@ async fn dispatch(
             )
             .await;
         }
-        ControlText::TaggedTakeoverDecline { tag } => {
+        ControlText::TaggedControlRequestDecline { tag } => {
             return decline_tagged_takeover(
                 server, connection, account, session, inbound, tag, locale,
             )
@@ -1157,10 +1157,10 @@ async fn decline_tagged_takeover(
             if short_id_hex(request) != tag {
                 continue;
             }
-            if state.takeover_refusal(run, account.id).is_some() {
+            if state.control_request_refusal(run, account.id).is_some() {
                 continue;
             }
-            if outbound::takeover_wait_pending(waiting) {
+            if outbound::control_request_wait_pending(waiting) {
                 found = Some((run.id, request));
                 break;
             } else {
@@ -1171,9 +1171,9 @@ async fn decline_tagged_takeover(
     };
     let Some((run, request)) = matched else {
         let msg = if known_settled {
-            copy::takeover_tag_handled(locale, &tag_text)
+            copy::control_request_tag_handled(locale, &tag_text)
         } else {
-            copy::takeover_tag_missing(locale, &tag_text)
+            copy::control_request_tag_missing(locale, &tag_text)
         };
         reply(server, connection, &msg).await;
         return Ok(());
@@ -1185,12 +1185,12 @@ async fn decline_tagged_takeover(
         session,
         inbound,
         b"takeover-decline",
-        CommandCall::TakeoverDecide {
+        CommandCall::ControlDecide {
             run,
             request,
             take_control: false,
         },
-        copy::takeover_declined(locale),
+        copy::control_request_declined(locale),
         locale,
     )
     .await
@@ -1385,11 +1385,11 @@ async fn settle_pending(
             .await?;
             Ok(true)
         }
-        Pending::Takeover { run, request } => {
-            if !declines_takeover(text) {
+        Pending::ControlRequest { run, request } => {
+            if !declines_control_request(text) {
                 return Ok(false);
             }
-            let call = CommandCall::TakeoverDecide {
+            let call = CommandCall::ControlDecide {
                 run,
                 request,
                 take_control: false,
@@ -1402,7 +1402,7 @@ async fn settle_pending(
                 inbound,
                 b"takeover-decline",
                 call,
-                copy::takeover_declined(locale),
+                copy::control_request_declined(locale),
                 locale,
             )
             .await?;
@@ -1768,10 +1768,11 @@ fn delivered_bare_reply(
                     },
                 ));
             }
-            DeliveredCardKind::Takeover => {
+            DeliveredCardKind::ControlRequest => {
                 let Some(view) = state.runs.values().find(|view| {
                     view.waiting.as_ref().is_some_and(|waiting| {
-                        outbound::takeover_wait_pending(waiting) && waiting.request == Some(card.id)
+                        outbound::control_request_wait_pending(waiting)
+                            && waiting.request == Some(card.id)
                     })
                 }) else {
                     continue;
@@ -1779,7 +1780,7 @@ fn delivered_bare_reply(
                 if view.quiet || view.subagent.is_some() {
                     continue;
                 }
-                if state.takeover_refusal(view, account).is_some() {
+                if state.control_request_refusal(view, account).is_some() {
                     continue;
                 }
                 let Some(request) = view.waiting.as_ref().and_then(|waiting| waiting.request)
@@ -1790,7 +1791,7 @@ fn delivered_bare_reply(
                 pending.push((
                     state.container_kind(view.chat),
                     view.chat,
-                    Pending::Takeover {
+                    Pending::ControlRequest {
                         run: view.id,
                         request,
                     },
@@ -1922,7 +1923,7 @@ fn exact_approval_word(text: &str) -> Option<TagKind> {
 }
 
 /// Returns whether one text declines a takeover request.
-fn declines_takeover(text: &str) -> bool {
+fn declines_control_request(text: &str) -> bool {
     matches!(
         text.trim().to_ascii_lowercase().as_str(),
         "0" | "暂不" | "skip"
@@ -2129,7 +2130,7 @@ async fn status_summary(
                     && view
                         .waiting
                         .as_ref()
-                        .is_some_and(outbound::takeover_wait_pending)
+                        .is_some_and(outbound::control_request_wait_pending)
             })
             .map(|view| {
                 (
@@ -2276,11 +2277,13 @@ async fn status_summary(
     }
     if !attention.takeovers.is_empty() {
         lines.push(match locale {
-            ChannelLocale::Zh => format!("等待你接管屏幕：{} 个", attention.takeovers.len()),
-            ChannelLocale::En => format!("Pending takeovers: {}", attention.takeovers.len()),
+            ChannelLocale::Zh => format!("等待你控制屏幕：{} 个", attention.takeovers.len()),
+            ChannelLocale::En => format!("Pending control requests: {}", attention.takeovers.len()),
         });
         for (run, request, text) in &attention.takeovers {
-            let tag_prefix = request.map(takeover_tag).unwrap_or_else(|| run.to_string());
+            let tag_prefix = request
+                .map(control_request_tag)
+                .unwrap_or_else(|| run.to_string());
             match text {
                 Some(text) if !text.is_empty() => lines.push(format!("{tag_prefix} {text}")),
                 _ => lines.push(tag_prefix),
@@ -2773,10 +2776,10 @@ mod tests {
         assert_eq!(exact_approval_word("拒绝"), Some(TagKind::Deny));
         assert_eq!(exact_approval_word("DENY"), Some(TagKind::Deny));
         // A takeover declines only with its own words.
-        assert!(declines_takeover("0"));
-        assert!(declines_takeover("暂不"));
-        assert!(declines_takeover("SKIP"));
-        assert!(!declines_takeover("不接管"));
+        assert!(declines_control_request("0"));
+        assert!(declines_control_request("暂不"));
+        assert!(declines_control_request("SKIP"));
+        assert!(!declines_control_request("不接管"));
         // A credential request declines only with its own words.
         assert!(declines_vault("0"));
         assert!(declines_vault("拒绝"));
@@ -3075,7 +3078,7 @@ mod tests {
         );
         assert_eq!(
             classify_text("0 #T1a2b3c4d"),
-            ControlText::TaggedTakeoverDecline {
+            ControlText::TaggedControlRequestDecline {
                 tag: "1a2b3c4d".to_owned(),
             }
         );
@@ -3572,7 +3575,7 @@ mod tests {
     }
 
     #[test]
-    fn vault_and_takeover_tags_and_telegram_callbacks_parse() {
+    fn vault_and_control_request_tags_and_telegram_callbacks_parse() {
         assert_eq!(
             classify_text("0 #V1a2b3c4d"),
             ControlText::TaggedVaultDecline {
@@ -3587,13 +3590,13 @@ mod tests {
         );
         assert_eq!(
             classify_text("#Tdeadbeef 0"),
-            ControlText::TaggedTakeoverDecline {
+            ControlText::TaggedControlRequestDecline {
                 tag: "deadbeef".to_owned()
             }
         );
         assert_eq!(
             classify_text("暂不 #tDEADBEEF"),
-            ControlText::TaggedTakeoverDecline {
+            ControlText::TaggedControlRequestDecline {
                 tag: "deadbeef".to_owned()
             }
         );
@@ -3633,7 +3636,7 @@ mod tests {
         );
         assert_eq!(
             parse_callback_data(&format!("t:{id}:0")),
-            Some(CallbackAction::TakeoverDecline { request: id })
+            Some(CallbackAction::ControlRequestDecline { request: id })
         );
         assert_eq!(
             parse_callback_data(&format!("v:{id}:0")),

@@ -16,7 +16,7 @@ An open-source alternative to Grok Bot. Run it local-only on your own computer o
 ## Why Neha
 
 - **Local-only or self-hosted**: Start on your own computer with zero server setup, or self-host for a team with Docker Compose or Kubernetes.
-- **Bring your own models and computers**: Connect major, custom, or local LLM providers, and let Bots work on isolated Hosted Computers, your own Local Computer, or SSH hosts—with live [Screen viewing and takeover](docs/screen.md).
+- **Bring your own models and computers**: Connect major, custom, or local LLM providers, and let Bots work on isolated Hosted Computers, your own Local Computer, or SSH hosts—with live [Screen viewing and control](docs/screen.md).
 - **Continue on your phone**: Pair the [Android app](docs/android.md) directly over your local network or Tailscale, or reach your Space from the Android app or any mobile browser via Tailscale Serve, a self-hosted Relay, or your own domain.
 - **Chat on Telegram**: Talk to your Bots, receive deliverables, and answer Approvals directly in [Telegram](docs/channels.md).
 - **Share your Bots with others**: Start solo in a 1:1 Chat, expand to shared [Groups](docs/groups.md) and [Boards](docs/boards.md), or share stripped `.neha-bot` [Bot templates](docs/bot-templates.md) offline or via public links.

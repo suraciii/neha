@@ -69,6 +69,7 @@ import {
   ACTION_CARD_KIND,
   ActionBarCard,
   ApprovalCard,
+  ControlRequestCard,
   CredentialCard,
   CredentialDialog,
   GroupApprovalCard,
@@ -76,7 +77,6 @@ import {
   InvitationCard,
   QuestionCard,
   TASK_CARD_KIND,
-  TakeoverCard,
   TaskRefCard,
   type TaskRefCardReference,
 } from "@/widgets/answer-cards";
@@ -164,9 +164,9 @@ type MessageTimelineProps = Pick<
   | "activity"
   | "activities"
   | "stopped"
-  | "takeoverPending"
+  | "controlRequestPending"
   | "retiring"
-  | "onTakeover"
+  | "onControlRequest"
   | "onSaveCredential"
   | "onGrantCredential"
   | "onDeclineCredential"
@@ -1030,7 +1030,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
         props.status.waiting().length > 0 ||
         props.status.questionWaiting() ||
         props.status.credentialWaiting() ||
-        props.status.takeover() !== null,
+        props.status.controlRequest() !== null,
       stoppedRun: props.stopped?.run ?? null,
     }),
     ({ current, index, expanded, failed, waiting, stoppedRun }) => {
@@ -1370,10 +1370,10 @@ export default function MessageTimeline(props: MessageTimelineProps) {
     props.status.waitingForAnswer() ||
     props.status.questionWaiting() ||
     props.status.credentialWaiting() ||
-    props.status.takeover() !== null;
+    props.status.controlRequest() !== null;
   const waitJobIcon = (): IconName => {
     const status = props.status;
-    if (status.waitingReason() === "takeover" || status.waitingReason() === "control") {
+    if (status.waitingReason() === "control_request" || status.waitingReason() === "control") {
       return "monitor";
     }
     if (status.questionWaiting()) return "message";
@@ -1386,8 +1386,8 @@ export default function MessageTimeline(props: MessageTimelineProps) {
   const waitJobRun = (): string | null => {
     const status = props.status;
     const candidates: (string | null | undefined)[] = [props.waitingRun];
-    const takeover = status.takeover();
-    if (takeover) candidates.push(takeover.run);
+    const controlRequest = status.controlRequest();
+    if (controlRequest) candidates.push(controlRequest.run);
     for (const approval of status.chatApprovalsWaiting()) {
       if ("run" in approval) candidates.push(approval.run);
     }
@@ -2610,17 +2610,17 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             finish the stream in order. */}
         <For each={cardsTrailing()}>{renderTimelineCard}</For>
 
-        <Show when={props.status.takeover()}>
+        <Show when={props.status.controlRequest()}>
           {(card) => (
-            <TakeoverCard
+            <ControlRequestCard
               botName={props.status.botName()}
               botPicture={props.bot?.picture ?? undefined}
               text={card().text}
               accepted={card().accepted}
-              pending={props.takeoverPending}
+              pending={props.controlRequestPending}
               canControl={canControl()}
               readOnly={unavailable()}
-              onDecide={(takeControl) => props.onTakeover(card().run, takeControl)}
+              onDecide={(takeControl) => props.onControlRequest(card().run, takeControl)}
             />
           )}
         </Show>

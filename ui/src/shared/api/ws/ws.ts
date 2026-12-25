@@ -236,7 +236,7 @@ const ARGUMENT_COMMAND_NAMES = [
   "question_list",
   "approval_decide",
   "question_decide",
-  "takeover_decide",
+  "control_decide",
   "model_default",
   "model_reset",
   "model_set",

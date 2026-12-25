@@ -446,7 +446,7 @@ pub enum Yield {
     /// A User holds the Bot's screen's keyboard and mouse.
     Control,
     /// The Bot asked the User to take control, and says what they should do.
-    Takeover {
+    ControlRequest {
         /// The request's sentence, which a User reads.
         reason: String,
     },
@@ -1499,7 +1499,7 @@ fn resets_repeat_on_success(tool: &str, is_mcp: bool) -> bool {
     !is_mcp
         && matches!(
             tool,
-            neha::tool::ASK_USER | neha::tool::REQUEST_TAKEOVER | neha::tool::REQUEST_CREDENTIAL
+            neha::tool::ASK_USER | neha::tool::REQUEST_CONTROL | neha::tool::REQUEST_CREDENTIAL
         )
 }
 

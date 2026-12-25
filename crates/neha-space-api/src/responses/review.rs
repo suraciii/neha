@@ -31,8 +31,8 @@ pub enum AttentionKind {
     Question,
     /// A credential request that waits for a saved value or a decline.
     Credential,
-    /// A screen takeover request that waits for an answer.
-    Takeover,
+    /// A screen control request that waits for an answer.
+    ControlRequest,
 }
 
 /// Which container holds a waiting request.
@@ -96,7 +96,7 @@ pub struct AttentionItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub request: Option<VaultRequest>,
-    /// The Run's wait, when `kind` is `takeover`.
+    /// The Run's wait, when `kind` is `control_request`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub wait: Option<RunWaitView>,
@@ -507,7 +507,7 @@ pub enum QuestionDecideStatus {
 /// What one takeover answer became.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "commands.ts")]
-pub struct TakeoverDecision {
+pub struct ControlDecision {
     /// The Run that stands aside.
     pub run: Id,
     /// The User who answered.
@@ -517,7 +517,7 @@ pub struct TakeoverDecision {
     #[ts(optional)]
     pub request: Option<Id>,
     /// What the answer became.
-    pub status: TakeoverDecisionStatus,
+    pub status: ControlDecisionStatus,
     /// The Run's status after the answer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -540,7 +540,7 @@ pub struct TakeoverDecision {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "commands.ts")]
 #[serde(rename_all = "snake_case")]
-pub enum TakeoverDecisionStatus {
+pub enum ControlDecisionStatus {
     /// The User took the screen.
     TakingControl,
     /// The User declined and the Run continues.

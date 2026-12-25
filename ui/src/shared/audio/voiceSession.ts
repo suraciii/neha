@@ -17,7 +17,7 @@ export type VoiceSessionState = "listening" | "thinking" | "speaking" | "working
 
 export type VoiceSessionPhase = "idle" | "connecting" | VoiceSessionState | "failed" | "closed";
 
-export type VoiceSessionWaitKind = "approval" | "question" | "credential" | "takeover";
+export type VoiceSessionWaitKind = "approval" | "question" | "credential" | "control_request";
 
 export interface VoiceSessionWait {
   kind: VoiceSessionWaitKind;
@@ -293,7 +293,7 @@ function asWaitKind(value: unknown): VoiceSessionWaitKind | null {
   return value === "approval" ||
     value === "question" ||
     value === "credential" ||
-    value === "takeover"
+    value === "control_request"
     ? value
     : null;
 }

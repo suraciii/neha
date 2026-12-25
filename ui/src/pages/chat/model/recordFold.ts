@@ -1188,8 +1188,8 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     const reason =
       event.data.reason === "control"
         ? "control"
-        : event.data.reason === "takeover"
-          ? "takeover"
+        : event.data.reason === "control_request" || event.data.reason === "takeover"
+          ? "control_request"
           : null;
     if (reason === null) return;
     if (event.data.answer === "not_now") {
@@ -1206,16 +1206,16 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     const wait: RunWait =
       reason === "control"
         ? { reason: "control", text: null, answer, request }
-        : { reason: "takeover", text, answer, request };
+        : { reason: "control_request", text, answer, request };
     setWait(host.setChatState, run, wait);
     // The Space's attention list decides whether this takeover request is
     // answerable; the record event names it now, and a Group or Board's
     // debounced read confirms or withdraws the identity. A private Chat's
     // event already owns the answer, so it does not spend a whole calibration on it.
-    if (reason === "takeover") host.rememberAnswerable("takeovers", run, owner);
+    if (reason === "control_request") host.rememberAnswerable("takeovers", run, owner);
     else host.forgetAnswerable("takeovers", run);
     if (
-      reason === "takeover" &&
+      reason === "control_request" &&
       (host.isGroupConversation(owner) || host.isBoardConversation(owner))
     ) {
       host.scheduler.queueAttentionRefresh();

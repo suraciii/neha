@@ -987,7 +987,7 @@ pub enum CommandCall {
         conversation: Id,
     },
     /// Answers a run's takeover request.
-    TakeoverDecide {
+    ControlDecide {
         /// The run that asked.
         run: Id,
         /// The request the answer is for.

@@ -91,7 +91,9 @@ pub(crate) fn visible_tool(tool: &str, server: Option<Id>) -> bool {
         || tools::is_space_management(tool)
         || tools::is_self_container(tool)
         || tools::is_task(tool)
-        || tools::is_takeover(tool)
+        || tools::is_control_request(tool)
+        // Historical runs recorded before the rename keep their visible process step.
+        || tool == "request_takeover"
         || matches!(
             tool,
             tools::RUN_SKILL_SCRIPT
@@ -2178,7 +2180,7 @@ mod tests {
             "task_list",
             "task_release",
             "task_fail",
-            "request_takeover",
+            "request_control",
             "automation_create",
             "automation_list",
             "automation_update",

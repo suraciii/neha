@@ -1609,7 +1609,7 @@ pub fn space_management_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: SPACE_ATTENTION_SUMMARY.to_owned(),
-            description: "Summarize what waits for you and your recent finished or failed Board Tasks: waiting Approvals, Questions, credential requests, and takeovers, plus outcomes with bounded titles, hints, File names, and Page titles. Read-only; never exposes another User's work or Vault values."
+            description: "Summarize what waits for you and your recent finished or failed Board Tasks: waiting Approvals, Questions, credential requests, and Control requests, plus outcomes with bounded titles, hints, File names, and Page titles. Read-only; never exposes another User's work or Vault values."
                 .to_owned(),
             parameters: json!({"type": "object", "properties": {}, "additionalProperties": false}),
         },

@@ -1734,10 +1734,10 @@ pub mod test_support {
     pub async fn resume_run_for_test(
         server: &SpaceServer,
         run: &neha_record::state::RunView,
-        recovered_at_takeover: bool,
+        recovered_at_control_request: bool,
     ) -> Result<(), ApiError> {
         let deps = server.run_deps();
-        crate::commands::resume_run(&server.plane, &deps, run, recovered_at_takeover)
+        crate::commands::resume_run(&server.plane, &deps, run, recovered_at_control_request)
             .await
             .map(|_| ())
     }

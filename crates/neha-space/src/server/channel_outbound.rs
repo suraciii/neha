@@ -32,8 +32,8 @@ use tokio::task::JoinHandle;
 use super::SpaceServer;
 use crate::assist_llm::{AssistKind, AssistPrompt};
 use crate::channel::batch::{
-    TerminalBatch, WAITING_ESCALATION_WINDOW_US, WaitingBatch, question_tag, skill_draft_tag,
-    takeover_tag, vault_tag,
+    TerminalBatch, WAITING_ESCALATION_WINDOW_US, WaitingBatch, control_request_tag, question_tag,
+    skill_draft_tag, vault_tag,
 };
 use crate::channel::copy::{self, ChannelLocale};
 use crate::channel::service::{ChannelConnection, ChannelStatus, SyncMode};
@@ -66,7 +66,7 @@ pub(crate) use self::keepalive::trigger_typing;
 #[cfg(test)]
 pub(crate) use self::keepalive::typing_ready;
 pub(crate) use self::outbound::send_text;
-pub(crate) use self::waiting::{container_source, takeover_wait_pending};
+pub(crate) use self::waiting::{container_source, control_request_wait_pending};
 
 use self::delivery::{
     BatchCard, Delivery, DeliveryInput, DeliveryKind, WaitingCard, batch_waiting_text_for,

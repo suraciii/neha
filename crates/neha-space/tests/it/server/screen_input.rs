@@ -1050,7 +1050,7 @@ async fn a_claim_the_record_refuses_leaves_the_screen_free_for_a_retry() {
     let (mut socket, owner) = admin(&running, &invite).await;
     let (base, provider_task, _recorded) = scripted_provider_recording(vec![
         tool(
-            "request_takeover",
+            "request_control",
             json!({"reason": "Sign in to the bank, then tell me."}),
         ),
         text("done"),
@@ -1068,7 +1068,7 @@ async fn a_claim_the_record_refuses_leaves_the_screen_free_for_a_retry() {
     command(
         &mut socket,
         Id::new(),
-        CommandCall::TakeoverDecide {
+        CommandCall::ControlDecide {
             run,
             request,
             take_control: true,
@@ -1103,7 +1103,7 @@ async fn a_claim_the_record_refuses_leaves_the_screen_free_for_a_retry() {
     );
     let shown = command(&mut socket, Id::new(), CommandCall::RunShow { run }).await;
     assert_eq!(
-        shown["waiting"]["reason"], "takeover",
+        shown["waiting"]["reason"], "control_request",
         "the accepted request still waits for the claim: {shown}"
     );
     assert_eq!(shown["waiting"]["answer"], "take_control");

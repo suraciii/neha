@@ -20,7 +20,7 @@ export interface CompanionBot {
 export type CompanionReplyStatus =
   "idle" | "sending" | "working" | "streaming" | "waiting" | "done" | "error";
 
-export type CompanionPendingKind = "approval" | "question" | "credential" | "takeover";
+export type CompanionPendingKind = "approval" | "question" | "credential" | "control_request";
 
 export interface CompanionReply {
   requestId: string | null;

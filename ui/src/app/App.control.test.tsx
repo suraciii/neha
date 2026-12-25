@@ -53,7 +53,11 @@ afterEach(() => {
 });
 
 // A Chat whose newest request waits for the User's screen.
-function waitingRun(reason: "takeover" | "control", text: string | null = null, computer = "p5") {
+function waitingRun(
+  reason: "control_request" | "control",
+  text: string | null = null,
+  computer = "p5",
+) {
   space.bot.computer = computer;
   space.messages.push({
     id: "m1",
@@ -73,7 +77,7 @@ function waitingRun(reason: "takeover" | "control", text: string | null = null, 
 }
 
 function card(view: View): HTMLElement | null {
-  return view.container.querySelector<HTMLElement>(".takeover");
+  return view.container.querySelector<HTMLElement>(".control-request");
 }
 
 function cardButtons(view: View): HTMLButtonElement[] {
@@ -98,7 +102,7 @@ describe("the takeover Card", () => {
   it("shows why the Bot asks and answers Not now", async () => {
     onlyThisTest();
     space.bot.picture = { engine: "dice", colour: "green", value: 13 };
-    waitingRun("takeover", "Sign in to the bank, then tell me.");
+    waitingRun("control_request", "Sign in to the bank, then tell me.");
     const view = await openChat();
     await waitFor(() => expect(card(view)).toBeTruthy());
 
@@ -129,7 +133,7 @@ describe("the takeover Card", () => {
 
   it("takes control, opens the screen, and claims it", async () => {
     onlyThisTest();
-    waitingRun("takeover", "Sign in to the bank, then tell me.");
+    waitingRun("control_request", "Sign in to the bank, then tell me.");
     const view = await openChat();
     await waitFor(() => expect(card(view)).toBeTruthy());
 
@@ -149,7 +153,7 @@ describe("the takeover Card", () => {
     space.computer.supports_local_viewing = true;
     space.computer.supports_local_control = true;
     desktopBridge(space.computer.id);
-    waitingRun("takeover", null, space.computer.id);
+    waitingRun("control_request", null, space.computer.id);
     const view = await openChat();
     await waitFor(() => expect(card(view)).toBeTruthy());
 
@@ -174,7 +178,7 @@ describe("the takeover Card", () => {
     space.computer.supports_local_viewing = true;
     space.computer.supports_local_control = false;
     desktopBridge(null);
-    waitingRun("takeover", null, space.computer.id);
+    waitingRun("control_request", null, space.computer.id);
     const view = await openChat();
     await waitFor(() => expect(card(view)).toBeTruthy());
 
@@ -198,9 +202,9 @@ describe("the takeover Card", () => {
     space.computer.supports_local_viewing = true;
     space.computer.supports_local_control = false;
     desktopBridge(null);
-    waitingRun("takeover", null, space.computer.id);
+    waitingRun("control_request", null, space.computer.id);
     space.waiting.r1 = {
-      reason: "takeover",
+      reason: "control_request",
       text: null,
       answer: "take_control",
       request: "q1",
@@ -232,9 +236,9 @@ describe("the takeover Card", () => {
       space.computer.supports_local_viewing = true;
       space.computer.supports_local_control = true;
       desktopBridge(null);
-      waitingRun("takeover", null, space.computer.id);
+      waitingRun("control_request", null, space.computer.id);
       let release = () => {};
-      space.takeoverDelay = () =>
+      space.controlRequestDelay = () =>
         new Promise<void>((resolve) => {
           release = resolve;
         });
@@ -254,7 +258,7 @@ describe("the takeover Card", () => {
       await waitFor(() => expect(cardButtons(view)[0]?.disabled).toBe(true));
 
       release();
-      space.takeoverDelay = null;
+      space.controlRequestDelay = null;
       await waitFor(() =>
         expect(space.takeovers).toEqual([
           { run: "r1", request: "q1", take_control: true },
@@ -323,12 +327,12 @@ describe("the takeover Card", () => {
     // The User pressed Take control on a request that a delayed answer no
     // longer answers: the Space returns the request that waits now, and the
     // page shows that one rather than opening the screen.
-    waitingRun("takeover", "Sign in to the bank, then tell me.");
-    space.takeoverReply = {
+    waitingRun("control_request", "Sign in to the bank, then tell me.");
+    space.controlRequestReply = {
       status: "stale_request",
       run_status: "waiting",
       waiting: {
-        reason: "takeover",
+        reason: "control_request",
         text: "The bank still asks for the code.",
         answer: null,
         request: "q2",
@@ -345,7 +349,7 @@ describe("the takeover Card", () => {
     expect(screens.opened).toEqual([]);
     expect(card(view)?.textContent).toContain("The bank still asks for the code.");
     // The next answer names the request that waits now.
-    space.takeoverReply = null;
+    space.controlRequestReply = null;
     press(view, "Not now");
     await waitFor(() => expect(space.takeovers.length).toBe(2));
     expect(space.takeovers[1]).toEqual({ run: "r1", request: "q2", take_control: false });
@@ -355,9 +359,9 @@ describe("the takeover Card", () => {
   it("keeps an accepted request on the Card until the screen is claimed", async () => {
     // Accepting records the answer and keeps the request apparent: the User
     // can still claim the screen, or withdraw the acceptance.
-    waitingRun("takeover", "Sign in to the bank, then tell me.");
+    waitingRun("control_request", "Sign in to the bank, then tell me.");
     space.waiting.r1 = {
-      reason: "takeover",
+      reason: "control_request",
       text: "Sign in to the bank, then tell me.",
       answer: "take_control",
       request: "q1",
@@ -374,13 +378,13 @@ describe("the takeover Card", () => {
   });
 
   it("clears the Card when the record says the wait resumed", async () => {
-    waitingRun("takeover", "Sign in to the bank, then tell me.");
+    waitingRun("control_request", "Sign in to the bank, then tell me.");
     const view = await openChat();
     await waitFor(() => expect(card(view)).toBeTruthy());
 
     record("neha.run.resumed", {
       run: "r1",
-      reason: "takeover_declined",
+      reason: "control_request_declined",
       instruction: "The User cannot take over now; continue without them.",
     });
     await waitFor(() => expect(card(view)).toBeNull());

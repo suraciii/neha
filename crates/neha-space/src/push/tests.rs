@@ -3253,7 +3253,7 @@ async fn a_card_only_process_wake_notifies_after_hot_eviction() {
 }
 
 #[tokio::test]
-async fn takeover_request_emits_web_push_and_ignores_control_or_answered_waits() {
+async fn control_request_emits_web_push_and_ignores_control_or_answered_waits() {
     let (state, user, _bot, chat, run) = state();
     let (_directory, push) = push().await;
     push.subscribe(
@@ -3272,7 +3272,7 @@ async fn takeover_request_emits_web_push_and_ignores_control_or_answered_waits()
         user,
         serde_json::json!({
             "run": run,
-            "reason": "takeover",
+            "reason": "control_request",
             "text": "Sign in to GitHub on the screen",
         }),
     );
@@ -3281,9 +3281,9 @@ async fn takeover_request_emits_web_push_and_ignores_control_or_answered_waits()
         .into_iter()
         .next()
         .expect("an unanswered Takeover wait emits a push notice");
-    assert_eq!(notice.kind, "takeover");
+    assert_eq!(notice.kind, "control_request");
     assert_eq!(notice.account, user);
-    assert_eq!(notice.url, format!("/?chat={chat}&takeover={run}"));
+    assert_eq!(notice.url, format!("/?chat={chat}&control_request={run}"));
     assert_eq!(notice.run, Some(run));
 
     // A passive Control pause or an answered Takeover emits nothing.
@@ -3302,7 +3302,7 @@ async fn takeover_request_emits_web_push_and_ignores_control_or_answered_waits()
         user,
         serde_json::json!({
             "run": run,
-            "reason": "takeover",
+            "reason": "control_request",
             "answer": "take_control",
         }),
     );

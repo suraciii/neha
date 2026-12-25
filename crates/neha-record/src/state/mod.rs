@@ -10,9 +10,9 @@ use std::time::Instant;
 
 use neha::id::Id;
 use neha::record::{
-    ActionStatus, Author, Event, EventData, EventKind, GroupRole, McpScope, McpTransport,
-    NotificationScope, PageAccess, PlanEntry, QuestionDecision, RunReply, RunWaitReason, SkillFile,
-    SkillLibrary, TakeoverAnswer,
+    ActionStatus, Author, ControlAnswer, Event, EventData, EventKind, GroupRole, McpScope,
+    McpTransport, NotificationScope, PageAccess, PlanEntry, QuestionDecision, RunReply,
+    RunWaitReason, SkillFile, SkillLibrary,
 };
 use neha::seq::Seq;
 pub use neha::surface::{McpOAuthClientSource, McpOAuthClientView};
@@ -164,7 +164,7 @@ pub use providers::{legacy_thinking_levels, recorded_protocol};
 pub use questions::QuestionRefusal;
 pub use task_chain::{Relation, TaskChain};
 pub use vault::CredentialRefusal;
-pub use waits::TakeoverRefusal;
+pub use waits::ControlRequestRefusal;
 pub use wakeup::WakeupState;
 
 /// A Run a reducer read named.
@@ -586,8 +586,8 @@ pub const AFTER_CONTROL_NOTE: &str =
 
 /// The sentence a run reads on its first request after its acting User could
 /// not take over.
-pub const TAKEOVER_DECLINED_NOTE: &str =
-    "The User cannot take over now; continue without them and try another way if you can.";
+pub const CONTROL_REQUEST_DECLINED_NOTE: &str =
+    "The User cannot take control now; continue without them and try another way if you can.";
 
 /// One call a Run's User denied, as the retry guard reads it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

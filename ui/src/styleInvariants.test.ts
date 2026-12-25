@@ -1829,7 +1829,7 @@ const ANIMATION_WHITELIST: readonly {
   },
   {
     path: "pages/chat/ui/ScreenPanel.css",
-    selector: ".screen__takeover",
+    selector: ".screen__control-notice",
     prop: "animation",
     value: "screen-takeover 2500ms var(--ease-soft) forwards",
   },

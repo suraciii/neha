@@ -497,7 +497,7 @@
   /* The takeover notice replaces the old permanent hint: centered, one line,
    and out of the way after a moment. */
 
-  .screen__takeover {
+  .screen__control-notice {
     position: absolute;
     top: 50%;
     left: 50%;
@@ -1239,7 +1239,7 @@
       animation: none;
     }
 
-    .screen__takeover {
+    .screen__control-notice {
       animation: none;
     }
 

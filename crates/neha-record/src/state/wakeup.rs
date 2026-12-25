@@ -1735,14 +1735,14 @@ mod tests {
         for (reason, answer, expected_block) in [
             (neha::record::RunWaitReason::Control, None, true),
             (
-                neha::record::RunWaitReason::Takeover,
-                Some(neha::record::TakeoverAnswer::NotNow),
+                neha::record::RunWaitReason::ControlRequest,
+                Some(neha::record::ControlAnswer::NotNow),
                 true,
             ),
-            (neha::record::RunWaitReason::Takeover, None, false),
+            (neha::record::RunWaitReason::ControlRequest, None, false),
             (
-                neha::record::RunWaitReason::Takeover,
-                Some(neha::record::TakeoverAnswer::TakeControl),
+                neha::record::RunWaitReason::ControlRequest,
+                Some(neha::record::ControlAnswer::TakeControl),
                 false,
             ),
         ] {

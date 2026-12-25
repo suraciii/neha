@@ -101,7 +101,9 @@ const BUILT_IN_TOOLS: Record<string, MessageKey> = {
   automation_pause: "tool.automationPause",
   automation_delete: "tool.automationDelete",
   automation_run: "tool.automationRun",
-  request_takeover: "tool.requestTakeover",
+  request_control: "tool.requestControl",
+  // A recorded call from before the rename keeps its label.
+  request_takeover: "tool.requestControl",
   web_search: "tool.webSearch",
   web_fetch: "tool.webFetch",
 };

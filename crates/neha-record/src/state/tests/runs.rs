@@ -2061,7 +2061,7 @@ fn a_run_that_stands_aside_waits_and_resumes_from_the_record() {
             owner,
             serde_json::json!({
                 "run": run,
-                "reason": "takeover",
+                "reason": "control_request",
                 "text": "Sign in to the bank, then tell me.",
                 "request": request,
             }),
@@ -2086,7 +2086,7 @@ fn a_run_that_stands_aside_waits_and_resumes_from_the_record() {
             owner,
             serde_json::json!({
                 "run": run,
-                "reason": "takeover",
+                "reason": "control_request",
                 "text": "Sign in to the bank, then tell me.",
                 "answer": "not_now",
                 "request": Id::new(),
@@ -2102,7 +2102,7 @@ fn a_run_that_stands_aside_waits_and_resumes_from_the_record() {
             owner,
             serde_json::json!({
                 "run": run,
-                "reason": "takeover",
+                "reason": "control_request",
                 "text": "Sign in to the bank, then tell me.",
                 "answer": "not_now",
                 "request": request,
@@ -2114,7 +2114,7 @@ fn a_run_that_stands_aside_waits_and_resumes_from_the_record() {
     assert_eq!(view.status, RunStatus::Running);
     assert_eq!(
         view.waiting.as_ref().and_then(|wait| wait.answer),
-        Some(neha::record::TakeoverAnswer::NotNow)
+        Some(neha::record::ControlAnswer::NotNow)
     );
     let resumed = acted_event(
         EventKind::RunResumed,
@@ -2122,8 +2122,8 @@ fn a_run_that_stands_aside_waits_and_resumes_from_the_record() {
         owner,
         serde_json::json!({
             "run": run,
-            "reason": "takeover_declined",
-            "instruction": TAKEOVER_DECLINED_NOTE,
+            "reason": "control_request_declined",
+            "instruction": CONTROL_REQUEST_DECLINED_NOTE,
         }),
         12,
     );
@@ -2141,7 +2141,7 @@ fn a_run_that_stands_aside_waits_and_resumes_from_the_record() {
             owner,
             serde_json::json!({
                 "run": run,
-                "reason": "takeover",
+                "reason": "control_request",
                 "text": "Sign in.",
                 "answer": "not_now",
                 "request": request,
@@ -2149,7 +2149,7 @@ fn a_run_that_stands_aside_waits_and_resumes_from_the_record() {
             13,
         ))
         .unwrap_err();
-    assert_eq!(error, "a declined takeover answers a request");
+    assert_eq!(error, "a declined control request answers a request");
 }
 
 #[test]

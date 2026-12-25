@@ -224,8 +224,8 @@ export interface ChatViewProps {
   // The panel holds the screen, so the page may clear the request.
   onClaimed: () => void;
   // The User answered a takeover request; the page sends it.
-  takeoverPending: boolean;
-  onTakeover: (run: string, takeControl: boolean) => void;
+  controlRequestPending: boolean;
+  onControlRequest: (run: string, takeControl: boolean) => void;
   // The approval whose answer is on its way to the Space.
   deciding: string | null;
   // The credential request whose answer is on its way to the Space.

@@ -1493,7 +1493,7 @@ async fn a_control_capable_local_owner_chat_offers_and_completes_takeover() {
     let (mut socket, owner) = admin(&running, &invite).await;
     let (base, provider_task, recorded) = scripted_provider_recording(vec![
         tool(
-            "request_takeover",
+            "request_control",
             json!({"reason": "Sign in to the bank, then tell me."}),
         ),
         text("done"),
@@ -1512,18 +1512,18 @@ async fn a_control_capable_local_owner_chat_offers_and_completes_takeover() {
         assert!(
             tool_names(&requests[0])
                 .iter()
-                .any(|name| name == "request_takeover"),
+                .any(|name| name == "request_control"),
             "the owner's Local Chat offers the takeover tool: {:?}",
             tool_names(&requests[0])
         );
     }
     let shown = command(&mut socket, Id::new(), CommandCall::RunShow { run }).await;
-    assert_eq!(shown["waiting"]["reason"], "takeover");
+    assert_eq!(shown["waiting"]["reason"], "control_request");
     let request: Id = serde_json::from_value(shown["waiting"]["request"].clone()).unwrap();
     let answered = command(
         &mut socket,
         Id::new(),
-        CommandCall::TakeoverDecide {
+        CommandCall::ControlDecide {
             run,
             request,
             take_control: true,
@@ -1553,7 +1553,7 @@ async fn a_control_capable_local_owner_chat_offers_and_completes_takeover() {
     assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
     let resumed = run_events(&running, run, EventKind::RunResumed).await;
     assert_eq!(resumed.len(), 1);
-    assert_eq!(resumed[0].data["reason"], "takeover_accepted");
+    assert_eq!(resumed[0].data["reason"], "control_request_accepted");
 
     viewer.close(None).await.ok();
     device.close(None).await.ok();
@@ -1582,7 +1582,7 @@ async fn a_local_daemon_without_control_does_not_offer_takeover() {
         assert!(
             !tool_names(&requests[0])
                 .iter()
-                .any(|name| name == "request_takeover"),
+                .any(|name| name == "request_control"),
             "a read-only Local daemon offers no takeover tool: {:?}",
             tool_names(&requests[0])
         );

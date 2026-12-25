@@ -518,7 +518,7 @@ describe("the Space-wide waiting sheet", () => {
     space.activeRuns.h2 = "r2";
     space.runs.r2 = { status: "waiting" };
     space.waiting.r2 = {
-      reason: "takeover",
+      reason: "control_request",
       text: "Sign in to the bank.",
       answer: null,
       request: "q2",
@@ -548,7 +548,7 @@ describe("the Space-wide waiting sheet", () => {
     space.activeRuns.h2 = "r2";
     space.runs.r2 = { status: "waiting" };
     space.waiting.r2 = {
-      reason: "takeover",
+      reason: "control_request",
       text: "Sign in to the bank.",
       answer: null,
       request: "q2",
@@ -578,12 +578,12 @@ describe("the Space-wide waiting sheet", () => {
     space.activeRuns.h2 = "r2";
     space.runs.r2 = { status: "waiting" };
     space.waiting.r2 = {
-      reason: "takeover",
+      reason: "control_request",
       text: "Sign in to the bank.",
       answer: null,
       request: "q2",
     };
-    space.takeoverReply = { status: "stale_request", run_status: "running", waiting: null };
+    space.controlRequestReply = { status: "stale_request", run_status: "running", waiting: null };
     const view = await openChat();
     await waitFor(() => expect(element(view, "[data-attention-inbox]")).toBeTruthy());
     flush(() => fireEvent.click(element(view, "[data-attention-inbox]")));
@@ -612,12 +612,16 @@ describe("the Space-wide waiting sheet", () => {
     space.activeRuns.h2 = "r2";
     space.runs.r2 = { status: "waiting" };
     space.waiting.r2 = {
-      reason: "takeover",
+      reason: "control_request",
       text: "Sign in to the bank.",
       answer: null,
       request: "q2",
     };
-    space.takeoverReply = { status: "already_resolved", run_status: "running", waiting: null };
+    space.controlRequestReply = {
+      status: "already_resolved",
+      run_status: "running",
+      waiting: null,
+    };
     const view = await openChat();
     await waitFor(() => expect(element(view, "[data-attention-inbox]")).toBeTruthy());
     flush(() => fireEvent.click(element(view, "[data-attention-inbox]")));
@@ -644,7 +648,7 @@ describe("the Space-wide waiting sheet", () => {
     space.activeRuns.h2 = "r2";
     space.runs.r2 = { status: "waiting" };
     space.waiting.r2 = {
-      reason: "takeover",
+      reason: "control_request",
       text: "Sign in to the bank.",
       answer: null,
       request: "q2",
@@ -685,7 +689,7 @@ describe("the Space-wide waiting sheet", () => {
     space.activeRuns.h2 = "r2";
     space.runs.r2 = { status: "waiting" };
     space.waiting.r2 = {
-      reason: "takeover",
+      reason: "control_request",
       text: "Sign in to the bank.",
       answer: null,
       request: "q2",
@@ -722,7 +726,7 @@ describe("the Space-wide waiting sheet", () => {
     space.statuses.h1 = "waiting";
     space.activeRuns.h1 = "r3";
     space.runs.r3 = { status: "waiting" };
-    space.waiting.r3 = { reason: "takeover", text: "Stale wait", answer: null };
+    space.waiting.r3 = { reason: "control_request", text: "Stale wait", answer: null };
     const view = await openChat();
     await waitFor(() => expect(element(view, "[data-attention-inbox]")).toBeTruthy());
     flush(() => fireEvent.click(element(view, "[data-attention-inbox]")));
@@ -1230,7 +1234,7 @@ describe("the Primary Bot digest card", () => {
     space.activeRuns.h1 = "r1";
     space.runs.r1 = { status: "waiting" };
     space.waiting.r1 = {
-      reason: "takeover",
+      reason: "control_request",
       text: "Sign in to the bank.",
       answer: null,
       request: "q1",

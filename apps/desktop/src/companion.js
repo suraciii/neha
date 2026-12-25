@@ -42,7 +42,7 @@ const VALID_REPLY_STATUSES = new Set([
   "done",
   "error",
 ]);
-const VALID_PENDING_KINDS = new Set(["approval", "question", "credential", "takeover"]);
+const VALID_PENDING_KINDS = new Set(["approval", "question", "credential", "control_request"]);
 
 /**
  * Whether this platform and launch mode run the desktop companion surface.
@@ -205,10 +205,12 @@ function sanitizeCompanionSnapshot(raw) {
         status,
         text: typeof r.text === "string" ? r.text.slice(0, MAX_REPLY_CHARS) : "",
         activity: typeof r.activity === "string" ? r.activity.slice(0, 240) : null,
-        pendingKind:
-          typeof r.pendingKind === "string" && VALID_PENDING_KINDS.has(r.pendingKind)
-            ? r.pendingKind
-            : null,
+        pendingKind: (() => {
+          const normalized = r.pendingKind === "takeover" ? "control_request" : r.pendingKind;
+          return typeof normalized === "string" && VALID_PENDING_KINDS.has(normalized)
+            ? normalized
+            : null;
+        })(),
         error: typeof r.error === "string" ? r.error.slice(0, 400) : null,
       };
     }

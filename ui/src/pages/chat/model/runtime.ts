@@ -12,6 +12,7 @@ import type {
   Chat,
   Commands,
   Computer,
+  ControlDecision,
   Conversation,
   Group,
   InFlightMode,
@@ -21,7 +22,6 @@ import type {
   RecordEvent,
   ResponseMode,
   RunStatus,
-  TakeoverDecision,
   VaultEntry,
   SubagentListItem as WireSubagentListItem,
   SubagentStopResult as WireSubagentStopResult,
@@ -42,6 +42,7 @@ import { createBotPageDeps } from "./botPageWiring";
 import { createCalibrationRuntime } from "./calibrationRuntime";
 import { createComposer } from "./composer";
 import { createComputerInventory } from "./computerInventory";
+import { createControlRuntime } from "./controlRuntime";
 import { createConversationRuntime } from "./conversationRuntime";
 import { createDesktopNotifications } from "./desktopNotifications";
 import { createDigestRuntime, type DigestRuntime } from "./digest";
@@ -63,7 +64,6 @@ import { createRunUsage } from "./runUsage";
 import { createChatSelectors } from "./selectors";
 import type { AttentionIdentities, ChatState, DigestTrigger, SpacePolicyState } from "./store";
 import { compareTimestamps, setDraft, setPreview, setWait } from "./store";
-import { createTakeoverRuntime } from "./takeoverRuntime";
 import { createVaultRuntime } from "./vaultRuntime";
 
 // The answer a full-access switch carries: the version of the risk the owner
@@ -483,7 +483,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     muted: (scope) => notifications.muted(scope),
   });
 
-  const takeover = createTakeoverRuntime({
+  const takeover = createControlRuntime({
     commands,
     epochs,
     chat: chatState,
@@ -501,12 +501,12 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   const {
     screenOpen,
     setScreenOpen,
-    takeoverClaim,
-    setTakeoverClaim,
-    takeoverIntent,
-    clearTakeoverIntent,
-    decideTakeover,
-    cancelTakeover,
+    controlRequestClaim,
+    setControlRequestClaim,
+    controlRequestIntent,
+    clearControlRequestIntent,
+    decideControlRequest,
+    cancelControlRequest,
   } = takeover;
 
   const vault = createVaultRuntime({
@@ -856,14 +856,14 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // Withdraws a takeover acceptance when the page cannot reach the Bot's
   // Chat, so the Run resumes instead of waiting for a claim this page cannot
   // make. A failed withdrawal is reported by the caller's own error.
-  async function withdrawSheetTakeover(run: string, request: string): Promise<void> {
+  async function withdrawSheetControlRequest(run: string, request: string): Promise<void> {
     try {
-      const decision = await commands.command("takeover_decide", {
+      const decision = await commands.command("control_decide", {
         run,
         request,
         take_control: false,
       });
-      takeover.applyTakeoverState(run, decision);
+      takeover.applyControlRequestState(run, decision);
     } catch {
       // The handoff error below is the one the User can act on.
     }
@@ -874,21 +874,21 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // enter the Chat's own screen-claim state. A stale or already-resolved
   // answer changes nothing here; a failed handoff withdraws the acceptance so
   // the Run does not stay waiting for a claim the page never made.
-  async function openTakeover(
+  async function openControlRequest(
     botId: string,
     run: string,
     request: string,
-    decision: TakeoverDecision,
+    decision: ControlDecision,
   ): Promise<void> {
     if (decision.run !== run || decision.status !== "taking_control") {
-      takeover.applyTakeoverState(run, decision);
+      takeover.applyControlRequestState(run, decision);
       const stale = decision.status === "stale_request" || decision.status === "already_resolved";
-      throw { key: stale ? "chat.takeover.stale" : "chat.takeover.unavailable" };
+      throw { key: stale ? "chat.controlRequest.stale" : "chat.controlRequest.unavailable" };
     }
     const bot = chatState.bots.find((known) => known.id === botId);
     if (!bot) {
-      await withdrawSheetTakeover(run, request);
-      throw { key: "chat.takeover.unavailable" };
+      await withdrawSheetControlRequest(run, request);
+      throw { key: "chat.controlRequest.unavailable" };
     }
     let opened = false;
     try {
@@ -899,16 +899,16 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       // error; treat that as a failed handoff rather than claiming its screen.
       opened = chatState.activeChat?.bot === bot.id && errorText() === null;
     } catch (reason) {
-      await withdrawSheetTakeover(run, request);
-      throw reason instanceof Error ? reason : { key: "chat.takeover.unavailable" };
+      await withdrawSheetControlRequest(run, request);
+      throw reason instanceof Error ? reason : { key: "chat.controlRequest.unavailable" };
     }
     if (!opened) {
-      await withdrawSheetTakeover(run, request);
-      throw { key: "chat.takeover.unavailable" };
+      await withdrawSheetControlRequest(run, request);
+      throw { key: "chat.controlRequest.unavailable" };
     }
-    takeover.setTakeoverIntent({ run, request });
-    takeover.applyTakeoverState(run, decision);
-    takeover.setTakeoverClaim(true);
+    takeover.setControlRequestIntent({ run, request });
+    takeover.applyControlRequestState(run, decision);
+    takeover.setControlRequestClaim(true);
     takeover.setScreenOpen(true);
   }
 
@@ -929,8 +929,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     isSettled: runRuntime.isSettled,
     noteRun,
     isSubagentRun,
-    takeoverRevision: () => takeover.revision(),
-    takeoverRevisionOf: (run) => takeover.revisionOf(run),
+    controlRequestRevision: () => takeover.revision(),
+    controlRequestRevisionOf: (run) => takeover.revisionOf(run),
     vaultRevisionOf: (id) => vault.revisionOf(id),
     vaultAnswered: (id) => vault.isAnswered(id),
     readVault: () => vault.readVault(),
@@ -1018,7 +1018,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       decidingQuestion: chatState.decidingQuestion,
       waiting: waitingOf(),
       waitingRun: waitingRunOf(),
-      takeoverPending: chatState.takeover !== null,
+      controlRequestPending: chatState.takeover !== null,
       error: errorText(),
     };
   }
@@ -1908,8 +1908,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     archiveGroup,
     decideApproval,
     decideQuestion,
-    decideTakeover,
-    cancelTakeover,
+    decideControlRequest,
+    cancelControlRequest,
     declineCredential,
     dispose,
     dropGrant,
@@ -1947,7 +1947,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     notificationMuted: notifications.muted,
     setNotificationMuted: notifications.setMuted,
     openBotChat,
-    openTakeover,
+    openControlRequest,
     openBotPanel,
     pageBotId,
     pageEvents,
@@ -1988,7 +1988,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     setResponseMode,
     setAutomationsPaused: automation.setPaused,
     setScreenOpen,
-    setTakeoverClaim,
+    setControlRequestClaim,
     subagentShow: (subagent: string) => readSubagent(commands, subagent),
     subagentStop: (subagent: string) => stopSubagent(commands, subagent),
     subagentList: (chat: string) => listSubagents(commands, chat),
@@ -1997,9 +1997,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     startFollowing: () => record().startFollowing(),
     stopRun,
     stoppedActivity,
-    takeoverClaim,
-    takeoverIntent,
-    clearTakeoverIntent,
+    controlRequestClaim,
+    controlRequestIntent,
+    clearControlRequestIntent,
     updateBotAccess: botPage.updateBotAccess,
     vendors,
     waitingBots,

@@ -6341,7 +6341,7 @@ async fn an_unknown_window_neither_prunes_nor_compacts() {
 /// The tools a run offers when its Bot can ask the User to take over.
 fn takeover_tools() -> Vec<ToolSpec> {
     let mut tools = tools::specs();
-    tools.push(tools::takeover_spec());
+    tools.push(tools::control_request_spec());
 
     tools
 }
@@ -6353,7 +6353,7 @@ fn takeover_reply() -> ModelReply {
         reasoning: None,
         tool_calls: vec![call(
             "call-1",
-            "request_takeover",
+            "request_control",
             json!({"reason": "Sign in to the bank, then tell me."}),
         )],
         usage: Usage {
@@ -6531,10 +6531,10 @@ async fn a_resumed_run_executes_the_action_it_stood_before_exactly_once() {
 }
 
 #[tokio::test]
-async fn a_served_takeover_request_stands_the_run_aside_and_is_not_served_again() {
+async fn a_served_control_request_stands_the_run_aside_and_is_not_served_again() {
     let model = FakeModel::with(vec![Ok(takeover_reply()), reply("done")]);
     let runtime = FakeRuntime::default();
-    *runtime.aside_after_serve.lock().unwrap() = Some(Yield::Takeover {
+    *runtime.aside_after_serve.lock().unwrap() = Some(Yield::ControlRequest {
         reason: "Sign in to the bank, then tell me.".to_owned(),
     });
     let mut recorder = TestRecorder::default();
@@ -6551,20 +6551,20 @@ async fn a_served_takeover_request_stands_the_run_aside_and_is_not_served_again(
 
     assert_eq!(
         reason,
-        Yield::Takeover {
+        Yield::ControlRequest {
             reason: "Sign in to the bank, then tell me.".to_owned(),
         }
     );
     assert_eq!(
         *runtime.served.lock().unwrap(),
-        [SpaceCall::Takeover {
+        [SpaceCall::ControlRequest {
             reason: "Sign in to the bank, then tell me.".to_owned(),
         }]
     );
     // The call is recorded as the answered action it is, so the resume
     // replays its result instead of asking the User twice.
     assert_eq!(recorder.started.len(), 1);
-    assert_eq!(recorder.started[0].1, "request_takeover");
+    assert_eq!(recorder.started[0].1, "request_control");
     assert_eq!(recorder.finished.len(), 1);
     assert_eq!(model.requests.lock().unwrap().len(), 1);
 
@@ -6572,7 +6572,7 @@ async fn a_served_takeover_request_stands_the_run_aside_and_is_not_served_again(
     // the Model for the next step.
     let calls = vec![recorded(
         "call-1",
-        "request_takeover",
+        "request_control",
         json!({"reason": "Sign in to the bank, then tell me."}),
     )];
     let history = vec![Message::tool_result(
@@ -6944,7 +6944,7 @@ async fn a_screenshot_taken_before_the_handoff_is_no_observation() {
         recorded("call-1", "screenshot", json!({})),
         recorded(
             "call-2",
-            "request_takeover",
+            "request_control",
             json!({"reason": "Sign in to the bank, then tell me."}),
         ),
     ];

@@ -2253,7 +2253,7 @@ mod read_tests {
             .iter()
             .copied()
             .chain(neha_loop::tools::SUBAGENT_NAMES.iter().copied())
-            .chain(std::iter::once(neha_loop::tools::REQUEST_TAKEOVER))
+            .chain(std::iter::once(neha_loop::tools::REQUEST_CONTROL))
         {
             let expected = if expected_not_undoable.contains(tool) {
                 vec![crate::approval::Caution::NotUndoable]

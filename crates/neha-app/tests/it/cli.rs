@@ -4890,7 +4890,7 @@ async fn a_chat_send_prints_the_staged_cards_as_cli_steps() {
 // A terminal answers a Bot's takeover request: the Card's sentence, then
 // `n`, which the CLI sends as a declined decision, and the run continues.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_takeover_request_is_answered_not_now_on_a_terminal() {
+async fn a_control_request_is_answered_not_now_on_a_terminal() {
     use neha::surface::CommandCall;
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -4920,14 +4920,14 @@ async fn a_takeover_request_is_answered_not_now_on_a_terminal() {
                         run,
                         bot,
                         serde_json::json!({
-                            "reason": "takeover",
+                            "reason": "control_request",
                             "text": "Sign in to the bank, then tell me.",
                             "request": request,
                         }),
                     ))
                 }
             }
-            CommandCall::TakeoverDecide {
+            CommandCall::ControlDecide {
                 run: asked,
                 request: answered_request,
                 take_control,
@@ -4992,7 +4992,7 @@ async fn a_takeover_request_is_answered_not_now_on_a_terminal() {
     assert!(
         commands.iter().any(|command| matches!(
             command,
-            CommandCall::TakeoverDecide {
+            CommandCall::ControlDecide {
                 take_control: false,
                 ..
             }
@@ -5002,7 +5002,7 @@ async fn a_takeover_request_is_answered_not_now_on_a_terminal() {
     assert!(
         !commands.iter().any(|command| matches!(
             command,
-            CommandCall::TakeoverDecide {
+            CommandCall::ControlDecide {
                 take_control: true,
                 ..
             }

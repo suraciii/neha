@@ -182,6 +182,9 @@ final class PushPayload {
         if ("question".equals(kind)) {
             return chinese ? "有一个问题要问你。" : "Has a question for you.";
         }
+        if ("control_request".equals(kind) || "takeover".equals(kind)) {
+            return chinese ? "等待你控制屏幕。" : "Waiting for you to take control.";
+        }
         if ("automation_stopped".equals(kind)) {
             return chinese ? "你创建的自动化已停止。" : "An Automation you created stopped.";
         }

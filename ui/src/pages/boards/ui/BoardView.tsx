@@ -863,8 +863,8 @@ export default function BoardView(props: BoardViewProps) {
         return t("boards.request.kind.approval");
       case "credential":
         return t("boards.request.kind.credential");
-      case "takeover":
-        return t("boards.request.kind.takeover");
+      case "control_request":
+        return t("boards.request.kind.controlRequest");
     }
   }
 

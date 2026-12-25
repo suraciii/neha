@@ -177,9 +177,9 @@ function credential(id: string, container: string, run: string, detail: string):
 
 function takeover(id: string, container: string, run: string, detail: string): AttentionEntry {
   return {
-    kind: "takeover",
+    kind: "control_request",
     run,
-    wait: { reason: "takeover", request: id },
+    wait: { reason: "control_request", request: id },
     conversation: null,
     conversationId: container,
     bot: "b1",

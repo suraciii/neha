@@ -32,13 +32,13 @@ export function chatsState() {
     takeovers: [] as { run: string; request: string; take_control: boolean }[],
     // What the next takeover answer returns instead of the state the fake Space
     // would derive, so a test can stand a stale or already-resolved answer in.
-    takeoverReply: null as null | {
+    controlRequestReply: null as null | {
       status: "taking_control" | "declined" | "stale_request" | "already_resolved";
       run_status?: string;
       waiting?: RunWait | null;
     },
     // A takeover answer can be held open while the Computer's grant changes.
-    takeoverDelay: null as null | (() => Promise<void>),
+    controlRequestDelay: null as null | (() => Promise<void>),
     chatDelay: null as null | ((chatId: string) => Promise<void>),
   };
 }
@@ -57,7 +57,7 @@ export function resetChats(space: FakeSpace): void {
   space.activeRuns = {};
   space.waiting = {};
   space.takeovers = [];
-  space.takeoverReply = null;
-  space.takeoverDelay = null;
+  space.controlRequestReply = null;
+  space.controlRequestDelay = null;
   space.chatDelay = null;
 }

@@ -324,7 +324,7 @@ export function preferencesCommand(ctx: FakeContext, name: string, args: unknown
         });
       }
       for (const [run, wait] of Object.entries(space.waiting)) {
-        if (!wait || wait.reason !== "takeover" || wait.answer === "not_now") continue;
+        if (!wait || wait.reason !== "control_request" || wait.answer === "not_now") continue;
         const chat = space.chats.find((known) => space.activeRuns[known.id] === run);
         const boardTask = space.tasks.find(
           (known) =>
@@ -332,7 +332,7 @@ export function preferencesCommand(ctx: FakeContext, name: string, args: unknown
         );
         if (!chat && !boardTask) continue;
         items.push({
-          kind: "takeover",
+          kind: "control_request",
           conversation: chat?.id ?? boardTask!.group,
           conversation_kind: chat ? "chat" : "board",
           bot: chat?.bot ?? boardTask!.claimed_by ?? boardTask!.assignee ?? "b2",
@@ -340,7 +340,7 @@ export function preferencesCommand(ctx: FakeContext, name: string, args: unknown
           id: wait.request ?? run,
           created_at: at,
           waiting_on: account.id,
-          summary: wait.text ?? "Take over the screen",
+          summary: wait.text ?? "Take control of the screen",
           wait: { ...wait },
         });
       }

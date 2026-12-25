@@ -154,8 +154,8 @@ pub(super) enum Waiting {
     },
     /// A Vault request waits on screen; voice never answers it.
     Credential { run: Id },
-    /// A takeover request waits on screen; voice never answers it.
-    Takeover { run: Id },
+    /// A control request waits on screen; voice never answers it.
+    ControlRequest { run: Id },
 }
 
 impl Waiting {
@@ -165,7 +165,7 @@ impl Waiting {
             Self::Approval { .. } => "approval",
             Self::Question { .. } => "question",
             Self::Credential { .. } => "credential",
-            Self::Takeover { .. } => "takeover",
+            Self::ControlRequest { .. } => "control_request",
         }
     }
 }
@@ -242,7 +242,7 @@ pub(super) fn waiting_run(waiting: &Waiting) -> Id {
         Waiting::Approval { run }
         | Waiting::Question { run, .. }
         | Waiting::Credential { run }
-        | Waiting::Takeover { run } => *run,
+        | Waiting::ControlRequest { run } => *run,
     }
 }
 
@@ -439,7 +439,7 @@ pub(super) fn read_chat_state(server: &SpaceServer, chat: Id) -> Option<ChatReco
             ));
         } else if let Some(waiting) = &run.waiting {
             waits.push((
-                Waiting::Takeover { run: run.id },
+                Waiting::ControlRequest { run: run.id },
                 waiting
                     .text
                     .clone()

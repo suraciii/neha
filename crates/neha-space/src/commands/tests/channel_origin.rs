@@ -460,7 +460,7 @@ async fn postgres_channel_attribution_waits_for_the_reader_floor() {
 }
 
 /// A Bot standing aside for a screen takeover, as the Run records it.
-async fn pending_takeover(space: &TestSpace, owner: Id, bot: Id, chat: Id) -> (Id, Id) {
+async fn pending_control_request(space: &TestSpace, owner: Id, bot: Id, chat: Id) -> (Id, Id) {
     let request = Id::new();
     let run = Id::new();
     let card = Id::new();
@@ -499,7 +499,7 @@ async fn pending_takeover(space: &TestSpace, owner: Id, bot: Id, chat: Id) -> (I
                     Author::Bot(bot),
                     json!({
                         "run": run,
-                        "reason": "takeover",
+                        "reason": "control_request",
                         "text": "Please sign in.",
                         "request": request,
                     }),
@@ -558,13 +558,13 @@ async fn a_channel_takeover_answer_carries_the_attribution_and_a_native_answer_d
         )
         .await;
 
-    let (run, request) = pending_takeover(&space, owner.id, bot, chat).await;
+    let (run, request) = pending_control_request(&space, owner.id, bot, chat).await;
     let outcome = execute(
         &space.context(),
         &owner,
         &session_with_channel(Some(MessageSourceChannel::Telegram)),
         Id::new(),
-        CommandCall::TakeoverDecide {
+        CommandCall::ControlDecide {
             run,
             request,
             take_control: false,
@@ -580,13 +580,13 @@ async fn a_channel_takeover_answer_carries_the_attribution_and_a_native_answer_d
         Some(MessageSourceChannel::Telegram)
     );
 
-    let (run, request) = pending_takeover(&space, owner.id, bot, chat).await;
+    let (run, request) = pending_control_request(&space, owner.id, bot, chat).await;
     let outcome = execute(
         &space.context(),
         &owner,
         &session_with_channel(None),
         Id::new(),
-        CommandCall::TakeoverDecide {
+        CommandCall::ControlDecide {
             run,
             request,
             take_control: false,

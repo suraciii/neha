@@ -121,9 +121,12 @@ export function createDesktopNotifications(deps: DesktopNotificationsDeps): Desk
     }
     if (event.kind === "neha.run.waiting") {
       const data = event.data;
-      // Only a takeover request asks the User to act; a control wait is the
+      // Only a control request asks the User to act; a control wait is the
       // User holding the screen, and an answered request is already settled.
-      if (data.reason !== "takeover" || data.answer != null) return;
+      const reason: string = data.reason;
+      if ((reason !== "control_request" && reason !== "takeover") || data.answer != null) {
+        return;
+      }
       if (event.acting !== accountId) return;
       const run = data.run;
       if (deps.isSubagent(run)) return;

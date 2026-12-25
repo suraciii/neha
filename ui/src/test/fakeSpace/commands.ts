@@ -1112,26 +1112,26 @@ export class FakeCommands {
           }
         return { run: stopped.run, status: "cancelled" } satisfies CommandResultMap["run_stop"];
       }
-      case "takeover_decide": {
+      case "control_decide": {
         const decided = args as { run: string; request: string; take_control: boolean };
         space.takeovers.push(decided);
-        const hold = space.takeoverDelay;
+        const hold = space.controlRequestDelay;
         if (hold) await hold();
-        const override = space.takeoverReply;
+        const override = space.controlRequestReply;
         if (override) {
           return {
             run: decided.run,
             user: "u1",
             ...override,
             run_status: override.run_status as RunStatus | undefined,
-          } satisfies CommandResultMap["takeover_decide"];
+          } satisfies CommandResultMap["control_decide"];
         }
         const current = space.waiting[decided.run];
         if (decided.take_control) {
           // Accepting records the answer and keeps the request apparent; the
           // claim, which this fake Space does not model, would convert it.
           const waiting: RunWait = {
-            reason: "takeover",
+            reason: "control_request",
             text: current?.text ?? null,
             answer: "take_control",
             request: current?.request ?? decided.request,
@@ -1143,7 +1143,7 @@ export class FakeCommands {
             status: "taking_control",
             run_status: "waiting" as const,
             waiting,
-          } satisfies CommandResultMap["takeover_decide"];
+          } satisfies CommandResultMap["control_decide"];
         }
         // Not now (or a withdrawal) ends the request and the Run continues.
         delete space.waiting[decided.run];
@@ -1153,7 +1153,7 @@ export class FakeCommands {
           status: "declined",
           run_status: "running" as const,
           waiting: null,
-        } satisfies CommandResultMap["takeover_decide"];
+        } satisfies CommandResultMap["control_decide"];
       }
       case "run_show": {
         const requested = (args as { run: string }).run;

@@ -345,7 +345,7 @@ One command lists every request that waits for you across the Space, in Chats an
 neha attention
 ```
 
-Each row names the request id, its kind (`approval`, `question`, `credential`, or `takeover`), the Bot, the Chat or Group, the waiting Run, and a one-line summary. Rows are oldest first. A request with an unattended expiry also shows the remaining minutes.
+Each row names the request id, its kind (`approval`, `question`, `credential`, or `control_request`), the Bot, the Chat or Group, the waiting Run, and a one-line summary. Rows are oldest first. A request with an unattended expiry also shows the remaining minutes.
 
 `neha attention --json` prints the same answer as JSON, with each item's full payload (the Approval card, Question, credential request, or screen wait). It is the same list the browser client uses for its roster rows, the count on a Space that is not open, and the number in the window title, so the terminal and the browser agree on what waits.
 

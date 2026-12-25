@@ -225,11 +225,11 @@ export interface ChatPageSurface {
     setFocus: Setter<string | null>;
     setFocusMessage: Setter<string | null>;
     screenOpen: Accessor<boolean>;
-    takeoverClaim: Accessor<boolean>;
+    controlRequestClaim: Accessor<boolean>;
     setScreenOpen: Setter<boolean>;
-    setTakeoverClaim: Setter<boolean>;
-    takeoverIntent: Accessor<{ run: string; request: string } | null>;
-    clearTakeoverIntent: () => void;
+    setControlRequestClaim: Setter<boolean>;
+    controlRequestIntent: Accessor<{ run: string; request: string } | null>;
+    clearControlRequestIntent: () => void;
   };
 
   panes: {
@@ -262,8 +262,8 @@ export interface ChatPageSurface {
     grantCredential: ChatRuntime["grantCredential"];
     declineCredential: ChatRuntime["declineCredential"];
     allowAllApprovals: ChatRuntime["allowAllApprovals"];
-    decideTakeover: ChatRuntime["decideTakeover"];
-    cancelTakeover: ChatRuntime["cancelTakeover"];
+    decideControlRequest: ChatRuntime["decideControlRequest"];
+    cancelControlRequest: ChatRuntime["cancelControlRequest"];
     refreshQuestions: () => void;
     refreshComputers: ChatRuntime["refreshComputers"];
     refreshConversation: ChatRuntime["refreshConversation"];
@@ -371,11 +371,11 @@ export function createChatPageSurface(deps: ChatPageDeps): ChatPageSurface {
       setFocus: runtime.setFocus,
       setFocusMessage: runtime.setFocusMessage,
       screenOpen: runtime.screenOpen,
-      takeoverClaim: runtime.takeoverClaim,
+      controlRequestClaim: runtime.controlRequestClaim,
       setScreenOpen: runtime.setScreenOpen,
-      setTakeoverClaim: runtime.setTakeoverClaim,
-      takeoverIntent: runtime.takeoverIntent,
-      clearTakeoverIntent: runtime.clearTakeoverIntent,
+      setControlRequestClaim: runtime.setControlRequestClaim,
+      controlRequestIntent: runtime.controlRequestIntent,
+      clearControlRequestIntent: runtime.clearControlRequestIntent,
     },
     panes: {
       mounted: runtime.panes,
@@ -421,8 +421,8 @@ export function createChatPageSurface(deps: ChatPageDeps): ChatPageSurface {
       grantCredential: runtime.grantCredential,
       declineCredential: runtime.declineCredential,
       allowAllApprovals: runtime.allowAllApprovals,
-      decideTakeover: runtime.decideTakeover,
-      cancelTakeover: runtime.cancelTakeover,
+      decideControlRequest: runtime.decideControlRequest,
+      cancelControlRequest: runtime.cancelControlRequest,
       refreshQuestions: runtime.refreshAttention,
       refreshComputers: runtime.refreshComputers,
       refreshConversation: runtime.refreshConversation,

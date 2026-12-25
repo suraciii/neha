@@ -49,6 +49,7 @@ import type {
   Caution,
   ComputerSharing,
   ComputerUpdatePolicy,
+  ControlAnswer,
   EventKind,
   RecordEvent as GeneratedRecordEvent,
   GroupPrincipal,
@@ -81,7 +82,6 @@ import type {
   SkillSaveReason,
   SshAuthKind,
   SshComputerConfig,
-  TakeoverAnswer,
   TaskState,
   VaultBots,
   VaultFieldFormat,
@@ -343,6 +343,7 @@ export type {
   ComputerUpdateStatus,
   ComputerUsageRow,
   ComputerView as Computer,
+  ControlAnswer,
   DailyUsagePoint,
   DirectoryEntryView,
   DirectorySearchView,
@@ -452,7 +453,6 @@ export type {
   StepReasoningDetail,
   StepView as RunStepView,
   StoredWebSearchConfig,
-  TakeoverAnswer,
   TaskState,
   TemplateSecretHit,
   TemplateSecretRule,
@@ -825,7 +825,7 @@ export type AttentionEntry =
       waitingOn?: string | null;
     }
   | {
-      kind: "takeover";
+      kind: "control_request";
       // The Run that stands aside, and the wait that says why.
       run: string;
       wait: RunWaitView;
@@ -1133,6 +1133,7 @@ export type {
   ComputerMcpConfigResult,
   ComputerMcpTestResult,
   ComputerMcpTestTool,
+  ControlDecision,
   DigestAckResult,
   DigestSnapshotResult,
   DigestSummarySource,
@@ -1170,7 +1171,6 @@ export type {
   SshProbeResult,
   SubagentListItem,
   SubagentStopResult,
-  TakeoverDecision,
   VaultDeclineResult,
   VaultEntry,
   VaultEntryResult as VaultUpdateResult,

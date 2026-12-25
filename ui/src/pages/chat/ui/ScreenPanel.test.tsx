@@ -352,7 +352,7 @@ describe("the screen panel's controls", () => {
     } finally {
       vi.useRealTimers();
     }
-    expect(view.container.querySelector(".screen__takeover")?.textContent).toBe(
+    expect(view.container.querySelector(".screen__control-notice")?.textContent).toBe(
       "You have the screen · Ctrl+Alt+Esc to release focus",
     );
 
@@ -1526,12 +1526,12 @@ describe("the screen's desktop controls", () => {
       const view = render(() => <ScreenPanel bot="b1" onClose={() => {}} />);
       live();
       flush(() => current().callbacks.onControl(true));
-      expect(view.container.querySelector(".screen__takeover")?.textContent).toBe(
+      expect(view.container.querySelector(".screen__control-notice")?.textContent).toBe(
         "You have the screen · Ctrl+Alt+Esc to release focus",
       );
       vi.advanceTimersByTime(2500);
       flush();
-      expect(view.container.querySelector(".screen__takeover")).toBeNull();
+      expect(view.container.querySelector(".screen__control-notice")).toBeNull();
       view.unmount();
     } finally {
       vi.useRealTimers();
@@ -3752,11 +3752,13 @@ describe("the screen's remaining f1 regressions", () => {
     if (!root) throw new Error("no screen panel");
     pointerEvent(root, "pointerdown", "touch");
     flush(() => current().callbacks.onControl(true));
-    expect(view.container.querySelector(".screen__takeover")?.textContent).toBe(
+    expect(view.container.querySelector(".screen__control-notice")?.textContent).toBe(
       "You have the screen",
     );
     flush(() => setLocale("zh-CN"));
-    expect(view.container.querySelector(".screen__takeover")?.textContent).toBe("正在控制屏幕");
+    expect(view.container.querySelector(".screen__control-notice")?.textContent).toBe(
+      "正在控制屏幕",
+    );
     fireEvent.click(ariaButton(view, "开始输入"));
     flush();
     expect(ariaButton(view, "右方向键")).toBeTruthy();

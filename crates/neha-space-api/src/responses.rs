@@ -52,10 +52,10 @@ pub use providers::{
 pub use review::{
     ApprovalCard, ApprovalCardFull, ApprovalDecisionResult, ApprovalDecisionStatus,
     ApprovalScopeDisplay, AttentionConversationKind, AttentionItem, AttentionKind,
-    AttentionListResult, BoardTaskOutcome, ChatSuggestionsResult, ControlReleaseResult,
-    DigestAckResult, DigestSnapshotResult, DigestSummarySource, OutcomeFile, OutcomePage,
-    QuestionDecideResult, QuestionDecideStatus, Rule, RuleAddResult, RuleRemoveResult,
-    TakeoverDecision, TakeoverDecisionStatus,
+    AttentionListResult, BoardTaskOutcome, ChatSuggestionsResult, ControlDecision,
+    ControlDecisionStatus, ControlReleaseResult, DigestAckResult, DigestSnapshotResult,
+    DigestSummarySource, OutcomeFile, OutcomePage, QuestionDecideResult, QuestionDecideStatus,
+    Rule, RuleAddResult, RuleRemoveResult,
 };
 pub use runs::{
     MessagePage, RunShowAction, RunShowResult, RunStopResult, RunStopStatus, SubagentListItem,
@@ -241,7 +241,7 @@ macro_rules! with_command_results {
             "approval_decide" => $crate::responses::ApprovalDecisionResult,
             "question_decide" => $crate::responses::QuestionDecideResult,
             "question_list" => ::std::vec::Vec<$crate::state::QuestionView>,
-            "takeover_decide" => $crate::responses::TakeoverDecision,
+            "control_decide" => $crate::responses::ControlDecision,
             "control_release" => $crate::responses::ControlReleaseResult,
             "rule_list" => ::std::vec::Vec<$crate::responses::Rule>,
             "rule_add" => $crate::responses::RuleAddResult,

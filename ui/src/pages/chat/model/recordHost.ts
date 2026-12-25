@@ -9,6 +9,7 @@ import type { BackgroundProjection } from "./backgroundProjection";
 import type { BotActions } from "./botActions";
 import type { BotPage } from "./botPage";
 import type { ComputerInventory } from "./computerInventory";
+import type { ControlRuntime } from "./controlRuntime";
 import type { DesktopNotifications } from "./desktopNotifications";
 import type { GroupEventHost } from "./groupEvents";
 import type { GroupRuntime } from "./groupRuntime";
@@ -21,7 +22,6 @@ import type { ChatView, RecordPort } from "./runtime";
 import type { RuntimeEpochs } from "./runtimeEpochs";
 import type { RunUsage } from "./runUsage";
 import type { AttentionIdentities, ChatState, SpacePolicyState } from "./store";
-import type { TakeoverRuntime } from "./takeoverRuntime";
 import type { VaultRefreshResult, VaultRuntime } from "./vaultRuntime";
 
 export interface RecordHost {
@@ -61,7 +61,7 @@ export interface RecordHost {
   run: RunRuntime;
   runUsage: RunUsage;
   scheduler: RefreshScheduler;
-  takeover: TakeoverRuntime;
+  takeover: ControlRuntime;
   vault: VaultRuntime;
   attention: AttentionRuntime;
   background: BackgroundProjection;

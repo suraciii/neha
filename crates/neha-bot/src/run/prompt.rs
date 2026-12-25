@@ -779,7 +779,7 @@ fn vault_prompt(screens: super::ScreenOffer, ssh_home: bool) -> String {
             }
             if takeover && (images || browser) {
                 text.push_str(
-                    " Reserve `request_takeover` for CAPTCHAs, passkeys, QR sign-ins, or visual \
+                    " Reserve `request_control` for CAPTCHAs, passkeys, QR sign-ins, or visual \
                      steps a secure form cannot complete.",
                 );
             }
@@ -797,7 +797,7 @@ fn vault_prompt(screens: super::ScreenOffer, ssh_home: bool) -> String {
             }
             if takeover {
                 text.push_str(
-                    " Reserve `request_takeover` for CAPTCHAs, passkeys, QR sign-ins, or visual \
+                    " Reserve `request_control` for CAPTCHAs, passkeys, QR sign-ins, or visual \
                      steps a secure form cannot complete.",
                 );
             }
@@ -4142,7 +4142,7 @@ pub fn run_tools_and_skills_with_budget(
                 tools.extend(neha_loop::tools::browser_specs());
             }
             if takeover && (images || browser) {
-                tools.push(neha_loop::tools::takeover_spec());
+                tools.push(neha_loop::tools::control_request_spec());
             }
         }
         super::ScreenOffer::Local {
@@ -4153,7 +4153,7 @@ pub fn run_tools_and_skills_with_budget(
                 tools.extend(neha_loop::tools::app_specs());
             }
             if takeover {
-                tools.push(neha_loop::tools::takeover_spec());
+                tools.push(neha_loop::tools::control_request_spec());
             }
         }
         super::ScreenOffer::None => {}
@@ -5887,7 +5887,7 @@ mod tests {
                 assert!(
                     neha_loop::tools::NAMES.contains(&tool)
                         || neha::tool::is_app_tool(tool)
-                        || neha_loop::tools::is_takeover(tool)
+                        || neha_loop::tools::is_control_request(tool)
                         || NON_TOOL_TERMS.contains(&tool),
                     "{name} names {tool:?}, which is neither a built-in tool nor an allowed term"
                 );
@@ -9254,7 +9254,7 @@ mod tests {
             !non_vision_headless.contains("are directly visible"),
             "non-vision prompt must not claim images are directly visible: {non_vision_headless}"
         );
-        for omitted in ["browser_act", "screen_act", "app_act", "request_takeover"] {
+        for omitted in ["browser_act", "screen_act", "app_act", "request_control"] {
             assert!(
                 !non_vision_headless.contains(omitted),
                 "headless prompt must not promise absent tool {omitted}: {non_vision_headless}"
@@ -9271,7 +9271,7 @@ mod tests {
             ..PromptCapabilities::default()
         });
         assert!(hosted_browser_only.contains("browser_act"));
-        assert!(hosted_browser_only.contains("request_takeover"));
+        assert!(hosted_browser_only.contains("request_control"));
         assert!(!hosted_browser_only.contains("screen_act"));
         assert!(!hosted_browser_only.contains("app_act"));
 
@@ -9287,7 +9287,7 @@ mod tests {
         assert!(hosted_full.contains("are directly visible"));
         assert!(hosted_full.contains("browser_act"));
         assert!(hosted_full.contains("screen_act"));
-        assert!(!hosted_full.contains("request_takeover"));
+        assert!(!hosted_full.contains("request_control"));
         assert!(!hosted_full.contains("app_act"));
 
         let hosted_takeover_without_surface = build(PromptCapabilities {
@@ -9299,7 +9299,7 @@ mod tests {
             },
             ..PromptCapabilities::default()
         });
-        for omitted in ["browser_act", "screen_act", "app_act", "request_takeover"] {
+        for omitted in ["browser_act", "screen_act", "app_act", "request_control"] {
             assert!(
                 !hosted_takeover_without_surface.contains(omitted),
                 "Hosted without screen/browser must omit {omitted}: {hosted_takeover_without_surface}"
@@ -9315,7 +9315,7 @@ mod tests {
             ..PromptCapabilities::default()
         });
         assert!(local_apps.contains("app_act"));
-        assert!(local_apps.contains("request_takeover"));
+        assert!(local_apps.contains("request_control"));
         assert!(!local_apps.contains("browser_act"));
         assert!(!local_apps.contains("screen_act"));
     }

@@ -2055,12 +2055,12 @@ async fn a_full_computer_queue_refuses_a_new_screen() {
 // request as soon as they accept it: the acceptance becomes the wait for
 // control, and I'm done resumes the run with the accepted instruction.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_takeover_accepted_while_the_user_holds_the_screen_binds_the_claim() {
+async fn a_control_request_accepted_while_the_user_holds_the_screen_binds_the_claim() {
     let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
     let (mut socket, owner) = admin(&running, &invite).await;
     let (base, provider_task, recorded) = scripted_provider_recording(vec![
         tool(
-            "request_takeover",
+            "request_control",
             json!({"reason": "Sign in to the bank, then tell me."}),
         ),
         text("done"),
@@ -2089,7 +2089,7 @@ async fn a_takeover_accepted_while_the_user_holds_the_screen_binds_the_claim() {
     let answered = command(
         &mut socket,
         Id::new(),
-        CommandCall::TakeoverDecide {
+        CommandCall::ControlDecide {
             run,
             request,
             take_control: true,
@@ -2122,7 +2122,7 @@ async fn a_takeover_accepted_while_the_user_holds_the_screen_binds_the_claim() {
     assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
     let resumed = run_events(&running, run, EventKind::RunResumed).await;
     assert_eq!(resumed.len(), 1, "the release resumes the run: {resumed:?}");
-    assert_eq!(resumed[0].data["reason"], "takeover_accepted");
+    assert_eq!(resumed[0].data["reason"], "control_request_accepted");
     {
         let requests = recorded.lock().unwrap();
         assert!(

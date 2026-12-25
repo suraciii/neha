@@ -301,7 +301,11 @@ describe("chat selectors", () => {
         expect(selectors.shownActivities().map((entry) => entry.run)).toEqual(["r1"]);
         expect(selectors.busyChat()).toBe(true);
 
-        const wait = { reason: "takeover", text: "Please look", request: "takeover-1" } as const;
+        const wait = {
+          reason: "control_request",
+          text: "Please look",
+          request: "takeover-1",
+        } as const;
         setChatState((draft) => {
           draft.runs.h1 = { active: { r1: "waiting" }, last: "failed" };
           draft.waits.r1 = wait;
@@ -370,9 +374,14 @@ describe("chat selectors", () => {
               v2: request("v2", { chat: "h2", bot: "b2", saved: true }),
             },
             waits: {
-              "r-takeover": { reason: "takeover", text: "Look", request: "t1", answer: null },
+              "r-takeover": {
+                reason: "control_request",
+                text: "Look",
+                request: "t1",
+                answer: null,
+              },
               "r-control": { reason: "control" },
-              "r-declined": { reason: "takeover", request: "t2", answer: "not_now" },
+              "r-declined": { reason: "control_request", request: "t2", answer: "not_now" },
             },
             // The Space's attention list names every id that may count. A
             // projection with no identity here never contributes.
@@ -395,7 +404,7 @@ describe("chat selectors", () => {
           "approval",
           "question",
           "question",
-          "takeover",
+          "control_request",
           "credential",
         ]);
         expect(entries.map((entry) => entry.botName)).toEqual([
@@ -460,7 +469,12 @@ describe("chat selectors", () => {
           {
             groups: [group("g1")],
             waits: {
-              "r-takeover": { reason: "takeover", text: "Look", request: "t1", answer: null },
+              "r-takeover": {
+                reason: "control_request",
+                text: "Look",
+                request: "t1",
+                answer: null,
+              },
             },
             attention: {
               questions: {},
@@ -473,7 +487,9 @@ describe("chat selectors", () => {
           { "r-takeover": "b9" },
         ),
       ({ selectors }) => {
-        const entry = selectors.attentionEntries().find((known) => known.kind === "takeover");
+        const entry = selectors
+          .attentionEntries()
+          .find((known) => known.kind === "control_request");
         expect(entry?.bot).toBe("b9");
         expect(selectors.waitingBots()).toBe(1);
       },

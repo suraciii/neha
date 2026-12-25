@@ -139,10 +139,7 @@ async fn attention_list_joins_every_wait_and_keeps_credentials_with_their_acting
             }),
         ),
         tool("ask_user", json!({"text": "Choose the release channel."})),
-        tool(
-            "request_takeover",
-            json!({"reason": "Sign in to the bank."}),
-        ),
+        tool("request_control", json!({"reason": "Sign in to the bank."})),
         // Resumed steps read one more reply each.
         text("done"),
         text("done again"),
@@ -225,9 +222,9 @@ async fn attention_list_joins_every_wait_and_keeps_credentials_with_their_acting
     next_question_request(&mut bystander, group_question).await;
 
     // 5. A screen takeover request in the second Bot's private Chat.
-    let takeover_run = run_of(&submit(&mut owner, pilot_chat, "sign in", None).await);
-    let shown = wait_status(&mut owner, takeover_run, "waiting").await;
-    assert_eq!(shown["waiting"]["reason"], "takeover");
+    let control_request_run = run_of(&submit(&mut owner, pilot_chat, "sign in", None).await);
+    let shown = wait_status(&mut owner, control_request_run, "waiting").await;
+    assert_eq!(shown["waiting"]["reason"], "control_request");
     let takeover = id_of(&shown["waiting"]["request"]);
     assert_ne!(pilot_bot, bot);
 
@@ -244,7 +241,13 @@ async fn attention_list_joins_every_wait_and_keeps_credentials_with_their_acting
         .collect();
     assert_eq!(
         kinds,
-        ["question", "approval", "credential", "question", "takeover"]
+        [
+            "question",
+            "approval",
+            "credential",
+            "question",
+            "control_request"
+        ]
     );
     let conversations: Vec<(Id, &str)> = listed
         .iter()
@@ -283,7 +286,7 @@ async fn attention_list_joins_every_wait_and_keeps_credentials_with_their_acting
         listed[3]["question"]["input"]["text"],
         "Choose the release channel."
     );
-    assert_eq!(listed[4]["wait"]["reason"], "takeover");
+    assert_eq!(listed[4]["wait"]["reason"], "control_request");
 
     // The other member with Post may answer the Group Question, but the
     // Local Computer's Approval belongs to the machine's owner, and they read
@@ -367,7 +370,9 @@ async fn attention_list_joins_every_wait_and_keeps_credentials_with_their_acting
     command(
         &mut owner,
         Id::new(),
-        CommandCall::RunStop { run: takeover_run },
+        CommandCall::RunStop {
+            run: control_request_run,
+        },
     )
     .await;
     assert!(

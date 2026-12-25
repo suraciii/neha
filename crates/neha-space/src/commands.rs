@@ -152,13 +152,13 @@ pub(crate) mod questions;
 pub(crate) use providers::{effective_space_default_model_id, load_deployment_catalog};
 pub(crate) mod automation;
 pub(crate) mod automation_loop;
+mod control;
 mod search;
 mod skill;
 pub(crate) mod skill_save;
 pub(crate) mod space_info;
 pub(crate) mod subagents;
 pub(crate) mod suggestions;
-mod takeover;
 mod vault;
 mod web_search;
 use crate::commands::approvals::{
@@ -251,6 +251,7 @@ use computers::{
     computer_ssh_create, computer_ssh_probe, computer_ssh_update, computer_stop, computer_update,
     computer_wake, desktop_usage, list_computers,
 };
+pub(crate) use control::{control_decide, control_release};
 pub(crate) use file_quota::{FileQuota, FileReservation};
 #[cfg(test)]
 use mcp::mcp_view;
@@ -324,7 +325,6 @@ use providers::{
 use search::search;
 use skill::{bot_skill, skill_add, skill_detail, skill_remove, skill_update, skills_list};
 use skill_save::{skill_draft_confirm, skill_draft_dismiss, skill_draft_show, skill_save_undo};
-pub(crate) use takeover::{control_release, takeover_decide};
 #[cfg(test)]
 use vault::vault_entry_readable;
 use vault::{
@@ -632,7 +632,7 @@ async fn execute_inner(
         }
         _ => None,
     };
-    let takeover = takeover_kind(&command);
+    let ui_interaction = ui_interaction_kind(&command);
 
     let outcome = match command {
         CommandCall::NotificationList => notification_list(context, account),
@@ -1521,12 +1521,12 @@ async fn execute_inner(
                 events: Vec::new(),
             })
         }
-        CommandCall::TakeoverDecide {
+        CommandCall::ControlDecide {
             run,
             request,
             take_control,
         } => {
-            takeover_decide(
+            control_decide(
                 context,
                 account,
                 command_id,
@@ -2001,7 +2001,7 @@ async fn execute_inner(
     // to the phone. Vault answers are never here: credentials cannot be typed
     // in WeChat or Telegram, so opening Neha to fill one is a forced detour
     // and the result still has to reach the phone.
-    for run in takeover_runs(takeover, &outcome) {
+    for run in ui_interaction_runs(ui_interaction, &outcome) {
         if session.channel_kind.is_none() {
             context.presence.mark_run_ui_interacted(run);
         } else {
@@ -2011,38 +2011,38 @@ async fn execute_inner(
     Ok(outcome)
 }
 
-/// Which voluntary-takeover effect a command can carry.
+/// Which voluntary client-interaction handoff effect a command can carry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum TakeoverKind {
+enum UiInteractionKind {
     /// An Approval or Question answer whose result names its Run.
     Decision,
     /// A User Message that may steer active Runs.
     Send,
-    /// Every other command leaves the takeover markers alone, including
+    /// Every other command leaves the UI-interaction markers alone, including
     /// `VaultSave`, `VaultGrant`, and `VaultDecline`.
     Other,
 }
 
-fn takeover_kind(command: &CommandCall) -> TakeoverKind {
+fn ui_interaction_kind(command: &CommandCall) -> UiInteractionKind {
     match command {
         CommandCall::ApprovalDecide { .. } | CommandCall::QuestionDecide { .. } => {
-            TakeoverKind::Decision
+            UiInteractionKind::Decision
         }
-        CommandCall::MessageSend(_) => TakeoverKind::Send,
-        _ => TakeoverKind::Other,
+        CommandCall::MessageSend(_) => UiInteractionKind::Send,
+        _ => UiInteractionKind::Other,
     }
 }
 
-/// Returns the Runs a committed command took over or steered.
-fn takeover_runs(kind: TakeoverKind, outcome: &Outcome) -> Vec<Id> {
+/// Returns the Runs a committed command answered or steered.
+fn ui_interaction_runs(kind: UiInteractionKind, outcome: &Outcome) -> Vec<Id> {
     match kind {
-        TakeoverKind::Decision => outcome
+        UiInteractionKind::Decision => outcome
             .result
             .get("run")
             .and_then(|value| serde_json::from_value::<Id>(value.clone()).ok())
             .into_iter()
             .collect(),
-        TakeoverKind::Send => outcome
+        UiInteractionKind::Send => outcome
             .events
             .iter()
             .filter(|event| event.kind == EventKind::RunSteered)
@@ -2051,7 +2051,7 @@ fn takeover_runs(kind: TakeoverKind, outcome: &Outcome) -> Vec<Id> {
                 _ => None,
             })
             .collect(),
-        TakeoverKind::Other => Vec::new(),
+        UiInteractionKind::Other => Vec::new(),
     }
 }
 

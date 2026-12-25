@@ -197,7 +197,7 @@ fn main() {
         neha::record::AutomationRemoved,
         neha::record::AutomationStopped,
         neha::record::AutomationUpdate,
-        neha::record::TakeoverAnswer,
+        neha::record::ControlAnswer,
         neha::record::ApprovalMode,
         neha::record::LocalExecutionPolicy,
         neha::record::LocalExecutionPolicySet,

@@ -220,7 +220,7 @@ impl ClaimSpace {
             Author::Bot(self.bot),
             json!({
                 "run": run,
-                "reason": "takeover",
+                "reason": "control_request",
                 "text": "Sign in, then tell me.",
                 "request": request,
             }),
@@ -361,7 +361,7 @@ impl ClaimSpace {
             Author::User(self.owner),
             json!({
                 "run": run,
-                "reason": "takeover",
+                "reason": "control_request",
                 "text": "Sign in, then tell me.",
                 "request": request,
                 "answer": "not_now",

@@ -139,8 +139,8 @@ pub(crate) enum WaitingCard {
         label: String,
         purpose: String,
     },
-    /// The Bot asks the User to take the screen.
-    Takeover { tag: Option<String>, text: String },
+    /// The Bot asks the User to take control of the screen.
+    ControlRequest { tag: Option<String>, text: String },
     /// A pending Skill draft the User saves or dismisses by its `#S<8hex>`
     /// tag; it always names its tag because bare numbers never settle it.
     SkillSave {
@@ -343,7 +343,7 @@ pub(crate) fn waiting_text_for(card: &WaitingCard, locale: ChannelLocale) -> Str
             }
             out
         }
-        WaitingCard::Takeover { tag, text } => {
+        WaitingCard::ControlRequest { tag, text } => {
             let text = text.trim();
             let tag_suffix = tag
                 .as_deref()
@@ -356,15 +356,15 @@ pub(crate) fn waiting_text_for(card: &WaitingCard, locale: ChannelLocale) -> Str
                 (ChannelLocale::En, None) => "Reply 0 to decline.".to_owned(),
             };
             match (locale, text.is_empty()) {
-                (ChannelLocale::Zh, true) => format!("请求接管运行{tag_suffix}：{decline_hint}"),
+                (ChannelLocale::Zh, true) => format!("请求控制屏幕{tag_suffix}：{decline_hint}"),
                 (ChannelLocale::Zh, false) => {
-                    format!("请求接管运行{tag_suffix}：{text}\n{decline_hint}")
+                    format!("请求控制屏幕{tag_suffix}：{text}\n{decline_hint}")
                 }
                 (ChannelLocale::En, true) => {
-                    format!("Takeover request{tag_suffix}: {decline_hint}")
+                    format!("Control request{tag_suffix}: {decline_hint}")
                 }
                 (ChannelLocale::En, false) => {
-                    format!("Takeover request{tag_suffix}: {text}\n{decline_hint}")
+                    format!("Control request{tag_suffix}: {text}\n{decline_hint}")
                 }
             }
         }
@@ -710,8 +710,8 @@ pub(crate) enum BatchCard {
         label: String,
         cross_bot: bool,
     },
-    /// A takeover request (Chat only), carrying its deterministic `#T<8hex>` tag.
-    Takeover {
+    /// A control request (Chat only), carrying its deterministic `#T<8hex>` tag.
+    ControlRequest {
         source: String,
         tag: String,
         text: String,
@@ -868,7 +868,7 @@ pub(crate) fn batch_waiting_text_for(cards: &[BatchCard], locale: ChannelLocale)
                     }
                 }
             }
-            BatchCard::Takeover {
+            BatchCard::ControlRequest {
                 source,
                 tag,
                 text,
@@ -879,17 +879,19 @@ pub(crate) fn batch_waiting_text_for(cards: &[BatchCard], locale: ChannelLocale)
                 if *cross_bot {
                     match locale {
                         ChannelLocale::Zh => out.push_str(&format!(
-                            "[{source}] 接管请求 ({tag}) 请在 Neha 客户端查看并处理"
+                            "[{source}] 控制请求 ({tag}) 请在 Neha 客户端查看并处理"
                         )),
                         ChannelLocale::En => out.push_str(&format!(
-                            "[{source}] Takeover ({tag}) Open Neha to take over"
+                            "[{source}] Control request ({tag}) Open Neha to take control"
                         )),
                     }
                 } else {
                     let text = short_field(text, BATCH_SUMMARY_LIMIT).unwrap_or_default();
                     match locale {
-                        ChannelLocale::Zh => out.push_str(&format!("[{source}] 接管请求 ({tag})")),
-                        ChannelLocale::En => out.push_str(&format!("[{source}] Takeover ({tag})")),
+                        ChannelLocale::Zh => out.push_str(&format!("[{source}] 控制请求 ({tag})")),
+                        ChannelLocale::En => {
+                            out.push_str(&format!("[{source}] Control request ({tag})"))
+                        }
                     }
                     if !text.is_empty() {
                         match locale {
@@ -969,8 +971,8 @@ pub(crate) fn batch_waiting_text_for(cards: &[BatchCard], locale: ChannelLocale)
     }
     for tag in takeovers {
         match locale {
-            ChannelLocale::Zh => guide.push(format!("接管：回复 0 {tag} 暂不")),
-            ChannelLocale::En => guide.push(format!("Takeover: reply 0 {tag} to decline")),
+            ChannelLocale::Zh => guide.push(format!("控制屏幕：回复 0 {tag} 暂不")),
+            ChannelLocale::En => guide.push(format!("Control request: reply 0 {tag} to decline")),
         }
     }
     for tag in skills {

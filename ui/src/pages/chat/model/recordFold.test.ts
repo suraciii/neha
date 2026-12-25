@@ -1072,4 +1072,69 @@ describe("Space policy events", () => {
     expect(world.applySpacePaused).toHaveBeenCalledWith(true);
     expect(world.updateSettings).toHaveBeenCalledWith({ automationsPaused: true });
   });
+
+  it("folds legacy neha.run.waiting reason 'takeover' as a normalized control_request wait", () => {
+    const draft = emptyChatState();
+    const rememberAnswerable = vi.fn();
+    const holdChatRun = vi.fn();
+    const legacyHost = {
+      notifications: { applyEvent: () => false },
+      desktop: { notify: vi.fn() },
+      groupEvents: {},
+      automation: { applyEvent: () => false, loadHistory: vi.fn() },
+      registry: {
+        isSubagent: () => false,
+        chatOf: () => "c1",
+        noteRun: vi.fn(),
+        markSubagent: vi.fn(),
+      },
+      run: {
+        isFollowing: () => false,
+        isQuiet: () => false,
+      },
+      activeId: () => null,
+      isBoardConversation: () => false,
+      isGroupConversation: () => false,
+      setBoardContentEvents: vi.fn(),
+      setChatState: (update: unknown) => {
+        if (typeof update === "function") {
+          (update as (value: ChatState) => void)(draft);
+        }
+      },
+      rememberAnswerable,
+      forgetAnswerable: vi.fn(),
+      scheduler: { queueAttentionRefresh: vi.fn() },
+      background: {
+        isBackgroundRun: () => false,
+        applyBackground: vi.fn(),
+        holdChatRun,
+      },
+      chat: { activeChat: null },
+    } as unknown as RecordHost;
+
+    handleRecordEvent(legacyHost, {
+      seq: 10,
+      kind: "neha.run.waiting",
+      version: 1,
+      at: "2026-06-01T00:00:00Z",
+      author: { kind: "bot", id: "b1" },
+      acting: "u1",
+      command: null,
+      data: {
+        run: "r1",
+        reason: "takeover",
+        text: "Sign in to continue",
+        request: "req-1",
+      },
+    } as unknown as RecordEvent);
+
+    expect(draft.waits.r1).toEqual({
+      reason: "control_request",
+      text: "Sign in to continue",
+      answer: null,
+      request: "req-1",
+    });
+    expect(rememberAnswerable).toHaveBeenCalledWith("takeovers", "r1", "c1");
+    expect(holdChatRun).toHaveBeenCalledWith("c1", "r1", "waiting");
+  });
 });

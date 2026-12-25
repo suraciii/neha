@@ -49,6 +49,14 @@ public final class PushPayloadTest {
         assertEquals("Has a question for you.", question.notificationBody(false));
         assertEquals("有一个问题要问你。", question.notificationBody(true));
 
+        PushPayload control = PushPayload.parse("{\"kind\":\"control_request\",\"title\":\"Bot\"}");
+        assertEquals("Waiting for you to take control.", control.notificationBody(false));
+        assertEquals("等待你控制屏幕。", control.notificationBody(true));
+
+        PushPayload legacyControl = PushPayload.parse("{\"kind\":\"takeover\",\"title\":\"Bot\"}");
+        assertEquals("Waiting for you to take control.", legacyControl.notificationBody(false));
+        assertEquals("等待你控制屏幕。", legacyControl.notificationBody(true));
+
         PushPayload stopped = PushPayload.parse("{\"kind\":\"automation_stopped\",\"title\":\"Ignored\"}");
         assertEquals("Automation stopped", stopped.notificationTitle(false));
         assertEquals("自动化已停止", stopped.notificationTitle(true));

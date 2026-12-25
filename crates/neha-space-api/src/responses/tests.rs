@@ -625,9 +625,9 @@ fn every_command_variant_has_a_declared_result() {
                 result_type("question_list").expect("the map answers question_list");
                 "question_list"
             }
-            CommandCall::TakeoverDecide { .. } => {
-                result_type("takeover_decide").expect("the map answers takeover_decide");
-                "takeover_decide"
+            CommandCall::ControlDecide { .. } => {
+                result_type("control_decide").expect("the map answers control_decide");
+                "control_decide"
             }
             CommandCall::ControlRelease { .. } => {
                 result_type("control_release").expect("the map answers control_release");

@@ -440,21 +440,21 @@ export function createChatSelectors({
     // A takeover request is always the acting User's; a claim turns the wait
     // into a wait for control, which is no request to answer.
     for (const [run, wait] of Object.entries(chatState.waits)) {
-      if (wait.reason !== "takeover" || wait.answer === "not_now") continue;
+      if (wait.reason !== "control_request" || wait.answer === "not_now") continue;
       // The wait alone names why the Run stands aside; only the Space's
       // authoritative attention table says whether this User may answer it.
       if (!chatState.attention.takeovers[run]) continue;
       const conversation = conversationOf(runChatOf(run));
       const bot = runBot(run) ?? conversationBot(conversation);
       push({
-        kind: "takeover",
+        kind: "control_request",
         run,
         wait,
         conversation,
         conversationId: runChatOf(run) ?? conversation?.id ?? null,
         bot,
         botName: botNameOf(bot),
-        detail: t("attention.takeover.detail"),
+        detail: t("attention.controlRequest.detail"),
         waitingOn: mine,
       });
     }

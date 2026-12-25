@@ -7,7 +7,7 @@
 Neha is built for both everyday users and technical power users on infrastructure and model providers you control.
 
 - **Interactive Cards and Pages**: Bots respond with structured Cards in Chat and shareable versioned Pages side by side instead of long text walls.
-- **Real Computers with live control**: Bots run shells, files, browsers, native apps, and coding tools inside isolated Hosted Computers, on your own Local Computer, or over SSH—with live Screen viewing and instant human takeover.
+- **Real Computers with live control**: Bots run shells, files, browsers, native apps, and coding tools inside isolated Hosted Computers, on your own Local Computer, or over SSH—with live Screen viewing and instant screen control.
 - **Always on with human guardrails**: Bots keep Memory across conversations, run scheduled Automations and command watchers, and pause for Approvals, Questions, or Credential requests when needed.
 - **Vault secret isolation**: Credentials stay outside model context, inject only into approved executions, and are scrubbed from model-visible output.
 - **Solo by default, team when needed**: Start in a one-to-one Chat with your Primary Bot, then expand to shared Groups, Boards, Tasks, and shared Bots without changing mental models.
@@ -39,7 +39,7 @@ Neha is built for both everyday users and technical power users on infrastructur
 - [Boards and Tasks](docs/boards.md): Four-lane Boards, Task threads, shared Canvas, and Library.
 - [Pages](docs/pages.md): Interactive reports, version history, and public read-only snapshots.
 - [Computers](docs/computer.md): Hosted, Local, and SSH Computers, working directories, and execution policies.
-- [Watch and control a Bot's Screen](docs/screen.md): Live Screen viewing, human takeover, and background processes.
+- [Watch and control a Bot's Screen](docs/screen.md): Live Screen viewing, screen control, and background processes.
 - [Approvals](docs/approvals.md): Review actions before execution, Auto review, and Ask/Allow rules.
 - [Vault](docs/vault.md): Keep secrets outside model context and answer Credential requests.
 - [Automations](docs/automations.md): Scheduled work, command watchers, and Firings.
