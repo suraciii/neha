@@ -1,0 +1,26 @@
+@layer primitives {
+  /* Self-contained inline fallback for a failed route, pane, or surface so
+     both the Space client and the Console style it without cross-layer CSS. */
+  .fault-boundary {
+    margin: auto;
+    padding: var(--sp-7);
+    text-align: center;
+    color: var(--ink-3);
+  }
+
+  .fault-boundary__text {
+    max-width: 38ch;
+    margin: 0 auto;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.6;
+    text-wrap: pretty;
+  }
+
+  .fault-boundary__actions {
+    display: flex;
+    justify-content: center;
+    gap: var(--sp-2);
+    margin-top: var(--sp-5);
+  }
+}

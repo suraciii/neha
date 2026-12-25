@@ -68,12 +68,14 @@ export default function ThisComputerBanner(props: ThisComputerBannerProps) {
       if (read !== idRead) return;
       const known = typeof id === "string" && id !== "" ? id : null;
       if (known !== null) {
-        if (!untrack(connected) && !untrack(connecting)) setUnpaired(false);
+        if (!untrack(connected) && !untrack(connecting) && !untrack(failed)) setUnpaired(false);
       } else {
         setUnpaired(true);
       }
     } catch {
-      if (read === idRead && !untrack(connected) && !untrack(connecting)) setUnpaired(false);
+      if (read === idRead && !untrack(connected) && !untrack(connecting) && !untrack(failed)) {
+        setUnpaired(false);
+      }
     }
   }
 
@@ -83,7 +85,11 @@ export default function ThisComputerBanner(props: ThisComputerBannerProps) {
       if (!ready || accountId === null || isDismissed) {
         ++idRead;
         setUnpaired(false);
-        if (!ready || accountId === null) setConnected(false);
+        if (!ready || accountId === null) {
+          setConnecting(false);
+          setConnected(false);
+          setFailed(false);
+        }
         return;
       }
       void checkPairingState();
@@ -93,7 +99,7 @@ export default function ThisComputerBanner(props: ThisComputerBannerProps) {
   // If this machine is paired from Settings or the native menu while the banner
   // is on screen, hide the banner rather than offering to pair it again.
   createEffect(
-    () => unpaired() && !connected() && !connecting(),
+    () => unpaired() && !connected() && !connecting() && !failed(),
     (watching) => {
       if (!watching) return;
       const refresh = () => {
@@ -109,16 +115,18 @@ export default function ThisComputerBanner(props: ThisComputerBannerProps) {
     (subscribe) => {
       if (!subscribe) return;
       return subscribe((state) => {
+        if (state.phase === "connected" && (untrack(connecting) || untrack(failed))) {
+          setConnecting(false);
+          setFailed(false);
+          setConnected(true);
+          props.onConnected();
+          return;
+        }
         if (!untrack(connecting)) return;
         if (state.phase === "paired") {
           // Pairing succeeded; daemon startup is still in flight, so refresh
           // the list now but wait for `connected` (or `failed`) before ending
           // the connecting state.
-          props.onConnected();
-        } else if (state.phase === "connected") {
-          setConnecting(false);
-          setFailed(false);
-          setConnected(true);
           props.onConnected();
         } else if (state.phase === "cancelled") {
           setConnecting(false);
@@ -135,10 +143,12 @@ export default function ThisComputerBanner(props: ThisComputerBannerProps) {
     const bridge = eligibleBridge();
     const pair = bridge?.pairLocalComputer;
     if (!pair || connecting() || connected()) return;
+    const read = idRead;
     setFailed(false);
     setConnecting(true);
     try {
       const result = await pair();
+      if (read !== idRead) return;
       if (result.cancelled) {
         setConnecting(false);
         return;
@@ -152,6 +162,7 @@ export default function ThisComputerBanner(props: ThisComputerBannerProps) {
       // Bot under the default ask_first execution policy.
       await props.commands.command("computer_add", { code: result.code });
     } catch {
+      if (read !== idRead) return;
       setFailed(true);
       setConnecting(false);
     }

@@ -1542,7 +1542,6 @@ const app: Record<AppKey, string> = {
   "chat.waiting.controlRequest.short": "控制屏幕",
   "common.add": "添加",
   "common.remove": "移除",
-  "credit.requestMore": "申请补充额度",
   "credit.contactOperator": "联系部署管理员",
   "collaboration.localBotNote":
     "这个 Bot 运行在本地电脑上；其他成员的请求不会自动在那台电脑上执行。多人协作建议使用托管电脑。",
@@ -1708,9 +1707,6 @@ const app: Record<AppKey, string> = {
   "error.multipleFilesUnsupported":
     "当前 Space 暂不支持在一条消息中发送多个文件，请升级 Space，或每次发送一个文件。",
   "error.upload": "文件上传失败，请重试。",
-  "fault.close": "关闭",
-  "fault.retry": "重试",
-  "fault.text": "这部分内容无法显示。页面其余部分仍然可用。",
   "group.action.close": "关闭确认",
   "group.action.working": "正在处理…",
   "group.approval.headline": "{name} 请求使用 {tool}",

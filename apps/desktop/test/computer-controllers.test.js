@@ -2461,3 +2461,61 @@ test("an Online report does not bypass a cancelled Action's idle restart window"
   spawned.children[0].emit("close", 0, null);
   await until(() => spawned.calls.length === 2, "the replacement daemon starts");
 });
+
+test("a newly paired daemon that exits before connecting emits failed and later recovers on connected", async (t) => {
+  const spawned = fakeSpawn();
+  closeAll(t, spawned);
+  const computer = "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a88";
+  const main = createControllerShell(t, {
+    childProcess: { spawn: spawned.spawn },
+    dialogResponse: 1,
+    fetch: async (url) => {
+      if (url.endsWith("/api/computers/pair")) {
+        return new Response(
+          JSON.stringify({
+            device: Buffer.alloc(16, 7).toString("base64url"),
+            code: "ABCD4242",
+            expires_in: 60,
+            interval: 1,
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ state: "approved", computer }), { status: 200 });
+    },
+  });
+  main.ctx.COMPUTER_RESTART_BASE_MS = 20;
+  main.ctx.COMPUTER_RESTART_MAX_MS = 20;
+  const acme = seedSpace(main, ACME);
+  registerIpc(main);
+
+  const result = await main.ipc.get("desktop:local-computer-connect")({
+    sender: acme.webContents,
+  });
+  assert.equal(result.ok, true, JSON.stringify(result));
+  await until(() => spawned.calls.length === 1, "pairing started the first daemon");
+
+  const states = () =>
+    acme.sent
+      .filter(([event]) => event === "desktop:local-computer-state")
+      .map(([, payload]) => payload?.phase);
+  assert.ok(states().includes("paired"), "paired state emitted to the Space view");
+
+  // The newly paired daemon exits before connecting: the Space view must hear
+  // `failed` synchronously instead of staying stuck on "Connecting…".
+  spawned.children[0].emit("close", 1, null);
+  const failed = acme.sent.find(
+    ([event, payload]) => event === "desktop:local-computer-state" && payload?.phase === "failed",
+  );
+  assert.ok(failed, "connect failure emitted to the Space view");
+  assert.equal(failed[1].message, "This computer could not connect to the Space.");
+  assert.equal(
+    controllerState(main, ACME, "lastFailure"),
+    "This computer could not connect to the Space.",
+  );
+
+  // The bounded background restart brings the daemon up and connects.
+  await until(() => spawned.calls.length === 2, "the failed daemon restarted in the background");
+  await publish(spawned.children[1], "computer.connected");
+  await until(() => states().includes("connected"), "subsequent connect emitted to the Space view");
+});

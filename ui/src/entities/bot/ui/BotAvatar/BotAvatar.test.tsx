@@ -1,5 +1,5 @@
 import { cleanup, render, waitFor } from "@solidjs/testing-library";
-import { createSignal, flush } from "solid-js";
+import { createSignal, flush, lazy } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { BotPicture } from "@/shared/api";
@@ -743,5 +743,26 @@ describe("BotAvatar", () => {
     expect(avatars[0]?.querySelector(".bav__dot")).toBeTruthy();
     expect(avatars[1]?.className).toContain("bav-c--black");
     expect(avatars[2]?.getAttribute("data-avatar-engine")).toBe("pixel_guild");
+  });
+
+  it("renders a quiet fallback instead of crashing when a lazy avatar engine chunk rejects", async () => {
+    const baseEngine = AVATAR_ENGINES[0];
+    expect(baseEngine).toBeDefined();
+    if (!baseEngine) return;
+    const BrokenRender = lazy(() => Promise.reject(new Error("avatar chunk failed")));
+    const brokenEngine: AnyAvatarEngine = {
+      ...baseEngine,
+      Render: BrokenRender,
+    };
+
+    const view = render(() => (
+      <BotAvatar name="Scout" picture={baseEngine.derive("Scout")} engines={[brokenEngine]} />
+    ));
+
+    await waitFor(() => {
+      const root = view.container.firstElementChild;
+      expect(root?.getAttribute("data-avatar-engine")).toBe(baseEngine.id);
+      expect(root?.firstElementChild?.tagName).toBe("SPAN");
+    });
   });
 });

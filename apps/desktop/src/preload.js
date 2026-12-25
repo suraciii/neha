@@ -385,24 +385,45 @@ if (pageKind === "companion" && window.location.protocol === "neha:") {
     }),
   );
 } else if (pageKind === "space") {
-  // Buffer the latest unconsumed notification click target so cold-starting or
-  // recreating an evicted Space view never drops navigation before the page's
-  // framework mounts its `onNotificationOpen` handler.
-  /** @type {unknown} */
-  let pendingNotificationOpen = null;
-  let hasPendingNotificationOpen = false;
-  /** @type {Set<(target: unknown) => void>} */
-  const notificationOpenListeners = new Set();
-  ipcRenderer.on(CHANNELS.notificationOpen, (_event, payload) => {
-    if (notificationOpenListeners.size === 0) {
-      pendingNotificationOpen = payload;
-      hasPendingNotificationOpen = true;
-      return;
-    }
-    for (const listener of [...notificationOpenListeners]) {
-      listener(payload);
-    }
-  });
+  /**
+   * Buffers the latest unconsumed event on a main-to-renderer channel so
+   * cold-starting or recreating an evicted Space view never drops navigation
+   * or shell requests before the page's framework mounts its listener.
+   * @param {string} channel
+   * @param {(payload: unknown) => unknown[]} [unwrap]
+   * @returns {(callback: (...args: any[]) => void) => () => void}
+   */
+  function createBufferedChannel(channel, unwrap) {
+    /** @type {unknown[] | null} */
+    let pending = null;
+    /** @type {Set<(...args: any[]) => void>} */
+    const listeners = new Set();
+    ipcRenderer.on(channel, (_event, payload) => {
+      const args = unwrap ? unwrap(payload) : [payload];
+      if (listeners.size === 0) {
+        pending = args;
+        return;
+      }
+      for (const listener of [...listeners]) {
+        listener(...args);
+      }
+    });
+    return (callback) => {
+      listeners.add(callback);
+      if (pending !== null) {
+        const args = pending;
+        pending = null;
+        callback(...args);
+      }
+      return () => {
+        listeners.delete(callback);
+      };
+    };
+  }
+
+  const onNotificationOpen = createBufferedChannel(CHANNELS.notificationOpen);
+  const onOpenPhoneConnect = createBufferedChannel(CHANNELS.spaceOpenPhoneConnect, () => []);
+  const onAddComputerRequest = createBufferedChannel(CHANNELS.spaceOpenAddComputer, () => []);
 
   contextBridge.exposeInMainWorld(
     "nehaDesktop",
@@ -514,34 +535,15 @@ if (pageKind === "companion" && window.location.protocol === "neha:") {
         // unhandled rejection would be noise rather than a notice.
         .catch(() => {});
     },
-    onNotificationOpen: (callback) => {
-      notificationOpenListeners.add(callback);
-      if (hasPendingNotificationOpen) {
-        const payload = pendingNotificationOpen;
-        pendingNotificationOpen = null;
-        hasPendingNotificationOpen = false;
-        callback(payload);
-      }
-      return () => {
-        notificationOpenListeners.delete(callback);
-      };
-    },
+    onNotificationOpen,
     hostedRoot: () => ipcRenderer.invoke(CHANNELS.hostedRoot),
     openYourSpaces: () => ipcRenderer.invoke(CHANNELS.openYourSpaces),
     // The shell's "Connect phone…" menu asks this page to open its own dialog.
     // The event carries no data, and only this Space's page receives it.
-    onOpenPhoneConnect: (callback) => {
-      const listener = () => callback();
-      ipcRenderer.on(CHANNELS.spaceOpenPhoneConnect, listener);
-      return () => ipcRenderer.removeListener(CHANNELS.spaceOpenPhoneConnect, listener);
-    },
+    onOpenPhoneConnect,
     // An `neha://open?origin=...&action=add-computer` link asks this Space page
     // to open Settings -> Computers -> Add.
-    onAddComputerRequest: (callback) => {
-      const listener = () => callback();
-      ipcRenderer.on(CHANNELS.spaceOpenAddComputer, listener);
-      return () => ipcRenderer.removeListener(CHANNELS.spaceOpenAddComputer, listener);
-    },
+    onAddComputerRequest,
     // The Local Space page opens the shell's Remote Access settings; the main
     // process refuses Hosted Spaces and subframes.
     spaceOpenRemoteAccess: () => ipcRenderer.invoke(CHANNELS.spaceOpenRemoteAccess),

@@ -11,6 +11,7 @@ import {
   type DeploymentConfig,
   type SpaceInvitation,
   type SpaceMember,
+  type SpaceSettings,
 } from "@/shared/api";
 import { createAppReads } from "./reads";
 import { emptyShellState } from "./store";
@@ -273,12 +274,23 @@ describe("createAppReads shared settings reads", () => {
     flush();
     expect(reads.soloLocal()).toBe(false);
 
+    const baseSpaceSettings: SpaceSettings = {
+      welcome_bot: true,
+      automations_paused: false,
+      allow_personal_providers: true,
+      default_thinking: "medium",
+      default_thinking_preference: null,
+      hosted: false,
+      your_spaces_url: null,
+      space_name: null,
+    };
+
     // Authoritative server verdict overrides local fallback.
-    flush(() => reads.acceptSpaceSettings({ solo_local: true }));
+    flush(() => reads.acceptSpaceSettings({ ...baseSpaceSettings, solo_local: true }));
     expect(reads.soloLocal()).toBe(true);
 
     // N-1 omitted solo_local leaves existing signal intact, and sign-out resets to fallback.
-    flush(() => reads.acceptSpaceSettings({}));
+    flush(() => reads.acceptSpaceSettings({ ...baseSpaceSettings }));
     expect(reads.soloLocal()).toBe(true);
     flush(() => reads.clearForSignedOut());
     expect(reads.soloLocal()).toBe(false);

@@ -54,6 +54,7 @@ import { botModelReadiness } from "@/shared/lib/models";
 import Badge from "@/shared/ui/Badge";
 import Button from "@/shared/ui/Button";
 import EmptyState from "@/shared/ui/EmptyState";
+import FaultBoundary from "@/shared/ui/FaultBoundary";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
 import { type MenuCloseReason, MenuItem, MenuPanel, MenuSeparator } from "@/shared/ui/Menu";
@@ -1284,31 +1285,39 @@ export default function Roster(props: RosterProps) {
             />
           </Show>
           <Show when={naming()}>
-            <Loading fallback={null}>
-              <NewBotForm
-                fromShortcut={naming() === "shortcut"}
-                computers={props.computers}
-                commands={props.commands}
-                defaultPersonalModelLabel={props.defaultPersonalModelLabel}
-                onCreate={(name, computer, picture, instructions, description) =>
-                  props.onCreateBot(name, computer, picture, instructions, description)
-                }
-                onCreateFromTemplate={props.onCreateFromTemplate}
-                onOpenComputers={
-                  props.onOpenComputers
-                    ? () => {
-                        setNaming(null);
-                        props.onOpenComputers?.();
-                      }
-                    : undefined
-                }
-                onCancel={() => {
-                  setNaming(null);
-                  focusNewBotTrigger();
-                }}
-                onCreated={() => setNaming(null)}
-              />
-            </Loading>
+            <FaultBoundary
+              modal
+              onClose={() => {
+                setNaming(null);
+                focusNewBotTrigger();
+              }}
+            >
+              <Loading fallback={null}>
+                <NewBotForm
+                  fromShortcut={naming() === "shortcut"}
+                  computers={props.computers}
+                  commands={props.commands}
+                  defaultPersonalModelLabel={props.defaultPersonalModelLabel}
+                  onCreate={(name, computer, picture, instructions, description) =>
+                    props.onCreateBot(name, computer, picture, instructions, description)
+                  }
+                  onCreateFromTemplate={props.onCreateFromTemplate}
+                  onOpenComputers={
+                    props.onOpenComputers
+                      ? () => {
+                          setNaming(null);
+                          props.onOpenComputers?.();
+                        }
+                      : undefined
+                  }
+                  onCancel={() => {
+                    setNaming(null);
+                    focusNewBotTrigger();
+                  }}
+                  onCreated={() => setNaming(null)}
+                />
+              </Loading>
+            </FaultBoundary>
           </Show>
           <div class="roster__entries">
             <Show

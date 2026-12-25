@@ -54,6 +54,8 @@ export interface SessionDeps {
   deviceRouteOwnsScreen: () => boolean;
   // Forgets the previous account's Board lists when the workspace ends.
   resetBoards: () => void;
+  // Invalidates any in-flight preference reads/writes when the session ends.
+  resetPreferences: () => void;
 }
 
 export function createSession(deps: SessionDeps) {
@@ -154,6 +156,7 @@ export function createSession(deps: SessionDeps) {
     deps.chatRuntime.resetSession();
     workspaceEntryDone = false;
     setChat(() => emptyChatState());
+    deps.resetPreferences();
     setSettings(() => emptySettingsState());
     setShell(() => emptyShellState());
     deps.resetBoards();

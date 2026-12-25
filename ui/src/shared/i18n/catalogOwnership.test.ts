@@ -34,9 +34,9 @@ function ownedOnlyBy(key: string, domain: string): boolean {
 }
 
 // The main Space app loads the app catalog; the Console never loads it. Shared
-// account and authentication components ship in both entries, so copy owned
-// only by the Space app is unreachable there and must not be referenced from
-// those sources.
+// account, authentication, UI, and client-apps components ship in both entries,
+// so copy owned only by the Space app is unreachable there and must not be
+// referenced from those sources.
 function ownedOnlyBySpaceApp(key: string): boolean {
   return ownedOnlyBy(key, "app");
 }
@@ -267,11 +267,23 @@ function isConsoleSource(rel: string): boolean {
   return rel.startsWith("pages/console/");
 }
 
+// Legacy Space-chat-only primitives still housed under `shared/ui/`. They must
+// never be imported from non-app entries (Console, Spaces picker, Desktop
+// launcher), and no new `shared/ui/` file may depend on Space-app-only keys.
+const SPACE_APP_ONLY_SHARED_UI = new Set([
+  "shared/ui/CardPlaceholder/CardPlaceholder.tsx",
+  "shared/ui/QueueHint/QueueHint.tsx",
+  "shared/ui/WebSources/WebSources.tsx",
+]);
+
 function isAppOnlySource(rel: string): boolean {
+  if (SPACE_APP_ONLY_SHARED_UI.has(rel)) return false;
   return (
     isConsoleSource(rel) ||
     rel.startsWith("shared/account/") ||
-    rel.startsWith("shared/authentication/")
+    rel.startsWith("shared/authentication/") ||
+    rel.startsWith("shared/ui/") ||
+    rel.startsWith("shared/client-apps/")
   );
 }
 
@@ -369,7 +381,7 @@ describe("catalog ownership", () => {
     expect(leaks).toEqual([]);
   });
 
-  it("does not reference Space-app-only keys from the Console, Account, or authentication sources", () => {
+  it("does not reference Space-app-only keys from the Console or shared UI/account/auth/client-apps sources", () => {
     const leaks: string[] = [];
     for (const { rel, refs } of scanned) {
       if (!isAppOnlySource(rel)) continue;
@@ -379,6 +391,29 @@ describe("catalog ownership", () => {
       for (const prefix of refs.prefixes) {
         for (const key of matchingKeys(prefix)) {
           if (ownedOnlyBySpaceApp(key)) leaks.push(`${rel}: t(\`${prefix}…\`) -> ${key}`);
+        }
+      }
+    }
+    expect(leaks).toEqual([]);
+  });
+
+  it("keeps Space-app-only shared UI primitives out of non-app entries", () => {
+    const forbidden = ["CardPlaceholder", "QueueHint", "WebSources"];
+    const nonAppSources = [
+      ...scanned.filter(({ rel }) => {
+        const entry = entryFor(rel);
+        return entry === "console" || entry === "spaces" || entry === "desktop";
+      }),
+      { rel: "app/console.tsx" },
+      { rel: "app/spaces.tsx" },
+      { rel: "app/desktop.tsx" },
+    ];
+    const leaks: string[] = [];
+    for (const { rel } of nonAppSources) {
+      const source = readFileSync(join(SRC, rel), "utf8");
+      for (const name of forbidden) {
+        if (source.includes(`@/shared/ui/${name}`)) {
+          leaks.push(`${rel} imports @/shared/ui/${name}`);
         }
       }
     }

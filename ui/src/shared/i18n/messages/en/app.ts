@@ -1624,7 +1624,6 @@ const app = {
   "chat.waiting.controlRequest.short": "Take control",
   "common.add": "Add",
   "common.remove": "Remove",
-  "credit.requestMore": "Request more credit",
   "credit.contactOperator": "Contact Operator",
   "collaboration.localBotNote":
     "This Bot runs on a local computer; other members' requests won't run there automatically. A Hosted Computer is recommended for collaboration.",
@@ -1806,9 +1805,6 @@ const app = {
   "error.multipleFilesUnsupported":
     "This Space cannot accept several files in one message yet. Update it or send one file at a time.",
   "error.upload": "The file could not be uploaded. Try again.",
-  "fault.close": "Close",
-  "fault.retry": "Retry",
-  "fault.text": "This part could not be shown. The rest of the page still works.",
   "group.action.close": "Close confirmation",
   "group.action.working": "Working…",
   "group.approval.headline": "{name} asks to use {tool}",

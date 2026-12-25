@@ -194,7 +194,9 @@ export function createPreferences(deps: PreferenceDeps) {
       } catch {
         // The choice is saved; a failed refresh must not roll the picker back.
         // The next Settings read fills the effective Model again.
-        updateSettings({ reviewModelConfigured: model });
+        if (token.version === approvalModeVersion) {
+          updateSettings({ reviewModelConfigured: model });
+        }
       }
     } finally {
       reviewModelSaves -= 1;
@@ -208,6 +210,14 @@ export function createPreferences(deps: PreferenceDeps) {
     await readApprovalMode();
   }
 
+  // Invalidate any in-flight preference read or write when leaving the
+  // session so a late answer cannot leak into the reset Settings store.
+  function reset(): void {
+    inFlightModeVersion += 1;
+    approvalModeVersion += 1;
+    inFlightRead = null;
+  }
+
   return {
     updateSettings,
     readPreferences,
@@ -217,5 +227,6 @@ export function createPreferences(deps: PreferenceDeps) {
     writeApprovalMode,
     writeReviewModel,
     refreshApprovalPreferences,
+    reset,
   };
 }

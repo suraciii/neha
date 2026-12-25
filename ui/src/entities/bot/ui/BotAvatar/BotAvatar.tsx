@@ -1,5 +1,5 @@
 import { Dynamic } from "@solidjs/web";
-import { createMemo, Loading, Show } from "solid-js";
+import { createMemo, Errored, Loading, Show } from "solid-js";
 
 import { useReducedMotion } from "@/shared/lib/interaction";
 import { resolvePicture } from "./engines";
@@ -44,18 +44,20 @@ export default function BotAvatar(props: BotAvatarProps) {
       data-avatar-surface={surface() === "desktop-orb" ? "desktop-orb" : undefined}
       aria-hidden="true"
     >
-      <Loading fallback={<span class="bav__art" aria-hidden="true" />}>
-        <Dynamic
-          component={resolved().engine.Render}
-          picture={resolved().picture}
-          name={props.name}
-          state={state()}
-          size={size()}
-          live={props.pose === "front"}
-          chatCue={props.chatCue ?? null}
-          reducedMotion={reducedMotion()}
-        />
-      </Loading>
+      <Errored fallback={() => <span class="bav__art" aria-hidden="true" />}>
+        <Loading fallback={<span class="bav__art" aria-hidden="true" />}>
+          <Dynamic
+            component={resolved().engine.Render}
+            picture={resolved().picture}
+            name={props.name}
+            state={state()}
+            size={size()}
+            live={props.pose === "front"}
+            chatCue={props.chatCue ?? null}
+            reducedMotion={reducedMotion()}
+          />
+        </Loading>
+      </Errored>
       <Show when={showDot()}>
         <span class="bav__dot" />
       </Show>

@@ -1,5 +1,5 @@
 import { createEffect, createSignal, For, Loading, lazy, Show } from "solid-js";
-import type { ComputerCapability, PlanEntry, RunActivity } from "@/shared/api";
+import type { PlanEntry, RunActivity } from "@/shared/api";
 import { localComputerId as readLocalComputerId } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
 import { isFeatureEnabled } from "@/shared/lib/flags";
@@ -15,6 +15,7 @@ import {
 } from "../model/botTemplate";
 import { computerCanControl } from "../model/computer";
 import { primaryBotChatId } from "../model/digest";
+import { createHostedComputerCapability } from "../model/hostedComputerCapability";
 import type { ChatLocateRequest, LibraryOrigin } from "../model/libraryOrigin";
 import type { BotPanelEntry, BotPanelIntent } from "../model/panels";
 import type { FrozenChat } from "../model/panes";
@@ -181,31 +182,6 @@ export default function ChatPage(props: ChatPageProps) {
     status?: BotTemplateCardStatus;
   } | null>(null);
   const [templateHintChat, setTemplateHintChat] = createSignal<string | null>(null);
-  // Shared Hosted Computer capability read for both ChatView and ComputerPanel
-  // so opening a Hosted Bot's Chat issues one `computer_capabilities` command
-  // instead of two.
-  const [sharedComputerCapability, setSharedComputerCapability] =
-    createSignal<ComputerCapability | null>(null);
-  createEffect(
-    () => (chat.activeComputer?.kind === "hosted" ? chat.activeComputer.id : null),
-    (id) => {
-      if (id === null) {
-        setSharedComputerCapability(null);
-        return;
-      }
-      let live = true;
-      void Promise.resolve(commands.command("computer_capabilities"))
-        .then((answer) => {
-          if (live && answer && typeof answer === "object") setSharedComputerCapability(answer);
-        })
-        .catch(() => {
-          // Older Spaces omit Compute fields; child surfaces degrade cleanly.
-        });
-      return () => {
-        live = false;
-      };
-    },
-  );
 
   // Only the explicit prepare action may send a prompt. Check the destination
   // again at dispatch, not just when the settings panel starts to close.
@@ -369,6 +345,13 @@ export default function ChatPage(props: ChatPageProps) {
       return null;
     return detailOpen() ? activeBot : null;
   };
+  const sharedComputerCapability = createHostedComputerCapability({
+    commands,
+    hostedComputerId: () =>
+      chat.activeComputer?.kind === "hosted" ? chat.activeComputer.id : null,
+    peopleEvents,
+    sidebarOpen: () => chatSurface() && Boolean(sidebarBot()),
+  });
   const fullDetail = () => paneLayout().panelPlacement === "full";
   const overlayDetail = () => paneLayout().panelPlacement === "overlay";
   let focusAfterClose = false;

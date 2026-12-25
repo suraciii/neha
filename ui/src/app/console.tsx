@@ -7,6 +7,7 @@ import { hydrateDesktopPreferences } from "@/shared/desktop";
 import { useCatalogs } from "@/shared/i18n";
 import { installPreloadReload, installPromptCapture } from "@/shared/lib/browser";
 import { watchViewportHeight } from "@/shared/lib/interaction";
+import FaultBoundary from "@/shared/ui/FaultBoundary";
 
 installPreloadReload();
 watchViewportHeight();
@@ -22,6 +23,22 @@ if (!root) throw new Error("The root element is missing.");
 void hydrateDesktopPreferences()
   .then(() => useCatalogs("core", "console"))
   .then(
-    () => render(() => <ConsoleApp />, root),
-    () => render(() => <ConsoleApp />, root),
+    () =>
+      render(
+        () => (
+          <FaultBoundary>
+            <ConsoleApp />
+          </FaultBoundary>
+        ),
+        root,
+      ),
+    () =>
+      render(
+        () => (
+          <FaultBoundary>
+            <ConsoleApp />
+          </FaultBoundary>
+        ),
+        root,
+      ),
   );
