@@ -1,13 +1,21 @@
 // Computer-local MCP wording shared by Settings and the Bot panel: one state
 // label per daemon state, one tool-count sentence, and the cleaner that keeps
 // a daemon's internal configuration paths out of a User-facing refusal.
-import type { McpServerState } from "@/shared/api";
+import type { Computer, McpServerState } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
 
 // The neutral phrase that takes the place of a daemon's configuration file
 // name or machine path in a refusal. The daemon's own error text is English,
 // so the replacement stays a neutral English noun phrase in both locales.
 const MCP_CONFIGURATION_PHRASE = "the MCP configuration";
+
+// Authoritative check for whether one Computer supports Computer-local MCP
+// (an actively paired Local Computer, or a Worker-backed Hosted Computer).
+export function supportsComputerMcp(computer: Computer, computeSupported: boolean): boolean {
+  if (computer.kind === "local") return computer.paired !== false;
+  if (computer.kind === "hosted") return computeSupported;
+  return false;
+}
 
 export function mcpStateKey(state: McpServerState): MessageKey {
   if (state === "running") return "settings.computers.mcp.state.running";

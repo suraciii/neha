@@ -439,14 +439,18 @@ async fn an_owner_tests_a_computer_mcp_server_and_scrubs_vault_secrets_on_failur
         computer,
         "playwright".to_owned(),
     ));
-    let (id, server) = tokio::select! {
+    let (id, server, refresh) = tokio::select! {
         frame = outgoing.recv() => match frame {
-            Some(HostFrame::McpList { id, server }) => (id, server),
+            Some(HostFrame::McpList { id, server, refresh }) => (id, server, refresh),
             other => panic!("expected HostFrame::McpList, got {other:?}"),
         },
         result = &mut test_ok => panic!("test ended before frame: ok={}", result.is_ok()),
     };
     assert_eq!(server, "playwright");
+    assert!(
+        refresh,
+        "computer_mcp_test must ask the daemon to refresh live"
+    );
     link.deliver(
         id,
         Answer::McpTools {

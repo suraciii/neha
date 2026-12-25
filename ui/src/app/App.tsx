@@ -192,6 +192,7 @@ export default function App() {
     hostIdentity,
     hostIdentityReading,
     readComputers,
+    syncDesktopCapability,
     readHostedSpace,
     handleSpaceRenamed,
     refreshHostedInvitationCount,
@@ -495,6 +496,18 @@ export default function App() {
       if (boards) void readComputers().catch(() => undefined);
     },
   );
+  // Plugins → Manual add routes pasted local MCP commands to an eligible
+  // Personal Computer, so opening Plugins loads Computers and compute
+  // capability lazily (without adding startup reads).
+  createEffect(
+    () => view() === "plugins",
+    (plugins) => {
+      if (plugins) {
+        void readComputers().catch(() => undefined);
+        void syncDesktopCapability().catch(() => undefined);
+      }
+    },
+  );
   // Choosing another Chat or Group from the Roster is an explicit navigation
   // under the reader: the old Run belongs to the conversation being left.
   createEffect(
@@ -757,7 +770,11 @@ export default function App() {
       owned[0];
     if (bot === undefined) return;
     await openBotChat(bot, {
-      leaveSettingsTo: (chat) => setDraft(setChatState, chat.id, prompt, true),
+      leaveSettingsTo: (chat) => {
+        const existing = chatState.drafts[chat.id]?.trim() ?? "";
+        const next = existing === "" ? prompt : `${existing}\n${prompt}`;
+        setDraft(setChatState, chat.id, next, true);
+      },
     });
     queueMicrotask(() =>
       document
@@ -2222,7 +2239,27 @@ export default function App() {
                                   providers: shellState.providers,
                                   models: shellState.models,
                                 }}
-                                setComputers={(list) => updateChat({ computers: list })}
+                                setComputers={(list) =>
+                                  updateChat({
+                                    computers: list,
+                                    ...(chatState.pageComputer === null
+                                      ? {}
+                                      : {
+                                          pageComputer:
+                                            list.find(
+                                              (item) => item.id === chatState.pageComputer?.id,
+                                            ) ?? chatState.pageComputer,
+                                        }),
+                                    ...(chatState.activeComputer === null
+                                      ? {}
+                                      : {
+                                          activeComputer:
+                                            list.find(
+                                              (item) => item.id === chatState.activeComputer?.id,
+                                            ) ?? chatState.activeComputer,
+                                        }),
+                                  })
+                                }
                                 setProvidersModels={(providers, models) =>
                                   updateShell({ providers, models })
                                 }

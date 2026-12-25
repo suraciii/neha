@@ -2112,6 +2112,8 @@ const app: Record<AppKey, string> = {
   "plugins.connection.title": "连接",
   "plugins.connection.tokenPreferredHint":
     "此服务器需要先配置 OAuth 应用才能通过浏览器登录。建议使用访问令牌连接，或在 OAuth 客户端设置中配置。",
+  "plugins.connection.tokenPreferredMemberHint":
+    "此服务器需要由 Space 管理员配置 OAuth 应用才能通过浏览器登录。请使用访问令牌连接，或联系管理员配置。",
   "plugins.connection.useMyAccount": "使用我的账号",
   "plugins.connection.useToken": "使用访问令牌",
   "plugins.customMcp.removeHint":
@@ -2168,6 +2170,8 @@ const app: Record<AppKey, string> = {
   "plugins.manual.personal.resource": "登录服务：{name}",
   "plugins.manual.personal.toolsCount.many": "发现 {count} 个公开工具",
   "plugins.manual.personal.toolsCount.one": "发现 1 个公开工具",
+  "plugins.manual.personal.toolsMore.one": "以及另外 1 个工具",
+  "plugins.manual.personal.toolsMore.other": "以及另外 {count} 个工具",
   "plugins.manual.local.continueOn": "前往「{name}」继续配置",
   "plugins.manual.local.continueSelected": "前往所选电脑继续配置",
   "plugins.manual.local.detectedTitle": "这看起来是本机命令型 MCP 服务器",
@@ -2182,7 +2186,7 @@ const app: Record<AppKey, string> = {
   "plugins.manual.local.selectComputer": "选择电脑",
   "plugins.manual.url.preview": "预览并添加",
   "plugins.memberAdd": "由管理员添加",
-  "plugins.memberNote": "插件由管理员添加到这个 Space；这里的内容对你只读。",
+  "plugins.memberNote": "Space 管理员负责管理共享插件；你可以预览服务并为自己添加个人连接。",
   "plugins.packages": "已安装插件",
   "plugins.setup.checking": "正在检查凭证…",
   "plugins.setup.connect": "配置连接",
@@ -2882,6 +2886,7 @@ const app: Record<AppKey, string> = {
     "运行在这台托管电脑的隔离云端容器内，仅对你本人的单人对话与单人看板中的 Bot 可见；绝不接收 Space 凭证库中的凭证，保存后立即生效。",
   "settings.computers.mcp.hint.local":
     "以你的本机用户身份在这台电脑上原生运行（无额外沙箱），仅对你本人的单人对话与单人看板中的 Bot 可见；绝不接收 Space 凭证库中的凭证，保存后立即生效。",
+  "settings.computers.mcp.asleep": "这台托管电脑当前休眠中。请先唤醒它，再添加或编辑 MCP 服务器。",
   "settings.computers.mcp.offline": "这台电脑当前离线。请先连接它，再添加或编辑本机 MCP 服务器。",
   "settings.computers.mcp.paste.action": "粘贴 JSON",
   "settings.computers.mcp.paste.conflict": "将覆盖已有配置",

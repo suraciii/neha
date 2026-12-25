@@ -15,6 +15,8 @@ use neha_space_api::responses::{ComputerMcpTestResult, ComputerMcpTestTool};
 const MAX_TEST_TOOLS: usize = 64;
 /// Maximum UTF-8 byte length of a scrubbed `computer_mcp_test` failure message.
 const MAX_TEST_ERROR_BYTES: usize = 512;
+/// Maximum character length of a tool name in one test answer.
+const MAX_TEST_NAME_CHARS: usize = 256;
 /// Maximum character length of a tool description in one test answer.
 const MAX_TEST_DESCRIPTION_CHARS: usize = 200;
 /// Fallback message when the Space cannot verify the Computer's redaction set.
@@ -121,8 +123,11 @@ pub(crate) async fn computer_mcp_test(
                     .into_iter()
                     .take(MAX_TEST_TOOLS)
                     .map(|tool| ComputerMcpTestTool {
-                        name: scrubber.text(&tool.name),
-                        description: clean_test_description(&scrubber.text(&tool.description)),
+                        name: clean_test_text(&scrubber.text(&tool.name), MAX_TEST_NAME_CHARS),
+                        description: clean_test_text(
+                            &scrubber.text(&tool.description),
+                            MAX_TEST_DESCRIPTION_CHARS,
+                        ),
                     })
                     .collect(),
                 None => Vec::new(),
@@ -170,14 +175,20 @@ pub(crate) async fn computer_mcp_test(
     })
 }
 
-fn clean_test_description(raw: &str) -> String {
+fn clean_test_text(raw: &str, max_chars: usize) -> String {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return String::new();
     }
-    let single_line = trimmed.split_whitespace().collect::<Vec<_>>().join(" ");
+    let single_line = trimmed
+        .chars()
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
     let mut chars = single_line.chars();
-    let bounded: String = chars.by_ref().take(MAX_TEST_DESCRIPTION_CHARS).collect();
+    let bounded: String = chars.by_ref().take(max_chars).collect();
     if chars.next().is_some() {
         format!("{bounded}…")
     } else {

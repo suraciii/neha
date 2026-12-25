@@ -254,6 +254,19 @@ describe("ManualAdd credential scope", () => {
 
     flush(() => fireEvent.click(button(view, "Continue on Desk Mac")));
     expect(onOpenComputerMcp).toHaveBeenCalledWith("c-local", snippet);
+
+    // Multi-line JSONC paste must call preventDefault() so the browser does not
+    // strip newlines and wipe the preserved snippet via a synthetic input event.
+    onOpenComputerMcp.mockClear();
+    const multilineJsonc = `// local mcp\n{\n  "mcpServers": {\n    "files": { "command": "npx", "args": ["-y", "fs-mcp"] }\n  }\n}`;
+    const pasteEvent = new Event("paste", { bubbles: true, cancelable: true }) as ClipboardEvent;
+    Object.defineProperty(pasteEvent, "clipboardData", {
+      value: { getData: () => multilineJsonc },
+    });
+    flush(() => urlInput.dispatchEvent(pasteEvent));
+    expect(pasteEvent.defaultPrevented).toBe(true);
+    flush(() => fireEvent.click(button(view, "Continue on Desk Mac")));
+    expect(onOpenComputerMcp).toHaveBeenCalledWith("c-local", multilineJsonc);
   });
 
   it("lets the user pick among multiple eligible Computers while excluding SSH and process-local Hosted", () => {
@@ -316,15 +329,67 @@ describe("ManualAdd credential scope", () => {
     expect(onOpenComputerMcp).toHaveBeenCalledWith("c-hosted", jsonSnippet);
   });
 
-  it("guides the user to pair a Local Computer when no eligible Computer exists", () => {
+  it("guides the user to pair a Local Computer when no eligible Computer exists (excluding revoked Local and non-daemon Hosted)", () => {
     const onOpenComputerPairing = vi.fn();
+    const onPreviewPersonalUrl = vi.fn(async () => true);
     const view = renderManual({
       isAdmin: false,
-      computers: [],
+      computers: [
+        {
+          id: "c-revoked",
+          owner: "u1",
+          kind: "local",
+          paired: false,
+          online: false,
+          workspace: "/home/ada/Neha",
+          name: "Old Mac",
+          sharing: "shared",
+          space: false,
+          screen: false,
+          app_control: false,
+          permissions: [],
+          asleep: false,
+          starting: false,
+          supports_grants: true,
+          supports_full_access: false,
+          supports_cwd: true,
+          path_style: "posix",
+          sandboxed: false,
+        },
+        {
+          id: "c-process-hosted",
+          owner: "u1",
+          kind: "hosted",
+          online: true,
+          workspace: "/workspace",
+          name: "Process Hosted",
+          sharing: "shared",
+          space: false,
+          screen: true,
+          app_control: false,
+          permissions: [],
+          asleep: false,
+          starting: false,
+          supports_grants: true,
+          supports_full_access: false,
+          supports_cwd: true,
+          path_style: "posix",
+          sandboxed: false,
+        },
+      ],
+      computeSupported: false,
+      onPreviewPersonalUrl,
       onOpenComputerPairing,
     });
-    flush(() => fireEvent.click(button(view, "Need to run a local command MCP server?")));
+    const urlInput = view.container.querySelector<HTMLInputElement>('input[name="server_url"]');
+    if (!urlInput) throw new Error("expected server_url input");
+    flush(() => fireEvent.input(urlInput, { target: { value: "npx -y @playwright/mcp@latest" } }));
     expect(view.container.querySelector("[data-local-mcp-guide]")).toBeTruthy();
+    // Remote Preview & Add is disabled while a local command is detected.
+    expect(button(view, "Preview & Add").disabled).toBe(true);
+    flush(() => fireEvent.submit(urlInput.closest("form") as HTMLFormElement));
+    expect(onPreviewPersonalUrl).not.toHaveBeenCalled();
+
     flush(() => fireEvent.click(button(view, "Pair a Local Computer")));
     expect(onOpenComputerPairing).toHaveBeenCalledTimes(1);
   });

@@ -1102,14 +1102,27 @@ export function createLibrary(deps: LibraryDeps) {
 
   // Probes one remote MCP URL for a personal connection without recording
   // anything. Available to any signed-in member subject to Deployment URL policy.
-  async function openPersonalUrlPreview(request: McpUrlPreviewRequest): Promise<boolean> {
+  async function openPersonalUrlPreview(
+    request: McpUrlPreviewRequest,
+    fallback?: {
+      description?: string | null;
+      homepage?: string | null;
+      version?: string | null;
+    },
+  ): Promise<boolean> {
     if (libraryBusy() || request.url.trim() === "") return false;
     const token = ++personalUrlPreviewToken;
     beginLibraryWork();
     setLibraryError(null);
     try {
-      const view = await commands.command("mcp_preview_url", request, INDEX_PACKAGE_TIMEOUT_MS);
+      const probed = await commands.command("mcp_preview_url", request, INDEX_PACKAGE_TIMEOUT_MS);
       if (!personalUrlPreviewCurrent(token)) return false;
+      const view: McpUrlPreviewView = {
+        ...probed,
+        description: probed.description ?? fallback?.description ?? null,
+        homepage: probed.homepage ?? fallback?.homepage ?? null,
+        version: probed.version ?? fallback?.version ?? null,
+      };
       setPersonalUrlPreview({ request, view });
       return true;
     } catch (reason) {

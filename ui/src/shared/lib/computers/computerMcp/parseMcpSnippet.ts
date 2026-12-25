@@ -56,8 +56,93 @@ const RUNNER_VALUE_FLAGS = new Set([
 
 function stripCodeFence(raw: string): string {
   const trimmed = raw.trim();
-  const match = trimmed.match(/^```[a-zA-Z0-9_-]*\r?\n([\s\S]*?)\r?\n```$/);
-  return match ? (match[1] ?? "").trim() : trimmed;
+  const multi = trimmed.match(/^```[a-zA-Z0-9_-]*\r?\n([\s\S]*?)\r?\n```$/);
+  if (multi) return (multi[1] ?? "").trim();
+  // Single-line inputs (such as `<input>`) strip newlines on paste, collapsing
+  // fenced blocks into ```json { ... } ``` or ```npx -y ...```. Restrict the
+  // optional inline language tag to known fence tags so bare ```npx ...```
+  // never eats the command word itself.
+  const inlineTagged = trimmed.match(
+    /^```(?:jsonc?|sh|bash|zsh|shell|cmd|powershell|ps1|txt|text)\s+([\s\S]*?)\s*```$/i,
+  );
+  if (inlineTagged) return (inlineTagged[1] ?? "").trim();
+  const inlineBare = trimmed.match(/^```\s*([\s\S]*?)\s*```$/);
+  return inlineBare ? (inlineBare[1] ?? "").trim() : trimmed;
+}
+
+/**
+ * Strips JSONC comments (`//`, `/* ... *\/`) and trailing commas outside
+ * double-quoted strings so Cursor / VS Code snippets parse reliably.
+ */
+function normalizeJsonc(input: string): string {
+  let noComments = "";
+  let inString = false;
+  let escaped = false;
+  for (let index = 0; index < input.length; index += 1) {
+    const ch = input[index] ?? "";
+    const next = input[index + 1] ?? "";
+    if (inString) {
+      noComments += ch;
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      noComments += ch;
+      continue;
+    }
+    if (ch === "/" && next === "/") {
+      index += 2;
+      while (index < input.length && input[index] !== "\n") index += 1;
+      if (index < input.length) noComments += "\n";
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      index += 2;
+      while (index + 1 < input.length && !(input[index] === "*" && input[index + 1] === "/")) {
+        index += 1;
+      }
+      index += 1;
+      continue;
+    }
+    noComments += ch;
+  }
+
+  // Remove trailing commas immediately before `}` or `]` outside strings.
+  let out = "";
+  inString = false;
+  escaped = false;
+  for (let index = 0; index < noComments.length; index += 1) {
+    const ch = noComments[index] ?? "";
+    if (inString) {
+      out += ch;
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+      continue;
+    }
+    if (ch === ",") {
+      let lookahead = index + 1;
+      while (lookahead < noComments.length && /\s/.test(noComments[lookahead] ?? "")) {
+        lookahead += 1;
+      }
+      const closer = noComments[lookahead];
+      if (closer === "}" || closer === "]") continue;
+    }
+    out += ch;
+  }
+  return out;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -320,6 +405,114 @@ function tokenizeCommandLine(input: string): string[] | null {
   return tokens;
 }
 
+function parseClaudeMcpAdd(tokens: string[]): ParsedMcpSnippet | null {
+  if (
+    tokens.length < 4 ||
+    commandBasename(tokens[0] ?? "").toLowerCase() !== "claude" ||
+    tokens[1] !== "mcp" ||
+    tokens[2] !== "add"
+  ) {
+    return null;
+  }
+  let transport: string | null = null;
+  const env: Record<string, string> = {};
+  const positionals: string[] = [];
+  let commandTokens: string[] | null = null;
+  for (let index = 3; index < tokens.length; index += 1) {
+    const token = tokens[index] ?? "";
+    if (token === "--") {
+      commandTokens = tokens.slice(index + 1);
+      break;
+    }
+    if (token === "-t" || token === "--transport") {
+      transport = (tokens[index + 1] ?? "").toLowerCase();
+      index += 1;
+      continue;
+    }
+    if (token.startsWith("--transport=")) {
+      transport = token.slice("--transport=".length).toLowerCase();
+      continue;
+    }
+    if (token === "-s" || token === "--scope" || token === "-H" || token === "--header") {
+      index += 1;
+      continue;
+    }
+    if (
+      token.startsWith("--scope=") ||
+      token.startsWith("--header=") ||
+      token.startsWith("--client-") ||
+      token === "--callback-port"
+    ) {
+      if (!token.includes("=")) index += 1;
+      continue;
+    }
+    if (token === "-e" || token === "--env") {
+      const pair = tokens[index + 1] ?? "";
+      const eq = pair.indexOf("=");
+      if (eq > 0) env[pair.slice(0, eq)] = pair.slice(eq + 1);
+      index += 1;
+      continue;
+    }
+    if (token.startsWith("--env=")) {
+      const pair = token.slice("--env=".length);
+      const eq = pair.indexOf("=");
+      if (eq > 0) env[pair.slice(0, eq)] = pair.slice(eq + 1);
+      continue;
+    }
+    if (token.startsWith("-")) continue;
+    positionals.push(token);
+    // In `claude mcp add <name> <command> [args...]` without `--`, every token
+    // from `<command>` onward belongs to the child command verbatim so flags
+    // like `-y`, `-m`, `--rm`, or child `-e` are never stripped.
+    if (
+      positionals.length === 2 &&
+      transport !== "http" &&
+      transport !== "sse" &&
+      !REMOTE_URL_RE.test(token)
+    ) {
+      commandTokens = tokens.slice(index);
+      break;
+    }
+  }
+  const rawName = positionals[0];
+  if (!rawName) return { kind: "invalid", reason: "command" };
+  const target = positionals[1];
+  if (
+    transport === "http" ||
+    transport === "sse" ||
+    (commandTokens === null && target !== undefined && REMOTE_URL_RE.test(target))
+  ) {
+    const remoteUrl = target && REMOTE_URL_RE.test(target) ? target : null;
+    if (remoteUrl !== null) {
+      return { kind: "remote_only", remoteUrls: [{ name: rawName, url: remoteUrl }] };
+    }
+    return { kind: "invalid", reason: "command" };
+  }
+  const rest = commandTokens ?? positionals.slice(1);
+  if (rest.length === 0) return { kind: "invalid", reason: "command" };
+  let start = 0;
+  if (rest[start] === "env") start += 1;
+  while (start < rest.length) {
+    const token = rest[start] ?? "";
+    if (!ENV_ASSIGNMENT_RE.test(token)) break;
+    const eq = token.indexOf("=");
+    env[token.slice(0, eq)] = token.slice(eq + 1);
+    start += 1;
+  }
+  const command = rest[start];
+  if (!command || REMOTE_URL_RE.test(command)) {
+    return { kind: "invalid", reason: "command" };
+  }
+  const args = rest.slice(start + 1);
+  const server: ComputerMcpServerConfig = {
+    name: sanitizeMcpServerName(rawName),
+    command,
+  };
+  if (args.length > 0) server.args = args;
+  if (Object.keys(env).length > 0) server.env = env;
+  return { kind: "servers", servers: [server], remoteUrls: [] };
+}
+
 function parseCommandLine(raw: string): ParsedMcpSnippet {
   // Collapse shell line continuations (`\` + newline) and trim optional `$ ` prompt.
   const normalized = raw
@@ -333,8 +526,12 @@ function parseCommandLine(raw: string): ParsedMcpSnippet {
   if (tokens === null || tokens.length === 0) {
     return { kind: "invalid", reason: "command" };
   }
+  const claudeParsed = parseClaudeMcpAdd(tokens);
+  if (claudeParsed !== null) return claudeParsed;
+
   const env: Record<string, string> = {};
   let start = 0;
+  if (tokens[start] === "env") start += 1;
   while (start < tokens.length) {
     const token = tokens[start] ?? "";
     const match = token.match(ENV_ASSIGNMENT_RE);
@@ -366,10 +563,13 @@ export function parseMcpSnippet(raw: string): ParsedMcpSnippet {
     return { kind: "remote_only", remoteUrls: [{ url: cleaned }] };
   }
 
-  // Try JSON when the snippet starts with `{` or looks like a single `"key": { ... }` entry.
-  const looksLikeJson = cleaned.startsWith("{") || /^"[^"]+"\s*:\s*\{/.test(cleaned);
+  // Strip leading JSONC comments before deciding whether the snippet is JSON.
+  const jsonCandidate = normalizeJsonc(cleaned).trim();
+  const looksLikeJson = jsonCandidate.startsWith("{") || /^"[^"]+"\s*:\s*\{/.test(jsonCandidate);
   if (looksLikeJson) {
-    const wrapped = cleaned.startsWith("{") ? cleaned : `{${cleaned.replace(/,\s*$/, "")}}`;
+    const wrapped = jsonCandidate.startsWith("{")
+      ? jsonCandidate
+      : `{${jsonCandidate.replace(/,\s*$/, "")}}`;
     try {
       const parsed: unknown = JSON.parse(wrapped);
       if (!isRecord(parsed)) return { kind: "invalid", reason: "shape" };
@@ -393,7 +593,8 @@ export function detectLocalMcpInput(
   const cleaned = stripCodeFence(raw);
   if (cleaned === "" || REMOTE_URL_RE.test(cleaned)) return null;
 
-  const looksLikeJson = cleaned.startsWith("{") || /^"[^"]+"\s*:\s*\{/.test(cleaned);
+  const jsonCandidate = normalizeJsonc(cleaned).trim();
+  const looksLikeJson = jsonCandidate.startsWith("{") || /^"[^"]+"\s*:\s*\{/.test(jsonCandidate);
   if (looksLikeJson) {
     const parsed = parseMcpSnippet(cleaned);
     return parsed.kind === "servers"
@@ -413,6 +614,9 @@ export function detectLocalMcpInput(
     first.command.startsWith("./") ||
     /^[A-Za-z]:[\\/]/.test(first.command);
   const hasArgs = (first.args?.length ?? 0) > 0;
+  // `claude mcp add <name> -- <cmd>` already proves local stdio intent.
+  const isClaudeStdio = /^\s*(?:\$\s+)?claude\s+mcp\s+add\b/i.test(cleaned);
+  if (isClaudeStdio) return { servers: parsed.servers, remoteUrls: [] };
   if (!LOCAL_RUNNERS.has(base) && !(hasPath && hasArgs)) return null;
   if (LOCAL_RUNNERS.has(base) && !hasArgs) return null;
   return { servers: parsed.servers, remoteUrls: [] };

@@ -533,6 +533,7 @@ export function createAppReads(inputs: AppReadsInputs) {
     setHostIdentity,
     hostIdentityReading,
     readComputers,
+    syncDesktopCapability,
     readHostedSpace,
     handleSpaceRenamed,
     refreshHostedInvitationCount,

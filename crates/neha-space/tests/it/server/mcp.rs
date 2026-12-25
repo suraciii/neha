@@ -1216,7 +1216,7 @@ async fn spawn_mcp_device_with_tools(
                         ))
                         .await;
                 }
-                HostFrame::McpList { id, server } => {
+                HostFrame::McpList { id, server, .. } => {
                     counts.lists.fetch_add(1, Ordering::SeqCst);
                     // Exceed the short automatic discovery budget so the
                     // server stays pending; the shared cold-start task later

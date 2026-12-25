@@ -677,6 +677,10 @@ pub enum HostFrame {
         id: u64,
         /// The configured server whose tools to list.
         server: String,
+        /// Whether to bypass the daemon's cached tool list and probe the server
+        /// live. Omitted when false so older daemons see the historical frame.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        refresh: bool,
     },
     /// Calls one tool of a Computer-local MCP server.
     ///
@@ -3504,6 +3508,7 @@ mod working_dir_fallback_tests {
         let list = HostFrame::McpList {
             id: 41,
             server: "chrome-devtools".to_owned(),
+            refresh: false,
         };
         let json = serde_json::to_value(&list).unwrap();
         assert_eq!(
@@ -3511,6 +3516,21 @@ mod working_dir_fallback_tests {
             json!({ "type": "mcp_list", "id": 41, "server": "chrome-devtools" })
         );
         assert_eq!(serde_json::from_value::<HostFrame>(json).unwrap(), list);
+
+        let live_list = HostFrame::McpList {
+            id: 42,
+            server: "chrome-devtools".to_owned(),
+            refresh: true,
+        };
+        let live_json = serde_json::to_value(&live_list).unwrap();
+        assert_eq!(
+            live_json,
+            json!({ "type": "mcp_list", "id": 42, "server": "chrome-devtools", "refresh": true })
+        );
+        assert_eq!(
+            serde_json::from_value::<HostFrame>(live_json).unwrap(),
+            live_list
+        );
 
         let call = HostFrame::McpCall {
             id: 42,

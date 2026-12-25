@@ -1196,6 +1196,8 @@ describe("Computer MCP configuration", () => {
         server: "alpha",
       },
       315_000,
+      undefined,
+      { idempotent: false },
     );
     expect(onComputerUpdated).toHaveBeenCalledWith(
       expect.objectContaining({

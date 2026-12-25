@@ -6853,6 +6853,7 @@ async fn allow_custom_mcp_urls_gates_manual_urls_and_checks_directory_provenance
             neha::plugin::McpUrlPreviewRequest {
                 url: mock.url.clone(),
                 name: None,
+                headers: std::collections::BTreeMap::new(),
                 from_public_directory: true,
                 directory_query: None,
             },
@@ -8568,6 +8569,7 @@ async fn a_member_previews_public_and_auth_required_mcp_urls_under_deployment_po
         neha::plugin::McpUrlPreviewRequest {
             url: public.url.clone(),
             name: None,
+            headers: std::collections::BTreeMap::new(),
             from_public_directory: false,
             directory_query: None,
         },
@@ -8598,6 +8600,7 @@ async fn a_member_previews_public_and_auth_required_mcp_urls_under_deployment_po
         neha::plugin::McpUrlPreviewRequest {
             url: public.url.clone(),
             name: Some("my-custom-docs".to_owned()),
+            headers: std::collections::BTreeMap::new(),
             from_public_directory: false,
             directory_query: None,
         },
@@ -8615,6 +8618,7 @@ async fn a_member_previews_public_and_auth_required_mcp_urls_under_deployment_po
             neha::plugin::McpUrlPreviewRequest {
                 url: public.url.clone(),
                 name: Some("bad name!".to_owned()),
+                headers: std::collections::BTreeMap::new(),
                 from_public_directory: false,
                 directory_query: None,
             },
@@ -8630,6 +8634,7 @@ async fn a_member_previews_public_and_auth_required_mcp_urls_under_deployment_po
         neha::plugin::McpUrlPreviewRequest {
             url: protected.url.clone(),
             name: None,
+            headers: std::collections::BTreeMap::new(),
             from_public_directory: false,
             directory_query: None,
         },
@@ -8659,6 +8664,7 @@ async fn a_member_previews_public_and_auth_required_mcp_urls_under_deployment_po
             neha::plugin::McpUrlPreviewRequest {
                 url: public.url.clone(),
                 name: None,
+                headers: std::collections::BTreeMap::new(),
                 from_public_directory: false,
                 directory_query: None,
             },
@@ -8686,6 +8692,7 @@ async fn a_member_previews_public_and_auth_required_mcp_urls_under_deployment_po
             neha::plugin::McpUrlPreviewRequest {
                 url: "https://spoofed.example/mcp".to_owned(),
                 name: None,
+                headers: std::collections::BTreeMap::new(),
                 from_public_directory: true,
                 directory_query: Some("draw".to_owned()),
             },
@@ -8699,6 +8706,7 @@ async fn a_member_previews_public_and_auth_required_mcp_urls_under_deployment_po
         neha::plugin::McpUrlPreviewRequest {
             url: offered_url.to_owned(),
             name: None,
+            headers: std::collections::BTreeMap::new(),
             from_public_directory: true,
             directory_query: Some("draw".to_owned()),
         },
@@ -8708,6 +8716,43 @@ async fn a_member_previews_public_and_auth_required_mcp_urls_under_deployment_po
     let verified: neha::plugin::McpUrlPreviewView =
         serde_json::from_value(verified.result).unwrap();
     assert_eq!(verified.url, offered_url);
+
+    // Public directory entries with fixed safe headers also verify cleanly when
+    // the Member forwards those headers.
+    let header_url = "https://mcp.headered.example/mcp";
+    let header_directory = mock_registry_directory(
+        header_url,
+        json!([{ "name": "X-Api-Version", "value": "2026-01", "isSecret": false }]),
+        Some("headered"),
+    )
+    .await;
+    let mut header_space = TestSpace::open().await;
+    header_space.set_plugins_config(PluginsConfig {
+        allow_custom_mcp_urls: false,
+        public_directory_kind: Some(crate::config::PublicDirectoryKind::McpRegistry),
+        public_directory_url: Some(header_directory.base.clone()),
+        ..PluginsConfig::default()
+    });
+    let header_ctx = header_space.context();
+    let header_ok = super::super::mcp_preview_url(
+        &header_ctx,
+        &member,
+        neha::plugin::McpUrlPreviewRequest {
+            url: header_url.to_owned(),
+            name: None,
+            headers: std::collections::BTreeMap::from([(
+                "X-Api-Version".to_owned(),
+                "2026-01".to_owned(),
+            )]),
+            from_public_directory: true,
+            directory_query: Some("headered".to_owned()),
+        },
+    )
+    .await
+    .unwrap();
+    let header_view: neha::plugin::McpUrlPreviewView =
+        serde_json::from_value(header_ok.result).unwrap();
+    assert_eq!(header_view.url, header_url);
 
     // Invalid URLs (query strings, userinfo, non-HTTPS non-loopback) are rejected.
     for invalid in [
@@ -8722,6 +8767,7 @@ async fn a_member_previews_public_and_auth_required_mcp_urls_under_deployment_po
                 neha::plugin::McpUrlPreviewRequest {
                     url: invalid.to_owned(),
                     name: None,
+                    headers: std::collections::BTreeMap::new(),
                     from_public_directory: false,
                     directory_query: None,
                 },
@@ -8744,6 +8790,7 @@ async fn a_member_previews_public_and_auth_required_mcp_urls_under_deployment_po
             neha::plugin::McpUrlPreviewRequest {
                 url: "https://10.0.0.1/mcp".to_owned(),
                 name: None,
+                headers: std::collections::BTreeMap::new(),
                 from_public_directory: false,
                 directory_query: None,
             },

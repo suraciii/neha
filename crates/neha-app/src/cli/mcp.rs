@@ -264,6 +264,7 @@ pub(super) async fn run(command: McpCommand) -> Result<()> {
                 CommandCall::McpPreviewUrl(McpUrlPreviewRequest {
                     url,
                     name,
+                    headers: std::collections::BTreeMap::new(),
                     from_public_directory: false,
                     directory_query: None,
                 }),

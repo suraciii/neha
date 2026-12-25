@@ -18,6 +18,7 @@ use neha::surface::CommandCall;
 use neha_computer::local::mcp::{self, McpHost, ServerConfig};
 use neha_space_api::responses::ComputerMcpTestResult;
 
+use crate::cli::output::escape_text;
 use crate::cli::resolve::resolve_computer;
 use crate::client::{self, Credential};
 
@@ -282,11 +283,13 @@ fn add(directory: &Path, name: &str, server: ServerConfig) -> Result<()> {
 }
 
 async fn test(directory: &Path, name: &str, json: bool) -> Result<()> {
+    let name = name.trim();
     let config = mcp::load_config(directory).map_err(anyhow::Error::msg)?;
     let path = mcp::config_path(directory);
     if !config.servers.contains_key(name) {
         let message = format!(
-            "no Computer MCP server named {name:?} is configured in {}",
+            "no Computer MCP server named {:?} is configured in {}",
+            name,
             path.display()
         );
         if json {
@@ -298,9 +301,16 @@ async fn test(directory: &Path, name: &str, json: bool) -> Result<()> {
                 error: Some(message),
             };
             println!("{}", serde_json::to_string_pretty(&result)?);
-            bail!("Computer MCP server {name:?} failed its connection test");
+            bail!(
+                "Computer MCP server \"{}\" failed its connection test",
+                escape_text(name)
+            );
         }
-        bail!("{message}");
+        bail!(
+            "no Computer MCP server named \"{}\" is configured in {}",
+            escape_text(name),
+            path.display()
+        );
     }
     let host = McpHost::from_config(directory, config);
     let tools = match host.list_tools(name).await {
@@ -316,9 +326,12 @@ async fn test(directory: &Path, name: &str, json: bool) -> Result<()> {
                     error: Some(error),
                 };
                 println!("{}", serde_json::to_string_pretty(&result)?);
-                bail!("Computer MCP server {name:?} failed its connection test");
+                bail!(
+                    "Computer MCP server \"{}\" failed its connection test",
+                    escape_text(name)
+                );
             }
-            bail!("{error}\nConfiguration: {}", path.display());
+            bail!("{}\nConfiguration: {}", escape_text(&error), path.display());
         }
     };
     host.shutdown().await;
@@ -341,12 +354,13 @@ async fn test(directory: &Path, name: &str, json: bool) -> Result<()> {
     }
     let plural = if tools.len() == 1 { "" } else { "s" };
     println!(
-        "{name}: connected ({} tool{plural}) using {}.",
+        "{}: connected ({} tool{plural}) using {}.",
+        escape_text(name),
         tools.len(),
         path.display()
     );
     for tool in tools {
-        println!("  - {}", tool.name);
+        println!("  - {}", escape_text(&tool.name));
     }
     Ok(())
 }
@@ -363,8 +377,8 @@ async fn test_remote(computer_ref: String, server: String, json: bool) -> Result
         println!("{}", serde_json::to_string_pretty(&result)?);
         if !result.connected {
             bail!(
-                "Computer MCP server {:?} failed its connection test",
-                result.server
+                "Computer MCP server \"{}\" failed its connection test",
+                escape_text(&result.server)
             );
         }
         return Ok(());
@@ -377,7 +391,7 @@ async fn test_remote(computer_ref: String, server: String, json: bool) -> Result
             .error
             .as_deref()
             .unwrap_or("the Computer MCP server failed to start or list its tools");
-        bail!("{reason}");
+        bail!("{}", escape_text(reason));
     }
     Ok(())
 }
@@ -389,10 +403,15 @@ fn remote_test_lines(result: &ComputerMcpTestResult) -> Vec<String> {
     let plural = if result.tool_count == 1 { "" } else { "s" };
     let mut lines = vec![format!(
         "{}: connected ({} tool{plural}).",
-        result.server, result.tool_count
+        escape_text(&result.server),
+        result.tool_count
     )];
     for tool in &result.tools {
-        lines.push(format!("  - {}", tool.name));
+        lines.push(format!("  - {}", escape_text(&tool.name)));
+    }
+    let total = usize::try_from(result.tool_count).unwrap_or(result.tools.len());
+    if total > result.tools.len() {
+        lines.push(format!("  ... and {} more", total - result.tools.len()));
     }
     lines
 }
