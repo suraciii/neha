@@ -928,12 +928,6 @@ test("wires the injected logger into the production updater", () => {
 });
 
 test("an unsupported build constructs the production updater without loading Electron", () => {
-  const Module = require("node:module");
-  const originalLoad = Module._load;
-  Module._load = function (request, ...args) {
-    if (request === "electron") throw new Error("electron must not be loaded");
-    return originalLoad.call(this, request, ...args);
-  };
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "neha-updater-no-electron-"));
   try {
     const app = {
@@ -943,6 +937,9 @@ test("an unsupported build constructs the production updater without loading Ele
     };
     const updater = createDesktopUpdater({
       app,
+      loadElectron: () => {
+        throw new Error("electron must not be loaded");
+      },
       support: { supported: false, reason: "development" },
       fs,
       path,
@@ -955,7 +952,6 @@ test("an unsupported build constructs the production updater without loading Ele
     assert.equal(updater.getState().status, STATUS.IDLE);
     updater.dispose();
   } finally {
-    Module._load = originalLoad;
     fs.rmSync(home, { recursive: true, force: true });
   }
 });

@@ -290,6 +290,7 @@ function createLifecycle({ ctx, electron, electronModule, lib }) {
           ctx.desktopUpdater = updater.createDesktopUpdater({
             app,
             electron: electronModule,
+            env: process.env,
             identity: ctx.appIdentity,
             userDataDir: ctx.userDataDir,
             spaceHome: ctx.spaceHome,

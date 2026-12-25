@@ -5,10 +5,8 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const vm = require("node:vm");
 const { test } = require("node:test");
 
-const { CHANNELS } = require("../src/ipc-channels");
 const {
   fitSafeFileName,
   isOpenableFileName,
@@ -19,7 +17,8 @@ const {
   mountRootFor,
   safeFileName,
 } = require("../src/ipc");
-const { loadMain } = require("./support/main-harness");
+const { CHANNELS } = require("../src/ipc-channels");
+const { createTestShell } = require("./support/shell-harness");
 
 const LOCAL_ORIGIN = "http://neha-0123456789abcdef.localhost:7337";
 const LOCAL_KEY = "http://neha-0123456789abcdef.localhost";
@@ -31,11 +30,6 @@ const FILE_ID = "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b";
 const OTHER_FILE_ID = "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5c";
 const EXECUTABLE_FILE_ID = "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5d";
 const TRAVERSAL_FILE_ID = "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5e";
-
-/** A VM-realm object as a plain host-realm value for deepEqual. */
-function plain(value) {
-  return JSON.parse(JSON.stringify(value));
-}
 
 let nextProcessId = 70;
 
@@ -53,9 +47,7 @@ function spaceSender(main, key, origin = key, session) {
     mainFrame: frame,
   };
   if (session !== undefined) webContents.session = session;
-  const entry = { key, view: { webContents }, origin, online: true, waiting: 0 };
-  main.context.__entry = entry;
-  vm.runInContext("spaces.set(__entry.key, __entry);", main.context);
+  main.ctx.spaces.set(key, { key, view: { webContents }, origin, online: true, waiting: 0 });
   return webContents;
 }
 
@@ -64,14 +56,14 @@ function eventOf(webContents, frame = webContents.mainFrame) {
 }
 
 function activate(main, key) {
-  main.context.activeKey = key;
-  main.context.rootActive = false;
+  main.ctx.activeKey = key;
+  main.ctx.rootActive = false;
 }
 
 function localSpace(main, session) {
   const sender = spaceSender(main, "local", LOCAL_ORIGIN, session);
-  main.context.localOrigin = LOCAL_ORIGIN;
-  vm.runInContext(`model.local = { localComputer: true };`, main.context);
+  main.ctx.localOrigin = LOCAL_ORIGIN;
+  main.ctx.model.local = { localComputer: true };
   return sender;
 }
 
@@ -126,8 +118,8 @@ function isolateTemp(t) {
 
 function loadBridge(t) {
   isolateTemp(t);
-  const main = loadMain(t);
-  main.context.registerIpc();
+  const main = createTestShell(t);
+  main.ctx.registerIpc();
   return main;
 }
 
@@ -583,13 +575,13 @@ test("opening the working directory reads the saved Workspace and refuses every 
   // path once one exists (an old Desktop install keeps `userData/workspace`).
   const local = localSpace(main);
   activate(main, "local");
-  assert.deepEqual(plain(await open(eventOf(local))), { ok: true });
+  assert.deepEqual(await open(eventOf(local)), { ok: true });
   assert.equal(main.openPaths.at(-1), fs.realpathSync(path.join(base, "local")));
   assert.equal(fs.statSync(path.join(base, "local")).isDirectory(), true);
 
   const oldWorkspace = path.join(main.home, "workspace");
   desktopPairing(main, LOCAL_KEY, oldWorkspace);
-  assert.deepEqual(plain(await open(eventOf(local))), { ok: true });
+  assert.deepEqual(await open(eventOf(local)), { ok: true });
   assert.equal(main.openPaths.at(-1), fs.realpathSync(oldWorkspace));
   assert.equal(fs.statSync(oldWorkspace).isDirectory(), true);
 
@@ -601,16 +593,16 @@ test("opening the working directory reads the saved Workspace and refuses every 
   desktopPairing(main, ACME, acmeWorkspace);
   const acme = spaceSender(main, ACME, ACME);
   activate(main, ACME);
-  assert.deepEqual(plain(await open(eventOf(acme))), { ok: true });
+  assert.deepEqual(await open(eventOf(acme)), { ok: true });
   assert.equal(main.openPaths.at(-1), fs.realpathSync(acmeWorkspace));
 
   // A Space paired through the CLI's own table opens the path saved there.
   const cliFile = path.join(main.home, "cli-config", "neha", "computer.json");
   pair(cliFile, CLI_SPACE, path.join(main.home, "cli-workspace"));
-  main.context.cliComputerConfigFile = () => cliFile;
+  main.ctx.cliComputerConfigFile = () => cliFile;
   const cli = spaceSender(main, CLI_SPACE, CLI_SPACE);
   activate(main, CLI_SPACE);
-  assert.deepEqual(plain(await open(eventOf(cli))), { ok: true });
+  assert.deepEqual(await open(eventOf(cli)), { ok: true });
   assert.equal(main.openPaths.at(-1), fs.realpathSync(path.join(main.home, "cli-workspace")));
 
   // A background Space, a subframe, a destroyed frame, a navigated frame, a
@@ -638,11 +630,11 @@ test("opening the working directory reads the saved Workspace and refuses every 
   assert.equal((await open({ sender: acme })).ok, false);
 
   let visible = false;
-  main.context.mainWindow = { isDestroyed: () => false, isVisible: () => visible };
+  main.ctx.mainWindow = { isDestroyed: () => false, isVisible: () => visible };
   assert.equal((await open(eventOf(acme))).ok, false);
   assert.equal(main.openPaths.length, openedBefore, "denied requests open nothing");
   visible = true;
-  assert.deepEqual(plain(await open(eventOf(acme))), { ok: true });
+  assert.deepEqual(await open(eventOf(acme)), { ok: true });
   assert.equal(main.openPaths.at(-1), fs.realpathSync(acmeWorkspace));
 });
 
@@ -653,7 +645,7 @@ test("a bot folder stays one safe segment inside the working directory", async (
   activate(main, "local");
   const workspace = path.join(main.home, "workspaces", "local");
 
-  assert.deepEqual(plain(await open(eventOf(local), "Neha")), { ok: true });
+  assert.deepEqual(await open(eventOf(local), "Neha"), { ok: true });
   assert.equal(main.openPaths.at(-1), fs.realpathSync(path.join(workspace, "Neha")));
   assert.equal(fs.statSync(path.join(workspace, "Neha")).isDirectory(), true);
 
@@ -693,7 +685,7 @@ test("a bot folder stays one safe segment inside the working directory", async (
     assert.equal(main.openPaths.length, openedBefore);
     fs.mkdirSync(path.join(workspace, "inside"));
     fs.symlinkSync(path.join(workspace, "inside"), path.join(workspace, "link"));
-    assert.deepEqual(plain(await open(eventOf(local), "link")), { ok: true });
+    assert.deepEqual(await open(eventOf(local), "link"), { ok: true });
     assert.equal(
       main.openPaths.at(-1),
       fs.realpathSync(path.join(workspace, "inside")),
@@ -740,7 +732,7 @@ test("a dropped path is returned only for a directory the active Space may see",
   // A hidden window, a subframe, a background Space, and a non-Space page
   // resolve null as well.
   let visible = false;
-  main.context.mainWindow = { isDestroyed: () => false, isVisible: () => visible };
+  main.ctx.mainWindow = { isDestroyed: () => false, isVisible: () => visible };
   assert.equal(await verify(eventOf(acme), folder), null);
   visible = true;
   assert.equal(await verify(eventOf(acme), folder), folder);
@@ -787,7 +779,7 @@ test("opening a Space File uses only the active Space's own origin and session",
 
   // A normal document downloads to the private temp folder and opens.
   const normal = await open(eventOf(acme), FILE_ID, "Report.pdf");
-  assert.deepEqual(plain(normal), { ok: true });
+  assert.deepEqual(normal, { ok: true });
   assert.equal(downloads.length, 1);
   assert.equal(downloads[0].url, `${ACME}/api/files/${FILE_ID}`);
   assert.equal(downloads[0].options.redirect, "error");
@@ -802,7 +794,7 @@ test("opening a Space File uses only the active Space's own origin and session",
     assert.equal(fs.statSync(path.dirname(localPath)).mode & 0o777, 0o700);
   }
   // Opening the same File again works; its earlier copy never blocks it.
-  assert.deepEqual(plain(await open(eventOf(acme), FILE_ID, "Report.pdf")), { ok: true });
+  assert.deepEqual(await open(eventOf(acme), FILE_ID, "Report.pdf"), { ok: true });
   const reopenedPath = main.openPaths.at(-1);
   assert.equal(fs.readFileSync(reopenedPath, "utf8"), "file bytes");
   assert.notEqual(reopenedPath, localPath, "each open uses its own attempt directory");
@@ -814,7 +806,7 @@ test("opening a Space File uses only the active Space's own origin and session",
 
   // The dropped name cannot climb out of the File's own temp folder.
   const traversal = await open(eventOf(acme), TRAVERSAL_FILE_ID, "../../evil.txt");
-  assert.deepEqual(plain(traversal), { ok: true });
+  assert.deepEqual(traversal, { ok: true });
   const traversalPath = main.openPaths.at(-1);
   assert.equal(path.basename(traversalPath), ".._.._evil.txt");
   assert.ok(traversalPath.startsWith(path.join(openedRoot(main), TRAVERSAL_FILE_ID) + path.sep));
@@ -822,7 +814,7 @@ test("opening a Space File uses only the active Space's own origin and session",
 
   // An executable is never handed to the system: it is revealed instead.
   const executable = await open(eventOf(acme), EXECUTABLE_FILE_ID, "installer.sh");
-  assert.deepEqual(plain(executable), { ok: true, revealed: true });
+  assert.deepEqual(executable, { ok: true, revealed: true });
   const executablePath = main.revealed.at(-1);
   assert.equal(path.basename(executablePath), "installer.sh");
   assert.ok(executablePath.startsWith(path.join(openedRoot(main), EXECUTABLE_FILE_ID) + path.sep));
@@ -832,14 +824,14 @@ test("opening a Space File uses only the active Space's own origin and session",
   // An extension-only name and a name with a trailing space keep their `.exe`
   // suffix once cleaned, so both are revealed instead of opened.
   const dotExecutable = await open(eventOf(acme), EXECUTABLE_FILE_ID, ".exe");
-  assert.deepEqual(plain(dotExecutable), { ok: true, revealed: true });
+  assert.deepEqual(dotExecutable, { ok: true, revealed: true });
   const dotExecutablePath = main.revealed.at(-1);
   assert.equal(path.basename(dotExecutablePath), ".exe");
   assert.equal(main.revealed.at(-1), dotExecutablePath);
   assert.equal(main.openPaths.includes(dotExecutablePath), false);
 
   const paddedExecutable = await open(eventOf(acme), EXECUTABLE_FILE_ID, "report.exe ");
-  assert.deepEqual(plain(paddedExecutable), { ok: true, revealed: true });
+  assert.deepEqual(paddedExecutable, { ok: true, revealed: true });
   const paddedPath = main.revealed.at(-1);
   assert.equal(path.basename(paddedPath), "report.exe");
   assert.equal(main.revealed.at(-1), paddedPath);
@@ -889,7 +881,7 @@ test("opening a Space File uses only the active Space's own origin and session",
   assert.equal(downloads.length, fetchCount, "denied requests never download");
 
   // A page hidden to the tray or Dock must not start a download.
-  main.context.mainWindow = { isDestroyed: () => false, isVisible: () => false };
+  main.ctx.mainWindow = { isDestroyed: () => false, isVisible: () => false };
   const hiddenCount = downloads.length;
   assert.equal((await open(eventOf(acme), FILE_ID, "Report.pdf")).ok, false);
   assert.equal(downloads.length, hiddenCount);
@@ -978,7 +970,7 @@ test("only whitelisted document and media names are opened", async (t) => {
   for (const name of ["Report.pdf", "photo.PNG", "sheet.docx", "notes.txt", "readme.md"]) {
     const opened = main.openPaths.length;
     const revealed = main.revealed.length;
-    assert.deepEqual(plain(await open(eventOf(acme), FILE_ID, name)), { ok: true }, name);
+    assert.deepEqual(await open(eventOf(acme), FILE_ID, name), { ok: true }, name);
     assert.equal(main.openPaths.length, opened + 1, name);
     assert.equal(main.revealed.length, revealed, name);
   }
@@ -997,11 +989,7 @@ test("only whitelisted document and media names are opened", async (t) => {
   ]) {
     const opened = main.openPaths.length;
     const revealed = main.revealed.length;
-    assert.deepEqual(
-      plain(await open(eventOf(acme), FILE_ID, name)),
-      { ok: true, revealed: true },
-      name,
-    );
+    assert.deepEqual(await open(eventOf(acme), FILE_ID, name), { ok: true, revealed: true }, name);
     assert.equal(main.openPaths.length, opened, name);
     assert.equal(main.revealed.length, revealed + 1, name);
   }
@@ -1033,11 +1021,11 @@ test("one Space File opens at a time and the lock is released", async (t) => {
   assert.match(second.error, /already opening/i);
   assert.equal(main.openPaths.length, 0, "the concurrent open writes nothing");
   release();
-  assert.deepEqual(plain(await first), { ok: true });
+  assert.deepEqual(await first, { ok: true });
 
   // The single-flight lock is released after the first open finishes.
   session.fetch = async () => download("file bytes");
-  assert.deepEqual(plain(await open(eventOf(acme), OTHER_FILE_ID, "Report.pdf")), { ok: true });
+  assert.deepEqual(await open(eventOf(acme), OTHER_FILE_ID, "Report.pdf"), { ok: true });
 });
 
 test("opened Files live in the profile and are cleared on quit", async (t) => {
@@ -1045,10 +1033,10 @@ test("opened Files live in the profile and are cleared on quit", async (t) => {
   const root = openedRoot(main);
   fs.mkdirSync(path.join(root, FILE_ID), { recursive: true });
   fs.writeFileSync(path.join(root, FILE_ID, "old.pdf"), "old");
-  await vm.runInContext("cleanup()", main.context);
+  await main.ctx.cleanup();
   assert.equal(fs.existsSync(root), false);
   fs.mkdirSync(path.join(root, FILE_ID), { recursive: true });
-  vm.runInContext("clearOpenedFiles()", main.context);
+  main.ctx.clearOpenedFiles();
   assert.equal(fs.existsSync(root), false);
 });
 
@@ -1064,7 +1052,7 @@ test("Save As cancels, writes atomically, and refuses a stale or second request"
 
   // Cancel answers canceled and downloads nothing.
   main.setSaveDialogResult({ canceled: true });
-  assert.deepEqual(plain(await save(eventOf(acme), FILE_ID, "Report.pdf")), {
+  assert.deepEqual(await save(eventOf(acme), FILE_ID, "Report.pdf"), {
     ok: true,
     canceled: true,
   });
@@ -1073,7 +1061,7 @@ test("Save As cancels, writes atomically, and refuses a stale or second request"
   assert.equal(fs.existsSync(target), false);
 
   // A path-like display name is reduced to one safe default name.
-  assert.deepEqual(plain(await save(eventOf(acme), FILE_ID, "../../bad.exe")), {
+  assert.deepEqual(await save(eventOf(acme), FILE_ID, "../../bad.exe"), {
     ok: true,
     canceled: true,
   });
@@ -1081,7 +1069,7 @@ test("Save As cancels, writes atomically, and refuses a stale or second request"
 
   // Success writes the whole file where the User chose and leaves no temp file.
   main.setSaveDialogResult({ canceled: false, filePath: target });
-  assert.deepEqual(plain(await save(eventOf(acme), FILE_ID, "Report.pdf")), { ok: true });
+  assert.deepEqual(await save(eventOf(acme), FILE_ID, "Report.pdf"), { ok: true });
   assert.equal(fs.readFileSync(target, "utf8"), "saved bytes");
   assert.deepEqual(fs.readdirSync(savedDir), ["Report.pdf"]);
 
@@ -1133,7 +1121,7 @@ test("Save As cancels, writes atomically, and refuses a stale or second request"
   assert.equal((await save(eventOf(acme), FILE_ID, "two.pdf")).ok, false);
   assert.equal(main.saveDialogs.length, dialogsBefore, "the concurrent request opens no dialog");
   release();
-  assert.deepEqual(plain(await first), { ok: true });
+  assert.deepEqual(await first, { ok: true });
   assert.equal(fs.readFileSync(path.join(savedDir, "one.pdf"), "utf8"), "bytes");
 
   // A dialog that throws releases the lock for the next save.
@@ -1142,7 +1130,7 @@ test("Save As cancels, writes atomically, and refuses a stale or second request"
   });
   assert.equal((await save(eventOf(acme), FILE_ID, "three.pdf")).ok, false);
   main.setSaveDialogResult({ canceled: true });
-  assert.deepEqual(plain(await save(eventOf(acme), FILE_ID, "three.pdf")), {
+  assert.deepEqual(await save(eventOf(acme), FILE_ID, "three.pdf"), {
     ok: true,
     canceled: true,
   });
@@ -1174,7 +1162,7 @@ test("Save As refuses pages and ids the open bridge refuses", async (t) => {
   assert.equal(main.saveDialogs.length, 0, "refused requests never open the dialog");
 
   // A page hidden to the tray or Dock never opens a save dialog.
-  main.context.mainWindow = { isDestroyed: () => false, isVisible: () => false };
+  main.ctx.mainWindow = { isDestroyed: () => false, isVisible: () => false };
   assert.equal((await save(eventOf(acme), FILE_ID, "Report.pdf")).ok, false);
   assert.equal(main.saveDialogs.length, 0, "a hidden window opens no dialog");
 });
@@ -1234,7 +1222,7 @@ test("Space export saves the verified archive where the User chooses", async (t)
 
   // Cancelling the dialog downloads nothing and writes nothing.
   main.setSaveDialogResult({ canceled: true });
-  assert.deepEqual(plain(await save(eventOf(acme), "")), { ok: true, canceled: true });
+  assert.deepEqual(await save(eventOf(acme), ""), { ok: true, canceled: true });
   assert.equal(main.saveDialogs.at(-1).options.defaultPath, "neha-space-export.tar.gz");
   assert.deepEqual(main.saveDialogs.at(-1).options.filters, [
     { name: "Neha Space export", extensions: ["tar.gz"] },
@@ -1249,7 +1237,7 @@ test("Space export saves the verified archive where the User chooses", async (t)
   // Success streams from this Space's own export route with this page's
   // session, writes the whole archive, and reports the chosen path.
   main.setSaveDialogResult({ canceled: false, filePath: target });
-  assert.deepEqual(plain(await save(eventOf(acme), "neha-space-export.tar.gz")), {
+  assert.deepEqual(await save(eventOf(acme), "neha-space-export.tar.gz"), {
     ok: true,
     path: target,
   });
@@ -1310,7 +1298,7 @@ test("Space export allows one save at a time and drops a stale page", async (t) 
   assert.match(second.error, /already in progress/i);
   assert.equal(main.saveDialogs.length, dialogsBefore, "the concurrent request opens no dialog");
   release();
-  assert.deepEqual(plain(await first), {
+  assert.deepEqual(await first, {
     ok: true,
     path: path.join(savedDir, "one.tar.gz"),
   });
@@ -1324,12 +1312,12 @@ test("Space export allows one save at a time and drops a stale page", async (t) 
   // A page hidden to the tray or Dock never opens a dialog.
   activate(main, ACME);
   main.setSaveDialogResult({ canceled: true });
-  main.context.mainWindow = { isDestroyed: () => false, isVisible: () => false };
+  main.ctx.mainWindow = { isDestroyed: () => false, isVisible: () => false };
   assert.equal((await save(eventOf(acme), "")).ok, false);
   assert.equal(main.saveDialogs.length, dialogsBefore + 1, "the hidden window opened no dialog");
 
   // Switching Space while the dialog is open downloads nothing.
-  main.context.mainWindow = { isDestroyed: () => false, isVisible: () => true };
+  main.ctx.mainWindow = { isDestroyed: () => false, isVisible: () => true };
   const staleDir = path.join(main.home, "stale");
   fs.mkdirSync(staleDir, { recursive: true });
   main.setSaveDialogResult(async () => {
@@ -1428,7 +1416,7 @@ test("saveChatExportAs writes a Space conversation export where the User chooses
   const chatId = "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b";
 
   const ok = await save(eventOf(acme), chatId, "Neha");
-  assert.deepEqual(plain(ok), { ok: true, path: target });
+  assert.deepEqual(ok, { ok: true, path: target });
   assert.equal(fs.readFileSync(target, "utf8"), "# Neha\n\n## User\n\nHello\n");
   assert.deepEqual(seen, [`${ACME}/api/chats/${chatId}/export`]);
 

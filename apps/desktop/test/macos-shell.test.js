@@ -4,16 +4,15 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { test } = require("node:test");
-const vm = require("node:vm");
 
-const { exposeMain } = require("./support/main-harness");
-
-const { buildMenuTemplate } = require("../src/menu");
 const {
   hidesOnClose,
   keepsRunningOnClose,
   quitsWhenAllWindowsClosed,
 } = require("../src/lifecycle");
+const { createDesktopShell } = require("../src/main");
+const { buildMenuTemplate } = require("../src/menu");
+const selection = require("../src/selection");
 
 const noop = () => {};
 const FORBIDDEN_EN = /stop|start|reconnect|connect this computer/i;
@@ -694,10 +693,19 @@ test("the Electron shell hides, restores, recreates, and cleans up its tray", as
     protocol: { registerSchemesAsPrivileged() {} },
   };
   const src = path.join(__dirname, "../src");
-  const context = vm.createContext({
-    __nehaTestBridge: {},
-    __dirname: src,
-    console: { error() {} },
+  const shell = createDesktopShell({
+    electron,
+    electronModule: electron,
+    lib: {
+      console: { error() {} },
+      logs: {
+        configure: () => ({ info() {}, scope: () => ({ error() {} }) }),
+        redactText: String,
+        redactUrl: String,
+        logFile: () => path.join(userData, "neha-desktop.log"),
+        tail: () => "",
+      },
+    },
     process: {
       env: {
         NEHA_DESKTOP_FLAVOR: "stable",
@@ -705,29 +713,16 @@ test("the Electron shell hides, restores, recreates, and cleans up its tray", as
         NEHA_BIN: path.join(__dirname, "support", "fake-neha.js"),
       },
       platform: "darwin",
+      pid: process.pid,
+      argv: [],
       stdout: { write() {} },
       stderr: { write() {} },
     },
-    URL,
-    Response,
-    AbortSignal,
-    TextDecoder,
-    setTimeout,
-    clearTimeout,
-    require(name) {
-      if (name === "electron") return electron;
-      if (name === "./logs") {
-        return {
-          configure: () => ({ info() {}, scope: () => ({ error() {} }) }),
-          redactText: String,
-        };
-      }
-      return require(name.startsWith("./") ? path.join(src, name) : name);
-    },
   });
-  vm.runInContext(fs.readFileSync(path.join(src, "main.js"), "utf8"), context);
-  exposeMain(context);
-  vm.runInContext("createWindow(); installTray();", context);
+  shell.start();
+  const { ctx } = shell;
+  ctx.createWindow();
+  ctx.installTray();
 
   const first = windows[0];
   let prevented = false;
@@ -751,7 +746,7 @@ test("the Electron shell hides, restores, recreates, and cleans up its tray", as
   let releaseNotesOpened = 0;
   let confirmedInstallCalls = 0;
   let nextCheckResult = { ok: true, status: "upToDate" };
-  context.__fakeUpdater = {
+  ctx.desktopUpdater = {
     getState: () => ({
       status: "ready",
       currentVersion: "1.0.0",
@@ -774,8 +769,8 @@ test("the Electron shell hides, restores, recreates, and cleans up its tray", as
       return { fromLibrary: false, failed: false };
     },
   };
-  vm.runInContext("desktopUpdater = __fakeUpdater; installMenu();", context);
-  await vm.runInContext("checkForUpdateFromMenu()", context);
+  ctx.installMenu();
+  await ctx.checkForUpdateFromMenu();
   assert.equal(dialogs.at(-1).args[0], first);
   assert.equal(
     dialogs.at(-1).parentHiddenAtCall,
@@ -785,7 +780,7 @@ test("the Electron shell hides, restores, recreates, and cleans up its tray", as
 
   first.emit("close", { preventDefault() {} });
   assert.equal(first.hidden, true);
-  await vm.runInContext("installUpdateFromMenu()", context);
+  await ctx.installUpdateFromMenu();
   assert.equal(dialogs.at(-1).args[0], first);
   assert.equal(
     dialogs.at(-1).parentHiddenAtCall,
@@ -797,7 +792,7 @@ test("the Electron shell hides, restores, recreates, and cleans up its tray", as
   // With a destroyed window, a message dialog falls back to the 1-arg overload
   // instead of recreating a window behind the caller's back.
   first.destroyed = true;
-  await vm.runInContext("checkForUpdateFromMenu()", context);
+  await ctx.checkForUpdateFromMenu();
   assert.equal(dialogs.at(-1).args.length, 1);
   assert.equal(windows.length, 1);
 
@@ -809,13 +804,14 @@ test("the Electron shell hides, restores, recreates, and cleans up its tray", as
     setBounds: (rect) => viewBounds.push(rect),
     webContents: { isDestroyed: () => viewDestroyed },
   };
-  context.__view = view;
-  vm.runInContext("rootActive = true; activeKey = null; launcherView = __view;", context);
+  ctx.rootActive = true;
+  ctx.activeKey = null;
+  ctx.launcherView = view;
   app.emit("activate");
   assert.equal(windows.length, 2);
   assert.equal(windows[1].children.includes(view), true);
-  assert.equal(vm.runInContext("rootActive", context), false);
-  assert.equal(vm.runInContext("activeKey", context), vm.runInContext("LAUNCHER_KEY", context));
+  assert.equal(ctx.rootActive, false);
+  assert.equal(ctx.activeKey, ctx.LAUNCHER_KEY);
   assert.equal(windows[1].title, "Neha");
   assert.equal(viewBounds.length, 1);
   assert.equal(viewBounds[0].width, 1200);
@@ -835,7 +831,7 @@ test("the Electron shell hides, restores, recreates, and cleans up its tray", as
   assert.equal(createdViews[0].bounds.length, 1);
   assert.equal(createdViews[0].loadedUrls[0], "neha://ui/desktop.html");
 
-  vm.runInContext("model = selection.setQuitOnClose(model, true)", context);
+  ctx.model = selection.setQuitOnClose(ctx.model, true);
   app.emit("window-all-closed");
   assert.equal(quitCalls, 1);
 
@@ -851,8 +847,8 @@ test("the Electron shell hides, restores, recreates, and cleans up its tray", as
   // of opening a modal box that blocks teardown or triggers side effects.
   const dialogsBeforeQuit = dialogs.length;
   nextCheckResult = { ok: true, supported: false, message: "Nightly build" };
-  await vm.runInContext("checkForUpdateFromMenu()", context);
-  await vm.runInContext("installUpdateFromMenu()", context);
+  await ctx.checkForUpdateFromMenu();
+  await ctx.installUpdateFromMenu();
   assert.equal(dialogs.length, dialogsBeforeQuit);
   assert.equal(releaseNotesOpened, 0);
   assert.equal(confirmedInstallCalls, 0);
@@ -872,10 +868,9 @@ test("the Electron shell hides, restores, recreates, and cleans up its tray", as
   child.signalCode = null;
   const signals = [];
   child.kill = (signal) => signals.push(signal);
-  context.__stopChild = child;
-  vm.runInContext("server = __stopChild", context);
+  ctx.server = child;
   let spaceStopped = false;
-  const stopping = vm.runInContext("stopSpace()", context).then(() => (spaceStopped = true));
+  const stopping = ctx.stopSpace().then(() => (spaceStopped = true));
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(spaceStopped, false, "a running Space is not reported stopped early");
   assert.deepEqual(signals, ["SIGTERM"]);
@@ -891,12 +886,11 @@ test("the Electron shell hides, restores, recreates, and cleans up its tray", as
   child2.signalCode = null;
   const signals2 = [];
   child2.kill = (signal) => signals2.push(signal);
-  context.__stopChild2 = child2;
-  vm.runInContext("server = __stopChild2", context);
+  ctx.server = child2;
   let firstStop = false;
   let secondStop = false;
-  const stoppingAgain = vm.runInContext("stopSpace()", context).then(() => (firstStop = true));
-  const sameStop = vm.runInContext("stopSpace()", context).then(() => (secondStop = true));
+  const stoppingAgain = ctx.stopSpace().then(() => (firstStop = true));
+  const sameStop = ctx.stopSpace().then(() => (secondStop = true));
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(firstStop, false);
   assert.equal(secondStop, false);

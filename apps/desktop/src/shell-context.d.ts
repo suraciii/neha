@@ -749,3 +749,28 @@ export interface ShellDeps {
 export interface ShellLifecycleDeps extends ShellDeps {
   electronModule: typeof import("electron");
 }
+
+/** Options for constructing a desktop shell instance (used by entrypoints and tests). */
+export interface DesktopShellOptions {
+  /** Complete Electron module override (or partial stub in tests). */
+  electronModule?: typeof import("electron");
+  /** Electron subset override (takes precedence over `electronModule` fields when supplied). */
+  electron?: Partial<ShellElectron> & { clipboard?: import("electron").Clipboard | null };
+  /** Overrides for injected Node, domain, and timer libraries. */
+  lib?: Partial<ShellLib>;
+  /** Process object override (defaults to `lib.process ?? globalThis.process`). */
+  process?: NodeJS.Process;
+  /** Environment object that replaces the shell's `process.env` view without mutating `globalThis.process.env`. */
+  env?: NodeJS.ProcessEnv;
+}
+
+/** An assembled desktop shell instance returned by `createDesktopShell`. */
+export interface DesktopShell {
+  ctx: ShellContext;
+  electron: ShellElectron;
+  electronModule: typeof import("electron");
+  lib: ShellLib;
+  start: () => void;
+  cleanup: () => Promise<void>;
+  quiesce: () => Promise<void>;
+}

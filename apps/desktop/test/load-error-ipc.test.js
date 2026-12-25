@@ -2,17 +2,12 @@
 // may call them, and the main process owns the failed Space or root target.
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
-const vm = require("node:vm");
 
 const { CHANNELS } = require("../src/ipc-channels");
-const { loadMain } = require("./support/main-harness");
-
-function plain(value) {
-  return JSON.parse(JSON.stringify(value));
-}
+const { createTestShell } = require("./support/shell-harness");
 
 function register(main) {
-  vm.runInContext("registerIpc()", main.context);
+  main.ctx.registerIpc();
   return main.ipc;
 }
 
@@ -33,44 +28,28 @@ function wire(main) {
   const errorPage = fakePage("neha://ui/desktop.html?load-error=1&locale=en-US", 43, 3);
   const space = fakePage("http://neha-abc.localhost:7337/", 44, 4);
   const root = fakePage("https://root.example/", 45, 5);
-  main.context.__launcherPage = launcher.webContents;
-  main.context.__pickerPage = picker.webContents;
-  main.context.__errorPage = errorPage.webContents;
-  main.context.__spacePage = space.webContents;
-  main.context.__rootPage = root.webContents;
-  vm.runInContext(
-    `
-      launcherView = { webContents: __launcherPage };
-      pickerView = { webContents: __pickerPage };
-      errorView = { webContents: __errorPage };
-      rootView = { webContents: __rootPage };
-      spaces.set("https://down.example", {
-        key: "https://down.example",
-        view: { webContents: __spacePage },
-        waiting: 0,
-        online: false,
-      });
-    `,
-    main.context,
-  );
+  main.ctx.launcherView = { webContents: launcher.webContents };
+  main.ctx.pickerView = { webContents: picker.webContents };
+  main.ctx.errorView = { webContents: errorPage.webContents };
+  main.ctx.rootView = { webContents: root.webContents };
+  main.ctx.spaces.set("https://down.example", {
+    key: "https://down.example",
+    view: { webContents: space.webContents },
+    waiting: 0,
+    online: false,
+  });
   return { launcher, picker, errorPage, space, root };
 }
 
 test("the load-error exits refuse Space, root, and non-neha frames", async (t) => {
-  const main = loadMain(t);
+  const main = createTestShell(t);
   const handlers = register(main);
   const pages = wire(main);
   const calls = [];
-  main.context.__calls = calls;
-  vm.runInContext(
-    `
-      showSpace = async (key) => __calls.push(["space", key]);
-      openRoot = async (...args) => __calls.push(["root", ...args]);
-      showLauncher = () => __calls.push(["launcher"]);
-      errorTarget = { kind: "space", key: "https://down.example" };
-    `,
-    main.context,
-  );
+  main.ctx.showSpace = async (key) => calls.push(["space", key]);
+  main.ctx.openRoot = async (...args) => calls.push(["root", ...args]);
+  main.ctx.showLauncher = () => calls.push(["launcher"]);
+  main.ctx.errorTarget = { kind: "space", key: "https://down.example" };
 
   for (const sender of [pages.launcher, pages.errorPage]) {
     // These trusted senders are allowed to leave the error page.
@@ -96,49 +75,43 @@ test("the load-error exits refuse Space, root, and non-neha frames", async (t) =
   assert.deepEqual(await handlers.get(CHANNELS.errorRetry)({ sender: pages.launcher.sender }), {
     ok: false,
   });
-  assert.deepEqual(plain(calls), [], "refused senders never trigger a navigation");
+  assert.deepEqual(calls, [], "refused senders never trigger a navigation");
 });
 
 test("the trusted exits retry the failed target or return to the Space list", async (t) => {
-  const main = loadMain(t);
+  const main = createTestShell(t);
   const handlers = register(main);
   const pages = wire(main);
   const calls = [];
-  main.context.__calls = calls;
-  vm.runInContext(
-    `
-      showSpace = async (key) => __calls.push(["space", key]);
-      openRoot = async (...args) => __calls.push(["root", ...args]);
-      showLauncher = () => __calls.push(["launcher"]);
-      errorTarget = { kind: "space", key: "https://down.example" };
-      rootOrigin = "https://root.example";
-      rootLoadError = { failedUrl: "https://root.example/login" };
-      rootReturnKey = null;
-    `,
-    main.context,
-  );
+  main.ctx.showSpace = async (key) => calls.push(["space", key]);
+  main.ctx.openRoot = async (...args) => calls.push(["root", ...args]);
+  main.ctx.showLauncher = () => calls.push(["launcher"]);
+  main.ctx.errorTarget = { kind: "space", key: "https://down.example" };
+  main.ctx.rootOrigin = "https://root.example";
+  main.ctx.rootLoadError = { failedUrl: "https://root.example/login" };
+  main.ctx.rootReturnKey = null;
 
   assert.deepEqual(await handlers.get(CHANNELS.errorRetry)(pages.errorPage), { ok: true });
   assert.deepEqual(await handlers.get(CHANNELS.errorRetry)(pages.launcher), { ok: true });
-  assert.deepEqual(plain(calls), [
+  assert.deepEqual(calls, [
     ["space", "https://down.example"],
     ["space", "https://down.example"],
   ]);
 
   calls.length = 0;
-  vm.runInContext(`errorTarget = { kind: "root" };`, main.context);
+  main.ctx.errorTarget = { kind: "root" };
   assert.deepEqual(await handlers.get(CHANNELS.errorRetry)(pages.errorPage), { ok: true });
-  assert.deepEqual(plain(calls), [
+  assert.deepEqual(calls, [
     ["root", "https://root.example", "https://root.example/login", null, { rememberRoot: false }],
   ]);
 
   calls.length = 0;
   assert.deepEqual(await handlers.get(CHANNELS.errorOpenLauncher)(pages.errorPage), { ok: true });
-  assert.deepEqual(plain(calls), [["launcher"]]);
+  assert.deepEqual(calls, [["launcher"]]);
 
   // No active error target: retry refuses instead of guessing a destination.
   calls.length = 0;
-  vm.runInContext(`errorTarget = null;`, main.context);
+  main.ctx.errorTarget = null;
   assert.deepEqual(await handlers.get(CHANNELS.errorRetry)(pages.errorPage), { ok: false });
-  assert.deepEqual(plain(calls), []);
+  assert.deepEqual(calls, []);
 });

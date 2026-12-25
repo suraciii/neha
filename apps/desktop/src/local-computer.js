@@ -735,10 +735,12 @@ const UPDATE_AVAILABLE_STATUS = "Update available";
 
 /** The ancestry of live Unix processes. A driver or shell can start a new
  * session, so a signal to the daemon's group alone does not reach them all.
+ * @param {typeof spawnSync} [run]
+ * @param {string} [platform]
  * @returns {ProcessRow[]}
  */
-function processTable() {
-  if (process.platform === "linux") {
+function processTable(run = spawnSync, platform = process.platform) {
+  if (platform === "linux") {
     /** @type {ProcessRow[]} */
     const rows = [];
     for (const entry of fs.readdirSync("/proc")) {
@@ -759,34 +761,43 @@ function processTable() {
     }
     return rows;
   }
-  const result = spawnSync("/bin/ps", ["-axo", "pid=,ppid=,pgid=,lstart="], {
+  const result = run("/bin/ps", ["-axo", "pid=,ppid=,pgid=,lstart="], {
     encoding: "utf8",
     timeout: 1500,
   });
-  if (result.status !== 0) throw new Error("could not inspect the process table");
-  return result.stdout
-    .trim()
-    .split("\n")
-    .map((line) => {
-      const [pid, parent, group, ...start] = line.trim().split(/\s+/);
-      return {
-        pid: Number(pid),
-        parent: Number(parent),
-        group: Number(group),
-        start: start.join(" "),
-      };
-    });
+  if (result?.status !== 0) throw new Error("could not inspect the process table");
+  const trimmed = String(result.stdout ?? "").trim();
+  if (trimmed === "") return [];
+  return trimmed.split("\n").map((line) => {
+    const [pid, parent, group, ...start] = line.trim().split(/\s+/);
+    return {
+      pid: Number(pid),
+      parent: Number(parent),
+      group: Number(group),
+      start: start.join(" "),
+    };
+  });
 }
 
 /**
  * @param {number} pid
  * @param {(message: string, detail?: string) => void} log
+ * @param {{
+ *   kill?: (pid: number, signal?: NodeJS.Signals | number) => unknown,
+ *   spawnSync?: typeof spawnSync,
+ *   platform?: string,
+ *   readProcessTable?: () => ProcessRow[],
+ * }} [hooks]
  */
-function killDaemonGroups(pid, log) {
+function killDaemonGroups(pid, log, hooks = {}) {
+  const killProcess = hooks.kill ?? process.kill;
+  const runSpawnSync = hooks.spawnSync ?? spawnSync;
+  const platform = hooks.platform ?? process.platform;
+  const readProcessTable = hooks.readProcessTable ?? (() => processTable(runSpawnSync, platform));
   /** @param {number} id */
   const kill = (id) => {
     try {
-      process.kill(id, "SIGKILL");
+      killProcess(id, "SIGKILL");
     } catch (error) {
       const failure = /** @type {{ code?: string, message?: string }} */ (error);
       if (failure.code !== "ESRCH")
@@ -794,7 +805,7 @@ function killDaemonGroups(pid, log) {
     }
   };
   try {
-    const rows = processTable();
+    const rows = readProcessTable();
     /** @type {ProcessRow[]} */
     const descendants = [];
     const owned = new Set([pid]);
@@ -808,7 +819,7 @@ function killDaemonGroups(pid, log) {
     // Signal descendants before their parents can leave them orphaned. Only
     // target a group through its own observed leader, never a shared parent group.
     if (descendants.length) {
-      const current = new Map(processTable().map((row) => [row.pid, row]));
+      const current = new Map(readProcessTable().map((row) => [row.pid, row]));
       for (const row of descendants.reverse()) {
         const now = current.get(row.pid);
         if (now?.start !== row.start || now?.parent !== row.parent) continue;
@@ -1018,11 +1029,29 @@ function redactLocalComputerLogLine(line) {
 /** Close the owned daemon's stdin so it releases held input and joins viewers.
  * A repeat click or a stalled shutdown kills only this daemon's tree.
  * @param {DaemonChild | null | undefined} child
- * @param {{ force?: boolean, graceMs?: number, closeMs?: number, log?: (message: string, detail?: string) => void }} [options]
+ * @param {{
+ *   force?: boolean,
+ *   graceMs?: number,
+ *   closeMs?: number,
+ *   log?: (message: string, detail?: string) => void,
+ *   kill?: (pid: number, signal?: NodeJS.Signals | number) => unknown,
+ *   spawnSync?: typeof spawnSync,
+ *   platform?: string,
+ *   readProcessTable?: () => ProcessRow[],
+ * }} [options]
  */
 function stopComputerDaemon(
   child,
-  { force = false, graceMs = 8000, closeMs = 500, log = console.error } = {},
+  {
+    force = false,
+    graceMs = 8000,
+    closeMs = 500,
+    log = console.error,
+    kill = process.kill,
+    spawnSync: runSpawnSync = spawnSync,
+    platform = process.platform,
+    readProcessTable,
+  } = {},
 ) {
   const live = () => Boolean(child?.pid && child.exitCode === null && child.signalCode === null);
   if (!live()) {
@@ -1045,14 +1074,14 @@ function stopComputerDaemon(
   const pid = running.pid;
   const terminate = () => {
     if (!live()) return;
-    if (process.platform === "win32") {
-      const result = spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], {
+    if (platform === "win32") {
+      const result = runSpawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], {
         windowsHide: true,
         stdio: "ignore",
       });
-      if (result.status !== 0) log("could not stop the Local Computer tree");
+      if (result?.status !== 0) log("could not stop the Local Computer tree");
     } else {
-      killDaemonGroups(pid, log);
+      killDaemonGroups(pid, log, { kill, spawnSync: runSpawnSync, platform, readProcessTable });
     }
   };
   return /** @type {Promise<void>} */ (

@@ -1,8 +1,6 @@
-// The shell must load as a real CommonJS module, not only as the script the VM
-// lifecycle tests evaluate. In a real module require, top-level function
-// declarations are module bindings rather than globals, so this test seeds a
-// mocked `electron` (and the two I/O-heavy neighbours) in the require cache and
-// boots the shell through its real startup path.
+// The shell must load as a real CommonJS module without eagerly touching
+// Electron or auto-starting on require, then boot cleanly through its DI
+// factory `createDesktopShell`.
 const assert = require("node:assert/strict");
 const { EventEmitter } = require("node:events");
 const fs = require("node:fs");
@@ -11,13 +9,8 @@ const os = require("node:os");
 const path = require("node:path");
 const { test } = require("node:test");
 
-const SOURCE = path.join(__dirname, "../src");
 const { CHANNELS } = require("../src/ipc-channels");
-
-function stubModule(id, exports) {
-  const resolved = require.resolve(id);
-  require.cache[resolved] = { id: resolved, filename: resolved, loaded: true, exports };
-}
+const { createDesktopShell } = require("../src/main");
 
 function fakeElectron(home, calls, options = {}) {
   class FakeWindow extends EventEmitter {
@@ -88,6 +81,8 @@ function fakeElectron(home, calls, options = {}) {
     app: {
       isPackaged: false,
       getVersion: () => "0.0.0",
+      getLocale: () => "en-US",
+      getPreferredSystemLanguages: () => ["en-US"],
       getPath: () => home,
       setPath: () => {},
       requestSingleInstanceLock: () => true,
@@ -143,20 +138,10 @@ function fakeElectron(home, calls, options = {}) {
   };
 }
 
-function loadShell(t, env) {
-  const { electronOptions, NEHA_DESKTOP_HOME, ...environment } = env;
+function loadShell(t, options = {}) {
+  const { electronOptions, fetchImpl, NEHA_DESKTOP_HOME, ...environment } = options;
   const ownHome = NEHA_DESKTOP_HOME === undefined;
   const home = NEHA_DESKTOP_HOME ?? fs.mkdtempSync(path.join(os.tmpdir(), "neha-require-main-"));
-  const previous = {};
-  for (const [name, value] of Object.entries({
-    // New Workspaces live under the test profile, never the developer's ~/.neha.
-    NEHA_WORKSPACE_BASE: path.join(home, "workspaces"),
-    ...environment,
-    NEHA_DESKTOP_HOME: home,
-  })) {
-    previous[name] = process.env[name];
-    process.env[name] = value;
-  }
   const calls = {
     appHandlers: new Map(),
     windows: [],
@@ -167,14 +152,15 @@ function loadShell(t, env) {
     quitCount: 0,
     onQuit: null,
   };
-  stubModule("../src/logs", {
+  const electron = fakeElectron(home, calls, electronOptions);
+  const logs = {
     configure: () => ({ info: () => {}, scope: () => ({ error: () => {} }) }),
     redactText: String,
     redactUrl: String,
     logFile: () => path.join(home, "neha-desktop.log"),
     tail: () => "",
-  });
-  stubModule("../src/updater", {
+  };
+  const updater = {
     createDesktopUpdater: () => ({
       subscribe() {},
       start() {},
@@ -182,8 +168,30 @@ function loadShell(t, env) {
       getState: () => null,
       consumeLibraryQuit: () => null,
     }),
+  };
+  const env = {
+    ...process.env,
+    // New Workspaces live under the test profile, never the developer's ~/.neha.
+    NEHA_WORKSPACE_BASE: path.join(home, "workspaces"),
+    NEHA_OFFICE_RUNTIME: "0",
+    NEHA_OFFICE_RUNTIME_ROOT: path.join(home, "office-runtime"),
+    ...environment,
+    NEHA_DESKTOP_HOME: home,
+  };
+
+  const shell = createDesktopShell({
+    electron,
+    electronModule: electron,
+    lib: {
+      logs,
+      updater,
+      ensureAgentDesktop: async () => false,
+      ensureOfficeRuntime: async () => ({ changed: false }),
+      ensureOfficeEngine: async () => ({ changed: false }),
+      ...(fetchImpl ? { fetch: fetchImpl } : {}),
+    },
+    env,
   });
-  stubModule("electron", fakeElectron(home, calls, electronOptions));
 
   t.after(async () => {
     try {
@@ -204,22 +212,14 @@ function loadShell(t, env) {
         }
       }
     } finally {
-      for (const [name, value] of Object.entries(previous)) {
-        if (value === undefined) delete process.env[name];
-        else process.env[name] = value;
-      }
-      for (const id of ["../src/main.js", "../src/logs", "../src/updater"]) {
-        delete require.cache[require.resolve(id)];
-      }
-      delete require.cache[require.resolve("electron")];
       if (ownHome) {
         fs.rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
       }
     }
   });
 
-  require(path.join(SOURCE, "main.js"));
-  return { calls, home, previous };
+  shell.start();
+  return { calls, home, shell };
 }
 
 function findTicket(root) {
@@ -244,7 +244,8 @@ async function until(check, message, timeoutMs = 10_000) {
   throw new Error(message);
 }
 
-test("the shell starts through a real CommonJS require", async (t) => {
+test("the shell exports createDesktopShell and starts cleanly through DI", async (t) => {
+  assert.equal(typeof createDesktopShell, "function");
   const { calls } = loadShell(t, { NEHA_BIN: process.execPath });
   assert.equal(typeof calls.ready, "function", "the shell asked to start");
   await calls.ready();
@@ -285,13 +286,11 @@ test("the shell starts through a real CommonJS require", async (t) => {
 test("the real module pairs the Local Space and writes the ticket it received", async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "neha-pairing-"));
   let server = null;
-  let previousFetch;
   let cleanupRegistered = false;
   const registerCleanup = () => {
     if (cleanupRegistered) return;
     cleanupRegistered = true;
     t.after(() => {
-      if (previousFetch !== undefined) globalThis.fetch = previousFetch;
       server?.close();
       fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
     });
@@ -375,13 +374,6 @@ if (args[0] === "serve") {
     canonicalOrigin = canonical;
     canonicalHost = new URL(canonical).host;
 
-    previousFetch = globalThis.fetch;
-    globalThis.fetch = async (url) => {
-      if (String(url).startsWith(loopback)) {
-        return new Response(null, { status: 302, headers: { location: `${canonical}/` } });
-      }
-      return new Response("Not found", { status: 404 });
-    };
     ({ calls } = loadShell(t, {
       NEHA_DESKTOP_HOME: home,
       NEHA_BIN: script,
@@ -391,6 +383,12 @@ if (args[0] === "serve") {
       FAKE_PAIR_LOG: marker,
       XDG_CONFIG_HOME: config,
       LOCALAPPDATA: config,
+      fetchImpl: async (url) => {
+        if (String(url).startsWith(loopback)) {
+          return new Response(null, { status: 302, headers: { location: `${canonical}/` } });
+        }
+        return new Response("Not found", { status: 404 });
+      },
       // The launcher asks for a pairing only after the native consent dialog.
       electronOptions: {
         cookies: [{ name: "neha_host", value: "session-cookie" }],

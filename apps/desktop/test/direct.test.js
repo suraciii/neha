@@ -6,12 +6,11 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { PassThrough } = require("node:stream");
 const { test } = require("node:test");
-const vm = require("node:vm");
 
-const { CHANNELS } = require("../src/ipc-channels");
 const { parseDescriptor } = require("../src/direct");
+const { CHANNELS } = require("../src/ipc-channels");
 const selection = require("../src/selection");
-const { fakePid, flush, loadMain } = require("./support/main-harness");
+const { createTestShell, fakePid, flush } = require("./support/shell-harness");
 
 for (const pid of [6200, 6201, 6202, 6203, 6204]) fakePid(pid);
 
@@ -19,10 +18,6 @@ const SLUG = "abcdefgh12345678";
 const PEER_KEY = `https://${SLUG}.p2p.neha.invalid`;
 const SPACE_URL = `${PEER_KEY}/`;
 const CODE = "neha-connect/1:AQDtSSjGKNHCxurpAziQWZVhKVknOlxj-TY2wUYUrIc30QE";
-
-function plain(value) {
-  return JSON.parse(JSON.stringify(value));
-}
 
 function fakeBridgeChild(pid) {
   const child = new EventEmitter();
@@ -112,25 +107,24 @@ function bridgeSpawner({ fail = false } = {}) {
 }
 
 function setup(t, spawner) {
-  const main = loadMain(t, {
+  const main = createTestShell(t, {
     childProcess: {
       spawn: spawner.spawn,
-      spawnSync: require("node:child_process").spawnSync,
     },
   });
-  const { context } = main;
+  const { ctx } = main;
   // Keep the bridge waits short and child termination deterministic.
-  context.DIRECT_BRIDGE_TIMEOUT_MS = 500;
-  context.DIRECT_DESCRIPTOR_POLL_MS = 5;
-  context.DIRECT_STOP_TIMEOUT_MS = 50;
-  context.killTree = (child, signal = "SIGTERM") => child?.kill?.(signal);
+  ctx.DIRECT_BRIDGE_TIMEOUT_MS = 500;
+  ctx.DIRECT_DESCRIPTOR_POLL_MS = 5;
+  ctx.DIRECT_STOP_TIMEOUT_MS = 50;
+  ctx.killTree = (child, signal = "SIGTERM") => child?.kill?.(signal);
   const shown = [];
-  context.showSpace = async (key) => {
+  ctx.showSpace = async (key) => {
     shown.push(key);
     return true;
   };
-  context.showLauncher = async () => {};
-  return { main, context, shown };
+  ctx.showLauncher = async () => {};
+  return { main, ctx, shown };
 }
 
 /** Gives the shell persistent in-memory partitions so cookie isolation is observable. */
@@ -183,20 +177,20 @@ async function connectDirect(main, input) {
     isDestroyed: () => false,
   };
   const sender = { isDestroyed: () => false, send: () => {}, mainFrame: frame };
-  main.context.__directSender = sender;
-  vm.runInContext("launcherView = { webContents: __directSender }; registerIpc();", main.context);
+  main.ctx.launcherView = { webContents: sender };
+  main.ctx.registerIpc();
   const handler = main.ipc.get(CHANNELS.connectRemote);
   return handler({ sender, senderFrame: frame }, input);
 }
 
 test("pairs a direct Space, sets exact-origin bridge cookies, and restarts from saved state", async (t) => {
   const spawner = bridgeSpawner();
-  const { main, context, shown } = setup(t, spawner);
+  const { main, ctx, shown } = setup(t, spawner);
   const partitions = installPartitions(main);
-  context.process.env.NEHA_DIRECT_RELAY = "https://stale-direct-relay.example.com";
-  context.process.env.NEHA_DIRECT_RELAY_TOKEN = "stale-direct-relay-token";
+  main.process.env.NEHA_DIRECT_RELAY = "https://stale-direct-relay.example.com";
+  main.process.env.NEHA_DIRECT_RELAY_TOKEN = "stale-direct-relay-token";
 
-  assert.deepEqual(plain(await connectDirect(main, ` ${CODE} `)), { ok: true });
+  assert.deepEqual(await connectDirect(main, ` ${CODE} `), { ok: true });
 
   assert.equal(spawner.spawns.length, 1);
   const first = spawner.spawns[0];
@@ -220,13 +214,13 @@ test("pairs a direct Space, sets exact-origin bridge cookies, and restarts from 
   if (process.platform !== "win32") assert.equal(first.codeMode, 0o600);
   assert.equal(first.options.env.NEHA_DIRECT_RELAY, undefined);
   assert.equal(first.options.env.NEHA_DIRECT_RELAY_TOKEN, undefined);
-  assert.equal(first.options.env.NEHA_COMPUTER_HOME, context.computerHome());
+  assert.equal(first.options.env.NEHA_COMPUTER_HOME, ctx.computerHome());
 
   // The code is spent and removed; the pairing state stays private.
   assert.equal(fs.existsSync(first.codeFile), false);
   assert.equal(fs.existsSync(first.stateFile), false);
   assert.equal(fs.existsSync(first.descriptorFile), false);
-  const directDir = path.join(context.userDataDir(), "direct");
+  const directDir = path.join(ctx.userDataDir(), "direct");
   const stateFile = path.join(directDir, `${SLUG}.state.json`);
   assert.equal(fs.existsSync(stateFile), true);
   if (process.platform !== "win32") assert.equal(fs.statSync(stateFile).mode & 0o777, 0o600);
@@ -235,10 +229,10 @@ test("pairs a direct Space, sets exact-origin bridge cookies, and restarts from 
   assert.equal(fs.readFileSync(sessionFile, "utf8"), "host-session-token");
   if (process.platform !== "win32") assert.equal(fs.statSync(sessionFile).mode & 0o777, 0o600);
 
-  const saved = context.model.remotes[0];
+  const saved = ctx.model.remotes[0];
   assert.equal(saved.url, SPACE_URL);
   assert.equal(saved.name, "Home");
-  assert.deepEqual(plain(saved.direct), {
+  assert.deepEqual(saved.direct, {
     version: 1,
     peerOrigin: PEER_KEY,
     stateFile,
@@ -247,7 +241,7 @@ test("pairs a direct Space, sets exact-origin bridge cookies, and restarts from 
     spaceAddress: "home",
     spaceName: "Home",
   });
-  assert.equal(context.model.last, PEER_KEY);
+  assert.equal(ctx.model.last, PEER_KEY);
   assert.deepEqual(shown, [PEER_KEY]);
 
   const bridgeUrl = `http://neha-peer-${SLUG}.localhost:5201`;
@@ -271,15 +265,15 @@ test("pairs a direct Space, sets exact-origin bridge cookies, and restarts from 
     main.logLines.some((line) => line.includes(CODE) || line.includes("host-session-token")),
     false,
   );
-  assert.equal(context.directSessionFor(saved.direct), partition.session);
-  const other = context.directSessionFor({ peerOrigin: "https://otherspace1234.p2p.neha.invalid" });
+  assert.equal(ctx.directSessionFor(saved.direct), partition.session);
+  const other = ctx.directSessionFor({ peerOrigin: "https://otherspace1234.p2p.neha.invalid" });
   assert.ok(other);
   assert.notEqual(other, partition.session);
   assert.notEqual(other, main.electron.session.defaultSession);
   assert.deepEqual(await other.cookies.get(), []);
 
   // An already running bridge is reused without spawning another.
-  assert.deepEqual(await context.ensureDirectSpace(PEER_KEY), { key: PEER_KEY, url: bridgeUrl });
+  assert.deepEqual(await ctx.ensureDirectSpace(PEER_KEY), { key: PEER_KEY, url: bridgeUrl });
   assert.equal(spawner.spawns.length, 1);
 
   // A crashed bridge is cleaned up; the next open restarts it from saved state
@@ -289,8 +283,8 @@ test("pairs a direct Space, sets exact-origin bridge cookies, and restarts from 
   firstChild.emit("exit", 1, null);
   firstChild.emit("close", 1, null);
   await flush();
-  assert.equal(context.hasDirectBridges(), false);
-  const restarted = await context.ensureDirectSpace(PEER_KEY);
+  assert.equal(ctx.hasDirectBridges(), false);
+  const restarted = await ctx.ensureDirectSpace(PEER_KEY);
   const restartedUrl = `http://neha-peer-${SLUG}.localhost:5202`;
   assert.deepEqual(restarted, { key: PEER_KEY, url: restartedUrl });
   assert.equal(spawner.spawns.length, 2);
@@ -312,27 +306,27 @@ test("pairs a direct Space, sets exact-origin bridge cookies, and restarts from 
   const gates = partition.sets.filter((cookie) => cookie.name === "_neha_bridge_gate");
   assert.equal(gates.at(-1).url, `${restartedUrl}/`);
   assert.equal(gates.at(-1).value, "gate-secret-5202");
-  assert.equal(context.model.remotes[0].url, SPACE_URL);
-  assert.equal(context.model.last, PEER_KEY);
+  assert.equal(ctx.model.remotes[0].url, SPACE_URL);
+  assert.equal(ctx.model.last, PEER_KEY);
 
   // Quit stops the child and keeps the saved pairing for the next launch.
-  await context.stopAllDirectBridges();
+  await ctx.stopAllDirectBridges();
   assert.equal(second.child.killed, true);
-  assert.equal(context.hasDirectBridges(), false);
+  assert.equal(ctx.hasDirectBridges(), false);
   assert.equal(fs.existsSync(stateFile), true);
 
   // Removing the Space stops its running bridge, clears its cookies, and
   // deletes its pairing state.
-  const third = await context.ensureDirectSpace(PEER_KEY);
+  const third = await ctx.ensureDirectSpace(PEER_KEY);
   assert.equal(third.url, `http://neha-peer-${SLUG}.localhost:5203`);
   assert.equal(spawner.spawns.length, 3);
-  assert.deepEqual(plain(await context.removeSpace(PEER_KEY)), { ok: true });
+  assert.deepEqual(await ctx.removeSpace(PEER_KEY), { ok: true });
   assert.equal(spawner.spawns[2].child.killed, true);
-  assert.equal(context.hasDirectBridges(), false);
+  assert.equal(ctx.hasDirectBridges(), false);
   assert.equal(fs.existsSync(stateFile), false);
   assert.equal(fs.existsSync(sessionFile), false);
   assert.equal(fs.existsSync(path.join(directDir, `${SLUG}.descriptor.json`)), false);
-  assert.equal(context.model.remotes.length, 0);
+  assert.equal(ctx.model.remotes.length, 0);
   assert.deepEqual(partition.cookies.size, 0, "removal clears the Space's partition cookies");
   assert.deepEqual(partition.removes.map((entry) => entry.name).sort(), [
     "_neha_bridge_gate",
@@ -348,11 +342,11 @@ test("pairs a direct Space, sets exact-origin bridge cookies, and restarts from 
 test("a refused direct pairing removes its code and staging files, and a cancelled one starts nothing", async (t) => {
   const failing = bridgeSpawner({ fail: true });
   const failed = setup(t, failing);
-  await assert.rejects(failed.context.pairDirectSpace(CODE), /refused the direct pairing/);
-  const failedDir = path.join(failed.context.userDataDir(), "direct");
+  await assert.rejects(failed.ctx.pairDirectSpace(CODE), /refused the direct pairing/);
+  const failedDir = path.join(failed.ctx.userDataDir(), "direct");
   assert.deepEqual(fs.readdirSync(failedDir), []);
-  assert.equal(failed.context.model.remotes.length, 0);
-  assert.equal(failed.context.hasDirectBridges(), false);
+  assert.equal(failed.ctx.model.remotes.length, 0);
+  assert.equal(failed.ctx.hasDirectBridges(), false);
   assert.equal(failing.spawns.length, 1);
   assert.equal(fs.existsSync(failing.spawns[0].codeFile), false);
   assert.equal(
@@ -361,7 +355,7 @@ test("a refused direct pairing removes its code and staging files, and a cancell
   );
   // The same failure through the trusted connect endpoint carries the
   // operation-level code beside the raw error sentence.
-  const handled = plain(await connectDirect(failed.main, CODE));
+  const handled = await connectDirect(failed.main, CODE);
   assert.equal(handled.ok, false);
   assert.equal(handled.code, "spaces.add.failed");
   assert.match(handled.message, /refused the direct pairing/);
@@ -369,12 +363,12 @@ test("a refused direct pairing removes its code and staging files, and a cancell
 
   const spawning = bridgeSpawner();
   const cancelled = setup(t, spawning);
-  assert.deepEqual(await cancelled.context.pairDirectSpace(CODE, () => false), { ok: false });
+  assert.deepEqual(await cancelled.ctx.pairDirectSpace(CODE, () => false), { ok: false });
   assert.equal(spawning.spawns.length, 1);
   assert.equal(spawning.spawns[0].child.killed, true);
-  assert.equal(cancelled.context.model.remotes.length, 0);
-  assert.equal(cancelled.context.hasDirectBridges(), false);
-  assert.deepEqual(fs.readdirSync(path.join(cancelled.context.userDataDir(), "direct")), []);
+  assert.equal(cancelled.ctx.model.remotes.length, 0);
+  assert.equal(cancelled.ctx.hasDirectBridges(), false);
+  assert.deepEqual(fs.readdirSync(path.join(cancelled.ctx.userDataDir(), "direct")), []);
 });
 
 test("validates the bridge descriptor before trusting any of it", () => {
@@ -444,27 +438,27 @@ test("a direct Space view loads the running bridge origin while the saved key st
     }
     setBackgroundColor() {}
   }
-  const main = loadMain(t, { WebContentsView: FakeWebContentsView });
-  const { context } = main;
+  const main = createTestShell(t, { WebContentsView: FakeWebContentsView });
+  const { ctx } = main;
   const partitions = installPartitions(main);
   const direct = {
     version: 1,
     peerOrigin: PEER_KEY,
-    stateFile: path.join(context.userDataDir(), "direct", `${SLUG}.state.json`),
+    stateFile: path.join(ctx.userDataDir(), "direct", `${SLUG}.state.json`),
     cookieName: "neha_host",
   };
-  context.model = selection.withRemote(selection.emptyModel(), SPACE_URL, {
+  ctx.model = selection.withRemote(selection.emptyModel(), SPACE_URL, {
     direct,
     name: "Home",
   });
   const bridgeUrl = `http://neha-peer-${SLUG}.localhost:6001`;
   const ensured = [];
-  context.ensureDirectSpace = async (key) => {
+  ctx.ensureDirectSpace = async (key) => {
     ensured.push(key);
     return { key, url: bridgeUrl };
   };
   const children = [];
-  context.mainWindow = {
+  ctx.mainWindow = {
     isDestroyed: () => false,
     isVisible: () => true,
     getContentSize: () => [900, 700],
@@ -479,17 +473,17 @@ test("a direct Space view loads the running bridge origin while the saved key st
       },
     },
   };
-  context.watchTitle = () => {};
-  context.applyWindowTitle = () => {};
-  context.installMenu = () => {};
-  context.pushAttention = () => {};
-  context.maybeCapture = () => {};
+  ctx.watchTitle = () => {};
+  ctx.applyWindowTitle = () => {};
+  ctx.installMenu = () => {};
+  ctx.pushAttention = () => {};
+  ctx.maybeCapture = () => {};
 
-  assert.equal(await context.showSpace(PEER_KEY), true);
+  assert.equal(await ctx.showSpace(PEER_KEY), true);
   assert.deepEqual(ensured, [PEER_KEY]);
   assert.equal(loaded.length, 1);
   assert.equal(loaded[0], bridgeUrl);
-  const entry = context.spaces.get(PEER_KEY);
+  const entry = ctx.spaces.get(PEER_KEY);
   assert.ok(entry);
   assert.equal(entry.url, bridgeUrl);
   assert.equal(entry.origin, bridgeUrl);
@@ -501,17 +495,17 @@ test("a direct Space view loads the running bridge origin while the saved key st
   assert.equal(partition.permissions.request, 1);
   assert.equal(partition.permissions.check, 1);
   // The saved row keeps its canonical origin, not the ephemeral bridge port.
-  assert.equal(context.model.remotes[0].url, SPACE_URL);
-  assert.equal(context.model.last, PEER_KEY);
+  assert.equal(ctx.model.remotes[0].url, SPACE_URL);
+  assert.equal(ctx.model.last, PEER_KEY);
 
   // When a restart gives a new bridge port, the next show loads the new origin.
   const nextBridgeUrl = `http://neha-peer-${SLUG}.localhost:6002`;
-  context.ensureDirectSpace = async (key) => ({ key, url: nextBridgeUrl });
-  assert.equal(await context.showSpace(PEER_KEY), true);
+  ctx.ensureDirectSpace = async (key) => ({ key, url: nextBridgeUrl });
+  assert.equal(await ctx.showSpace(PEER_KEY), true);
   assert.equal(loaded.at(-1), nextBridgeUrl);
   assert.equal(views.length, 2);
   assert.equal(views[0].closed, true);
   assert.equal(views[1].options.webPreferences.session, partition.session);
-  assert.equal(context.spaces.get(PEER_KEY).url, nextBridgeUrl);
-  assert.equal(context.spaces.get(PEER_KEY).origin, nextBridgeUrl);
+  assert.equal(ctx.spaces.get(PEER_KEY).url, nextBridgeUrl);
+  assert.equal(ctx.spaces.get(PEER_KEY).origin, nextBridgeUrl);
 });
