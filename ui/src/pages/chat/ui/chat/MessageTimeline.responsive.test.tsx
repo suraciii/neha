@@ -803,7 +803,7 @@ describe("Message timeline external channel attribution", () => {
     expect(marker.querySelector("svg")?.classList.contains("icon")).toBe(true);
   });
 
-  it("marks the User's own Telegram attachment-only Message", async () => {
+  it("marks the User's own Telegram attachment-only Message before its files", async () => {
     const view = renderTimeline({
       messages: [
         userMessage("m2", "", {
@@ -818,6 +818,13 @@ describe("Message timeline external channel attribution", () => {
     expect(marker.getAttribute("aria-label")).toBe("Sent from Telegram");
     expect(marker.querySelector("use")?.getAttribute("href")).toBe(
       "/sprite.svg#i-channel-telegram",
+    );
+    const files = view.container.querySelector<HTMLElement>(
+      'article[data-message="m2"] .chat__files-row .message-files',
+    );
+    expect(files).toBeTruthy();
+    expect(Boolean(marker.compareDocumentPosition(files!) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(
+      true,
     );
   });
 
