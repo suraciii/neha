@@ -569,9 +569,7 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
             showChooser();
             return;
         }
-        String page = pageUrl != null && SpaceBootstrap.isRootOriginUrl(normalizedRoot, pageUrl)
-            ? pageUrl
-            : normalizedRoot + "/console/spaces";
+        String page = SpaceBootstrap.resolveDeploymentRootPage(normalizedRoot, pageUrl);
         // No Space is being shown: settle any in-flight Space load so its
         // pending callbacks cannot reveal a page behind the Console.
         openGeneration++;

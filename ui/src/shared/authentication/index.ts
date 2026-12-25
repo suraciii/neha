@@ -13,6 +13,7 @@ export {
   oauthErrorText,
   oauthPendingLink,
 } from "./external";
+export { default as InAppBrowserNotice } from "./InAppBrowserNotice";
 export { default as LoginView } from "./LoginView";
 export {
   authHomeHref,

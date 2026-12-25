@@ -241,7 +241,12 @@ fn wechat_landing_response(
 ) -> Response {
     let locale = landing_locale(headers);
     let device = wechat_device(headers);
-    let html = render_wechat_landing_html(&asset.filename, locale, device);
+    let home_href = if hosting.single_origin() {
+        "/"
+    } else {
+        "/console"
+    };
+    let html = render_wechat_landing_html(&asset.filename, locale, device, home_href);
     let length = html.len();
     let body = if head_only {
         Body::empty()
@@ -280,6 +285,7 @@ fn render_wechat_landing_html(
     filename: &str,
     locale: LandingLocale,
     device: WeChatDevice,
+    home_href: &str,
 ) -> String {
     let lang = match locale {
         LandingLocale::Zh => "zh-CN",
@@ -305,14 +311,14 @@ fn render_wechat_landing_html(
             "在 Safari 中打开 Neha",
             "iPhone 和 iPad 无需下载安装包，添加到主屏幕后即可全屏使用并接收通知。",
             "<ol><li>先点击下方「前往 Neha 主页」离开当前下载页</li><li>进入主页后点击右上角「···」选择「在 Safari 中打开」，再通过底部「分享」添加到主屏幕</li></ol>",
-            "<a class=\"btn\" href=\"/\">前往 Neha 主页</a>".to_owned(),
+            format!("<a class=\"btn\" href=\"{home_href}\">前往 Neha 主页</a>"),
             false,
         ),
         (LandingLocale::En, WeChatDevice::Ios) => (
             "Open Neha in Safari",
             "No installer is needed on iPhone or iPad. Add Neha to your Home Screen in Safari for full-screen use and notifications.",
             "<ol><li>Tap Open Neha below to leave this download link first</li><li>On the home page, tap ··· and choose Open in Safari, then Share and Add to Home Screen</li></ol>",
-            "<a class=\"btn\" href=\"/\">Open Neha</a>".to_owned(),
+            format!("<a class=\"btn\" href=\"{home_href}\">Open Neha</a>"),
             false,
         ),
         (LandingLocale::Zh, WeChatDevice::Desktop) => (

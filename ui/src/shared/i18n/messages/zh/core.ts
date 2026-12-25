@@ -263,7 +263,7 @@ const core: Record<CoreKey, string> = {
   "bot.picture.vermilion.cue.typing": "听你说",
   "bot.picture.vermilion.cue.work": "接手",
   "bot.picture.vermilion.motion": "回应动作",
-  "bot.picture.vermilion.note": "Neha 官方品牌骰子，在所属对话中提供轻量的单次回应动作。",
+  "bot.picture.vermilion.note": "Neha 官方品牌骰子，在主 Bot 的对话中提供轻量的单次回应动作。",
   "bot.unlisted": "未列出的 Bot {number}",
   "bots.colour.black": "黑色",
   "bots.colour.blue": "蓝色",
@@ -430,8 +430,9 @@ const core: Record<CoreKey, string> = {
   "connect.homeScreen.androidPrompt": "直接安装当前 Space，可全屏使用并接收通知。",
   "connect.homeScreen.dismiss": "关闭",
   "connect.homeScreen.ios": "点击下方「分享」，再选择「添加到主屏幕」。",
-  "connect.homeScreen.iosOtherBody":
+  "connect.homeScreen.iosInappBody":
     "点击右上角菜单选择「在 Safari 中打开」，即可全屏使用并开启通知。",
+  "connect.homeScreen.iosOtherBody": "请在 Safari 中打开此地址，即可全屏使用并开启通知。",
   "connect.homeScreen.iosOtherTitle": "在 Safari 中打开，可将 Neha 添加到主屏幕。",
   "connect.homeScreen.other":
     "在浏览器菜单里选择“添加到主屏幕”或“安装应用”。如果用多个 Space，需要把每个 Space 分别添加到主屏幕，可以放进同一个文件夹。",

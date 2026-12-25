@@ -180,6 +180,7 @@ export class VermilionChatMotionMachine {
             this.emptyCue = this.nextCue("empty");
           }
         } else if (confirmedText) {
+          seenEmptyConversations.add(snapshot.conversationId);
           this.prevConfirmedText = true;
           this.typingReadyForWork = true;
           this.emptyCue = this.nextCue("typing");

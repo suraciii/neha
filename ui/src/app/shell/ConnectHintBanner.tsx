@@ -15,7 +15,8 @@ import {
 import Button from "@/shared/ui/Button";
 import IconButton from "@/shared/ui/IconButton";
 
-type BannerVariant = "ios-safari" | "ios-other" | "android-browser" | "android-inapp" | "other";
+type BannerVariant =
+  "ios-safari" | "ios-inapp" | "ios-other" | "android-browser" | "android-inapp" | "other";
 
 // Shown once after a phone connected through /connect, and once on the first
 // HTTPS workspace render in a mobile browser that has not installed Neha yet.
@@ -37,7 +38,8 @@ export default function ConnectHintBanner(props: {
   const clientEnv = currentClientEnvironment();
   const variant = (): BannerVariant => {
     if (clientEnv.platform === "ios") {
-      return clientEnv.iosSafari ? "ios-safari" : "ios-other";
+      if (clientEnv.iosSafari) return "ios-safari";
+      return clientEnv.inAppBrowser ? "ios-inapp" : "ios-other";
     }
     if (clientEnv.platform === "android") {
       return clientEnv.inAppBrowser ? "android-inapp" : "android-browser";
@@ -79,6 +81,7 @@ export default function ConnectHintBanner(props: {
 
   const headline = () => {
     switch (variant()) {
+      case "ios-inapp":
       case "ios-other":
         return t("connect.homeScreen.iosOtherTitle");
       case "android-inapp":
@@ -92,6 +95,8 @@ export default function ConnectHintBanner(props: {
     switch (variant()) {
       case "ios-safari":
         return t("connect.homeScreen.ios");
+      case "ios-inapp":
+        return t("connect.homeScreen.iosInappBody");
       case "ios-other":
         return t("connect.homeScreen.iosOtherBody");
       case "android-browser":
@@ -109,7 +114,12 @@ export default function ConnectHintBanner(props: {
   const showSteps = () => {
     if (apps() === null) return false;
     const current = variant();
-    if (current === "ios-safari" || current === "ios-other" || current === "android-inapp") {
+    if (
+      current === "ios-safari" ||
+      current === "ios-inapp" ||
+      current === "ios-other" ||
+      current === "android-inapp"
+    ) {
       return true;
     }
     return current === "android-browser" && !offered();

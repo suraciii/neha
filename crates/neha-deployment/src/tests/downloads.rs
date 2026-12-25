@@ -488,6 +488,39 @@ async fn the_short_route_serves_a_wechat_landing_page_with_strict_headers_and_he
 }
 
 #[tokio::test]
+async fn ios_wechat_on_multi_space_links_to_console_instead_of_root() {
+    let (fixture, _downloads) =
+        multi_space_fixture_with_downloads(&[("Neha-2026.12.2-release.apk", b"apk-bytes")]).await;
+    let ios_wechat = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 MicroMessenger/8.0.49";
+
+    for (accept_language, expected_lang) in [
+        ("en-US,en;q=0.9", r#"<html lang="en">"#),
+        ("zh-CN,zh;q=0.9", r#"<html lang="zh-CN">"#),
+    ] {
+        let response = fixture
+            .client
+            .get(format!("{}/downloads/android", fixture.base))
+            .header(reqwest::header::HOST, DOMAIN)
+            .header(reqwest::header::USER_AGENT, ios_wechat)
+            .header(reqwest::header::ACCEPT_LANGUAGE, accept_language)
+            .send()
+            .await
+            .expect("an iOS WeChat multi-Space response");
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        let body = response.text().await.expect("iOS WeChat HTML");
+        assert!(body.contains(expected_lang));
+        assert!(
+            body.contains(r#"href="/console""#),
+            "multi-Space iOS WeChat landing page must link to /console: {body}"
+        );
+        assert!(
+            !body.contains(r#"href="/""#),
+            "multi-Space iOS WeChat landing page must not link to bare /: {body}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn the_bare_prefix_is_not_found_with_or_without_its_trailing_slash() {
     let (fixture, _downloads) =
         fixture_with_downloads(&[("Neha-2026.12.1-release.apk", b"apk")]).await;

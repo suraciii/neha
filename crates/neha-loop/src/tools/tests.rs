@@ -1880,6 +1880,38 @@ fn task_plan_parses_whole_or_not_at_all_and_binds_its_call() {
     assert!(
         parse(
             TASK_CREATE,
+            &serde_json::json!({"text": "Ship", "state": "draft", "start_run": true}).to_string()
+        )
+        .is_err(),
+        "start_run is rejected when assignee is omitted"
+    );
+    assert!(
+        parse(
+            super::SPACE_CREATE_BOARD,
+            &serde_json::json!({
+                "name": "Ops",
+                "tasks": [{"text": "Ship", "state": "draft", "start_run": true}]
+            })
+            .to_string()
+        )
+        .is_err(),
+        "space_create_board rejects start_run without assignee"
+    );
+    assert!(
+        parse(
+            super::SPACE_ROUTE_TO_BOARD,
+            &serde_json::json!({
+                "board": neha::id::Id::new(),
+                "task": {"text": "Ship", "state": "draft", "start_run": true}
+            })
+            .to_string()
+        )
+        .is_err(),
+        "space_route_to_board rejects start_run without assignee"
+    );
+    assert!(
+        parse(
+            TASK_CREATE,
             &serde_json::json!({"title": "@Neha", "text": "Ship"}).to_string()
         )
         .is_err(),

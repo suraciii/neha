@@ -492,6 +492,9 @@ async fn create_task(
             "start_run is only valid when state is \"draft\"",
         ));
     }
+    if start_run && assignee.is_none() {
+        return Err(ApiError::invalid_argument("start_run requires an assignee"));
+    }
     if file_ids.len() > neha::record::MAX_MESSAGE_FILES {
         return Err(ApiError::invalid_argument(format!(
             "a Task accepts at most {} file_ids",
@@ -619,14 +622,14 @@ async fn create_task(
     let mut attached_file_ids = Vec::with_capacity(source_files.len());
     let mut cloned_file_events: Vec<neha::record::FileAdded> = Vec::new();
     for file in &source_files {
-        if file.chat == group {
-            attached_file_ids.push(file.id);
+        let target_id = if file.chat == group {
+            file.id
         } else if let Some(pending) = cloned_file_events.iter().find(|pending| {
             pending.sha256 == file.sha256
                 && pending.name == file.name
                 && pending.media_type == file.media_type
         }) {
-            attached_file_ids.push(pending.file);
+            pending.file
         } else if let Some(existing) = context
             .store
             .reader()
@@ -639,7 +642,7 @@ async fn create_task(
             .await
             .map_err(store_error)?
         {
-            attached_file_ids.push(existing.id);
+            existing.id
         } else {
             let new_file_id = Id::new();
             cloned_file_events.push(neha::record::FileAdded {
@@ -650,7 +653,10 @@ async fn create_task(
                 size: file.size,
                 sha256: file.sha256.clone(),
             });
-            attached_file_ids.push(new_file_id);
+            new_file_id
+        };
+        if !attached_file_ids.contains(&target_id) {
+            attached_file_ids.push(target_id);
         }
     }
     let mut result = json!({"task": task, "message": message, "state": state, "user": account.id});
@@ -1431,12 +1437,24 @@ async fn task_state(
                 "a finished or canceled Task cannot be canceled again",
             ));
         }
-        if state == TaskState::Ready
-            && !matches!(view.state, TaskState::Completed | TaskState::Failed)
-        {
-            return Err(ApiError::invalid_argument(
-                "only a completed or failed Task can be reopened",
-            ));
+        if state == TaskState::Ready {
+            if !matches!(view.state, TaskState::Completed | TaskState::Failed) {
+                return Err(ApiError::invalid_argument(
+                    "only a completed or failed Task can be reopened",
+                ));
+            }
+            let state_guard = context
+                .state
+                .read()
+                .map_err(|_| ApiError::internal("state lock"))?;
+            validate_task_ready_claimable(
+                &state_guard,
+                view.group,
+                account.id,
+                view.assignee,
+                TaskWriter::User,
+            )
+            .map_err(ApiError::invalid_argument)?;
         }
         (view.group, view.thread)
     };
@@ -1646,11 +1664,20 @@ pub(in crate::commands) async fn task_reopen(
     fingerprint: String,
     task_id: Id,
 ) -> Result<Outcome, ApiError> {
+    if let Some(mut outcome) =
+        replay_owned(context.store, command_id, &fingerprint, account).await?
+    {
+        if let Ok(view) = load_task(context.store, task_id).await {
+            outcome.queued = schedule_ready(context, view.group).await?;
+        }
+        return Ok(outcome);
+    }
     let view = load_task(context.store, task_id).await?;
     if view.owner != account.id {
         return Err(ApiError::forbidden("only the Task owner reopens it"));
     }
     let group = view.group;
+    let _group_lock = context.locks.groups().lock_many(&[group]).await;
     let mut outcome = task_state(
         context,
         account,
@@ -1660,6 +1687,7 @@ pub(in crate::commands) async fn task_reopen(
         TaskState::Ready,
     )
     .await?;
+    drop(_group_lock);
     outcome.queued = schedule_ready(context, group).await?;
     Ok(outcome)
 }

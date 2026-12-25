@@ -295,8 +295,12 @@ interface Overrides {
   onOpenComputers?: ChatViewProps["onOpenComputers"];
   chat?: Chat | null;
   group?: Group | Accessor<Group>;
+  groups?: Group[];
   users?: User[];
   bots?: Bot[];
+  threadRequest?: ChatViewProps["threadRequest"] | Accessor<ChatViewProps["threadRequest"]>;
+  onClearThreadRequest?: ChatViewProps["onClearThreadRequest"];
+  taskEvents?: number | Accessor<number>;
   onGroupAction?: ChatViewProps["onGroupAction"];
   computer?: Computer | null | Accessor<Computer | null>;
   localComputerId?: string | null;
@@ -452,6 +456,16 @@ function view(overrides: Overrides = {}) {
           : overrides.allowPersonalProviders
       }
       group={typeof overrides.group === "function" ? overrides.group() : (overrides.group ?? null)}
+      groups={overrides.groups}
+      threadRequest={
+        typeof overrides.threadRequest === "function"
+          ? overrides.threadRequest()
+          : overrides.threadRequest
+      }
+      onClearThreadRequest={overrides.onClearThreadRequest}
+      taskEvents={
+        typeof overrides.taskEvents === "function" ? overrides.taskEvents() : overrides.taskEvents
+      }
       conversationLoaded={
         typeof overrides.conversationLoaded === "function"
           ? overrides.conversationLoaded()
@@ -7163,5 +7177,214 @@ describe("ChatView coding conversations", () => {
     expect(document.activeElement).toBe(
       screen.container.querySelector('article[data-message="m1"]'),
     );
+  });
+
+  it("omits source_chat when tracking a message from an unavailable 1:1 Chat while keeping file_ids", async () => {
+    const targetGroup: Group = {
+      id: "g1",
+      name: "Launch",
+      owner: "u1",
+      created: AT,
+      members: [
+        { member: { kind: "user", id: "u1" }, role: "owner" },
+        { member: { kind: "bot", id: "b1" }, role: "post" },
+      ],
+    } as unknown as Group;
+    const command = vi.fn(async (name: string, _args?: unknown) => {
+      if (name === "task_create") return { task: "t-1", message: "m-root", state: "draft" };
+      return [];
+    });
+    const commands = { command } as unknown as Commands;
+    const msgWithFile: Message = {
+      ...message("Ship the updated checklist", "user", AT, "m-src"),
+      file: "f-1",
+    };
+
+    const screen = view({
+      conversationId: "c1",
+      chat: {
+        id: "c1",
+        bot: "b1",
+        owner: "u1",
+        status: "idle",
+        active_run: null,
+        plan: null,
+        bot_usable: false,
+      },
+      groups: [targetGroup],
+      bots: [bot],
+      messages: [msgWithFile],
+      files: { "f-1": fileOf({ id: "f-1", name: "checklist.png", media_type: "image/png" }) },
+      commands,
+    });
+
+    const bubbleText = screen.getByText("Ship the updated checklist");
+    flush(() =>
+      bubbleText.dispatchEvent(
+        new MouseEvent("contextmenu", {
+          bubbles: true,
+          cancelable: true,
+          button: 2,
+          clientX: 30,
+          clientY: 40,
+        }),
+      ),
+    );
+    const trackItem = await waitFor(() => {
+      const found = document.body.querySelector<HTMLButtonElement>(
+        '[data-message-menu-action="promote"]',
+      );
+      if (!found) throw new Error("expected promote menu item");
+      return found;
+    });
+    flush(() => fireEvent.click(trackItem));
+
+    const destinationSelect = await waitFor(() => {
+      const found = document.body.querySelector<HTMLSelectElement>('select[name="task_board"]');
+      if (!found) throw new Error("expected destination select");
+      return found;
+    });
+    flush(() => fireEvent.change(destinationSelect, { target: { value: "g1" } }));
+
+    const saveBtn = await waitFor(() => {
+      const found = [...document.body.querySelectorAll<HTMLButtonElement>("button")].find(
+        (button) => button.getAttribute("type") === "submit" && !button.disabled,
+      );
+      if (!found) throw new Error("expected enabled create task submit button");
+      return found;
+    });
+    flush(() => fireEvent.click(saveBtn));
+
+    await waitFor(() => expect(command).toHaveBeenCalledWith("task_create", expect.any(Object)));
+    const createCall = command.mock.calls.find(([name]) => name === "task_create");
+    expect(createCall?.[1]).toMatchObject({
+      group: "g1",
+      file_ids: ["f-1"],
+    });
+    expect(createCall?.[1]).not.toHaveProperty("source_chat");
+  });
+
+  it("closes a blocking Group overlay before opening a threadRequest and clears the request only once opened", async () => {
+    const group: Group = {
+      id: "g1",
+      name: "Launch",
+      owner: "u1",
+      created: AT,
+      members: [
+        { member: { kind: "user", id: "u1" }, role: "owner" },
+        { member: { kind: "bot", id: "b1" }, role: "post" },
+      ],
+    } as unknown as Group;
+    const root1 = message("Ship checkout", "user", AT, "m1");
+    const command = vi.fn(async (name: string) => {
+      if (name === "group_threads_list") return [];
+      if (name === "task_list") return [];
+      if (name === "group_thread_read") {
+        return { root: root1, replies: [], status: "idle", active_run: null, plan: null };
+      }
+      if (name === "group_canvas_read") {
+        return { content: "# Notes", version: 1, updated: AT, updated_by: "u1" };
+      }
+      return [];
+    });
+    const commands = { command } as unknown as Commands;
+    const [threadRequest, setThreadRequest] = createSignal<{
+      group: string;
+      thread: string;
+      request: number;
+    } | null>(null);
+    const onClearThreadRequest = vi.fn(() => setThreadRequest(null));
+
+    const screen = view({
+      conversationId: "g1",
+      group,
+      chat: null,
+      bot: undefined,
+      bots: [bot],
+      messages: [root1],
+      commands,
+      threadRequest,
+      onClearThreadRequest,
+    });
+
+    // Open the blocking Canvas overlay first via the header Canvas button.
+    flush(() => fireEvent.click(screen.getByRole("button", { name: t("group.view.canvas") })));
+    await waitFor(() => expect(document.body.querySelector('[role="dialog"]')).toBeTruthy());
+
+    // Issue a threadRequest while Canvas is open: Canvas closes first, then Thread opens.
+    flush(() => setThreadRequest({ group: "g1", thread: "m1", request: 1 }));
+
+    await waitFor(() =>
+      expect(screen.getByRole("combobox", { name: "Reply in this Thread" })).toBeTruthy(),
+    );
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+    expect(onClearThreadRequest).toHaveBeenCalledTimes(1);
+  });
+
+  it("refreshes 1:1 task_ref Cards only when taskEvents advances after mount and coalesces rapid bursts", async () => {
+    vi.useFakeTimers();
+    try {
+      const command = vi.fn(async (name: string, _args?: unknown) => {
+        if (name === "task_show") {
+          return {
+            task: "t-live",
+            group: "g1",
+            root_message: "m-root",
+            thread: "m-root",
+            title: "Live title",
+            owner: "u1",
+            assignee: "b1",
+            tags: [],
+            needs: [],
+            state: "completed",
+            active_run: null,
+            claimed_by: null,
+            created: AT,
+            changed_seq: 10,
+          };
+        }
+        return {};
+      });
+      const commands = { command } as unknown as Commands;
+      const taskRefMessage: Message = {
+        ...message("", "bot", AT, "m-card"),
+        card: {
+          kind: "task_ref",
+          input: {
+            task: "t-live",
+            group: "g1",
+            thread: "m-root",
+            title: "Initial title",
+            state: "draft",
+          },
+        },
+      };
+      const [taskEvents, setTaskEvents] = createSignal(3);
+
+      const screen = view({
+        conversationId: "c1",
+        messages: [taskRefMessage],
+        commands,
+        taskEvents,
+      });
+
+      // Mounting with pre-existing taskEvents > 0 must NOT trigger N+1 task_show.
+      await vi.advanceTimersByTimeAsync(100);
+      expect(command).not.toHaveBeenCalledWith("task_show", expect.anything());
+      expect(screen.getByText("Initial title")).toBeTruthy();
+
+      // A rapid burst of taskEvents advances coalesces into a single task_show call.
+      flush(() => setTaskEvents(4));
+      flush(() => setTaskEvents(5));
+      flush(() => setTaskEvents(6));
+      await vi.advanceTimersByTimeAsync(100);
+
+      const showCalls = command.mock.calls.filter(([name]) => name === "task_show");
+      expect(showCalls).toHaveLength(1);
+      expect(showCalls[0]?.[1]).toEqual({ task: "t-live" });
+      await waitFor(() => expect(screen.getByText("Live title")).toBeTruthy());
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

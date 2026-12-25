@@ -164,6 +164,28 @@ describe("VermilionChatMotionMachine", () => {
     expect(settled).toEqual({ emptyCue: null, headerCue: null });
   });
 
+  it("does not replay empty when a restored draft loaded in a hidden tab is later cleared", () => {
+    const machine = new VermilionChatMotionMachine();
+    const loadedHidden = machine.update(
+      snapshot({ conversationId: "chat-hidden-draft", draft: "Saved draft", hidden: true }),
+    );
+    expect(loadedHidden.emptyCue?.cue).toBe("typing");
+
+    const becameVisible = machine.update(
+      snapshot({ conversationId: "chat-hidden-draft", draft: "Saved draft", hidden: false }),
+    );
+    expect(becameVisible.emptyCue).toEqual(loadedHidden.emptyCue);
+
+    const cleared = machine.update(
+      snapshot({ conversationId: "chat-hidden-draft", draft: "", hidden: false }),
+    );
+    expect(cleared).toEqual({ emptyCue: null, headerCue: null });
+    const settled = machine.update(
+      snapshot({ conversationId: "chat-hidden-draft", draft: "", hidden: false }),
+    );
+    expect(settled).toEqual({ emptyCue: null, headerCue: null });
+  });
+
   it("plays ask only for real pending Questions and stays quiet for Approvals, external stops, prepended history, failures, and background completions", () => {
     const machine = new VermilionChatMotionMachine();
     // Opening an existing conversation with history never replays work/done.

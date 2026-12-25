@@ -1680,14 +1680,16 @@ function isConsolePath(pathname) {
  * @param {string} pathname
  */
 function isRootEntryPath(pathname) {
+  const path = String(pathname).replace(/\/+$/, "") || "/";
   return (
-    isConsolePath(pathname) ||
-    pathname === "/space-invite" ||
-    pathname === "/invite" ||
-    pathname === "/setup" ||
-    pathname === "/login" ||
-    pathname === "/reset" ||
-    pathname === "/device"
+    isConsolePath(path) ||
+    path === "/space-invite" ||
+    path === "/invite" ||
+    path === "/register" ||
+    path === "/setup" ||
+    path === "/login" ||
+    path === "/reset" ||
+    path === "/device"
   );
 }
 

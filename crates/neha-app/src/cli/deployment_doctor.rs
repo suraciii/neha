@@ -736,14 +736,23 @@ async fn probe_public_endpoint(
         };
     }
 
-    let root_resp = match client.get(format!("{public_base}/")).send().await {
+    let address_mode = public_config
+        .address_mode
+        .as_deref()
+        .or_else(|| local_config.and_then(|cfg| cfg.address_mode.as_deref()));
+    let web_probe_path = public_web_probe_path(address_mode);
+    let web_probe_url = format!("{public_base}{web_probe_path}");
+
+    let root_resp = match client.get(&web_probe_url).send().await {
         Ok(resp) => resp,
         Err(error) => {
             return DoctorCheck {
                 name: "public_endpoint",
                 status: CheckStatus::Fail,
-                detail: format!("cannot reach {public_base}/: {error}"),
-                fix_hint: Some("Verify reverse proxy routing for `/`.".to_owned()),
+                detail: format!("cannot reach {web_probe_url}: {error}"),
+                fix_hint: Some(format!(
+                    "Verify reverse proxy routing for `{web_probe_path}`."
+                )),
             };
         }
     };
@@ -752,10 +761,12 @@ async fn probe_public_endpoint(
             name: "public_endpoint",
             status: CheckStatus::Fail,
             detail: format!(
-                "{public_base}/ returned HTTP {}",
+                "{web_probe_url} returned HTTP {}",
                 root_resp.status().as_u16()
             ),
-            fix_hint: Some("Check reverse proxy routing and TLS configuration for `/`.".to_owned()),
+            fix_hint: Some(format!(
+                "Check reverse proxy routing and TLS configuration for `{web_probe_path}`."
+            )),
         };
     }
     let csp = root_resp
@@ -768,17 +779,13 @@ async fn probe_public_endpoint(
         return DoctorCheck {
             name: "public_endpoint",
             status: CheckStatus::Fail,
-            detail: format!("{public_base}/ did not serve the Neha web client"),
+            detail: format!("{web_probe_url} did not serve the Neha web client"),
             fix_hint: Some(
                 "Verify the reverse proxy targets the Neha Space service rather than another application."
                     .to_owned(),
             ),
         };
     }
-    let address_mode = public_config
-        .address_mode
-        .as_deref()
-        .or_else(|| local_config.and_then(|cfg| cfg.address_mode.as_deref()));
 
     if let Err((detail, fix_hint)) =
         validate_public_csp(&parsed, public_base, address_mode, csp.as_deref())
@@ -935,6 +942,14 @@ async fn get_with_host(
     request.send().await
 }
 
+fn public_web_probe_path(address_mode: Option<&str>) -> &'static str {
+    if address_mode == Some("subdomain") {
+        "/console"
+    } else {
+        "/"
+    }
+}
+
 fn validate_public_csp(
     parsed: &Url,
     public_base: &str,
@@ -945,11 +960,11 @@ fn validate_public_csp(
         return Ok(());
     }
     if address_mode == Some("subdomain") {
-        // Multi-Space root serves the Console shell whose static CSP uses
-        // `connect-src 'self'` rather than a root `wss://<host>` entry.
+        // Multi-Space root serves the Console shell at `/console` whose static
+        // CSP uses `connect-src 'self'` rather than a root `wss://<host>` entry.
         if !csp.is_some_and(|header| header.contains("connect-src 'self'")) {
             return Err((
-                format!("{public_base}/ CSP is missing expected Console directives"),
+                format!("{public_base}/console CSP is missing expected Console directives"),
                 "Verify the reverse proxy targets the Neha Control Plane and does not strip security headers.".to_owned(),
             ));
         }
@@ -1122,5 +1137,68 @@ mod tests {
             normalize_authority("neha.example.com"),
             Some("neha.example.com".to_owned())
         );
+    }
+
+    #[test]
+    fn public_web_probe_path_uses_console_for_subdomain_deployments() {
+        assert_eq!(public_web_probe_path(Some("subdomain")), "/console");
+        assert_eq!(public_web_probe_path(Some("single_origin")), "/");
+        assert_eq!(public_web_probe_path(None), "/");
+    }
+
+    #[tokio::test]
+    async fn probe_public_endpoint_probes_console_on_subdomain_deployments() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            for _ in 0..4 {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = [0u8; 2048];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let path = req
+                    .lines()
+                    .next()
+                    .and_then(|line| line.split_whitespace().nth(1))
+                    .unwrap_or("");
+                let response = match path {
+                    "/healthz" | "/readyz" => {
+                        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+                            .to_owned()
+                    }
+                    "/api/host/config" => {
+                        let body = r#"{"initialized":true,"address_mode":"subdomain","deployment_mode":"cluster"}"#;
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        )
+                    }
+                    "/console" => {
+                        let body = "<!doctype html><title>Neha Console</title>";
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Security-Policy: default-src 'self'; connect-src 'self'\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        )
+                    }
+                    _ => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        .to_owned(),
+                };
+                let _ = stream.write_all(response.as_bytes()).await;
+            }
+        });
+
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let base = format!("http://{addr}");
+        let check = probe_public_endpoint(&client, &base, None).await;
+        server.await.unwrap();
+        assert_eq!(check.status, CheckStatus::Ok, "{}", check.detail);
     }
 }

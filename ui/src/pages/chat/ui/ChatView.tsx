@@ -719,16 +719,35 @@ export default function ChatView(props: ChatViewProps) {
     },
   );
   createEffect(
-    () => {
-      if (props.retiring === true) return null;
-      const request = props.threadRequest;
-      return request && request.group === props.group?.id ? request : null;
-    },
-    (request) => {
-      if (request) {
-        props.onClearThreadRequest?.();
-        untrack(() => openThread(request.thread));
+    () =>
+      [
+        props.group?.id,
+        props.retiring === true,
+        props.threadRequest,
+        pageDocked(),
+        // Track blocking overlays so closing the top overlay re-runs this effect
+        // until the requested Thread can open.
+        openPage(),
+        threadId(),
+        membersOpen(),
+        groupAction(),
+        canvasOpen(),
+      ] as const,
+    ([groupId, retiring, request, dockedPage]) => {
+      if (retiring || !request || request.group !== groupId) return;
+      if (
+        currentOverlay !== null &&
+        currentOverlay.kind !== "thread" &&
+        !(currentOverlay.kind === "page" && dockedPage)
+      ) {
+        const closer = overlayClosers.at(-1);
+        if (closer !== undefined) {
+          untrack(() => closeOverlay(closer));
+          return;
+        }
       }
+      props.onClearThreadRequest?.();
+      untrack(() => openThread(request.thread));
     },
   );
   // Keep embedded 1:1 `task_ref` Cards in sync with live WebSocket Task events
@@ -745,8 +764,16 @@ export default function ChatView(props: ChatViewProps) {
     }
     return ids;
   });
+  let chatRefTaskTimer: ReturnType<typeof setTimeout> | null = null;
+  const clearChatRefTaskTimer = () => {
+    if (chatRefTaskTimer !== null) {
+      clearTimeout(chatRefTaskTimer);
+      chatRefTaskTimer = null;
+    }
+  };
   onCleanup(() => {
     chatRefTaskGeneration += 1;
+    clearChatRefTaskTimer();
   });
   createEffect(
     () =>
@@ -760,28 +787,44 @@ export default function ChatView(props: ChatViewProps) {
       const switched = previous === undefined || previous[0] !== conversationId;
       if (switched || joined === "") {
         chatRefTaskGeneration += 1;
+        clearChatRefTaskTimer();
         setChatRefTasks({});
       }
-      if (retiring || joined === "" || events === 0) return;
+      if (retiring) {
+        chatRefTaskGeneration += 1;
+        clearChatRefTaskTimer();
+        return;
+      }
+      if (joined === "" || switched) return;
+      // On initial mount or conversation switch, `chat_read` already enriched
+      // embedded `task_ref` Cards; only poll `task_show` when `taskEvents`
+      // actually advances while this Chat is active, coalescing rapid bursts.
+      const previousEvents = previous[3];
+      if (events === 0 || events === previousEvents) return;
       const ids = joined.split(",");
       const current = ++chatRefTaskGeneration;
-      void Promise.all(
-        ids.map(async (taskId) => {
-          try {
-            const shown = await props.commands.command("task_show", { task: taskId });
-            return shown ? ([taskId, shown] as const) : null;
-          } catch {
-            return null;
-          }
-        }),
-      ).then((entries) => {
+      clearChatRefTaskTimer();
+      chatRefTaskTimer = setTimeout(() => {
+        chatRefTaskTimer = null;
         if (current !== chatRefTaskGeneration) return;
-        const next: Record<string, TaskView> = {};
-        for (const entry of entries) {
-          if (entry !== null) next[entry[0]] = entry[1];
-        }
-        setChatRefTasks(next);
-      });
+        void Promise.all(
+          ids.map(async (taskId) => {
+            try {
+              const shown = await props.commands.command("task_show", { task: taskId });
+              return shown ? ([taskId, shown] as const) : null;
+            } catch {
+              return null;
+            }
+          }),
+        ).then((entries) => {
+          if (current !== chatRefTaskGeneration) return;
+          const next: Record<string, TaskView> = {};
+          for (const entry of entries) {
+            if (entry !== null) next[entry[0]] = entry[1];
+          }
+          setChatRefTasks(next);
+        });
+      }, 40);
     },
   );
   createEffect(
@@ -2805,7 +2848,7 @@ export default function ChatView(props: ChatViewProps) {
                 groups={fromChat() ? props.groups : undefined}
                 boards={props.boards}
                 onCreateBoard={props.onCreateBoard}
-                sourceChat={fromChat() ? props.conversationId : undefined}
+                sourceChat={fromChat() && !unavailable() ? props.conversationId : undefined}
                 task={task()}
                 rootMessage={rootMessage()}
                 tasks={tasks()}

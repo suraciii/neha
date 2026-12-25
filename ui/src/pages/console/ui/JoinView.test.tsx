@@ -302,4 +302,28 @@ describe("JoinView external sign-in", () => {
       missingSingleOrigin.getByRole("link", { name: "Back to Your Spaces" }).getAttribute("href"),
     ).toBe("/");
   });
+
+  it("shows the in-app browser notice above the invite form in WeChat and hides it in standard browsers", () => {
+    const originalUserAgent = Object.getOwnPropertyDescriptor(navigator, "userAgent");
+    const setUA = (value: string) =>
+      Object.defineProperty(navigator, "userAgent", { configurable: true, value });
+    try {
+      setUA(
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 MicroMessenger/8.0.49",
+      );
+      const wechat = render(() => <JoinView {...joinProps()} />);
+      const notice = wechat.getByText(/You are in an in-app browser/);
+      const email = wechat.getByLabelText("Email");
+      expect(notice.compareDocumentPosition(email) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+      cleanup();
+
+      setUA(
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1",
+      );
+      const safari = render(() => <JoinView {...joinProps()} />);
+      expect(safari.queryByText(/You are in an in-app browser/)).toBeNull();
+    } finally {
+      if (originalUserAgent) Object.defineProperty(navigator, "userAgent", originalUserAgent);
+    }
+  });
 });

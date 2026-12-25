@@ -234,13 +234,50 @@ public class SpaceBootstrapTest {
         assertTrue(SpaceBootstrap.mayNameDeploymentRoot("https://example.com/"));
         assertTrue(SpaceBootstrap.mayNameDeploymentRoot("https://example.com/console/spaces"));
         assertTrue(SpaceBootstrap.mayNameDeploymentRoot("https://example.com/login?space=acme"));
+        assertTrue(SpaceBootstrap.mayNameDeploymentRoot("https://example.com/register"));
+        assertTrue(SpaceBootstrap.mayNameDeploymentRoot("https://example.com/register/"));
         assertTrue(SpaceBootstrap.mayNameDeploymentRoot("https://example.com/setup#token"));
         assertTrue(SpaceBootstrap.mayNameDeploymentRoot("https://example.com/device"));
         // An ordinary Space page or invitation link never waits on a root probe.
         assertFalse(SpaceBootstrap.mayNameDeploymentRoot("https://acme.example.com/chat/42"));
+        assertFalse(SpaceBootstrap.mayNameDeploymentRoot("https://acme.example.com/register-other"));
         assertFalse(SpaceBootstrap.mayNameDeploymentRoot("https://acme.example.com/console-other"));
         assertFalse(SpaceBootstrap.mayNameDeploymentRoot("https://acme.example.com/administrator"));
         assertFalse(SpaceBootstrap.mayNameDeploymentRoot(null));
+    }
+
+    @Test
+    public void resolveDeploymentRootPageRewritesBareRootToConsoleAndPreservesOtherRootPages() {
+        String root = "https://example.com";
+        assertEquals(
+            "https://example.com/console",
+            SpaceBootstrap.resolveDeploymentRootPage(root, "https://example.com")
+        );
+        assertEquals(
+            "https://example.com/console",
+            SpaceBootstrap.resolveDeploymentRootPage(root, "https://example.com/")
+        );
+        assertEquals(
+            "https://example.com/?ref=link",
+            SpaceBootstrap.resolveDeploymentRootPage(root, "https://example.com/?ref=link")
+        );
+        assertEquals(
+            "https://example.com/#section",
+            SpaceBootstrap.resolveDeploymentRootPage(root, "https://example.com/#section")
+        );
+        assertEquals(
+            "https://example.com/register",
+            SpaceBootstrap.resolveDeploymentRootPage(root, "https://example.com/register")
+        );
+        assertEquals(
+            "https://example.com/console/spaces",
+            SpaceBootstrap.resolveDeploymentRootPage(root, null)
+        );
+        assertEquals(
+            "https://example.com/console/spaces",
+            SpaceBootstrap.resolveDeploymentRootPage(root, "https://other.example.com/")
+        );
+        assertNull(SpaceBootstrap.resolveDeploymentRootPage("http://example.com", "http://example.com/"));
     }
 
     @Test

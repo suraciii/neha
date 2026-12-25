@@ -535,3 +535,74 @@ describe("desktop and installed-PWA browser guidance", () => {
     expect(screen.queryByText("In the browser menu, choose Add to Home Screen.")).toBeNull();
   });
 });
+
+describe("multi-Space Console root browser URLs", () => {
+  const subdomainDeployment: GetAppsDialogProps["deployment"] = {
+    deployment_mode: "cluster",
+    address_mode: "subdomain",
+    root_origin: "https://neha.example.com/",
+    connect_enabled: false,
+  };
+
+  it("appends /console to browser copyable URLs on the Console root across iOS, Android in-app, and OtherDevices", () => {
+    // 1. iOS non-Safari primary block (IosOtherGuide)
+    renderDialog({
+      deployment: subdomainDeployment,
+      env: clientEnvironmentFrom({
+        userAgent:
+          "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/128.0.6613.98 Mobile/15E148 Safari/604.1",
+        navigatorPlatform: "iPhone",
+        maxTouchPoints: 5,
+        standalone: false,
+        desktopShell: false,
+      }),
+    });
+    expect(screen.getByText("https://neha.example.com/console")).toBeTruthy();
+    cleanup();
+
+    // 2. Android in-app browser fallback (AndroidGuide)
+    renderDialog({
+      deployment: subdomainDeployment,
+      env: clientEnvironmentFrom({
+        userAgent:
+          "Mozilla/5.0 (Linux; Android 14; Pixel 8 Build/UQ1A; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/126.0.0.0 Mobile Safari/537.36 MicroMessenger/8.0.49",
+        navigatorPlatform: "Linux armv8l",
+        maxTouchPoints: 5,
+        standalone: false,
+        desktopShell: false,
+      }),
+    });
+    expect(screen.getByText("https://neha.example.com/console")).toBeTruthy();
+    cleanup();
+
+    // 3. Desktop OtherDevices iOS copy URL gets /console while Android pairing keeps bare root origin
+    renderDialog({
+      deployment: subdomainDeployment,
+      env: macEnv(),
+      downloads: { downloads: { source: "hosted", android_apk: APK }, disabled: false },
+    });
+    expect(screen.getByText("https://neha.example.com/console")).toBeTruthy();
+    expect(screen.getByText("https://neha.example.com")).toBeTruthy();
+    cleanup();
+
+    // 4. Space subdomain does NOT append /console
+    renderDialog({
+      deployment: subdomainDeployment,
+      location: {
+        origin: "https://alice.neha.example.com",
+        protocol: "https:",
+        hostname: "alice.neha.example.com",
+      },
+      env: clientEnvironmentFrom({
+        userAgent:
+          "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/128.0.6613.98 Mobile/15E148 Safari/604.1",
+        navigatorPlatform: "iPhone",
+        maxTouchPoints: 5,
+        standalone: false,
+        desktopShell: false,
+      }),
+    });
+    expect(screen.getByText("https://alice.neha.example.com")).toBeTruthy();
+    expect(screen.queryByText("https://alice.neha.example.com/console")).toBeNull();
+  });
+});
