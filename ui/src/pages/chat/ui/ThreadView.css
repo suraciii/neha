@@ -38,6 +38,13 @@
     background: var(--bg);
   }
 
+  .thread-view__task-status {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--gap-cluster);
+  }
+
   .thread-view__task-actions {
     display: flex;
     flex-wrap: wrap;
@@ -52,5 +59,10 @@
 
   .thread-view__task-state--completed {
     color: var(--success);
+  }
+
+  .thread-view__task-note {
+    font-size: var(--text-sm);
+    color: var(--ink-3);
   }
 }

@@ -1467,6 +1467,14 @@ export default function TaskThread(props: TaskThreadProps) {
                               <Match when={card().kind === TASK_CARD_KIND}>
                                 <TaskRefCard
                                   card={card()}
+                                  liveState={(ref) =>
+                                    props.tasks?.find((known) => known.task === ref.task)?.state ??
+                                    null
+                                  }
+                                  liveTitle={(ref) =>
+                                    props.tasks?.find((known) => known.task === ref.task)?.title ??
+                                    null
+                                  }
                                   groupName={(groupId) =>
                                     props.groups?.find((known) => known.id === groupId)?.name ??
                                     props.boards?.find((known) => known.board === groupId)?.name ??

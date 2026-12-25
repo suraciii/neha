@@ -161,6 +161,11 @@ describe("App Tasks and Boards", () => {
         target: { value: "tracked" },
       }),
     );
+    flush(() =>
+      fireEvent.change(promoted.querySelector<HTMLSelectElement>('select[name="task_assignee"]')!, {
+        target: { value: "b1" },
+      }),
+    );
     fireEvent.submit(promoted.querySelector("form")!);
     await waitFor(() =>
       expect(space.taskPromotes).toEqual([
@@ -168,15 +173,17 @@ describe("App Tasks and Boards", () => {
           message: "m1",
           title: "Ship launch checklist",
           state: "draft",
-          assignee: null,
+          assignee: "b1",
           tags: ["tracked"],
           needs: [],
         },
       ]),
     );
     // In-place tracking keeps the original message in the Group, opens its
-    // Thread with the Task status bar, and reveals the Group Board switch.
+    // Thread with the Task status bar (without duplicating TaskCard inside
+    // ThreadView), and reveals the Group Board switch.
     await waitFor(() => expect(view.container.querySelector("[data-thread-task]")).toBeTruthy());
+    expect(view.container.querySelector(".thread-view .task-card")).toBeNull();
     await waitFor(() =>
       expect(view.container.querySelector('[aria-label="Group view"]')).toBeTruthy(),
     );
@@ -197,6 +204,15 @@ describe("App Tasks and Boards", () => {
     await waitFor(() => expect(view.container.querySelector("#group-board-panel")).toBeTruthy());
     expect(view.container.querySelector("#group-board-panel")?.textContent).toContain(
       "Ship launch checklist",
+    );
+    // Opening the Task from Group Board labels the Thread close button "Back to Board".
+    flush(() =>
+      fireEvent.click(
+        view.container.querySelector<HTMLElement>('#group-board-panel [data-task="t1"]')!,
+      ),
+    );
+    await waitFor(() =>
+      expect(view.container.querySelector('[aria-label="Back to Board"]')).toBeTruthy(),
     );
   });
 
@@ -245,6 +261,20 @@ describe("App Tasks and Boards", () => {
       expect(view.container.querySelector('[aria-label="Close Thread"]')).toBeTruthy(),
     );
     expect(view.container.textContent).toContain("Redesign mobile details");
+
+    // Closing the Thread, leaving the Group, and returning must NOT re-open the
+    // old Thread (verifying `threadRequest` was cleared on consume).
+    flush(() => fireEvent.click(view.container.querySelector('[aria-label="Close Thread"]')!));
+    await waitFor(() => expect(view.container.querySelector(".thread-view")).toBeNull());
+    flush(() => fireEvent.click(view.container.querySelector(`[data-bot-row="${space.bot.id}"]`)!));
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-task-ref="t-proj"]')).toBeTruthy(),
+    );
+    flush(() => fireEvent.click(view.container.querySelector('[data-group-row="g-proj"]')!));
+    await waitFor(() =>
+      expect(view.container.querySelector(".chat__name--group")?.textContent).toContain("Neha Dev"),
+    );
+    expect(view.container.querySelector(".thread-view")).toBeNull();
 
     // Archiving the Group from its roster menu makes it read-only and offers Restore.
     flush(() => fireEvent.click(button(view, "More actions for Neha Dev")));

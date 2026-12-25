@@ -1717,145 +1717,154 @@ export default function Roster(props: RosterProps) {
                   </Show>
                 </div>
               </Show>
-              <For each={visibleGroups()}>
-                {(group) => {
-                  const entry = () => attentionByConversation().get(group.id);
-                  const press = rowPressHandlers(
-                    "group",
-                    () => group.id,
-                    () => props.onGroup?.(group, entry()),
-                  );
-                  onCleanup(press.cancel);
-                  const menu = () => rowMenuFor("group", group.id);
-                  const scope = (): NotificationScope => ({ kind: "group", group: group.id });
-                  return (
-                    <div class="roster__item" data-group-item={group.id}>
-                      <GroupRow
-                        group={group}
-                        collapsed={props.collapsed}
-                        account={props.account}
-                        soloLocal={props.soloLocal}
-                        bots={props.bots}
-                        users={props.users ?? []}
-                        active={chatSurfaceActive() && props.activeGroup?.id === group.id}
-                        status={props.groupStatuses?.[group.id] ?? "idle"}
-                        progress={props.groupProgress?.[group.id]}
-                        preview={props.previews[group.id]}
-                        unread={props.unread[group.id] === true}
-                        waitingOn={props.groupWaitingOn?.(group)}
-                        onOpen={() => props.onGroup?.(group, entry())}
-                        triggers={press.handlers}
-                      />
-                      <IconButton
-                        icon="more"
-                        label={t("group.more", { name: group.name })}
-                        size="xs"
-                        class={`roster__row-more${props.mobile ? " roster__row-more--always" : ""}`}
-                        data-group-menu={group.id}
-                        ariaHasPopup="menu"
-                        ariaExpanded={menu() !== null}
-                        onClick={(event) => {
-                          if (menu() !== null) {
-                            closeRowMenu();
-                            return;
-                          }
-                          openRowMenu("group", group.id, event.currentTarget, null);
-                        }}
-                      />
-                      <MenuPanel
-                        anchor={menu()?.anchor}
-                        point={menu()?.point ?? null}
-                        open={menu() !== null}
-                        onClose={onRowMenuClose}
-                        retainFocusOnSelect
-                        align="start"
-                        minWidth={200}
-                        maxWidth={248}
-                        label={t("group.more", { name: group.name })}
-                        panelRef={(element) => {
-                          element.dataset.groupMenu = group.id;
-                          element.dataset.groupMenuPanel = group.id;
-                        }}
-                      >
-                        <Show when={canManageGroup(group, props.account)}>
-                          <MenuItem
-                            icon="gear"
-                            label={t("group.settings.open")}
-                            data-group-settings={group.id}
-                            onSelect={() => {
-                              closeRowMenu();
-                              props.onGroupSettings?.(group);
-                            }}
-                          />
-                          <MenuItem
-                            icon={group.archived === true ? "repeat" : "inbox"}
-                            label={
-                              group.archived === true
-                                ? t("group.archived.restore")
-                                : t("group.archive.action")
-                            }
-                            data-group-archive={group.id}
-                            ariaDisabled={restoringGroup() === group.id}
-                            onSelect={() => {
-                              if (group.archived === true) {
-                                void restoreGroupFromMenu(group);
-                              } else {
-                                closeRowMenu();
-                                props.onGroupAction?.(group, "archive");
-                              }
-                            }}
-                          />
-                        </Show>
-                        <MenuItem
-                          icon="bell"
-                          label={
-                            props.notificationMuted(scope())
-                              ? t("notify.group.unmute", { name: group.name })
-                              : t("notify.group.mute", { name: group.name })
-                          }
-                          data-group-mute={group.id}
-                          ariaDisabled={props.notificationBusy(scope())}
-                          onSelect={() => void toggleGroupMute(group)}
+              <Show
+                when={visibleGroups().length > 0}
+                fallback={
+                  <Show when={!props.collapsed && hasArchivedGroups() && !showArchivedGroups()}>
+                    <p class="roster__boards-empty">{t("group.archived.activeEmpty")}</p>
+                  </Show>
+                }
+              >
+                <For each={visibleGroups()}>
+                  {(group) => {
+                    const entry = () => attentionByConversation().get(group.id);
+                    const press = rowPressHandlers(
+                      "group",
+                      () => group.id,
+                      () => props.onGroup?.(group, entry()),
+                    );
+                    onCleanup(press.cancel);
+                    const menu = () => rowMenuFor("group", group.id);
+                    const scope = (): NotificationScope => ({ kind: "group", group: group.id });
+                    return (
+                      <div class="roster__item" data-group-item={group.id}>
+                        <GroupRow
+                          group={group}
+                          collapsed={props.collapsed}
+                          account={props.account}
+                          soloLocal={props.soloLocal}
+                          bots={props.bots}
+                          users={props.users ?? []}
+                          active={chatSurfaceActive() && props.activeGroup?.id === group.id}
+                          status={props.groupStatuses?.[group.id] ?? "idle"}
+                          progress={props.groupProgress?.[group.id]}
+                          preview={props.previews[group.id]}
+                          unread={props.unread[group.id] === true}
+                          waitingOn={props.groupWaitingOn?.(group)}
+                          onOpen={() => props.onGroup?.(group, entry())}
+                          triggers={press.handlers}
                         />
-                        <Show when={rowMenuError()}>
-                          <p class="field__error" role="alert">
-                            {rowMenuError()}
-                          </p>
-                        </Show>
-                        <Show
-                          when={group.owner === props.account.id || group.everyone === undefined}
+                        <IconButton
+                          icon="more"
+                          label={t("group.more", { name: group.name })}
+                          size="xs"
+                          class={`roster__row-more${props.mobile ? " roster__row-more--always" : ""}`}
+                          data-group-menu={group.id}
+                          ariaHasPopup="menu"
+                          ariaExpanded={menu() !== null}
+                          onClick={(event) => {
+                            if (menu() !== null) {
+                              closeRowMenu();
+                              return;
+                            }
+                            openRowMenu("group", group.id, event.currentTarget, null);
+                          }}
+                        />
+                        <MenuPanel
+                          anchor={menu()?.anchor}
+                          point={menu()?.point ?? null}
+                          open={menu() !== null}
+                          onClose={onRowMenuClose}
+                          retainFocusOnSelect
+                          align="start"
+                          minWidth={200}
+                          maxWidth={248}
+                          label={t("group.more", { name: group.name })}
+                          panelRef={(element) => {
+                            element.dataset.groupMenu = group.id;
+                            element.dataset.groupMenuPanel = group.id;
+                          }}
                         >
-                          <MenuSeparator />
-                          <Show when={group.owner === props.account.id}>
+                          <Show when={canManageGroup(group, props.account)}>
                             <MenuItem
-                              icon="trash"
-                              danger
-                              label={t("group.delete.action")}
-                              data-group-delete={group.id}
+                              icon="gear"
+                              label={t("group.settings.open")}
+                              data-group-settings={group.id}
                               onSelect={() => {
                                 closeRowMenu();
-                                props.onGroupAction?.(group, "delete");
+                                props.onGroupSettings?.(group);
+                              }}
+                            />
+                            <MenuItem
+                              icon={group.archived === true ? "repeat" : "inbox"}
+                              label={
+                                group.archived === true
+                                  ? t("group.archived.restore")
+                                  : t("group.archive.action")
+                              }
+                              data-group-archive={group.id}
+                              ariaDisabled={restoringGroup() === group.id}
+                              onSelect={() => {
+                                if (group.archived === true) {
+                                  void restoreGroupFromMenu(group);
+                                } else {
+                                  closeRowMenu();
+                                  props.onGroupAction?.(group, "archive");
+                                }
                               }}
                             />
                           </Show>
-                          <Show when={group.owner !== props.account.id}>
-                            <MenuItem
-                              icon="arrow-right"
-                              danger
-                              label={t("group.leave.action")}
-                              data-group-leave={group.id}
-                              onSelect={() => {
-                                closeRowMenu();
-                                props.onGroupAction?.(group, "leave");
-                              }}
-                            />
+                          <MenuItem
+                            icon="bell"
+                            label={
+                              props.notificationMuted(scope())
+                                ? t("notify.group.unmute", { name: group.name })
+                                : t("notify.group.mute", { name: group.name })
+                            }
+                            data-group-mute={group.id}
+                            ariaDisabled={props.notificationBusy(scope())}
+                            onSelect={() => void toggleGroupMute(group)}
+                          />
+                          <Show when={rowMenuError()}>
+                            <p class="field__error" role="alert">
+                              {rowMenuError()}
+                            </p>
                           </Show>
-                        </Show>
-                      </MenuPanel>
-                    </div>
-                  );
-                }}
-              </For>
+                          <Show
+                            when={group.owner === props.account.id || group.everyone === undefined}
+                          >
+                            <MenuSeparator />
+                            <Show when={group.owner === props.account.id}>
+                              <MenuItem
+                                icon="trash"
+                                danger
+                                label={t("group.delete.action")}
+                                data-group-delete={group.id}
+                                onSelect={() => {
+                                  closeRowMenu();
+                                  props.onGroupAction?.(group, "delete");
+                                }}
+                              />
+                            </Show>
+                            <Show when={group.owner !== props.account.id}>
+                              <MenuItem
+                                icon="arrow-right"
+                                danger
+                                label={t("group.leave.action")}
+                                data-group-leave={group.id}
+                                onSelect={() => {
+                                  closeRowMenu();
+                                  props.onGroupAction?.(group, "leave");
+                                }}
+                              />
+                            </Show>
+                          </Show>
+                        </MenuPanel>
+                      </div>
+                    );
+                  }}
+                </For>
+              </Show>
             </Show>
             <RosterBoardsSection
               boards={props.boards}

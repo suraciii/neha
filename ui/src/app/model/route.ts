@@ -783,6 +783,10 @@ export function createRoute(deps: RouteDeps) {
     setThreadRequest({ group, thread, request: ++threadRequests });
   }
 
+  function clearThreadRequest() {
+    setThreadRequest(null);
+  }
+
   function openGroupMembersRequest(group: string) {
     setGroupMembersRequest({ group, request: ++groupMembersRequests });
   }
@@ -1342,6 +1346,7 @@ export function createRoute(deps: RouteDeps) {
     threadRequest,
     setThreadRequest,
     openGroupThread,
+    clearThreadRequest,
     clearBoardFocus,
     groupMembersRequest,
     setGroupMembersRequest,

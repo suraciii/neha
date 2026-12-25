@@ -10,9 +10,10 @@ import "./TaskRefCard.css";
 
 export interface TaskRefCardProps {
   card: Card;
-  // Optional live lookup so a 1:1 Chat Card reflects the Task's current state
-  // and readable Group name once known, falling back to the recorded snapshot.
+  // Optional live lookups so a 1:1 Chat Card reflects the Task's current state,
+  // readable title, and Group name once known, falling back to the snapshot.
   liveState?: (reference: TaskRefCardReference) => TaskState | null | undefined;
+  liveTitle?: (reference: TaskRefCardReference) => string | null | undefined;
   groupName?: (groupId: string) => string | null | undefined;
   onOpen?: (reference: TaskRefCardReference) => Promise<string | null> | string | null;
 }
@@ -62,6 +63,7 @@ export default function TaskRefCard(props: TaskRefCardProps) {
     <Show when={reference()} fallback={<CardPlaceholder kind={props.card.kind} />}>
       {(parsed) => {
         const state = () => props.liveState?.(parsed()) ?? parsed().state;
+        const displayTitle = () => props.liveTitle?.(parsed())?.trim() || parsed().title;
         const badgeTone = () =>
           state() === "failed" || state() === "blocked"
             ? ("danger" as const)
@@ -80,7 +82,7 @@ export default function TaskRefCard(props: TaskRefCardProps) {
               <Icon name="kanban" size="md" class="task-ref-card__icon" />
               <div class="task-ref-card__body">
                 <div class="task-ref-card__title" id={titleId}>
-                  {parsed().title}
+                  {displayTitle()}
                 </div>
                 <div class="task-ref-card__meta">
                   <Badge

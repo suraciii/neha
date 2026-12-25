@@ -400,7 +400,8 @@ describe("AllTasksView", () => {
     if (!boardSelect) throw new Error("no Board picker in overview create");
     expect(boardSelect.value).toBe("");
     expect([...boardSelect.options].map((option) => option.textContent?.trim())).toEqual([
-      "Choose a Board",
+      "Choose a Group or Board",
+      "Design Group",
       "Launch Board",
     ]);
     const cancel = [...document.querySelectorAll<HTMLButtonElement>(".dialog__foot button")].find(
@@ -758,6 +759,7 @@ describe("AllTasksView", () => {
     const view = render(() => (
       <AllTasksView
         {...baseProps}
+        groups={[]}
         boards={[quiet, legacy]}
         archivedBoards={[oldBoard]}
         commands={{ command } as unknown as Commands}

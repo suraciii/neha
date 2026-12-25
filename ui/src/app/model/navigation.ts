@@ -264,7 +264,21 @@ export function createAppNavigation(inputs: AppNavigationInputs) {
     } else {
       route.remember(next);
     }
-    await chatRuntime.selectGroup(group);
+    const selected = chatRuntime.selectGroup(group);
+    const token = beginNavigation();
+    const chrome = navigationChrome();
+    await selected;
+    if (
+      appDisposed ||
+      token !== navigationGeneration ||
+      chrome !== navigationChrome() ||
+      shellState.account === null ||
+      shellState.workspace !== "ready" ||
+      route.view() !== "chats" ||
+      chatState.activeGroup?.id !== group.id
+    ) {
+      return;
+    }
     route.openGroupThread(group.id, thread);
   }
 
@@ -470,25 +484,43 @@ export function createAppNavigation(inputs: AppNavigationInputs) {
       return null;
     }
     if (allBoards().some((known) => known.board === reference.group)) {
+      beginNavigation();
       openBoardTaskFromChat(reference.group, reference.task);
       return null;
     }
+    const token = beginNavigation();
+    const baseline = navigationSnapshot();
+    let foundGroup = false;
     try {
       const shown = await commands.command("group_show", { group: reference.group });
+      if (!navigationStillCurrent(token, baseline)) return null;
       if (shown) {
-        await chatRuntime.refreshGroups();
-        await openGroupThreadTarget(reference.group, reference.thread);
-        return null;
+        foundGroup = true;
       }
     } catch {
+      if (!navigationStillCurrent(token, baseline)) return null;
       // Fall through to Board lookup if this ID belongs to a standalone Board.
     }
-    const boardErr = await openBoardTarget(reference.group, { quiet: true });
-    if (boardErr === null && route.board() === reference.group) {
-      openBoardTaskFromChat(reference.group, reference.task);
+    if (foundGroup) {
+      try {
+        await chatRuntime.refreshGroups();
+      } catch {
+        if (!navigationStillCurrent(token, baseline)) return null;
+        return t("action.targetUnavailable");
+      }
+      if (!navigationStillCurrent(token, baseline)) return null;
+      if (!chatState.groups.some((known) => known.id === reference.group)) {
+        return t("action.targetUnavailable");
+      }
+      await openGroupThreadTarget(reference.group, reference.thread);
       return null;
     }
-    return t("action.targetUnavailable");
+    const boardErr = await openBoardTarget(reference.group);
+    if (boardErr !== null) return boardErr;
+    if (route.board() === reference.group) {
+      openBoardTaskFromChat(reference.group, reference.task);
+    }
+    return null;
   }
 
   function openBoardRequest(

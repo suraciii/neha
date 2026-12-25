@@ -62,6 +62,9 @@ interface TaskFormSheetProps {
   // mounted while the Board form covers it, so the answer names the Board it
   // created (`null` when the reader cancelled) and the form selects it.
   onCreateBoard?: (onFinished: (created: string | null) => void) => void;
+  // Optional originating 1:1 Chat so `task_create` also posts a clickable
+  // `task_ref` Card back into the Chat atomically.
+  sourceChat?: string;
   task?: TaskView;
   rootMessage?: Message;
   tasks: TaskView[];
@@ -72,6 +75,40 @@ interface TaskFormSheetProps {
   onSaved: (result: TaskFormResult) => void;
 }
 
+function cleanSuggestedTitle(message: Message | undefined): string {
+  if (!message) return "";
+  for (const rawLine of message.text.split("\n")) {
+    const stripped = rawLine
+      .replace(/(?:^|\s)@[^\s@]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (stripped !== "") return [...stripped].slice(0, 80).join("");
+  }
+  return "";
+}
+
+function initialTaskText(message: Message | undefined): string {
+  if (!message) return "";
+  const trimmed = message.text.trim();
+  if (trimmed !== "") return message.text;
+  const hasFiles = (message.files?.length ?? 0) > 0 || Boolean(message.file);
+  return hasFiles ? t("task.fromAttachment") : "";
+}
+
+function rootMessageFileIds(message: Message | undefined): string[] {
+  if (!message) return [];
+  const ids: string[] = [];
+  if (Array.isArray(message.files)) {
+    for (const id of message.files) {
+      if (typeof id === "string" && id !== "" && !ids.includes(id)) ids.push(id);
+    }
+  }
+  if (typeof message.file === "string" && message.file !== "" && !ids.includes(message.file)) {
+    ids.push(message.file);
+  }
+  return ids;
+}
+
 // The one Task form for a new Task, a promoted root, and an owner's edit.
 // Promotion never writes the root text: the command names the existing Message
 // and carries its optional fields in the same atomic create.
@@ -79,9 +116,13 @@ export default function TaskFormSheet(props: TaskFormSheetProps) {
   // Callers pass an immutable open-sheet snapshot for `task` / `rootMessage`,
   // so writable derived signals initialize cleanly without clobbering edits.
   const [text, setText] = createSignal(() =>
-    props.mode === "create" ? (props.rootMessage?.text ?? "") : "",
+    props.mode === "create" ? initialTaskText(props.rootMessage) : "",
   );
-  const [shortTitle, setShortTitle] = createSignal(() => props.task?.title ?? "");
+  const [shortTitle, setShortTitle] = createSignal(() =>
+    props.mode === "edit"
+      ? (props.task?.title ?? "")
+      : (props.task?.title ?? cleanSuggestedTitle(props.rootMessage)),
+  );
   const [initialState, setInitialState] = createSignal<"draft" | "ready">(
     () => props.defaultState ?? "ready",
   );
@@ -340,6 +381,7 @@ export default function TaskFormSheet(props: TaskFormSheetProps) {
       let savedBoard: string | undefined;
       let savedGroup: string | undefined;
       if (props.mode === "create") {
+        const forwardedFiles = rootMessageFileIds(props.rootMessage);
         const args: CommandArgs<"task_create"> = {
           group: scope(),
           text: text().trim(),
@@ -351,6 +393,8 @@ export default function TaskFormSheet(props: TaskFormSheetProps) {
           ...(chosenState === "draft" && startRun() && chosenAssignee !== null
             ? { start_run: true }
             : {}),
+          ...(forwardedFiles.length > 0 ? { file_ids: forwardedFiles } : {}),
+          ...(props.sourceChat ? { source_chat: props.sourceChat } : {}),
         };
         const result = await props.commands.command("task_create", args);
         taskId = taskResultId(result, "task");

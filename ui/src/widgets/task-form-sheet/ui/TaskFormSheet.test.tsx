@@ -747,4 +747,75 @@ describe("TaskFormSheet overview create", () => {
       }),
     );
   });
+
+  it("strips leading @mention into shortTitle and forwards file_ids and source_chat from 1:1 messages", async () => {
+    const group: Group = {
+      id: "g-design",
+      owner: "u1",
+      name: "Design",
+      created: "2026-01-01T00:00:00Z",
+      members: [
+        { member: { kind: "user", id: "u1" }, role: "manage" },
+        { member: { kind: "bot", id: "bot-1" }, role: "post", subscription: "mentions" },
+      ],
+      status: "idle",
+      active_runs: [],
+      deleted_bots: [],
+    };
+    const rootWithImage: Message = {
+      id: "dm-img",
+      chat: "c-dm",
+      author: { kind: "user", id: "u1" },
+      acting: null,
+      text: "@Scout Polish the mobile header",
+      at: "2026-01-01T00:00:00Z",
+      seq: "5",
+      run: null,
+      file: "f-shot-1",
+      files: ["f-shot-1", "f-shot-2"],
+    };
+    const command = vi.fn(async (name: string) => {
+      if (name === "task_list" || name === "group_threads_list") return [];
+      if (name === "task_create") return { task: "t-img", message: "m-img", state: "draft" };
+      throw new Error(`unexpected ${name}`);
+    });
+    render(() => (
+      <TaskFormSheet
+        mode="create"
+        overview
+        defaultState="draft"
+        account={account}
+        groups={[group]}
+        boards={[]}
+        sourceChat="c-dm"
+        rootMessage={rootWithImage}
+        tasks={[]}
+        bots={[botOf("bot-1", "Scout")]}
+        commands={{ command } as unknown as Commands}
+        onClose={() => {}}
+        onSaved={() => {}}
+      />
+    ));
+    const titleInput = document.querySelector<HTMLInputElement>('input[name="task_title"]');
+    expect(titleInput?.value).toBe("Polish the mobile header");
+    const targetSelect = document.querySelector<HTMLSelectElement>('select[name="task_board"]');
+    if (!targetSelect) throw new Error("missing target select");
+    flush(() => fireEvent.change(targetSelect, { target: { value: group.id } }));
+    const form = document.querySelector("form");
+    if (!form) throw new Error("missing form");
+    fireEvent.submit(form);
+    await waitFor(() =>
+      expect(command).toHaveBeenCalledWith("task_create", {
+        group: group.id,
+        text: "@Scout Polish the mobile header",
+        title: "Polish the mobile header",
+        state: "draft",
+        assignee: null,
+        tags: [],
+        needs: [],
+        file_ids: ["f-shot-1", "f-shot-2"],
+        source_chat: "c-dm",
+      }),
+    );
+  });
 });

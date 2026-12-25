@@ -60,6 +60,8 @@ export interface BoardTaskState {
     assignee?: string | null;
     tags: string[];
     needs: string[];
+    file_ids?: string[] | null;
+    source_chat?: string | null;
   }[];
   taskPromotes: {
     message: string;
@@ -69,6 +71,8 @@ export interface BoardTaskState {
     assignee?: string | null;
     tags: string[];
     needs: string[];
+    file_ids?: string[] | null;
+    source_chat?: string | null;
   }[];
   taskUpdates: {
     task: string;
@@ -550,12 +554,22 @@ export function boardTaskCommand(
         assignee?: string | null;
         tags: string[];
         needs: string[];
+        file_ids?: string[] | null;
+        source_chat?: string | null;
       };
       const group = state.groups.find((known) => known.id === asked.group);
       const board = group ? undefined : helpers.boardFor(asked.group);
       if (!group && !board) throw refuse("not_found", "no such Group or Board");
       if (group) requireGroupPost(group);
       else requireBoardPost(board!);
+      const initialState =
+        asked.state === "draft"
+          ? "draft"
+          : asked.needs.every((need) =>
+                state.tasks.some((known) => known.task === need && known.state === "completed"),
+              )
+            ? "ready"
+            : "waiting";
       const members = group ? group.members : board!.members;
       if (asked.assignee) {
         const member = members.find(
@@ -567,6 +581,8 @@ export function boardTaskCommand(
         if (!canUseBot(botFor(asked.assignee))) {
           throw refuse("invalid_argument", "the User cannot use the assignee");
         }
+      } else if (group && !group.board_id && initialState !== "draft") {
+        throw refuse("invalid_argument", "a Task in a Group requires an assignee");
       }
       for (const need of asked.needs) {
         const known = state.tasks.find((task) => task.task === need);
@@ -576,14 +592,6 @@ export function boardTaskCommand(
       }
       state.taskCreates.push(asked);
       const root = addTaskMessage({ id: asked.group }, asked.text);
-      const initialState =
-        asked.state === "draft"
-          ? "draft"
-          : asked.needs.every((need) =>
-                state.tasks.some((known) => known.task === need && known.state === "completed"),
-              )
-            ? "ready"
-            : "waiting";
       const cleanTitle = asked.title?.trim() || undefined;
       const task: TaskView = {
         task: nextTaskId(),
@@ -613,7 +621,7 @@ export function boardTaskCommand(
         needs: task.needs,
         state: task.state,
       });
-      if (task.assignee && (task.state !== "draft" || asked.start_run === true)) {
+      if (task.assignee && task.state !== "draft") {
         addTaskMessage({ id: asked.group }, "Assigned to the Bot.", root.id);
       }
       return {
@@ -652,6 +660,8 @@ export function boardTaskCommand(
         if (!canUseBot(botFor(asked.assignee))) {
           throw refuse("invalid_argument", "the User cannot use the assignee");
         }
+      } else if (!targetBoard && !group.board_id && asked.state !== "draft") {
+        throw refuse("invalid_argument", "a Task in a Group requires an assignee");
       }
       for (const need of asked.needs) {
         const known = state.tasks.find((task) => task.task === need);
@@ -771,6 +781,9 @@ export function boardTaskCommand(
       if (asked.clear_assignee && asked.assignee) {
         throw refuse("invalid_argument", "a Task can name or clear its assignee, not both");
       }
+      if (asked.clear_assignee && group && !group.board_id && known.state !== "draft") {
+        throw refuse("invalid_argument", "a Task in a Group requires an assignee");
+      }
       if (asked.assignee) {
         const member = members.find(
           (known) => known.member.kind === "bot" && known.member.id === asked.assignee,
@@ -835,6 +848,22 @@ export function boardTaskCommand(
       requireTaskWritable(known);
       if (known.state === "canceled") {
         throw refuse("invalid_argument", "a canceled Task cannot change state");
+      }
+      if (asked.state === "ready") {
+        const group = state.groups.find((candidate) => candidate.id === known.group);
+        const board = group ? undefined : helpers.boardFor(known.group);
+        if (group && !group.board_id && !known.assignee) {
+          throw refuse(
+            "invalid_argument",
+            "a Task in a Group requires an assignee before moving to ready",
+          );
+        }
+        if (board && !known.assignee && board.claimants.length === 0) {
+          throw refuse(
+            "invalid_argument",
+            "a Board without claimants requires an assignee before moving to ready",
+          );
+        }
       }
       const nextState: TaskView["state"] =
         asked.state === "draft"

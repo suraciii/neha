@@ -38,6 +38,7 @@ import {
   taskBotOwner,
   taskFilterActive,
   taskPermissions,
+  taskRequestEntries,
 } from "@/shared/lib/domain";
 import {
   failureLooksLikeOfflineComputer,
@@ -60,6 +61,7 @@ import CreditSupportLink from "@/shared/ui/CreditSupportLink";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
 import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
+import { taskRefCardReference } from "@/widgets/answer-cards";
 import { CodingSummaryBar } from "@/widgets/background-processes";
 import PageViewer from "@/widgets/page-viewer";
 import TaskFormSheet, { type TaskFormResult } from "@/widgets/task-form-sheet";
@@ -245,6 +247,9 @@ export default function ChatView(props: ChatViewProps) {
   const [groupView, setGroupView] = createSignal<GroupMainView>("stream");
   const [canvasOpen, setCanvasOpen] = createSignal(false);
   const [threadId, setThreadId] = createSignal<string | null>(null);
+  const [openedThreadFromBoard, setOpenedThreadFromBoard] = createSignal(false);
+  const [chatRefTasks, setChatRefTasks] = createSignal<Record<string, TaskView>>({});
+  let chatRefTaskGeneration = 0;
   // Closing or switching a Thread disposes its view; keep the reply parts that
   // belong to that Thread for this visit of the Group. Each field has its own
   // revision so an older view's late send can reconcile a field nobody touched
@@ -462,6 +467,7 @@ export default function ChatView(props: ChatViewProps) {
   const closeMembersLayer = () => setMembersOpen(false);
   const closeThreadLayer = () => {
     setThreadId(null);
+    setOpenedThreadFromBoard(false);
     setThreadWide(false);
     setThreadFocusRequest(0);
     queueMicrotask(() => {
@@ -608,6 +614,9 @@ export default function ChatView(props: ChatViewProps) {
       if (current !== taskGeneration) return;
       const loaded = Array.isArray(answer) ? answer : [];
       setTasks(loaded);
+      if (loaded.length === 0 && untrack(groupView) === "board") {
+        setGroupView("stream");
+      }
       if (
         loaded.length > 0 &&
         appliedSavedGroupViewFor !== group &&
@@ -631,8 +640,14 @@ export default function ChatView(props: ChatViewProps) {
   let groupIdentity: string | null | undefined;
   createEffect(
     () =>
-      [props.group?.id, props.conversationId, props.retiring === true, groupViewRequest()] as const,
-    ([group, conversationId, retiring, asked]) => {
+      [
+        props.group?.id,
+        props.conversationId,
+        props.retiring === true,
+        groupViewRequest(),
+        props.account.id,
+      ] as const,
+    ([group, conversationId, retiring, asked, accountId]) => {
       const known = groupIdentity;
       groupIdentity = group;
       const different = known !== group;
@@ -649,14 +664,23 @@ export default function ChatView(props: ChatViewProps) {
           setGroupView("stream");
           if (group !== undefined) untrack(openCanvas);
         } else {
-          setGroupView(
-            requested === "threads" ? "threads" : requested === "board" ? "board" : "stream",
-          );
+          const preferred =
+            !matching &&
+            group !== undefined &&
+            readGroupViewPreference(accountId, group) === "board"
+              ? "board"
+              : requested === "threads"
+                ? "threads"
+                : requested === "board"
+                  ? "board"
+                  : "stream";
+          setGroupView(preferred);
         }
         appliedSavedGroupViewFor = matching ? (group ?? null) : null;
         setBoardFilter(noTaskFilter());
         setBoardFilterOpen(false);
         setRestoreGroupError(null);
+        setOpenedThreadFromBoard(false);
         setThreadWide(false);
         setThreadFocusRequest(0);
         setThreadLocateRequest(null);
@@ -682,11 +706,68 @@ export default function ChatView(props: ChatViewProps) {
   );
   createEffect(
     () => {
+      if (props.retiring === true) return null;
       const request = props.threadRequest;
       return request && request.group === props.group?.id ? request : null;
     },
     (request) => {
-      if (request) untrack(() => openThread(request.thread));
+      if (request) {
+        props.onClearThreadRequest?.();
+        untrack(() => openThread(request.thread));
+      }
+    },
+  );
+  // Keep embedded 1:1 `task_ref` Cards in sync with live WebSocket Task events
+  // without reloading the entire Chat (only runs when `task_ref` Cards exist).
+  const chatTaskRefIds = createMemo(() => {
+    if (props.group) return [] as string[];
+    const ids: string[] = [];
+    for (const message of props.messages) {
+      if (!message.card) continue;
+      const ref = taskRefCardReference(message.card);
+      if (ref && !ids.includes(ref.task)) {
+        ids.push(ref.task);
+      }
+    }
+    return ids;
+  });
+  onCleanup(() => {
+    chatRefTaskGeneration += 1;
+  });
+  createEffect(
+    () =>
+      [
+        props.conversationId,
+        props.retiring === true,
+        chatTaskRefIds().join(","),
+        props.taskEvents ?? 0,
+      ] as const,
+    ([conversationId, retiring, joined, events], previous) => {
+      const switched = previous === undefined || previous[0] !== conversationId;
+      if (switched || joined === "") {
+        chatRefTaskGeneration += 1;
+        setChatRefTasks({});
+      }
+      if (retiring || joined === "" || events === 0) return;
+      const ids = joined.split(",");
+      const current = ++chatRefTaskGeneration;
+      void Promise.all(
+        ids.map(async (taskId) => {
+          try {
+            const shown = await props.commands.command("task_show", { task: taskId });
+            return shown ? ([taskId, shown] as const) : null;
+          } catch {
+            return null;
+          }
+        }),
+      ).then((entries) => {
+        if (current !== chatRefTaskGeneration) return;
+        const next: Record<string, TaskView> = {};
+        for (const entry of entries) {
+          if (entry !== null) next[entry[0]] = entry[1];
+        }
+        setChatRefTasks(next);
+      });
     },
   );
   createEffect(
@@ -1473,8 +1554,9 @@ export default function ChatView(props: ChatViewProps) {
     closeOverlay(closeMembersLayer);
   }
 
-  function openThread(thread: string, focus = false) {
+  function openThread(thread: string, focus = false, fromBoard = false) {
     if (threadId() === thread) {
+      if (fromBoard) setOpenedThreadFromBoard(true);
       if (focus) setThreadFocusRequest(++threadFocusSerial);
       return;
     }
@@ -1487,6 +1569,7 @@ export default function ChatView(props: ChatViewProps) {
     ) {
       return;
     }
+    setOpenedThreadFromBoard(fromBoard);
     threadTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setThreadFocusRequest(focus ? ++threadFocusSerial : 0);
     if (currentOverlay?.kind === "thread") {
@@ -1552,11 +1635,26 @@ export default function ChatView(props: ChatViewProps) {
       (item) => item.thread.id === task.thread || item.thread.id === task.root_message,
     )?.thread.reply_count ?? 0;
 
+  const groupBoardRequestEntries = createMemo(() =>
+    props.group ? taskRequestEntries(props.attentionEntries ?? [], tasks()) : {},
+  );
+  const groupBoardDependentsByTask = createMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const task of tasks()) {
+      if (task.state === "completed" || task.state === "canceled") continue;
+      for (const need of task.needs) {
+        counts[need] = (counts[need] ?? 0) + 1;
+      }
+    }
+    return counts;
+  });
+
   const hasTrackTargetsFromChat = () =>
     !props.group &&
-    ((props.groups ?? []).some(
-      (known) => known.archived !== true && canPostGroup(known, props.account),
-    ) ||
+    (props.onCreateBoard !== undefined ||
+      (props.groups ?? []).some(
+        (known) => known.archived !== true && canPostGroup(known, props.account),
+      ) ||
       (props.boards ?? []).some(
         (known) =>
           known.standalone !== false && !known.archived && canPostBoard(known, props.account),
@@ -1780,6 +1878,7 @@ export default function ChatView(props: ChatViewProps) {
           else composer.replyTo(message);
         }}
         onOpenThread={openThread}
+        liveTaskOf={props.group ? undefined : (taskId) => chatRefTasks()[taskId] ?? null}
         onPromoteTask={(root) =>
           setTaskForm(props.group ? { mode: "promote", root } : { mode: "create-from-chat", root })
         }
@@ -2375,12 +2474,20 @@ export default function ChatView(props: ChatViewProps) {
                       bots={props.bots ?? []}
                       deletedBots={group().deleted_bots}
                       filter={boardFilter()}
+                      requestEntries={groupBoardRequestEntries()}
+                      dependentsByTask={groupBoardDependentsByTask()}
                       threadReplyCountOf={threadReplyCountOf}
+                      activeDraftRunOf={(task) =>
+                        group().active_runs.some(
+                          (run) =>
+                            run.thread_id === task.thread || run.thread_id === task.root_message,
+                        )
+                      }
                       onFilterChange={setBoardFilter}
                       onFilterCleared={() =>
                         focusTaskFilterAfterClear(boardFilterPanel, boardFilterTrigger)
                       }
-                      onOpen={(task) => openThread(task.thread)}
+                      onOpen={(task) => openThread(task.thread, false, true)}
                       account={props.account}
                       commands={props.commands}
                       permissionsOf={(task) =>
@@ -2527,6 +2634,10 @@ export default function ChatView(props: ChatViewProps) {
                 }}
                 onClose={closeThread}
                 onOpenPage={showPage}
+                openedFromBoard={openedThreadFromBoard()}
+                onRestoreGroup={props.onRestoreGroup ? restoreArchivedGroup : undefined}
+                restoringGroup={restoringGroup()}
+                restoreGroupError={restoreGroupError()}
                 focusRequest={threadFocusRequest()}
                 locateMessage={
                   threadLocateRequest()?.thread === thread ? threadLocateRequest() : null
@@ -2606,6 +2717,7 @@ export default function ChatView(props: ChatViewProps) {
               groups={fromChat() ? props.groups : undefined}
               boards={props.boards}
               onCreateBoard={props.onCreateBoard}
+              sourceChat={fromChat() ? props.conversationId : undefined}
               task={task()}
               rootMessage={rootMessage()}
               tasks={tasks()}

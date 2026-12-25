@@ -64,7 +64,14 @@ export default function ChatPage(props: ChatPageProps) {
   const { chat, setChat, users, groups, inFlightMode, vaultEntries } = page.record;
   const { digest } = page;
   const { boards, vendors } = page.catalog;
-  const { page: pageEvents, file: fileEvents, task: taskEvents, threadRequest } = page.events;
+  const {
+    page: pageEvents,
+    file: fileEvents,
+    task: taskEvents,
+    threadRequest,
+    clearThreadRequest,
+  } = page.events;
+  const attentionEntries = () => page.attentionGroups?.()?.waiting ?? [];
   const {
     status: chatStatus,
     canStop,
@@ -774,7 +781,9 @@ export default function ChatPage(props: ChatPageProps) {
                 commands={commands}
                 pageEvents={pageEvents()}
                 taskEvents={taskEvents()}
-                threadRequest={threadRequest()}
+                threadRequest={retiring() ? null : threadRequest()}
+                onClearThreadRequest={clearThreadRequest}
+                attentionEntries={attentionEntries()}
                 onCreateBoard={onCreateBoard}
                 onCreatedBot={onCreatedBot}
                 onOpenTemplateCard={(reference, botId, status) =>
