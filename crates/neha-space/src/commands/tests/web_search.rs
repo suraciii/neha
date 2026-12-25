@@ -1685,7 +1685,6 @@ async fn a_client_search_cooldown_restores_native_search_on_the_next_step() {
         view: hosted_view(&search_config(WebSearchProviderKind::DeepSeek), true),
     });
     let space = TestSpace::builder().delegated_models(hosted).open().await;
-    space.plane.runs.stop();
     let (owner, bot, computer, chat, run) = {
         let owner = Id::new();
         let bot = Id::new();

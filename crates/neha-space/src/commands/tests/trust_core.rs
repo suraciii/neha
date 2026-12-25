@@ -581,11 +581,6 @@ async fn finish_run_and_schedule(space: &TestSpace, owner: Id, bot: Id, run: Id,
 #[tokio::test]
 async fn route_to_board_records_the_bot_origin_and_passes_taint_to_the_claiming_run() {
     let space = TestSpace::open().await;
-    // With per-conversation concurrency, `RouteToBoard` claims the new Board
-    // Task immediately and wakes the Bot's Board lane; drain the providerless
-    // test queue so the claimed Run stays `Queued` for inspection instead of
-    // racing a background failure and eviction.
-    space.plane.runs.begin_drain();
     let owner = Id::new();
     let (owner, bot, chat, run, _) = primary_bot_fixture(&space, owner, "Ada", true, &[]).await;
     let message = Id::new();
@@ -718,9 +713,6 @@ async fn route_to_board_records_the_bot_origin_and_passes_taint_to_the_claiming_
 #[tokio::test]
 async fn create_board_tasks_records_bot_author_and_does_not_taint_a_clean_run() {
     let space = TestSpace::open().await;
-    // Drain the providerless test queue so the immediately claimed Board Task
-    // Run stays `Queued` for inspection.
-    space.plane.runs.begin_drain();
     let owner = Id::new();
     let (owner, bot, chat, run, _) = primary_bot_fixture(&space, owner, "Ada", true, &[]).await;
     // The Run's source Message is Bot-authored: it is never a trusted origin.

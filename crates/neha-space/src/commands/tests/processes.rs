@@ -449,7 +449,6 @@ async fn a_failed_stop_rolls_back_its_user_stop_mark() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stop_keeps_the_scrubbed_conversation_the_exit_cannot_read() {
     let fixture = Fixture::open().await;
-    fixture.space.plane.runs.stop();
     let context = fixture.space.context();
     let author = fixture.account(fixture.owner, false);
     seal_launch(&fixture, "s-1", &LaunchSecrets::default()).await;
@@ -754,7 +753,6 @@ async fn a_stop_waits_for_the_terminal_gate_before_marking_the_row() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stopped_process_exit_wake_reports_a_user_stop() {
     let fixture = Fixture::open().await;
-    fixture.space.plane.runs.stop();
     let context = fixture.space.context();
     let author = fixture.account(fixture.owner, false);
     let process = wake_row(&fixture, "w-1").await;
@@ -854,7 +852,6 @@ async fn a_stopped_process_exit_wake_reports_a_user_stop() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stopped_process_that_vanished_elsewhere_still_reports_a_user_stop() {
     let fixture = Fixture::open().await;
-    fixture.space.plane.runs.stop();
     let context = fixture.space.context();
     let author = fixture.account(fixture.owner, false);
     let process = wake_row(&fixture, "w-2").await;

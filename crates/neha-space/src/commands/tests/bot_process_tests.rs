@@ -1997,9 +1997,6 @@ mod process_events {
     impl WakeFixture {
         async fn open(notify_on_exit: bool) -> Self {
             let space = TestSpace::open().await;
-            // The wake appends a Run; this fixture reads it from Hot state and
-            // must not let a pump start the Run against no model.
-            space.plane.runs.stop();
             let owner = Id::new();
             let bot = Id::new();
             let computer = Id::new();
@@ -2605,7 +2602,6 @@ mod process_events {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_sync_with_a_pending_exit_keeps_the_user_stop_mark() {
         let space = TestSpace::open().await;
-        space.plane.runs.stop();
         let plane = space.deps().plane.clone();
         let computer = Id::new();
         let bot = Id::new();

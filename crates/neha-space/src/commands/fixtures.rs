@@ -67,6 +67,7 @@ pub(crate) struct TestSpaceBuilder {
     directory: Arc<dyn crate::seam::SpaceDirectory>,
     deployment: DeploymentMode,
     limits: LimitsConfig,
+    live_runs: bool,
 }
 
 impl Default for TestSpaceBuilder {
@@ -78,6 +79,7 @@ impl Default for TestSpaceBuilder {
             directory: Arc::new(crate::seam::test_support::TestSpaceDirectory),
             deployment: DeploymentMode::Local,
             limits: LimitsConfig::default(),
+            live_runs: false,
         }
     }
 }
@@ -127,6 +129,16 @@ impl TestSpaceBuilder {
         self
     }
 
+    /// Leaves `plane.runs` unstopped so background Run pumps execute queued
+    /// Runs. Only tests that wire a scripted/live model provider should opt in;
+    /// providerless tests keep `plane.runs` stopped by default so queued Runs
+    /// stay inspectable instead of racing background failure and eviction.
+    #[cfg(test)]
+    pub(crate) fn live_runs(mut self) -> Self {
+        self.live_runs = true;
+        self
+    }
+
     /// Opens the configured [`TestSpace`] in a fresh temporary home.
     pub(crate) async fn open(self) -> TestSpace {
         let Self {
@@ -136,6 +148,7 @@ impl TestSpaceBuilder {
             directory: directory_seam,
             deployment,
             limits,
+            live_runs,
         } = self;
         let directory = tempfile::tempdir().unwrap();
         let home = Home::open(directory.path()).unwrap();
@@ -253,6 +266,9 @@ impl TestSpaceBuilder {
             external_origin: None,
             computer_updates: None,
         });
+        if !live_runs {
+            plane.runs.stop();
+        }
         plane
             .automation
             .install_host(crate::commands::bot_ports::weak_plane_host(&plane));

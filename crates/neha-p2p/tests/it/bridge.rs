@@ -386,7 +386,9 @@ async fn bridge_closes_a_rejected_websocket_upgrade_and_rewrites_its_redirect() 
     );
     tcp.write_all(request.as_bytes()).await?;
     let mut response = Vec::new();
-    timeout(Duration::from_secs(5), tcp.read_to_end(&mut response)).await??;
+    timeout(Duration::from_secs(5), tcp.read_to_end(&mut response))
+        .await
+        .context("404 WebSocket refusal response timed out")??;
     let text = String::from_utf8_lossy(&response);
     assert!(text.starts_with("HTTP/1.1 404"), "{text}");
     assert!(!text.contains("bridge-hello"), "{text}");
@@ -404,7 +406,9 @@ async fn bridge_closes_a_rejected_websocket_upgrade_and_rewrites_its_redirect() 
     );
     tcp.write_all(request.as_bytes()).await?;
     let mut response = Vec::new();
-    timeout(Duration::from_secs(5), tcp.read_to_end(&mut response)).await??;
+    timeout(Duration::from_secs(5), tcp.read_to_end(&mut response))
+        .await
+        .context("302 WebSocket redirect response timed out")??;
     let text = String::from_utf8_lossy(&response);
     assert!(text.starts_with("HTTP/1.1 302"), "{text}");
     assert!(

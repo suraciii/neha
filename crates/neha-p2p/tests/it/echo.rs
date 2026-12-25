@@ -3,7 +3,7 @@
 //! limit, frame deadline and connection release, and per-ALPN routers.
 
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
 use std::time::Duration;
@@ -17,7 +17,8 @@ use neha_p2p::{
 };
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
-    time::timeout,
+    sync::oneshot,
+    time::{Instant, timeout},
 };
 
 use crate::support::{expect_closed, expect_refused, hex, identity, wait_until};
@@ -154,7 +155,8 @@ async fn three_alpns_peer_transport_kick_and_dynamic_admission() -> Result<()> {
         Duration::from_secs(5),
         client.dial(addr.clone(), ALPN_COMPUTER),
     )
-    .await?
+    .await
+    .context("computer ALPN dial timed out")?
     {
         expect_closed(&conn, 403).await?;
     }
@@ -169,7 +171,10 @@ async fn three_alpns_peer_transport_kick_and_dynamic_admission() -> Result<()> {
     // Closing the whole gate rejects new pair connections with 403; reopening
     // admits them again.
     open.store(false, Ordering::Release);
-    if let Ok(conn) = timeout(Duration::from_secs(5), client.dial(addr.clone(), ALPN_PAIR)).await? {
+    if let Ok(conn) = timeout(Duration::from_secs(5), client.dial(addr.clone(), ALPN_PAIR))
+        .await
+        .context("pair ALPN dial timed out")?
+    {
         expect_closed(&conn, 403).await?;
     }
     open.store(true, Ordering::Release);
@@ -301,12 +306,24 @@ async fn the_pair_connection_over_the_concurrency_limit_is_refused_with_429() ->
 #[tokio::test(flavor = "multi_thread")]
 async fn a_served_pair_connection_is_released_after_the_grace_period() -> Result<()> {
     let options = loopback_options();
+    let (handler_done_tx, handler_done_rx) = oneshot::channel::<Instant>();
+    let handler_done_tx = Arc::new(Mutex::new(Some(handler_done_tx)));
+    let handler = pair_handler(move |_peer, frame| {
+        let handler_done_tx = Arc::clone(&handler_done_tx);
+        async move {
+            let reply = format!("pair-ack:{}", frame.len()).into_bytes();
+            if let Some(tx) = handler_done_tx.lock().unwrap().take() {
+                let _ = tx.send(Instant::now());
+            }
+            Ok(reply)
+        }
+    });
     let server = P2pServer::start(
         &identity(31),
         options.clone(),
         app(),
         AdmissionGate::allow_all(),
-        Some(ack_handler()),
+        Some(handler),
     )
     .await?;
     let client = P2pClient::start(&identity(32), options).await?;
@@ -316,17 +333,20 @@ async fn a_served_pair_connection_is_released_after_the_grace_period() -> Result
     send.finish()?;
     assert_eq!(recv.read_to_end(1024).await?, b"pair-ack:9");
 
-    // The client keeps its side open. The connection outlives the response by
-    // the grace period, so a slow peer still collects what it was sent ...
-    assert!(
-        timeout(PAIR_CLOSE_GRACE / 4, conn.closed()).await.is_err(),
-        "the server closed the pairing connection before the grace period"
-    );
-    // ... and is then released by the server instead of idling until the
-    // transport times out.
-    let close = timeout(PAIR_CLOSE_GRACE * 2, conn.closed())
+    // The client keeps its side open. The server must keep the connection alive
+    // for at least the grace period (so a slow peer can still collect its
+    // response) and then close it well before the 30s transport idle timeout.
+    let close = timeout(PAIR_CLOSE_GRACE + Duration::from_secs(5), conn.closed())
         .await
         .context("the server kept the served pairing connection open")?;
+    let handler_done_at = handler_done_rx
+        .await
+        .context("pair handler did not report completion")?;
+    let elapsed = handler_done_at.elapsed();
+    assert!(
+        elapsed >= PAIR_CLOSE_GRACE,
+        "the server closed the pairing connection before the grace period ({elapsed:?} < {PAIR_CLOSE_GRACE:?})"
+    );
     let close = crate::support::expect_application_close(close, 0)?;
     assert_eq!(close.reason.as_ref(), b"pair complete");
     wait_until(Duration::from_secs(5), || {
