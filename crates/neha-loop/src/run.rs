@@ -1127,6 +1127,15 @@ const BREAKER_BATCH_REFUSAL: &str = "This tool call already failed repeatedly in
 const REPEAT_BATCH_REFUSAL: &str = "This tool call already returned the same result repeatedly, \
      so it was not run again. Stop repeating it and tell the User what you already have.";
 
+/// What the record says about a call a Model emitted on the tool-free wrap-up
+/// turn, where tools were disabled and nothing ran.
+///
+/// It names the disabled tools rather than the repeated call, because the
+/// Model may have emitted a different call this time and that one was never
+/// repeated at all.
+const WRAP_UP_TOOLS_DISABLED: &str = "Tool calls are disabled for this final reply, so this \
+     call was not run.";
+
 /// The argument keys that name what a tool acts on, most specific first.
 const FAILURE_TARGET_KEYS: [&str; 3] = ["command", "path", "name"];
 
@@ -1698,9 +1707,12 @@ where
             for (index, call) in calls.into_iter().enumerate() {
                 let text = call.recorded.refused.unwrap_or_else(|| {
                     if failure_streak.is_tripped() {
+                        // The failure breaker's own sentence stays exactly as it
+                        // was: a Model that batched the same failing call again
+                        // reads the wording its record already promises.
                         BREAKER_BATCH_REFUSAL.to_owned()
                     } else {
-                        REPEAT_BATCH_REFUSAL.to_owned()
+                        WRAP_UP_TOOLS_DISABLED.to_owned()
                     }
                 });
                 skipped.push(neha::record::SkippedCall {

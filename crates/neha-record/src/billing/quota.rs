@@ -229,10 +229,12 @@ pub struct QuotaCheckContext<'a> {
     /// budget has fallen below a fifth of its limit.
     ///
     /// Optional background assists opt in through
-    /// [`neha::billing::QuotaRefusal::LowBudgetSkipped`] so they degrade
-    /// silently and leave the last fifth of the budget to the Run a Member is
-    /// waiting on. Every User-visible Model call leaves this `false` and keeps
-    /// the ordinary quota refusals.
+    /// [`RunUsageMeter::skipping_when_low_budget`](super::RunUsageMeter::skipping_when_low_budget)
+    /// so they degrade silently and leave the last fifth of the budget to the
+    /// Run a Member is waiting on; a low budget then answers
+    /// [`neha::billing::QuotaRefusal::LowBudgetSkipped`] rather than a refusal
+    /// the User would read. Every User-visible Model call leaves this `false`
+    /// and keeps the ordinary quota refusals.
     pub skip_when_low_budget: bool,
     /// Evaluation timestamp for UTC calendar month resolution.
     pub now: Timestamp,
@@ -345,8 +347,12 @@ async fn evaluate_quota(
         }
         // A skippable call stops once less than a fifth of the Deployment
         // credit remains, keeping the tail of the budget for the Runs a Member
-        // is waiting on. An exhausted balance above stays a real refusal, so a
-        // Member still learns why their Run could not start.
+        // is waiting on. The order is deliberate and differs from the Member
+        // branch below: an exhausted Deployment credit is answered by its own
+        // refusal above, because a zero balance is a fact the Deployment
+        // Operator has to act on and a silent skip would hide it. The Member
+        // branch folds `exhausted` into the skip because a Member's month
+        // simply running out is the ordinary end of a quota, not an incident.
         if ctx.skip_when_low_budget
             && remaining_below_one_fifth(credit.granted_micro_usd, effective_remaining)
         {

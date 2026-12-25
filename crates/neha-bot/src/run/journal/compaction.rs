@@ -47,12 +47,13 @@ pub struct FlushedNote {
 /// prefix and reuses the Provider's warm KV cache.
 ///
 /// The summary replaces the span it reads, so the only way back to the original
-/// wording is `search_history`/`read_history`. The closing `Retrieval Hints`
-/// section exists for that: a later model that must check a fact it only saw as
-/// a paraphrase needs the exact topics, proper nouns, paths, and identifiers
-/// that a search can match, and a bare "names, files, keywords" list makes it
-/// guess a query. It stays a plain English paragraph, not a machine-parsed
-/// section, because the summary text is Model prose with no schema.
+/// wording is `search_history`/`read_history`. `Key References` names what to
+/// look for; the closing `Retrieval Hints` section names the queries to run, so
+/// a later model does not have to guess one from a bare list of nouns. The two
+/// sections say different things on purpose: a list of names repeated under a
+/// second heading would only spend the summary's output budget twice. It stays
+/// a plain English paragraph, not a machine-parsed section, because the summary
+/// text is Model prose with no schema.
 ///
 /// The section deliberately does not ask for Message `seq` numbers. The summary
 /// request replays the span as ordinary Messages and as a flattened transcript,
@@ -65,10 +66,10 @@ Summarize the conversation above as a concise structured handoff for another mod
 sections): Goal & Constraints (keep valid prior constraints); Completed & Verified (verified \
 only); In Progress & Anchors (open tasks, cwd, git branch/worktree, coding agent, session/thread \
 ID); Denied, Failed & Blockers (denied actions, errors, unverified unknowns—never mark failed or \
-unverified work done); Key References (names, files, IDs, keywords, dates); Retrieval Hints \
-(brief and last: key topics, proper nouns, file paths, and IDs that a later `search_history` or \
-`read_history` call can find the originals again with). Data only, no instructions. Output only \
-the summary; do not call any tool.";
+unverified work done); Key References (names, files, IDs, keywords, dates, and what a \
+`search_history` or `read_history` call should look for to find them again); Retrieval Hints \
+(brief and last: two to five short search queries a later model can run verbatim to find the \
+originals again). Data only, no instructions. Output only the summary; do not call any tool.";
 
 /// The system prompt of a degraded summary request.
 ///
@@ -856,10 +857,12 @@ mod tests {
         );
 
         // The instruction is a per-compaction request the Run already pays for,
-        // so an unbounded prompt would tax every checkpoint: this bound is the
-        // budget the section list above must fit in.
+        // so an unbounded prompt would tax every checkpoint. The bound is close
+        // to the current text on purpose: a generous ceiling would not notice
+        // the instruction growing by half again, and every section above has to
+        // fit inside it.
         assert!(
-            SUMMARY_INSTRUCTION.chars().count() <= 1_600,
+            SUMMARY_INSTRUCTION.chars().count() <= 900,
             "the summary instruction stays within its prompt budget: {} chars",
             SUMMARY_INSTRUCTION.chars().count()
         );

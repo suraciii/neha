@@ -3468,14 +3468,18 @@ async fn a_steer_clears_the_repeat_streak_and_its_queued_reminder() {
         text: "stop reading that file".to_owned(),
         pictures: Vec::new(),
     };
+    // The Steer lands on the fourth request, after the third identical read has
+    // already queued a reminder. A Steer that arrived before any hint existed
+    // would pass this test without ever exercising what its name promises.
     let model = FakeModel::with(vec![
+        call_reply("read_file", json!({"path": "notes.md"})),
         call_reply("read_file", json!({"path": "notes.md"})),
         call_reply("read_file", json!({"path": "notes.md"})),
         call_reply("read_file", json!({"path": "notes.md"})),
         reply("done"),
     ]);
     let mut recorder = TestRecorder {
-        steers: VecDeque::from([Vec::new(), Vec::new(), vec![steer]]),
+        steers: VecDeque::from([Vec::new(), Vec::new(), Vec::new(), vec![steer]]),
         ..TestRecorder::default()
     };
 
