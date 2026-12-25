@@ -868,6 +868,9 @@ async fn migrate_host(
         delete_host_rows(&mut transaction, plans).await?;
     }
     for plan in plans {
+        if source.counts[&plan.source] == 0 {
+            continue;
+        }
         copy_table(&mut source_connection, &mut transaction, plan, None).await?;
     }
     // A #731-era source has the rate column but not the configured marker.
@@ -1629,6 +1632,7 @@ mod tests {
         catalog_url: String,
         admin: PgPool,
         runtime: PgPool,
+        catalog: PgPool,
     }
 
     impl TestTarget {
@@ -1683,6 +1687,9 @@ mod tests {
             let runtime = postgres::build_pool(runtime_url.as_str(), None)
                 .await
                 .unwrap();
+            let catalog = postgres::build_pool(catalog_url.as_str(), None)
+                .await
+                .unwrap();
             Self {
                 base: url.to_owned(),
                 schema,
@@ -1691,6 +1698,7 @@ mod tests {
                 catalog_url: catalog_url.to_string(),
                 admin,
                 runtime,
+                catalog,
             }
         }
 
@@ -1710,37 +1718,45 @@ mod tests {
 
         async fn reset(&self) {
             let mut tx = self.admin.begin().await.unwrap();
-            let tables: Vec<String> = sqlx::query_scalar(
-                "SELECT tablename FROM pg_catalog.pg_tables \
-                 WHERE schemaname = current_schema() \
-                   AND tablename NOT IN ('neha_schema', 'host_schema') \
-                 ORDER BY tablename",
+            // Truncate only tables that allocated storage (or partitioned
+            // tables), skipping untouched empty tables while remaining
+            // RLS-independent, FK-safe (`CASCADE`), and sequence-safe
+            // (`RESTART IDENTITY`).
+            sqlx::raw_sql(
+                "DO $$ \
+                 DECLARE \
+                     list TEXT; \
+                 BEGIN \
+                     SELECT string_agg( \
+                         format('%I.%I', current_schema(), c.relname), \
+                         ', ' ORDER BY c.relname \
+                     ) INTO list \
+                     FROM pg_catalog.pg_class c \
+                     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+                     WHERE n.nspname = current_schema() \
+                       AND c.relkind IN ('r', 'p') \
+                       AND c.relname NOT IN ('neha_schema', 'host_schema') \
+                       AND (c.relkind = 'p' OR pg_catalog.pg_relation_size(c.oid) > 0); \
+                     IF list IS NOT NULL THEN \
+                         EXECUTE 'TRUNCATE TABLE ' || list || ' RESTART IDENTITY CASCADE'; \
+                     END IF; \
+                 END $$;",
             )
-            .fetch_all(&mut *tx)
+            .execute(&mut *tx)
             .await
             .unwrap();
-            if !tables.is_empty() {
-                let list = tables
-                    .iter()
-                    .map(|name| quote_ident(name))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-                    "TRUNCATE TABLE {list} RESTART IDENTITY CASCADE"
-                )))
-                .execute(&mut *tx)
-                .await
-                .unwrap();
-            }
             sqlx::query("DELETE FROM neha_schema")
                 .execute(&mut *tx)
                 .await
                 .unwrap();
-            sqlx::query("INSERT INTO neha_schema (version, min_reader_version) VALUES ($1, $1)")
-                .bind(SCHEMA_VERSION)
-                .execute(&mut *tx)
-                .await
-                .unwrap();
+            sqlx::query(
+                "INSERT INTO neha_schema (version, min_reader_version, event_guard_finalized) \
+                 VALUES ($1, $1, true)",
+            )
+            .bind(SCHEMA_VERSION)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
             sqlx::query("DELETE FROM host_schema")
                 .execute(&mut *tx)
                 .await
@@ -1756,6 +1772,7 @@ mod tests {
         async fn cleanup(self) {
             self.admin.close().await;
             self.runtime.close().await;
+            self.catalog.close().await;
             neha_record_sql::postgres::drop_test_schema(&self.base, &self.schema)
                 .await
                 .unwrap();
@@ -1813,17 +1830,21 @@ mod tests {
         let roots = source_roots(root)?;
         let _locks = lock_space_roots(&roots)?;
         let source = SourceLayout::load(root).await?;
-        migrate_locked(
-            source,
-            MigrationConfig {
-                owner_url: target.owner_url.clone(),
-                runtime_url: target.runtime_url.clone(),
-                catalog_url: target.catalog_url.clone(),
-                runtime_role: "neha_runtime".to_owned(),
-                source_kek_bytes,
-                target_kek_bytes,
-                archive_policy,
-            },
+        let config = MigrationConfig {
+            owner_url: target.owner_url.clone(),
+            runtime_url: target.runtime_url.clone(),
+            catalog_url: target.catalog_url.clone(),
+            runtime_role: "neha_runtime".to_owned(),
+            source_kek_bytes,
+            target_kek_bytes,
+            archive_policy,
+        };
+        migrate_locked_with_pools(
+            &source,
+            &config,
+            &target.admin,
+            &target.runtime,
+            &target.catalog,
             dry_run,
             resume,
             Instant::now(),

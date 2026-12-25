@@ -476,6 +476,8 @@ impl Manager {
                 offline: next.offline,
                 security: hosting.cp.policy.security.clone(),
                 hosting: Weak::clone(&self.hosting),
+                #[cfg(test)]
+                backoff_override: None,
             };
             tracing::info!(
                 target: "neha::channel",
@@ -1032,6 +1034,19 @@ struct PollSpec {
     security: neha_space::config::SecurityPolicy,
     hosting: Weak<DeploymentRuntime>,
     pod_id: String,
+    #[cfg(test)]
+    backoff_override: Option<Duration>,
+}
+
+fn poll_backoff(spec: &PollSpec, failures: usize) -> Duration {
+    #[cfg(test)]
+    if let Some(delay) = spec.backoff_override {
+        return delay;
+    }
+    #[cfg(not(test))]
+    let _ = spec;
+    let seconds = BACKOFF_SECONDS[failures.min(BACKOFF_SECONDS.len() - 1)];
+    jitter(seconds)
 }
 
 /// How long the Telegram poller buffers `media_group_id` updates before
@@ -1167,8 +1182,8 @@ async fn run_telegram_poll(mut spec: PollSpec, mut cancel: watch::Receiver<bool>
             }
             if !delivered {
                 failures = failures.saturating_add(1);
-                let seconds = BACKOFF_SECONDS[failures.min(BACKOFF_SECONDS.len() - 1)];
-                if !wait_with_lease(&mut spec, &mut cancel, jitter(seconds)).await {
+                let delay = poll_backoff(&spec, failures);
+                if !wait_with_lease(&mut spec, &mut cancel, delay).await {
                     return;
                 }
                 continue;
@@ -1194,8 +1209,8 @@ async fn run_telegram_poll(mut spec: PollSpec, mut cancel: watch::Receiver<bool>
                     Ok(false) => return,
                     Err(_) => {
                         failures = failures.saturating_add(1);
-                        let seconds = BACKOFF_SECONDS[failures.min(BACKOFF_SECONDS.len() - 1)];
-                        if !wait_with_lease(&mut spec, &mut cancel, jitter(seconds)).await {
+                        let delay = poll_backoff(&spec, failures);
+                        if !wait_with_lease(&mut spec, &mut cancel, delay).await {
                             return;
                         }
                         continue;
@@ -1307,8 +1322,8 @@ async fn run_telegram_poll(mut spec: PollSpec, mut cancel: watch::Receiver<bool>
                 }
                 if !delivered {
                     failures = failures.saturating_add(1);
-                    let seconds = BACKOFF_SECONDS[failures.min(BACKOFF_SECONDS.len() - 1)];
-                    if !wait_with_lease(&mut spec, &mut cancel, jitter(seconds)).await {
+                    let delay = poll_backoff(&spec, failures);
+                    if !wait_with_lease(&mut spec, &mut cancel, delay).await {
                         return;
                     }
                     continue;
@@ -1336,8 +1351,8 @@ async fn run_telegram_poll(mut spec: PollSpec, mut cancel: watch::Receiver<bool>
                         Ok(false) => return,
                         Err(_) => {
                             failures = failures.saturating_add(1);
-                            let seconds = BACKOFF_SECONDS[failures.min(BACKOFF_SECONDS.len() - 1)];
-                            if !wait_with_lease(&mut spec, &mut cancel, jitter(seconds)).await {
+                            let delay = poll_backoff(&spec, failures);
+                            if !wait_with_lease(&mut spec, &mut cancel, delay).await {
                                 return;
                             }
                         }
@@ -1359,9 +1374,9 @@ async fn run_telegram_poll(mut spec: PollSpec, mut cancel: watch::Receiver<bool>
                     {
                         let _ = client.delete_webhook(false).await;
                     }
-                    let seconds = BACKOFF_SECONDS[failures.min(BACKOFF_SECONDS.len() - 1)];
+                    let delay = poll_backoff(&spec, failures);
                     failures = failures.saturating_add(1);
-                    if !wait_with_lease(&mut spec, &mut cancel, jitter(seconds)).await {
+                    if !wait_with_lease(&mut spec, &mut cancel, delay).await {
                         return;
                     }
                 }
@@ -1908,8 +1923,8 @@ async fn run_weixin_poll(mut spec: PollSpec, mut cancel: watch::Receiver<bool>) 
                 }
                 if !delivered {
                     failures = failures.saturating_add(1);
-                    let seconds = BACKOFF_SECONDS[failures.min(BACKOFF_SECONDS.len() - 1)];
-                    if !wait_with_lease(&mut spec, &mut cancel, jitter(seconds)).await {
+                    let delay = poll_backoff(&spec, failures);
+                    if !wait_with_lease(&mut spec, &mut cancel, delay).await {
                         return;
                     }
                     continue;
@@ -1939,8 +1954,8 @@ async fn run_weixin_poll(mut spec: PollSpec, mut cancel: watch::Receiver<bool>) 
                                 "a channel sync cursor could not be saved; the page is retried"
                             );
                             failures = failures.saturating_add(1);
-                            let seconds = BACKOFF_SECONDS[failures.min(BACKOFF_SECONDS.len() - 1)];
-                            if !wait_with_lease(&mut spec, &mut cancel, jitter(seconds)).await {
+                            let delay = poll_backoff(&spec, failures);
+                            if !wait_with_lease(&mut spec, &mut cancel, delay).await {
                                 return;
                             }
                         }
@@ -1968,9 +1983,8 @@ async fn run_weixin_poll(mut spec: PollSpec, mut cancel: watch::Receiver<bool>) 
                     }
                 }
                 PollFailure::Other => {
-                    let seconds = BACKOFF_SECONDS[failures.min(BACKOFF_SECONDS.len() - 1)];
+                    let delay = poll_backoff(&spec, failures);
                     failures = failures.saturating_add(1);
-                    let delay = jitter(seconds);
                     tracing::warn!(
                         target: "neha::channel",
                         event = "channel.manager.poll_failed",
@@ -3564,6 +3578,7 @@ mod tests {
             security: hosting.cp.policy.security.clone(),
             hosting: Arc::downgrade(&hosting),
             pod_id: "local".to_owned(),
+            backoff_override: Some(Duration::from_millis(20)),
         };
         let task = tokio::spawn(super::run_poll(spec, cancel_rx));
 
@@ -3692,6 +3707,7 @@ mod tests {
             security: hosting.cp.policy.security.clone(),
             hosting: Arc::downgrade(&hosting),
             pod_id: old.pod_id().to_string(),
+            backoff_override: None,
         };
         assert!(
             super::poll_allowed(&spec).await,

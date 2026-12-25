@@ -1954,6 +1954,9 @@ async fn cluster_member_provision_pending_survives_a_lease_release_race() {
     let invitation_token = token(invitation["url"].as_str().unwrap());
     let (reached, release) =
         neha_deployment::test_support::hosting::pause_member_provision_for_test(space_id);
+    let previous_wait = host
+        .running
+        .set_member_provision_wait_for_test(Duration::from_millis(200));
     let registering_host = Arc::clone(&host);
     let registering_token = invitation_token.clone();
     let registering = tokio::spawn(async move {
@@ -1993,6 +1996,8 @@ async fn cluster_member_provision_pending_survives_a_lease_release_race() {
         pending.json::<Value>().await.unwrap()["code"],
         json!("member_provision_pending")
     );
+    host.running
+        .set_member_provision_wait_for_test(previous_wait);
     owner.running.stop_runtime_for_test(space_id).await;
     // The lease release and the stopped Owner runtime converge asynchronously:
     // the Host can still observe the previous Owner, or one that has not

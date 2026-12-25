@@ -1228,7 +1228,11 @@ async fn a_group_thread_handoff_budget_stops_and_a_human_resets_it() {
 /// another account.
 #[tokio::test(flavor = "multi_thread")]
 async fn group_tasks_promote_reassign_and_refuse_unauthorized_assignment() {
-    let (mut fixture, _outsider) = group_fixture(&["Scout", "Helper"], Vec::new()).await;
+    let (mut fixture, _outsider) = group_fixture(
+        &["Scout", "Helper"],
+        vec![GroupReply::Hold("held".to_owned())],
+    )
+    .await;
     let bot = fixture.bots[0];
     let other_bot = fixture.bots[1];
 

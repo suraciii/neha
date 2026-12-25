@@ -1235,7 +1235,8 @@ async fn member_leave_deletes_solo_board_and_its_pages_while_keeping_shared_boar
 
 #[tokio::test(flavor = "multi_thread")]
 async fn member_leave_cancels_their_unfinished_tasks_only_where_they_lose_post() {
-    let (mut fixture, _outsider) = group_fixture(&["Scout"], Vec::new()).await;
+    let (mut fixture, _outsider) =
+        group_fixture(&["Scout"], vec![GroupReply::Hold("held".to_owned())]).await;
     let bot = fixture.bots[0];
     // Member owns a shared Board and a Task in it.
     let shared_board = id(&command(

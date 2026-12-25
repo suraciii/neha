@@ -646,7 +646,7 @@ async fn a_slow_upload_is_not_cut_off_while_it_makes_progress() {
     let mut config = base_config();
     config.auth_mode = AuthMode::Off;
     config.token = None;
-    config.set_response_header_timeout_for_test(Duration::from_secs(2));
+    config.set_response_header_timeout_for_test(Duration::from_millis(400));
     let relay = start(config).await.expect("the relay starts");
     let dir = tempfile::tempdir().expect("tempdir");
     let mut client = spawn_client(
@@ -658,15 +658,15 @@ async fn a_slow_upload_is_not_cut_off_while_it_makes_progress() {
     wait_status(&mut client.statuses, ClientStatus::Connected).await;
     let host = format!("{}.relay.test", client.slug);
 
-    // Chunks arrive every 100ms; the upload takes 2.5s, longer than the 2s
+    // Chunks arrive every 50ms; the upload takes ~600ms, longer than the 400ms
     // stall limit, so a fixed total-upload timeout would still cut it off.
-    let payload = vec![b'x'; 26 * 1024];
+    let payload = vec![b'x'; 13 * 1024];
     let uploaded = slow_upload(
         relay.public_addr(),
         &host,
         &payload,
         1024,
-        Duration::from_millis(100),
+        Duration::from_millis(50),
     )
     .await;
     assert_eq!(uploaded.status, 200, "{:?}", uploaded.body);

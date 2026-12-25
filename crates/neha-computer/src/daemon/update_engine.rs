@@ -2487,7 +2487,11 @@ mod tests {
         fake_neha(home.path(), "exit 0");
         let (space_url, seen) =
             mock_space(Arc::new(release(UpdateSourceKind::Official, true)), 2, None).await;
-        let engine = test_engine(&source(space_url), home.path(), TrustPolicy::default());
+        let mut engine = test_engine(&source(space_url), home.path(), TrustPolicy::default());
+        engine.set_limits(Limits {
+            max_retry_after: Duration::from_millis(10),
+            ..Limits::default()
+        });
         let release = release(UpdateSourceKind::Official, true);
         let recorder = Arc::new(Recorder::default());
         let prepared = engine
@@ -2877,7 +2881,11 @@ mod tests {
             None,
         )
         .await;
-        let engine = test_engine(&source(space_url), home.path(), TrustPolicy::default());
+        let mut engine = test_engine(&source(space_url), home.path(), TrustPolicy::default());
+        engine.set_limits(Limits {
+            max_retry_after: Duration::from_millis(10),
+            ..Limits::default()
+        });
         let report = engine.check("/api/computer/update/manifest").await.unwrap();
         assert_eq!(report.target_version, "2027.1.1");
         assert_eq!(seen.manifest_requests.load(Ordering::SeqCst), 3);

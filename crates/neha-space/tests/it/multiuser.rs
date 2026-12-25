@@ -365,8 +365,9 @@ async fn group_provider(script: Vec<GroupReply>) -> (String, GroupProvider) {
 
     use axum::Router;
     use axum::body::Body;
+    use axum::http::StatusCode;
     use axum::http::header::CONTENT_TYPE;
-    use axum::response::Response;
+    use axum::response::{IntoResponse, Response};
     use axum::routing::post;
 
     let script = with_group_automation_loader(script);
@@ -397,9 +398,13 @@ async fn group_provider(script: Vec<GroupReply>) -> (String, GroupProvider) {
                 let index = requests.fetch_add(1, Ordering::SeqCst);
                 let chosen = {
                     let script = script.lock().unwrap();
+                    if script.is_empty() {
+                        return (StatusCode::INTERNAL_SERVER_ERROR, "unscripted provider")
+                            .into_response();
+                    }
                     index.min(script.len().saturating_sub(1))
                 };
-                if let Some(waiter) = waits[chosen].as_ref() {
+                if let Some(waiter) = waits.get(chosen).and_then(Option::as_ref) {
                     let mut waiter = waiter.clone();
                     while !*waiter.borrow_and_update() {
                         if waiter.changed().await.is_err() {

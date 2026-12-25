@@ -151,9 +151,9 @@ pub struct DeploymentRuntime {
     pub(crate) containerized: bool,
     pub(crate) database_plan: neha_space::DatabasePlan,
     pub(crate) unfreeze_timeout: Duration,
-    /// The overall wait for a cold Cluster Owner to provision a Member.
+    /// The overall wait for a cold Cluster Owner to provision a Member (in ms).
     #[cfg(feature = "postgres")]
-    pub(crate) member_provision_wait: Duration,
+    member_provision_wait_ms: std::sync::atomic::AtomicU64,
     /// The pause between retried Cluster Member provisioning attempts.
     #[cfg(feature = "postgres")]
     pub(crate) member_provision_retry: Duration,
@@ -1013,6 +1013,15 @@ impl DeploymentRuntime {
             .store(enabled, std::sync::atomic::Ordering::SeqCst);
     }
 
+    /// Returns the cold-Owner Member provisioning wait budget.
+    #[cfg(feature = "postgres")]
+    pub(crate) fn member_provision_wait(&self) -> Duration {
+        Duration::from_millis(
+            self.member_provision_wait_ms
+                .load(std::sync::atomic::Ordering::Relaxed),
+        )
+    }
+
     /// Builds one internal request target beneath `base` for `path` and `query`.
     ///
     /// `base` must be an `http://` or `https://` origin (an empty path or `/`)
@@ -1415,6 +1424,18 @@ impl RunningHosting {
     #[cfg(any(test, feature = "test-support"))]
     pub fn set_gateway_url_for_test(&self, url: String) {
         let _ = self.hosting.gateway_url.set(url);
+    }
+
+    /// Overrides the cold-Owner Member provisioning wait budget for one test
+    /// Deployment and returns the previous duration.
+    #[cfg(all(feature = "postgres", any(test, feature = "test-support")))]
+    pub fn set_member_provision_wait_for_test(&self, wait: Duration) -> Duration {
+        let ms = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX);
+        Duration::from_millis(
+            self.hosting
+                .member_provision_wait_ms
+                .swap(ms, std::sync::atomic::Ordering::Relaxed),
+        )
     }
 
     /// Stops one local runtime so a failover test can reacquire its lease.
@@ -1949,7 +1970,9 @@ impl DeploymentRuntime {
             database_plan: neha_space::DatabasePlan::Sqlite,
             unfreeze_timeout: timers.unfreeze_timeout,
             #[cfg(feature = "postgres")]
-            member_provision_wait: timers.member_provision_wait,
+            member_provision_wait_ms: std::sync::atomic::AtomicU64::new(
+                u64::try_from(timers.member_provision_wait.as_millis()).unwrap_or(u64::MAX),
+            ),
             #[cfg(feature = "postgres")]
             member_provision_retry: timers.member_provision_retry,
             #[cfg(feature = "postgres")]
@@ -2526,7 +2549,9 @@ impl DeploymentRuntime {
             database_plan,
             unfreeze_timeout: timers.unfreeze_timeout,
             #[cfg(feature = "postgres")]
-            member_provision_wait: timers.member_provision_wait,
+            member_provision_wait_ms: std::sync::atomic::AtomicU64::new(
+                u64::try_from(timers.member_provision_wait.as_millis()).unwrap_or(u64::MAX),
+            ),
             #[cfg(feature = "postgres")]
             member_provision_retry: timers.member_provision_retry,
             #[cfg(feature = "postgres")]
@@ -2978,7 +3003,9 @@ impl DeploymentRuntime {
             database_plan: neha_space::DatabasePlan::Sqlite,
             unfreeze_timeout: timers.unfreeze_timeout,
             #[cfg(feature = "postgres")]
-            member_provision_wait: timers.member_provision_wait,
+            member_provision_wait_ms: std::sync::atomic::AtomicU64::new(
+                u64::try_from(timers.member_provision_wait.as_millis()).unwrap_or(u64::MAX),
+            ),
             #[cfg(feature = "postgres")]
             member_provision_retry: timers.member_provision_retry,
             #[cfg(feature = "postgres")]
