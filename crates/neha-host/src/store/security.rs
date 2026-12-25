@@ -131,6 +131,28 @@ impl HostStore {
         Ok(keys)
     }
 
+    /// Returns one Account's stored passkey matching `credential_id`, if any.
+    pub async fn passkey_for_credential(
+        &self,
+        account: Id,
+        credential_id: &[u8],
+    ) -> Result<Option<HostPasskey>, HostError> {
+        let mut read = self.begin_read().await?;
+        let mut exec = read.exec();
+        let mut q = exec.sql();
+        q.push(
+            "SELECT credential_id, account_id, passkey_json, name, created_at \
+             FROM host_passkeys WHERE credential_id = ",
+        )
+        .bind(credential_id)
+        .push(" AND account_id = ")
+        .bind(account);
+        let Some(row) = exec.fetch_optional(q).await? else {
+            return Ok(None);
+        };
+        Ok(Some(passkey_from_row(&row)?))
+    }
+
     /// Returns passkey metadata with live Session counts.
     pub async fn passkey_views(
         &self,

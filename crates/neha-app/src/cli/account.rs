@@ -551,36 +551,51 @@ pub(super) async fn join(link: &str, name: Option<&str>, email: Option<&str>) ->
                 }
                 return Ok(());
             }
-            if !config.require_email {
+            if config.deployment_mode == Some(neha::deployment::DeploymentMode::Local) {
                 bail!("Account invitations belong only to a multi-Space Hosted deployment");
             }
-            let email = match email {
-                Some(email) => email.to_owned(),
-                None => read_secret_input("Email: ", "NEHA_EMAIL", None, "email address")?,
-            };
-            let display_name = match name {
-                Some(name) => name.to_owned(),
-                None => {
-                    read_secret_input("Display name: ", "NEHA_DISPLAY_NAME", None, "display name")?
-                }
+            let (email_value, username_value, display_name, code) = if config.require_email {
+                let email = match email {
+                    Some(email) => email.to_owned(),
+                    None => read_secret_input("Email: ", "NEHA_EMAIL", None, "email address")?,
+                };
+                let display_name = match name {
+                    Some(name) => name.to_owned(),
+                    None => read_secret_input(
+                        "Display name: ",
+                        "NEHA_DISPLAY_NAME",
+                        None,
+                        "display name",
+                    )?,
+                };
+                let quota = host::lookup_invitation(&url, &token).await?;
+                println!("The invitation grants {quota} Spaces.");
+                let code = if host::verify_invitation(&url, &token, &email).await? {
+                    Some(read_secret_input(
+                        "Account invitation code: ",
+                        "NEHA_EMAIL_CODE",
+                        None,
+                        "email code",
+                    )?)
+                } else {
+                    None
+                };
+                (Some(email), None, display_name, code)
+            } else {
+                let username = match name {
+                    Some(name) => name.to_owned(),
+                    None => read_secret_input("Username: ", "NEHA_USERNAME", None, "username")?,
+                };
+                let quota = host::lookup_invitation(&url, &token).await?;
+                println!("The invitation grants {quota} Spaces.");
+                (None, Some(username.clone()), username, None)
             };
             let password = read_password()?;
-            let quota = host::lookup_invitation(&url, &token).await?;
-            println!("The invitation grants {quota} Spaces.");
-            let code = if host::verify_invitation(&url, &token, &email).await? {
-                Some(read_secret_input(
-                    "Account invitation code: ",
-                    "NEHA_EMAIL_CODE",
-                    None,
-                    "email code",
-                )?)
-            } else {
-                None
-            };
             let credential = host::redeem_invitation(
                 &url,
                 &token,
-                &email,
+                email_value.as_deref(),
+                username_value.as_deref(),
                 &display_name,
                 &password,
                 code.as_deref(),

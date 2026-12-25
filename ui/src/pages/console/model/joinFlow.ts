@@ -171,12 +171,17 @@ export function createJoinFlow(deps: JoinFlowDeps) {
     const value = deps.joinToken();
     if (!value) return;
     void deps.withBusy(async () => {
+      const requireEmail = deps.config()?.require_email !== false;
+      const identifier = email().trim();
+      const name = displayName().trim();
       const account = await call<Account>("POST", "/api/host/invitations/redeem", {
         token: value,
-        email: email().trim(),
-        display_name: displayName().trim(),
+        ...(requireEmail ? { email: identifier } : { username: identifier }),
+        ...(name !== "" ? { display_name: name } : {}),
         password: password(),
-        ...(deps.config()?.email_delivery === true ? { code: inviteCode().trim() } : {}),
+        ...(requireEmail && deps.config()?.email_delivery === true
+          ? { code: inviteCode().trim() }
+          : {}),
       });
       if (!(await finishInvite(account))) return;
       deps.setNotice(t("console.join.redeemed"));

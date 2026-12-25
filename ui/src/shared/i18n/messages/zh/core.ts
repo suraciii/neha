@@ -8,6 +8,7 @@ const core: Record<CoreKey, string> = {
     "该部署未开放自行注册。请联系部署管理员获取邀请，或使用已有账号登录。",
   "auth.external.cancelled": "登录已取消。请重试。",
   "auth.external.continueWith": "使用 {provider} 继续",
+  "auth.external.divider": "或",
   "auth.external.domain": "该邮箱后缀不在允许范围内。请改用工作账号，或联系部署管理员添加该后缀。",
   "auth.external.expired": "登录已超时，请重试。另一个标签页可能已完成这次登录。",
   "auth.external.failed": "登录未完成。请重试，或改用其他方式登录。",
@@ -25,6 +26,8 @@ const core: Record<CoreKey, string> = {
   "auth.external.unverified": "身份提供方尚未确认你的邮箱地址。请先在提供方完成确认，再重试。",
   "auth.external.verifyFirst":
     "该邮箱已属于一个尚未验证的账号。请先用原有方式登录并验证邮箱，再到账号与安全页面关联这个身份提供方。",
+  "auth.external.linkInAccount":
+    "该邮箱已属于一个已有账号。请先使用密码登录，再到账号与安全页面关联这个身份提供方。",
   "auth.headline": "有 Neha 在",
   "auth.identifier.any": "邮箱或用户名",
   "auth.identifier.email": "邮箱",

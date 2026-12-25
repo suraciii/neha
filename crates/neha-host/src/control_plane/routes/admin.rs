@@ -508,6 +508,7 @@ pub(super) async fn admin_system(
         require_email: hosting.policy.security.require_email,
         password_login: hosting.password_login(),
         passkey_enabled,
+        initial_credit_invited_only: hosting.auth.initial_credit_invited_only,
         external_providers: hosting
             .external_providers()
             .iter()

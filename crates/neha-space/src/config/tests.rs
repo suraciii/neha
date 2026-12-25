@@ -1524,6 +1524,7 @@ fn sample_provider(id: &str, kind: ExternalProviderKind, display_name: &str) -> 
         allowed_email_domains: Vec::new(),
         allow_sign_up: None,
         trust_unverified_email: false,
+        require_email: None,
     }
 }
 
@@ -2336,6 +2337,7 @@ fn a_local_deployment_refuses_configured_external_sign_in() {
     let disabled = AuthConfig {
         password_login: false,
         providers: Vec::new(),
+        ..AuthConfig::default()
     };
     assert!(disabled.validate_for(super::DeploymentMode::Local).is_err());
 }
@@ -3601,4 +3603,74 @@ fn file_storage_limit_environment_overrides_toml_and_fails_closed() {
             "{error}"
         );
     }
+}
+
+#[test]
+fn auth_require_email_and_initial_credit_policy_parse_and_validate() {
+    let dir = tempfile::tempdir().unwrap();
+    let host_dir = dir.path().join("host");
+    std::fs::create_dir_all(&host_dir).unwrap();
+    std::fs::write(
+        host_dir.join("config.toml"),
+        r#"
+[auth]
+password_login = true
+require_email = false
+initial_credit_invited_only = true
+
+[[auth.providers]]
+id = "github"
+kind = "github"
+client_id = "gh-client"
+client_secret_env = "GH_SECRET"
+require_email = false
+"#,
+    )
+    .unwrap();
+    let auth = super::deployment_auth_lookup_with(dir.path(), |name| match name {
+        "GH_SECRET" => Ok(Some("secret-value".to_owned())),
+        _ => Ok(None),
+    })
+    .unwrap();
+    assert_eq!(auth.require_email, Some(false));
+    assert!(auth.initial_credit_invited_only);
+    assert_eq!(auth.providers.len(), 1);
+    assert!(!auth.providers[0].requires_email(true));
+    assert!(auth.validate_for(super::DeploymentMode::Standalone).is_ok());
+    assert!(auth.validate_for(super::DeploymentMode::Local).is_err());
+
+    // Environment variables override `[auth]` values.
+    let overridden = super::deployment_auth_lookup_with(dir.path(), |name| match name {
+        "GH_SECRET" => Ok(Some("secret-value".to_owned())),
+        "NEHA_AUTH_REQUIRE_EMAIL" => Ok(Some("true".to_owned())),
+        "NEHA_INITIAL_CREDIT_INVITED_ONLY" => Ok(Some("false".to_owned())),
+        _ => Ok(None),
+    })
+    .unwrap();
+    assert_eq!(overridden.require_email, Some(true));
+    assert!(!overridden.initial_credit_invited_only);
+
+    // `allowed_email_domains` cannot be combined with `require_email = false`.
+    std::fs::write(
+        host_dir.join("config.toml"),
+        r#"
+[auth]
+[[auth.providers]]
+id = "corp"
+kind = "oidc"
+display_name = "Corp"
+issuer = "https://idp.example.com"
+client_id = "cid"
+client_secret_env = "CID_SECRET"
+allowed_email_domains = ["example.com"]
+require_email = false
+"#,
+    )
+    .unwrap();
+    let err = super::deployment_auth_lookup_with(dir.path(), |name| match name {
+        "CID_SECRET" => Ok(Some("secret-value".to_owned())),
+        _ => Ok(None),
+    })
+    .unwrap_err();
+    assert!(err.to_string().contains("allowed_email_domains"), "{err}");
 }

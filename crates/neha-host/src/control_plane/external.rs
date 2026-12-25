@@ -563,17 +563,26 @@ impl ControlPlane {
                         trace_provider_failure(provider, &error);
                         refusal_reason(&error)
                     })?;
-                let email = github_primary_verified_email(
+                let provider_requires_email =
+                    provider.requires_email(self.policy.security.require_email);
+                let email = match github_primary_verified_email(
                     transport.client(),
                     &github,
                     &access_token,
                     egress,
                 )
                 .await
-                .map_err(|error| {
-                    trace_provider_failure(provider, &error);
-                    refusal_reason(&error)
-                })?;
+                {
+                    Ok(email) => email,
+                    Err(error) if !provider_requires_email => {
+                        trace_provider_failure(provider, &error);
+                        None
+                    }
+                    Err(error) => {
+                        trace_provider_failure(provider, &error);
+                        return Err(refusal_reason(&error));
+                    }
+                };
                 Ok(Identity {
                     subject: profile.subject,
                     // GitHub answers only addresses it reports as verified,
@@ -581,6 +590,7 @@ impl ControlPlane {
                     email_verified: email.as_ref().map(|_| true),
                     email,
                     name: profile.name,
+                    username: Some(profile.login),
                 })
             }
             _ => {
@@ -650,16 +660,7 @@ impl ControlPlane {
             .as_deref()
             .ok_or("expired")?
             .to_owned();
-        let Some(raw_email) = identity.email.as_deref() else {
-            return Err("refused");
-        };
-        let email = store::normalize_email(raw_email).map_err(|_| "refused")?;
-        if !admits_domain(provider, &email) {
-            return Err("domain");
-        }
-        if identity.email_verified != Some(true) && !provider.trust_unverified_email {
-            return Err("unverified");
-        }
+        let email = resolve_provider_email(provider, identity, self.policy.security.require_email)?;
         // The Host Session cookie is `SameSite=Strict`, so this cross-site
         // navigation cannot read it. The proved identity waits for one
         // same-origin request from the browser that started the link, and only
@@ -670,7 +671,7 @@ impl ControlPlane {
             session_id,
             provider_id: provider.id.clone(),
             subject: identity.subject.clone(),
-            email: Some(email),
+            email,
         };
         let expires_at =
             auth_state_now() + i64::try_from(PENDING_LINK_TTL.as_micros()).unwrap_or(0);
@@ -744,21 +745,9 @@ impl ControlPlane {
         pending: &PendingSignIn,
         headers: &axum::http::HeaderMap,
     ) -> Result<ExternalStep, &'static str> {
-        let Some(raw_email) = identity.email.as_deref() else {
-            return Err("refused");
-        };
-        let email = store::normalize_email(raw_email).map_err(|_| "refused")?;
-        if !admits_domain(provider, &email) {
-            return Err("domain");
-        }
-        // A provider that proves the address is trusted to have proved it. One
-        // that says nothing about verification is trusted only when the
-        // Operator said so for that provider.
-        let proved = identity.email_verified == Some(true) || provider.trust_unverified_email;
-        if !proved {
-            return Err("unverified");
-        }
         let email_verified_by_provider = identity.email_verified == Some(true);
+        let email =
+            resolve_provider_email(provider, &identity, self.policy.security.require_email)?;
         let client = neha::seam::SessionClient::new(BROWSER_CLIENT_KIND, "");
         let store = &self.store;
         let kind = client.kind.as_str();
@@ -776,7 +765,7 @@ impl ControlPlane {
                     account.id,
                     &provider.id,
                     &identity.subject,
-                    Some(&email),
+                    email.as_deref(),
                     kind,
                     name,
                     &store::hash_token(&token),
@@ -789,8 +778,9 @@ impl ControlPlane {
         // 2. A verified address that already belongs to an Account links to
         //    it, but only when the Account proved that same address too.
         let admission = self.admission_settings().await.map_err(|_| "failed")?;
-        if let Some((account, _hash)) =
-            store.account_by_email(&email).await.map_err(|_| "failed")?
+        if let Some(ref email) = email
+            && let Some((account, _hash)) =
+                store.account_by_email(email).await.map_err(|_| "failed")?
         {
             if !account.email_verified || !email_verified_by_provider {
                 return Err("verify_first");
@@ -804,7 +794,7 @@ impl ControlPlane {
                     account.id,
                     &provider.id,
                     &identity.subject,
-                    Some(&email),
+                    Some(email),
                     kind,
                     name,
                     &store::hash_token(&token),
@@ -826,12 +816,22 @@ impl ControlPlane {
         }
         let token = store::random_token();
         let session_hash = store::hash_token(&token);
-        let display_name = new_account_display_name(&identity, &email);
+        let derived_username = if email.is_none() {
+            Some(
+                self.derive_unique_external_username(provider, &identity)
+                    .await?,
+            )
+        } else {
+            None
+        };
+        let display_name =
+            new_account_display_name(&identity, email.as_deref(), derived_username.as_deref());
         if let Some(invite) = pending.invite.as_deref() {
             let account = store
-                .redeem_account_invitation(
+                .redeem_account_invitation_with_identifier(
                     invite,
-                    &email,
+                    email.as_deref(),
+                    derived_username.as_deref(),
                     &display_name,
                     // An external sign-in leaves the Account passwordless.
                     "",
@@ -850,9 +850,10 @@ impl ControlPlane {
             // Membership commit so a retry can still deliver the landing.
             let invitation = read_space_invitation_for_registration(store, space_invite).await?;
             let (account, session, space_id) = store
-                .register_space_account(
+                .register_space_account_with_identity(
                     space_invite,
-                    &email,
+                    email.as_deref(),
+                    derived_username.as_deref(),
                     &display_name,
                     "",
                     &session_hash,
@@ -891,10 +892,12 @@ impl ControlPlane {
             return Err("allows_no_sign_up");
         }
         let (account, session) = store
-            .create_identity_account(
+            .create_identity_account_with_identifier(
                 &provider.id,
                 &identity.subject,
-                &email,
+                email.as_deref(),
+                derived_username.as_deref(),
+                email.is_some(),
                 &display_name,
                 admission.default_space_quota,
                 kind,
@@ -917,6 +920,51 @@ impl ControlPlane {
             location: target,
             cookies: vec![self.session_cookie(headers, &token)],
         })
+    }
+
+    /// Derives a clean, unique username for an email-less external Account.
+    async fn derive_unique_external_username(
+        &self,
+        provider: &ExternalProvider,
+        identity: &Identity,
+    ) -> Result<String, &'static str> {
+        let base = sanitize_external_username(
+            identity
+                .username
+                .as_deref()
+                .or(identity.name.as_deref())
+                .unwrap_or(&provider.id),
+            &provider.id,
+        );
+        if self
+            .store
+            .account_by_username(&base)
+            .await
+            .map_err(|_| "failed")?
+            .is_none()
+        {
+            return Ok(base);
+        }
+        let stem: String = base.chars().take(54).collect();
+        for _ in 0..8 {
+            let suffix: String = protocol::random_token()
+                .chars()
+                .filter(|ch| ch.is_ascii_alphanumeric())
+                .take(6)
+                .collect::<String>()
+                .to_ascii_lowercase();
+            let candidate = format!("{stem}-{suffix}");
+            if self
+                .store
+                .account_by_username(&candidate)
+                .await
+                .map_err(|_| "failed")?
+                .is_none()
+            {
+                return Ok(candidate);
+            }
+        }
+        Err("failed")
     }
 
     /// Signs one new Member into the Space it just joined.
@@ -1081,22 +1129,69 @@ fn admits_domain(provider: &ExternalProvider, email: &str) -> bool {
 
 /// Derives the display name a new Account shows.
 ///
-/// The provider's own name is the Account's name when it asserts one, and the
-/// address's local part is the fallback every other registration uses.
-fn new_account_display_name(identity: &Identity, email: &str) -> String {
+/// The provider's own name wins, followed by its username/login, and finally
+/// the address's local part or the derived username.
+fn new_account_display_name(
+    identity: &Identity,
+    email: Option<&str>,
+    username: Option<&str>,
+) -> String {
     let candidate = identity
         .name
         .as_deref()
         .map(str::trim)
         .filter(|name| !name.is_empty())
-        .unwrap_or_else(|| email.split('@').next().unwrap_or(""));
-    candidate
+        .or_else(|| {
+            identity
+                .username
+                .as_deref()
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+        })
+        .or_else(|| email.and_then(|address| address.split('@').next()))
+        .or(username)
+        .unwrap_or("user");
+    let cleaned = candidate
         .chars()
         .filter(|character| !character.is_control())
         .take(neha::identity::MAX_DISPLAY_NAME_CHARS)
         .collect::<String>()
         .trim()
-        .to_owned()
+        .to_owned();
+    if cleaned.is_empty() {
+        username.unwrap_or("user").to_owned()
+    } else {
+        cleaned
+    }
+}
+
+/// Normalizes a candidate username from an external provider's login or name.
+fn sanitize_external_username(raw: &str, fallback_prefix: &str) -> String {
+    let cleaned: String = raw
+        .trim()
+        .chars()
+        .filter(|ch| !ch.is_control() && !ch.is_whitespace() && *ch != '@')
+        .take(64)
+        .collect();
+    if !cleaned.is_empty() && store::normalize_username(&cleaned).is_ok() {
+        return cleaned;
+    }
+    let prefix: String = fallback_prefix
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric() || *ch == '-')
+        .take(20)
+        .collect();
+    let suffix: String = protocol::random_token()
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric())
+        .take(8)
+        .collect::<String>()
+        .to_ascii_lowercase();
+    if prefix.is_empty() {
+        format!("user-{suffix}")
+    } else {
+        format!("{prefix}-{suffix}")
+    }
 }
 
 /// Maps a rejected admission to the reason the sign-in page explains.
@@ -1196,6 +1291,39 @@ fn decode_binding(encoded: &str) -> [u8; 32] {
         digest.copy_from_slice(&decoded);
     }
     digest
+}
+
+/// Normalizes and validates an external provider's asserted email according to
+/// the provider's domain allowlist, verification trust, and email requirement.
+fn resolve_provider_email(
+    provider: &ExternalProvider,
+    identity: &Identity,
+    deployment_requires_email: bool,
+) -> Result<Option<String>, &'static str> {
+    let provider_requires_email = provider.requires_email(deployment_requires_email);
+    match identity.email.as_deref() {
+        Some(raw_email) => {
+            let normalized = store::normalize_email(raw_email).map_err(|_| "refused")?;
+            if !admits_domain(provider, &normalized) {
+                return Err("domain");
+            }
+            let proved = identity.email_verified == Some(true) || provider.trust_unverified_email;
+            if proved {
+                Ok(Some(normalized))
+            } else if provider_requires_email {
+                Err("unverified")
+            } else {
+                Ok(None)
+            }
+        }
+        None => {
+            if provider_requires_email {
+                Err("refused")
+            } else {
+                Ok(None)
+            }
+        }
+    }
 }
 
 /// The deployment's wall clock in Unix microseconds.

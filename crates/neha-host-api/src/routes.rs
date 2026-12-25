@@ -539,6 +539,8 @@ pub struct AdminSystemView {
     pub require_email: bool,
     pub password_login: bool,
     pub passkey_enabled: bool,
+    #[serde(default)]
+    pub initial_credit_invited_only: bool,
     pub external_providers: Vec<ExternalProviderView>,
     pub mail_configured: bool,
     pub mail_transport: Option<String>,

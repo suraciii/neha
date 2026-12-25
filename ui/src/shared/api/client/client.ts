@@ -195,7 +195,7 @@ export function deploymentFromSpaceBootstrap(
     ux_mode: bootstrap.ux_mode,
     address_mode: bootstrap.address_mode,
     deployment_mode: bootstrap.deployment_mode,
-    require_email: bootstrap.deployment_mode !== "local",
+    require_email: bootstrap.require_email ?? bootstrap.deployment_mode !== "local",
     email_delivery: false,
     email_otp_enabled: false,
     registration_mode: "invite_only",
@@ -611,11 +611,13 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ challenge, credential, ...(name === undefined ? {} : { name }) }),
     }),
-  passkeyLoginStart: (displayName: string) =>
-    apiRequest<PasskeyOptions>("/api/host/passkeys/login/start", {
+  passkeyLoginStart: (identifier?: string) => {
+    const trimmed = identifier?.trim() ?? "";
+    return apiRequest<PasskeyOptions>("/api/host/passkeys/login/start", {
       method: "POST",
-      body: JSON.stringify({ identifier: displayName }),
-    }),
+      body: JSON.stringify(trimmed === "" ? {} : { identifier: trimmed }),
+    });
+  },
   passkeyLoginFinish: (challenge: string, credential: unknown) =>
     apiRequest<HostAccount>("/api/host/passkeys/login/finish", {
       method: "POST",

@@ -547,13 +547,13 @@ describe("LoginView external sign-in", () => {
     return vi.spyOn(api, "startExternalSignIn").mockResolvedValue({ url: providerUrl });
   }
 
-  it("lists the configured providers in order under the password form", () => {
+  it("lists the configured providers in order above the password form", () => {
     const view = render(() => <LoginView config={externalConfig} onAuthed={() => {}} />);
 
-    const labels = Array.from(view.container.querySelectorAll("form .btn")).map((button) =>
-      button.textContent?.trim(),
+    const labels = Array.from(view.container.querySelectorAll(".auth__provider, form .btn")).map(
+      (button) => button.textContent?.trim(),
     );
-    expect(labels).toEqual(["Sign in", "Continue with Google", "Sign in with Acme SSO"]);
+    expect(labels).toEqual(["Continue with Google", "Sign in with Acme SSO", "Sign in"]);
   });
 
   it("shows no provider button when the Deployment configures none", () => {
@@ -652,7 +652,9 @@ describe("LoginView external sign-in", () => {
     setLocale("zh-CN");
     history.replaceState(null, "", "/login?oauth_error=verify_first");
 
-    const view = render(() => <LoginView config={externalConfig} onAuthed={() => {}} />);
+    const view = render(() => (
+      <LoginView config={{ ...externalConfig, email_delivery: true }} onAuthed={() => {}} />
+    ));
 
     expect(view.getByRole("alert").textContent).toContain("尚未验证");
   });
@@ -701,7 +703,12 @@ describe("LoginView external sign-in", () => {
     it(`explains the ${code} callback result and drops it from the address`, () => {
       history.replaceState(null, "", `/login?oauth_error=${code}&return_to=%2Fyour-spaces`);
 
-      const view = render(() => <LoginView config={externalConfig} onAuthed={() => {}} />);
+      const view = render(() => (
+        <LoginView
+          config={{ ...externalConfig, email_delivery: code === "verify_first" }}
+          onAuthed={() => {}}
+        />
+      ));
 
       expect(view.getByRole("alert").textContent).toBe(message);
       expect(window.location.search).toBe("?return_to=%2Fyour-spaces");
@@ -901,6 +908,93 @@ describe("LoginView Get the app entry", () => {
     expect(view.queryByRole("button", { name: "Get the desktop or Android app" })).toBeNull();
     expect(view.queryByRole("button", { name: "Get the Android app" })).toBeNull();
     expect(view.queryByRole("button", { name: "Add to Home Screen" })).toBeNull();
+  });
+
+  it("allows 1-tap discoverable passkey sign-in without entering an identifier first", async () => {
+    const passkeyStart = vi
+      .spyOn(api, "passkeyLoginStart")
+      .mockResolvedValue({ challenge: "disc-1", options: {} as PublicKeyCredentialRequestOptions });
+    vi.spyOn(api, "passkeyLoginFinish").mockResolvedValue({
+      id: "a1",
+      email: null,
+      username: "ada",
+      email_verified: false,
+      display_name: "Ada",
+      is_operator: false,
+      space_quota: 1,
+      status: "active",
+      created_at: 0,
+    });
+    const originalCreds = navigator.credentials;
+    Object.defineProperty(navigator, "credentials", {
+      configurable: true,
+      value: {
+        get: vi.fn().mockResolvedValue({
+          id: "cred-1",
+          rawId: new Uint8Array([1]).buffer,
+          type: "public-key",
+          response: {
+            authenticatorData: new Uint8Array([1]).buffer,
+            clientDataJSON: new Uint8Array([1]).buffer,
+            signature: new Uint8Array([1]).buffer,
+            userHandle: new Uint8Array([1]).buffer,
+          },
+          getClientExtensionResults: () => ({}),
+        }),
+      },
+    });
+    const originalPublicKey = globalThis.PublicKeyCredential;
+    const originalSecureContext = window.isSecureContext;
+    Object.defineProperty(window, "isSecureContext", { configurable: true, value: true });
+    Object.defineProperty(globalThis, "PublicKeyCredential", {
+      configurable: true,
+      value: function PublicKeyCredential() {},
+    });
+    const onAuthed = vi.fn();
+    try {
+      const view = render(() => (
+        <LoginView
+          config={{ ...baseConfig, require_email: false, passkey_enabled: true }}
+          onAuthed={onAuthed}
+        />
+      ));
+      const button = view.getByRole<HTMLButtonElement>("button", { name: "Use a passkey" });
+      expect(button.disabled).toBe(false);
+      flush(() => fireEvent.click(button));
+      await waitFor(() => expect(passkeyStart).toHaveBeenCalledWith(undefined));
+      await waitFor(() => expect(onAuthed).toHaveBeenCalledTimes(1));
+    } finally {
+      Object.defineProperty(navigator, "credentials", { configurable: true, value: originalCreds });
+      Object.defineProperty(window, "isSecureContext", {
+        configurable: true,
+        value: originalSecureContext,
+      });
+      Object.defineProperty(globalThis, "PublicKeyCredential", {
+        configurable: true,
+        value: originalPublicKey,
+      });
+    }
+  });
+
+  it("renders GitHub external login above the form with a divider and guides linking without a mailer", () => {
+    history.replaceState(null, "", "/login?oauth_error=verify_first");
+    const view = render(() => (
+      <LoginView
+        config={{
+          ...baseConfig,
+          email_delivery: false,
+          external_providers: [{ id: "github", kind: "github", display_name: "GitHub" }],
+        }}
+        onAuthed={() => {}}
+      />
+    ));
+    const githubButton = view.getByRole("button", { name: "Continue with GitHub" });
+    const form = view.container.querySelector("form")!;
+    expect(
+      githubButton.compareDocumentPosition(form) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(view.container.querySelector(".auth__divider")?.textContent).toBe("or");
+    expect(view.getByRole("alert").textContent).toContain("Sign in with your password first");
   });
 });
 

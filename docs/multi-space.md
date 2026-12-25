@@ -498,7 +498,7 @@ terminal).
 With a mailer configured, redeeming an Account invitation asks for a six-digit
 code that the page sends to the chosen email. Password reset and passwordless
 Email OTP sign-in (`/api/host/login/code/request` and `/api/host/login/code/verify`)
-use the same six-digit code mechanism. Each code lives five minutes, may be tried
+use the same six-digit code mechanism. Each code lives ten minutes, may be tried
 five times, and is used once. Without a configured mail transport, a deployment
 is in self-test mode: Account invitations need no email code, Email OTP is off,
 and password reset reports that email delivery is not configured.
@@ -561,6 +561,18 @@ and `default_space_quota` (`1` by default in multi-Space mode).
   the name and address before creating the Space. Passwordless Accounts can set
   a password later in the Console's **Account & security** without entering a
   current password.
+- To run a Hosted Deployment without requiring email addresses, set
+  `require_email = false` under `[auth]` (or `NEHA_AUTH_REQUIRE_EMAIL=false`).
+  Accounts then sign up and redeem invitations with a username instead of an
+  email address, and external providers such as GitHub or OIDC can create
+  username-backed Accounts even when they return no verified email. On a Cluster
+  Deployment, set `NEHA_AUTH_REQUIRE_EMAIL=false` on Space pods as well so Space
+  bootstrap matches the Control Plane.
+- On a multi-Space Deployment that grants automatic initial Deployment credits,
+  set `initial_credit_invited_only = true` under `[auth]` (or
+  `NEHA_INITIAL_CREDIT_INVITED_ONLY=true`) so only Operator and
+  Account-invited Accounts receive automatic initial credits while openly
+  registered Accounts start with zero free credit.
 
 A reset request says `sent` even when delivery fails, so it never reveals
 whether an email belongs to an Account; an Operator reads the
@@ -587,12 +599,17 @@ origin, and two providers need two ids. An `id` holds 1 to 32 lowercase
 letters, digits, or hyphens, starts and ends with a letter or digit, and is
 unique in the deployment.
 
-The `[auth]` table configures the built-in Google, GitHub, and Microsoft
-providers and any standard OIDC provider:
+The `[auth]` table configures the deployment's sign-in options along with the
+built-in Google, GitHub, and Microsoft providers and any standard OIDC
+provider:
 
 ```toml
 [auth]
 password_login = true
+# Set to false to allow username-based Hosted Accounts without email delivery:
+require_email = true
+# Set to true so only Operator and Account-invited Accounts receive automatic initial credits:
+initial_credit_invited_only = false
 
 [[auth.providers]]
 id = "google"
@@ -605,6 +622,8 @@ id = "github"
 kind = "github"
 client_id = "Ov23li..."
 client_secret_env = "NEHA_AUTH_GITHUB_SECRET"
+# Optional: allow sign-in even if GitHub returns no verified primary email:
+# require_email = false
 
 [[auth.providers]]
 id = "microsoft"
@@ -652,9 +671,13 @@ start.
 | `microsoft` | Microsoft Entra ID | An App registration with a Web redirect URI; `tenant` is `common`, `organizations`, `consumers`, or a tenant UUID |
 
 Google and Microsoft return an OpenID Connect `id_token`, and GitHub reports the
-account's primary verified email. A provider must report a verified email; a
-GitHub account whose primary verified address ends in
-`users.noreply.github.com` is accepted.
+account's primary verified email (including `users.noreply.github.com`) along
+with its `login`. By default a provider follows the deployment's `require_email`
+policy and requires a verified email; set `require_email = false` on `[auth]` or
+on an individual provider (without `allowed_email_domains`) to allow GitHub or
+OIDC sign-ins to create username-backed Accounts when no verified email is
+returned. Console **Administration → System** lists the exact callback URL for
+each configured provider.
 
 ### Self-hosted OIDC
 

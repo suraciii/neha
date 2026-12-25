@@ -883,6 +883,10 @@ async fn operator_system(credential: HostCredential, json_out: bool) -> Result<(
     println!("Require email: {}", sys.require_email);
     println!("Password login: {}", sys.password_login);
     println!("Passkey enabled: {}", sys.passkey_enabled);
+    println!(
+        "Initial credit invited only: {}",
+        sys.initial_credit_invited_only
+    );
     println!("Mail configured: {}", sys.mail_configured);
     if let Some(transport) = sys.mail_transport.as_deref() {
         println!("Mail transport: {}", escape_text(transport));

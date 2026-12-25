@@ -387,6 +387,15 @@ pub const DEFAULT_SPACE_ADDRESS: &str = "default";
 pub struct AuthConfig {
     /// Whether the deployment accepts a password sign-in.
     pub password_login: bool,
+    /// Optional Hosted override for whether Accounts require an email address
+    /// (`[auth] require_email` / `NEHA_AUTH_REQUIRE_EMAIL`). `None` keeps the
+    /// topology default (`false` on Local, `true` on Hosted).
+    pub require_email: Option<bool>,
+    /// Whether automatic initial Deployment credits apply only to Operator and
+    /// Account-invited Accounts (`[auth] initial_credit_invited_only` /
+    /// `NEHA_INITIAL_CREDIT_INVITED_ONLY`), leaving openly registered Accounts
+    /// with no automatic free credit.
+    pub initial_credit_invited_only: bool,
     /// The external providers, in the order the sign-in page shows them.
     pub providers: Vec<ExternalProvider>,
 }
@@ -395,6 +404,8 @@ impl Default for AuthConfig {
     fn default() -> Self {
         Self {
             password_login: true,
+            require_email: None,
+            initial_credit_invited_only: false,
             providers: Vec::new(),
         }
     }
@@ -476,6 +487,11 @@ pub struct ExternalProvider {
     /// Whether this OpenID Connect provider admits an identity whose
     /// `email_verified` claim is absent or false.
     pub trust_unverified_email: bool,
+    /// Optional override for whether this provider requires an email address
+    /// (`[[auth.providers]] require_email`). `None` follows the deployment's
+    /// `require_email` policy; a non-empty `allowed_email_domains` always
+    /// requires a verified email.
+    pub require_email: Option<bool>,
 }
 
 impl std::fmt::Debug for ExternalProvider {
@@ -496,6 +512,7 @@ impl std::fmt::Debug for ExternalProvider {
             .field("allowed_email_domains", &self.allowed_email_domains)
             .field("allow_sign_up", &self.allow_sign_up)
             .field("trust_unverified_email", &self.trust_unverified_email)
+            .field("require_email", &self.require_email)
             .finish()
     }
 }
@@ -546,6 +563,14 @@ impl ExternalProvider {
             Some(_) => MicrosoftTenantMode::Single,
         })
     }
+
+    /// Returns whether this provider requires a verified email address under
+    /// the deployment's effective `require_email` policy.
+    #[must_use]
+    pub fn requires_email(&self, deployment_requires_email: bool) -> bool {
+        !self.allowed_email_domains.is_empty()
+            || self.require_email.unwrap_or(deployment_requires_email)
+    }
 }
 
 impl AuthConfig {
@@ -564,9 +589,13 @@ impl AuthConfig {
         provider.allow_sign_up.unwrap_or(deployment_open)
     }
 
-    /// Refuses external sign-in on a deployment that cannot offer it.
+    /// Refuses external sign-in and Hosted auth overrides on a Local deployment.
     pub fn validate_for(&self, deployment: DeploymentMode) -> Result<(), ConfigError> {
-        if deployment != DeploymentMode::Local || (self.password_login && self.providers.is_empty())
+        if deployment != DeploymentMode::Local
+            || (self.password_login
+                && self.require_email.is_none()
+                && !self.initial_credit_invited_only
+                && self.providers.is_empty())
         {
             return Ok(());
         }
@@ -1081,6 +1110,22 @@ impl DeploymentPolicy {
     pub fn with_custom_space_domains(mut self, allow: bool) -> Self {
         self.allow_custom_space_domains =
             allow && matches!(self.address_mode, AddressMode::Subdomain { .. });
+        self
+    }
+
+    /// Applies an explicit Hosted `require_email` override on top of the
+    /// topology default. Local deployments always remain username-only.
+    #[must_use]
+    pub fn with_require_email(
+        mut self,
+        deployment: DeploymentMode,
+        require_email: Option<bool>,
+    ) -> Self {
+        if deployment != DeploymentMode::Local
+            && let Some(value) = require_email
+        {
+            self.security.require_email = value;
+        }
         self
     }
 

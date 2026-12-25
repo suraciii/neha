@@ -2778,6 +2778,12 @@ async fn space_bootstrap(
         ux_mode,
         address_mode,
         deployment_mode,
+        // Omitting the mode default (`deployment_mode != local`) keeps existing
+        // bootstrap readers byte-compatible; only a Hosted override such as
+        // `require_email = false` is emitted.
+        require_email: (server.plane.config.policy.security.require_email
+            != (deployment_mode != neha::deployment::DeploymentMode::Local))
+            .then_some(server.plane.config.policy.security.require_email),
         root_origin,
         direct_invitations: Some(direct_invitations),
         // The default policy permits private endpoints; only its explicit

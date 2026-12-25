@@ -306,7 +306,9 @@ impl DeploymentRuntime {
                         .dispatch_single_origin_space(default_address, false, false, true, request)
                         .await;
                 }
-                let local_redirect = !hosting.cp.policy.security.require_email
+                let local_redirect = hosting.cp.proxy.deployment()
+                    == neha::deployment::DeploymentMode::Local
+                    && !hosting.cp.policy.security.require_email
                     && origin.scheme() == "http"
                     && origin.host_str() == Some(local_domain(&hosting.cp.config.root).as_str())
                     && neha_space::server::loopback_host(&host);

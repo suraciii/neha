@@ -17,6 +17,12 @@ pub struct SpaceBootstrap {
     pub address_mode: AddressMode,
     /// The Deployment topology (`local`, `standalone`, or `cluster`).
     pub deployment_mode: DeploymentMode,
+    /// Whether this Deployment requires an email address for Accounts.
+    /// Absent from a Space built before the field existed; clients fall back
+    /// to `deployment_mode !== "local"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub require_email: Option<bool>,
     /// The Control Plane's authentication origin for this request.
     pub root_origin: String,
     /// Whether this Deployment offers direct (named-recipient) Space

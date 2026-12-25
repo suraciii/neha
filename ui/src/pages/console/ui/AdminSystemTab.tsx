@@ -1,6 +1,6 @@
 //! Operator System tab: server runtime status, mail test, and Standalone Hosted Compute.
 
-import { createEffect, createSignal, Show, untrack } from "solid-js";
+import { createEffect, createSignal, For, Show, untrack } from "solid-js";
 import { t } from "@/shared/i18n";
 import Button from "@/shared/ui/Button";
 import { Field, Input } from "@/shared/ui/Field";
@@ -136,10 +136,18 @@ export default function AdminSystemTab(props: AdminSystemTabProps) {
 
   const authSummary = (sys: AdminSystemView) => {
     const methods: string[] = [];
+    if (!sys.require_email) methods.push(t("console.admin.system.auth.usernameOnly"));
     if (sys.password_login) methods.push(t("console.admin.system.auth.password"));
     if (sys.passkey_enabled) methods.push(t("console.admin.system.auth.passkeys"));
     for (const provider of sys.external_providers) methods.push(provider.display_name);
     return methods.length > 0 ? methods.join(" · ") : t("console.admin.system.notConfigured");
+  };
+
+  const oauthCallbacks = (sys: AdminSystemView) => {
+    const base = sys.origin.replace(/\/+$/, "");
+    return sys.external_providers.map(
+      (provider) => `${provider.display_name}: ${base}/api/host/oauth/${provider.id}/callback`,
+    );
   };
 
   return (
@@ -231,6 +239,20 @@ export default function AdminSystemTab(props: AdminSystemTabProps) {
                 <dt>{t("console.admin.system.auth")}</dt>
                 <dd>{authSummary(sys())}</dd>
               </div>
+              <Show when={sys().external_providers.length > 0}>
+                <div class="host__system-item">
+                  <dt>{t("console.admin.system.oauthCallbacks")}</dt>
+                  <dd class="mono">
+                    <For each={oauthCallbacks(sys())}>{(callback) => <div>{callback}</div>}</For>
+                  </dd>
+                </div>
+              </Show>
+              <Show when={!props.singleSpace && sys().initial_credit_invited_only}>
+                <div class="host__system-item">
+                  <dt>{t("console.admin.system.initialCreditPolicy")}</dt>
+                  <dd>{t("console.admin.system.initialCreditPolicy.invitedOnly")}</dd>
+                </div>
+              </Show>
               <div class="host__system-item">
                 <dt>{t("console.admin.system.mail")}</dt>
                 <dd>{mailSummary(sys())}</dd>

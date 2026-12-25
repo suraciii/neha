@@ -641,7 +641,7 @@ pub fn code_message(
         MailLocale::En => (
             copy.english_subject.to_owned(),
             format!(
-                "Use this code to {} ({domain}):\n\n{code}\n\nThe code expires in 5 minutes. If you did not request this, you can safely ignore this email.",
+                "{code}\n\nUse this code to {} ({domain}).\n\nThe code expires in 10 minutes. If you did not request this, you can safely ignore this email.",
                 copy.english_intent
             ),
             code_html(&copy, locale, domain, code),
@@ -649,7 +649,7 @@ pub fn code_message(
         MailLocale::Zh => (
             copy.chinese_subject.to_owned(),
             format!(
-                "使用此验证码{}（{domain}）：\n\n{code}\n\n验证码 5 分钟内有效。如果这不是你发起的请求，你可以放心忽略这封邮件。",
+                "{code}\n\n使用此验证码{}（{domain}）。\n\n验证码 10 分钟内有效。如果这不是你发起的请求，你可以放心忽略这封邮件。",
                 copy.chinese_intent
             ),
             code_html(&copy, locale, domain, code),
@@ -799,14 +799,14 @@ fn code_html(copy: &PurposeCopy, locale: MailLocale, domain: &str, code: &str) -
             "en",
             copy.english_subject,
             copy.english_intent,
-            "The code expires in 5 minutes.",
+            "The code expires in 10 minutes.",
             "If you did not request this, you can safely ignore this email.",
         ),
         MailLocale::Zh => (
             "zh-CN",
             copy.chinese_subject,
             copy.chinese_intent,
-            "验证码 5 分钟内有效。",
+            "验证码 10 分钟内有效。",
             "如果这不是你发起的请求，你可以放心忽略这封邮件。",
         ),
     };
@@ -924,8 +924,12 @@ mod tests {
                     message.text.split('\n').any(|line| line == "123456"),
                     "the code stays a standalone line"
                 );
+                assert!(
+                    message.text.starts_with("123456\n"),
+                    "the code leads the plain-text preview"
+                );
                 assert!(message.text.contains("neha.test"), "the domain is named");
-                assert!(message.text.contains("5 minutes") || message.text.contains("5 分钟"));
+                assert!(message.text.contains("10 minutes") || message.text.contains("10 分钟"));
                 assert!(message.html.contains("123456"));
                 assert!(message.html.contains("letter-spacing:0.16em"));
             }

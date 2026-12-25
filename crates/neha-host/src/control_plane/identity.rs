@@ -206,10 +206,31 @@ impl ControlPlane {
         Ok(verified)
     }
 
-    /// Grants the one-time initial Deployment credit directly to a verified
+    /// Returns whether this Account is eligible for automatic one-time initial
+    /// Deployment credit.
+    pub async fn initial_credit_eligible(&self, account: &HostAccount) -> bool {
+        if !self.config.multi_space {
+            return false;
+        }
+        if self.verification_required()
+            && self.policy.security.require_email
+            && !account.email_verified
+        {
+            return false;
+        }
+        if self.auth.initial_credit_invited_only && !account.is_operator {
+            return matches!(
+                self.store.has_redeemed_account_invitation(account.id).await,
+                Ok(true)
+            );
+        }
+        true
+    }
+
+    /// Grants the one-time initial Deployment credit directly to an eligible
     /// multi-Space Account if not yet granted (no Space required).
     pub async fn grant_initial_credit_if_eligible(&self, account: &HostAccount) {
-        if !self.config.multi_space || (self.verification_required() && !account.email_verified) {
+        if !self.initial_credit_eligible(account).await {
             return;
         }
         let _ = self.store.grant_initial_credit_once(account.id).await;
@@ -785,12 +806,13 @@ impl ControlPlane {
     pub async fn redeem_invitation(
         &self,
         token: &str,
-        email: &str,
+        email: Option<&str>,
+        username: Option<&str>,
         display_name: &str,
         password: &str,
         code: Option<&str>,
     ) -> Result<(HostAccount, String), HostingError> {
-        if !self.policy.security.require_email {
+        if self.proxy.deployment() == neha::deployment::DeploymentMode::Local {
             return Err(HostingError::Message(
                 EMAIL_INVITATIONS_UNAVAILABLE.to_owned(),
             ));
@@ -802,16 +824,36 @@ impl ControlPlane {
                 "the invitation is not valid or has expired",
             )));
         }
-        HostStore::validate_signup(email, display_name)?;
         if password.len() < crate::password::MIN_PASSWORD_BYTES {
             return Err(HostingError::PasswordTooShort);
         }
-        let email = store::normalize_email(email)?;
-        let require_code = self.verification_required();
-        if require_code
+        let (email, username, resolved_name) = if self.policy.security.require_email {
+            let email = store::normalize_email(
+                email.ok_or_else(|| HostingError::Message("an email is required".to_owned()))?,
+            )?;
+            let name = derive_display_name(Some(display_name), &email);
+            HostStore::validate_signup(&email, &name)?;
+            (Some(email), None, name)
+        } else {
+            let username = store::normalize_username(username.ok_or_else(|| {
+                HostingError::Host(HostError::InvalidUsername(
+                    "a username is 1 to 64 printable characters",
+                ))
+            })?)?;
+            let name = if display_name.trim().is_empty() {
+                username.clone()
+            } else {
+                display_name.trim().to_owned()
+            };
+            HostStore::validate_local_signup(&username, &name)?;
+            (None, Some(username), name)
+        };
+        let require_code = self.policy.security.require_email && self.verification_required();
+        if let Some(email) = &email
+            && require_code
             && !self
                 .store
-                .check_email_code("invite", &email, code.unwrap_or_default())
+                .check_email_code("invite", email, code.unwrap_or_default())
                 .await?
         {
             return Err(Self::invalid_email_code());
@@ -832,10 +874,11 @@ impl ControlPlane {
         let session_hash = store::hash_token(&session_token);
         let account = self
             .store
-            .redeem_account_invitation(
+            .redeem_account_invitation_with_identifier(
                 token,
-                &email,
-                display_name,
+                email.as_deref(),
+                username.as_deref(),
+                &resolved_name,
                 &hash,
                 &session_hash,
                 code,
@@ -1112,14 +1155,12 @@ impl ControlPlane {
         password: &str,
         client: SessionClient,
     ) -> Result<Option<HostLogin>, HostingError> {
-        let identifier = self.normalize_identifier(identifier)?;
+        let (identifier, matched_by_email) = self.normalize_login_identifier(identifier)?;
         let client = Self::normalize_login_client(client)?;
         let budget = self.reserve_login_attempt(source, &identifier).await?;
-        let found = if self.policy.security.require_email {
-            self.store.account_by_email(&identifier).await?
-        } else {
-            self.store.account_by_username(&identifier).await?
-        };
+        let found = self
+            .find_account_by_login_identifier(&identifier, matched_by_email)
+            .await?;
         let password = password.to_owned();
         let permit = Arc::clone(&self.password_work)
             .acquire_owned()
@@ -1167,11 +1208,7 @@ impl ControlPlane {
         let Some((account, password_hash)) = verified else {
             return Ok(None);
         };
-        let expected_email = self
-            .policy
-            .security
-            .require_email
-            .then(|| identifier.clone());
+        let expected_email = matched_by_email.then(|| account.email.clone()).flatten();
         let token = match self
             .issue_host_session_checked(
                 account.id,
@@ -1204,10 +1241,7 @@ impl ControlPlane {
                         client,
                         password_hash,
                         stored.sealed_seed,
-                        self.policy
-                            .security
-                            .require_email
-                            .then(|| identifier.clone()),
+                        expected_email,
                     )
                     .await;
                 return Ok(Some(HostLogin::Authenticator { challenge }));

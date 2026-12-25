@@ -733,6 +733,17 @@ impl HostStore {
         Ok(record)
     }
 
+    /// Returns whether this Account has redeemed an Account invitation.
+    pub async fn has_redeemed_account_invitation(&self, account_id: Id) -> Result<bool, HostError> {
+        let mut read = self.begin_read().await?;
+        let mut exec = read.exec();
+        let mut q = exec.sql();
+        q.push("SELECT 1 FROM account_invitations WHERE used_by = ")
+            .bind(account_id)
+            .push(" LIMIT 1");
+        Ok(exec.fetch_optional(q).await?.is_some())
+    }
+
     /// Grants the Deployment's configured default initial credit at most once
     /// per Account. Does not require the Account to own any Space, and deleting
     /// or recreating Spaces never triggers a second grant.

@@ -434,7 +434,7 @@ export default function SpaceInviteView(props: SpaceInviteViewProps) {
       <Show when={oauthError()}>
         {(code) => (
           <Banner tone="error" class="auth__oauth-error">
-            {oauthErrorText(code())}
+            {oauthErrorText(code(), props.config?.email_delivery)}
           </Banner>
         )}
       </Show>

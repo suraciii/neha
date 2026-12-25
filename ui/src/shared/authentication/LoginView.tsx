@@ -336,13 +336,14 @@ export default function LoginView(props: LoginViewProps) {
   }
 
   async function signInWithPasskey() {
-    if (pending() || identifier().trim() === "") return;
+    if (pending()) return;
     if (props.invitationToken || props.clearFragmentOnSubmit) clearFragment();
     setPending(true);
     setError(null);
     setNote(null);
     try {
-      const started = await api.passkeyLoginStart(identifier().trim());
+      const value = identifier().trim();
+      const started = await api.passkeyLoginStart(value === "" ? undefined : value);
       const credential = await getPasskey(started.options);
       if (credential === null) {
         setNote(t("auth.passkey.cancelled"));
@@ -416,10 +417,26 @@ export default function LoginView(props: LoginViewProps) {
         fallback={
           <>
             <Show when={oauthError()}>
-              {(code) => <Banner tone="error">{oauthErrorText(code())}</Banner>}
+              {(code) => (
+                <Banner tone="error" class="auth__oauth-error">
+                  {oauthErrorText(code(), props.config?.email_delivery)}
+                </Banner>
+              )}
             </Show>
             <Show when={noSignInMethod()}>
               <Banner tone="error">{t("auth.external.noneAvailable")}</Banner>
+            </Show>
+            <Show when={!needsCode() && (props.config?.external_providers?.length ?? 0) > 0}>
+              <ExternalProviders
+                providers={props.config?.external_providers ?? []}
+                returnTo={externalReturnTo()}
+                invite={externalInvite()}
+                spaceInvite={externalSpaceInvite()}
+                disabled={pending()}
+              />
+              <Show when={passwordLogin() || mode() === "otp" || canUsePasskey()}>
+                <div class="auth__divider">{t("auth.external.divider")}</div>
+              </Show>
             </Show>
             <form
               class="form"
@@ -430,7 +447,7 @@ export default function LoginView(props: LoginViewProps) {
                 when={needsCode()}
                 fallback={
                   <>
-                    <Show when={passwordLogin() || canUsePasskey() || mode() === "otp"}>
+                    <Show when={passwordLogin() || mode() === "otp"}>
                       <Field
                         label={identifierLabel(props.config)}
                         hint={
@@ -622,9 +639,10 @@ export default function LoginView(props: LoginViewProps) {
               </Show>
               <Show when={canUsePasskey()}>
                 <Button
-                  variant="link"
+                  variant={passwordLogin() || mode() === "otp" ? "link" : "quiet"}
+                  wide={!passwordLogin() && mode() !== "otp"}
                   type="button"
-                  disabled={pending() || identifier().trim() === ""}
+                  disabled={pending()}
                   onClick={() => void signInWithPasskey()}
                 >
                   {t("auth.passkey.action")}
@@ -636,15 +654,6 @@ export default function LoginView(props: LoginViewProps) {
                     ? t("auth.passkey.browserUnavailable")
                     : t("auth.external.passkeyUnavailable")}
                 </p>
-              </Show>
-              <Show when={!needsCode()}>
-                <ExternalProviders
-                  providers={props.config?.external_providers ?? []}
-                  returnTo={externalReturnTo()}
-                  invite={externalInvite()}
-                  spaceInvite={externalSpaceInvite()}
-                  disabled={pending()}
-                />
               </Show>
               <Show
                 when={

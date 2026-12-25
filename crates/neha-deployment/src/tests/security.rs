@@ -1184,6 +1184,157 @@ async fn a_host_passkey_signs_in_without_the_authenticator_second_step() {
 }
 
 #[tokio::test]
+async fn discoverable_passkey_login_consumes_ceremony_and_enforces_replay_and_status() {
+    let fixture = LocalFixture::start().await;
+    let (cookie, _) = fixture.set_up().await;
+    let me: Value = fixture
+        .get("/api/host/me", Some(&cookie))
+        .await
+        .json()
+        .await
+        .expect("me");
+    let account_id: Id = me["id"].as_str().expect("account id").parse().unwrap();
+
+    // Register a passkey for Alice via the HTTP endpoints.
+    let mut authenticator = SoftPasskey::new(true);
+    let started = fixture
+        .post(
+            "/api/host/passkeys/register/start",
+            Some(&cookie),
+            json!({}),
+        )
+        .await;
+    assert_eq!(started.status(), StatusCode::OK);
+    let started: Value = started.json().await.expect("registration options");
+    let options: CreationChallengeResponse =
+        serde_json::from_value(started["options"].clone()).expect("WebAuthn options");
+    let credential = authenticator
+        .perform_register(
+            Url::parse(&fixture.origin).expect("the origin"),
+            options.public_key,
+            60_000,
+        )
+        .expect("register");
+    let finished = fixture
+        .post(
+            "/api/host/passkeys/register/finish",
+            Some(&cookie),
+            json!({"challenge": started["challenge"], "credential": credential, "name": "Key"}),
+        )
+        .await;
+    assert_eq!(finished.status(), StatusCode::OK);
+    let stored_rows = fixture
+        .hosting
+        .cp
+        .store
+        .passkeys(account_id)
+        .await
+        .expect("stored passkeys");
+    assert_eq!(stored_rows.len(), 1);
+    let cred_id_b64 = URL_SAFE_NO_PAD.encode(&stored_rows[0].credential_id);
+
+    let sign_discoverable =
+        |auth: &mut SoftPasskey, options: &RequestChallengeResponse, uid: Id| {
+            let mut req = options.public_key.clone();
+            req.allow_credentials = serde_json::from_value(json!([{
+                "type": "public-key",
+                "id": cred_id_b64,
+            }]))
+            .unwrap();
+            let mut assertion = auth
+                .perform_auth(Url::parse(&fixture.origin).expect("origin"), req, 60_000)
+                .expect("sign");
+            assertion.response.user_handle = Some(uid.as_uuid().as_bytes().to_vec());
+            assertion
+        };
+
+    // 1. Single-use consumption: submitting an assertion with a forged/unknown
+    //    user_handle consumes the ceremony so a valid assertion cannot reuse
+    //    the same challenge.
+    let start1: Value = fixture
+        .post("/api/host/passkeys/login/start", None, json!({}))
+        .await
+        .json()
+        .await
+        .expect("discoverable start 1");
+    let opts1: RequestChallengeResponse =
+        serde_json::from_value(start1["options"].clone()).expect("opts1");
+    let forged = sign_discoverable(&mut authenticator, &opts1, Id::new());
+    let refused = fixture
+        .post(
+            "/api/host/passkeys/login/finish",
+            None,
+            json!({"challenge": start1["challenge"], "credential": forged}),
+        )
+        .await;
+    assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
+    let valid_too_late = sign_discoverable(&mut authenticator, &opts1, account_id);
+    let replayed = fixture
+        .post(
+            "/api/host/passkeys/login/finish",
+            None,
+            json!({"challenge": start1["challenge"], "credential": valid_too_late}),
+        )
+        .await;
+    assert_eq!(
+        replayed.status(),
+        StatusCode::UNAUTHORIZED,
+        "a failed discoverable finish must consume the ceremony"
+    );
+
+    // 2. Happy path: usernameless `{}` start + valid discoverable assertion signs in.
+    let start2: Value = fixture
+        .post("/api/host/passkeys/login/start", None, json!({}))
+        .await
+        .json()
+        .await
+        .expect("discoverable start 2");
+    let opts2: RequestChallengeResponse =
+        serde_json::from_value(start2["options"].clone()).expect("opts2");
+    assert!(opts2.public_key.allow_credentials.is_empty());
+    let assertion2 = sign_discoverable(&mut authenticator, &opts2, account_id);
+    let ok = fixture
+        .post(
+            "/api/host/passkeys/login/finish",
+            None,
+            json!({"challenge": start2["challenge"], "credential": assertion2}),
+        )
+        .await;
+    assert_eq!(ok.status(), StatusCode::OK);
+    let pk_cookie = session_cookie(&ok, "neha_host");
+    assert_eq!(
+        fixture.get("/api/host/me", Some(&pk_cookie)).await.status(),
+        StatusCode::OK
+    );
+
+    // 3. Disabled Account cannot sign in via discoverable passkey.
+    fixture
+        .hosting
+        .cp
+        .store
+        .set_account_status(account_id, "disabled")
+        .await
+        .expect("disable account");
+    let start3: Value = fixture
+        .post("/api/host/passkeys/login/start", None, json!({}))
+        .await
+        .json()
+        .await
+        .expect("discoverable start 3");
+    let opts3: RequestChallengeResponse =
+        serde_json::from_value(start3["options"].clone()).expect("opts3");
+    let assertion3 = sign_discoverable(&mut authenticator, &opts3, account_id);
+    let disabled = fixture
+        .post(
+            "/api/host/passkeys/login/finish",
+            None,
+            json!({"challenge": start3["challenge"], "credential": assertion3}),
+        )
+        .await;
+    assert_eq!(disabled.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
 async fn device_code_attempts_are_account_scoped_and_successes_are_refunded() {
     let fixture = LocalFixture::start().await;
     let (cookie, _) = fixture.set_up().await;

@@ -28,8 +28,12 @@ pub(super) struct CreateInvitationRequest {
 #[derive(Deserialize)]
 pub(super) struct RedeemInvitationRequest {
     token: String,
-    email: String,
-    display_name: String,
+    #[serde(default)]
+    email: Option<String>,
+    #[serde(default)]
+    username: Option<String>,
+    #[serde(default)]
+    display_name: Option<String>,
     password: String,
     #[serde(default)]
     code: Option<String>,
@@ -191,8 +195,9 @@ pub(super) async fn redeem_invitation(
     let (account, token) = hosting
         .redeem_invitation(
             &request.token,
-            &request.email,
-            &request.display_name,
+            request.email.as_deref(),
+            request.username.as_deref(),
+            request.display_name.as_deref().unwrap_or_default(),
             &request.password,
             request.code.as_deref(),
         )

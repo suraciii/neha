@@ -1415,7 +1415,7 @@ async fn space_invitation_codes_are_attempt_limited_and_bound_to_one_invitation(
         messages[0].body["text"]
             .as_str()
             .expect("the message")
-            .contains("5 minutes")
+            .contains("10 minutes")
     );
     let first_code = email_code(&messages[0]);
     let wrong = different_email_code(&first_code);
@@ -2015,7 +2015,7 @@ async fn invitation_email_codes_are_checked_once_and_bound_to_the_address() {
         message.body["text"]
             .as_str()
             .expect("the message")
-            .contains("5 minutes")
+            .contains("10 minutes")
     );
     let code = email_code(message);
     let number: u32 = code.parse().expect("a numeric code");
@@ -3146,7 +3146,9 @@ async fn oidc_only_deployments_offer_direct_invitations_but_keep_the_email_verif
                 allowed_email_domains: Vec::new(),
                 allow_sign_up: None,
                 trust_unverified_email: false,
+                require_email: None,
             }],
+            ..neha_space::config::AuthConfig::default()
         })
         .start()
         .await;
