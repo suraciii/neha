@@ -27,33 +27,6 @@ pub(crate) const WAITING_BATCH_WINDOW_US: i64 = 4 * 1_000_000;
 /// at the UI is enough to handle it without the phone buzzing.
 pub(crate) const WAITING_ESCALATION_WINDOW_US: i64 = 60 * 1_000_000;
 
-/// The blocking-card window for this process.
-///
-/// Production always uses [`WAITING_BATCH_WINDOW_US`]. A test process may
-/// shorten it so channel integration tests do not wait four real seconds for
-/// every Question or Approval card flush.
-fn waiting_batch_window_us() -> i64 {
-    #[cfg(any(test, feature = "test-support"))]
-    {
-        let micros = TEST_WAITING_BATCH_WINDOW_US.load(std::sync::atomic::Ordering::Relaxed);
-        if micros > 0 {
-            return micros;
-        }
-    }
-    WAITING_BATCH_WINDOW_US
-}
-
-#[cfg(any(test, feature = "test-support"))]
-static TEST_WAITING_BATCH_WINDOW_US: std::sync::atomic::AtomicI64 =
-    std::sync::atomic::AtomicI64::new(0);
-
-/// Shortens the waiting-card batch window for tests in this process;
-/// `Duration::ZERO` restores [`WAITING_BATCH_WINDOW_US`].
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) fn set_waiting_batch_window_for_test(interval: std::time::Duration) {
-    let micros = i64::try_from(interval.as_micros()).unwrap_or(i64::MAX);
-    TEST_WAITING_BATCH_WINDOW_US.store(micros, std::sync::atomic::Ordering::Relaxed);
-}
 /// How long a Board Task result waits after the latest entry.
 pub(crate) const TERMINAL_BATCH_QUIET_US: i64 = 60 * 1_000_000;
 /// The longest a Board Task result may wait after the first entry.
@@ -79,7 +52,7 @@ pub(crate) struct WaitingBatch<T> {
 
 impl<T> Default for WaitingBatch<T> {
     fn default() -> Self {
-        Self::new(waiting_batch_window_us())
+        Self::new(WAITING_BATCH_WINDOW_US)
     }
 }
 
@@ -90,6 +63,11 @@ impl<T> WaitingBatch<T> {
             windows: BTreeMap::new(),
             window_us,
         }
+    }
+
+    /// Updates how long each window waits before flushing.
+    pub(crate) fn set_window_us(&mut self, window_us: i64) {
+        self.window_us = window_us;
     }
 
     /// Adds one card to a connection's current window, ignoring a repeat of

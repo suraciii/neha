@@ -25,17 +25,20 @@ pub(crate) fn spawn(
     tokio::spawn(async move {
         let holder = plane.plane_holder();
         let mut events = plane.events.subscribe();
-        let interval = if cfg!(any(test, feature = "test-support")) {
-            std::time::Duration::from_millis(250)
-        } else {
-            std::time::Duration::from_secs(30)
-        };
-        let mut sweep = tokio::time::interval(interval);
+        let mut sweep_intervals = plane.links.process_session_sweep_interval();
+        let mut sweep = tokio::time::interval(*sweep_intervals.borrow_and_update());
         sweep.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tokio::select! {
                 biased;
                 _ = stopping.recv() => break,
+                changed = sweep_intervals.changed() => {
+                    if changed.is_ok() {
+                        let next = *sweep_intervals.borrow_and_update();
+                        sweep = tokio::time::interval(next);
+                        sweep.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                    }
+                }
                 _ = sweep.tick() => {
                     sweep_finished(&plane);
                     // An in-process Computer has no daemon loop of its own, so
@@ -153,7 +156,7 @@ async fn calibrate(plane: Arc<CommandPlane>) {
             },
         );
         let Ok(crate::computer_link::Answer::ActionResult { result, .. }) =
-            tokio::time::timeout(crate::computer_link::FRAME_TIMEOUT, request).await
+            tokio::time::timeout(plane.links.frame_timeout(), request).await
         else {
             continue;
         };
@@ -219,7 +222,7 @@ async fn calibrate(plane: Arc<CommandPlane>) {
             },
         );
         let Ok(crate::computer_link::Answer::ActionResult { result, .. }) =
-            tokio::time::timeout(crate::computer_link::FRAME_TIMEOUT, request).await
+            tokio::time::timeout(plane.links.frame_timeout(), request).await
         else {
             continue;
         };

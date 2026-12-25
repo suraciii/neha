@@ -27,6 +27,7 @@ Push every repeatable check as high up the deterministic pyramid as it will go (
 | Rule | Enforcer |
 | --- | --- |
 | Workspace 3-layer metadata/matrix/naming, transitive heavy-I/O purity, `control_plane`/`board`/`vault`/`neha_bot` isolation, `neha-space` 3-tier layering | `just check-arch`, `just check-arch-metadata` (`scripts/check_arch.py`) |
+| No new unkeyed mutable global test statics or production test-cfg timing, durability, or security-cost splits | `just check-test-hygiene` (`scripts/check_test_hygiene.py`) |
 | Rust <-> TypeScript wire type parity | `just wire-types` (`crates/neha-wire`) |
 | UI FSD boundaries, visual/mobile floors, WCAG contrast, icon/font integrity, dynamic `--card-surface`/focus/`forced-colors` guards, zero native `title=` tooltips, explicit submit `variant` | `just ui-check` (`steiger`, `styleInvariants.test.ts`, `styleAudit.test.ts`, `theme.test.ts`, `font.test.ts`, `Icon.test.ts`) |
 | Desktop preload bridge allowlist per page kind | `just desktop-check` (`apps/desktop/test/preload.test.js`) |

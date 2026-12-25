@@ -399,6 +399,11 @@ pub trait BotLinksPort: Send + Sync {
     fn mcp_note_discovery_failure(&self, computer: Id, server: &str) {
         let _ = (computer, server);
     }
+    /// Returns how long automatic Computer MCP discovery waits for a cold
+    /// server before moving it to background warm-up.
+    fn mcp_discovery_budget(&self) -> Duration {
+        neha::computer::COMPUTER_MCP_DISCOVERY_BUDGET
+    }
     /// Starts one background cold start for a server that missed the short
     /// automatic discovery budget.
     fn mcp_warm_list(&self, computer: Id, server: &str) {

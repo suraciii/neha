@@ -2277,8 +2277,8 @@ async fn a_named_refresh_says_it_read_local_metadata() {
 
 #[tokio::test]
 async fn custom_metadata_reference_finds_an_unlisted_vision_model_and_keeps_overrides() {
-    neha_model_client::catalog::force_full_seed_for_test();
     let space = TestSpace::open().await;
+    space.plane.catalog.use_full_seed_for_test();
     let (admin, _member) = seed_accounts(&space).await;
     let add = |overrides: ModelOverrides| ProviderAdd {
         name: None,

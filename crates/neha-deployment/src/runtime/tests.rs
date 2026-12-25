@@ -17,6 +17,10 @@ fn production_runtime_timers_match_the_documented_budgets() {
         RuntimeTimers::PRODUCTION.unfreeze_timeout,
         Duration::from_secs(10)
     );
+    assert_eq!(
+        RuntimeTimers::PRODUCTION.password_hash_params,
+        neha_host::password::PasswordHashParams::PRODUCTION
+    );
     #[cfg(feature = "postgres")]
     {
         assert_eq!(
@@ -2494,6 +2498,7 @@ async fn a_fenced_pod_unloads_many_spaces_with_slow_sockets_concurrently_and_rej
     .await
     .unwrap();
     let old_pod_id = node.pod_id();
+    let wait_tracker = neha_space::test_support::FencedSocketWaitTracker::new();
     let mut spaces = Vec::new();
     let mut sockets = Vec::new();
     for index in 0..4 {
@@ -2505,7 +2510,10 @@ async fn a_fenced_pod_unloads_many_spaces_with_slow_sockets_concurrently_and_rej
         )
         .await;
         sockets.push(neha_space::test_support::server::hold_accepted_socket_for_test(&server));
-        let runtime = Arc::new(SpaceRuntime::from_server_for_test(server));
+        let runtime = Arc::new(
+            SpaceRuntime::from_server_for_test(server)
+                .with_fenced_socket_wait_tracker_for_test(Arc::clone(&wait_tracker)),
+        );
         hosting
             .spaces
             .write()
@@ -2517,7 +2525,6 @@ async fn a_fenced_pod_unloads_many_spaces_with_slow_sockets_concurrently_and_rej
         runtime.placement =
             SpacePlacement::cluster_with_node_for_test(Role::All, Arc::clone(&node));
     });
-    neha_space::test_support::reset_fenced_socket_wait_peak_for_test();
     node.expire_watchdog_for_test();
     let started = tokio::time::Instant::now();
     hosting
@@ -2538,7 +2545,7 @@ async fn a_fenced_pod_unloads_many_spaces_with_slow_sockets_concurrently_and_rej
         assert!(runtime.is_closed(), "Space {space} is closed");
     }
     assert!(
-        neha_space::test_support::fenced_socket_wait_peak_for_test() >= 4,
+        wait_tracker.peak() >= 4,
         "all four Spaces wait on their slow sockets at the same time"
     );
     let next = hosting

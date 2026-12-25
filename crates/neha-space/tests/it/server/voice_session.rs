@@ -683,7 +683,9 @@ fn voice_request(running: &Running, token: &str, chat: Id) -> Request {
 
 async fn connect_voice(running: &Running, token: &str, chat: Id) -> Result<Voice, Refusal> {
     match tokio_tungstenite::connect_async(voice_request(running, token, chat)).await {
-        Ok((socket, _)) => Ok(Voice { socket }),
+        Ok((socket, _)) => Ok(Voice {
+            socket: socket.into(),
+        }),
         Err(tokio_tungstenite::tungstenite::Error::Http(response)) => Err(*response),
         Err(error) => panic!("the voice handshake failed unexpectedly: {error}"),
     }
@@ -1558,7 +1560,7 @@ async fn a_queued_approval_event_does_not_race_the_transcript() {
     .await;
     let (mut voice, _) = open_voice(&running, &local.token, local.chat).await;
     let hold_record_events =
-        neha_space::test_support::server::hold_voice_record_events_for_test(local.chat);
+        neha_space::test_support::server::hold_voice_record_events_for_test(&running, local.chat);
 
     // A second real Run asks for an Approval while its record events are
     // still held out of the voice loop.
@@ -1576,7 +1578,9 @@ async fn a_queued_approval_event_does_not_race_the_transcript() {
             "the Approval never reached projected state"
         );
         if !approvals_in(&mut local.socket, None).await.is_empty()
-            && neha_space::test_support::server::held_voice_record_events_for_test() > 0
+            && neha_space::test_support::server::held_voice_record_events_for_test(
+                &running, local.chat,
+            ) > 0
         {
             break;
         }
@@ -1597,7 +1601,9 @@ async fn a_queued_approval_event_does_not_race_the_transcript() {
 
     drop(hold_record_events);
     let deadline = wait_deadline();
-    while neha_space::test_support::server::held_voice_record_events_for_test() > 0 {
+    while neha_space::test_support::server::held_voice_record_events_for_test(&running, local.chat)
+        > 0
+    {
         assert!(
             tokio::time::Instant::now() < deadline,
             "the held record events never drained"
@@ -1830,6 +1836,7 @@ async fn a_tool_that_runs_long_is_announced_as_working() {
     )
     .await;
     let _working_delay = neha_space::test_support::server::set_voice_working_delay_for_test(
+        &running,
         Duration::from_millis(50),
     );
     let (mut voice, _) = open_voice(&running, &local.token, local.chat).await;

@@ -21,28 +21,26 @@ use super::*;
 ///   Conflict for exactly as long as that doubt lasts. Only after the manager
 ///   clears the mark without settling the row may a retry take it over.
 #[cfg(test)]
-static FAIL_ARCHIVED_RESET_SETTLE: std::sync::Mutex<Option<Id>> = std::sync::Mutex::new(None);
+static FAIL_ARCHIVED_RESET_SETTLE: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashSet<Id>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashSet::new()));
 
 /// Makes the next archived-reset settle transaction for this Computer fail
 /// before touching the ledger, for the atomic-settle retry test.
 #[cfg(test)]
 pub(crate) fn fail_archived_reset_settle_for_test(computer: Id) {
-    *FAIL_ARCHIVED_RESET_SETTLE
+    FAIL_ARCHIVED_RESET_SETTLE
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(computer);
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(computer);
 }
 
 #[cfg(test)]
 fn take_archived_reset_settle_failure(computer: Id) -> bool {
-    let mut guard = FAIL_ARCHIVED_RESET_SETTLE
+    FAIL_ARCHIVED_RESET_SETTLE
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if *guard == Some(computer) {
-        *guard = None;
-        true
-    } else {
-        false
-    }
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .remove(&computer)
 }
 
 pub(crate) async fn computer_reset(

@@ -31,9 +31,10 @@ impl ControlPlane {
             .acquire_owned()
             .await
             .map_err(|_| HostingError::Message("the deployment is shutting down".to_owned()))?;
+        let password_hash_params = self.password_hash_params;
         let hash = tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            crate::password::hash_password(&password)
+            password_hash_params.hash_password(&password)
         })
         .await
         .map_err(|_| HostingError::Message("password work was interrupted".to_owned()))??;
@@ -536,9 +537,10 @@ impl ControlPlane {
             .await
             .map_err(|_| HostingError::Message("the deployment is shutting down".to_owned()))?;
         let password_owned = password.to_owned();
+        let password_hash_params = self.password_hash_params;
         let hash = tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            crate::password::hash_password(&password_owned)
+            password_hash_params.hash_password(&password_owned)
         })
         .await
         .map_err(|_| HostingError::Message("password work was interrupted".to_owned()))??;
@@ -825,9 +827,10 @@ impl ControlPlane {
             .await
             .map_err(|_| HostingError::Message("the deployment is shutting down".to_owned()))?;
         let password = password.to_owned();
+        let password_hash_params = self.password_hash_params;
         let hash = tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            crate::password::hash_password(&password)
+            password_hash_params.hash_password(&password)
         })
         .await
         .map_err(|_| HostingError::Message("password work was interrupted".to_owned()))??;
@@ -1011,9 +1014,10 @@ impl ControlPlane {
             .await
             .map_err(|_| HostingError::Message("the deployment is shutting down".to_owned()))?;
         let password = new_password.to_owned();
+        let password_hash_params = self.password_hash_params;
         let hash = tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            crate::password::hash_password(&password)
+            password_hash_params.hash_password(&password)
         })
         .await
         .map_err(|_| HostingError::Message("password work was interrupted".to_owned()))??;
@@ -1126,15 +1130,26 @@ impl ControlPlane {
             .acquire_owned()
             .await
             .map_err(|_| HostingError::Message("the deployment is shutting down".to_owned()))?;
+        let password_hash_params = self.password_hash_params;
+        let dummy_password_hash = Arc::clone(&self.dummy_password_hash);
         let verified = tokio::task::spawn_blocking(move || {
             let _permit = permit;
+            let dummy = || {
+                dummy_password_hash
+                    .get_or_init(|| {
+                        password_hash_params
+                            .hash_password("neha deployment dummy password")
+                            .expect("a dummy password hash")
+                    })
+                    .as_str()
+            };
             match found {
                 Some((account, hash)) => {
                     if hash.is_empty() {
                         // Spend the same Argon2 work for passwordless Accounts as
                         // unknown identifiers or wrong passwords. The dummy hash
                         // is built here too, off the async worker.
-                        let _ = crate::password::password_matches(dummy_hash(), &password);
+                        let _ = crate::password::password_matches(dummy(), &password);
                         None
                     } else if crate::password::password_matches(&hash, &password)
                         && account.status == "active"
@@ -1147,7 +1162,7 @@ impl ControlPlane {
                 None => {
                     // Check a dummy hash so an unknown identifier costs the same work
                     // as a wrong password.
-                    let _ = crate::password::password_matches(dummy_hash(), &password);
+                    let _ = crate::password::password_matches(dummy(), &password);
                     None
                 }
             }
@@ -1370,6 +1385,7 @@ impl ControlPlane {
             .acquire_owned()
             .await
             .map_err(|_| HostingError::Message("the deployment is shutting down".to_owned()))?;
+        let password_hash_params = self.password_hash_params;
         let new_hash = tokio::task::spawn_blocking(move || {
             let _permit = permit;
             if !old_hash.is_empty()
@@ -1377,7 +1393,7 @@ impl ControlPlane {
             {
                 return Ok(None);
             }
-            crate::password::hash_password(&new_password).map(Some)
+            password_hash_params.hash_password(&new_password).map(Some)
         })
         .await
         .map_err(|_| HostingError::Message("password work was interrupted".to_owned()))??;

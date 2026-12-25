@@ -115,7 +115,7 @@ async fn attach_picture_with_token(
         .headers_mut()
         .insert("authorization", format!("Bearer {token}").parse().unwrap());
     let (picture, _) = tokio_tungstenite::connect_async(request).await.unwrap();
-    (session, picture)
+    (session, picture.into())
 }
 
 /// Returns the next picture chunk a viewer receives, failing on anything else.

@@ -1,0 +1,738 @@
+#!/usr/bin/env python3
+"""Enforce Rust test-hygiene ratchets across `crates/*/src/**/*.rs`.
+
+Checks two deterministic invariants with zero Rust compilation, reusing the
+Rust comment/string/cfg scanner in `scripts/check_arch.py`:
+
+1. **No new unkeyed mutable global test `static`s**:
+   Flags test-scoped `static` declarations whose type carries interior
+   mutability or synchronization primitives (`Mutex`, `RwLock`, `Atomic*`,
+   `Cell`, `RefCell`, `UnsafeCell`, `Notify`, `Barrier`, `Semaphore`, `Once`,
+   `broadcast::Sender`, `watch::Sender`, `mpsc::Sender`) or `static mut`,
+   unless keyed by an identifier collection (`HashMap`, `HashSet`, `BTreeMap`,
+   `BTreeSet`). Exempts `thread_local!`, `tokio::task_local!`, immutable
+   `static`s, and read-only `OnceLock`/`LazyLock`/`OnceCell` over immutable `T`.
+
+2. **No new production `#[cfg(not(...test...))]` / `cfg!(...test...)` timing,
+   durability, or security-cost splits**:
+   Flags non-test production items or statements gated on a test predicate that
+   touch timing, durability, or security-cost tokens (`Duration`,
+   `SQLITE_SYNCHRONOUS`, `SqliteSynchronous`, `sync_all`, `sync_data`,
+   `Argon2`, `Params::new`, `allow_loopback`, `allow_private_endpoints`).
+   Benign no-op pause stubs and visibility re-exports are ignored.
+
+Both checks enforce shrinking exact-match allowlists: any new violation fails
+and any stale allowlist entry fails so the ratchets only tighten.
+"""
+
+from __future__ import annotations
+
+import argparse
+import re
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from check_arch import (  # noqa: E402
+    CFG_START_RE,
+    ITEM_START_RE,
+    ROOT,
+    _ScanCache,
+    _line_of,
+    _line_starts,
+    _scan_bracketed,
+    _scan_parenthesized,
+    _scan_quoted,
+    _skip_attributes,
+    _split_top_level_commas,
+    collect_test_only_files,
+    is_test_cfg,
+    is_test_path,
+    strip_cfg_test_items,
+    strip_comments_and_strings,
+)
+
+# Shrinking exact-match allowlist of legacy unkeyed mutable global test
+# `static`s (`(workspace_relative_path, static_name)`). Never add new entries;
+# delete each entry in the PR that eliminates the static (stale entries fail).
+UNKEYED_TEST_STATIC_ALLOWLIST: frozenset[tuple[str, str]] = frozenset(
+    {
+        # Monotonic test-fixture ID/temp-name counters.
+        ("crates/neha-app/src/computer/local_computer_tests.rs", "FIXTURE_DAEMON"),
+        ("crates/neha-computer/src/screen.rs", "NEXT"),
+        ("crates/neha-record-sql/src/postgres/mod.rs", "TEMP_SERIAL"),
+        ("crates/neha-record-sql/src/schema.rs", "TEMP_SERIAL"),
+        ("crates/neha-ssh/src/mock.rs", "NEXT_COMMAND_ID"),
+        # Shared-resource serialization locks (PG contract DBs, env vars, screen capture).
+        ("crates/neha-computer/src/lib.rs", "LOCK"),
+        ("crates/neha-computer/src/screen_backend.rs", "CAPTURE_SHAPE_TEST_LOCK"),
+        ("crates/neha-record-sql/src/store/contract.rs", "PG_CONTRACT_LOCK"),
+        ("crates/neha-space/src/store_contract/mod.rs", "PG_CONTRACT_LOCK"),
+        ("crates/neha-sql/src/postgres.rs", "TEST_CONFIG_LOCK"),
+        # Deferred follow-ups (`startup.rs` and `metrics.rs::TEST_TOKEN` are
+        # coupled through `startup.rs`'s direct `metrics::token()` reads).
+        ("crates/neha-space/src/server/startup.rs", "FAIL_WORKSPACE_ARCHIVE_PRELOAD"),
+        ("crates/neha-telemetry/src/metrics.rs", "TEST_TOKEN"),
+        # Remaining `neha-computer` unit-test pause/probe statics.
+        ("crates/neha-computer/src/daemon/process.rs", "PAUSE"),
+        ("crates/neha-computer/src/local/mcp/mod.rs", "AFTER_BEGIN_PAUSE"),
+        ("crates/neha-computer/src/local/mcp/mod.rs", "BEGIN_REQUEST_PAUSE"),
+        ("crates/neha-computer/src/local/mcp/mod.rs", "CALL_WAIT_NOTIFY"),
+        ("crates/neha-computer/src/local/mcp/mod.rs", "WRITE_PAUSE"),
+        ("crates/neha-computer/src/local/process.rs", "UNREADABLE_QUERIES"),
+        ("crates/neha-computer/src/local/process_sessions.rs", "ENABLED"),
+        ("crates/neha-computer/src/local/process_sessions.rs", "REACHED"),
+        ("crates/neha-computer/src/local/process_sessions.rs", "RELEASE"),
+        ("crates/neha-computer/src/local/process_sessions.rs", "SESSION"),
+    }
+)
+
+# Shrinking exact-match allowlist of legacy production `#[cfg(not(...test...))]`
+# / `cfg!(...test...)` timing, durability, and security-cost splits
+# (`(workspace_relative_path, symbol_key)`). Never add new entries; delete each
+# entry in the PR that replaces the fork with configuration (stale entries fail).
+PRODUCTION_TEST_SPLIT_ALLOWLIST: frozenset[tuple[str, str]] = frozenset(
+    {
+        # Remaining security/address-policy splits.
+        ("crates/neha-host/src/oauth.rs", "new::allow_private_endpoints"),
+        ("crates/neha-space/src/push.rs", "default::allow_loopback"),
+        # Remaining timing splits (including deferred `neha-supervisor-client/src/config.rs`
+        # and recent `#1439`/`#1447` additions).
+        ("crates/neha-app/src/computer.rs", "restart_min::Duration"),
+        ("crates/neha-bot/src/process_events.rs", "CAPTURE_RETRY_DELAYS"),
+        ("crates/neha-computer/src/daemon/channel.rs", "CHANNEL_WRITE_TIMEOUT"),
+        ("crates/neha-computer/src/daemon/channel.rs", "CONNECT_TIMEOUT"),
+        ("crates/neha-computer/src/daemon/channel.rs", "SILENT_READ_TIMEOUT"),
+        ("crates/neha-computer/src/daemon/mod.rs", "proxy_refusal_delay::Duration"),
+        ("crates/neha-computer/src/daemon/mod.rs", "reconnect_min::Duration"),
+        ("crates/neha-computer/src/daemon/mod.rs", "version_rejection_delay::Duration"),
+        ("crates/neha-computer/src/local/mcp/rpc.rs", "CANCEL_GRACE"),
+        ("crates/neha-p2p/src/server.rs", "PAIR_CLOSE_GRACE"),
+        ("crates/neha-space/src/commands/processes.rs", "STOP_CONVERSATION_TIMEOUT"),
+        ("crates/neha-space/src/server/ssh_upgrade.rs", "PAIR_REDEEM_GRACE"),
+        ("crates/neha-space/src/space/workers.rs", "deterministic_jitter::Duration"),
+        ("crates/neha-space/src/space/workers.rs", "pressure_poll_interval::Duration"),
+        ("crates/neha-ssh/src/exec.rs", "CLEANUP_TIMEOUT"),
+        ("crates/neha-ssh/src/exec.rs", "INTERRUPT_GRACE"),
+        ("crates/neha-supervisor-client/src/client.rs", "retry_after_duration::Duration"),
+        ("crates/neha-supervisor-client/src/config.rs", "DEFAULT_RESET_LOST_WINDOW"),
+        ("crates/neha-supervisor-client/src/config.rs", "RESET_TIMEOUT"),
+        ("crates/neha-supervisor-docker/src/http.rs", "RESET_WAIT_TIMEOUT"),
+        ("crates/neha-supervisor-docker/src/supervisor.rs", "EGRESS_GUARD_GRACE"),
+        ("crates/neha-supervisor-docker/src/supervisor.rs", "EGRESS_GUARD_POLL"),
+    }
+)
+
+LOCAL_MACRO_RE = re.compile(r"\b(?:tokio\s*::\s*task_local|task_local|thread_local)\s*!\s*\{")
+STATIC_DECL_RE = re.compile(r"(?<!['#])\bstatic\s+(mut\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*:")
+MUTABLE_TYPE_RE = re.compile(
+    r"\b(?:"
+    r"[A-Za-z0-9_]*Mutex|[A-Za-z0-9_]*RwLock|Atomic[A-Z]\w*|Cell|RefCell|UnsafeCell|"
+    r"Notify|Barrier|Semaphore|Once|"
+    r"(?:broadcast|watch|mpsc)\s*::\s*Sender"
+    r")\b"
+)
+KEYED_COLLECTION_RE = re.compile(r"\b(?:HashMap|HashSet|BTreeMap|BTreeSet)\b")
+
+CFG_MACRO_RE = re.compile(r"\bcfg\s*!\s*\(")
+SENSITIVE_SPLIT_RE = re.compile(
+    r"\b(?:"
+    r"Duration"
+    r"|SQLITE_SYNCHRONOUS"
+    r"|SqliteSynchronous"
+    r"|sync_all"
+    r"|sync_data"
+    r"|Argon2"
+    r"|Params\s*::\s*new"
+    r"|allow_loopback"
+    r"|allow_private_endpoints"
+    r")\b"
+)
+DECL_NAME_RE = re.compile(
+    r"^(?:(?:pub(?:\s*\([^)]*\))?|default|unsafe|async|const|extern(?:\s+\"[^\"]*\")?)\s+)*"
+    r"(?:const|static|fn|struct|enum|type|mod)\s+([A-Za-z_][A-Za-z0-9_]*)\b"
+)
+FN_DEF_RE = re.compile(
+    r"\bfn\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:<[^>]*>)?\s*\("
+)
+FN_RETURN_DURATION_RE = re.compile(r"->[^{;]*\bDuration\b")
+
+
+def is_negated_test_cfg(expr: str) -> bool:
+    """Return True iff `expr` negates a test/test-support predicate (e.g. `not(test)`)."""
+    s = expr.strip()
+    m = re.match(r"^not\s*\(", s)
+    if m and s.endswith(")"):
+        inner = s[m.end() : -1].strip()
+        return is_test_cfg(inner)
+    for op in ("all", "any"):
+        m = re.match(rf"^{op}\s*\(", s)
+        if m and s.endswith(")"):
+            args = _split_top_level_commas(s[m.end() : -1])
+            return any(is_negated_test_cfg(arg) for arg in args)
+    return False
+
+
+def _blank_balanced_braces(src: str, pattern: re.Pattern[str]) -> str:
+    """Blank balanced `{ ... }` macro invocations matching `pattern`, preserving newlines."""
+    out: list[str] | None = None
+    i = 0
+    n = len(src)
+    while i < n:
+        match = pattern.search(src, i)
+        if match is None:
+            break
+        start = match.start()
+        j = match.end()  # just past the opening '{'
+        depth = 1
+        while j < n and depth > 0:
+            ch = src[j]
+            if ch == '"':
+                j = _scan_quoted(src, j)
+                continue
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+            j += 1
+        if out is None:
+            out = list(src)
+        for k in range(start, j):
+            if out[k] != "\n":
+                out[k] = " "
+        i = j
+    return "".join(out) if out is not None else src
+
+
+def _extract_static_type(src: str, type_start: int) -> str | None:
+    """Read the type expression between `static NAME:` and its top-level `=` (or `;`)."""
+    n = len(src)
+    i = type_start
+    angle = 0
+    paren = 0
+    bracket = 0
+    brace = 0
+    while i < n:
+        ch = src[i]
+        if ch == "<":
+            angle += 1
+        elif ch == ">":
+            if angle > 0:
+                angle -= 1
+        elif ch == "(":
+            paren += 1
+        elif ch == ")":
+            if paren > 0:
+                paren -= 1
+        elif ch == "[":
+            bracket += 1
+        elif ch == "]":
+            if bracket > 0:
+                bracket -= 1
+        elif ch == "{":
+            brace += 1
+        elif ch == "}":
+            if brace == 0:
+                return None
+            brace -= 1
+        elif ch == "=" and angle == 0 and paren == 0 and bracket == 0 and brace == 0:
+            # Skip `=>` if any weird pattern occurs.
+            if i + 1 < n and src[i + 1] == ">":
+                i += 2
+                continue
+            return src[type_start:i].strip()
+        elif ch == ";" and angle == 0 and paren == 0 and bracket == 0 and brace == 0:
+            # `extern "C" { static FOO: T; }`
+            return src[type_start:i].strip()
+        i += 1
+    return None
+
+
+def _extract_attached_item_span(src: str, attr_end: int) -> tuple[int, int]:
+    """Return `(start, end)` of the Rust item/statement/field attached after an attribute."""
+    pos = _skip_attributes(src, attr_end)
+    start_item = pos
+    n = len(src)
+    is_item = ITEM_START_RE.match(src[start_item : start_item + 96]) is not None
+    brace = 0
+    paren = 0
+    bracket = 0
+    saw_brace = False
+    while pos < n:
+        ch = src[pos]
+        if ch == '"':
+            pos = _scan_quoted(src, pos)
+            continue
+        if ch == "{":
+            brace += 1
+            saw_brace = True
+        elif ch == "}":
+            if brace == 0:
+                break
+            brace -= 1
+            if saw_brace and brace == 0 and paren == 0 and bracket == 0:
+                pos += 1
+                break
+        elif ch == "(":
+            paren += 1
+        elif ch == ")":
+            if paren == 0:
+                break
+            paren -= 1
+        elif ch == "[":
+            bracket += 1
+        elif ch == "]":
+            if bracket == 0:
+                break
+            bracket -= 1
+        elif ch == ";" and brace == 0 and paren == 0 and bracket == 0:
+            pos += 1
+            break
+        elif ch == "," and not is_item and brace == 0 and paren == 0 and bracket == 0:
+            pos += 1
+            break
+        pos += 1
+    return start_item, pos
+
+
+def _extract_enclosing_statement(src: str, pos: int) -> tuple[int, int]:
+    """Return a clean statement/item/field span surrounding `cfg!(...)` at `pos`."""
+    # Walk backwards to the previous statement/block boundary (`;`, `{`, or `}`
+    # at brace depth 0). Unmatched `(` / `[` indicate `cfg!(...)` sits inside a
+    # call/tuple/array expression such as `Duration::from_millis(if cfg!(test) ...)`,
+    # so keep walking past them to include the enclosing call or declaration.
+    start = pos
+    paren = 0
+    bracket = 0
+    brace = 0
+    unmatched_open = 0
+    last_top_comma: int | None = None
+    while start > 0:
+        ch = src[start - 1]
+        if ch == ")":
+            paren += 1
+        elif ch == "(":
+            if paren == 0:
+                unmatched_open += 1
+            else:
+                paren -= 1
+        elif ch == "]":
+            bracket += 1
+        elif ch == "[":
+            if bracket == 0:
+                unmatched_open += 1
+            else:
+                bracket -= 1
+        elif ch == "}":
+            if paren == 0 and bracket == 0 and brace == 0:
+                if unmatched_open == 0:
+                    break
+                after = src[start:].lstrip()
+                if not after.startswith((",", ".", "+", "-", "*", "/", "|", "&", "else")):
+                    break
+            brace += 1
+        elif ch == "{":
+            if brace == 0:
+                break
+            brace -= 1
+        elif ch == ";" and paren == 0 and bracket == 0 and brace == 0:
+            break
+        elif (
+            ch == ","
+            and last_top_comma is None
+            and paren == 0
+            and bracket == 0
+            and brace == 0
+            and unmatched_open == 0
+        ):
+            last_top_comma = start
+        start -= 1
+    # If `cfg!(...)` was not inside a parenthesized/bracketed expression (e.g. a
+    # struct literal field `allow_loopback: cfg!(...),`), start after the
+    # preceding field comma so sibling fields are not pulled into this span.
+    if unmatched_open == 0 and last_top_comma is not None:
+        start = last_top_comma
+
+    # Walk forwards to the matching statement terminator `;`, unmatched closing
+    # brace `}`, or field-separator comma when outside parens/brackets.
+    n = len(src)
+    end = pos
+    paren = 0
+    bracket = 0
+    brace = 0
+    remaining_open = unmatched_open
+    while end < n:
+        ch = src[end]
+        if ch == '"':
+            end = _scan_quoted(src, end)
+            continue
+        if ch == "(":
+            paren += 1
+        elif ch == ")":
+            if paren > 0:
+                paren -= 1
+            elif remaining_open > 0:
+                remaining_open -= 1
+            else:
+                break
+        elif ch == "[":
+            bracket += 1
+        elif ch == "]":
+            if bracket > 0:
+                bracket -= 1
+            elif remaining_open > 0:
+                remaining_open -= 1
+            else:
+                break
+        elif ch == "{":
+            brace += 1
+        elif ch == "}":
+            if brace == 0:
+                break
+            brace -= 1
+        elif ch == ";" and paren == 0 and bracket == 0 and brace == 0 and remaining_open == 0:
+            end += 1
+            break
+        elif ch == "," and paren == 0 and bracket == 0 and brace == 0 and remaining_open == 0:
+            end += 1
+            break
+        end += 1
+    return start, end
+
+
+def _enclosing_fn(src: str, pos: int) -> tuple[str, str] | None:
+    """Return `(fn_name, fn_header)` for the innermost `fn` whose `{ ... }` body contains `pos`."""
+    n = len(src)
+    best: tuple[int, str, str] | None = None
+    for match in FN_DEF_RE.finditer(src, 0, pos):
+        params_end = _scan_parenthesized(src, match.end() - 1)
+        # Find the opening `{` of the function body (skipping trait method `;`).
+        j = params_end
+        while j < n and src[j] not in "{;":
+            if src[j] == '"':
+                j = _scan_quoted(src, j)
+                continue
+            j += 1
+        if j >= n or src[j] != "{":
+            continue
+        body_start = j
+        if body_start >= pos:
+            continue
+        # Scan balanced `{ ... }` to verify `pos` lies inside this body.
+        depth = 0
+        k = body_start
+        while k < n:
+            ch = src[k]
+            if ch == '"':
+                k = _scan_quoted(src, k)
+                continue
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    k += 1
+                    break
+            k += 1
+        if body_start < pos < k:
+            header = src[match.start() : body_start]
+            if best is None or body_start > best[0]:
+                best = (body_start, match.group(1), header)
+    return (best[1], best[2]) if best is not None else None
+
+
+def _enclosing_fn_name(src: str, pos: int) -> str | None:
+    """Return the name of the innermost `fn` body enclosing `pos`, if any."""
+    enclosing = _enclosing_fn(src, pos)
+    if enclosing is not None:
+        return enclosing[0]
+    best: str | None = None
+    for match in FN_DEF_RE.finditer(src, 0, pos):
+        best = match.group(1)
+    return best
+
+
+_UNUSED_BIND_RE = re.compile(r"\blet\s+_\s*=[^;]*;")
+
+
+def _is_benign_noop_stub(span_text: str) -> bool:
+    """Return True for dead-arg silencers (`let _ = x;`) and `None` optional-hook stubs."""
+    s = span_text.strip()
+    if s.startswith("{") and s.endswith("}"):
+        s = s[1:-1].strip()
+    s = _UNUSED_BIND_RE.sub("", s).strip()
+    return s in ("", "None", "()")
+
+
+def _match_sensitive_token(
+    src: str,
+    span_start: int,
+    span_text: str,
+    *,
+    is_attr: bool,
+) -> str | None:
+    """Return the matched sensitive split token in `span_text` or an enclosing `-> Duration` fn."""
+    token_match = SENSITIVE_SPLIT_RE.search(span_text)
+    if token_match is not None:
+        return token_match.group(0)
+    if is_attr and _is_benign_noop_stub(span_text):
+        return None
+    # Catch timing helpers whose `#[cfg(not(test))]` / `cfg!(test)` body
+    # scales or selects a constant/parameter without repeating `Duration`, e.g.
+    # `fn backoff(wait: Duration) -> Duration { if cfg!(test) { wait / 50 } else { wait } }`.
+    enclosing = _enclosing_fn(src, span_start)
+    if enclosing is not None and FN_RETURN_DURATION_RE.search(enclosing[1]) is not None:
+        return "Duration"
+    return None
+
+
+def _split_symbol_key(src: str, span_start: int, span_text: str, token: str) -> str:
+    """Build a line-number-independent key for a production test-cfg split."""
+    stripped = span_text.lstrip()
+    decl = DECL_NAME_RE.match(stripped)
+    if decl:
+        return decl.group(1)
+    fn_name = _enclosing_fn_name(src, span_start)
+    normalized_token = re.sub(r"\s+", "", token)
+    if fn_name:
+        return f"{fn_name}::{normalized_token}"
+    return normalized_token
+
+
+def find_unkeyed_test_statics(
+    root: Path,
+    *,
+    _cache: _ScanCache | None = None,
+) -> list[tuple[str, int, str, str]]:
+    """Return `(rel_path, lineno, static_name, static_type)` for unkeyed mutable test statics."""
+    findings: list[tuple[str, int, str, str]] = []
+    crates_dir = root / "crates"
+    if not crates_dir.is_dir():
+        return findings
+
+    for crate_dir in sorted(crates_dir.iterdir()):
+        src_dir = crate_dir / "src"
+        if not src_dir.is_dir():
+            continue
+        rs_files = (
+            _cache.rs_files(src_dir)
+            if _cache is not None
+            else sorted(src_dir.rglob("*.rs"))
+        )
+        test_only = (
+            _cache.test_only_files(src_dir)
+            if _cache is not None
+            else collect_test_only_files(src_dir)
+        )
+        for path in rs_files:
+            raw = (
+                _cache.raw_text(path)
+                if _cache is not None
+                else path.read_text(encoding="utf-8")
+            )
+            if "static" not in raw:
+                continue
+            cleaned = strip_comments_and_strings(raw)
+            file_is_test = is_test_path(path, src_dir, test_only)
+            if file_is_test:
+                prod_only = ""
+            else:
+                prod_only, _ = strip_cfg_test_items(cleaned)
+
+            scan_src = _blank_balanced_braces(cleaned, LOCAL_MACRO_RE)
+            starts = _line_starts(scan_src)
+            rel = path.relative_to(root).as_posix()
+
+            for match in STATIC_DECL_RE.finditer(scan_src):
+                if not file_is_test:
+                    # Only inspect statics inside test-only #[cfg(...)] regions.
+                    if not prod_only[match.start() : match.end()].isspace():
+                        continue
+                is_mut = bool(match.group(1))
+                name = match.group(2)
+                type_text = _extract_static_type(scan_src, match.end())
+                if type_text is None:
+                    continue
+                if not is_mut and not MUTABLE_TYPE_RE.search(type_text):
+                    continue
+                if KEYED_COLLECTION_RE.search(type_text):
+                    continue
+                lineno = _line_of(starts, match.start())
+                compact_type = re.sub(r"\s+", " ", type_text)
+                findings.append((rel, lineno, name, compact_type))
+
+    return findings
+
+
+def find_production_test_splits(
+    root: Path,
+    *,
+    _cache: _ScanCache | None = None,
+) -> list[tuple[str, int, str, str]]:
+    """Return `(rel_path, lineno, symbol_key, token)` for production test-cfg splits."""
+    findings: list[tuple[str, int, str, str]] = []
+    crates_dir = root / "crates"
+    if not crates_dir.is_dir():
+        return findings
+
+    for crate_dir in sorted(crates_dir.iterdir()):
+        src_dir = crate_dir / "src"
+        if not src_dir.is_dir():
+            continue
+        rs_files = (
+            _cache.rs_files(src_dir)
+            if _cache is not None
+            else sorted(src_dir.rglob("*.rs"))
+        )
+        test_only = (
+            _cache.test_only_files(src_dir)
+            if _cache is not None
+            else collect_test_only_files(src_dir)
+        )
+        for path in rs_files:
+            if is_test_path(path, src_dir, test_only):
+                continue
+            raw = (
+                _cache.raw_text(path)
+                if _cache is not None
+                else path.read_text(encoding="utf-8")
+            )
+            if "cfg" not in raw or "test" not in raw:
+                continue
+            if _cache is not None:
+                prod_only, _ = _cache.stripped_no_strings(path)
+            else:
+                cleaned = strip_comments_and_strings(raw)
+                prod_only, _ = strip_cfg_test_items(cleaned)
+
+            rel = path.relative_to(root).as_posix()
+            starts = _line_starts(prod_only)
+            seen_keys: set[str] = set()
+
+            # 1. `#[cfg(not(...test...))]` attributes in production code.
+            i = 0
+            n = len(prod_only)
+            while i < n:
+                match = CFG_START_RE.search(prod_only, i)
+                if match is None:
+                    break
+                attr_end = _scan_bracketed(prod_only, match.start() + 1)
+                attr_body = prod_only[match.end() : attr_end - 1].strip()
+                if attr_body.endswith(")"):
+                    attr_body = attr_body[:-1].strip()
+                if not is_negated_test_cfg(attr_body):
+                    i = attr_end
+                    continue
+                span_start, span_end = _extract_attached_item_span(prod_only, attr_end)
+                span_text = prod_only[span_start:span_end]
+                token = _match_sensitive_token(prod_only, span_start, span_text, is_attr=True)
+                if token is not None:
+                    key = _split_symbol_key(prod_only, span_start, span_text, token)
+                    if key not in seen_keys:
+                        seen_keys.add(key)
+                        lineno = _line_of(starts, match.start())
+                        findings.append((rel, lineno, key, re.sub(r"\s+", "", token)))
+                i = attr_end
+
+            # 2. `cfg!(...test...)` expressions in production code.
+            for match in CFG_MACRO_RE.finditer(prod_only):
+                open_paren = match.end() - 1
+                close_end = _scan_parenthesized(prod_only, open_paren)
+                expr = prod_only[match.end() : close_end - 1].strip()
+                if not (is_test_cfg(expr) or is_negated_test_cfg(expr)):
+                    continue
+                span_start, span_end = _extract_enclosing_statement(prod_only, match.start())
+                span_text = prod_only[span_start:span_end]
+                token = _match_sensitive_token(prod_only, span_start, span_text, is_attr=False)
+                if token is None:
+                    continue
+                key = _split_symbol_key(prod_only, span_start, span_text, token)
+                if key not in seen_keys:
+                    seen_keys.add(key)
+                    lineno = _line_of(starts, match.start())
+                    findings.append((rel, lineno, key, re.sub(r"\s+", "", token)))
+
+    return findings
+
+
+def check_unkeyed_test_statics(
+    root: Path,
+    allowlist: frozenset[tuple[str, str]] = UNKEYED_TEST_STATIC_ALLOWLIST,
+    *,
+    _cache: _ScanCache | None = None,
+) -> list[str]:
+    problems: list[str] = []
+    seen_allowlisted: set[tuple[str, str]] = set()
+    for rel, lineno, name, compact_type in find_unkeyed_test_statics(root, _cache=_cache):
+        entry = (rel, name)
+        if entry in allowlist:
+            seen_allowlisted.add(entry)
+            continue
+        problems.append(
+            f"{rel}:{lineno}: unkeyed mutable global test static `{name}: {compact_type}` "
+            "(scope test state to an instance/config field, `thread_local!`/`tokio::task_local!`, "
+            "or an ID-keyed `HashMap`/`HashSet`)"
+        )
+    for stale_file, stale_name in sorted(allowlist - seen_allowlisted):
+        problems.append(
+            f"scripts/check_test_hygiene.py: stale UNKEYED_TEST_STATIC_ALLOWLIST entry "
+            f"({stale_file!r}, {stale_name!r}) — static is gone, delete it to tighten the ratchet"
+        )
+    return problems
+
+
+def check_production_test_splits(
+    root: Path,
+    allowlist: frozenset[tuple[str, str]] = PRODUCTION_TEST_SPLIT_ALLOWLIST,
+    *,
+    _cache: _ScanCache | None = None,
+) -> list[str]:
+    problems: list[str] = []
+    seen_allowlisted: set[tuple[str, str]] = set()
+    for rel, lineno, key, token in find_production_test_splits(root, _cache=_cache):
+        entry = (rel, key)
+        if entry in allowlist:
+            seen_allowlisted.add(entry)
+            continue
+        problems.append(
+            f"{rel}:{lineno}: production test-cfg split `{key}` touches `{token}` "
+            "(replace `#[cfg(not(test))]` / `cfg!(test)` timing, durability, or security-cost "
+            "forks with explicit configuration defaulting to production semantics)"
+        )
+    for stale_file, stale_key in sorted(allowlist - seen_allowlisted):
+        problems.append(
+            f"scripts/check_test_hygiene.py: stale PRODUCTION_TEST_SPLIT_ALLOWLIST entry "
+            f"({stale_file!r}, {stale_key!r}) — split is gone, delete it to tighten the ratchet"
+        )
+    return problems
+
+
+def run_checks(
+    root: Path,
+    static_allowlist: frozenset[tuple[str, str]] = UNKEYED_TEST_STATIC_ALLOWLIST,
+    split_allowlist: frozenset[tuple[str, str]] = PRODUCTION_TEST_SPLIT_ALLOWLIST,
+) -> list[str]:
+    cache = _ScanCache()
+    problems: list[str] = []
+    problems.extend(check_unkeyed_test_statics(root, static_allowlist, _cache=cache))
+    problems.extend(check_production_test_splits(root, split_allowlist, _cache=cache))
+    return problems
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", type=Path, default=ROOT)
+    args = parser.parse_args(argv)
+    root = args.root.resolve()
+    problems = run_checks(root)
+    if problems:
+        print(f"{len(problems)} test hygiene violation(s):")
+        for problem in problems:
+            print(f"  {problem}")
+        return 1
+    print("test hygiene checks passed")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

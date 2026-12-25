@@ -42,22 +42,17 @@ use neha_record::store::read::{
     DeliveryContext, DeliveryContextQuery, LaneRunQuery, LaneRuns, PendingDeliveryQuery,
 };
 
-/// How long a pump waits before retrying a recoverable record failure.
-///
-/// The delays grow from 1s to a 15s cap. Tests use shorter delays so a retry
-/// completes quickly and deterministically.
-#[cfg(not(any(test, feature = "test-support")))]
-const RETRY_DELAYS: [Duration; 4] = [
+/// Default pump retry delays for recoverable record failures (1s -> 15s cap).
+pub const DEFAULT_RETRY_DELAYS: [Duration; 4] = [
     Duration::from_secs(1),
     Duration::from_secs(2),
     Duration::from_secs(5),
     Duration::from_secs(15),
 ];
 
-/// How long a pump waits before retrying a recoverable record failure in a
-/// build that exposes test seams.
+/// Fast retry delays for test fixtures exercising recoverable record failures.
 #[cfg(any(test, feature = "test-support"))]
-const RETRY_DELAYS: [Duration; 4] = [
+pub const FAST_RETRY_DELAYS_FOR_TEST: [Duration; 4] = [
     Duration::from_millis(10),
     Duration::from_millis(20),
     Duration::from_millis(50),
@@ -114,48 +109,6 @@ impl Drop for FirstUseClaim<'_> {
             self.runs.release_first_use_if_owned(self.key, self.token);
         }
     }
-}
-
-/// The child pump iterations a test can inspect.
-#[cfg(any(test, feature = "test-support"))]
-static CHILD_ITERATIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// Resets the child-pump iteration counter.
-#[cfg(any(test, feature = "test-support"))]
-pub fn reset_child_iterations_for_test() {
-    CHILD_ITERATIONS.store(0, Ordering::SeqCst);
-}
-
-/// Returns the child-pump iteration counter.
-#[cfg(any(test, feature = "test-support"))]
-pub fn child_iterations_for_test() -> u64 {
-    CHILD_ITERATIONS.load(Ordering::SeqCst)
-}
-
-/// The delivery reconciliations the main-lane pumps started and finished,
-/// which a test waits for before it asserts that a finished Subagent woke no
-/// delivery.
-#[cfg(any(test, feature = "test-support"))]
-static RECONCILE_PASSES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-#[cfg(any(test, feature = "test-support"))]
-static RECONCILE_FINISHED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// Resets the delivery reconciliation counter.
-#[cfg(any(test, feature = "test-support"))]
-pub fn reset_reconcile_passes_for_test() {
-    RECONCILE_PASSES.store(0, Ordering::SeqCst);
-    RECONCILE_FINISHED.store(0, Ordering::SeqCst);
-}
-
-/// Returns how many delivery reconciliations the main-lane pumps started and
-/// finished.
-#[cfg(any(test, feature = "test-support"))]
-pub fn reconcile_passes_for_test() -> (u64, u64) {
-    (
-        RECONCILE_PASSES.load(Ordering::SeqCst),
-        RECONCILE_FINISHED.load(Ordering::SeqCst),
-    )
 }
 
 /// Key for one Main-lane pump: `(bot, chat, thread_id)`.
@@ -215,6 +168,17 @@ pub struct RunQueue {
     active_work: Mutex<usize>,
     /// Wakes a drain waiter when the last execution ends.
     drain_idle: Notify,
+    /// Per-instance retry backoff schedule for recoverable store failures.
+    retry_delays: Mutex<[Duration; 4]>,
+    /// Instance-scoped Subagent child-pump iteration counter for tests.
+    #[cfg(any(test, feature = "test-support"))]
+    child_iterations: AtomicU64,
+    /// Instance-scoped delivery reconciliation start counter for tests.
+    #[cfg(any(test, feature = "test-support"))]
+    reconcile_passes: AtomicU64,
+    /// Instance-scoped delivery reconciliation completion counter for tests.
+    #[cfg(any(test, feature = "test-support"))]
+    reconcile_finished: AtomicU64,
 }
 
 impl Default for RunQueue {
@@ -486,12 +450,13 @@ enum SubagentRetire {
 
 /// Walks a pump's capped retry delays across repeated failures.
 struct RetryBackoff {
+    delays: [Duration; 4],
     attempt: usize,
 }
 
 impl RetryBackoff {
-    fn new() -> Self {
-        Self { attempt: 0 }
+    fn new(delays: [Duration; 4]) -> Self {
+        Self { delays, attempt: 0 }
     }
 
     fn reset(&mut self) {
@@ -499,9 +464,9 @@ impl RetryBackoff {
     }
 
     fn next_delay(&mut self) -> Duration {
-        let index = self.attempt.min(RETRY_DELAYS.len() - 1);
+        let index = self.attempt.min(self.delays.len() - 1);
         self.attempt = self.attempt.saturating_add(1);
-        RETRY_DELAYS[index]
+        self.delays[index]
     }
 
     /// Waits for the next attempt, returning `false` when the pump must stop.
@@ -581,6 +546,12 @@ impl RunQueue {
     /// Builds an empty queue.
     #[must_use]
     pub fn new() -> Self {
+        Self::with_retry_delays(DEFAULT_RETRY_DELAYS)
+    }
+
+    /// Creates a Run queue with explicit recoverable-failure retry delays.
+    #[must_use]
+    pub fn with_retry_delays(retry_delays: [Duration; 4]) -> Self {
         let (stop, _) = watch::channel(false);
         let (drain, _) = watch::channel(false);
 
@@ -601,7 +572,58 @@ impl RunQueue {
             drain_gate: Mutex::new(()),
             active_work: Mutex::new(0),
             drain_idle: Notify::new(),
+            retry_delays: Mutex::new(retry_delays),
+            #[cfg(any(test, feature = "test-support"))]
+            child_iterations: AtomicU64::new(0),
+            #[cfg(any(test, feature = "test-support"))]
+            reconcile_passes: AtomicU64::new(0),
+            #[cfg(any(test, feature = "test-support"))]
+            reconcile_finished: AtomicU64::new(0),
         }
+    }
+
+    fn retry_delays(&self) -> [Duration; 4] {
+        *self
+            .retry_delays
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Overrides the recoverable-failure retry delays on this queue instance.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_retry_delays_for_test(&self, delays: [Duration; 4]) {
+        *self
+            .retry_delays
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = delays;
+    }
+
+    /// Resets this queue's child-pump iteration counter.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn reset_child_iterations_for_test(&self) {
+        self.child_iterations.store(0, Ordering::SeqCst);
+    }
+
+    /// Returns this queue's child-pump iteration counter.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn child_iterations_for_test(&self) -> u64 {
+        self.child_iterations.load(Ordering::SeqCst)
+    }
+
+    /// Resets this queue's delivery reconciliation counters.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn reset_reconcile_passes_for_test(&self) {
+        self.reconcile_passes.store(0, Ordering::SeqCst);
+        self.reconcile_finished.store(0, Ordering::SeqCst);
+    }
+
+    /// Returns how many delivery reconciliations this queue started and finished.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn reconcile_passes_for_test(&self) -> (u64, u64) {
+        (
+            self.reconcile_passes.load(Ordering::SeqCst),
+            self.reconcile_finished.load(Ordering::SeqCst),
+        )
     }
 
     fn next_worker_id(&self) -> u64 {
@@ -1738,7 +1760,10 @@ impl RunQueue {
                         break;
                     }
                     #[cfg(any(test, feature = "test-support"))]
-                    RECONCILE_PASSES.fetch_add(1, Ordering::SeqCst);
+                    deps.plane
+                        .runs
+                        .reconcile_passes
+                        .fetch_add(1, Ordering::SeqCst);
                     if let Err(error) = reconcile_deliveries(&deps, bot).await {
                         tracing::warn!(
                             target: "neha::runs",
@@ -1749,7 +1774,10 @@ impl RunQueue {
                         );
                     }
                     #[cfg(any(test, feature = "test-support"))]
-                    RECONCILE_FINISHED.fetch_add(1, Ordering::SeqCst);
+                    deps.plane
+                        .runs
+                        .reconcile_finished
+                        .fetch_add(1, Ordering::SeqCst);
 
                     let should_rerun = {
                         let Ok(mut deliveries) = deps.plane.runs.deliveries.lock() else {
@@ -2509,7 +2537,7 @@ async fn fail_queued_run_retrying(
     stop: &mut watch::Receiver<bool>,
     wake: &Notify,
 ) -> bool {
-    let mut backoff = RetryBackoff::new();
+    let mut backoff = RetryBackoff::new(deps.plane.runs.retry_delays());
     loop {
         match fail_queued_run(
             &deps.plane.store,
@@ -2558,7 +2586,7 @@ async fn fail_execution_error_retrying(
     stop: &mut watch::Receiver<bool>,
     wake: &Notify,
 ) -> bool {
-    let mut backoff = RetryBackoff::new();
+    let mut backoff = RetryBackoff::new(deps.plane.runs.retry_delays());
     let text = format!("I could not finish the run: {error}");
     let detail = error.to_string();
     loop {
@@ -2807,7 +2835,7 @@ async fn work_inner(
             worker_id,
             wake: &wake,
             stop: &mut stop,
-            retry_backoff: RetryBackoff::new(),
+            retry_backoff: RetryBackoff::new(deps.plane.runs.retry_delays()),
             stale_projection_retries: 0,
             started_run: &mut exit_guard.started_run,
         };
@@ -2819,7 +2847,10 @@ async fn work_inner(
             }
             #[cfg(any(test, feature = "test-support"))]
             if !lane.is_main() {
-                CHILD_ITERATIONS.fetch_add(1, Ordering::SeqCst);
+                deps.plane
+                    .runs
+                    .child_iterations
+                    .fetch_add(1, Ordering::SeqCst);
             }
             let Some((lane_runs, wait_rows)) = turn.read_lane_snapshot().await else {
                 return;
@@ -2881,7 +2912,7 @@ impl PumpTurn<'_> {
         let bot = self.bot;
         let lane = self.lane;
         let lane_runs = {
-            let mut backoff = RetryBackoff::new();
+            let mut backoff = RetryBackoff::new(deps.plane.runs.retry_delays());
             loop {
                 *self.started_run = false;
                 deps.plane
@@ -2935,7 +2966,7 @@ impl PumpTurn<'_> {
             })
             .unwrap_or_default();
         let wait_rows = {
-            let mut backoff = RetryBackoff::new();
+            let mut backoff = RetryBackoff::new(deps.plane.runs.retry_delays());
             loop {
                 match read_lane_wait_rows(deps, &wait_candidates).await {
                     Ok(rows) => break rows,
@@ -3077,7 +3108,7 @@ impl PumpTurn<'_> {
         let deps = self.deps;
         let bot = self.bot;
         let lane = self.lane;
-        let mut backoff = RetryBackoff::new();
+        let mut backoff = RetryBackoff::new(deps.plane.runs.retry_delays());
         loop {
             match fail_denied_run(&deps.plane.store, &deps.plane.state, &run, &deps.plane.runs)
                 .await
@@ -4314,7 +4345,7 @@ async fn settle_superseded_process_event_retrying(
     stop: &mut watch::Receiver<bool>,
     wake: &Notify,
 ) -> bool {
-    let mut backoff = RetryBackoff::new();
+    let mut backoff = RetryBackoff::new(deps.plane.runs.retry_delays());
     loop {
         match settle_superseded_process_event(deps, run).await {
             Ok(()) => return true,
@@ -6074,7 +6105,7 @@ mod tests {
     async fn retry_wait_stops_on_the_stop_signal() {
         let (stop_tx, mut stop) = tokio::sync::watch::channel(false);
         let wake = tokio::sync::Notify::new();
-        let mut backoff = super::RetryBackoff::new();
+        let mut backoff = super::RetryBackoff::new(super::FAST_RETRY_DELAYS_FOR_TEST);
         let stopper = tokio::spawn(async move {
             tokio::task::yield_now().await;
             stop_tx.send_replace(true);
@@ -6091,10 +6122,10 @@ mod tests {
         let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
         let mut stop = stop_rx;
         let wake = tokio::sync::Notify::new();
-        let mut backoff = super::RetryBackoff::new();
+        let mut backoff = super::RetryBackoff::new(super::FAST_RETRY_DELAYS_FOR_TEST);
         // Use the longest retry delay so the gate release is observable
         // before the backoff ends.
-        for _ in 0..super::RETRY_DELAYS.len() {
+        for _ in 0..super::FAST_RETRY_DELAYS_FOR_TEST.len() {
             backoff.next_delay();
         }
         let waiting = super::wait_for_start_retry(&mut backoff, &mut stop, &wake, work);

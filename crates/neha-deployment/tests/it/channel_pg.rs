@@ -45,31 +45,13 @@ const GATEWAY_SECRET: &str = "channel-pg-test-secret";
 const PASSWORD: &str = "correct horse battery";
 const WAIT: Duration = Duration::from_secs(30);
 
-/// The manager switch and the mock iLink base are process-global, so the
-/// channel fixtures in this binary must not overlap.
-static CHANNEL_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
-/// Restores the process-global channel fixtures even when a test panics.
-struct ChannelGlobals;
-
-impl ChannelGlobals {
-    fn install() -> Self {
+fn channel_config(enabled: bool, api_base: &str) -> hosting_test::ChannelRuntimeConfig {
+    hosting_test::ChannelRuntimeConfig::for_test()
+        .with_enabled(enabled)
         // The production cadence bounds staleness; a test that waits for a
-        // takeover does not need to pay it. Restored on drop for the next test
-        // in this binary.
-        hosting_test::set_channel_reconcile_interval_for_test(Duration::from_millis(100));
-        Self
-    }
-}
-
-impl Drop for ChannelGlobals {
-    fn drop(&mut self) {
-        hosting_test::set_channel_manager_for_test(false);
-        hosting_test::set_channel_reconcile_interval_for_test(
-            neha_space::channel::RECONCILE_INTERVAL,
-        );
-        neha_space::channel::service::set_test_api_base(None);
-    }
+        // takeover does not need to pay it.
+        .with_reconcile_interval(Duration::from_millis(100))
+        .with_weixin_api_base(api_base.to_owned())
 }
 
 fn test_kek() -> Arc<dyn KekProvider> {
@@ -100,13 +82,14 @@ impl Pod {
         control: &PgPool,
         role: Role,
         kek: &Arc<dyn KekProvider>,
+        channels: hosting_test::ChannelRuntimeConfig,
     ) -> Self {
         std::fs::create_dir_all(directory.path()).expect("the Pod directory");
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("a Pod listener");
         let base = format!("http://{}", listener.local_addr().expect("a Pod address"));
-        let running = Hosting::start_postgres_for_test_with_kek(
+        let running = Hosting::start_postgres_for_test_with_kek_and_channels(
             Config {
                 root: directory.path().to_path_buf(),
                 storage: Storage::Local,
@@ -126,6 +109,7 @@ impl Pod {
             GATEWAY_SECRET,
             "127.0.0.1/32",
             Some(Arc::clone(kek)),
+            channels,
         )
         .await
         .expect("the Cluster Pod starts");
@@ -489,7 +473,7 @@ async fn mock_ilink(
     }
 }
 
-async fn start_mock_ilink() -> (Arc<MockIlink>, tokio::task::JoinHandle<()>) {
+async fn start_mock_ilink() -> (Arc<MockIlink>, tokio::task::JoinHandle<()>, String) {
     let ilink = Arc::new(MockIlink::default());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
@@ -502,8 +486,7 @@ async fn start_mock_ilink() -> (Arc<MockIlink>, tokio::task::JoinHandle<()>) {
     let server = tokio::spawn(async move {
         let _ = axum::serve(listener, router).await;
     });
-    neha_space::channel::service::set_test_api_base(Some(base));
-    (ilink, server)
+    (ilink, server, base)
 }
 
 async fn wait_for_sent(ilink: &Arc<MockIlink>, count: usize, within: Duration) -> Vec<String> {
@@ -594,15 +577,12 @@ async fn lease_owner(admin: &PgPool, space: Id) -> Result<Option<Uuid>, sqlx::Er
 /// receipt — never elect on `pod_addr`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn postgres_pod_claims_by_uuid_and_completes_the_getupdates_loop() {
-    let _channel = CHANNEL_TEST_LOCK.lock().await;
-    let _globals = ChannelGlobals::install();
     init_test_tracing();
     let Some(database_url) = pg_test::test_database_url() else {
         eprintln!("skipping PostgreSQL channel loop test: NEHA_TEST_DATABASE_URL is not set");
         return;
     };
-    let (ilink, mock_server) = start_mock_ilink().await;
-    hosting_test::set_channel_manager_for_test(true);
+    let (ilink, mock_server, api_base) = start_mock_ilink().await;
     let kek = test_kek();
     let (pool, schema) = pg_test::test_pool(&database_url).await.unwrap();
     let admin = pg_test::test_admin_pool(&database_url, &schema)
@@ -616,6 +596,7 @@ async fn postgres_pod_claims_by_uuid_and_completes_the_getupdates_loop() {
         &control,
         Role::Host,
         &kek,
+        channel_config(true, &api_base),
     )
     .await;
     let owner = Pod::start(
@@ -624,6 +605,7 @@ async fn postgres_pod_claims_by_uuid_and_completes_the_getupdates_loop() {
         &control,
         Role::Space,
         &kek,
+        channel_config(true, &api_base),
     )
     .await;
     let host_cookie = setup_host(&host).await;
@@ -669,6 +651,7 @@ async fn postgres_pod_claims_by_uuid_and_completes_the_getupdates_loop() {
         &control,
         Role::Space,
         &kek,
+        channel_config(true, &api_base),
     )
     .await;
     let second_pod_id = second.pod_id().expect("the second Pod UUID");
@@ -804,15 +787,12 @@ async fn stale_owner(
 /// refreshes the Owner from PostgreSQL and retries once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn postgres_poller_forwards_to_the_owner_and_retries_once_after_a_421() {
-    let _channel = CHANNEL_TEST_LOCK.lock().await;
-    let _globals = ChannelGlobals::install();
     init_test_tracing();
     let Some(database_url) = pg_test::test_database_url() else {
         eprintln!("skipping PostgreSQL cross-Pod channel test: NEHA_TEST_DATABASE_URL is not set");
         return;
     };
-    hosting_test::set_channel_manager_for_test(false);
-    let (ilink, mock_server) = start_mock_ilink().await;
+    let (ilink, mock_server, api_base) = start_mock_ilink().await;
     let kek = test_kek();
     let (pool, schema) = pg_test::test_pool(&database_url).await.unwrap();
     let admin = pg_test::test_admin_pool(&database_url, &schema)
@@ -826,6 +806,7 @@ async fn postgres_poller_forwards_to_the_owner_and_retries_once_after_a_421() {
         &control,
         Role::Host,
         &kek,
+        channel_config(false, &api_base),
     )
     .await;
     let owner = Pod::start(
@@ -834,6 +815,7 @@ async fn postgres_poller_forwards_to_the_owner_and_retries_once_after_a_421() {
         &control,
         Role::Space,
         &kek,
+        channel_config(false, &api_base),
     )
     .await;
     let host_cookie = setup_host(&host).await;
@@ -864,13 +846,13 @@ async fn postgres_poller_forwards_to_the_owner_and_retries_once_after_a_421() {
     let owner_pod = Uuid::parse_str(&owner.pod_id().expect("the Owner Pod UUID")).expect("a UUID");
     let owner_addr = owner.running.addr.to_string();
 
-    hosting_test::set_channel_manager_for_test(true);
     let poller = Pod::start(
         tempfile::tempdir().unwrap(),
         &pool,
         &control,
         Role::Space,
         &kek,
+        channel_config(true, &api_base),
     )
     .await;
     let poller_pod_id = poller.pod_id().expect("the poller Pod UUID");
@@ -1046,15 +1028,12 @@ async fn wait_for_updates(ilink: &Arc<MockIlink>, above: u64, within: Duration) 
 /// only a real lease expiry lets a third Pod take over.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn postgres_draining_or_fenced_pod_hands_the_channel_lease_to_another_pod() {
-    let _channel = CHANNEL_TEST_LOCK.lock().await;
-    let _globals = ChannelGlobals::install();
     init_test_tracing();
     let Some(database_url) = pg_test::test_database_url() else {
         eprintln!("skipping PostgreSQL channel takeover test: NEHA_TEST_DATABASE_URL is not set");
         return;
     };
-    hosting_test::set_channel_manager_for_test(true);
-    let (ilink, mock_server) = start_mock_ilink().await;
+    let (ilink, mock_server, api_base) = start_mock_ilink().await;
     let kek = test_kek();
     let (pool, schema) = pg_test::test_pool(&database_url).await.unwrap();
     let admin = pg_test::test_admin_pool(&database_url, &schema)
@@ -1068,6 +1047,7 @@ async fn postgres_draining_or_fenced_pod_hands_the_channel_lease_to_another_pod(
         &control,
         Role::Host,
         &kek,
+        channel_config(true, &api_base),
     )
     .await;
     // The first Pod is the only live Space Pod while the connection appears,
@@ -1078,6 +1058,7 @@ async fn postgres_draining_or_fenced_pod_hands_the_channel_lease_to_another_pod(
         &control,
         Role::Space,
         &kek,
+        channel_config(true, &api_base),
     )
     .await;
     let host_cookie = setup_host(&host).await;
@@ -1114,6 +1095,7 @@ async fn postgres_draining_or_fenced_pod_hands_the_channel_lease_to_another_pod(
         &control,
         Role::Space,
         &kek,
+        channel_config(true, &api_base),
     )
     .await;
     let second_pod = second.pod_id().expect("the second Pod UUID");
@@ -1213,6 +1195,7 @@ async fn postgres_draining_or_fenced_pod_hands_the_channel_lease_to_another_pod(
         &control,
         Role::Space,
         &kek,
+        channel_config(true, &api_base),
     )
     .await;
     let third_pod = third.pod_id().expect("the third Pod UUID");
@@ -1252,15 +1235,12 @@ async fn postgres_draining_or_fenced_pod_hands_the_channel_lease_to_another_pod(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn postgres_a_rejoined_space_pod_stops_polling_under_the_old_identity() {
-    let _channel = CHANNEL_TEST_LOCK.lock().await;
-    let _globals = ChannelGlobals::install();
     init_test_tracing();
     let Some(database_url) = pg_test::test_database_url() else {
         eprintln!("skipping PostgreSQL channel rejoin test: NEHA_TEST_DATABASE_URL is not set");
         return;
     };
-    hosting_test::set_channel_manager_for_test(true);
-    let (ilink, mock_server) = start_mock_ilink().await;
+    let (ilink, mock_server, api_base) = start_mock_ilink().await;
     ilink.longpoll_ms.store(400, Ordering::SeqCst);
     let kek = test_kek();
     let (pool, schema) = pg_test::test_pool(&database_url).await.unwrap();
@@ -1275,6 +1255,7 @@ async fn postgres_a_rejoined_space_pod_stops_polling_under_the_old_identity() {
         &control,
         Role::Host,
         &kek,
+        channel_config(true, &api_base),
     )
     .await;
     let owner = Pod::start(
@@ -1283,6 +1264,7 @@ async fn postgres_a_rejoined_space_pod_stops_polling_under_the_old_identity() {
         &control,
         Role::Space,
         &kek,
+        channel_config(true, &api_base),
     )
     .await;
     let host_cookie = setup_host(&host).await;
@@ -1320,7 +1302,10 @@ async fn postgres_a_rejoined_space_pod_stops_polling_under_the_old_identity() {
     // Switch to the production reconcile cadence and let the already-sleeping
     // 100ms reconcile loop tick once into the 5-second sleep before fencing, so
     // the Pod rejoins before the manager's next reconcile sees a fenced state.
-    hosting_test::set_channel_reconcile_interval_for_test(neha_space::channel::RECONCILE_INTERVAL);
+    hosting_test::set_channel_reconcile_interval_for_test(
+        &owner.running,
+        neha_space::channel::RECONCILE_INTERVAL,
+    );
     tokio::time::sleep(Duration::from_millis(150)).await;
     hosting_test::fence_pod_for_test(&owner.running);
     wait_for(

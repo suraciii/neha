@@ -32,8 +32,8 @@ use neha_host::HostingError;
 use neha_record_sql::store::InboundClaim;
 use neha_space::channel::offline::{OfflineBackend, OfflineSpace};
 use neha_space::channel::{
-    ChannelCallback, ChannelInbound, InboundFile, POLLER_LEASE_US, STATUS_ACTIVE, STATUS_PAUSED,
-    STATUS_REAUTH_REQUIRED, now_micros, reconcile_interval, secret_name_for,
+    ChannelCallback, ChannelInbound, InboundFile, POLLER_LEASE_US, RECONCILE_INTERVAL,
+    STATUS_ACTIVE, STATUS_PAUSED, STATUS_REAUTH_REQUIRED, now_micros, secret_name_for,
 };
 use neha_space::home::Home;
 
@@ -63,6 +63,150 @@ const MAX_LONGPOLL_MS: u64 = 60_000;
 /// The bound on one inbound delivery, local or forwarded to a remote Owner.
 const INBOUND_DELIVERY_TIMEOUT: Duration = Duration::from_secs(120);
 
+/// Per-deployment channel manager and endpoint configuration.
+#[derive(Clone, Debug)]
+pub struct ChannelRuntimeConfig {
+    /// Whether this deployment spawns the background channel manager task.
+    pub enabled: bool,
+    reconcile_interval_us: Arc<std::sync::atomic::AtomicU64>,
+    #[cfg(any(test, feature = "test-support"))]
+    waiting_batch_window: Arc<std::sync::Mutex<Option<Duration>>>,
+    #[cfg(any(test, feature = "test-support"))]
+    weixin_api_base: Arc<std::sync::Mutex<Option<String>>>,
+    #[cfg(any(test, feature = "test-support"))]
+    telegram_api_base: Arc<std::sync::Mutex<Option<String>>>,
+}
+
+impl ChannelRuntimeConfig {
+    /// Production defaults: manager enabled with [`RECONCILE_INTERVAL`].
+    #[must_use]
+    pub fn production() -> Self {
+        Self {
+            enabled: true,
+            reconcile_interval_us: Arc::new(std::sync::atomic::AtomicU64::new(
+                u64::try_from(RECONCILE_INTERVAL.as_micros()).unwrap_or(u64::MAX),
+            )),
+            #[cfg(any(test, feature = "test-support"))]
+            waiting_batch_window: Arc::new(std::sync::Mutex::new(None)),
+            #[cfg(any(test, feature = "test-support"))]
+            weixin_api_base: Arc::new(std::sync::Mutex::new(None)),
+            #[cfg(any(test, feature = "test-support"))]
+            telegram_api_base: Arc::new(std::sync::Mutex::new(None)),
+        }
+    }
+
+    /// Test-fixture defaults: manager disabled unless `NEHA_TEST_CHANNEL_MANAGER=1`,
+    /// so hundreds of non-channel Space fixtures never poll offline SQLite files.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn for_test() -> Self {
+        Self {
+            enabled: std::env::var("NEHA_TEST_CHANNEL_MANAGER").as_deref() == Ok("1"),
+            reconcile_interval_us: Arc::new(std::sync::atomic::AtomicU64::new(
+                u64::try_from(RECONCILE_INTERVAL.as_micros()).unwrap_or(u64::MAX),
+            )),
+            waiting_batch_window: Arc::new(std::sync::Mutex::new(None)),
+            weixin_api_base: Arc::new(std::sync::Mutex::new(None)),
+            telegram_api_base: Arc::new(std::sync::Mutex::new(None)),
+        }
+    }
+
+    /// Enables or disables the background channel manager on this deployment.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn with_enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+
+    /// Configures this deployment's reconciliation cadence.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn with_reconcile_interval(self, interval: Duration) -> Self {
+        self.set_reconcile_interval(interval);
+        self
+    }
+
+    /// Updates this deployment's reconciliation cadence while running.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_reconcile_interval(&self, interval: Duration) {
+        let micros = u64::try_from(interval.as_micros()).unwrap_or(u64::MAX);
+        self.reconcile_interval_us
+            .store(micros, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Configures the waiting-card merge window applied to opened Spaces.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn with_waiting_batch_window(self, interval: Duration) -> Self {
+        *self
+            .waiting_batch_window
+            .lock()
+            .expect("channel waiting batch window") = Some(interval);
+        self
+    }
+
+    /// Points opened Spaces' WeChat QR login at a mock iLink server.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn with_weixin_api_base(self, base: impl Into<String>) -> Self {
+        *self.weixin_api_base.lock().expect("channel weixin base") = Some(base.into());
+        self
+    }
+
+    /// Points opened Spaces' Telegram pairing at a mock Bot API server.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn with_telegram_api_base(self, base: impl Into<String>) -> Self {
+        *self
+            .telegram_api_base
+            .lock()
+            .expect("channel telegram base") = Some(base.into());
+        self
+    }
+
+    /// Returns this deployment's current reconciliation cadence.
+    #[must_use]
+    pub(crate) fn reconcile_interval(&self) -> Duration {
+        let micros = self
+            .reconcile_interval_us
+            .load(std::sync::atomic::Ordering::Relaxed);
+        if micros > 0 {
+            Duration::from_micros(micros)
+        } else {
+            RECONCILE_INTERVAL
+        }
+    }
+
+    /// Applies test endpoint and batch-window overrides to one opened Space.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn apply_to_space(&self, channels: &neha_space::channel::Channels) {
+        if let Some(base) = self
+            .weixin_api_base
+            .lock()
+            .expect("channel weixin base")
+            .clone()
+        {
+            channels.set_api_base_for_test(Some(base));
+        }
+        if let Some(base) = self
+            .telegram_api_base
+            .lock()
+            .expect("channel telegram base")
+            .clone()
+        {
+            channels.set_telegram_api_base_for_test(Some(base));
+        }
+        if let Some(window) = *self
+            .waiting_batch_window
+            .lock()
+            .expect("channel waiting batch window")
+        {
+            channels.set_waiting_batch_window_for_test(window);
+        }
+    }
+}
+
 /// Starts the deployment's channel manager.
 ///
 /// The task holds only a `Weak` runtime and stops cleanly once `stop` fires or
@@ -71,13 +215,13 @@ pub(crate) fn spawn(
     hosting: Weak<DeploymentRuntime>,
     mut stop: watch::Receiver<bool>,
 ) -> JoinHandle<()> {
-    // A test binary with hundreds of Space fixtures must not open every
-    // offline database on every five-second pass. The channel integration test
-    // turns the manager on explicitly for its own deployment.
-    #[cfg(any(test, feature = "test-support"))]
-    if !TEST_MANAGER.load(std::sync::atomic::Ordering::SeqCst)
-        && std::env::var("NEHA_TEST_CHANNEL_MANAGER").as_deref() != Ok("1")
-    {
+    let Some(config) = hosting
+        .upgrade()
+        .map(|runtime| runtime.channel_config.clone())
+    else {
+        return tokio::spawn(async {});
+    };
+    if !config.enabled {
         return tokio::spawn(async {});
     }
     tokio::spawn(async move {
@@ -114,7 +258,7 @@ pub(crate) fn spawn(
                         break;
                     }
                 }
-                _ = tokio::time::sleep(reconcile_interval()) => {}
+                _ = tokio::time::sleep(config.reconcile_interval()) => {}
             }
         }
         manager.stop_all().await;
@@ -134,20 +278,6 @@ pub(crate) fn spawn(
             "the channel manager stopped with its deployment"
         );
     })
-}
-
-#[cfg(any(test, feature = "test-support"))]
-static TEST_MANAGER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// Enables the manager inside a test binary.
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) fn set_manager_for_test(enabled: bool) {
-    TEST_MANAGER.store(enabled, std::sync::atomic::Ordering::SeqCst);
-}
-
-#[cfg(test)]
-pub(crate) fn enable_manager_for_test() {
-    set_manager_for_test(true);
 }
 
 /// One connection's running poll task.

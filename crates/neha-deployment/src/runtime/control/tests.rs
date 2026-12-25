@@ -768,7 +768,9 @@ async fn postgres_discovery_failure_commits_no_password_change() {
         return;
     };
     let store = fixture.hosting.cp.store();
-    let password_hash = neha_host::password::hash_password("current password").unwrap();
+    let password_hash = neha_host::password::PasswordHashParams::FAST_FOR_TEST
+        .hash_password("current password")
+        .unwrap();
     let account = store
         .create_local_account("discovery-owner", "Owner", &password_hash, false, 1)
         .await

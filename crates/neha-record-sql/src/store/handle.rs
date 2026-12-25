@@ -149,6 +149,41 @@ impl Store {
         )))
     }
 
+    /// Opens the SQLite record with explicit durability and template options.
+    pub async fn open_with_options(
+        path: impl StoreDbPath,
+        space_id: Option<&str>,
+        options: sqlite::SqliteOpenOptions,
+    ) -> Result<Self, StoreError> {
+        let db_path = path.store_db_path();
+        Ok(Self::from_backend(Arc::new(
+            sqlite::SqliteStore::open_with_options(db_path.as_ref(), space_id, options).await?,
+        )))
+    }
+
+    /// Opens a disposable test SQLite record with fast synchronous mode.
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn open_fast_for_test(path: impl StoreDbPath) -> Result<Self, StoreError> {
+        Self::open_with_options(path, None, sqlite::SqliteOpenOptions::fast_for_test()).await
+    }
+
+    /// Overrides the per-statement keyset row bound for this store instance
+    /// and its readers in tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_read_batch_rows_for_test(&self, rows: usize) {
+        if let Some(sqlite) = self.backend.as_any().downcast_ref::<sqlite::SqliteStore>() {
+            sqlite.set_read_batch_rows_for_test(rows);
+        }
+        #[cfg(feature = "postgres")]
+        if let Some(pg) = self
+            .backend
+            .as_any()
+            .downcast_ref::<postgres::PostgresStore>()
+        {
+            pg.set_read_batch_rows_for_test(rows);
+        }
+    }
+
     /// Opens a Space in the process-wide PostgreSQL pool.
     #[cfg(all(feature = "postgres", any(test, feature = "test-support")))]
     pub async fn open_postgres(pool: sqlx::PgPool, space_id: Id) -> Result<Self, StoreError> {

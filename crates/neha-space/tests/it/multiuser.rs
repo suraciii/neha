@@ -71,14 +71,14 @@ async fn open_socket_with_capabilities(
 }
 
 async fn try_command(
-    socket: &mut Socket,
+    socket: &mut crate::support::ws::WsStream,
     command: CommandCall,
 ) -> Result<Value, (ErrorCode, String)> {
     try_command_with_id(socket, Id::new(), command).await
 }
 
 async fn try_command_with_id(
-    socket: &mut Socket,
+    socket: &mut crate::support::ws::WsStream,
     id: Id,
     command: CommandCall,
 ) -> Result<Value, (ErrorCode, String)> {
@@ -87,7 +87,7 @@ async fn try_command_with_id(
     Ok(if is_send { send_view(&result) } else { result })
 }
 
-async fn command(socket: &mut Socket, command: CommandCall) -> Value {
+async fn command(socket: &mut crate::support::ws::WsStream, command: CommandCall) -> Value {
     try_command(socket, command).await.unwrap()
 }
 
@@ -653,7 +653,7 @@ async fn group_fixture_with_presence(
             group,
             computer,
             bots,
-            device,
+            device: device.into(),
             provider,
         },
         outsider.0,

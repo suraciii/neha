@@ -46,11 +46,9 @@ pub use queries::{
     PushMessage, PushNotificationRequest, PushNotifications, PushRun, QueuePlaceQuery,
     READ_BATCH_ROWS, RunActionTool, RunChildrenQuery, RunIdentity, RunListQuery, RunSnapshot,
     RunSnapshotBatch, RunStatusCounts, SubagentBatch, SubagentQuery, SubagentRun, TaskAssignment,
-    ThreadActivity, ThreadActivityRequest, ThreadSnapshot, effective_read_batch_rows,
-    history_list_limit, truncate_preview_text,
+    ThreadActivity, ThreadActivityRequest, ThreadSnapshot, history_list_limit,
+    truncate_preview_text,
 };
-#[cfg(any(test, feature = "test-support"))]
-pub use queries::{ReadBatchRowsGuard, set_read_batch_rows_for_test};
 
 #[derive(Clone, Debug)]
 pub enum ReadRequest {

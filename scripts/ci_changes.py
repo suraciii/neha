@@ -84,7 +84,9 @@ DOCS_SCRIPTS = {
 
 ARCH_SCRIPTS = {
     "scripts/check_arch.py",
+    "scripts/check_test_hygiene.py",
     "scripts/test_check_arch.py",
+    "scripts/test_check_test_hygiene.py",
 }
 
 # Paths that change the `neha` binary or its platform runtime behaviour: the

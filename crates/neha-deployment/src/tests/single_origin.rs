@@ -37,7 +37,24 @@ impl SingleFixture {
         hosted: bool,
         mailer: Option<Mailer>,
     ) -> Self {
-        Self::start_detailed(deployment, hosted, mailer, false, None, None).await
+        Self::start_detailed(deployment, hosted, mailer, false, None, None, None).await
+    }
+
+    pub(super) async fn start_with_channels(
+        deployment: neha_space::config::DeploymentMode,
+        hosted: bool,
+        channel_config: crate::channel::ChannelRuntimeConfig,
+    ) -> Self {
+        Self::start_detailed(
+            deployment,
+            hosted,
+            None,
+            false,
+            None,
+            None,
+            Some(channel_config),
+        )
+        .await
     }
 
     /// Starts a Local fixture with the Desktop-managed auth routes enabled.
@@ -45,7 +62,7 @@ impl SingleFixture {
         deployment: neha_space::config::DeploymentMode,
         hosted: bool,
     ) -> Self {
-        Self::start_detailed(deployment, hosted, None, true, None, None).await
+        Self::start_detailed(deployment, hosted, None, true, None, None, None).await
     }
 
     /// Starts a Local fixture with Desktop auth and a remote-access external origin.
@@ -60,6 +77,7 @@ impl SingleFixture {
             None,
             true,
             Some(external_origin.to_owned()),
+            None,
             None,
         )
         .await
@@ -80,6 +98,7 @@ impl SingleFixture {
             desktop_local_auth,
             None,
             Some(default_local_space_name.to_owned()),
+            None,
         )
         .await
     }
@@ -91,6 +110,7 @@ impl SingleFixture {
         desktop_local_auth: bool,
         external_origin: Option<String>,
         default_local_space_name: Option<String>,
+        channel_config: Option<crate::channel::ChannelRuntimeConfig>,
     ) -> Self {
         let directory = tempfile::tempdir().expect("a temporary directory");
         let ui = directory.path().join("ui");
@@ -138,12 +158,15 @@ impl SingleFixture {
             worker_config: None,
             mailer,
         };
-        let running = match default_local_space_name {
-            Some(name) => {
+        let running = match (default_local_space_name, channel_config) {
+            (Some(name), _) => {
                 Hosting::start_for_test_with_local_space_name(config, listener, deployment, &name)
                     .await
             }
-            None => Hosting::start_for_test(config, listener, deployment).await,
+            (None, Some(channels)) => {
+                Hosting::start_for_test_with_channels(config, listener, deployment, channels).await
+            }
+            (None, None) => Hosting::start_for_test(config, listener, deployment).await,
         }
         .expect("the SingleOrigin deployment starts");
         running
@@ -913,8 +936,9 @@ impl SingleFixture {
 
     async fn add_member(&self, name: &str) -> (neha_host::HostAccount, String) {
         let space_id = self.space_id().await;
-        let password =
-            neha_host::password::hash_password("correct horse battery").expect("a password hash");
+        let password = neha_host::password::PasswordHashParams::FAST_FOR_TEST
+            .hash_password("correct horse battery")
+            .expect("a password hash");
         let account = self
             ._running
             .hosting
@@ -2555,8 +2579,9 @@ async fn single_origin_push_liveness_includes_every_members_host_sessions() {
         .into_iter()
         .next()
         .expect("the Owner's current Session");
-    let password =
-        neha_host::password::hash_password("correct horse battery").expect("a password hash");
+    let password = neha_host::password::PasswordHashParams::FAST_FOR_TEST
+        .hash_password("correct horse battery")
+        .expect("a password hash");
     let member = store
         .create_local_account("member", "Member", &password, false, 1)
         .await
@@ -2604,8 +2629,9 @@ async fn single_origin_credential_selection_is_shared_by_both_planes() {
         .expect("config");
     let space_id: Id =
         serde_json::from_value(config["default_space_id"].clone()).expect("a Space id");
-    let password =
-        neha_host::password::hash_password("correct horse battery").expect("a password hash");
+    let password = neha_host::password::PasswordHashParams::FAST_FOR_TEST
+        .hash_password("correct horse battery")
+        .expect("a password hash");
     let member = fixture
         ._running
         .hosting
@@ -2752,8 +2778,9 @@ async fn single_origin_refuses_an_invalid_host_space_layout() {
     let store = HostStore::open(directory.path())
         .await
         .expect("the HostStore");
-    let password =
-        neha_host::password::hash_password("correct horse battery").expect("a password hash");
+    let password = neha_host::password::PasswordHashParams::FAST_FOR_TEST
+        .hash_password("correct horse battery")
+        .expect("a password hash");
     let owner = store
         .create_local_account("owner", "Owner", &password, true, 10)
         .await
@@ -2889,8 +2916,9 @@ async fn single_origin_start_recovers_a_missing_or_creating_default_space() {
         let store = HostStore::open(directory.path())
             .await
             .expect("the HostStore");
-        let hash =
-            neha_host::password::hash_password("correct horse battery").expect("a password hash");
+        let hash = neha_host::password::PasswordHashParams::FAST_FOR_TEST
+            .hash_password("correct horse battery")
+            .expect("a password hash");
         let owner = store
             .create_local_account("owner", "Owner", &hash, true, 1)
             .await

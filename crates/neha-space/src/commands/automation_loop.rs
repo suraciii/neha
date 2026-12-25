@@ -28,9 +28,10 @@ pub(crate) type StartupHalt = Arc<dyn Fn() -> bool + Send + Sync>;
 static FORCED_STARTUP_WAKES: std::sync::Mutex<Option<std::collections::HashMap<Id, Vec<Id>>>> =
     std::sync::Mutex::new(None);
 
-/// Test-only record of the Bots the startup scan woke.
+/// Test-only record of the Bots the startup scan woke, keyed by Space.
 #[cfg(feature = "test-support")]
-static STARTUP_WAKES: std::sync::Mutex<Vec<(Id, Id)>> = std::sync::Mutex::new(Vec::new());
+static STARTUP_WAKES: std::sync::Mutex<Option<std::collections::HashMap<Id, Vec<Id>>>> =
+    std::sync::Mutex::new(None);
 
 /// One installed startup wake pause.
 #[cfg(feature = "test-support")]
@@ -72,14 +73,12 @@ pub(crate) fn pause_startup_wake_for_test(space: Id) -> StartupWakePause {
 /// Returns the Bots the startup scan woke for one Space, and clears them.
 #[cfg(feature = "test-support")]
 pub(crate) fn startup_wakes_for_test(space: Id) -> Vec<Id> {
-    let mut records = STARTUP_WAKES.lock().expect("startup wake record");
-    let taken = records
-        .iter()
-        .filter(|(recorded, _)| *recorded == space)
-        .map(|(_, bot)| *bot)
-        .collect();
-    records.retain(|(recorded, _)| *recorded != space);
-    taken
+    STARTUP_WAKES
+        .lock()
+        .expect("startup wake record")
+        .as_mut()
+        .and_then(|records| records.remove(&space))
+        .unwrap_or_default()
 }
 
 /// Pauses at the startup wake gate, when a test installed a pause.
@@ -116,7 +115,10 @@ fn record_startup_wake(space: Option<Id>, bot: Id) {
         STARTUP_WAKES
             .lock()
             .expect("startup wake record")
-            .push((space, bot));
+            .get_or_insert_with(std::collections::HashMap::new)
+            .entry(space)
+            .or_default()
+            .push(bot);
     }
 }
 

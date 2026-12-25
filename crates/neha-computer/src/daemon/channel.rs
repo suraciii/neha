@@ -556,34 +556,6 @@ pub(super) const CANCEL_GRACE: Duration = Duration::from_secs(2);
 /// How many frames may wait in one direction of one channel.
 const CHANNEL_QUEUE: usize = 64;
 
-#[cfg(test)]
-static MCP_TASKS_SPAWNED: AtomicUsize = AtomicUsize::new(0);
-#[cfg(test)]
-static MCP_TASKS_REAPED: AtomicUsize = AtomicUsize::new(0);
-
-#[cfg(test)]
-fn record_mcp_task_spawned() {
-    MCP_TASKS_SPAWNED.fetch_add(1, Ordering::SeqCst);
-}
-
-#[cfg(test)]
-fn record_mcp_task_reaped() {
-    MCP_TASKS_REAPED.fetch_add(1, Ordering::SeqCst);
-}
-
-#[cfg(all(test, unix, feature = "test-support"))]
-pub(super) fn mcp_task_counts_for_test() -> (usize, usize) {
-    (
-        MCP_TASKS_SPAWNED.load(Ordering::SeqCst),
-        MCP_TASKS_REAPED.load(Ordering::SeqCst),
-    )
-}
-
-#[cfg(all(test, unix, feature = "test-support"))]
-pub(super) fn reset_mcp_task_counts_for_test() {
-    MCP_TASKS_SPAWNED.store(0, Ordering::SeqCst);
-    MCP_TASKS_REAPED.store(0, Ordering::SeqCst);
-}
 /// How long one socket write may take before the channel is dropped.
 ///
 /// Ten seconds in a production build. Only this crate's unit tests shorten
@@ -2346,7 +2318,7 @@ fn spawn_reader(
                 // every completed task handle and output forever.
                 joined = mcp_tasks.join_next(), if !mcp_tasks.is_empty() => {
                     #[cfg(test)]
-                    record_mcp_task_reaped();
+                    reader_mcp.record_task_reaped();
                     if let Some(Err(error)) = joined
                         && error.is_panic()
                     {
@@ -2522,7 +2494,7 @@ fn spawn_reader(
                             // queue: a cold server start must not hold up a
                             // Pong, a Cancel, or a screen frame, and the set
                             // is bounded so a Space cannot grow it forever.
-                            if reap_mcp_tasks(&mut mcp_tasks) {
+                            if reap_mcp_tasks(&mut mcp_tasks, &reader_mcp) {
                                 break Err(anyhow::anyhow!("a Computer MCP request task panicked"));
                             }
                             if mcp_tasks.len() >= MAX_IN_FLIGHT_MCP_TASKS {
@@ -2564,7 +2536,7 @@ fn spawn_reader(
                                 let outbound_bytes = Arc::clone(&outbound_bytes);
                                 let stop = stop.clone();
                                 #[cfg(test)]
-                                record_mcp_task_spawned();
+                                reader_mcp.record_task_spawned();
                                 mcp_tasks.spawn(async move {
                                     let _work = work;
                                     let answer = match mcp
@@ -2601,7 +2573,7 @@ fn spawn_reader(
                             tool,
                             arguments,
                         }) => {
-                            if reap_mcp_tasks(&mut mcp_tasks) {
+                            if reap_mcp_tasks(&mut mcp_tasks, &reader_mcp) {
                                 break Err(anyhow::anyhow!("a Computer MCP request task panicked"));
                             }
                             if mcp_tasks.len() >= MAX_IN_FLIGHT_MCP_TASKS {
@@ -2637,7 +2609,7 @@ fn spawn_reader(
                                 let outbound_bytes = Arc::clone(&outbound_bytes);
                                 let stop = stop.clone();
                                 #[cfg(test)]
-                                record_mcp_task_spawned();
+                                reader_mcp.record_task_spawned();
                                 mcp_tasks.spawn(async move {
                                     let _work = work;
                                     let answer = match mcp.call(id, &server, &tool, arguments).await
@@ -3037,7 +3009,7 @@ fn spawn_reader(
         mcp_tasks.abort_all();
         while mcp_tasks.join_next().await.is_some() {
             #[cfg(test)]
-            record_mcp_task_reaped();
+            reader_mcp.record_task_reaped();
         }
         // The channel is over, so an update in flight has no Space to report
         // to; its staged files go with the task. If `serve_update` already won
@@ -3221,10 +3193,11 @@ async fn wait_for_geometry(
 }
 
 /// Reaps every finished Computer MCP task, returning whether one panicked.
-fn reap_mcp_tasks(tasks: &mut tokio::task::JoinSet<()>) -> bool {
+fn reap_mcp_tasks(tasks: &mut tokio::task::JoinSet<()>, mcp: &McpHost) -> bool {
+    let _ = mcp;
     while let Some(joined) = tasks.try_join_next() {
         #[cfg(test)]
-        record_mcp_task_reaped();
+        mcp.record_task_reaped();
         if matches!(joined, Err(error) if error.is_panic()) {
             return true;
         }
@@ -5014,9 +4987,6 @@ mod background_channel_tests {
 
     use super::super::test_support::config as test_config;
 
-    /// Serializes tests that assert the MCP task accounting.
-    static MCP_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
     /// One start frame for a long-running session.
     fn start(bot: &str, id: u64, run: &str, background: bool) -> HostFrame {
         HostFrame::ProcessStart {
@@ -6250,8 +6220,6 @@ mod background_channel_tests {
     }
     #[tokio::test(flavor = "multi_thread")]
     async fn a_disconnect_stops_computer_mcp_tasks_and_their_servers() {
-        let _mcp_guard = MCP_TEST_LOCK.lock().await;
-        super::reset_mcp_task_counts_for_test();
         #[allow(unsafe_code)]
         fn dead(pid: i32) -> bool {
             // SAFETY: signal 0 checks whether the pid exists without sending
@@ -6381,15 +6349,13 @@ for line in sys.stdin:
             .await
             .unwrap_err();
         assert!(error.contains("shutting down"), "{error}");
-        let (spawned, reaped) = super::mcp_task_counts_for_test();
+        let (spawned, reaped) = host.task_counts_for_test();
         assert_eq!(spawned, 1);
         assert_eq!(reaped, spawned, "the aborted MCP task was reclaimed");
     }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn many_computer_mcp_requests_are_reaped_on_a_long_connection() {
-        let _mcp_guard = MCP_TEST_LOCK.lock().await;
-        super::reset_mcp_task_counts_for_test();
         let directory = tempfile::tempdir().unwrap();
         let script = directory.path().join("fake_list.py");
         std::fs::write(
@@ -6473,7 +6439,7 @@ for line in sys.stdin:
         // request tasks have already answered, so no I/O wait is involved.
         let (spawned, reaped) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
             loop {
-                let counts = super::mcp_task_counts_for_test();
+                let counts = host.task_counts_for_test();
                 if counts.0 >= REQUESTS as usize && counts.0 == counts.1 {
                     return counts;
                 }
@@ -6492,7 +6458,7 @@ for line in sys.stdin:
             .await
             .expect("the channel ends")
             .expect("the channel task ends");
-        let (spawned, reaped) = super::mcp_task_counts_for_test();
+        let (spawned, reaped) = host.task_counts_for_test();
         assert_eq!(reaped, spawned, "disconnect leaves no unjoined MCP tasks");
     }
 
@@ -6501,8 +6467,6 @@ for line in sys.stdin:
     /// server that is already busy.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_full_computer_mcp_task_set_refuses_another_request() {
-        let _mcp_guard = MCP_TEST_LOCK.lock().await;
-        super::reset_mcp_task_counts_for_test();
         let directory = tempfile::tempdir().unwrap();
         let script = directory.path().join("slow_list.py");
         std::fs::write(
@@ -6586,7 +6550,7 @@ for line in sys.stdin:
         .expect("the refusal arrives while the first requests wait");
         assert!(refusal.contains("in flight"), "{refusal}");
         assert_eq!(
-            super::mcp_task_counts_for_test().0,
+            host.task_counts_for_test().0,
             super::MAX_IN_FLIGHT_MCP_TASKS,
             "only the admitted requests spawned tasks"
         );
@@ -6595,13 +6559,12 @@ for line in sys.stdin:
             .await
             .expect("the channel ends")
             .expect("the channel task ends");
-        let (spawned, reaped) = super::mcp_task_counts_for_test();
+        let (spawned, reaped) = host.task_counts_for_test();
         assert_eq!(reaped, spawned, "disconnect leaves no unjoined MCP tasks");
     }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn computer_mcp_config_round_trips_saves_and_pushes_the_inventory() {
-        let _mcp_guard = MCP_TEST_LOCK.lock().await;
         let directory = tempfile::tempdir().unwrap();
         let script = directory.path().join("fake_list.py");
         std::fs::write(

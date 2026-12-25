@@ -49,7 +49,9 @@ async fn stop_and_flush_billing(
     tasks: &SpaceTasks,
     should_flush: impl Fn() -> bool,
     socket_grace: Duration,
-    fenced: bool,
+    #[cfg(any(test, feature = "test-support"))] fenced_wait_tracker: Option<
+        &Arc<FencedSocketWaitTracker>,
+    >,
 ) {
     // Stop billing admissions first: a handshake that resumes after the
     // bounded socket wait must not open a session the final flush cannot
@@ -64,9 +66,7 @@ async fn stop_and_flush_billing(
     server.wait_for_outbound_flush(Duration::from_secs(3)).await;
     tasks.shutdown().await;
     #[cfg(any(test, feature = "test-support"))]
-    let _wait = fenced.then(FencedSocketWaitGuard::enter);
-    #[cfg(not(any(test, feature = "test-support")))]
-    let _ = fenced;
+    let _wait = fenced_wait_tracker.map(FencedSocketWaitTracker::enter);
     let _ = tokio::time::timeout(socket_grace, server.wait_for_accepted_sockets()).await;
     // Settle every session that survived the drain while the store is
     // still open (skipped when fenced so a fenced Pod never appends).
@@ -88,44 +88,53 @@ const STOP_SOCKET_CLOSE_GRACE: Duration = Duration::from_secs(10);
 /// several wedged peers from consuming that budget.
 const FENCED_SOCKET_CLOSE_GRACE: Duration = Duration::from_secs(2);
 
+/// Instance-scoped observer tracking peak concurrent fenced socket waits in a test.
 #[cfg(any(test, feature = "test-support"))]
-static FENCED_SOCKET_WAITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-#[cfg(any(test, feature = "test-support"))]
-static FENCED_SOCKET_WAIT_PEAK: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(0);
-
-/// Tracks one fenced unload waiting on accepted sockets, recording how many
-/// Spaces wait at the same time.
-#[cfg(any(test, feature = "test-support"))]
-struct FencedSocketWaitGuard;
+#[derive(Default)]
+pub struct FencedSocketWaitTracker {
+    active: std::sync::atomic::AtomicUsize,
+    peak: std::sync::atomic::AtomicUsize,
+}
 
 #[cfg(any(test, feature = "test-support"))]
-impl FencedSocketWaitGuard {
-    fn enter() -> Self {
-        let active = FENCED_SOCKET_WAITS.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
-        FENCED_SOCKET_WAIT_PEAK.fetch_max(active, std::sync::atomic::Ordering::SeqCst);
-        Self
+impl FencedSocketWaitTracker {
+    /// Creates an empty tracker.
+    #[must_use]
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self::default())
     }
+
+    fn enter(self: &Arc<Self>) -> FencedSocketWaitGuard {
+        let active = self
+            .active
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            + 1;
+        self.peak
+            .fetch_max(active, std::sync::atomic::Ordering::SeqCst);
+        FencedSocketWaitGuard {
+            tracker: Arc::clone(self),
+        }
+    }
+
+    /// Returns the peak number of concurrent fenced socket waits observed.
+    #[must_use]
+    pub fn peak(&self) -> usize {
+        self.peak.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+struct FencedSocketWaitGuard {
+    tracker: Arc<FencedSocketWaitTracker>,
 }
 
 #[cfg(any(test, feature = "test-support"))]
 impl Drop for FencedSocketWaitGuard {
     fn drop(&mut self) {
-        FENCED_SOCKET_WAITS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        self.tracker
+            .active
+            .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
     }
-}
-
-/// Returns the peak number of concurrent fenced socket waits observed.
-#[cfg(any(test, feature = "test-support"))]
-#[must_use]
-pub fn fenced_socket_wait_peak_for_test() -> usize {
-    FENCED_SOCKET_WAIT_PEAK.load(std::sync::atomic::Ordering::SeqCst)
-}
-
-/// Clears the fenced socket wait peak for a fresh test observation.
-#[cfg(any(test, feature = "test-support"))]
-pub fn reset_fenced_socket_wait_peak_for_test() {
-    FENCED_SOCKET_WAIT_PEAK.store(0, std::sync::atomic::Ordering::SeqCst);
 }
 
 /// Stops every Hosted Computer worker for this Space without closing the server.
@@ -441,6 +450,8 @@ impl OpeningSpace {
             server: Arc::clone(&self.server),
             router,
             tasks: self.tasks.clone(),
+            #[cfg(any(test, feature = "test-support"))]
+            fenced_wait_tracker: None,
         }
     }
 
@@ -484,6 +495,8 @@ pub struct HostedSpace {
     pub server: Arc<SpaceServer>,
     router: Router,
     tasks: SpaceTasks,
+    #[cfg(any(test, feature = "test-support"))]
+    fenced_wait_tracker: Option<Arc<FencedSocketWaitTracker>>,
 }
 
 impl HostedSpace {
@@ -596,7 +609,8 @@ impl HostedSpace {
                     &self.tasks,
                     || false,
                     FENCED_SOCKET_CLOSE_GRACE,
-                    true,
+                    #[cfg(any(test, feature = "test-support"))]
+                    self.fenced_wait_tracker.as_ref(),
                 )
                 .await;
                 UnloadOutcome {
@@ -613,7 +627,8 @@ impl HostedSpace {
                         &self.tasks,
                         || false,
                         FENCED_SOCKET_CLOSE_GRACE,
-                        true,
+                        #[cfg(any(test, feature = "test-support"))]
+                        self.fenced_wait_tracker.as_ref(),
                     )
                     .await;
                     return UnloadOutcome {
@@ -628,7 +643,8 @@ impl HostedSpace {
                     &self.tasks,
                     || !fenced(),
                     STOP_SOCKET_CLOSE_GRACE,
-                    false,
+                    #[cfg(any(test, feature = "test-support"))]
+                    None,
                 )
                 .await;
                 if fenced() {
@@ -659,7 +675,8 @@ impl HostedSpace {
                         &self.tasks,
                         || false,
                         FENCED_SOCKET_CLOSE_GRACE,
-                        true,
+                        #[cfg(any(test, feature = "test-support"))]
+                        self.fenced_wait_tracker.as_ref(),
                     )
                     .await;
                     return UnloadOutcome {
@@ -827,7 +844,19 @@ impl HostedSpace {
             server,
             router: Router::new(),
             tasks,
+            fenced_wait_tracker: None,
         }
+    }
+
+    /// Attaches an instance-scoped fenced socket wait tracker to this Space.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn with_fenced_socket_wait_tracker_for_test(
+        mut self,
+        tracker: Arc<FencedSocketWaitTracker>,
+    ) -> Self {
+        self.fenced_wait_tracker = Some(tracker);
+        self
     }
 
     /// Spawns a tracked background task in a test [`HostedSpace`].
@@ -1048,7 +1077,8 @@ impl Running {
             &self.tasks,
             || true,
             STOP_SOCKET_CLOSE_GRACE,
-            false,
+            #[cfg(any(test, feature = "test-support"))]
+            None,
         )
         .await;
         // Other request handlers (a streaming response, an HTTP call in flight)
@@ -1365,7 +1395,7 @@ mod tests {
             &hosted.tasks,
             || true,
             Duration::from_millis(50),
-            false,
+            None,
         )
         .await;
         assert!(

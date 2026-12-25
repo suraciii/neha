@@ -74,6 +74,17 @@ impl neha_ssh::SshCredentialStore for Secrets {
     }
 }
 
+/// Crash-durability policy for Space master-key file creation.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SecretDurability {
+    /// Production durability: `sync_all()` newly written key files.
+    #[default]
+    Durable,
+    /// Skips `sync_all()` for disposable test fixtures.
+    #[cfg(any(test, feature = "test-support"))]
+    Fast,
+}
+
 impl Secrets {
     /// Loads the master key and binds this handle to one Space database.
     ///
@@ -102,6 +113,45 @@ impl Secrets {
         deployment: DeploymentMode,
         kek: Option<Arc<dyn KekProvider>>,
     ) -> Result<Self, SecretsError> {
+        Self::load_with_kek_and_durability(
+            home,
+            store,
+            space_scope,
+            deployment,
+            kek,
+            SecretDurability::Durable,
+        )
+        .await
+    }
+
+    /// Loads the master key for a disposable test Space without calling
+    /// `sync_all()` on master-key creation.
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn load_fast_for_test(
+        home: &Home,
+        store: Arc<dyn neha_record_sql::store::RecordBackend>,
+        space_scope: String,
+    ) -> Result<Self, SecretsError> {
+        Self::load_with_kek_and_durability(
+            home,
+            store,
+            space_scope,
+            DeploymentMode::Local,
+            None,
+            SecretDurability::Fast,
+        )
+        .await
+    }
+
+    /// Loads the master key with explicit deployment, KEK, and durability settings.
+    pub async fn load_with_kek_and_durability(
+        home: &Home,
+        store: Arc<dyn neha_record_sql::store::RecordBackend>,
+        space_scope: String,
+        deployment: DeploymentMode,
+        kek: Option<Arc<dyn KekProvider>>,
+        durability: SecretDurability,
+    ) -> Result<Self, SecretsError> {
         let kek = if deployment == DeploymentMode::Local {
             None
         } else {
@@ -110,7 +160,7 @@ impl Secrets {
         let key = if let Some(kek) = kek {
             load_enveloped_master_key(home, store.as_ref(), &space_scope, kek.as_ref()).await?
         } else {
-            Self::load_master_key(home, store.as_ref()).await?
+            Self::load_master_key(home, store.as_ref(), durability).await?
         };
         Self::from_key(store, space_scope, key)
     }
@@ -118,13 +168,14 @@ impl Secrets {
     async fn load_master_key(
         home: &Home,
         store: &dyn neha_record_sql::store::RecordBackend,
+        durability: SecretDurability,
     ) -> Result<[u8; KEY_BYTES], SecretsError> {
         let directory = home.root().join("secrets");
         let master_key = directory.join("master.key");
         if !master_key.exists() && store.has_encrypted_rows().await? {
             return Err(SecretsError::MissingMasterKey);
         }
-        let key = load_or_create_master_key(&master_key)?;
+        let key = load_or_create_master_key(&master_key, durability)?;
         Ok(key)
     }
 
@@ -158,9 +209,9 @@ impl Secrets {
     /// Opens a secret store for a test that owns its Home.
     #[cfg(any(test, feature = "test-support"))]
     pub async fn for_test(home: &Home) -> Result<Self, SecretsError> {
-        let store = Arc::new(Store::open(home).await?);
+        let store = Arc::new(Store::open_fast_for_test(home).await?);
         let scope = store.space_scope().to_owned();
-        Self::load_with_kek(home, store, scope, DeploymentMode::Local, None).await
+        Self::load_fast_for_test(home, store, scope).await
     }
 
     /// Returns a fingerprint of an identity command's payload that only this
@@ -1343,7 +1394,10 @@ fn ssh_credential_name(computer: Id) -> String {
     format!("ssh:{computer}")
 }
 
-fn load_or_create_master_key(path: &PathBuf) -> Result<[u8; KEY_BYTES], SecretsError> {
+fn load_or_create_master_key(
+    path: &PathBuf,
+    durability: SecretDurability,
+) -> Result<[u8; KEY_BYTES], SecretsError> {
     if path.exists() {
         let bytes = fs::read(path)?;
         return bytes.try_into().map_err(|_| SecretsError::Corrupt);
@@ -1351,12 +1405,16 @@ fn load_or_create_master_key(path: &PathBuf) -> Result<[u8; KEY_BYTES], SecretsE
 
     let mut key = [0_u8; KEY_BYTES];
     rand::rng().fill_bytes(&mut key);
-    write_private(path, &key)?;
+    write_private(path, &key, durability)?;
 
     Ok(key)
 }
 
-fn write_private(path: &PathBuf, bytes: &[u8]) -> Result<(), SecretsError> {
+fn write_private(
+    path: &PathBuf,
+    bytes: &[u8],
+    durability: SecretDurability,
+) -> Result<(), SecretsError> {
     let mut options = fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]
@@ -1366,8 +1424,9 @@ fn write_private(path: &PathBuf, bytes: &[u8]) -> Result<(), SecretsError> {
     // Syncing the writable handle is what makes this durable on Windows too:
     // FlushFileBuffers needs write access, and a reopened read-only handle
     // cannot provide it.
-    #[cfg(not(any(test, feature = "test-support")))]
-    file.sync_all()?;
+    if durability == SecretDurability::Durable {
+        file.sync_all()?;
+    }
 
     Ok(())
 }
@@ -2177,5 +2236,38 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(opened.as_deref(), Some("local-key"));
+    }
+
+    #[tokio::test]
+    async fn durable_secret_load_syncs_and_persists_the_master_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::open(dir.path()).unwrap();
+        let store = Arc::new(Store::open_fast_for_test(&home).await.unwrap());
+        let scope = store.space_scope().to_owned();
+
+        let durable = Secrets::load_with_kek_and_durability(
+            &home,
+            store.clone(),
+            scope.clone(),
+            DeploymentMode::Local,
+            None,
+            super::SecretDurability::Durable,
+        )
+        .await
+        .unwrap();
+        let provider = Id::new();
+        durable
+            .store_provider_key(provider, "durable-secret")
+            .await
+            .unwrap();
+        drop(durable);
+
+        let reopened = Secrets::load_fast_for_test(&home, store, scope)
+            .await
+            .unwrap();
+        assert_eq!(
+            reopened.provider_key(provider).await.unwrap(),
+            "durable-secret"
+        );
     }
 }

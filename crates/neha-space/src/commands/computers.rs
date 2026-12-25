@@ -13,7 +13,7 @@ use neha::diagnostics::scrub_error;
 use neha::error::ErrorCode;
 use neha::record::{ComputerSharing, ScreenGeometry, SshAuthKind, SshComputerConfig};
 
-use crate::computer_link::{AccessCapabilities, Answer, ComputerLink, SCREEN_GEOMETRY_TIMEOUT};
+use crate::computer_link::{AccessCapabilities, Answer, ComputerLink};
 use crate::error::identity_error;
 use crate::identity::PairingRequest;
 use crate::secrets::SshSecret;

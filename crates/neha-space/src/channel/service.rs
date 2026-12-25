@@ -414,6 +414,15 @@ pub struct Channels {
     /// Without it, two concurrent confirmations can both read the same old
     /// generation and leave the cache and the row naming different tokens.
     lifecycle: tokio::sync::Mutex<()>,
+    /// Per-instance mock iLink origin override for tests.
+    #[cfg(any(test, feature = "test-support"))]
+    test_api_base: Mutex<Option<String>>,
+    /// Per-instance mock Telegram Bot API origin override for tests.
+    #[cfg(any(test, feature = "test-support"))]
+    test_telegram_api_base: Mutex<Option<String>>,
+    /// Per-instance waiting-card merge window override (in microseconds; 0 = default).
+    #[cfg(any(test, feature = "test-support"))]
+    waiting_batch_window_us: std::sync::atomic::AtomicI64,
 }
 
 impl Channels {
@@ -453,11 +462,92 @@ impl Channels {
             delivered: RwLock::new(HashMap::new()),
             send_locks: Mutex::new(HashMap::new()),
             lifecycle: tokio::sync::Mutex::new(()),
+            #[cfg(any(test, feature = "test-support"))]
+            test_api_base: Mutex::new(None),
+            #[cfg(any(test, feature = "test-support"))]
+            test_telegram_api_base: Mutex::new(None),
+            #[cfg(any(test, feature = "test-support"))]
+            waiting_batch_window_us: std::sync::atomic::AtomicI64::new(0),
         };
         // A startup read that fails leaves the cache unloaded, not
         // authoritatively empty; a later asynchronous entry point retries it.
         let _ = channels.ensure_loaded().await;
         Arc::new(channels)
+    }
+
+    /// Points this Space's WeChat QR login at a mock iLink server in tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_api_base_for_test(&self, base: Option<String>) {
+        if let Ok(mut current) = self.test_api_base.lock() {
+            *current = base;
+        }
+    }
+
+    /// Points this Space's Telegram pairing at a mock Bot API server in tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_telegram_api_base_for_test(&self, base: Option<String>) {
+        if let Ok(mut current) = self.test_telegram_api_base.lock() {
+            *current = base;
+        }
+    }
+
+    /// Shortens this Space's blocking-card merge window in tests;
+    /// `Duration::ZERO` restores [`super::batch::WAITING_BATCH_WINDOW_US`].
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_waiting_batch_window_for_test(&self, interval: std::time::Duration) {
+        let micros = i64::try_from(interval.as_micros()).unwrap_or(i64::MAX);
+        self.waiting_batch_window_us
+            .store(micros, Ordering::Relaxed);
+    }
+
+    /// Effective blocking-card merge window for this Space, in microseconds.
+    pub(crate) fn waiting_batch_window_us(&self) -> i64 {
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            let micros = self.waiting_batch_window_us.load(Ordering::Relaxed);
+            if micros > 0 {
+                return micros;
+            }
+        }
+        super::batch::WAITING_BATCH_WINDOW_US
+    }
+
+    fn auth_api_base(&self) -> String {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(value) = self
+            .test_api_base
+            .lock()
+            .ok()
+            .and_then(|current| current.clone())
+            .or_else(|| {
+                std::env::var("NEHA_CHANNEL_WEIXIN_API_BASE")
+                    .ok()
+                    .map(|v| v.trim().to_owned())
+                    .filter(|v| !v.is_empty())
+            })
+        {
+            return value;
+        }
+        neha_channel::weixin::DEFAULT_API_BASE.to_owned()
+    }
+
+    fn telegram_auth_api_base(&self) -> String {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(value) = self
+            .test_telegram_api_base
+            .lock()
+            .ok()
+            .and_then(|current| current.clone())
+            .or_else(|| {
+                std::env::var("NEHA_CHANNEL_TELEGRAM_API_BASE")
+                    .ok()
+                    .map(|v| v.trim().to_owned())
+                    .filter(|v| !v.is_empty())
+            })
+        {
+            return value;
+        }
+        neha_channel::telegram::DEFAULT_API_BASE.to_owned()
     }
 
     /// Loads the Space's channel connections when a startup read failed.
@@ -1128,7 +1218,7 @@ impl Channels {
         target_bot: Option<Id>,
     ) -> Result<StartedAuth, ApiError> {
         self.require_kind_enabled(ChannelKind::Weixin)?;
-        let api_base = auth_api_base();
+        let api_base = self.auth_api_base();
         let client = self.auth_client(&api_base).map_err(|error| {
             tracing::warn!(
                 target: "neha::channel",
@@ -1303,7 +1393,7 @@ impl Channels {
                 "Telegram bot token must be a valid BotFather token",
             ));
         }
-        let api_base = telegram_auth_api_base();
+        let api_base = self.telegram_auth_api_base();
         let client = self
             .telegram_client_with(TelegramConfig {
                 api_base: Some(api_base.clone()),
@@ -2222,78 +2312,6 @@ pub fn secret_error_kind(error: &SecretsError) -> &'static str {
         SecretsError::Key | SecretsError::Encrypt | SecretsError::Corrupt => "unreadable",
         SecretsError::Io(_) => "io",
         _ => "store",
-    }
-}
-
-/// The iLink entry point a QR login starts from.
-///
-/// Production always uses the fixed WeChat origin. A test build may point it at
-/// a loopback mock, which the client's URL policy admits under `test-support`.
-pub(crate) fn auth_api_base() -> String {
-    #[cfg(any(test, feature = "test-support"))]
-    if let Some(value) = test_api_base().or_else(|| {
-        std::env::var("NEHA_CHANNEL_WEIXIN_API_BASE")
-            .ok()
-            .map(|v| v.trim().to_owned())
-            .filter(|v| !v.is_empty())
-    }) {
-        return value;
-    }
-    neha_channel::weixin::DEFAULT_API_BASE.to_owned()
-}
-
-/// The Telegram Bot API entry point pairing starts from.
-pub(crate) fn telegram_auth_api_base() -> String {
-    #[cfg(any(test, feature = "test-support"))]
-    if let Some(value) = test_telegram_api_base().or_else(|| {
-        std::env::var("NEHA_CHANNEL_TELEGRAM_API_BASE")
-            .ok()
-            .map(|v| v.trim().to_owned())
-            .filter(|v| !v.is_empty())
-    }) {
-        return value;
-    }
-    neha_channel::telegram::DEFAULT_API_BASE.to_owned()
-}
-
-/// A test build's loopback iLink origin, set once by an integration fixture.
-#[cfg(any(test, feature = "test-support"))]
-static TEST_API_BASE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
-
-#[cfg(any(test, feature = "test-support"))]
-static TEST_TELEGRAM_API_BASE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
-
-#[cfg(any(test, feature = "test-support"))]
-fn test_api_base() -> Option<String> {
-    TEST_API_BASE
-        .lock()
-        .ok()
-        .and_then(|current| current.clone())
-}
-
-#[cfg(any(test, feature = "test-support"))]
-fn test_telegram_api_base() -> Option<String> {
-    TEST_TELEGRAM_API_BASE
-        .lock()
-        .ok()
-        .and_then(|current| current.clone())
-}
-
-/// Points a test build's QR login at its mock iLink server.
-#[cfg(any(test, feature = "test-support"))]
-#[cfg_attr(not(test), allow(dead_code))]
-pub fn set_test_api_base(base: Option<String>) {
-    if let Ok(mut current) = TEST_API_BASE.lock() {
-        *current = base;
-    }
-}
-
-/// Points a test build's Telegram pairing at its mock Telegram Bot API server.
-#[cfg(any(test, feature = "test-support"))]
-#[cfg_attr(not(test), allow(dead_code))]
-pub fn set_test_telegram_api_base(base: Option<String>) {
-    if let Ok(mut current) = TEST_TELEGRAM_API_BASE.lock() {
-        *current = base;
     }
 }
 

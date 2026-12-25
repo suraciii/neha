@@ -119,18 +119,9 @@ pub mod test_support {
     pub use super::commands::test_support as commands;
     pub use super::identity::test_support as identity;
     pub use super::server::test_support as server;
+    pub use super::space::FencedSocketWaitTracker;
     pub use neha_bot::automation::pause_check_handoff_for_test;
     pub use neha_ssh::mock::test_support as ssh;
-
-    /// Returns the peak number of concurrent fenced socket waits observed.
-    pub fn fenced_socket_wait_peak_for_test() -> usize {
-        super::space::fenced_socket_wait_peak_for_test()
-    }
-
-    /// Clears the fenced socket wait peak for a fresh test observation.
-    pub fn reset_fenced_socket_wait_peak_for_test() {
-        super::space::reset_fenced_socket_wait_peak_for_test();
-    }
 
     /// The entity/projection writer manifest a current Space signs.
     ///

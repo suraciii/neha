@@ -1264,7 +1264,7 @@ pub(crate) async fn resume_if_free(resume: ControlResume<'_>, run: Id) -> Option
                     "cannot read a waiting run's state; retrying"
                 );
                 let wait = waits.next().unwrap_or(RESUME_FREE_MAX_BACKOFF);
-                tokio::time::sleep(resume_free_wait(wait)).await;
+                tokio::time::sleep(resume.screens.scale_resume_free_wait(wait)).await;
                 continue;
             }
         };
@@ -1304,7 +1304,7 @@ pub(crate) async fn resume_if_free(resume: ControlResume<'_>, run: Id) -> Option
                     "cannot record a run's resume; retrying"
                 );
                 let wait = waits.next().unwrap_or(RESUME_FREE_MAX_BACKOFF);
-                tokio::time::sleep(resume_free_wait(wait)).await;
+                tokio::time::sleep(resume.screens.scale_resume_free_wait(wait)).await;
             }
         }
     }
@@ -1328,15 +1328,6 @@ fn resume_free_waits() -> impl Iterator<Item = Duration> {
         backoff = backoff.saturating_mul(2).min(RESUME_FREE_MAX_BACKOFF);
         wait
     })
-}
-
-/// Shortens one retry wait in test builds so retry tests stay fast.
-fn resume_free_wait(wait: Duration) -> Duration {
-    if cfg!(any(test, feature = "test-support")) {
-        wait / 50
-    } else {
-        wait
-    }
 }
 
 /// Ends one screen session, and starts the grace over the control it held.
@@ -1382,24 +1373,16 @@ pub(crate) async fn end_session<S: ScreenHost + 'static>(server: &Arc<S>, sessio
     tokio::spawn(async move { wait_out_grace(server, grace).await });
 }
 
-/// The wait before a failed expiry append is tried again; each later attempt
-/// waits twice as long, up to [`GRACE_EXPIRY_MAX_BACKOFF`].
-const GRACE_EXPIRY_BACKOFF: Duration = if cfg!(any(test, feature = "test-support")) {
-    Duration::from_millis(5)
-} else {
-    Duration::from_millis(100)
-};
+/// The production wait before a failed expiry append is tried again; each later
+/// attempt waits twice as long, up to [`DEFAULT_GRACE_EXPIRY_MAX_BACKOFF`].
+pub(super) const DEFAULT_GRACE_EXPIRY_BACKOFF: Duration = Duration::from_millis(100);
 
-/// The longest wait between two attempts to record an ended grace.
+/// The production cap between two attempts to record an ended grace.
 ///
 /// A store that is down must not busy-loop the timer, and a store that comes
 /// back must still heal the lease: the retry never gives up, it only slows
 /// down.
-const GRACE_EXPIRY_MAX_BACKOFF: Duration = if cfg!(any(test, feature = "test-support")) {
-    Duration::from_millis(50)
-} else {
-    Duration::from_secs(3)
-};
+pub(super) const DEFAULT_GRACE_EXPIRY_MAX_BACKOFF: Duration = Duration::from_secs(3);
 
 /// Waits out one screen's reconnect grace and gives the screen back when its
 /// account did not return.
@@ -1421,7 +1404,11 @@ async fn wait_out_grace<S: ScreenHost + 'static>(
     server: std::sync::Weak<S>,
     grace: crate::screens::ControlGrace,
 ) {
-    let mut backoff = GRACE_EXPIRY_BACKOFF;
+    let mut backoff = server
+        .upgrade()
+        .map_or(DEFAULT_GRACE_EXPIRY_BACKOFF, |active| {
+            active.screens().grace_expiry_backoff()
+        });
     'grace: loop {
         let deadline = match server.upgrade() {
             Some(server) => server.screens().grace_deadline(grace.computer, grace.bot),
@@ -1440,6 +1427,8 @@ async fn wait_out_grace<S: ScreenHost + 'static>(
             let Some(active) = server.upgrade() else {
                 return;
             };
+            let initial_backoff = active.screens().grace_expiry_backoff();
+            let max_backoff = active.screens().grace_expiry_max_backoff();
             let Ok(ordering) = active
                 .screens()
                 .lock_control(grace.computer, grace.bot)
@@ -1465,7 +1454,7 @@ async fn wait_out_grace<S: ScreenHost + 'static>(
                 if !again {
                     return;
                 }
-                backoff = GRACE_EXPIRY_BACKOFF;
+                backoff = initial_backoff;
                 continue 'grace;
             };
             // The record takes the end and the resumes it settles before the
@@ -1484,7 +1473,7 @@ async fn wait_out_grace<S: ScreenHost + 'static>(
                     );
                     drop(active);
                     tokio::time::sleep(backoff).await;
-                    backoff = backoff.saturating_mul(2).min(GRACE_EXPIRY_MAX_BACKOFF);
+                    backoff = backoff.saturating_mul(2).min(max_backoff);
                     continue;
                 }
             };
@@ -1512,7 +1501,7 @@ async fn wait_out_grace<S: ScreenHost + 'static>(
                     );
                     drop(active);
                     tokio::time::sleep(backoff).await;
-                    backoff = backoff.saturating_mul(2).min(GRACE_EXPIRY_MAX_BACKOFF);
+                    backoff = backoff.saturating_mul(2).min(max_backoff);
                     // The retry re-reads the lease under the guard: a release or
                     // a reconnection in between ends its work here.
                 }
@@ -2431,6 +2420,7 @@ mod tests {
         let server = SpaceServer::open(Home::open(directory.path()).unwrap())
             .await
             .expect("the Space");
+        server.screens.use_fast_timings_for_test();
         let owner = server
             .identity
             .create_delegated_account("neha-host", "test:owner", "Owner", neha::role::Role::Owner)

@@ -70,6 +70,52 @@ pub use crate::space_backend::DepartureImpact;
 #[derive(Default)]
 pub(crate) struct VoiceSessions {
     sinks: std::sync::Mutex<HashMap<Id, Arc<VoiceSink>>>,
+    #[cfg(any(test, feature = "test-support"))]
+    working_delay: std::sync::Mutex<Option<std::time::Duration>>,
+    #[cfg(any(test, feature = "test-support"))]
+    held_chats: std::sync::Mutex<std::collections::HashSet<Id>>,
+    #[cfg(any(test, feature = "test-support"))]
+    held_counts: std::sync::Mutex<HashMap<Id, usize>>,
+    #[cfg(any(test, feature = "test-support"))]
+    hold_notify: tokio::sync::Notify,
+}
+
+/// Restores the default voice working-announcement delay when dropped.
+#[cfg(any(test, feature = "test-support"))]
+#[must_use]
+pub struct WorkingDelayGuard {
+    sessions: Arc<VoiceSessions>,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl Drop for WorkingDelayGuard {
+    fn drop(&mut self) {
+        *self
+            .sessions
+            .working_delay
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    }
+}
+
+/// Releases one Chat's held voice Run events when dropped.
+#[cfg(any(test, feature = "test-support"))]
+#[must_use]
+pub struct RecordEventsHoldGuard {
+    sessions: Arc<VoiceSessions>,
+    chat: Id,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl Drop for RecordEventsHoldGuard {
+    fn drop(&mut self) {
+        self.sessions
+            .held_chats
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.chat);
+        self.sessions.hold_notify.notify_waiters();
+    }
 }
 
 /// Forwards one text delta of one Run to the voice session listening.
@@ -113,6 +159,90 @@ impl Drop for VoiceRegistration {
 }
 
 impl VoiceSessions {
+    /// Shortens the wait before a running tool is announced on this Space.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn set_working_delay_for_test(
+        self: &Arc<Self>,
+        delay: std::time::Duration,
+    ) -> WorkingDelayGuard {
+        *self
+            .working_delay
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            (delay != std::time::Duration::ZERO).then_some(delay);
+        WorkingDelayGuard {
+            sessions: Arc::clone(self),
+        }
+    }
+
+    /// Returns the working-announcement delay for this Space.
+    pub(crate) fn working_delay(&self, default: std::time::Duration) -> std::time::Duration {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(delay) = self
+            .working_delay
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .filter(|delay| *delay != std::time::Duration::ZERO)
+        {
+            return delay;
+        }
+        default
+    }
+
+    /// Holds one Chat's voice Run events before local application on this Space.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn hold_record_events_for_test(self: &Arc<Self>, chat: Id) -> RecordEventsHoldGuard {
+        self.held_chats
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(chat);
+        self.held_counts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(chat, 0);
+        self.hold_notify.notify_waiters();
+        RecordEventsHoldGuard {
+            sessions: Arc::clone(self),
+            chat,
+        }
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn record_events_held_for_test(&self, chat: Id) -> bool {
+        self.held_chats
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(&chat)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn set_held_record_events_count_for_test(&self, chat: Id, count: usize) {
+        let mut counts = self
+            .held_counts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if count == 0 {
+            counts.remove(&chat);
+        } else {
+            counts.insert(chat, count);
+        }
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn held_record_events_for_test(&self, chat: Id) -> usize {
+        self.held_counts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&chat)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn record_events_notify(&self) -> &tokio::sync::Notify {
+        &self.hold_notify
+    }
+
     /// Registers the sink of one Chat's open voice session.
     pub(crate) fn register(self: &Arc<Self>, chat: Id, sink: VoiceSink) -> VoiceRegistration {
         let sink = Arc::new(sink);

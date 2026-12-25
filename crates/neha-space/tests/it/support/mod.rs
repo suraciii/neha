@@ -61,7 +61,11 @@ pub(crate) async fn start(home: Home, port: u16) -> Result<Running, ServerError>
             {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
-            result => return result,
+            Ok(running) => {
+                running.apply_fast_test_timings_for_test();
+                return Ok(running);
+            }
+            Err(error) => return Err(error),
         }
     }
 }

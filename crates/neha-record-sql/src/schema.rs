@@ -1693,7 +1693,7 @@ async fn read_min_reader_version(
 #[cfg(any(test, feature = "test-support"))]
 pub mod sqlite_template {
     use std::path::{Path, PathBuf};
-    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
 
     use sqlx::Connection as _;
@@ -1718,28 +1718,6 @@ pub mod sqlite_template {
     }
 
     static TEMP_SERIAL: AtomicU64 = AtomicU64::new(0);
-    static BYPASS: AtomicBool = AtomicBool::new(false);
-
-    /// Restores template use when dropped.
-    pub struct TemplateBypass(());
-
-    impl Drop for TemplateBypass {
-        fn drop(&mut self) {
-            BYPASS.store(false, Ordering::SeqCst);
-        }
-    }
-
-    /// Forces this test to build the database through the real migration
-    /// chain instead of copying the template.
-    ///
-    /// A test that proves cold creation or a baseline upgrade keeps the
-    /// migration code itself covered; other tests in the same process simply
-    /// migrate normally while the bypass is active.
-    #[must_use]
-    pub fn bypass_for_test() -> TemplateBypass {
-        BYPASS.store(true, Ordering::SeqCst);
-        TemplateBypass(())
-    }
 
     /// The name of the template for this build's schema version and SQL.
     #[must_use]
@@ -1869,9 +1847,6 @@ pub mod sqlite_template {
     /// Returns `false` when the caller must create the database itself; the
     /// template is an optimization, never a requirement.
     pub async fn copy_to(db_path: &Path) -> bool {
-        if BYPASS.load(Ordering::SeqCst) {
-            return false;
-        }
         let template = path();
         if let Ok(metadata) = std::fs::metadata(&template)
             && metadata.is_file()

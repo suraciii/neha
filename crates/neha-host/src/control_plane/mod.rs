@@ -133,6 +133,10 @@ pub struct ControlPlane {
     pub proxy: ProxyConfig,
     /// The bounded password-hashing pool.
     pub password_work: Arc<tokio::sync::Semaphore>,
+    /// Argon2id cost parameters for password hashing.
+    pub password_hash_params: crate::auth::password::PasswordHashParams,
+    /// Per-instance dummy password hash used when an unknown account signs in.
+    pub dummy_password_hash: Arc<std::sync::OnceLock<String>>,
     /// Serializes Account freeze and resume decisions.
     pub account_changes: tokio::sync::Mutex<()>,
     /// The HTTP client that delivers email.

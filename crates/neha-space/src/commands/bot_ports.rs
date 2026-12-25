@@ -753,6 +753,10 @@ impl BotLinksPort for CommandPlane {
         self.links.mcp_note_discovery_failure(computer, server);
     }
 
+    fn mcp_discovery_budget(&self) -> Duration {
+        self.links.mcp_discovery_budget()
+    }
+
     fn mcp_warm_list(&self, computer: Id, server: &str) {
         self.links.mcp_warm_list(computer, server);
     }
@@ -969,6 +973,10 @@ impl BotLinksPort for crate::computer_link::ComputerLinks {
 
     fn mcp_note_discovery_failure(&self, computer: Id, server: &str) {
         ComputerLinks::mcp_note_discovery_failure(self, computer, server);
+    }
+
+    fn mcp_discovery_budget(&self) -> Duration {
+        ComputerLinks::mcp_discovery_budget(self)
     }
 
     fn mcp_warm_list(&self, computer: Id, server: &str) {

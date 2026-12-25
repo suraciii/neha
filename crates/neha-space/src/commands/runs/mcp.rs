@@ -1548,14 +1548,7 @@ pub(crate) async fn discover_computer_mcp(
         }
         home
     };
-    let timeout = if cfg!(any(test, feature = "test-support")) {
-        std::time::Duration::from_millis(200)
-    } else {
-        // Ordinary chat must not wait for a cold `npx` server: a server that
-        // misses this short budget stays loadable on demand and warms in the
-        // background, so a later Run uses its cached list.
-        neha_bot::run::COMPUTER_MCP_DISCOVERY_BUDGET
-    };
+    let timeout = links.mcp_discovery_budget();
     let mut servers = links.mcp_servers(computer);
     servers.sort_by(|left, right| left.name.cmp(&right.name));
     if servers.is_empty() {

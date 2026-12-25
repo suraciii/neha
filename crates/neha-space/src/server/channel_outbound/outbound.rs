@@ -28,7 +28,7 @@ pub fn spawn(server: Arc<SpaceServer>, mut cursor: Seq) -> JoinHandle<()> {
         let _flush_guard = OutboundFlushGuard(Arc::clone(&server));
         let mut receiver = server.events.subscribe();
         let mut channel_stopping = server.subscribe_channel_stopping();
-        let mut outbound = OutboundState::default();
+        let mut outbound = OutboundState::new(server.channels.waiting_batch_window_us());
         catch_up(&server, &mut cursor, &mut outbound).await;
         let mut typing = TypingState::default();
         let mut heartbeat = tokio::time::interval(TELEGRAM_TYPING_INTERVAL);
@@ -83,6 +83,9 @@ pub fn spawn(server: Arc<SpaceServer>, mut cursor: Seq) -> JoinHandle<()> {
                 _ = heartbeat.tick() => typing_tick(&server, &mut typing).await,
                 _ = batch_tick.tick() => {
                     let now = now_micros();
+                    outbound
+                        .waiting
+                        .set_window_us(server.channels.waiting_batch_window_us());
                     flush_waiting(&server, &mut outbound.waiting, now).await;
                     flush_escalating(&server, &mut outbound.escalating, now).await;
                     flush_terminal(&server, &mut outbound.terminal, now).await;
@@ -144,10 +147,10 @@ struct OutboundState {
     keepalive: Arc<std::sync::Mutex<HashMap<Id, i64>>>,
 }
 
-impl Default for OutboundState {
-    fn default() -> Self {
+impl OutboundState {
+    fn new(waiting_window_us: i64) -> Self {
         Self {
-            waiting: WaitingBatch::default(),
+            waiting: WaitingBatch::new(waiting_window_us),
             escalating: WaitingBatch::new(WAITING_ESCALATION_WINDOW_US),
             terminal: TerminalBatch::default(),
             keepalive: Arc::default(),

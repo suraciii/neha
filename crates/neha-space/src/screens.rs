@@ -444,6 +444,12 @@ pub struct Screens {
     /// The shortest interval between two forwarded pointer moves, in
     /// microseconds.
     pointer_interval: AtomicU64,
+    /// Divisor applied to free-screen resume retry waits (`1` in production).
+    resume_free_wait_divisor: AtomicU64,
+    /// Initial retry wait before re-attempting a failed grace-expiry append (ms).
+    grace_expiry_backoff_ms: AtomicU64,
+    /// Cap on grace-expiry append retry waits (ms).
+    grace_expiry_max_backoff_ms: AtomicU64,
 }
 
 impl Default for Screens {
@@ -460,6 +466,13 @@ impl Default for Screens {
             inner: Mutex::new(Inner::default()),
             grace: AtomicU64::new(CONTROL_GRACE.as_millis() as u64),
             pointer_interval: AtomicU64::new(POINTER_INTERVAL.as_micros() as u64),
+            resume_free_wait_divisor: AtomicU64::new(1),
+            grace_expiry_backoff_ms: AtomicU64::new(
+                control::DEFAULT_GRACE_EXPIRY_BACKOFF.as_millis() as u64,
+            ),
+            grace_expiry_max_backoff_ms: AtomicU64::new(
+                control::DEFAULT_GRACE_EXPIRY_MAX_BACKOFF.as_millis() as u64,
+            ),
         }
     }
 }
@@ -519,6 +532,29 @@ impl Screens {
             state,
             ..Self::default()
         }
+    }
+
+    pub(crate) fn scale_resume_free_wait(&self, wait: Duration) -> Duration {
+        let divisor = self.resume_free_wait_divisor.load(Ordering::Relaxed).max(1);
+        let divisor = u32::try_from(divisor).unwrap_or(u32::MAX);
+        wait / divisor
+    }
+
+    pub(crate) fn grace_expiry_backoff(&self) -> Duration {
+        Duration::from_millis(self.grace_expiry_backoff_ms.load(Ordering::Relaxed))
+    }
+
+    pub(crate) fn grace_expiry_max_backoff(&self) -> Duration {
+        Duration::from_millis(self.grace_expiry_max_backoff_ms.load(Ordering::Relaxed))
+    }
+
+    /// Shortens screen retry backoffs on this instance for fast test fixtures.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn use_fast_timings_for_test(&self) {
+        self.resume_free_wait_divisor.store(50, Ordering::Relaxed);
+        self.grace_expiry_backoff_ms.store(5, Ordering::Relaxed);
+        self.grace_expiry_max_backoff_ms
+            .store(50, Ordering::Relaxed);
     }
     /// Opens a session for one viewer and returns its name and ends.
     ///

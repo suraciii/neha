@@ -274,6 +274,16 @@ check-arch-metadata:
 check-arch-tests:
     PYTHONDONTWRITEBYTECODE=1 python3 scripts/test_check_arch.py
 
+# Enforce Rust test-hygiene ratchets: no new unkeyed mutable global test
+# statics or production test-cfg timing, durability, or security-cost splits.
+[group('check')]
+check-test-hygiene: check-test-hygiene-tests
+    PYTHONDONTWRITEBYTECODE=1 python3 scripts/check_test_hygiene.py
+
+[group('check')]
+check-test-hygiene-tests:
+    PYTHONDONTWRITEBYTECODE=1 python3 scripts/test_check_test_hygiene.py
+
 # Reject broken links, heading defects, and presentation violations.
 [group('check')]
 check-specs: check-specs-tests
@@ -300,13 +310,13 @@ check-chaos-baseline:
 
 # Documentation, Python, architecture, and CI classifier hygiene; needs no Rust, Node, or Java.
 [group('check')]
-checks-docs: check-python-cache check-windows-paths check-python check-arch check-specs check-ci-changes check-local-dx check-chaos-baseline
+checks-docs: check-python-cache check-windows-paths check-python check-arch check-test-hygiene check-specs check-ci-changes check-local-dx check-chaos-baseline
 
 # Fast Rust formatting, architecture boundaries, dependency policy, and clippy lint checks.
 # `check-arch-metadata` runs every `check-arch` rule plus `--with-metadata`; `Preflight`
-# already runs `check-arch-tests` + `check-arch`.
+# already runs `check-arch-tests` + `check-arch` + `check-test-hygiene`.
 [group('check')]
-checks-rust-lint: fmt check-arch-metadata deny clippy
+checks-rust-lint: fmt check-arch-metadata check-test-hygiene deny clippy
 
 # Rust feature-matrix build check, wire type drift check, and rustdoc check.
 [group('check')]

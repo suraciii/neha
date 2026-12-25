@@ -26,9 +26,10 @@ use neha_record::store::{AppendRequest, ProjectedStore};
 static FORCED_STARTUP_EXPIRIES: std::sync::Mutex<Option<std::collections::HashMap<Id, Vec<Id>>>> =
     std::sync::Mutex::new(None);
 
-/// Test-only record of the Bots the startup scan enqueued.
+/// Test-only record of the Bots the startup scan enqueued, keyed by Space.
 #[cfg(feature = "test-support")]
-static STARTUP_ENQUEUES: std::sync::Mutex<Vec<(Id, Id)>> = std::sync::Mutex::new(Vec::new());
+static STARTUP_ENQUEUES: std::sync::Mutex<Option<std::collections::HashMap<Id, Vec<Id>>>> =
+    std::sync::Mutex::new(None);
 
 /// One installed startup scan pause.
 #[cfg(feature = "test-support")]
@@ -72,9 +73,10 @@ pub fn pause_startup_enqueue_for_test(space: Id) -> StartupGatePause {
 static FORCED_WATCHER_ENQUEUES: std::sync::Mutex<Option<std::collections::HashMap<Id, Vec<Id>>>> =
     std::sync::Mutex::new(None);
 
-/// Test-only record of the Bots the watcher enqueued.
+/// Test-only record of the Bots the watcher enqueued, keyed by Space.
 #[cfg(feature = "test-support")]
-static WATCHER_ENQUEUES: std::sync::Mutex<Vec<(Id, Id)>> = std::sync::Mutex::new(Vec::new());
+static WATCHER_ENQUEUES: std::sync::Mutex<Option<std::collections::HashMap<Id, Vec<Id>>>> =
+    std::sync::Mutex::new(None);
 
 /// Test-only pauses at the watcher enqueue gate.
 #[cfg(feature = "test-support")]
@@ -112,14 +114,12 @@ pub fn pause_watcher_enqueue_for_test(space: Id) -> StartupGatePause {
 /// Returns the Bots the watcher enqueued for one Space, and clears them.
 #[cfg(feature = "test-support")]
 pub fn watcher_enqueues_for_test(space: Id) -> Vec<Id> {
-    let mut records = WATCHER_ENQUEUES.lock().expect("watcher enqueue record");
-    let taken = records
-        .iter()
-        .filter(|(recorded, _)| *recorded == space)
-        .map(|(_, bot)| *bot)
-        .collect();
-    records.retain(|(recorded, _)| *recorded != space);
-    taken
+    WATCHER_ENQUEUES
+        .lock()
+        .expect("watcher enqueue record")
+        .as_mut()
+        .and_then(|records| records.remove(&space))
+        .unwrap_or_default()
 }
 
 /// Pauses at the watcher enqueue gate, when a test installed a pause.
@@ -156,21 +156,22 @@ pub fn record_watcher_enqueue(space: Option<Id>, bot: Id) {
         WATCHER_ENQUEUES
             .lock()
             .expect("watcher enqueue record")
-            .push((space, bot));
+            .get_or_insert_with(std::collections::HashMap::new)
+            .entry(space)
+            .or_default()
+            .push(bot);
     }
 }
 
 /// Returns the Bots the startup scan enqueued for one Space, and clears them.
 #[cfg(feature = "test-support")]
 pub fn startup_enqueues_for_test(space: Id) -> Vec<Id> {
-    let mut records = STARTUP_ENQUEUES.lock().expect("startup enqueue record");
-    let taken = records
-        .iter()
-        .filter(|(recorded, _)| *recorded == space)
-        .map(|(_, bot)| *bot)
-        .collect();
-    records.retain(|(recorded, _)| *recorded != space);
-    taken
+    STARTUP_ENQUEUES
+        .lock()
+        .expect("startup enqueue record")
+        .as_mut()
+        .and_then(|records| records.remove(&space))
+        .unwrap_or_default()
 }
 
 /// Pauses at the startup enqueue gate, when a test installed a pause.
@@ -207,7 +208,10 @@ pub fn record_startup_enqueue(space: Option<Id>, bot: Id) {
         STARTUP_ENQUEUES
             .lock()
             .expect("startup enqueue record")
-            .push((space, bot));
+            .get_or_insert_with(std::collections::HashMap::new)
+            .entry(space)
+            .or_default()
+            .push(bot);
     }
 }
 

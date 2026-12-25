@@ -146,7 +146,7 @@ pub(crate) async fn open_socket(running: &Running, token: &str) -> Socket {
 }
 
 async fn try_command(
-    socket: &mut Socket,
+    socket: &mut crate::support::ws::WsStream,
     id: Id,
     command: CommandCall,
 ) -> Result<(Option<Seq>, Value), (ErrorCode, String)> {
@@ -156,7 +156,7 @@ async fn try_command(
     Ok((committed, if is_send { send_view(&result) } else { result }))
 }
 
-async fn command(socket: &mut Socket, id: Id, command: CommandCall) -> Value {
+async fn command(socket: &mut crate::support::ws::WsStream, id: Id, command: CommandCall) -> Value {
     match try_command(socket, id, command).await {
         Ok((_, value)) => value,
         Err((code, message)) => panic!("command failed: {code:?}: {message}"),
@@ -699,7 +699,7 @@ fn wait_deadline() -> tokio::time::Instant {
 
 /// Waits until a run is in a status and returns its view.
 async fn wait_status(socket: &mut Socket, run: Id, status: &str) -> Value {
-    let mut events = neha_space::test_support::server::subscribe_test_events();
+    let mut events = socket.subscribe_events();
     let deadline = wait_deadline();
     loop {
         let shown = show_run(socket, run).await;
@@ -721,7 +721,7 @@ async fn wait_status(socket: &mut Socket, run: Id, status: &str) -> Value {
 
 /// Waits until a run ends and returns its view.
 async fn wait_run(socket: &mut Socket, run: Id) -> Value {
-    let mut events = neha_space::test_support::server::subscribe_test_events();
+    let mut events = socket.subscribe_events();
     let deadline = wait_deadline();
     loop {
         let shown = show_run(socket, run).await;
@@ -783,7 +783,7 @@ async fn finish(socket: &mut Socket, chat: Id, queued: Value) -> Value {
 /// A Local Computer asks before its first action for a Bot and acting
 /// User; tests that exercise the action itself answer that ask first.
 async fn allow_first_use(socket: &mut Socket, chat: Id) -> Id {
-    let mut events = neha_space::test_support::server::subscribe_test_events();
+    let mut events = socket.subscribe_events();
     let deadline = wait_deadline();
     loop {
         let approvals = command(
@@ -2052,7 +2052,7 @@ async fn try_raw_computer(
         .insert("authorization", format!("Bearer {token}").parse().unwrap());
     let (socket, _) = tokio_tungstenite::connect_async(request).await?;
 
-    Ok(socket)
+    Ok(Socket::from_stream(socket).with_running(running))
 }
 
 /// Sends a Hello frame as a fake machine would.
@@ -2284,7 +2284,8 @@ async fn open_viewer(running: &Running, bot: Id, token: &str) -> Socket {
     request
         .headers_mut()
         .insert("authorization", format!("Bearer {token}").parse().unwrap());
-    tokio_tungstenite::connect_async(request).await.unwrap().0
+    Socket::from_stream(tokio_tungstenite::connect_async(request).await.unwrap().0)
+        .with_running(running)
 }
 
 /// Waits for the Space's request to serve one Bot's screen.
@@ -2345,7 +2346,7 @@ async fn expect_held_through_grace(device: &mut Socket, session: &str) {
 }
 
 /// Sends one message on a viewer's screen connection.
-async fn send_viewer(viewer: &mut Socket, message: serde_json::Value) {
+async fn send_viewer(viewer: &mut crate::support::ws::WsStream, message: serde_json::Value) {
     viewer
         .send(Message::Text(message.to_string().into()))
         .await
@@ -2358,7 +2359,7 @@ async fn send_viewer(viewer: &mut Socket, message: serde_json::Value) {
 /// the capabilities frame describes the daemon behind the screen: a reader of
 /// the control protocol skips both, exactly as an older page ignores a frame
 /// type it does not know.
-async fn next_viewer_text(viewer: &mut Socket) -> serde_json::Value {
+async fn next_viewer_text(viewer: &mut crate::support::ws::WsStream) -> serde_json::Value {
     loop {
         match viewer.next().await.unwrap().unwrap() {
             Message::Text(text) => {
@@ -2381,7 +2382,7 @@ async fn next_viewer_text(viewer: &mut Socket) -> serde_json::Value {
 ///
 /// The frame is sent before the control protocol, so a test reads it before
 /// any claim; startup phases are skipped as the protocol readers do.
-async fn next_viewer_capabilities(viewer: &mut Socket) -> serde_json::Value {
+async fn next_viewer_capabilities(viewer: &mut crate::support::ws::WsStream) -> serde_json::Value {
     loop {
         match viewer.next().await.unwrap().unwrap() {
             Message::Text(text) => {
@@ -2398,7 +2399,7 @@ async fn next_viewer_capabilities(viewer: &mut Socket) -> serde_json::Value {
 }
 
 /// Returns the next startup phase a worker-backed viewer is told.
-async fn next_viewer_phase(viewer: &mut Socket) -> String {
+async fn next_viewer_phase(viewer: &mut crate::support::ws::WsStream) -> String {
     loop {
         match viewer.next().await.unwrap().unwrap() {
             Message::Text(text) => {
@@ -2419,17 +2420,17 @@ async fn next_viewer_phase(viewer: &mut Socket) -> String {
 }
 
 /// Takes control from one viewer.
-async fn claim(viewer: &mut Socket) {
+async fn claim(viewer: &mut crate::support::ws::WsStream) {
     send_viewer(viewer, json!({"type": "control", "action": "claim"})).await;
 }
 
 /// Gives control back from one viewer.
-async fn release(viewer: &mut Socket) {
+async fn release(viewer: &mut crate::support::ws::WsStream) {
     send_viewer(viewer, json!({"type": "control", "action": "release"})).await;
 }
 
 /// Asserts the Space tells a viewer who holds its screen.
-async fn expect_control_state(viewer: &mut Socket, controlled: bool) {
+async fn expect_control_state(viewer: &mut crate::support::ws::WsStream, controlled: bool) {
     assert_eq!(
         next_viewer_text(viewer).await,
         json!({"type": "control", "controlled": controlled})
@@ -2555,7 +2556,7 @@ fn online_of(listed: &Value, computer: Id) -> bool {
 
 /// Waits until a Computer's channel is up.
 async fn wait_online(socket: &mut Socket, computer: Id) {
-    let mut links = neha_space::test_support::server::subscribe_test_links();
+    let mut links = socket.subscribe_links();
     let deadline = wait_deadline();
     loop {
         let listed = command(socket, Id::new(), CommandCall::ComputerList).await;
@@ -2574,7 +2575,7 @@ async fn wait_online(socket: &mut Socket, computer: Id) {
 
 /// Waits until a Computer's channel is gone.
 async fn wait_offline(socket: &mut Socket, computer: Id) {
-    let mut links = neha_space::test_support::server::subscribe_test_links();
+    let mut links = socket.subscribe_links();
     let deadline = wait_deadline();
     loop {
         let listed = command(socket, Id::new(), CommandCall::ComputerList).await;
