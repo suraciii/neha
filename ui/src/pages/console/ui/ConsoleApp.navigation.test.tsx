@@ -35,9 +35,56 @@ describe("Console navigation", () => {
     });
     const view = render(() => <ConsoleApp />);
 
-    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
+    await waitFor(() =>
+      expect(view.getByRole("heading", { name: "Create your Space" })).toBeTruthy(),
+    );
     expect(window.location.pathname).toBe("/console/spaces");
+    expect(view.queryByRole("navigation", { name: "Console sections" })).toBeNull();
     expect(fetchSpy.mock.calls.some(([url]) => String(url) === "/api/host/config")).toBe(true);
+  });
+
+  it("keeps Console navigation visible for an Operator with zero Spaces", async () => {
+    window.history.replaceState(null, "", "/console/spaces");
+    mockHostApi({
+      account: operator,
+      auth: {
+        consoleCapabilities: consoleCapabilitiesOf({
+          administration: {
+            accounts: true,
+            admission: true,
+            account_invitations: true,
+            spaces: true,
+            models: true,
+            plugins: true,
+            credits: true,
+            hosted_compute: false,
+            system: true,
+          },
+        }),
+      },
+    });
+    const view = render(() => <ConsoleApp />);
+
+    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
+    expect(view.getByRole("navigation", { name: "Console sections" })).toBeTruthy();
+    expect(view.getByRole("button", { name: "Create and start" })).toBeTruthy();
+  });
+
+  it("lands a zero-quota Account with pending invitations directly on Invitations", async () => {
+    window.history.replaceState(null, "", "/console");
+    mockHostApi({
+      account: { ...account, space_quota: 0 },
+      auth: {
+        consoleCapabilities: consoleCapabilitiesOf({
+          default_section: "invitations",
+          invitations: { received: true, can_join_by_link: true, pending_count: 1 },
+        }),
+      },
+    });
+    const view = render(() => <ConsoleApp />);
+
+    await waitFor(() => expect(window.location.pathname).toBe("/console/invitations"));
+    await waitFor(() => expect(view.getByRole("heading", { name: "Invitations" })).toBeTruthy());
   });
 
   it("moves an earlier address to its Console section and keeps its query", async () => {
@@ -691,7 +738,9 @@ describe("ConsoleApp email verification", () => {
     });
     const view = render(() => <ConsoleApp />);
 
-    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
+    await waitFor(() =>
+      expect(view.getByRole("heading", { name: "Create your Space" })).toBeTruthy(),
+    );
     expect(view.queryByRole("heading", { name: "Verify your email" })).toBeNull();
     expect(buttonByText(view.baseElement, "Send code")).toBeUndefined();
   });
@@ -700,7 +749,9 @@ describe("ConsoleApp email verification", () => {
     const fetchSpy = mockHostApi({ account: unverified, auth: { emailVerification: false } });
     const view = render(() => <ConsoleApp />);
 
-    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
+    await waitFor(() =>
+      expect(view.getByRole("heading", { name: "Create your Space" })).toBeTruthy(),
+    );
     expect(view.queryByRole("heading", { name: "Verify your email" })).toBeNull();
     expect(buttonByText(view.baseElement, "Send code")).toBeUndefined();
     expect(

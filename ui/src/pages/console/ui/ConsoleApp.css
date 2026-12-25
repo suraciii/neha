@@ -442,6 +442,53 @@
     overflow-wrap: anywhere;
   }
 
+  .host__address-summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-3);
+    padding: var(--sp-2) var(--sp-3);
+    border: 1px solid var(--line-soft);
+    border-radius: var(--r-md);
+    background: var(--sunken);
+    min-width: 0;
+  }
+
+  .host__address-summary-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .host__address-summary-label {
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+  }
+
+  .host__address-summary-host {
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    overflow-wrap: anywhere;
+  }
+
+  .host__create-alt {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: var(--sp-1);
+    text-align: center;
+    font-size: var(--text-sm);
+  }
+
+  .host__main--entry .host__verify,
+  .host__main--entry .host__create-alt {
+    width: 100%;
+    max-width: 440px;
+    margin-inline: auto;
+  }
+
   .host__space-actions {
     display: flex;
     align-items: center;

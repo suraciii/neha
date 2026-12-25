@@ -788,18 +788,6 @@ pub fn disambiguate_name(base: &str, suffix: usize) -> String {
     format!("{prefix}{tag}")
 }
 
-/// Derives a default personal Space name for a newly self-registered Account.
-pub fn personal_space_name(display_name: &str) -> String {
-    let trimmed = display_name.trim();
-    if trimmed.is_empty() {
-        return "Personal".to_owned();
-    }
-    let suffix = "'s Space";
-    let max_base = 64usize.saturating_sub(suffix.chars().count());
-    let prefix: String = trimmed.chars().take(max_base).collect();
-    format!("{prefix}{suffix}")
-}
-
 #[cfg(test)]
 mod compute_pool_tests {
     use super::{ComputePoolConfig, Role};

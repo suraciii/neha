@@ -10,7 +10,7 @@ use neha_space::config::Storage;
 
 use neha_host::control_plane::address::validate;
 use neha_host::store::{HostAccount, HostError, HostSpace};
-use neha_host::types::{HostingError, SPACE_RETENTION, personal_space_name};
+use neha_host::types::{HostingError, SPACE_RETENTION};
 
 use super::*;
 
@@ -1410,77 +1410,65 @@ impl DeploymentRuntime {
         Ok(())
     }
 
-    /// Joins the default Space in `SingleOrigin`, or creates a personal Space
-    /// when `space_quota >= 1` in `Subdomain`, returning the URL to open.
+    /// Joins the default Space in `SingleOrigin` and returns the URL to open.
+    ///
+    /// In `Subdomain` (multi-Space) mode, open sign-up never silently creates a
+    /// Space with an immutable random subdomain; the new Account lands in the
+    /// Console's first-Space creation flow instead so it can confirm or adjust
+    /// its Space name and URL before creating one.
     pub(crate) async fn complete_open_onboarding(
         self: &Arc<Self>,
         account: &HostAccount,
         session: &HostSession,
     ) -> Option<String> {
-        if self.cp.single_origin() {
-            let Ok(Some(space_id)) = self.cp.default_space_id().await else {
-                return None;
-            };
-            match self.cp.store.add_space_member(space_id, account.id).await {
-                Ok(true) => {
-                    if let Err(error) = self.cp.withdraw_desktop_session_tickets().await {
-                        tracing::warn!(
-                            target: "neha::hosting",
-                            event = "hosting.desktop_session.withdraw_failed",
-                            space = %space_id,
-                            account = %account.id,
-                            error = %error,
-                            "the Desktop session ticket could not be withdrawn after a member joined"
-                        );
-                    }
-                }
-                Ok(false) => {}
-                Err(_) => return None,
-            }
-            // Retry with a disambiguated suffix if another Member already holds
-            // the same display name so open sign-up never stalls on a collision.
-            let mut candidate: Option<String> = None;
-            for attempt in 0..8 {
-                match self
-                    .enter_space_named(account, session, space_id, candidate.as_deref())
-                    .await
-                {
-                    Ok(url) => return Some(url),
-                    Err(HostingError::SpaceNameTaken) => {
-                        candidate = Some(disambiguate_name(&account.display_name, attempt + 2));
-                    }
-                    Err(error) => {
-                        tracing::warn!(
-                            target: "neha::hosting",
-                            event = "hosting.open_signup.space_join_failed",
-                            account = %account.id,
-                            space = %space_id,
-                            error = %error,
-                            "could not enter default Space after open registration"
-                        );
-                        return None;
-                    }
-                }
-            }
+        if !self.cp.single_origin() {
             return None;
         }
-        if account.space_quota == 0 {
+        let Ok(Some(space_id)) = self.cp.default_space_id().await else {
             return None;
+        };
+        match self.cp.store.add_space_member(space_id, account.id).await {
+            Ok(true) => {
+                if let Err(error) = self.cp.withdraw_desktop_session_tickets().await {
+                    tracing::warn!(
+                        target: "neha::hosting",
+                        event = "hosting.desktop_session.withdraw_failed",
+                        space = %space_id,
+                        account = %account.id,
+                        error = %error,
+                        "the Desktop session ticket could not be withdrawn after a member joined"
+                    );
+                }
+            }
+            Ok(false) => {}
+            Err(_) => return None,
         }
-        let space_name = personal_space_name(&account.display_name);
-        match self.create_space(account, &space_name, None).await {
-            Ok(space) => self.enter_space(account, session, space.id).await.ok(),
-            Err(error) => {
-                tracing::warn!(
-                    target: "neha::hosting",
-                    event = "hosting.open_signup.space_create_failed",
-                    account = %account.id,
-                    error = %error,
-                    "could not create default personal Space after open registration"
-                );
-                None
+        // Retry with a disambiguated suffix if another Member already holds
+        // the same display name so open sign-up never stalls on a collision.
+        let mut candidate: Option<String> = None;
+        for attempt in 0..8 {
+            match self
+                .enter_space_named(account, session, space_id, candidate.as_deref())
+                .await
+            {
+                Ok(url) => return Some(url),
+                Err(HostingError::SpaceNameTaken) => {
+                    candidate = Some(disambiguate_name(&account.display_name, attempt + 2));
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        target: "neha::hosting",
+                        event = "hosting.open_signup.space_join_failed",
+                        account = %account.id,
+                        space = %space_id,
+                        error = %error,
+                        "could not enter default Space after open registration"
+                    );
+                    return None;
+                }
             }
         }
+        None
     }
 }
 

@@ -417,7 +417,21 @@ async fn spaces(
             .await?;
         views.push(hosting.cp.space_view(space, role));
     }
-    Ok(Json(SpacesResponse { spaces: views }))
+    let suggested_address =
+        if !hosting.cp.single_origin() && views.is_empty() && authed.account.space_quota > 0 {
+            let known = hosting.cp.store().addresses().await?;
+            Some(neha_host::control_plane::address::suggest_for_account(
+                &authed.account.display_name,
+                authed.account.email.as_deref(),
+                |candidate| known.iter().any(|address| address == candidate),
+            ))
+        } else {
+            None
+        };
+    Ok(Json(SpacesResponse {
+        spaces: views,
+        suggested_address,
+    }))
 }
 
 async fn create_space(

@@ -238,6 +238,8 @@ describe("first Space creation", () => {
     expect(view.queryByText(t("console.spaces.empty"))).toBeNull();
     expect(view.queryByRole("button", { name: t("common.cancel") })).toBeNull();
     expect(view.getByRole("button", { name: t("console.create.start") })).toBeTruthy();
+    expect(view.queryByLabelText("Address")).toBeNull();
+    flush(() => fireEvent.click(view.getByRole("button", { name: t("console.create.url_edit") })));
     expect(view.baseElement.querySelector(".host__address-domain")?.textContent).toBe(
       ".example.test",
     );
@@ -252,6 +254,7 @@ describe("first Space creation", () => {
     const actions = spaceActions();
     const fetchSpy = vi.spyOn(globalThis, "fetch");
     const view = home(actions);
+    flush(() => fireEvent.click(view.getByRole("button", { name: t("console.create.url_edit") })));
     const address = view.getByLabelText<HTMLInputElement>("Address");
     address.focus();
     expect(address.hasAttribute("pattern")).toBe(false);
@@ -286,6 +289,7 @@ describe("first Space creation", () => {
         origin="http://localhost:7357"
       />
     ));
+    flush(() => fireEvent.click(view.getByRole("button", { name: t("console.create.url_edit") })));
     const address = view.getByLabelText<HTMLInputElement>("Address");
     flush(() => fireEvent.input(address, { target: { value: "Casey" } }));
     await waitFor(() => expect(address.value).toBe("casey"));
@@ -427,6 +431,7 @@ describe("first Space creation", () => {
     });
     const view = home(spaceActions());
     const name = view.getByLabelText<HTMLInputElement>("Name");
+    flush(() => fireEvent.click(view.getByRole("button", { name: t("console.create.url_edit") })));
     const address = view.getByLabelText<HTMLInputElement>("Address");
     flush(() => fireEvent.input(address, { target: { value: "taken" } }));
     flush(() => fireEvent.submit(address.closest("form") as HTMLFormElement));
@@ -447,6 +452,7 @@ describe("first Space creation", () => {
     );
     const view = home(spaceActions({ setError }));
     const name = view.getByLabelText<HTMLInputElement>("Name");
+    flush(() => fireEvent.click(view.getByRole("button", { name: t("console.create.url_edit") })));
     const address = view.getByLabelText<HTMLInputElement>("Address");
     flush(() => fireEvent.input(address, { target: { value: "My-Space" } }));
     address.focus();
@@ -457,6 +463,109 @@ describe("first Space creation", () => {
     expect(name.value).toBe("Ada's Space");
     expect(address.value).toBe("my-space");
     expect(document.activeElement).toBe(address);
+  });
+
+  it("previews the server-suggested address, submits it directly, and retries cleanly on a concurrent race", async () => {
+    const postedBodies: Record<string, unknown>[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url === "/api/host/spaces" && init?.method === "POST") {
+        const body = JSON.parse(String(init.body ?? "{}")) as Record<string, unknown>;
+        postedBodies.push(body);
+        if (postedBodies.length === 1) {
+          return new Response(
+            JSON.stringify({ code: "forbidden", message: "that Space address is taken" }),
+            { status: 409, headers: { "content-type": "application/json" } },
+          );
+        }
+        return answer({ space: createdSpace });
+      }
+      if (url === "/api/host/spaces/space-new/enter" && init?.method === "POST") {
+        return answer({ url: "https://ada.example.test/__auth?code=handoff" });
+      }
+      throw new Error(`unexpected request ${url}`);
+    });
+    const assign = vi.spyOn(browserLocation, "assign").mockImplementation(() => {});
+    const actions = spaceActions({ suggestedAddress: () => "ada" });
+    const view = render(() => (
+      <SpacesHome
+        {...props(spacesHomeActions(actions), {
+          spaces: [],
+          spacesLoaded: true,
+          suggestedAddress: "ada",
+          firstSpaceFocus: true,
+          spaceName: actions.spaceName(),
+          spaceAddress: actions.spaceAddress(),
+          spaceAddressError: actions.spaceAddressError(),
+        })}
+      />
+    ));
+
+    expect(view.getByText("ada.example.test")).toBeTruthy();
+    flush(() => fireEvent.click(view.getByRole("button", { name: t("console.create.start") })));
+
+    await waitFor(() =>
+      expect(assign).toHaveBeenCalledWith("https://ada.example.test/__auth?code=handoff"),
+    );
+    expect(postedBodies).toEqual([
+      { name: "Ada's Space", address: "ada" },
+      { name: "Ada's Space" },
+    ]);
+  });
+
+  it("keeps verification button quiet on first Space creation and offers Open Invitations at zero quota", () => {
+    const openInvitations = vi.fn();
+    const actions = spaceActions();
+    const first = render(() => (
+      <SpacesHome
+        {...props(
+          { ...spacesHomeActions(actions), openInvitations },
+          {
+            account: { ...account, email_verified: false },
+            spaces: [],
+            spacesLoaded: true,
+            emailVerification: true,
+            firstSpaceFocus: true,
+            canJoinInvitations: true,
+            spaceName: actions.spaceName(),
+            spaceAddress: actions.spaceAddress(),
+            spaceAddressError: actions.spaceAddressError(),
+          },
+        )}
+      />
+    ));
+    expect(first.getByRole("button", { name: t("console.verify.send") }).className).toContain(
+      "btn--quiet",
+    );
+    expect(first.getByRole("button", { name: t("console.create.start") }).className).toContain(
+      "btn--primary",
+    );
+    flush(() =>
+      fireEvent.click(first.getByRole("button", { name: t("console.create.join_action") })),
+    );
+    expect(openInvitations).toHaveBeenCalledTimes(1);
+    cleanup();
+
+    const zero = render(() => (
+      <SpacesHome
+        {...props(
+          { ...spacesHomeActions(actions), openInvitations },
+          {
+            account: { ...account, space_quota: 0 },
+            spaces: [],
+            spacesLoaded: true,
+            canJoinInvitations: true,
+            spaceName: actions.spaceName(),
+            spaceAddress: actions.spaceAddress(),
+            spaceAddressError: actions.spaceAddressError(),
+          },
+        )}
+      />
+    ));
+    flush(() =>
+      fireEvent.click(zero.getByRole("button", { name: t("console.spaces.openInvitations") })),
+    );
+    expect(openInvitations).toHaveBeenCalledTimes(2);
   });
 
   it("lets an Operator configure an optional custom domain when enabled and shows Space card host from url", async () => {

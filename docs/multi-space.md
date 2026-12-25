@@ -552,10 +552,12 @@ and `default_space_quota` (`1` by default in multi-Space mode).
 - In `open` mode, new people can create an Account directly with a password or
   with a one-time Email OTP code (when a mail transport is configured). A
   single-Space Deployment adds the new Account to the default Space as a Member;
-  a multi-Space Deployment with `default_space_quota >= 1` creates a starter
-  Space immediately and hands the browser straight into it. Passwordless
-  Accounts can set a password later in the Console's **Account & security**
-  without entering a current password.
+  a multi-Space Deployment with `default_space_quota >= 1` lands the new Account
+  on the Console's first-Space creation card with a prefilled name and a
+  suggested available subdomain, so the User can start in one click or customize
+  the name and address before creating the Space. Passwordless Accounts can set
+  a password later in the Console's **Account & security** without entering a
+  current password.
 
 A reset request says `sent` even when delivery fails, so it never reveals
 whether an email belongs to an Account; an Operator reads the

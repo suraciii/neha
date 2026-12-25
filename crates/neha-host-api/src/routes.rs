@@ -345,6 +345,11 @@ pub struct SpaceView {
 #[ts(export_to = "host.ts")]
 pub struct SpacesResponse {
     pub spaces: Vec<SpaceView>,
+    /// One verified, available subdomain prefix suggested for a multi-Space
+    /// Account that has no Spaces yet and holds Space quota.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub suggested_address: Option<String>,
 }
 
 /// The answer that creates one Space.

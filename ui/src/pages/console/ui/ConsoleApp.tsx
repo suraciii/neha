@@ -108,6 +108,7 @@ export default function ConsoleApp() {
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   const [spaces, setSpaces] = createSignal<Space[]>([]);
+  const [suggestedAddress, setSuggestedAddress] = createSignal<string | null>(null);
   const [spacesLoaded, setSpacesLoaded] = createSignal(false);
   // The Space this Console visit was opened from, remembered per Account in
   // this tab. It only ever names a Space the Space list confirms is active.
@@ -479,6 +480,7 @@ export default function ConsoleApp() {
     setNotice,
     setError,
     loadSpaces,
+    suggestedAddress,
     refs: spaceActionRefs,
   });
 
@@ -643,6 +645,7 @@ export default function ConsoleApp() {
     resetCreate();
     resetEmailVerification();
     setSpaces([]);
+    setSuggestedAddress(null);
     setReturnAddress("");
     resetInvitations();
     resetAdminActions();
@@ -850,9 +853,13 @@ export default function ConsoleApp() {
       // one.
       if (!current()) return;
       setSpaces(value.spaces);
+      setSuggestedAddress(value.suggested_address ?? null);
       setSpacesLoaded(true);
     } catch (reason) {
-      if (current()) setSpacesLoaded(false);
+      if (current()) {
+        setSuggestedAddress(null);
+        setSpacesLoaded(false);
+      }
       throw reason;
     }
   }
@@ -1183,6 +1190,19 @@ export default function ConsoleApp() {
     get singleOrigin() {
       return singleOrigin();
     },
+    get suggestedAddress() {
+      return suggestedAddress();
+    },
+    get firstSpaceFocus() {
+      return firstSpaceFocus();
+    },
+    get canJoinInvitations() {
+      const invites = capabilities()?.invitations;
+      return Boolean(invites && (invites.can_join_by_link || invites.received));
+    },
+    get pendingInvitationsCount() {
+      return capabilities()?.invitations.pending_count ?? 0;
+    },
     get spaceName() {
       return spaceName();
     },
@@ -1234,6 +1254,7 @@ export default function ConsoleApp() {
     requestLeaveSpace,
     open,
     openSettings,
+    openInvitations: () => openSection("invitations"),
   };
 
   // The Host entry has no signed-in route to own Escape, but its Space menu
@@ -1267,13 +1288,23 @@ export default function ConsoleApp() {
         !device() &&
         (!config()?.initialized || !account())));
 
+  const firstSpaceFocus = () =>
+    !singleOrigin() &&
+    section() === "spaces" &&
+    spacesLoaded() &&
+    spaces().length === 0 &&
+    capabilities()?.spaces.can_create === true &&
+    (account()?.space_quota ?? 0) > 0 &&
+    !isOperator();
+
   const chrome = () =>
     account() !== null &&
     section() !== null &&
     !joining() &&
     !spaceJoining() &&
     !resetting() &&
-    !device();
+    !device() &&
+    !firstSpaceFocus();
 
   return (
     <div class="host console">
@@ -1402,7 +1433,7 @@ export default function ConsoleApp() {
         <main
           class={`host__main console__main${chrome() ? " console__main--chrome" : ""}${
             section() === "admin" && !hasOwnEntryHeader() ? " host__main--admin" : ""
-          }${!account() ? " host__main--entry" : ""}${
+          }${!account() || firstSpaceFocus() ? " host__main--entry" : ""}${
             hasOwnEntryHeader() ? " host__main--own-header" : ""
           }${device() ? " host__main--device" : ""}`}
         >

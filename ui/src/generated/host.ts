@@ -1763,7 +1763,12 @@ deleted_at: number | null, };
 /**
  * The signed-in Account's Space listing.
  */
-export type SpacesResponse = { spaces: Array<SpaceView>, };
+export type SpacesResponse = { spaces: Array<SpaceView>,
+/**
+ * One verified, available subdomain prefix suggested for a multi-Space
+ * Account that has no Spaces yet and holds Space quota.
+ */
+suggested_address?: string, };
 
 /**
  * A handoff URL the Space page follows.

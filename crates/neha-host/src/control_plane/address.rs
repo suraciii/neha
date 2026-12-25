@@ -8,16 +8,11 @@ pub fn validate(address: &str) -> Result<String, String> {
     neha::cluster::validate_space_address(address)
 }
 
-/// Suggests an address for a Space name.
-///
-/// An ASCII name becomes a readable prefix when that prefix is free; any other
-/// name, and a taken one, gets a short readable random suffix the creator may
-/// replace.
-#[must_use]
-pub fn suggest(name: &str, taken: impl Fn(&str) -> bool) -> String {
-    let mut base = String::with_capacity(name.len());
+/// Normalizes an arbitrary label into a lowercase ASCII subdomain stem.
+fn ascii_slug(raw: &str) -> String {
+    let mut base = String::with_capacity(raw.len());
     let mut last_dash = true;
-    for character in name.chars() {
+    for character in raw.chars() {
         if character.is_ascii_alphanumeric() {
             base.push(character.to_ascii_lowercase());
             last_dash = false;
@@ -35,17 +30,72 @@ pub fn suggest(name: &str, taken: impl Fn(&str) -> bool) -> String {
             base.pop();
         }
     }
-    if validate(&base).is_ok() && !taken(&base) {
-        return base;
-    }
+    base
+}
 
-    let stem = if base.len() >= MIN {
-        base
-    } else {
-        "space".to_owned()
-    };
+/// Picks a free address starting from one normalized stem, or `None` when the
+/// stem is too short to form a readable prefix.
+fn suggest_from_stem(stem: &str, taken: &impl Fn(&str) -> bool) -> Option<String> {
+    if stem.len() < MIN {
+        return None;
+    }
+    if validate(stem).is_ok() && !taken(stem) {
+        return Some(stem.to_owned());
+    }
     for _ in 0..32 {
         let candidate = format!("{stem}-{}", suffix());
+        if validate(&candidate).is_ok() && !taken(&candidate) {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+/// Suggests an address for a Space name.
+///
+/// An ASCII name becomes a readable prefix when that prefix is free; any other
+/// name, and a taken one, gets a short readable random suffix the creator may
+/// replace.
+#[must_use]
+pub fn suggest(name: &str, taken: impl Fn(&str) -> bool) -> String {
+    let base = ascii_slug(name);
+    if let Some(candidate) = suggest_from_stem(&base, &taken) {
+        return candidate;
+    }
+    fallback_address(&taken)
+}
+
+/// Suggests an initial Space address for a signed-in Account.
+///
+/// Prefers a readable ASCII stem from `display_name`; when the display name has
+/// no usable ASCII prefix (for example a CJK name), falls back to the local
+/// part of `email` (before `@` and any `+tag`) before using a neutral random
+/// `space-<suffix>` address.
+#[must_use]
+pub fn suggest_for_account(
+    display_name: &str,
+    email: Option<&str>,
+    taken: impl Fn(&str) -> bool,
+) -> String {
+    let name_stem = ascii_slug(display_name);
+    if let Some(candidate) = suggest_from_stem(&name_stem, &taken) {
+        return candidate;
+    }
+    if let Some(local_part) = email
+        .and_then(|value| value.trim().split('@').next())
+        .and_then(|local| local.split('+').next())
+    {
+        let email_stem = ascii_slug(local_part);
+        if let Some(candidate) = suggest_from_stem(&email_stem, &taken) {
+            return candidate;
+        }
+    }
+    fallback_address(&taken)
+}
+
+fn fallback_address(taken: &impl Fn(&str) -> bool) -> String {
+    for _ in 0..32 {
+        let candidate = format!("space-{}", suffix());
         if validate(&candidate).is_ok() && !taken(&candidate) {
             return candidate;
         }
@@ -64,7 +114,7 @@ fn suffix() -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{suggest, validate};
+    use super::{suggest, suggest_for_account, validate};
 
     #[test]
     fn addresses_follow_the_prefix_rule() {
@@ -87,5 +137,29 @@ mod tests {
         let taken = suggest("work", |candidate| candidate == "work");
         assert!(taken.starts_with("work-"), "{taken}");
         assert!(validate(&taken).is_ok());
+    }
+
+    #[test]
+    fn account_suggestions_prefer_display_name_then_email_local_part() {
+        assert_eq!(
+            suggest_for_account("Alice Chen", Some("alice@example.com"), |_| false),
+            "alice-chen"
+        );
+        // CJK display name falls back cleanly to the email local part (stripping +tag).
+        assert_eq!(
+            suggest_for_account("张明", Some("zhang.ming+neha@example.com"), |_| false),
+            "zhang-ming"
+        );
+        // Reserved or taken stems receive a short readable suffix rather than failing.
+        let taken = suggest_for_account("张明", Some("api@example.com"), |_| false);
+        assert!(taken.starts_with("api-"), "{taken}");
+        assert!(validate(&taken).is_ok());
+        let conflict = suggest_for_account("Alice", Some("alice@example.com"), |c| c == "alice");
+        assert!(conflict.starts_with("alice-"), "{conflict}");
+        assert!(validate(&conflict).is_ok());
+        // Without any usable ASCII stem, fall back to a neutral space-xxxx prefix.
+        let neutral = suggest_for_account("张明", Some("a@example.com"), |_| false);
+        assert!(neutral.starts_with("space-"), "{neutral}");
+        assert!(validate(&neutral).is_ok());
     }
 }
