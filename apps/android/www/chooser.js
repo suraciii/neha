@@ -460,6 +460,7 @@
         rowCopy.className = "row-copy";
         const name = doc.createElement("b");
         name.textContent = space.label;
+        if (space.label === labelFor(space.origin)) name.classList.add("mono");
         rowCopy.append(name);
         if (space.active) {
           const marker = doc.createElement("small");
@@ -551,6 +552,11 @@
         if (node) node.hidden = name !== panel;
       }
       sheetTitle.textContent = sheetTitleFor(panel);
+      sheetTitle.classList.toggle(
+        "mono",
+        panel === "manage" &&
+          Boolean(selectedSpace && selectedSpace.label === labelFor(selectedSpace.origin)),
+      );
     }
 
     function pushPanel(panel, opener) {
@@ -803,10 +809,14 @@
         message: updateMessage,
         isChinese,
       });
+      const isError =
+        Boolean(viewState.statusText) && (Boolean(updateMessage) || update?.status === "error");
       updateAction.textContent = viewState.label;
       updateAction.disabled = viewState.disabled;
       updateStatus.textContent = viewState.statusText;
       updateStatus.hidden = !viewState.statusText;
+      updateStatus.classList.toggle("error-banner", isError);
+      updateStatus.setAttribute("role", isError ? "alert" : "status");
       renderSettings();
     }
 
@@ -937,8 +947,10 @@
           void toggleSpacePush(space.origin, enabled);
         });
         const name = doc.createElement("span");
+        const labelText = space.label || labelFor(space.origin);
         name.className = "push-name";
-        name.textContent = space.label || labelFor(space.origin);
+        if (labelText === labelFor(space.origin)) name.classList.add("mono");
+        name.textContent = labelText;
         label.append(checkbox, name);
         const status = doc.createElement("span");
         status.className = "push-status";
@@ -1057,6 +1069,7 @@
         : copy.confirmRemoveText(selectedSpace.label);
       removeConfirm.textContent = copy.remove;
       pushPanel("remove", opener);
+      removeCancel.focus();
     }
 
     async function forgetSpace() {

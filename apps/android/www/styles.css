@@ -1,7 +1,15 @@
 @font-face {
   font-family: "Inter";
   src: url("fonts/Inter-latin.woff2") format("woff2");
-  font-weight: 100 900;
+  font-weight: 400 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Geist Mono";
+  src: url("fonts/GeistMono-latin.woff2") format("woff2");
+  font-weight: 400 600;
   font-style: normal;
   font-display: swap;
 }
@@ -11,7 +19,13 @@
   /* The shell's chooser and error pages use the browser client's neutral
      palette, so a Space and the shell around it read as one product. The role
      names and values mirror ui/src/shared/styles/tokens.css. */
+  --font-sans:
+    "Inter", "Noto Sans CJK SC", "Noto Sans SC", "PingFang SC", "Hiragino Sans GB",
+    "Microsoft YaHei", system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+  --font-mono: "Geist Mono", "SFMono-Regular", "Cascadia Code", Consolas, monospace;
+  --lh-cjk: 1.6;
   --ground: #ffffff;
+  --raised: #ffffff;
   --ink: #0a0a0a;
   --muted: #525252;
   --ink-4: #606060;
@@ -22,16 +36,20 @@
   --sunken: #ebebeb;
   --accent-soft: #e1e1e1;
   --focus: #0877e5;
+  --focus-ring: 0 0 0 2px var(--focus);
   --warning: #c24700;
   --warning-soft: #fff5ed;
   --warning-line: #fac89e;
-  --error: #b42318;
+  --danger: #b42318;
   --danger-soft: #fbe9e7;
   --danger-line: #f2c9c4;
+  --scrim: rgba(0, 0, 0, 0.25);
+  --elev-dialog: 0 0 0 1px rgb(10 10 10 / 8%), 0 24px 64px rgb(0 0 0 / 16%);
   --pad: 26px;
   --control: 52px;
   --r-sm: 8px;
   --r-md: 10px;
+  --r-sheet: 20px;
   --r-pill: 999px;
 }
 
@@ -41,6 +59,7 @@
   :root {
     color-scheme: dark;
     --ground: #0a0a0a;
+    --raised: #1a1a1a;
     --ink: #f5f5f5;
     --muted: #a3a3a3;
     --ink-4: #9a9a9a;
@@ -53,9 +72,11 @@
     --warning: #ff9f43;
     --warning-soft: #2a180a;
     --warning-line: #693710;
-    --error: #f97066;
+    --danger: #f97066;
     --danger-soft: #331a17;
     --danger-line: #5b2a24;
+    --scrim: rgba(0, 0, 0, 0.6);
+    --elev-dialog: 0 0 0 1px rgb(255 255 255 / 12%), 0 24px 64px rgb(0 0 0 / 60%);
   }
 }
 
@@ -80,12 +101,14 @@ body {
   min-height: 100%;
   background: var(--ground);
   color: var(--ink);
-  font-family:
-    "Inter", "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", system-ui,
-    -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+  font-family: var(--font-sans);
   font-size: 15px;
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
+}
+
+.mono {
+  font-family: var(--font-mono);
 }
 
 body {
@@ -217,7 +240,7 @@ body.booting .screen {
   height: 9px;
   border: 2px solid var(--ground);
   border-radius: 100%;
-  background: #e54036;
+  background: var(--warning);
 }
 
 .nav .i {
@@ -245,8 +268,9 @@ input[type="checkbox"]:focus-visible {
 
 .error {
   padding: 10px 14px;
+  border: 1px solid var(--danger-line);
   background: var(--danger-soft);
-  color: var(--error);
+  color: var(--danger);
 }
 
 .note {
@@ -257,8 +281,7 @@ input[type="checkbox"]:focus-visible {
   margin: 12px 0 0;
 }
 
-.app-note,
-.remove-error {
+.app-note {
   margin: 14px 0 0;
   color: var(--quiet);
   font-size: 14px;
@@ -267,9 +290,23 @@ input[type="checkbox"]:focus-visible {
   overflow-wrap: anywhere;
 }
 
+.error-banner,
 #push-note,
 .remove-error {
-  color: var(--error);
+  margin: 14px 0 0;
+  padding: 10px 14px;
+  border: 1px solid var(--danger-line);
+  border-radius: var(--r-md);
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-size: 14px;
+  line-height: 1.5;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.remove-error {
+  margin: 0 0 14px;
 }
 
 /* --- root: first connect -------------------------------------------------- */
@@ -345,16 +382,17 @@ input[type="checkbox"]:focus-visible {
   align-items: center;
   justify-content: center;
   width: 100%;
-  min-height: var(--control);
-  padding: 12px 15px;
+  min-height: 44px;
+  padding: 10px 15px;
   border: 1px solid var(--line-strong);
-  border-radius: var(--r-pill);
+  border-radius: var(--r-md);
   font-size: 16px;
-  font-weight: 600;
+  font-weight: 500;
   line-height: 1.45;
   text-align: center;
   transition:
     background 160ms,
+    border-color 160ms,
     opacity 160ms,
     transform 120ms;
 }
@@ -386,14 +424,26 @@ input[type="checkbox"]:focus-visible {
   border-color: transparent;
 }
 
+.action.plain:disabled {
+  opacity: 0.5;
+}
+
 .action.danger {
-  border-color: transparent;
-  background: var(--error);
-  color: var(--ground);
+  border: 1px solid var(--danger-line);
+  background: var(--raised);
+  color: var(--danger);
+}
+
+.action.danger:disabled {
+  opacity: 0.5;
 }
 
 .action:enabled:active {
   transform: scale(0.985);
+}
+
+.action.danger:enabled:active {
+  background: var(--danger-soft);
 }
 
 .action.primary:enabled:active {
@@ -490,7 +540,7 @@ input[type="checkbox"]:focus-visible {
   place-items: center;
   width: 40px;
   height: 40px;
-  border-radius: 12px;
+  border-radius: var(--r-sm);
   background: var(--sunken);
   color: var(--muted);
 }
@@ -556,14 +606,8 @@ input[type="checkbox"]:focus-visible {
   display: flex;
   flex-direction: column;
   justify-content: flex-end;
-  background: rgb(0 0 0 / 32%);
+  background: var(--scrim);
   animation: fade 160ms both;
-}
-
-@media (prefers-color-scheme: dark) {
-  .shade {
-    background: rgb(0 0 0 / 60%);
-  }
 }
 
 @keyframes fade {
@@ -585,8 +629,9 @@ input[type="checkbox"]:focus-visible {
   max-height: calc(100% - env(safe-area-inset-top, 0px) - 8px);
   margin: 0 auto;
   padding: 0 var(--pad) calc(env(safe-area-inset-bottom, 0px) + 16px);
-  border-radius: 22px 22px 0 0;
-  background: var(--ground);
+  border-radius: var(--r-sheet) var(--r-sheet) 0 0;
+  background: var(--raised);
+  box-shadow: var(--elev-dialog);
   overflow: auto;
   overscroll-behavior: contain;
   scrollbar-width: none;
@@ -642,14 +687,14 @@ input[type="checkbox"]:focus-visible {
   border-radius: var(--r-md);
 }
 
-.field:focus-within {
-  border-color: var(--focus);
-  box-shadow: 0 0 0 1px var(--focus);
+.field.invalid {
+  border-color: var(--danger);
+  box-shadow: 0 0 0 1px var(--danger);
 }
 
-.field.invalid {
-  border-color: var(--error);
-  box-shadow: 0 0 0 1px var(--error);
+.field:focus-within {
+  border-color: var(--focus);
+  box-shadow: var(--focus-ring);
 }
 
 .field .input {
@@ -661,6 +706,7 @@ input[type="checkbox"]:focus-visible {
   background: none;
   color: var(--ink);
   caret-color: var(--ink);
+  font-family: var(--font-mono);
   font-size: 16px;
   outline: none;
 }
@@ -691,8 +737,9 @@ input[type="checkbox"]:focus-visible {
 
 .hint.error {
   padding: 0;
+  border: 0;
   background: none;
-  color: var(--error);
+  color: var(--danger);
   text-align: start;
 }
 
@@ -857,7 +904,7 @@ input[type="checkbox"]:focus-visible {
   padding: 0 12px;
   border: 1px solid var(--line-strong);
   border-radius: var(--r-md);
-  background: var(--ground);
+  background: var(--raised);
   color: var(--ink);
   font-size: 14px;
 }
@@ -902,7 +949,7 @@ input[type="checkbox"]:focus-visible {
 /* --- manage / remove panels ---------------------------------------------- */
 
 .danger-text {
-  color: var(--error);
+  color: var(--danger);
 }
 
 .remove-text {
@@ -913,7 +960,8 @@ input[type="checkbox"]:focus-visible {
   overflow-wrap: anywhere;
 }
 
-.sheet .action + .action {
+.sheet .action + .action,
+.screen--message .action + .action {
   margin-top: 10px;
 }
 
@@ -956,26 +1004,8 @@ input[type="checkbox"]:focus-visible {
   font-size: 16px;
 }
 
-.screen--message .quiet {
-  min-height: 48px;
-  margin-top: 8px;
-  padding: 0 16px;
-  border-radius: var(--r-pill);
+.screen--message .action.plain {
   color: var(--muted);
-  font-size: 14px;
-}
-
-.screen--message .quiet:disabled {
-  opacity: 0.5;
-}
-
-html[lang="zh-CN"] body {
-  line-height: 1.6;
-}
-
-html[lang="zh-CN"] .wordmark,
-html[lang="zh-CN"] .screen--message .title {
-  letter-spacing: 0;
 }
 
 /* --- responsive ----------------------------------------------------------- */
@@ -987,6 +1017,11 @@ html[lang="zh-CN"] .screen--message .title {
   .assist:hover,
   .action.plain:hover {
     background: var(--sunken);
+  }
+
+  .action.danger:enabled:hover {
+    border-color: var(--danger);
+    background: var(--danger-soft);
   }
 
   .action.primary:enabled:hover {
@@ -1116,6 +1151,66 @@ html[lang="zh-CN"] .screen--message .title {
 
   .hint {
     margin-bottom: 16px;
+  }
+}
+
+html[lang="zh-CN"] body {
+  line-height: var(--lh-cjk);
+}
+
+html[lang="zh-CN"] .wordmark,
+html[lang="zh-CN"] .brandline,
+html[lang="zh-CN"] .saved-title,
+html[lang="zh-CN"] .sheet-head h2,
+html[lang="zh-CN"] .screen--message .title,
+html[lang="zh-CN"] .space-open .row-copy b {
+  letter-spacing: 0;
+}
+
+@media (forced-colors: active) {
+  .action,
+  .action.plain,
+  .field,
+  .select {
+    border: 1px solid ButtonText;
+  }
+
+  .toggle {
+    padding: 2px;
+    border: 1px solid ButtonText;
+  }
+
+  .toggle::before {
+    border: 2px solid ButtonText;
+  }
+
+  .toggle:checked {
+    border-color: Highlight;
+    background: Highlight;
+    forced-color-adjust: none;
+  }
+
+  .toggle:checked::before {
+    border-color: HighlightText;
+    background: HighlightText;
+  }
+
+  .sheet {
+    box-shadow: none;
+    outline: 1px solid CanvasText;
+  }
+
+  button:focus-visible,
+  select:focus-visible,
+  input[type="checkbox"]:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+
+  .field:focus-within {
+    box-shadow: none;
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
   }
 }
 

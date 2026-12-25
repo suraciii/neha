@@ -443,6 +443,7 @@ test("a saved list replaces the welcome actions with rows and an add button", as
   assert.equal(open.attributes["aria-current"], "true");
   assert.equal(open.attributes["aria-label"], "Open studio.example.com");
   assert.equal(open.children[1].children[0].textContent, "studio.example.com");
+  assert.equal(open.children[1].children[0].classList.contains("mono"), true);
   assert.equal(open.children[1].children[1].textContent, "Current");
   assert.equal(more.attributes["aria-label"], "Manage studio.example.com");
 
@@ -450,6 +451,7 @@ test("a saved list replaces the welcome actions with rows and an add button", as
   const direct = rows[1];
   assert.equal(direct.children[0].attributes["aria-label"], "Switch to Home");
   assert.equal(direct.children[0].children[1].children[0].textContent, "Home");
+  assert.equal(direct.children[0].children[1].children[0].classList.contains("mono"), false);
 
   assert.equal(chooser.el("add").hidden, false);
   assert.equal(chooser.el("add-label").textContent, "Add a Space");
@@ -469,6 +471,7 @@ test("the row menu removes a Space only after its own confirmation", async () =>
   chooser.el("manage-remove").fire("click");
   assert.equal(chooser.panel(), "remove");
   assert.equal(chooser.el("sheet-title").textContent, "Remove from this device?");
+  assert.equal(chooser.active(), chooser.el("remove-cancel"));
   // A direct Space has no session to end; the wording must not promise one.
   assert.match(chooser.el("remove-text").textContent, /keeps this device paired/);
   assert.doesNotMatch(chooser.el("remove-text").textContent, /signs this device out/);
@@ -489,6 +492,7 @@ test("a web Space confirms removal with sign-out wording and can be cancelled", 
 
   chooser.el("spaces").children[0].children[1].fire("click");
   chooser.el("manage-remove").fire("click");
+  assert.equal(chooser.active(), chooser.el("remove-cancel"));
   assert.match(chooser.el("remove-text").textContent, /signs this device out/);
   assert.match(chooser.el("remove-text").textContent, /studio\.example\.com/);
 
@@ -920,6 +924,7 @@ test("a notification refusal reports inside its own panel and rolls the switch b
   await settle();
 
   assert.equal(chooser.el("push-note").hidden, false);
+  assert.equal(chooser.el("push-note").attributes.role, "alert");
   assert.match(chooser.el("push-note").textContent, /Allow notifications/);
   // The panel stays on screen with the switch back where it was.
   assert.equal(chooser.panel(), "notifications");
@@ -989,6 +994,8 @@ test("only the reported status decides whether an update check succeeded", async
   await settle();
   assert.equal(upToDate.el("update-status").hidden, false);
   assert.equal(upToDate.el("update-status").textContent, "Neha is up to date.");
+  assert.equal(upToDate.el("update-status").attributes.role, "status");
+  assert.equal(upToDate.el("update-status").classList.contains("error-banner"), false);
 
   // checkUpdate resolves for a failed check too, so an idle-looking state must
   // not be reported as "up to date".
@@ -1002,6 +1009,8 @@ test("only the reported status decides whether an update check succeeded", async
   await settle();
   assert.equal(failed.el("update-status").hidden, false);
   assert.equal(failed.el("update-status").textContent, "Could not check for updates");
+  assert.equal(failed.el("update-status").attributes.role, "alert");
+  assert.equal(failed.el("update-status").classList.contains("error-banner"), true);
 });
 
 test("an available update names its version and offers to install it", async () => {
@@ -1101,6 +1110,8 @@ test("the Beta switch persists its choice and rolls back when the shell refuses"
   assert.equal(rollback.attributes["aria-checked"], "true");
   assert.equal(refused.el("update-status").hidden, false);
   assert.equal(refused.el("update-status").textContent, "Could not check for updates");
+  assert.equal(refused.el("update-status").attributes.role, "alert");
+  assert.equal(refused.el("update-status").classList.contains("error-banner"), true);
 });
 
 test("a switch failure keeps the row usable and shows the native words", async () => {
