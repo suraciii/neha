@@ -24,6 +24,7 @@ import type {
   ChatStatus,
   Commands,
   Computer,
+  InstalledPackage,
   McpServer,
   MemoryList,
   Model,
@@ -61,6 +62,7 @@ import IconButton from "@/shared/ui/IconButton";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import PageHeader from "@/shared/ui/PageHeader";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
+import StatePill from "@/shared/ui/StatePill";
 import SwitchControl from "@/shared/ui/Switch";
 import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
 import type { MemorySave } from "../model/botPage";
@@ -234,10 +236,13 @@ interface BotPanelProps {
   // The Space's Users, so the owner row names the owner. A Space can be read by
   // a User who does not read the People list, so an unknown owner stays unnamed.
   users: User[];
-  // The skills and MCP servers the Space lists, so Tools names the ones this
-  // Bot has enabled.
+  // The skills, MCP servers, and installed packages the Space lists, so Tools
+  // lets the owner toggle them directly for this Bot.
   skills: Skill[];
   mcps: McpServer[];
+  packages?: InstalledPackage[];
+  /** Whether this Space runs worker-backed Hosted Computers with a daemon. */
+  computeSupported?: boolean;
   // What the Bot's Chat is doing now, and the Run the page follows.
   status: ChatStatus;
   activity: RunActivity | null;
@@ -254,7 +259,8 @@ interface BotPanelProps {
   // refusal keeps its reason for the inline sharing error.
   onAccess: (access: BotAccess) => WriteOutcome | Promise<WriteOutcome>;
   onResponseMode: (mode: ResponseMode) => Promise<boolean>;
-  onManagePlugins: () => void;
+  onToggleTools?: (serverIds: string[], skillIds: string[], enabled: boolean) => Promise<boolean>;
+  onManagePlugins: (tab?: "discover" | "added") => void;
   onRequestDelete: () => void;
   // Opens the Bot's 1:1 Chat and asks it for a clean template to share. Owner
   // only, and absent for the Primary Bot.
@@ -1065,6 +1071,59 @@ export default function BotPanel(props: BotPanelProps) {
     props.computer === null ? "" : computerDisplayName(props.computer, props.computers);
   const hasComputerMcp = () =>
     props.computer !== null && (computerMcpServers().length > 0 || computerMcpError() !== null);
+  const supportsComputerMcp = () => {
+    const current = props.computer;
+    if (current === null || !isOwner() || current.owner !== props.account.id) return false;
+    return (
+      current.kind === "local" || (current.kind === "hosted" && props.computeSupported === true)
+    );
+  };
+  const showComputerMcp = () =>
+    props.computer !== null &&
+    (hasComputerMcp() || (supportsComputerMcp() && props.onOpenComputerSettings !== undefined));
+
+  const installedPackages = () => props.packages ?? [];
+  const standaloneMcps = () => props.mcps.filter((server) => server.plugin == null);
+  const standaloneSkills = () =>
+    props.skills.filter(
+      (skill) => skill.plugin == null && (skill.library === "space" || skill.bot === props.bot?.id),
+    );
+  const hasToggleableTools = () =>
+    installedPackages().length > 0 || standaloneMcps().length > 0 || standaloneSkills().length > 0;
+
+  function packageServerIdsOf(pkg: InstalledPackage): string[] {
+    return pkg.servers.map((entry) => entry.server);
+  }
+  function packageSkillIdsOf(pkg: InstalledPackage): string[] {
+    return pkg.skills.map((entry) => entry.skill);
+  }
+  function botUsesPackage(bot: Bot, pkg: InstalledPackage): boolean {
+    const servers = packageServerIdsOf(pkg);
+    const skills = packageSkillIdsOf(pkg);
+    if (servers.length === 0 && skills.length === 0) return false;
+    return (
+      servers.every((id) => bot.mcps.includes(id)) && skills.every((id) => bot.skills.includes(id))
+    );
+  }
+  function packageSummaryOf(pkg: InstalledPackage): string {
+    const serverNames = pkg.servers.map(
+      (entry) => props.mcps.find((known) => known.server === entry.server)?.name ?? entry.name,
+    );
+    const skillNamesInPkg = pkg.skills.map(
+      (entry) => props.skills.find((known) => known.id === entry.skill)?.name ?? entry.name,
+    );
+    return [...serverNames, ...skillNamesInPkg].join(", ");
+  }
+  function packageConnectionIssue(pkg: InstalledPackage): "auth_required" | "failed" | null {
+    const ids = new Set(packageServerIdsOf(pkg));
+    let sawFailed = false;
+    for (const server of props.mcps) {
+      if (!ids.has(server.server) || server.connected) continue;
+      if (server.reason === "auth_required") return "auth_required";
+      sawFailed = true;
+    }
+    return sawFailed ? "failed" : null;
+  }
 
   // Choosing a Model saves at once. The level stays one the new Model accepts:
   // the nearest one it offers to what the panel holds, or the Space's default
@@ -1359,7 +1418,7 @@ export default function BotPanel(props: BotPanelProps) {
       items.push({
         label: t("plugins.managePlugins"),
         icon: "grid",
-        onSelect: props.onManagePlugins,
+        onSelect: () => props.onManagePlugins("added"),
       });
     }
     if (channelRowVisible()) {
@@ -2388,29 +2447,147 @@ export default function BotPanel(props: BotPanelProps) {
                           nothing. */}
                       <Show when={isOwner()}>
                         <h3 class="bot-section__sub">{t("bot.info.tools")}</h3>
-                        <div class="detail-list">
-                          <Row label={t("bot.info.skills")}>
+                        <Show
+                          when={props.onToggleTools !== undefined && hasToggleableTools()}
+                          fallback={
                             <Show
-                              when={skillNames().length > 0}
-                              fallback={<span>{t("bot.info.skills.none")}</span>}
+                              when={props.onToggleTools === undefined}
+                              fallback={<p class="bot-section__note">{t("bot.tools.empty")}</p>}
                             >
-                              <span>{skillNames().join(", ")}</span>
+                              <div class="detail-list">
+                                <Row label={t("bot.info.skills")}>
+                                  <Show
+                                    when={skillNames().length > 0}
+                                    fallback={<span>{t("bot.info.skills.none")}</span>}
+                                  >
+                                    <span>{skillNames().join(", ")}</span>
+                                  </Show>
+                                </Row>
+                                <Row label={t("bot.info.mcps")}>
+                                  <Show
+                                    when={mcpNames().length > 0}
+                                    fallback={<span>{t("bot.info.mcps.none")}</span>}
+                                  >
+                                    <span>{mcpNames().join(", ")}</span>
+                                  </Show>
+                                </Row>
+                              </div>
                             </Show>
-                          </Row>
-                          <Row label={t("bot.info.mcps")}>
-                            <Show
-                              when={mcpNames().length > 0}
-                              fallback={<span>{t("bot.info.mcps.none")}</span>}
-                            >
-                              <span>{mcpNames().join(", ")}</span>
-                            </Show>
-                          </Row>
-                        </div>
-                        <Button variant="link" onClick={props.onManagePlugins}>
+                          }
+                        >
+                          <ul class="bot-tools__list" data-bot-tools-list="">
+                            <For each={installedPackages()}>
+                              {(pkg) => {
+                                const servers = () => packageServerIdsOf(pkg);
+                                const skills = () => packageSkillIdsOf(pkg);
+                                const enabled = () => botUsesPackage(bot(), pkg);
+                                const issue = () =>
+                                  pkg.enabled ? packageConnectionIssue(pkg) : null;
+                                const hasComponents = () =>
+                                  servers().length > 0 || skills().length > 0;
+                                return (
+                                  <li class="bot-tools__row" data-bot-tool-package={pkg.plugin}>
+                                    <div class="bot-tools__copy">
+                                      <span class="bot-tools__name">{pkg.name}</span>
+                                      <Show when={packageSummaryOf(pkg) !== ""}>
+                                        <span class="bot-tools__meta">{packageSummaryOf(pkg)}</span>
+                                      </Show>
+                                      <Show when={!pkg.enabled}>
+                                        <StatePill state="idle" label={t("package.disabled")} />
+                                      </Show>
+                                      <Show when={issue() !== null}>
+                                        <StatePill
+                                          state={
+                                            issue() === "auth_required" ? "attention" : "failed"
+                                          }
+                                          label={
+                                            issue() === "auth_required"
+                                              ? t("plugins.connection.authRequired")
+                                              : t("plugins.connection.failed")
+                                          }
+                                        />
+                                      </Show>
+                                    </div>
+                                    <Show when={hasComponents()}>
+                                      <SwitchControl
+                                        checked={enabled()}
+                                        disabled={props.busy || !pkg.enabled}
+                                        ariaLabel={pkg.name}
+                                        onChange={(next) =>
+                                          void props.onToggleTools?.(servers(), skills(), next)
+                                        }
+                                      />
+                                    </Show>
+                                  </li>
+                                );
+                              }}
+                            </For>
+                            <For each={standaloneMcps()}>
+                              {(server) => {
+                                const enabled = () => bot().mcps.includes(server.server);
+                                return (
+                                  <li class="bot-tools__row" data-bot-tool-server={server.server}>
+                                    <div class="bot-tools__copy">
+                                      <span class="bot-tools__name">{server.name}</span>
+                                      <Show when={!server.connected}>
+                                        <StatePill
+                                          state={
+                                            server.reason === "auth_required"
+                                              ? "attention"
+                                              : "failed"
+                                          }
+                                          label={
+                                            server.reason === "auth_required"
+                                              ? t("plugins.connection.authRequired")
+                                              : t("plugins.connection.failed")
+                                          }
+                                        />
+                                      </Show>
+                                    </div>
+                                    <SwitchControl
+                                      checked={enabled()}
+                                      disabled={props.busy}
+                                      ariaLabel={server.name}
+                                      onChange={(next) =>
+                                        void props.onToggleTools?.([server.server], [], next)
+                                      }
+                                    />
+                                  </li>
+                                );
+                              }}
+                            </For>
+                            <For each={standaloneSkills()}>
+                              {(skill) => {
+                                const enabled = () => bot().skills.includes(skill.id);
+                                return (
+                                  <li class="bot-tools__row" data-bot-tool-skill={skill.id}>
+                                    <div class="bot-tools__copy">
+                                      <span class="bot-tools__name">{skill.name}</span>
+                                    </div>
+                                    <SwitchControl
+                                      checked={enabled()}
+                                      disabled={props.busy}
+                                      ariaLabel={skill.name}
+                                      onChange={(next) =>
+                                        void props.onToggleTools?.([], [skill.id], next)
+                                      }
+                                    />
+                                  </li>
+                                );
+                              }}
+                            </For>
+                          </ul>
+                        </Show>
+                        <Button
+                          variant="link"
+                          onClick={() =>
+                            props.onManagePlugins(hasToggleableTools() ? "added" : "discover")
+                          }
+                        >
                           {t("plugins.managePlugins")}
                         </Button>
                       </Show>
-                      <Show when={hasComputerMcp() && props.computer}>
+                      <Show when={showComputerMcp() && props.computer}>
                         {(computer) => (
                           <section
                             class="bot-tools-computer"
@@ -2421,7 +2598,18 @@ export default function BotPanel(props: BotPanelProps) {
                             <h3 class="bot-section__sub">
                               {t("bot.tools.computer.title", { computer: computerMcpName() })}
                             </h3>
-                            <Show when={computerMcpServers().length > 0}>
+                            <Show
+                              when={computerMcpServers().length > 0}
+                              fallback={
+                                <Show when={computerMcpError() === null}>
+                                  <p class="bot-section__note">
+                                    {t("bot.tools.computer.empty", {
+                                      computer: computerMcpName(),
+                                    })}
+                                  </p>
+                                </Show>
+                              }
+                            >
                               <p class="bot-section__note">{t("bot.tools.computer.note")}</p>
                               <ul class="bot-tools-computer__list">
                                 <For each={computerMcpServers()}>

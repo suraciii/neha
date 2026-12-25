@@ -1940,6 +1940,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     previewStandingWork: standingWork.preview,
     loadMutes: notifications.loadMutes,
     moveBotTo: botPage.moveBotTo,
+    setBotTools: botPage.setBotTools,
     notificationBusy: notifications.busy,
     notificationMuted: notifications.muted,
     setNotificationMuted: notifications.setMuted,

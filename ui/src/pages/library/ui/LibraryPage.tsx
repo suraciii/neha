@@ -60,6 +60,8 @@ export interface LibraryPageProps {
   onOpenVaultSettings?: () => void;
   /** Start a package's setup in a Chat with the Primary Bot. */
   onStartBotPrompt?: (prompt: string) => void;
+  /** Optional Bot chosen before opening Plugins (for example from Bot settings). */
+  targetBotId?: Accessor<string | null>;
 }
 
 type InstallTarget =
@@ -113,10 +115,12 @@ export default function LibraryPage(props: LibraryPageProps) {
     servers: library.servers,
     packageView: library.packageDetail,
     libraryBusy: library.libraryBusy,
+    targetBotId: props.targetBotId,
     setBot: (...args) => actions.setPackageForBot(...args),
     setBots: (...args) => actions.setPackageForBots(...args),
   });
   const [manualOpen, setManualOpen] = createSignal(false);
+  const [focusServer, setFocusServer] = createSignal<string | null>(null);
   const [manualKind, setManualKind] = createSignal<ManualKind>("mcp");
   const [manualSource, setManualSource] = createSignal("");
   const [browseFilter, setBrowseFilter] = createSignal<BrowseFilter>(browseFilterStart);
@@ -326,6 +330,7 @@ export default function LibraryPage(props: LibraryPageProps) {
       if (!away) return;
       session.actions.finish();
       setManualOpen(false);
+      setFocusServer(null);
       setBotsOpen(false);
       setInstallConfirm(null);
       setRemoveConfirm(null);
@@ -414,7 +419,12 @@ export default function LibraryPage(props: LibraryPageProps) {
       return;
     }
     if (manualOpen()) {
+      if (library.personalUrlPreview() !== null) {
+        actions.closePersonalUrlPreview();
+        return;
+      }
       saveScroll();
+      actions.closePersonalUrlPreview();
       setManualOpen(false);
       restoreFocus();
       return;
@@ -442,8 +452,27 @@ export default function LibraryPage(props: LibraryPageProps) {
     restoreFocus();
   }
 
+  function handlePersonalServerAdded(added: { server: string; connected: boolean }) {
+    actions.closePersonalUrlPreview();
+    setFocusServer(added.server);
+    manualAdded();
+    if (!added.connected) return;
+    const owned = ownedBots(bots(), account().id);
+    const targetId = props.targetBotId?.() ?? null;
+    const autoBot =
+      targetId !== null
+        ? owned.find((bot) => bot.id === targetId)
+        : owned.length === 1
+          ? owned[0]
+          : undefined;
+    if (autoBot !== undefined) {
+      void actions.setBotIntegration(autoBot.id, added.server, true);
+    }
+  }
+
   function openManual() {
     if (manualOpen()) {
+      actions.closePersonalUrlPreview();
       setManualOpen(false);
       return;
     }
@@ -454,6 +483,7 @@ export default function LibraryPage(props: LibraryPageProps) {
     actions.closeBrowsePreview();
     actions.closeSourcePreview();
     actions.closeUrlPreview();
+    actions.closePersonalUrlPreview();
     session.actions.finish();
     setDetailOrigin(null);
     setBotsOpen(false);
@@ -1034,6 +1064,8 @@ export default function LibraryPage(props: LibraryPageProps) {
         heading={heading()}
         backLabel={backLabel()}
         onBack={back}
+        onAdd={!nested() ? openManual : undefined}
+        addLabel={t("plugins.manual.add")}
         menu={headerMenu()}
         nested={nested()}
         mobile={props.mobile}
@@ -1090,10 +1122,19 @@ export default function LibraryPage(props: LibraryPageProps) {
                 busy={library.libraryBusy()}
                 onAddIntegration={async (input) => {
                   const added = await actions.addIntegration(input);
-                  if (added) manualAdded();
-                  return added;
+                  if (added !== null) {
+                    handlePersonalServerAdded(added);
+                    return true;
+                  }
+                  return false;
                 }}
-                onSignIn={actions.startSignIn}
+                onSignIn={(input) =>
+                  actions.startSignIn(input, (completed) => {
+                    if (!disposed && section() === "plugins") {
+                      handlePersonalServerAdded(completed);
+                    }
+                  })
+                }
                 onAddSkill={async (input) => {
                   const added = await actions.addSkill(input);
                   if (added) manualAdded();
@@ -1101,6 +1142,15 @@ export default function LibraryPage(props: LibraryPageProps) {
                 }}
                 onPreviewSource={previewSource}
                 onPreviewUrl={previewManualUrl}
+                onPreviewPersonalUrl={(input) =>
+                  actions.openPersonalUrlPreview({
+                    url: input.url,
+                    ...(input.name === undefined ? {} : { name: input.name }),
+                    from_public_directory: false,
+                  })
+                }
+                personalPreview={library.personalUrlPreview()?.view ?? null}
+                onClearPersonalPreview={actions.closePersonalUrlPreview}
                 kind={manualKind()}
                 onKind={setManualKind}
                 source={manualSource()}
@@ -1199,6 +1249,8 @@ export default function LibraryPage(props: LibraryPageProps) {
                     onUpdateSkill={actions.updateSkill}
                     query={addedQuery()}
                     botFilter={addedBot()}
+                    focusServer={focusServer()}
+                    onFocusServerHandled={() => setFocusServer(null)}
                     onClearFilters={clearFilters}
                     onDiscover={() => selectTab("discover")}
                   />

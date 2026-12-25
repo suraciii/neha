@@ -682,6 +682,10 @@ fn every_command_variant_has_a_declared_result() {
                 result_type("mcp_add").expect("the map answers mcp_add");
                 "mcp_add"
             }
+            CommandCall::McpPreviewUrl(..) => {
+                result_type("mcp_preview_url").expect("the map answers mcp_preview_url");
+                "mcp_preview_url"
+            }
             CommandCall::McpList => {
                 result_type("mcp_list").expect("the map answers mcp_list");
                 "mcp_list"

@@ -1,19 +1,22 @@
 import { createEffect, createSignal, createUniqueId, For, Show } from "solid-js";
-import type { Bot } from "@/shared/api";
+import type { Bot, McpUrlPreviewView } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { botDisplayName } from "@/shared/lib/computers";
 import Button from "@/shared/ui/Button";
+import Disclosure from "@/shared/ui/Disclosure";
 import { Field, Input, Select, Textarea } from "@/shared/ui/Field";
 import IconButton from "@/shared/ui/IconButton";
 import PasswordInput from "@/shared/ui/PasswordInput";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
+import StatePill from "@/shared/ui/StatePill";
 
 export interface ManualAddProps {
   accountId: string;
   isAdmin: boolean;
   members: number;
-  // A one-person Local Deployment has nobody to share an MCP server with, so
-  // its manual add always uses the reader's own credentials.
+  // In a personal Local Deployment the single owner IS the Space Admin, so
+  // Manual add hides the Space/personal scope choice while keeping the full
+  // URL preview and synthesized Plugin flow.
   soloLocal?: boolean;
   /** Whether the Deployment allows a Space Admin to add a custom MCP URL. */
   allowCustomMcpUrls: boolean;
@@ -35,6 +38,10 @@ export interface ManualAddProps {
   }) => Promise<boolean>;
   onPreviewSource: (source: string) => Promise<boolean>;
   onPreviewUrl: (input: { url: string; name?: string }) => Promise<boolean>;
+  /** Probes a remote MCP URL for a personal (user-scope) connection. */
+  onPreviewPersonalUrl?: (input: { url: string; name?: string }) => Promise<boolean>;
+  personalPreview?: McpUrlPreviewView | null;
+  onClearPersonalPreview?: () => void;
   kind: ManualKind;
   onKind: (kind: ManualKind) => void;
   source: string;
@@ -63,25 +70,45 @@ function CustomMcp(props: {
   onAdd: ManualAddProps["onAddIntegration"];
   onSignIn: ManualAddProps["onSignIn"];
   onPreviewUrl: ManualAddProps["onPreviewUrl"];
+  onPreviewPersonalUrl?: ManualAddProps["onPreviewPersonalUrl"];
+  personalPreview?: McpUrlPreviewView | null;
+  onClearPersonalPreview?: () => void;
 }) {
   const [name, setName] = createSignal("");
   const [url, setUrl] = createSignal("");
   const [scope, setScope] = createSignal<"space" | "user" | null>(null);
   const [token, setToken] = createSignal("");
-  // An Admin adds a Space package by default, in a one-member Hosted Space too;
-  // a Member's own server stays personal, and a one-person Local Deployment has
-  // no Space choice at all. The server enforces the same scope rules, so this
-  // only states the choice the Space would make.
+  const [authExtraOpen, setAuthExtraOpen] = createSignal(false);
+  // An Admin adds a Space package by default, including in a personal Local
+  // Deployment where the single owner IS the Admin (so the scope toggle stays
+  // hidden without downgrading to the raw form). A non-Admin Member stays
+  // personal.
   const chosenScope = (): "space" | "user" =>
-    props.soloLocal || !props.isAdmin ? "user" : (scope() ?? "space");
+    !props.isAdmin ? "user" : props.soloLocal ? "space" : (scope() ?? "space");
   const spacePackage = () => props.isAdmin && chosenScope() === "space";
+  const personalPreview = () => (spacePackage() ? null : (props.personalPreview ?? null));
+  const usePersonalPreview = () => !spacePackage() && props.onPreviewPersonalUrl !== undefined;
   const ready = () => name().trim() !== "" && url().trim() !== "";
   const urlReady = () => url().trim() !== "";
 
   createEffect(
     () => chosenScope(),
-    () => {
+    (_, previous) => {
+      if (previous === undefined) return;
       setToken("");
+      setAuthExtraOpen(false);
+      props.onClearPersonalPreview?.();
+    },
+  );
+
+  createEffect(
+    () => personalPreview(),
+    (preview) => {
+      if (preview === null) return;
+      setName(preview.name);
+      setUrl(preview.url);
+      setToken("");
+      setAuthExtraOpen(false);
     },
   );
 
@@ -89,6 +116,10 @@ function CustomMcp(props: {
     event.preventDefault();
     if (props.busy || !ready()) return;
     const credential = token();
+    if (personalPreview()?.auth_required && credential.trim() === "") {
+      signIn();
+      return;
+    }
     setToken("");
     void props
       .onAdd({
@@ -117,6 +148,21 @@ function CustomMcp(props: {
       .catch(() => undefined);
   }
 
+  function previewPersonalUrl(event: SubmitEvent) {
+    event.preventDefault();
+    if (props.busy || !urlReady() || !props.onPreviewPersonalUrl) return;
+    const trimmed = name().trim();
+    void props
+      .onPreviewPersonalUrl({ url: url().trim(), ...(trimmed === "" ? {} : { name: trimmed }) })
+      .catch(() => undefined);
+  }
+
+  function resetPersonalPreview() {
+    setToken("");
+    setAuthExtraOpen(false);
+    props.onClearPersonalPreview?.();
+  }
+
   return (
     <Show
       when={props.allowCustomMcpUrls}
@@ -142,48 +188,244 @@ function CustomMcp(props: {
       <Show
         when={spacePackage()}
         fallback={
-          <form data-form="mcp-add" onSubmit={submit}>
-            <div class="field-row">
-              <Field label={t("integrations.name")}>
-                <Input
-                  name="server_name"
-                  maxlength={RAW_MCP_NAME_MAX_LENGTH}
-                  required
-                  value={name()}
-                  onInput={(event) => setName(event.currentTarget.value)}
-                />
-              </Field>
-              <Field label={t("integrations.address")}>
-                <Input
-                  class="mono"
-                  name="server_url"
-                  inputmode="url"
-                  placeholder="https://mcp.example.com"
-                  required
-                  value={url()}
-                  onInput={(event) => setUrl(event.currentTarget.value)}
-                />
-              </Field>
-            </div>
-            <Field label={t("integrations.token")}>
-              <PasswordInput
-                name="server_token"
-                autocomplete="off"
-                value={token()}
-                onInput={(event) => setToken(event.currentTarget.value)}
-                showLabel={t("common.showSecret")}
-                hideLabel={t("common.hideSecret")}
-              />
-            </Field>
-            <div class="plugin-manual__actions">
-              <Button variant="quiet" disabled={props.busy || !ready()} onClick={signIn}>
-                {t("integrations.signInWithServer")}
-              </Button>
-              <Button variant="primary" type="submit" disabled={props.busy || !ready()}>
-                {t("integrations.add")}
-              </Button>
-            </div>
-          </form>
+          <Show
+            when={usePersonalPreview()}
+            fallback={
+              <form data-form="mcp-add" onSubmit={submit}>
+                <div class="field-row">
+                  <Field label={t("integrations.name")}>
+                    <Input
+                      name="server_name"
+                      maxlength={RAW_MCP_NAME_MAX_LENGTH}
+                      required
+                      value={name()}
+                      onInput={(event) => setName(event.currentTarget.value)}
+                    />
+                  </Field>
+                  <Field label={t("integrations.address")}>
+                    <Input
+                      class="mono"
+                      name="server_url"
+                      inputmode="url"
+                      placeholder="https://mcp.example.com"
+                      required
+                      value={url()}
+                      onInput={(event) => setUrl(event.currentTarget.value)}
+                    />
+                  </Field>
+                </div>
+                <Field label={t("integrations.token")}>
+                  <PasswordInput
+                    name="server_token"
+                    autocomplete="off"
+                    value={token()}
+                    onInput={(event) => setToken(event.currentTarget.value)}
+                    showLabel={t("common.showSecret")}
+                    hideLabel={t("common.hideSecret")}
+                  />
+                </Field>
+                <div class="plugin-manual__actions">
+                  <Button variant="quiet" disabled={props.busy || !ready()} onClick={signIn}>
+                    {t("integrations.signInWithServer")}
+                  </Button>
+                  <Button variant="primary" type="submit" disabled={props.busy || !ready()}>
+                    {t("integrations.add")}
+                  </Button>
+                </div>
+              </form>
+            }
+          >
+            <Show
+              when={personalPreview()}
+              fallback={
+                <form data-form="mcp-personal-preview" onSubmit={previewPersonalUrl}>
+                  <div class="field-row">
+                    <Field
+                      label={t("integrations.address")}
+                      hint={t("plugins.manual.personal.hint")}
+                    >
+                      <Input
+                        class="mono"
+                        name="server_url"
+                        inputmode="url"
+                        placeholder="https://mcp.example.com/mcp"
+                        required
+                        value={url()}
+                        onInput={(event) => setUrl(event.currentTarget.value)}
+                      />
+                    </Field>
+                    <Field label={t("plugins.manual.url.nameOptional")}>
+                      <Input
+                        name="server_name"
+                        maxlength={RAW_MCP_NAME_MAX_LENGTH}
+                        value={name()}
+                        onInput={(event) => setName(event.currentTarget.value)}
+                      />
+                    </Field>
+                  </div>
+                  <div class="plugin-manual__actions">
+                    <Button variant="primary" type="submit" disabled={props.busy || !urlReady()}>
+                      {t("plugins.manual.url.preview")}
+                    </Button>
+                  </div>
+                </form>
+              }
+            >
+              {(preview) => (
+                <form
+                  class="plugin-manual__preview"
+                  data-form="mcp-add"
+                  data-personal-mcp-preview=""
+                  onSubmit={submit}
+                >
+                  <div class="plugin-manual__preview-head">
+                    <div class="plugin-manual__preview-title">
+                      <h2>{preview().title ?? preview().name}</h2>
+                      <StatePill
+                        state={preview().auth_required ? "attention" : "connected"}
+                        label={
+                          preview().auth_required
+                            ? t("plugins.connection.authRequired")
+                            : t("plugins.manual.personal.public")
+                        }
+                      />
+                    </div>
+                    <p class="mono plugin-manual__preview-url">{preview().url}</p>
+                    <Show when={preview().description}>
+                      {(desc) => <p class="library__description">{desc()}</p>}
+                    </Show>
+                    <Show when={preview().resource_name}>
+                      {(res) => (
+                        <p class="panel__note">
+                          {t("plugins.manual.personal.resource", { name: res() })}
+                        </p>
+                      )}
+                    </Show>
+                    <Show when={preview().resource_documentation}>
+                      {(doc) => (
+                        <p class="panel__note">
+                          <a href={doc()} target="_blank" rel="noopener noreferrer">
+                            {doc()}
+                          </a>
+                        </p>
+                      )}
+                    </Show>
+                    <Show when={preview().tool_count > 0}>
+                      <div class="plugin-manual__preview-tools">
+                        <span class="field__label">
+                          {preview().tool_count === 1
+                            ? t("plugins.manual.personal.toolsCount.one")
+                            : t("plugins.manual.personal.toolsCount.many", {
+                                count: preview().tool_count,
+                              })}
+                        </span>
+                        <ul class="plugin-manual__tool-list">
+                          <For each={preview().tools.slice(0, 6)}>
+                            {(tool) => (
+                              <li>
+                                <span class="mono">{tool.name}</span>
+                                <Show when={tool.description !== ""}>
+                                  <span class="muted"> — {tool.description}</span>
+                                </Show>
+                              </li>
+                            )}
+                          </For>
+                        </ul>
+                      </div>
+                    </Show>
+                  </div>
+
+                  <Field label={t("integrations.name")}>
+                    <Input
+                      name="server_name"
+                      maxlength={RAW_MCP_NAME_MAX_LENGTH}
+                      required
+                      value={name()}
+                      onInput={(event) => setName(event.currentTarget.value)}
+                    />
+                  </Field>
+
+                  <Show
+                    when={preview().auth_required}
+                    fallback={
+                      <>
+                        <Disclosure
+                          title={t("plugins.manual.personal.optionalAuth")}
+                          open={authExtraOpen()}
+                          onToggle={setAuthExtraOpen}
+                        >
+                          <div class="plugin-manual__optional-auth">
+                            <Field label={t("integrations.token")}>
+                              <PasswordInput
+                                name="server_token"
+                                autocomplete="off"
+                                value={token()}
+                                onInput={(event) => setToken(event.currentTarget.value)}
+                                showLabel={t("common.showSecret")}
+                                hideLabel={t("common.hideSecret")}
+                              />
+                            </Field>
+                            <Button
+                              variant="quiet"
+                              size="sm"
+                              disabled={props.busy || !ready()}
+                              onClick={signIn}
+                            >
+                              {t("integrations.signInWithServer")}
+                            </Button>
+                          </div>
+                        </Disclosure>
+                        <div class="plugin-manual__actions">
+                          <Button
+                            variant="quiet"
+                            disabled={props.busy}
+                            onClick={resetPersonalPreview}
+                          >
+                            {t("plugins.manual.personal.changeUrl")}
+                          </Button>
+                          <Button variant="primary" type="submit" disabled={props.busy || !ready()}>
+                            {t("integrations.add")}
+                          </Button>
+                        </div>
+                      </>
+                    }
+                  >
+                    <Field label={t("integrations.token")}>
+                      <PasswordInput
+                        name="server_token"
+                        autocomplete="off"
+                        value={token()}
+                        onInput={(event) => setToken(event.currentTarget.value)}
+                        showLabel={t("common.showSecret")}
+                        hideLabel={t("common.hideSecret")}
+                      />
+                    </Field>
+                    <div class="plugin-manual__actions">
+                      <Button variant="quiet" disabled={props.busy} onClick={resetPersonalPreview}>
+                        {t("plugins.manual.personal.changeUrl")}
+                      </Button>
+                      <Show
+                        when={token().trim() !== ""}
+                        fallback={
+                          <Button
+                            variant="primary"
+                            disabled={props.busy || !ready()}
+                            onClick={signIn}
+                          >
+                            {t("integrations.signInWithServer")}
+                          </Button>
+                        }
+                      >
+                        <Button variant="primary" type="submit" disabled={props.busy || !ready()}>
+                          {t("integrations.connect")}
+                        </Button>
+                      </Show>
+                    </div>
+                  </Show>
+                </form>
+              )}
+            </Show>
+          </Show>
         }
       >
         <form data-form="mcp-url-preview" onSubmit={previewUrl}>
@@ -442,6 +684,9 @@ export default function ManualAdd(props: ManualAddProps) {
           onAdd={props.onAddIntegration}
           onSignIn={props.onSignIn}
           onPreviewUrl={props.onPreviewUrl}
+          onPreviewPersonalUrl={props.onPreviewPersonalUrl}
+          personalPreview={props.personalPreview}
+          onClearPersonalPreview={props.onClearPersonalPreview}
         />
       </Show>
       <Show when={kind() === "skill"}>

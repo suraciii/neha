@@ -263,6 +263,7 @@ const ARGUMENT_COMMAND_NAMES = [
   "bot_skill_enable",
   "bot_skill_disable",
   "mcp_add",
+  "mcp_preview_url",
   "mcp_remove",
   "mcp_tools",
   "mcp_app_call",

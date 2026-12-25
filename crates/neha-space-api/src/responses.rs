@@ -254,6 +254,7 @@ macro_rules! with_command_results {
             "skill_draft_show" => $crate::responses::SkillDraftView,
             "skill_save_undo" => $crate::responses::SkillSaveUndoResult,
             "mcp_add" => $crate::responses::McpAddResult,
+            "mcp_preview_url" => $crate::plugins::McpUrlPreviewView,
             "mcp_list" => ::std::vec::Vec<$crate::responses::McpServer>,
             "mcp_tools" => $crate::responses::McpToolsResult,
             "mcp_app_call" => $crate::responses::McpAppCallResult,

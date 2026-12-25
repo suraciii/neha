@@ -8,6 +8,7 @@ import type {
   McpAppResourceResult,
   McpServer,
   McpTool,
+  McpUrlPreviewView,
   PackageBrowseView,
   PackageSetup,
   PackageView,
@@ -90,6 +91,8 @@ export function pluginsState() {
     // The page `plugin_preview_url` answers with, by MCP URL. A URL a test did
     // not register has no preview.
     urlPreviews: {} as Record<string, UrlPreviewView>,
+    // The personal preview `mcp_preview_url` answers with, by MCP URL.
+    personalUrlPreviews: {} as Record<string, McpUrlPreviewView>,
     // The entries `public_directory_search` answers with, and the queries it saw.
     directoryResults: [] as DirectoryEntryView[],
     directoryQueries: [] as string[],
@@ -132,6 +135,8 @@ export function resetPlugins(space: FakeSpace): void {
   space.packageSetups = {};
   space.indexServerStates = {};
   space.sourcePreviews = {};
+  space.urlPreviews = {};
+  space.personalUrlPreviews = {};
   space.lostIndexInstalls = new Map();
   space.indexInstallSource = null;
   space.packageOrigins = { g1: "https://index.example.com" };

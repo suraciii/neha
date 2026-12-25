@@ -10,6 +10,8 @@ export interface DetailSessionDeps {
   servers: Accessor<McpServer[]>;
   packageView: Accessor<PackageView | null>;
   libraryBusy: Accessor<boolean>;
+  /** Optional Bot chosen before opening Plugins (for example from Bot settings). */
+  targetBotId?: Accessor<string | null>;
   setBot: (
     bot: string,
     serverIds: string[],
@@ -79,16 +81,21 @@ export function createDetailSession(deps: DetailSessionDeps) {
       const plugin = pendingAuto();
       const page = deps.packageView();
       const ownedNow = owned();
+      const targetId = deps.targetBotId?.() ?? null;
       const servers = deps.servers();
       const busy = deps.libraryBusy();
-      return { plugin, page, ownedNow, servers, busy };
+      return { plugin, page, ownedNow, targetId, servers, busy };
     },
-    ({ plugin, page, ownedNow, servers, busy }) => {
+    ({ plugin, page, ownedNow, targetId, servers, busy }) => {
       if (plugin === null || page === null || page.plugin !== plugin) return;
       if (busy || autoAttempted) return;
-      if (ownedNow.length !== 1) return;
-      const sole = ownedNow[0];
-      if (sole === undefined) return;
+      const target =
+        targetId !== null
+          ? ownedNow.find((bot) => bot.id === targetId)
+          : ownedNow.length === 1
+            ? ownedNow[0]
+            : undefined;
+      if (target === undefined) return;
       if (!packageHasEnableable(page) || !packageReady(servers, page)) return;
       autoAttempted = true;
       const token = generation;
@@ -96,7 +103,7 @@ export function createDetailSession(deps: DetailSessionDeps) {
       // re-enter this effect.
       queueMicrotask(() => {
         if (token !== generation) return;
-        void attemptAutoEnable(sole, page, token).catch(() => undefined);
+        void attemptAutoEnable(target, page, token).catch(() => undefined);
       });
     },
   );

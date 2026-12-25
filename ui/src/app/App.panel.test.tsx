@@ -502,7 +502,10 @@ describe("the Bot details panel", () => {
     space.bot.skills = [];
     record("neha.bot.skill.disabled", { bot: "b1", skill: "k1" });
     await waitFor(() =>
-      expect(element(view, "[data-bot-page]").textContent).toContain("No skill is enabled."),
+      expect(
+        element<HTMLInputElement>(view, '[data-bot-tool-package="g1"] input[type="checkbox"]')
+          .checked,
+      ).toBe(false),
     );
   });
 

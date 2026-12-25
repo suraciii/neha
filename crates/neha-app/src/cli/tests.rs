@@ -4583,6 +4583,7 @@ fn cli_exposes_every_user_facing_command_call() {
             BotSkillEnable { .. },
             BotSkillDisable { .. },
             McpAdd(_),
+            McpPreviewUrl(_),
             McpList,
             McpTools { .. },
             McpRemove { .. },

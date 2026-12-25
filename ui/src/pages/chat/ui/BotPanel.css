@@ -857,6 +857,44 @@
      quiet group: names, state, and tool count, with a way into that machine's
      settings. No row stands here when the machine configured none. */
 
+  .bot-tools__list {
+    display: grid;
+    gap: 2px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .bot-tools__row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-3);
+    min-height: 36px;
+    min-width: 0;
+  }
+
+  .bot-tools__copy {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-2);
+    min-width: 0;
+  }
+
+  .bot-tools__name {
+    color: var(--ink);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    overflow-wrap: anywhere;
+  }
+
+  .bot-tools__meta {
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    overflow-wrap: anywhere;
+  }
+
   .bot-tools-computer {
     display: grid;
     gap: var(--sp-2);
