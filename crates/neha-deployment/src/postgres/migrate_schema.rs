@@ -712,9 +712,14 @@ async fn reconcile_workspace_dir_reservations(
 #[cfg(test)]
 pub(crate) async fn expand(connection: &mut PgConnection) -> Result<(), PostgresError> {
     let role = configured_runtime_role()?;
-    expand_with_role(connection, role.as_deref()).await
+    let mut tx = connection.begin().await?;
+    expand_with_role(&mut tx, role.as_deref()).await?;
+    tx.commit().await?;
+    Ok(())
 }
 
+/// Runs transactional expand DDL and backfills inside the caller's active
+/// PostgreSQL transaction (matching `expand_space_in_tx_for`).
 async fn expand_with_role(
     connection: &mut PgConnection,
     runtime_role: Option<&str>,
