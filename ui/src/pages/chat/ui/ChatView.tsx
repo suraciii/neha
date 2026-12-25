@@ -1984,6 +1984,31 @@ export default function ChatView(props: ChatViewProps) {
     latestBotMessageId: latestBotMessageId(),
   }));
 
+  // Keep Thread-internal Runs and Runs owned by the open ThreadView out of the
+  // Group main stream's live strip. A new top-level Group root Message still
+  // shows its Run in the main stream while its Thread stays closed.
+  const streamActivities = createMemo(() => {
+    const all = props.activities ?? [];
+    if (!props.group || all.length === 0) return all;
+    const openThread = threadId();
+    const runThread = new Map<string, string>();
+    for (const summary of props.group.active_runs) {
+      if (summary.thread_id) runThread.set(summary.run, summary.thread_id);
+    }
+    const rootRuns = new Set<string>();
+    for (const message of props.messages) {
+      if (message.thread_id && message.thread_id !== message.id) continue;
+      if (message.run) rootRuns.add(message.run);
+      for (const run of message.runs ?? []) rootRuns.add(run);
+    }
+    return all.filter((activity) => {
+      const thread = runThread.get(activity.run);
+      if (!thread) return true;
+      if (openThread !== null && thread === openThread) return false;
+      return rootRuns.has(activity.run);
+    });
+  });
+
   const streamContent = () => (
     <>
       <Show when={!unavailable()}>
@@ -1991,6 +2016,7 @@ export default function ChatView(props: ChatViewProps) {
       </Show>
       <MessageTimeline
         {...props}
+        activities={props.group ? streamActivities() : props.activities}
         identity={identity}
         status={status}
         timeline={timeline}

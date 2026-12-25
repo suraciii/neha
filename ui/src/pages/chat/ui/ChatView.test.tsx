@@ -7391,7 +7391,6 @@ describe("ChatView coding conversations", () => {
       vi.useRealTimers();
     }
   });
-
   it("offers a Reload action on the error banner for sync or unloaded errors and reports offline failure", async () => {
     const reload = vi.fn<() => Promise<boolean>>().mockResolvedValueOnce(false);
     const stuck = view({
@@ -7437,5 +7436,83 @@ describe("ChatView coding conversations", () => {
     fireEvent.click(retryBtn);
     expect(retryWorkspace).toHaveBeenCalledTimes(1);
     expect(readFailed.queryByRole("button", { name: "Reload" })).toBeNull();
+  });
+
+  it("keeps Thread-internal Runs out of the Group main stream while preserving root Runs", () => {
+    const group: Group = {
+      id: "g1",
+      name: "Team",
+      owner: "u1",
+      created: AT,
+      members: [
+        { member: { kind: "user", id: "u1" }, role: "owner" },
+        { member: { kind: "bot", id: "b1" }, role: "post" },
+      ],
+      status: "working",
+      active_runs: [
+        { run: "r-root", bot: "b1", thread_id: "m1", status: "running" },
+        { run: "r-thread-followup", bot: "b1", thread_id: "m1", status: "running" },
+      ],
+    } as unknown as Group;
+    const rootMessage: Message = {
+      ...message("Start review", "user", AT, "m1"),
+      run: null,
+      runs: ["r-root"],
+    };
+    const screen = view({
+      group,
+      chat: null,
+      bot: undefined,
+      bots: [{ id: "b1", name: "Scout", owner: "u1" } as unknown as Bot],
+      conversationId: "g1",
+      messages: [rootMessage],
+      activities: [
+        {
+          run: "r-root",
+          bot: "b1",
+          step: 2,
+          actions: [
+            {
+              action: "a-root",
+              step: 1,
+              tool: "shell",
+              status: "succeeded",
+              summary: "Root check",
+              error: null,
+              image: null,
+            },
+          ],
+          plan: [],
+          files: [],
+          error: null,
+          usage: null,
+        },
+        {
+          run: "r-thread-followup",
+          bot: "b1",
+          step: 36,
+          actions: [
+            {
+              action: "a-thread",
+              step: 36,
+              tool: "shell",
+              status: "succeeded",
+              summary: "Thread work",
+              error: null,
+              image: null,
+            },
+          ],
+          plan: [],
+          files: [],
+          error: null,
+          usage: null,
+        },
+      ],
+    });
+
+    // Root-anchored Run shows with full details; Thread-only follow-up stays out
+    // of the Group main stream instead of duplicating in degraded observer mode.
+    expect(screen.getByRole("button", { name: /Root check/ })).toBeTruthy();
+    expect(screen.queryByText(/Step 36/)).toBeNull();
   });
 });

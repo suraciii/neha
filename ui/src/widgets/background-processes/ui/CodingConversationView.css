@@ -287,8 +287,10 @@
     overflow-wrap: anywhere;
   }
 
-  /* The single neutral ending line at the foot of the transcript. */
-  .coding-conv__ended {
+  /* The single neutral ending line at the foot of the transcript, and the
+     matching quiet note on an earlier interrupted or failed turn. */
+  .coding-conv__ended,
+  .coding-conv__turn-note {
     margin: 0;
     color: var(--ink-4);
     font-size: var(--text-sm);

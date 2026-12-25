@@ -4285,3 +4285,115 @@ async fn manual_stop_capture_scrubs_secrets_fails_closed_and_skips_write_on_stop
         "a failed stop must not persist a Stopped snapshot"
     );
 }
+
+/// Superseded failed retries that produced no agent replies (such as CLI flag
+/// errors retried seconds later in the same session) are omitted when
+/// stitching a later turn, while real earlier turns and directly inspected
+/// failed rows stay intact.
+#[tokio::test(flavor = "multi_thread")]
+async fn superseded_empty_failed_retries_are_omitted_from_stitched_history() {
+    let fixture = Fixture::open().await;
+    let context = fixture.space.context();
+    let author = fixture.account(fixture.owner, false);
+
+    // Earlier real completed turn (kept).
+    ended_turn(&fixture, "s-0", 1_000, Some(1_500)).await;
+
+    // Two superseded CLI-flag failed retries with zero replies (omitted).
+    for (session_id, start, end, prompt) in [
+        ("s-1", 2_000_i64, 2_200_i64, Some("retry prompt")),
+        ("s-2", 2_500_i64, 2_600_i64, None),
+    ] {
+        let mut failed = coding_value(
+            &fixture,
+            session_id,
+            BackgroundProcessStatus::Exited,
+            Some("session-7"),
+        );
+        failed.created_at = start;
+        failed.updated_at = end;
+        failed.exited_at = Some(end);
+        failed.exit_code = Some(2);
+        let snap = neha::coding_conversation::CodingConversationTurn {
+            agent_session_id: Some("session-7".to_owned()),
+            prompt: prompt.map(str::to_owned),
+            replies: Vec::new(),
+            status: neha::coding_conversation::CodingTurnStatus::Failed,
+            error: Some("The process exited with code 2".to_owned()),
+            ..neha::coding_conversation::CodingConversationTurn::default()
+        };
+        failed.conversation_snapshot = Some(serde_json::to_string(&snap).unwrap());
+        insert_row(&fixture, failed).await;
+    }
+
+    // Earlier failed turn that DID produce partial output (kept).
+    let mut partial = coding_value(
+        &fixture,
+        "s-3",
+        BackgroundProcessStatus::Exited,
+        Some("session-7"),
+    );
+    partial.created_at = 3_000;
+    partial.updated_at = 3_500;
+    partial.exited_at = Some(3_500);
+    partial.exit_code = Some(1);
+    let partial_snap = neha::coding_conversation::CodingConversationTurn {
+        agent_session_id: Some("session-7".to_owned()),
+        prompt: Some("partial pass".to_owned()),
+        replies: vec!["Started reviewing before failing.".to_owned()],
+        status: neha::coding_conversation::CodingTurnStatus::Failed,
+        error: Some("The process exited with code 1".to_owned()),
+        ..neha::coding_conversation::CodingConversationTurn::default()
+    };
+    partial.conversation_snapshot = Some(serde_json::to_string(&partial_snap).unwrap());
+    insert_row(&fixture, partial).await;
+
+    // Final succeeded turn.
+    ended_turn(&fixture, "s-4", 4_000, Some(4_500)).await;
+
+    let inspect = |session_id: &str| {
+        CommandCall::BackgroundProcessInspect(BackgroundProcessInspect {
+            computer: fixture.computer,
+            session_id: session_id.to_owned(),
+            view: BackgroundProcessView::Conversation,
+        })
+    };
+
+    let stitched: BackgroundProcessSnapshot = serde_json::from_value(
+        execute(&context, &author, &session(), Id::new(), inspect("s-4"))
+            .await
+            .unwrap()
+            .result,
+    )
+    .unwrap();
+    let stitched_conv = stitched.conversation.expect("stitched conversation");
+    let ids: Vec<&str> = stitched_conv
+        .turns
+        .iter()
+        .map(|turn| turn.process_session_id.as_str())
+        .collect();
+    assert_eq!(
+        ids,
+        vec!["s-0", "s-3", "s-4"],
+        "empty failed retries s-1 and s-2 are omitted while s-0 and partial-reply s-3 stay"
+    );
+
+    // Opening the failed retry directly as the target still shows it honestly.
+    let direct: BackgroundProcessSnapshot = serde_json::from_value(
+        execute(&context, &author, &session(), Id::new(), inspect("s-1"))
+            .await
+            .unwrap()
+            .result,
+    )
+    .unwrap();
+    let direct_conv = direct.conversation.expect("direct conversation");
+    let direct_ids: Vec<&str> = direct_conv
+        .turns
+        .iter()
+        .map(|turn| turn.process_session_id.as_str())
+        .collect();
+    assert!(
+        direct_ids.contains(&"s-1"),
+        "opening a failed row directly keeps it visible: {direct_ids:?}"
+    );
+}

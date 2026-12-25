@@ -1190,7 +1190,7 @@ fn extract_positional_prompt(kind: CodingAgentKind, full_command: &str) -> Optio
         return None;
     }
     let args = &tokens[index + 1..];
-    match kind {
+    let extracted = match kind {
         CodingAgentKind::Dsh => {
             scan_prompt_args(args, &DSH_PROMPT_VALUE_FLAGS, &DSH_PROMPT_BOOL_FLAGS)
         }
@@ -1205,13 +1205,128 @@ fn extract_positional_prompt(kind: CodingAgentKind, full_command: &str) -> Optio
             scan_prompt_args(args, &AGY_PROMPT_VALUE_FLAGS, &AGY_PROMPT_BOOL_FLAGS)
         }
         CodingAgentKind::Opencode => scan_opencode_prompt(args),
+    }?;
+    if is_unexpanded_shell_expression(&extracted.0) {
+        return None;
     }
+    Some(extracted)
+}
+
+/// Whether an extracted positional prompt is solely an unexpanded shell
+/// substitution or parameter expansion (such as `$(cat prompt.md)`,
+/// `` `cat prompt.md` ``, `$PROMPT`, or `${PROMPT}`), which would expose raw
+/// shell syntax instead of the real prompt text.
+fn is_unexpanded_shell_expression(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    // `$(...)` spanning the entire prompt with balanced parentheses.
+    if let Some(rest) = trimmed.strip_prefix("$(")
+        && rest.ends_with(')')
+    {
+        let mut depth: usize = 1;
+        let mut quote: Option<char> = None;
+        let mut chars = rest.chars().peekable();
+        let mut closed_at_end = false;
+        while let Some(ch) = chars.next() {
+            if let Some(open) = quote {
+                if open == '"' && ch == '\\' {
+                    chars.next();
+                    continue;
+                }
+                if ch == open {
+                    quote = None;
+                }
+                continue;
+            }
+            match ch {
+                '\'' | '"' => quote = Some(ch),
+                '\\' => {
+                    chars.next();
+                }
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        closed_at_end = chars.peek().is_none();
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if closed_at_end {
+            return true;
+        }
+    }
+    // Backtick command substitution `` `...` `` spanning the entire prompt.
+    if let Some(inner) = trimmed.strip_prefix('`').and_then(|s| s.strip_suffix('`'))
+        && !inner.is_empty()
+    {
+        let mut escaped = false;
+        let mut has_unescaped_backtick = false;
+        for ch in inner.chars() {
+            if escaped {
+                escaped = false;
+                continue;
+            }
+            if ch == '\\' {
+                escaped = true;
+            } else if ch == '`' {
+                has_unescaped_backtick = true;
+                break;
+            }
+        }
+        if !has_unescaped_backtick && !escaped {
+            return true;
+        }
+    }
+    // `${...}` parameter expansion spanning the entire prompt.
+    if let Some(rest) = trimmed.strip_prefix("${")
+        && rest.ends_with('}')
+    {
+        let mut depth: usize = 1;
+        let mut chars = rest.chars().peekable();
+        let mut closed_at_end = false;
+        while let Some(ch) = chars.next() {
+            match ch {
+                '\\' => {
+                    chars.next();
+                }
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        closed_at_end = chars.peek().is_none();
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if closed_at_end {
+            return true;
+        }
+    }
+    // `$VAR` parameter expansion spanning the entire prompt.
+    if let Some(name) = trimmed.strip_prefix('$') {
+        let mut chars = name.chars();
+        if let Some(first) = chars.next()
+            && (first.is_ascii_alphabetic() || first == '_')
+            && chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+        {
+            return true;
+        }
+    }
+    false
 }
 
 fn find_heredoc_marker(header: &str) -> Option<usize> {
     let bytes = header.as_bytes();
     let mut index = 0;
     let mut quote: Option<char> = None;
+    let mut subshell_quotes: Vec<Option<char>> = Vec::new();
     while index < header.len() {
         let character = header[index..].chars().next()?;
         if let Some(open) = quote {
@@ -1220,6 +1335,15 @@ fn find_heredoc_marker(header: &str) -> Option<usize> {
                 if let Some(next) = header[index..].chars().next() {
                     index += next.len_utf8();
                 }
+                continue;
+            }
+            // POSIX shells expand `$(...)` inside double quotes, so a heredoc
+            // such as `-p "$(cat <<'EOF'\n...\nEOF\n)"` is unquoted inside
+            // that command substitution.
+            if open == '"' && character == '$' && bytes.get(index + 1) == Some(&b'(') {
+                subshell_quotes.push(Some('"'));
+                quote = None;
+                index += 2;
                 continue;
             }
             if character == open {
@@ -1238,6 +1362,18 @@ fn find_heredoc_marker(header: &str) -> Option<usize> {
                 if let Some(next) = header[index..].chars().next() {
                     index += next.len_utf8();
                 }
+            }
+            '(' => {
+                if !subshell_quotes.is_empty() {
+                    subshell_quotes.push(None);
+                }
+                index += 1;
+            }
+            ')' => {
+                if let Some(outer) = subshell_quotes.pop() {
+                    quote = outer;
+                }
+                index += 1;
             }
             '<' => {
                 let doubled = bytes.get(index + 1) == Some(&b'<');
@@ -4234,6 +4370,65 @@ mod tests {
                 Some(case.sentence),
                 "{}",
                 case.stdout
+            );
+        }
+    }
+
+    #[test]
+    fn extracts_quoted_subshell_heredoc_and_skips_unexpanded_shell_prompts() {
+        // Inline heredoc inside double-quoted `$(cat <<'EOF' ...)` extracts the real prompt.
+        let quoted_heredoc = "agy --resume conv-1 -p \"$(cat <<'EOF'\nReview the push plan\nand list gaps.\nEOF\n)\" --output-format stream-json";
+        assert_eq!(
+            extract_prompt_from_command(CodingAgentKind::Agy, quoted_heredoc, None).as_deref(),
+            Some("Review the push plan\nand list gaps.")
+        );
+
+        // Plain double-quoted or single-quoted `<<EOF` stays literal text, not a heredoc.
+        let plain_quoted = "agy -p \"Explain <<EOF syntax\" --output-format stream-json";
+        assert_eq!(
+            extract_prompt_from_command(CodingAgentKind::Agy, plain_quoted, None).as_deref(),
+            Some("Explain <<EOF syntax")
+        );
+        let after_closed_subshell =
+            "agy -p \"$(echo hi) literal <<EOF\" --output-format stream-json\nnot a body\nEOF";
+        assert_eq!(
+            extract_prompt_from_command(CodingAgentKind::Agy, after_closed_subshell, None)
+                .as_deref(),
+            Some("$(echo hi) literal <<EOF")
+        );
+        let single_quoted = "agy -p '$(cat <<EOF\nnot expanded\nEOF\n)'";
+        assert_eq!(
+            extract_prompt_from_command(CodingAgentKind::Agy, single_quoted, None),
+            None
+        );
+
+        // Unexpanded shell substitutions / variables are withheld instead of showing raw syntax.
+        for raw in [
+            "agy --conversation c1 -p \"$(cat /data/prompts/review.md)\" --output-format stream-json",
+            "agy -p \"$(< /tmp/prompt.md)\"",
+            "claude -p \"`cat /tmp/prompt.md`\" --output-format stream-json",
+            "agy -p \"$PROMPT\"",
+            "agy -p \"${PROMPT_TEXT}\"",
+        ] {
+            let kind = detect_coding_agent_command(raw).expect("recognized coding agent");
+            assert_eq!(
+                extract_prompt_from_command(kind, raw, None),
+                None,
+                "unexpanded shell expression should not become a prompt bubble: {raw}"
+            );
+        }
+
+        // Mixed human prose that merely mentions shell variables or subshells is kept.
+        for (raw, expected) in [
+            (
+                "agy -p \"Check $(foo) and $HOME handling in shell.rs\"",
+                "Check $(foo) and $HOME handling in shell.rs",
+            ),
+            ("agy -p \"$(foo) and $(bar)\"", "$(foo) and $(bar)"),
+        ] {
+            assert_eq!(
+                extract_prompt_from_command(CodingAgentKind::Agy, raw, None).as_deref(),
+                Some(expected)
             );
         }
     }

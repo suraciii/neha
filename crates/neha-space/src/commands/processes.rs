@@ -515,16 +515,39 @@ fn stitched_history(
         end += 1;
     }
     let mut truncated = fetch_full && start == 0;
+    let last_index = end - 1;
     let mut chain: Vec<BackgroundProcessRow> = entries[start..end]
         .iter()
-        .filter(|entry| !entry.is_target)
-        .map(|entry| entry.row.clone())
+        .enumerate()
+        .filter(|(offset, entry)| {
+            if entry.is_target {
+                return false;
+            }
+            // Drop superseded failed retries that never produced an agent reply
+            // (such as immediate CLI flag errors retried seconds later in the
+            // same session), while keeping the target and the newest tail turn.
+            let superseded = start + offset < last_index;
+            !(superseded && is_empty_failed_snapshot(entry.row))
+        })
+        .map(|(_, entry)| entry.row.clone())
         .collect();
     if chain.len() > MAX_HISTORY_TURNS {
         truncated = true;
         chain.drain(..chain.len() - MAX_HISTORY_TURNS);
     }
     (chain, truncated)
+}
+
+/// Whether a stored snapshot records a failed attempt that never produced any
+/// agent replies.
+fn is_empty_failed_snapshot(row: &BackgroundProcessRow) -> bool {
+    row.conversation_snapshot
+        .as_deref()
+        .and_then(decode_snapshot)
+        .is_some_and(|turn| {
+            turn.status == neha::coding_conversation::CodingTurnStatus::Failed
+                && turn.replies.is_empty()
+        })
 }
 
 /// Whether one recorded turn can precede the next in a sequential chain.

@@ -546,11 +546,23 @@ export function createChatSelectors({
     return step === "running" ? shown : null;
   };
   const shownActivities = (): RunActivity[] => {
-    if (chatState.activeGroup) {
+    const group = chatState.activeGroup;
+    if (group) {
       // A request takes the place of its Run's working row, not the other
-      // Bots' rows. Keep the stored activity for when the Run resumes.
-      const steps = chatState.runs[chatState.activeGroup.id]?.active;
-      return Object.values(groupActivities()).filter(({ run }) => steps?.[run] !== "waiting");
+      // Bots' rows, and a queued Run waits behind active work rather than
+      // presenting itself as already thinking. Keep stored activities intact
+      // so they appear as soon as the Run starts or resumes.
+      const steps = chatState.runs[group.id]?.active;
+      const summaryStatus = new Map(
+        group.active_runs.map((summary) => [summary.run, summary.status]),
+      );
+      return Object.values(groupActivities()).filter((entry) => {
+        const owner = runChatOf(entry.run);
+        if (owner !== undefined && owner !== group.id) return false;
+        if (entry.failed) return true;
+        const step = steps?.[entry.run] ?? summaryStatus.get(entry.run);
+        return step !== "waiting" && step !== "queued";
+      });
     }
     const shown = shownActivity();
     return shown ? [shown] : [];
