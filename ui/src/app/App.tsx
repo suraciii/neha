@@ -86,6 +86,7 @@ import {
   clearModelConfigRequest,
   emptySettingsState,
   mergeEntries,
+  requestComputerMcpDraft,
   SettingsPage,
   type SettingsState,
 } from "@/pages/settings";
@@ -2175,6 +2176,15 @@ export default function App() {
                                 onStartBotPrompt={(prompt) => void startBotPrompt(prompt)}
                                 onTryWithBot={(bot, prompt) => void startBotPrompt(prompt, bot)}
                                 targetBotId={pluginsTargetBot}
+                                computers={() => chatState.computers}
+                                computeSupported={() =>
+                                  computerComputeSupported(settingsState.computersCapability)
+                                }
+                                onOpenComputerMcp={(computerId, snippet) => {
+                                  requestComputerMcpDraft(computerId, snippet);
+                                  openComputerSettings(computerId);
+                                }}
+                                onOpenComputerPairing={openComputerPairing}
                               />
                             </Loading>
                           </Show>

@@ -432,6 +432,7 @@ export class FakeCommands {
       case "computer_revoke":
       case "computer_mcp_config_get":
       case "computer_mcp_config_set":
+      case "computer_mcp_test":
         return computersCommand(ctx, name, args);
       case "bot_sharing":
       case "chat_open":

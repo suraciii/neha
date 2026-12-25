@@ -75,6 +75,41 @@ pub struct ComputerMcpConfigResult {
     pub error: Option<String>,
 }
 
+/// One tool returned by `computer_mcp_test`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct ComputerMcpTestTool {
+    /// The tool's name on the server.
+    pub name: String,
+    /// What the tool does, when the server described it.
+    #[serde(default)]
+    pub description: String,
+}
+
+/// What one `computer_mcp_test` answered for a configured Computer-local MCP
+/// server.
+///
+/// A test starts the saved server on the owner's Computer (or reuses its live
+/// process) and asks for its tool list. Failure reasons are scrubbed of Vault
+/// values exposed to the Computer before reaching the caller.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct ComputerMcpTestResult {
+    /// The tested server's configured name.
+    pub server: String,
+    /// Whether the server completed its MCP handshake and answered `tools/list`.
+    pub connected: bool,
+    /// How many tools the server reported when connected.
+    pub tool_count: u32,
+    /// The tools reported by the server, capped for display.
+    #[serde(default)]
+    pub tools: Vec<ComputerMcpTestTool>,
+    /// Why the server could not start or list its tools; absent on success.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub error: Option<String>,
+}
+
 /// The Desktop a reset cleared.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "commands.ts")]

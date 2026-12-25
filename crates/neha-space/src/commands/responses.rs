@@ -11,7 +11,7 @@ mod tests {
         // update this pin with the next variant so a missing map entry fails.
         assert_eq!(
             super::commands().len(),
-            211,
+            212,
             "the result map and the CommandCall variants disagree"
         );
     }

@@ -126,6 +126,7 @@ export default function SettingsPage(props: SettingsPageProps) {
     setState,
     account,
     setAccount: props.setAccount,
+    computers: () => props.chat.computers,
     setComputers: props.setComputers,
     onComputerRevoked: (id) => {
       props.setComputers(
@@ -208,6 +209,7 @@ export default function SettingsPage(props: SettingsPageProps) {
     onSetWorkspace: settings.setComputerWorkspace,
     onGetMcpConfig: settings.getComputerMcpConfig,
     onSetMcpConfig: settings.setComputerMcpConfig,
+    onTestMcp: settings.testComputerMcp,
     onRequestPermission: settings.requestComputerPermission,
     onSetScreenGeometry: settings.setComputerScreenGeometry,
     // The stop and reset confirmations name the background processes that end

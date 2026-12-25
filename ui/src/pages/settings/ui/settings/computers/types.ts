@@ -6,6 +6,7 @@ import type {
   Computer,
   ComputerMcpConfigResult,
   ComputerMcpServerConfig,
+  ComputerMcpTestResult,
   ComputerPairToken,
   ComputerSshCreate,
   ComputerSshProbe,
@@ -146,6 +147,8 @@ export interface ComputersSectionProps extends SectionProps {
     computer: Computer,
     servers: ComputerMcpServerConfig[],
   ) => Promise<ComputerMcpConfigResult>;
+  /** Tests one configured Computer-local MCP server live over the daemon channel. */
+  onTestMcp?: (computer: Computer, server: string) => Promise<ComputerMcpTestResult>;
   /** Writes the resolution every Bot desktop on a Hosted Computer runs at. */
   onSetScreenGeometry: (computer: Computer, geometry: ScreenGeometry) => Promise<boolean>;
   /** Requests the native permission guide or settings pane on a Local Computer. */

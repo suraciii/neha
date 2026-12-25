@@ -1,7 +1,12 @@
-import { createEffect, createSignal, createUniqueId, For, Show } from "solid-js";
-import type { Bot, McpUrlPreviewView } from "@/shared/api";
+import { createEffect, createMemo, createSignal, createUniqueId, For, Show } from "solid-js";
+import {
+  type Bot,
+  type Computer,
+  computerOffersScreen,
+  type McpUrlPreviewView,
+} from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { botDisplayName } from "@/shared/lib/computers";
+import { botDisplayName, detectLocalMcpInput } from "@/shared/lib/computers";
 import Button from "@/shared/ui/Button";
 import Disclosure from "@/shared/ui/Disclosure";
 import { Field, Input, Select, Textarea } from "@/shared/ui/Field";
@@ -42,6 +47,14 @@ export interface ManualAddProps {
   onPreviewPersonalUrl?: (input: { url: string; name?: string }) => Promise<boolean>;
   personalPreview?: McpUrlPreviewView | null;
   onClearPersonalPreview?: () => void;
+  /** Owned Computers, used to route pasted local commands (`npx` / JSON) to Computer MCP. */
+  computers?: Computer[];
+  /** Whether Hosted Computers in this Space run in worker containers with a daemon. */
+  computeSupported?: boolean;
+  /** Opens a Personal Computer's MCP editor with an optional pasted snippet. */
+  onOpenComputerMcp?: (computerId: string, snippet?: string) => void;
+  /** Opens the Settings pairing flow when the user has no eligible Computer yet. */
+  onOpenComputerPairing?: () => void;
   kind: ManualKind;
   onKind: (kind: ManualKind) => void;
   source: string;
@@ -63,22 +76,30 @@ interface ScriptDraft {
 }
 
 function CustomMcp(props: {
+  accountId: string;
   isAdmin: boolean;
   soloLocal: boolean;
   busy: boolean;
   allowCustomMcpUrls: boolean;
+  computers: Computer[];
+  computeSupported: boolean;
   onAdd: ManualAddProps["onAddIntegration"];
   onSignIn: ManualAddProps["onSignIn"];
   onPreviewUrl: ManualAddProps["onPreviewUrl"];
   onPreviewPersonalUrl?: ManualAddProps["onPreviewPersonalUrl"];
   personalPreview?: McpUrlPreviewView | null;
   onClearPersonalPreview?: () => void;
+  onOpenComputerMcp?: (computerId: string, snippet?: string) => void;
+  onOpenComputerPairing?: () => void;
 }) {
   const [name, setName] = createSignal("");
   const [url, setUrl] = createSignal("");
   const [scope, setScope] = createSignal<"space" | "user" | null>(null);
   const [token, setToken] = createSignal("");
   const [authExtraOpen, setAuthExtraOpen] = createSignal(false);
+  const [localPickerOpen, setLocalPickerOpen] = createSignal(false);
+  const [selectedComputerId, setSelectedComputerId] = createSignal<string>("");
+  const localSelectId = createUniqueId();
   // An Admin adds a Space package by default, including in a personal Local
   // Deployment where the single owner IS the Admin (so the scope toggle stays
   // hidden without downgrading to the raw form). A non-Admin Member stays
@@ -90,6 +111,111 @@ function CustomMcp(props: {
   const usePersonalPreview = () => !spacePackage() && props.onPreviewPersonalUrl !== undefined;
   const ready = () => name().trim() !== "" && url().trim() !== "";
   const urlReady = () => url().trim() !== "";
+  const localMatch = createMemo(() => detectLocalMcpInput(url()));
+  const canRouteLocal = () =>
+    props.onOpenComputerMcp !== undefined || props.onOpenComputerPairing !== undefined;
+  const eligibleComputers = createMemo(() => {
+    const owned = props.computers.filter((computer) => {
+      if (computer.owner !== props.accountId) return false;
+      if ((computer.missing_capabilities ?? []).includes("computer_mcp")) return false;
+      if (computer.kind === "local") return true;
+      if (computer.kind === "hosted") {
+        return props.computeSupported || computerOffersScreen(computer);
+      }
+      return false;
+    });
+    return [...owned].sort((left, right) => {
+      const score = (computer: Computer) =>
+        (computer.online ? 0 : 2) + (computer.kind === "local" ? 0 : 1);
+      return score(left) - score(right);
+    });
+  });
+  const chosenComputer = createMemo(() => {
+    const list = eligibleComputers();
+    if (list.length === 0) return null;
+    const picked = selectedComputerId();
+    return list.find((computer) => computer.id === picked) ?? list[0] ?? null;
+  });
+
+  function computerOptionLabel(computer: Computer): string {
+    const kind =
+      computer.kind === "local"
+        ? t("chat.localComputer")
+        : t("plugins.manual.local.hostedContainer");
+    const status = computer.online ? t("chat.online") : t("chat.offline");
+    return `${computer.name} · ${kind} · ${status}`;
+  }
+
+  function continueToComputerMcp(snippet?: string) {
+    const target = chosenComputer();
+    if (target === null) {
+      props.onOpenComputerPairing?.();
+      return;
+    }
+    props.onOpenComputerMcp?.(target.id, snippet);
+  }
+
+  function renderLocalGuide(detected: boolean) {
+    return (
+      <div class="plugin-manual__local-guide" data-local-mcp-guide="">
+        <p class="plugin-manual__local-title">
+          {detected
+            ? t("plugins.manual.local.detectedTitle")
+            : t("plugins.manual.local.manualTitle")}
+        </p>
+        <p class="panel__note">
+          {eligibleComputers().length === 0
+            ? t("plugins.manual.local.noComputer")
+            : t("plugins.manual.local.explain")}
+        </p>
+        <Show when={eligibleComputers().length > 1}>
+          <Field forId={localSelectId} label={t("plugins.manual.local.selectComputer")}>
+            <Select
+              id={localSelectId}
+              name="local_mcp_computer"
+              value={chosenComputer()?.id ?? ""}
+              onChange={(event) => setSelectedComputerId(event.currentTarget.value)}
+            >
+              <For each={eligibleComputers()}>
+                {(computer) => <option value={computer.id}>{computerOptionLabel(computer)}</option>}
+              </For>
+            </Select>
+          </Field>
+        </Show>
+        <div class="plugin-manual__local-actions">
+          <Show
+            when={eligibleComputers().length > 0}
+            fallback={
+              <Show when={props.onOpenComputerPairing !== undefined}>
+                <Button variant="quiet" size="sm" onClick={() => props.onOpenComputerPairing?.()}>
+                  {t("plugins.manual.local.pairAction")}
+                </Button>
+              </Show>
+            }
+          >
+            <Show when={props.onOpenComputerMcp !== undefined}>
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={() => continueToComputerMcp(detected ? url() : undefined)}
+              >
+                {eligibleComputers().length === 1
+                  ? t("plugins.manual.local.continueOn", {
+                      name: eligibleComputers()[0]?.name ?? "",
+                    })
+                  : t("plugins.manual.local.continueSelected")}
+              </Button>
+            </Show>
+          </Show>
+          <Show when={!detected}>
+            <Button variant="quiet" size="sm" onClick={() => setLocalPickerOpen(false)}>
+              {t("common.cancel")}
+            </Button>
+          </Show>
+        </div>
+      </div>
+    );
+  }
 
   createEffect(
     () => chosenScope(),
@@ -167,9 +293,35 @@ function CustomMcp(props: {
     <Show
       when={props.allowCustomMcpUrls || personalPreview() !== null}
       fallback={
-        <p class="panel__note" data-mcp-url-disabled="">
-          {t("plugins.manual.url.disabled")}
-        </p>
+        <>
+          <p class="panel__note" data-mcp-url-disabled="">
+            {t("plugins.manual.url.disabled")}
+          </p>
+          <Show when={canRouteLocal()}>
+            <Show
+              when={localPickerOpen()}
+              fallback={
+                <div class="plugin-manual__local-link">
+                  <Button
+                    variant="link"
+                    size="sm"
+                    onClick={() => {
+                      if (eligibleComputers().length === 1 && props.onOpenComputerMcp) {
+                        continueToComputerMcp(undefined);
+                      } else {
+                        setLocalPickerOpen(true);
+                      }
+                    }}
+                  >
+                    {t("plugins.manual.local.entryLink")}
+                  </Button>
+                </div>
+              }
+            >
+              {renderLocalGuide(false)}
+            </Show>
+          </Show>
+        </>
       }
     >
       <Show when={props.isAdmin && !props.soloLocal}>
@@ -485,6 +637,37 @@ function CustomMcp(props: {
           </div>
         </form>
       </Show>
+      <Show when={canRouteLocal() && personalPreview() === null}>
+        <Show
+          when={localMatch() !== null}
+          fallback={
+            <Show
+              when={localPickerOpen()}
+              fallback={
+                <div class="plugin-manual__local-link">
+                  <Button
+                    variant="link"
+                    size="sm"
+                    onClick={() => {
+                      if (eligibleComputers().length === 1 && props.onOpenComputerMcp) {
+                        continueToComputerMcp(undefined);
+                      } else {
+                        setLocalPickerOpen(true);
+                      }
+                    }}
+                  >
+                    {t("plugins.manual.local.entryLink")}
+                  </Button>
+                </div>
+              }
+            >
+              {renderLocalGuide(false)}
+            </Show>
+          }
+        >
+          {renderLocalGuide(true)}
+        </Show>
+      </Show>
     </Show>
   );
 }
@@ -705,16 +888,21 @@ export default function ManualAdd(props: ManualAddProps) {
       />
       <Show when={kind() === "mcp"}>
         <CustomMcp
+          accountId={props.accountId}
           isAdmin={props.isAdmin}
           soloLocal={props.soloLocal === true}
           busy={props.busy}
           allowCustomMcpUrls={props.allowCustomMcpUrls}
+          computers={props.computers ?? []}
+          computeSupported={props.computeSupported === true}
           onAdd={props.onAddIntegration}
           onSignIn={props.onSignIn}
           onPreviewUrl={props.onPreviewUrl}
           onPreviewPersonalUrl={props.onPreviewPersonalUrl}
           personalPreview={props.personalPreview}
           onClearPersonalPreview={props.onClearPersonalPreview}
+          onOpenComputerMcp={props.onOpenComputerMcp}
+          onOpenComputerPairing={props.onOpenComputerPairing}
         />
       </Show>
       <Show when={kind() === "skill"}>

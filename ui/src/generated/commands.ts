@@ -1605,6 +1605,49 @@ servers: Array<ComputerMcpServerConfig>,
 error?: string, };
 
 /**
+ * What one `computer_mcp_test` answered for a configured Computer-local MCP
+ * server.
+ *
+ * A test starts the saved server on the owner's Computer (or reuses its live
+ * process) and asks for its tool list. Failure reasons are scrubbed of Vault
+ * values exposed to the Computer before reaching the caller.
+ */
+export type ComputerMcpTestResult = {
+/**
+ * The tested server's configured name.
+ */
+server: string,
+/**
+ * Whether the server completed its MCP handshake and answered `tools/list`.
+ */
+connected: boolean,
+/**
+ * How many tools the server reported when connected.
+ */
+tool_count: number,
+/**
+ * The tools reported by the server, capped for display.
+ */
+tools: Array<ComputerMcpTestTool>,
+/**
+ * Why the server could not start or list its tools; absent on success.
+ */
+error?: string, };
+
+/**
+ * One tool returned by `computer_mcp_test`.
+ */
+export type ComputerMcpTestTool = {
+/**
+ * The tool's name on the server.
+ */
+name: string,
+/**
+ * What the tool does, when the server described it.
+ */
+description: string, };
+
+/**
  * What a `computer_permission_request` opened on a Local Computer.
  */
 export type ComputerPermissionRequestResult = {
@@ -5087,6 +5130,7 @@ export type CommandResultMap = {
   computer_permission_request: ComputerPermissionRequestResult;
   computer_mcp_config_get: ComputerMcpConfigResult;
   computer_mcp_config_set: ComputerMcpConfigResult;
+  computer_mcp_test: ComputerMcpTestResult;
   computer_rename: ComputerView;
   computer_reset: ComputerResetResult;
   computer_revoke: ComputerView;

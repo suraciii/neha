@@ -857,6 +857,7 @@ export default function ComputerDetailView(props: {
         }
         onGetMcpConfig={sectionProps.onGetMcpConfig}
         onSetMcpConfig={sectionProps.onSetMcpConfig}
+        onTestMcp={sectionProps.onTestMcp}
       />
 
       {renderConfirmations(computer)}

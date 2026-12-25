@@ -2279,6 +2279,18 @@ const app = {
   "plugins.manual.personal.resource": "Sign-in service: {name}",
   "plugins.manual.personal.toolsCount.many": "{count} public tools available",
   "plugins.manual.personal.toolsCount.one": "1 public tool available",
+  "plugins.manual.local.continueOn": "Continue on {name}",
+  "plugins.manual.local.continueSelected": "Continue on selected computer",
+  "plugins.manual.local.detectedTitle": "This looks like a local command MCP server",
+  "plugins.manual.local.entryLink": "Need to run a local command MCP server?",
+  "plugins.manual.local.explain":
+    "Local command servers run on a Personal Computer instead of in the Space, and never receive Space Vault secrets.",
+  "plugins.manual.local.hostedContainer": "Hosted container",
+  "plugins.manual.local.manualTitle": "Add a local command MCP server",
+  "plugins.manual.local.noComputer":
+    "You do not have a Local Computer or a cloud Hosted Computer ready yet. Pair a Local Computer to run local command MCP servers.",
+  "plugins.manual.local.pairAction": "Pair a Local Computer",
+  "plugins.manual.local.selectComputer": "Computer",
   "plugins.manual.url.preview": "Preview & Add",
   "plugins.memberAdd": "Added by an Admin",
   "plugins.memberNote": "An Admin adds plugins to this Space; you can read what is installed.",
@@ -3009,6 +3021,36 @@ const app = {
   "settings.computers.mcp.form.name": "Server name",
   "settings.computers.mcp.hint":
     "MCP servers configured on this Computer by its owner. They run on this machine and never receive a Space Vault credential. Changes apply right away without restarting the Computer, and the list updates as its tools are listed or called.",
+  "settings.computers.mcp.hint.hosted":
+    "Runs inside this Hosted Computer's isolated cloud container for your Bots in solo chats and solo boards. They never receive a Space Vault credential. Changes apply right away.",
+  "settings.computers.mcp.hint.local":
+    "Runs natively on this machine with your user account (no extra sandbox) for your Bots in solo chats and solo boards. They never receive a Space Vault credential. Changes apply right away.",
+  "settings.computers.mcp.offline":
+    "This Computer is offline. Connect it before adding or editing its MCP servers.",
+  "settings.computers.mcp.paste.action": "Paste JSON",
+  "settings.computers.mcp.paste.conflict": "Overwrites existing",
+  "settings.computers.mcp.paste.envCount": "{count} env",
+  "settings.computers.mcp.paste.error.empty": "Paste a JSON block or command first.",
+  "settings.computers.mcp.paste.error.invalid":
+    "Could not parse this snippet. Paste an MCP configuration JSON block, a single server object, or a launch command.",
+  "settings.computers.mcp.paste.error.noneSelected": "Select at least one server to import.",
+  "settings.computers.mcp.paste.hint":
+    "Paste a standard MCP configuration JSON block, a single server object, or a launch command. You can review before saving.",
+  "settings.computers.mcp.paste.import": "Import selected ({count})",
+  "settings.computers.mcp.paste.importHeading": "Found {count} servers — choose which to import",
+  "settings.computers.mcp.paste.label": "Configuration JSON or command",
+  "settings.computers.mcp.paste.parse": "Parse & fill",
+  "settings.computers.mcp.paste.remoteOnly":
+    "This configuration points to a remote URL ({url}). Add remote HTTP MCP servers in Plugins instead.",
+  "settings.computers.mcp.paste.remoteSkipped.one":
+    "Skipped 1 remote URL entry; add remote HTTP MCP servers in Plugins instead.",
+  "settings.computers.mcp.paste.remoteSkipped.other":
+    "Skipped {count} remote URL entries; add remote HTTP MCP servers in Plugins instead.",
+  "settings.computers.mcp.paste.title": "Paste MCP configuration",
+  "settings.computers.mcp.test": "Test",
+  "settings.computers.mcp.test.failedGeneric": "The server could not start or list its tools.",
+  "settings.computers.mcp.test.ok.one": "Connected · 1 tool",
+  "settings.computers.mcp.test.ok.other": "Connected · {count} tools",
   "settings.computers.mcp.remove": "Remove",
   "settings.computers.mcp.remove.confirm": "Remove {name}?",
   "settings.computers.mcp.remove.hint": "Its tools stop being available to Bots on this Computer.",

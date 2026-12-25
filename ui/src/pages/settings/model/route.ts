@@ -166,6 +166,48 @@ export function clearComputerDetailRequest(): void {
   setComputerDetailRequestSignal(null);
   computerDetailRequestCount = 0;
   computerDetailConsumed = 0;
+  clearComputerMcpDraftRequest();
+}
+
+// A one-shot request from Plugins → Manual add to hand off a pasted local
+// command / `mcpServers` JSON snippet (or open the local MCP add form) on a
+// specific Personal Computer.
+export interface ComputerMcpDraftRequest {
+  request: number;
+  computer: string;
+  snippet?: string;
+}
+
+const [computerMcpDraftSignal, setComputerMcpDraftSignal] =
+  createSignal<ComputerMcpDraftRequest | null>(null);
+let computerMcpDraftCount = 0;
+let computerMcpDraftConsumed = 0;
+
+export function requestComputerMcpDraft(computer: string, snippet?: string): void {
+  computerMcpDraftCount += 1;
+  setComputerMcpDraftSignal({
+    request: computerMcpDraftCount,
+    computer,
+    ...(snippet !== undefined && snippet.trim() !== "" ? { snippet } : {}),
+  });
+}
+
+export function computerMcpDraftRequest(): ComputerMcpDraftRequest | null {
+  const current = computerMcpDraftSignal();
+  return current !== null && current.request > computerMcpDraftConsumed ? current : null;
+}
+
+export function consumeComputerMcpDraft(requested: number): boolean {
+  if (requested <= computerMcpDraftConsumed) return false;
+  computerMcpDraftConsumed = requested;
+  setComputerMcpDraftSignal(null);
+  return true;
+}
+
+export function clearComputerMcpDraftRequest(): void {
+  setComputerMcpDraftSignal(null);
+  computerMcpDraftCount = 0;
+  computerMcpDraftConsumed = 0;
 }
 
 // A one-shot request from a failure link or image warning to open a specific
