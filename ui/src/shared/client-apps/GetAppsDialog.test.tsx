@@ -299,10 +299,16 @@ describe("a desktop browser with no desktop installer", () => {
       downloads: { downloads: { source: "official", releases_url: releases }, disabled: false },
     });
 
-    const buttons = screen.getAllByRole("link", { name: "All downloads and versions" });
-    expect(buttons.length).toBeGreaterThan(0);
-    expect(buttons[0]?.getAttribute("href")).toBe(releases);
-    expect(buttons[0]?.getAttribute("target")).toBe("_blank");
+    // The primary action row itself, not the quiet footer link that exists on
+    // every dialog: with no installer the row would otherwise be empty.
+    const primary = document.querySelector(".get-apps__actions");
+    const link = primary?.querySelector("a");
+    expect(link).not.toBeNull();
+    expect(link?.getAttribute("href")).toBe(releases);
+    expect(link?.getAttribute("target")).toBe("_blank");
+    expect(link?.getAttribute("rel")).toBe("noopener noreferrer");
+    // The footer would repeat the same control on one screen.
+    expect(document.querySelector(".get-apps__releases")).toBeNull();
   });
 });
 

@@ -206,7 +206,9 @@ describe("the other devices under the primary block", () => {
         location,
       }).others,
     ).toEqual(["ios"]);
-    // An N-1 server: only the releases page, so the desktops stay and Android goes.
+    // An N-1 server: only the releases page. No device has a download of its
+    // own, so no empty "Windows" heading is listed; the releases page itself
+    // is the footer link.
     expect(
       resolveAppGuide({
         env: env(UA.iosSafari),
@@ -214,7 +216,7 @@ describe("the other devices under the primary block", () => {
         downloads: downloads(null),
         location,
       }).others,
-    ).toEqual(["macos", "windows"]);
+    ).toEqual([]);
   });
 
   it("names the Console root and the Deployment address a phone scans there", () => {

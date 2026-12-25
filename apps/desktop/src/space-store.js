@@ -666,25 +666,35 @@ module.exports = function createSpaceStore({ ctx, electron, lib }) {
   /**
    * Reads a deployment's public config from `/api/host/config`.
    *
-   * Returns the parsed object only on a 2xx JSON answer, or null when the
-   * deployment is unreachable or does not expose it.
+   * Returns the parsed object on a 2xx JSON answer, and null when the
+   * deployment answers with an error status or does not expose the endpoint
+   * at all (an older Space, which callers treat as "not a Hosted deployment").
+   * A transport failure, timeout, or unreadable body is thrown: the caller
+   * must be able to tell "the deployment said no" from "the deployment could
+   * not be asked", because saving a Space on a guess is not the same choice.
    */
   /** @param {unknown} origin */
   async function fetchHostConfig(origin) {
     const key = selection.originKey(origin);
     if (key === null) return null;
+    let info;
     try {
-      const info = await sendSpaceRequest(key, {
+      info = await sendSpaceRequest(key, {
         method: "GET",
         path: "/api/host/config",
         headers: { accept: "application/json" },
         timeout: 5_000,
       });
-      if (!(info.status >= 200 && info.status < 300)) return null;
-      return JSON.parse(info.body);
     } catch (error) {
       ctx.log("the deployment config could not be read:", errorMessage(error));
-      return null;
+      throw new Error("the deployment config could not be read");
+    }
+    if (!(info.status >= 200 && info.status < 300)) return null;
+    try {
+      return JSON.parse(info.body);
+    } catch {
+      ctx.log("the deployment config could not be read:", "the answer was not JSON");
+      throw new Error("the deployment config could not be read");
     }
   }
 

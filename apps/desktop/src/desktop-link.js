@@ -222,33 +222,13 @@ module.exports = function createDesktopLink({ ctx, electron, lib }) {
   }
 
   /**
-   * Whether `origin` is itself the root of a Subdomain deployment.
-   *
-   * That root serves the bridge-less Console, never a Space. Only a
-   * `subdomain` answer that names `origin` as its own root qualifies: a Space
-   * beneath the root answers with the root's origin instead.
-   * @param {string} origin
-   */
-  async function isDeploymentRoot(origin) {
-    if (typeof ctx.fetchHostConfig !== "function") return false;
-    let config;
-    try {
-      config = await ctx.fetchHostConfig(origin);
-    } catch {
-      return false;
-    }
-    if (config?.address_mode !== "subdomain") return false;
-    const claimed = /** @type {{ root_origin?: unknown } | null} */ (config)?.root_origin;
-    return typeof claimed === "string" && selection.normalizedRoot(claimed) === origin;
-  }
-
-  /**
    * Opens the address an open link names.
    *
-   * A saved Space opens at once. Any other address is confirmed first and
-   * classified only afterwards, the way the Android shell classifies one: a
-   * Subdomain deployment's root opens in the root view and is never saved as
-   * a Space, while every other address is added as a Space.
+   * A saved Space opens at once. Any other address is confirmed first; the
+   * classification that follows belongs to `addRemoteSpace`, the one place
+   * that knows a Subdomain deployment's root opens in the bridge-less root
+   * view and is never saved as a Space. Asking only after the person agreed
+   * is the point: a link cannot make the app contact a host unasked.
    * @param {string} origin
    */
   async function open(origin) {
@@ -260,11 +240,6 @@ module.exports = function createDesktopLink({ ctx, electron, lib }) {
         return;
       }
       if (!(await confirmLink("address", origin))) return;
-      if (await isDeploymentRoot(origin)) {
-        ctx.showMainWindow();
-        await ctx.openRoot(origin, `${origin}/`);
-        return;
-      }
       ctx.showMainWindow();
       await ctx.addRemoteSpace(origin);
     } catch (error) {

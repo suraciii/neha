@@ -16,14 +16,22 @@ const SPACE = "https://design.neha.example.com";
  * `hostConfig` answers the deployment config and the reachability probe
  * always succeeds, so a case opens no socket and asserts the exact calls.
  */
-function remoteStore(hostConfig = null) {
+function remoteStore(hostConfig = null, { sendSpaceRequest = null, realConfig = false } = {}) {
   const calls = [];
   const ctx = {
     model: selection.emptyModel(),
-    fetchHostConfig: async (origin) => {
-      calls.push(["config", origin]);
-      return typeof hostConfig === "function" ? hostConfig(origin) : hostConfig;
-    },
+    log: () => {},
+    // `realConfig` leaves ctx.fetchHostConfig to the store's own implementation
+    // (as production's Object.assign does), so a test can drive it through
+    // sendSpaceRequest instead of a double that cannot fail the way it does.
+    ...(realConfig
+      ? {}
+      : {
+          fetchHostConfig: async (origin) => {
+            calls.push(["config", origin]);
+            return typeof hostConfig === "function" ? hostConfig(origin) : hostConfig;
+          },
+        }),
     fetchSpaceBootstrap: async (origin) => {
       calls.push(["bootstrap", origin]);
       return null;
@@ -51,11 +59,15 @@ function remoteStore(hostConfig = null) {
       calls.push(["probe", origin]);
       return { status: 200 };
     },
-    sendSpaceRequest: async () => {
-      throw new Error("no request expected");
-    },
+    sendSpaceRequest:
+      sendSpaceRequest ??
+      (async () => {
+        throw new Error("no request expected");
+      }),
   };
-  return { store: createSpaceStore({ ctx, electron: {}, lib }), ctx, calls };
+  const store = createSpaceStore({ ctx, electron: {}, lib });
+  if (realConfig) ctx.fetchHostConfig = store.fetchHostConfig;
+  return { store, ctx, calls };
 }
 
 test("removeSpace refuses the Local Space and an unknown Space with codes", async (t) => {
@@ -129,12 +141,37 @@ test("a bare origin is a Space unless the deployment names it as its own root", 
 });
 
 test("a deployment that cannot be asked refuses its bare origin instead of saving a Space", async () => {
-  const { store, ctx, calls } = remoteStore(() => {
-    throw new Error("the deployment config could not be read");
+  // The real fetchHostConfig is what runs here: the request itself fails, as
+  // a timeout or a closed connection does in production. That must be told
+  // apart from an older deployment that simply answers 404, because saving a
+  // Space on a guess is not the same choice as leaving one unsaved.
+  const { store, ctx, calls } = remoteStore(null, {
+    realConfig: true,
+    sendSpaceRequest: async () => {
+      throw new Error("the connection closed");
+    },
   });
   await assert.rejects(store.addRemoteSpace(ROOT), /could not be read/);
-  assert.deepEqual(calls, [["config", ROOT]]);
+  assert.deepEqual(calls, [], "nothing after the failed config read: no probe, no write, no show");
   assert.deepEqual(ctx.model.remotes, []);
+});
+
+test("a deployment that answers the config with an error status stays an ordinary Space", async () => {
+  // An older Space has no /api/host/config at all; that is an answer, not a
+  // failure, and it must keep the pre-existing behavior of adding the Space.
+  const { store, ctx, calls } = remoteStore(null, {
+    realConfig: true,
+    sendSpaceRequest: async () => ({ status: 404, body: "{}" }),
+  });
+  await store.addRemoteSpace(ROOT);
+  assert.deepEqual(
+    calls.map(([step]) => step),
+    ["probe", "bootstrap", "write", "show"],
+  );
+  assert.deepEqual(
+    ctx.model.remotes.map((entry) => entry.url),
+    [`${ROOT}/`],
+  );
 });
 
 test("a Subdomain root's sign-in page on a Space beneath it still opens the root view", async () => {

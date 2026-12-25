@@ -885,8 +885,6 @@ function PhoneConnectView(props: {
                 {manualEntry()}
               </div>
             </Disclosure>
-            {/* The browser scan stays the main path; the installer and the
-                Home Screen step stay folded under it. */}
             {/* The browser scan stays the main path; the installer stays
                 folded under it. The Home Screen note is about the iPhone the
                 reader may also hold, so it does not depend on an Android

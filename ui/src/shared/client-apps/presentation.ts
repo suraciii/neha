@@ -201,8 +201,11 @@ export function resolveAppGuide(input: AppGuideInput): AppGuide {
 
   const androidOffered =
     native && (connectability.androidQrTarget !== null || androidDownloadLink(view) !== null);
-  const macosOffered = native && hasDesktopOffer(view, "macos");
-  const windowsOffered = native && hasDesktopOffer(view, "windows");
+  // The other-device blocks exist to carry a download of their own. A
+  // releases page alone is already the primary action for this reader, and
+  // an empty "Windows" heading would name a device with nothing to open.
+  const macosOffered = native && macDownloadLinks(view, null) !== null;
+  const windowsOffered = native && windowsDownloadLink(view) !== null;
   const desktopOthers: OtherDevice[] = [
     ...(androidOffered ? ["android" as const] : []),
     ...(macosOffered ? ["macos" as const] : []),
