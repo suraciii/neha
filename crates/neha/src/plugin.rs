@@ -321,6 +321,9 @@ pub struct McpUrlPreviewRequest {
     /// Optional server name override, validated against MCP server name rules.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// Optional fixed non-secret headers declared by a public directory entry.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub headers: BTreeMap<String, String>,
     /// Whether this address came from a public MCP directory search.
     #[serde(default)]
     pub from_public_directory: bool,

@@ -593,9 +593,10 @@
     min-width: 0;
   }
 
-  .computer-mcp__env-row .input,
-  .computer-mcp__env-row .pw {
+  .computer-mcp__env-row > .input,
+  .computer-mcp__env-row > .password-input {
     flex: 1 1 140px;
+    width: auto;
     min-width: 0;
   }
 

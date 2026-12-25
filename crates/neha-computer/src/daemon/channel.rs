@@ -2513,7 +2513,11 @@ fn spawn_reader(
                             let workspace = active_workspace_path(&reader_active_workspace);
                             crate::local::remove_empty_bot_dir(&workspace, &workspace_dir);
                         }
-                        Ok(HostFrame::McpList { id, server }) => {
+                        Ok(HostFrame::McpList {
+                            id,
+                            server,
+                            refresh,
+                        }) => {
                             // Computer MCP requests run beside the action
                             // queue: a cold server start must not hold up a
                             // Pong, a Cancel, or a screen frame, and the set
@@ -2563,7 +2567,10 @@ fn spawn_reader(
                                 record_mcp_task_spawned();
                                 mcp_tasks.spawn(async move {
                                     let _work = work;
-                                    let answer = match mcp.list_tools_request(id, &server).await {
+                                    let answer = match mcp
+                                        .list_tools_request_with_refresh(id, &server, refresh)
+                                        .await
+                                    {
                                         Ok(tools) => DeviceFrame::McpTools {
                                             id,
                                             server,
@@ -6440,6 +6447,7 @@ for line in sys.stdin:
             let request = HostFrame::McpList {
                 id,
                 server: "fake".to_owned(),
+                refresh: false,
             };
             client
                 .send(Message::Text(
@@ -6552,6 +6560,7 @@ for line in sys.stdin:
             let request = HostFrame::McpList {
                 id,
                 server: "fake".to_owned(),
+                refresh: false,
             };
             client
                 .send(Message::Text(
@@ -6668,6 +6677,7 @@ for line in sys.stdin:
             &HostFrame::McpList {
                 id: 11,
                 server: "fake".to_owned(),
+                refresh: false,
             },
         )
         .await;
@@ -6773,6 +6783,7 @@ for line in sys.stdin:
             &HostFrame::McpList {
                 id: 14,
                 server: "fake".to_owned(),
+                refresh: false,
             },
         )
         .await;

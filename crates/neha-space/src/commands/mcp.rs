@@ -352,13 +352,17 @@ pub(super) async fn mcp_preview_url(
         }
         None => None,
     };
+    if !neha::record::McpServerAdded::valid_url(&url) {
+        return Err(ApiError::invalid_argument(
+            "an MCP server URL uses https:// (or http:// on loopback) with no query or fragment",
+        ));
+    }
     if !deployment.plugins.allow_custom_mcp_urls {
-        let empty_headers = std::collections::BTreeMap::new();
         super::plugins::verify_directory_provenance(
             context,
             &deployment.plugins,
             &url,
-            &empty_headers,
+            &request.headers,
             request.directory_query.as_deref(),
             requested_name.as_deref(),
         )

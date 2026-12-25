@@ -430,7 +430,7 @@ export default function LibraryPage(props: LibraryPageProps) {
       return;
     }
     if (manualOpen()) {
-      if (library.personalUrlPreview() !== null) {
+      if (library.personalUrlPreview() !== null && manualKind() === "mcp") {
         if (previewOrigin() === "catalog" || !allowCustomMcpUrls()) {
           saveScroll();
           actions.closePersonalUrlPreview();
@@ -755,11 +755,20 @@ export default function LibraryPage(props: LibraryPageProps) {
     if (!isAdmin()) {
       const token = ++navigationGeneration;
       saveScroll();
-      const opened = await actions.openPersonalUrlPreview({
-        url: entry.mcp_url,
-        from_public_directory: true,
-        ...(directoryQuery === "" ? {} : { directory_query: directoryQuery }),
-      });
+      const headers = entry.headers ?? {};
+      const opened = await actions.openPersonalUrlPreview(
+        {
+          url: entry.mcp_url,
+          ...(Object.keys(headers).length === 0 ? {} : { headers }),
+          from_public_directory: true,
+          ...(directoryQuery === "" ? {} : { directory_query: directoryQuery }),
+        },
+        {
+          description: entry.description,
+          homepage: entry.homepage,
+          version: entry.version,
+        },
+      );
       if (disposed || token !== navigationGeneration) {
         actions.closePersonalUrlPreview();
         return false;
@@ -1036,18 +1045,35 @@ export default function LibraryPage(props: LibraryPageProps) {
     }
     const page = library.packageDetail();
     if (page !== null) return displayPackageName(page.name, page.source);
-    if (manualOpen()) return t("plugins.manual.title");
+    if (manualOpen()) {
+      const personal = library.personalUrlPreview();
+      if (personal !== null && previewOrigin() === "catalog") {
+        return personal.view.title ?? personal.view.name;
+      }
+      return t("plugins.manual.title");
+    }
     return t("plugins.title");
   }
 
   function heading(): string | undefined {
-    if (manualOpen()) return t("plugins.manual.title");
+    if (manualOpen()) {
+      if (library.personalUrlPreview() !== null && previewOrigin() === "catalog") {
+        return undefined;
+      }
+      return t("plugins.manual.title");
+    }
     if (nested()) return undefined;
     return t("plugins.title");
   }
 
   function backLabel(): string | undefined {
     if (manualOpen()) {
+      if (library.personalUrlPreview() !== null && manualKind() === "mcp") {
+        if (previewOrigin() === "manual" && allowCustomMcpUrls()) {
+          return t("plugins.manual.title");
+        }
+        return t("plugins.title");
+      }
       return props.tab() === "added" ? t("plugins.tab.added") : t("plugins.title");
     }
     if (library.sourcePreview() !== null) {
@@ -1197,6 +1223,9 @@ export default function LibraryPage(props: LibraryPageProps) {
                   });
                 }}
                 personalPreview={library.personalUrlPreview()?.view ?? null}
+                catalogPreviewOnly={
+                  previewOrigin() === "catalog" && library.personalUrlPreview() !== null
+                }
                 onClearPersonalPreview={() => {
                   untrack(() => {
                     actions.closePersonalUrlPreview();
@@ -1210,10 +1239,29 @@ export default function LibraryPage(props: LibraryPageProps) {
                 }}
                 computers={props.computers?.() ?? []}
                 computeSupported={props.computeSupported?.() === true}
-                onOpenComputerMcp={props.onOpenComputerMcp}
-                onOpenComputerPairing={props.onOpenComputerPairing}
+                onOpenComputerMcp={
+                  props.onOpenComputerMcp === undefined
+                    ? undefined
+                    : (computerId, snippet) => {
+                        actions.closePersonalUrlPreview();
+                        setManualOpen(false);
+                        props.onOpenComputerMcp?.(computerId, snippet);
+                      }
+                }
+                onOpenComputerPairing={
+                  props.onOpenComputerPairing === undefined
+                    ? undefined
+                    : () => {
+                        actions.closePersonalUrlPreview();
+                        setManualOpen(false);
+                        props.onOpenComputerPairing?.();
+                      }
+                }
                 kind={manualKind()}
-                onKind={setManualKind}
+                onKind={(next) => {
+                  if (next !== "mcp") actions.closePersonalUrlPreview();
+                  setManualKind(next);
+                }}
                 source={manualSource()}
                 onSource={setManualSource}
               />

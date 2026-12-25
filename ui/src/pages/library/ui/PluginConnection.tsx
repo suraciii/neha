@@ -133,7 +133,12 @@ export default function PluginConnection(props: PluginConnectionProps) {
       setToken("");
       untrack(() => {
         for (const server of servers) {
-          if (server.connected || server.reason !== "auth_required" || !oauthSettings(server)) {
+          if (
+            server.connected ||
+            server.reason !== "auth_required" ||
+            !connectable(server) ||
+            !http(server)
+          ) {
             continue;
           }
           const key = `${server.oauth_client?.client_id ?? ""}:${server.oauth_client?.source ?? ""}`;
@@ -318,7 +323,9 @@ export default function PluginConnection(props: PluginConnectionProps) {
                 <Show when={!server.connected}>
                   <p class="library__description">
                     {tokenPreferred(server)
-                      ? t("plugins.connection.tokenPreferredHint")
+                      ? oauthSettings(server)
+                        ? t("plugins.connection.tokenPreferredHint")
+                        : t("plugins.connection.tokenPreferredMemberHint")
                       : server.reason === "auth_required"
                         ? !props.isAdmin && server.scope === "space"
                           ? t("plugins.connection.memberAuthHint")
@@ -365,6 +372,20 @@ export default function PluginConnection(props: PluginConnectionProps) {
                 </Show>
               </div>
               <div class="library__actions">
+                <Show when={connectable(server) && http(server) && tokenPreferred(server)}>
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    data-token-preferred=""
+                    ariaExpanded={connecting() === server.server}
+                    disabled={props.busy}
+                    onClick={() => toggle(server.server)}
+                  >
+                    {personal(server)
+                      ? t("integrations.replaceCredential")
+                      : t("plugins.connection.useToken")}
+                  </Button>
+                </Show>
                 <Show
                   when={
                     connectable(server) &&
@@ -404,11 +425,10 @@ export default function PluginConnection(props: PluginConnectionProps) {
                     {t("common.retry")}
                   </Button>
                 </Show>
-                <Show when={connectable(server) && http(server)}>
+                <Show when={connectable(server) && http(server) && !tokenPreferred(server)}>
                   <Button
-                    variant={tokenPreferred(server) ? "primary" : "quiet"}
+                    variant="quiet"
                     size="sm"
-                    data-token-preferred={tokenPreferred(server) ? "" : undefined}
                     ariaExpanded={connecting() === server.server}
                     disabled={props.busy}
                     onClick={() => toggle(server.server)}

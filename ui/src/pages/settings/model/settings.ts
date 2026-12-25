@@ -1379,6 +1379,8 @@ export function createSettings(deps: SettingsDeps) {
         server,
       },
       COMPUTER_MCP_TEST_TIMEOUT_MS,
+      undefined,
+      { idempotent: false },
     );
     const latest = deps.computers?.().find((entry) => entry.id === computer.id) ?? computer;
     if (latest.mcp_servers !== undefined) {

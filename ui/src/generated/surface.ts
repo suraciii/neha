@@ -2226,6 +2226,10 @@ url: string,
  */
 name?: string | null,
 /**
+ * Optional fixed non-secret headers declared by a public directory entry.
+ */
+headers?: { [key in string]: string },
+/**
  * Whether this address came from a public MCP directory search.
  */
 from_public_directory: boolean,

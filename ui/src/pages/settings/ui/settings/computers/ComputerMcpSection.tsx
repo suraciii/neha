@@ -19,8 +19,10 @@ import {
   mcpToolsLabel,
   missingCapabilityExplanation,
   parseMcpSnippet,
+  supportsComputerMcp,
 } from "@/shared/lib/computers";
 import { invalidArgumentReason, messageFor } from "@/shared/lib/errors";
+import { openShortcutLayer } from "@/shared/lib/interaction";
 import Badge from "@/shared/ui/Badge";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
@@ -156,9 +158,7 @@ export default function ComputerMcpSection(props: ComputerMcpSectionProps) {
   // A Local Computer and a worker-backed Hosted Computer have a daemon channel
   // to edit over. A process-local Hosted Computer runs inside the Space and
   // offers no form; the Space refuses the command if a caller still sends it.
-  const hasDaemon = () =>
-    computer().kind === "local" ||
-    (computer().kind === "hosted" && props.computeSupported === true);
+  const hasDaemon = () => supportsComputerMcp(computer(), props.computeSupported === true);
   const editable = () =>
     !missingMcp() &&
     owner() &&
@@ -432,6 +432,24 @@ export default function ComputerMcpSection(props: ComputerMcpSectionProps) {
     }
   }
 
+  // Pressing Escape while an inline MCP form (add, edit, or paste) is open
+  // dismisses only that form instead of closing the entire Computer detail page.
+  createEffect(
+    () => editor() !== null,
+    (open) => {
+      if (!open) return;
+      const layer = {
+        id: "computer-mcp-editor",
+        close: () => {
+          if (saving()) release = openShortcutLayer(layer);
+          else closeEditor();
+        },
+      };
+      let release = openShortcutLayer(layer);
+      return () => release();
+    },
+  );
+
   // Consume a one-shot draft handoff from Plugins → Manual add targeting this
   // Computer: prefill the add form (1 server) or multi-server import checklist
   // (2+ servers), never auto-saving.
@@ -453,7 +471,13 @@ export default function ComputerMcpSection(props: ComputerMcpSectionProps) {
       if (!consumeComputerMcpDraft(pendingDraft.request.request)) return;
       if (!pendingDraft.canEdit) return;
       if (!pendingDraft.online) {
-        setActionError(untrack(() => t("settings.computers.mcp.offline")));
+        setActionError(
+          untrack(() =>
+            computer().asleep
+              ? t("settings.computers.mcp.asleep")
+              : t("settings.computers.mcp.offline"),
+          ),
+        );
         return;
       }
       const snippet = pendingDraft.request.snippet;
@@ -892,7 +916,7 @@ export default function ComputerMcpSection(props: ComputerMcpSectionProps) {
                                 action: t("settings.computers.mcp.edit"),
                                 name: server.name,
                               })}
-                              disabled={working()}
+                              disabled={working() || !computer().online}
                               loading={pending() === `edit:${server.name}`}
                               onClick={(event) => {
                                 void openEditor(
@@ -914,7 +938,7 @@ export default function ComputerMcpSection(props: ComputerMcpSectionProps) {
                               hint={t("settings.computers.mcp.remove.hint")}
                               actionVariant="ghost-danger"
                               actionSize="sm"
-                              disabled={working()}
+                              disabled={working() || !computer().online}
                               fallback={() => addButton ?? null}
                               onArm={() => {
                                 setActionError(null);
@@ -943,7 +967,7 @@ export default function ComputerMcpSection(props: ComputerMcpSectionProps) {
                 ref={(element) => {
                   addButton = element;
                 }}
-                disabled={working()}
+                disabled={working() || !computer().online}
                 loading={pending() === "add"}
                 onClick={(event) => {
                   void openEditor({ mode: "add" }, event.currentTarget);
@@ -956,7 +980,7 @@ export default function ComputerMcpSection(props: ComputerMcpSectionProps) {
               <Button
                 variant="quiet"
                 size="sm"
-                disabled={working()}
+                disabled={working() || !computer().online}
                 loading={pending() === "paste"}
                 onClick={(event) => {
                   void openEditor({ mode: "paste" }, event.currentTarget);

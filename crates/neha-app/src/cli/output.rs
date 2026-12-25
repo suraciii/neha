@@ -30,7 +30,7 @@ pub(super) fn visible_text(text: &str) -> String {
 /// Escapes control characters and the escape character so a card cannot hide
 /// or rewrite itself. A literal `\n` renders as `\\n`, so no raw control
 /// character and no ambiguous escape reaches the reader.
-pub(super) fn escape_text(text: &str) -> String {
+pub(crate) fn escape_text(text: &str) -> String {
     let mut escaped = String::with_capacity(text.len());
     for ch in text.chars() {
         match ch {

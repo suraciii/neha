@@ -180,6 +180,90 @@ describe("detectLocalMcpInput", () => {
     ]);
   });
 
+  it("parses claude mcp add, env prefixes, JSONC comments/trailing commas, and inline fences", () => {
+    const claudeStdio = parseMcpSnippet(
+      "claude mcp add -e API_KEY=secret playwright -- npx -y @playwright/mcp@latest",
+    );
+    expect(claudeStdio).toEqual({
+      kind: "servers",
+      remoteUrls: [],
+      servers: [
+        {
+          name: "playwright",
+          command: "npx",
+          args: ["-y", "@playwright/mcp@latest"],
+          env: { API_KEY: "secret" },
+        },
+      ],
+    });
+    expect(
+      detectLocalMcpInput("claude mcp add playwright -- npx -y @playwright/mcp@latest")?.servers[0]
+        ?.name,
+    ).toBe("playwright");
+
+    const claudeHttp = parseMcpSnippet(
+      "claude mcp add --transport http notion https://mcp.notion.com/mcp",
+    );
+    expect(claudeHttp).toEqual({
+      kind: "remote_only",
+      remoteUrls: [{ name: "notion", url: "https://mcp.notion.com/mcp" }],
+    });
+    expect(
+      detectLocalMcpInput("claude mcp add --transport http notion https://mcp.notion.com/mcp"),
+    ).toBeNull();
+
+    const envPrefix = parseMcpSnippet("env FOO=bar npx -y fs-mcp");
+    expect(envPrefix).toEqual({
+      kind: "servers",
+      remoteUrls: [],
+      servers: [{ name: "fs-mcp", command: "npx", args: ["-y", "fs-mcp"], env: { FOO: "bar" } }],
+    });
+
+    const jsonc = parseMcpSnippet(`// VS Code MCP config
+{
+  "mcpServers": {
+    "github": {
+      "command": "npx",
+      "args": ["-y", "github-mcp",], // trailing comma
+    },
+  },
+}`);
+    expect(jsonc).toEqual({
+      kind: "servers",
+      remoteUrls: [],
+      servers: [{ name: "github", command: "npx", args: ["-y", "github-mcp"] }],
+    });
+
+    // Without `--`, command flags such as `-y` and `--env=KEY=VAL` stay intact.
+    const claudeNoSeparator = parseMcpSnippet(
+      "claude mcp add --env=TOKEN=abc playwright npx -y @playwright/mcp@latest --headless",
+    );
+    expect(claudeNoSeparator).toEqual({
+      kind: "servers",
+      remoteUrls: [],
+      servers: [
+        {
+          name: "playwright",
+          command: "npx",
+          args: ["-y", "@playwright/mcp@latest", "--headless"],
+          env: { TOKEN: "abc" },
+        },
+      ],
+    });
+
+    // Bare inline fence without a language tag must not strip the command word.
+    const bareInlineFence = detectLocalMcpInput("```npx -y @playwright/mcp@latest```");
+    expect(bareInlineFence?.servers).toEqual([
+      { name: "playwright-mcp", command: "npx", args: ["-y", "@playwright/mcp@latest"] },
+    ]);
+
+    // Inline code fence (as happens when a single-line `<input>` strips newlines).
+    const inlineFence = detectLocalMcpInput(
+      '```json {"mcpServers":{"files":{"command":"npx","args":["-y","fs-mcp"]}}} ```',
+    );
+    expect(inlineFence?.servers[0]?.name).toBe("files");
+  });
+
   it("ignores normal remote URLs and bare hostnames", () => {
     expect(detectLocalMcpInput("https://mcp.example.com/mcp")).toBeNull();
     expect(detectLocalMcpInput("http://127.0.0.1:8787/mcp")).toBeNull();

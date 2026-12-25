@@ -1,12 +1,7 @@
 import { createEffect, createMemo, createSignal, createUniqueId, For, Show } from "solid-js";
-import {
-  type Bot,
-  type Computer,
-  computerOffersScreen,
-  type McpUrlPreviewView,
-} from "@/shared/api";
+import type { Bot, Computer, McpUrlPreviewView } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { botDisplayName, detectLocalMcpInput } from "@/shared/lib/computers";
+import { botDisplayName, detectLocalMcpInput, supportsComputerMcp } from "@/shared/lib/computers";
 import Button from "@/shared/ui/Button";
 import Disclosure from "@/shared/ui/Disclosure";
 import { Field, Input, Select, Textarea } from "@/shared/ui/Field";
@@ -47,6 +42,8 @@ export interface ManualAddProps {
   onPreviewPersonalUrl?: (input: { url: string; name?: string }) => Promise<boolean>;
   personalPreview?: McpUrlPreviewView | null;
   onClearPersonalPreview?: () => void;
+  /** Hide the Manual add category switcher when previewing a public directory entry. */
+  catalogPreviewOnly?: boolean;
   /** Owned Computers, used to route pasted local commands (`npx` / JSON) to Computer MCP. */
   computers?: Computer[];
   /** Whether Hosted Computers in this Space run in worker containers with a daemon. */
@@ -89,11 +86,16 @@ function CustomMcp(props: {
   onPreviewPersonalUrl?: ManualAddProps["onPreviewPersonalUrl"];
   personalPreview?: McpUrlPreviewView | null;
   onClearPersonalPreview?: () => void;
+  /** Hide the Manual add category switcher when previewing a public directory entry. */
+  catalogPreviewOnly?: boolean;
   onOpenComputerMcp?: (computerId: string, snippet?: string) => void;
   onOpenComputerPairing?: () => void;
 }) {
   const [name, setName] = createSignal("");
   const [url, setUrl] = createSignal("");
+  // Preserves raw multi-line clipboard text (such as fenced JSON or shell line
+  // continuations) that `<input>` strips newlines from on paste.
+  const [pastedLocalSnippet, setPastedLocalSnippet] = createSignal<string | null>(null);
   const [scope, setScope] = createSignal<"space" | "user" | null>(null);
   const [token, setToken] = createSignal("");
   const [authExtraOpen, setAuthExtraOpen] = createSignal(false);
@@ -111,18 +113,15 @@ function CustomMcp(props: {
   const usePersonalPreview = () => !spacePackage() && props.onPreviewPersonalUrl !== undefined;
   const ready = () => name().trim() !== "" && url().trim() !== "";
   const urlReady = () => url().trim() !== "";
-  const localMatch = createMemo(() => detectLocalMcpInput(url()));
+  const localInputCandidate = () => pastedLocalSnippet() ?? url();
+  const localMatch = createMemo(() => detectLocalMcpInput(localInputCandidate()));
   const canRouteLocal = () =>
     props.onOpenComputerMcp !== undefined || props.onOpenComputerPairing !== undefined;
   const eligibleComputers = createMemo(() => {
     const owned = props.computers.filter((computer) => {
       if (computer.owner !== props.accountId) return false;
       if ((computer.missing_capabilities ?? []).includes("computer_mcp")) return false;
-      if (computer.kind === "local") return true;
-      if (computer.kind === "hosted") {
-        return props.computeSupported || computerOffersScreen(computer);
-      }
-      return false;
+      return supportsComputerMcp(computer, props.computeSupported);
     });
     return [...owned].sort((left, right) => {
       const score = (computer: Computer) =>
@@ -130,6 +129,24 @@ function CustomMcp(props: {
       return score(left) - score(right);
     });
   });
+
+  function handleUrlInput(value: string) {
+    setPastedLocalSnippet(null);
+    setUrl(value);
+  }
+
+  function handleUrlPaste(event: ClipboardEvent) {
+    const raw = event.clipboardData?.getData("text") ?? "";
+    if (/[\r\n]/.test(raw) && detectLocalMcpInput(raw) !== null) {
+      // Prevent `<input>` from performing its default newline-stripping paste
+      // and firing `onInput`, which would immediately wipe the preserved snippet.
+      event.preventDefault();
+      setPastedLocalSnippet(raw);
+      setUrl(raw.replace(/\s+/g, " ").trim());
+    } else {
+      setPastedLocalSnippet(null);
+    }
+  }
   const chosenComputer = createMemo(() => {
     const list = eligibleComputers();
     if (list.length === 0) return null;
@@ -197,7 +214,7 @@ function CustomMcp(props: {
               <Button
                 variant="primary"
                 size="sm"
-                onClick={() => continueToComputerMcp(detected ? url() : undefined)}
+                onClick={() => continueToComputerMcp(detected ? localInputCandidate() : undefined)}
               >
                 {eligibleComputers().length === 1
                   ? t("plugins.manual.local.continueOn", {
@@ -223,6 +240,7 @@ function CustomMcp(props: {
       if (previous === undefined) return;
       setToken("");
       setAuthExtraOpen(false);
+      setPastedLocalSnippet(null);
       props.onClearPersonalPreview?.();
     },
   );
@@ -267,7 +285,7 @@ function CustomMcp(props: {
 
   function previewUrl(event: SubmitEvent) {
     event.preventDefault();
-    if (props.busy || !urlReady()) return;
+    if (props.busy || !urlReady() || localMatch() !== null) return;
     const trimmed = name().trim();
     void props
       .onPreviewUrl({ url: url().trim(), ...(trimmed === "" ? {} : { name: trimmed }) })
@@ -276,7 +294,7 @@ function CustomMcp(props: {
 
   function previewPersonalUrl(event: SubmitEvent) {
     event.preventDefault();
-    if (props.busy || !urlReady() || !props.onPreviewPersonalUrl) return;
+    if (props.busy || !urlReady() || localMatch() !== null || !props.onPreviewPersonalUrl) return;
     const trimmed = name().trim();
     void props
       .onPreviewPersonalUrl({ url: url().trim(), ...(trimmed === "" ? {} : { name: trimmed }) })
@@ -286,6 +304,7 @@ function CustomMcp(props: {
   function resetPersonalPreview() {
     setToken("");
     setAuthExtraOpen(false);
+    setPastedLocalSnippet(null);
     props.onClearPersonalPreview?.();
   }
 
@@ -403,7 +422,8 @@ function CustomMcp(props: {
                         placeholder="https://mcp.example.com/mcp"
                         required
                         value={url()}
-                        onInput={(event) => setUrl(event.currentTarget.value)}
+                        onPaste={handleUrlPaste}
+                        onInput={(event) => handleUrlInput(event.currentTarget.value)}
                       />
                     </Field>
                     <Field label={t("plugins.manual.url.nameOptional")}>
@@ -416,7 +436,11 @@ function CustomMcp(props: {
                     </Field>
                   </div>
                   <div class="plugin-manual__actions">
-                    <Button variant="primary" type="submit" disabled={props.busy || !urlReady()}>
+                    <Button
+                      variant={localMatch() !== null ? "quiet" : "primary"}
+                      type="submit"
+                      disabled={props.busy || !urlReady() || localMatch() !== null}
+                    >
                       {t("plugins.manual.url.preview")}
                     </Button>
                   </div>
@@ -453,7 +477,14 @@ function CustomMcp(props: {
                         </p>
                       )}
                     </Show>
-                    <Show when={preview().resource_documentation}>
+                    <Show
+                      when={
+                        preview().resource_documentation &&
+                        /^https?:\/\//i.test(preview().resource_documentation ?? "")
+                          ? preview().resource_documentation
+                          : null
+                      }
+                    >
                       {(doc) => (
                         <p class="panel__note">
                           <a href={doc()} target="_blank" rel="noopener noreferrer">
@@ -483,6 +514,15 @@ function CustomMcp(props: {
                             )}
                           </For>
                         </ul>
+                        <Show when={preview().tool_count > 6}>
+                          <p class="panel__note">
+                            {preview().tool_count - 6 === 1
+                              ? t("plugins.manual.personal.toolsMore.one")
+                              : t("plugins.manual.personal.toolsMore.other", {
+                                  count: preview().tool_count - 6,
+                                })}
+                          </p>
+                        </Show>
                       </div>
                     </Show>
                   </div>
@@ -552,7 +592,9 @@ function CustomMcp(props: {
                               disabled={props.busy}
                               onClick={resetPersonalPreview}
                             >
-                              {t("plugins.manual.personal.changeUrl")}
+                              {props.catalogPreviewOnly
+                                ? t("common.back")
+                                : t("plugins.manual.personal.changeUrl")}
                             </Button>
                             <Button
                               variant="primary"
@@ -581,7 +623,9 @@ function CustomMcp(props: {
                           disabled={props.busy}
                           onClick={resetPersonalPreview}
                         >
-                          {t("plugins.manual.personal.changeUrl")}
+                          {props.catalogPreviewOnly
+                            ? t("common.back")
+                            : t("plugins.manual.personal.changeUrl")}
                         </Button>
                         <Show
                           when={token().trim() !== ""}
@@ -618,7 +662,8 @@ function CustomMcp(props: {
                 placeholder="https://mcp.example.com/mcp"
                 required
                 value={url()}
-                onInput={(event) => setUrl(event.currentTarget.value)}
+                onPaste={handleUrlPaste}
+                onInput={(event) => handleUrlInput(event.currentTarget.value)}
               />
             </Field>
             <Field label={t("plugins.manual.url.nameOptional")}>
@@ -631,7 +676,11 @@ function CustomMcp(props: {
             </Field>
           </div>
           <div class="plugin-manual__actions">
-            <Button variant="primary" type="submit" disabled={props.busy || !urlReady()}>
+            <Button
+              variant={localMatch() !== null ? "quiet" : "primary"}
+              type="submit"
+              disabled={props.busy || !urlReady() || localMatch() !== null}
+            >
               {t("plugins.manual.url.preview")}
             </Button>
           </div>
@@ -873,19 +922,21 @@ export default function ManualAdd(props: ManualAddProps) {
   const kind = () => props.kind;
   return (
     <section class="plugin-manual" data-manual-add>
-      <SegmentedControl<ManualKind>
-        class="plugin-manual__choices"
-        label={t("plugins.manual.title")}
-        value={kind()}
-        items={[
-          { value: "mcp", label: t("plugins.customMcp.title") },
-          { value: "skill", label: t("plugins.customSkill.title") },
-          ...(props.isAdmin
-            ? [{ value: "source" as const, label: t("plugins.manual.source.title") }]
-            : []),
-        ]}
-        onChange={props.onKind}
-      />
+      <Show when={!props.catalogPreviewOnly}>
+        <SegmentedControl<ManualKind>
+          class="plugin-manual__choices"
+          label={t("plugins.manual.title")}
+          value={kind()}
+          items={[
+            { value: "mcp", label: t("plugins.customMcp.title") },
+            { value: "skill", label: t("plugins.customSkill.title") },
+            ...(props.isAdmin
+              ? [{ value: "source" as const, label: t("plugins.manual.source.title") }]
+              : []),
+          ]}
+          onChange={props.onKind}
+        />
+      </Show>
       <Show when={kind() === "mcp"}>
         <CustomMcp
           accountId={props.accountId}
@@ -893,6 +944,7 @@ export default function ManualAdd(props: ManualAddProps) {
           soloLocal={props.soloLocal === true}
           busy={props.busy}
           allowCustomMcpUrls={props.allowCustomMcpUrls}
+          catalogPreviewOnly={props.catalogPreviewOnly === true}
           computers={props.computers ?? []}
           computeSupported={props.computeSupported === true}
           onAdd={props.onAddIntegration}

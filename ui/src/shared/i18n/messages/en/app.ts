@@ -2224,6 +2224,8 @@ const app = {
   "plugins.connection.title": "Connections",
   "plugins.connection.tokenPreferredHint":
     "Browser sign-in requires a preconfigured OAuth app on this server. Connect with an access token, or open OAuth client settings.",
+  "plugins.connection.tokenPreferredMemberHint":
+    "Browser sign-in requires an OAuth app configured by a Space Admin. Connect with an access token, or ask a Space Admin to configure OAuth.",
   "plugins.connection.useMyAccount": "Use my account",
   "plugins.connection.useToken": "Use access token",
   "plugins.customMcp.removeHint":
@@ -2284,6 +2286,8 @@ const app = {
   "plugins.manual.personal.resource": "Sign-in service: {name}",
   "plugins.manual.personal.toolsCount.many": "{count} public tools available",
   "plugins.manual.personal.toolsCount.one": "1 public tool available",
+  "plugins.manual.personal.toolsMore.one": "and 1 more tool",
+  "plugins.manual.personal.toolsMore.other": "and {count} more tools",
   "plugins.manual.local.continueOn": "Continue on {name}",
   "plugins.manual.local.continueSelected": "Continue on selected computer",
   "plugins.manual.local.detectedTitle": "This looks like a local command MCP server",
@@ -2298,7 +2302,8 @@ const app = {
   "plugins.manual.local.selectComputer": "Computer",
   "plugins.manual.url.preview": "Preview & Add",
   "plugins.memberAdd": "Added by an Admin",
-  "plugins.memberNote": "An Admin adds plugins to this Space; you can read what is installed.",
+  "plugins.memberNote":
+    "An Admin adds plugins to this Space; you can preview servers and add personal connections for yourself.",
   "plugins.packages": "Installed plugins",
   "plugins.setup.checking": "Checking credentials…",
   "plugins.setup.connect": "Set up connection",
@@ -3030,6 +3035,8 @@ const app = {
     "Runs inside this Hosted Computer's isolated cloud container for your Bots in solo chats and solo boards. They never receive a Space Vault credential. Changes apply right away.",
   "settings.computers.mcp.hint.local":
     "Runs natively on this machine with your user account (no extra sandbox) for your Bots in solo chats and solo boards. They never receive a Space Vault credential. Changes apply right away.",
+  "settings.computers.mcp.asleep":
+    "This Hosted Computer is asleep. Wake it before adding or editing its MCP servers.",
   "settings.computers.mcp.offline":
     "This Computer is offline. Connect it before adding or editing its MCP servers.",
   "settings.computers.mcp.paste.action": "Paste JSON",

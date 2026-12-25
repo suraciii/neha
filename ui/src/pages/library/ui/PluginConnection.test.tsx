@@ -277,7 +277,7 @@ describe("PluginConnection credential scope", () => {
     );
   });
 
-  it("prioritizes Use access token silently when discovery requires a preconfigured OAuth client, and never probes for a Member on a Space server", async () => {
+  it("prioritizes Use access token silently for both Admin and Member when discovery requires a preconfigured OAuth client", async () => {
     const authNeeded: McpServer = {
       ...disconnected,
       reason: "auth_required",
@@ -289,8 +289,12 @@ describe("PluginConnection credential scope", () => {
       members: 2,
       onOAuthInfo: memberOAuth,
     });
-    expect(memberOAuth).not.toHaveBeenCalled();
-    expect(memberView.view.container.querySelector("[data-token-preferred]")).toBeNull();
+    await waitFor(() => expect(memberOAuth).toHaveBeenCalledWith("s1", false, true));
+    await waitFor(() =>
+      expect(memberView.view.container.querySelector("[data-token-preferred]")).toBeTruthy(),
+    );
+    expect(memberView.view.container.textContent).toContain("ask a Space Admin to configure OAuth");
+    expect(memberView.view.container.querySelector('[data-oauth-toggle="s1"]')).toBeNull();
     cleanup();
 
     const { view, onOAuthInfo } = renderConnection({

@@ -44,6 +44,7 @@ import { botVoiceChoice, SPEECH_VOICES, setBotVoiceChoice } from "@/shared/audio
 import { t } from "@/shared/i18n";
 import {
   computerDisplayName,
+  supportsComputerMcp as computerSupportsMcp,
   mcpConfigErrorText,
   mcpStateKey,
   mcpToolsLabel,
@@ -1165,9 +1166,7 @@ export default function BotPanel(props: BotPanelProps) {
   const supportsComputerMcp = () => {
     const current = props.computer;
     if (current === null || !isOwner() || current.owner !== props.account.id) return false;
-    return (
-      current.kind === "local" || (current.kind === "hosted" && props.computeSupported === true)
-    );
+    return computerSupportsMcp(current, props.computeSupported === true);
   };
   const showComputerMcp = () =>
     props.computer !== null &&
@@ -1205,15 +1204,20 @@ export default function BotPanel(props: BotPanelProps) {
     );
     return [...serverNames, ...skillNamesInPkg].join(", ");
   }
-  function packageConnectionIssue(pkg: InstalledPackage): "auth_required" | "failed" | null {
+  function packageConnectionIssue(
+    pkg: InstalledPackage,
+  ): "auth_required" | "failed" | "not_connected" | null {
     const ids = new Set(packageServerIdsOf(pkg));
     let sawFailed = false;
+    let sawNotConnected = false;
     for (const server of props.mcps) {
       if (!ids.has(server.server) || server.connected) continue;
       if (server.reason === "auth_required") return "auth_required";
-      sawFailed = true;
+      if (server.reason === "failed" || server.reason === "unreachable") sawFailed = true;
+      else sawNotConnected = true;
     }
-    return sawFailed ? "failed" : null;
+    if (sawFailed) return "failed";
+    return sawNotConnected ? "not_connected" : null;
   }
 
   // Choosing a Model saves at once. The level stays one the new Model accepts:
@@ -2620,12 +2624,18 @@ export default function BotPanel(props: BotPanelProps) {
                                       <Show when={issue() !== null}>
                                         <StatePill
                                           state={
-                                            issue() === "auth_required" ? "attention" : "failed"
+                                            issue() === "auth_required"
+                                              ? "attention"
+                                              : issue() === "failed"
+                                                ? "failed"
+                                                : "idle"
                                           }
                                           label={
                                             issue() === "auth_required"
                                               ? t("plugins.connection.authRequired")
-                                              : t("plugins.connection.failed")
+                                              : issue() === "failed"
+                                                ? t("plugins.connection.failed")
+                                                : t("plugins.connection.notConnected")
                                           }
                                         />
                                       </Show>
@@ -2656,12 +2666,18 @@ export default function BotPanel(props: BotPanelProps) {
                                           state={
                                             server.reason === "auth_required"
                                               ? "attention"
-                                              : "failed"
+                                              : server.reason === "failed" ||
+                                                  server.reason === "unreachable"
+                                                ? "failed"
+                                                : "idle"
                                           }
                                           label={
                                             server.reason === "auth_required"
                                               ? t("plugins.connection.authRequired")
-                                              : t("plugins.connection.failed")
+                                              : server.reason === "failed" ||
+                                                  server.reason === "unreachable"
+                                                ? t("plugins.connection.failed")
+                                                : t("plugins.connection.notConnected")
                                           }
                                         />
                                       </Show>
