@@ -719,7 +719,7 @@ describe("process list state", () => {
     let read = 0;
     const h = setupProcessList(() => (read++ === 0 ? first.promise : second.promise));
     await settle();
-    expect(h.calls).toEqual([{ name: "process_session_list", args: { chat: "c1" } }]);
+    expect(h.calls).toEqual([{ name: "background_process_list", args: { chat: "c1" } }]);
     expect(h.list.loading()).toBe(true);
     expect(h.list.loaded()).toBe(false);
 

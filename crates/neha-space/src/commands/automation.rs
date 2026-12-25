@@ -21,7 +21,7 @@ fn ops<'a>(context: &'a CommandContext<'a>) -> AutomationOps<'a> {
         runs: context.runs,
         links: context.links,
         expiry: &context.expiry,
-        control: context.standing,
+        control: context.automation,
         server: None,
         quota: Some(context),
     }
@@ -383,7 +383,7 @@ pub(crate) async fn tool(
         runs: log.runs(),
         links: log.links(),
         expiry: log.expiry(),
-        control: log.standing(),
+        control: log.automation(),
         server: None,
         quota: Some(plane.quota.as_ref()),
     };

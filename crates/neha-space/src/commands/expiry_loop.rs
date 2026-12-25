@@ -374,7 +374,7 @@ async fn fail_stale_runs(server: &CommandPlane, deps: &RunDeps, halt: Option<&St
             }) || server
                 .runs
                 .executing_main_count(current.bot, Some(current.id))
-                >= server.standing.limits.max_concurrent_runs_per_bot as usize);
+                >= server.automation.limits.max_concurrent_runs_per_bot as usize);
         if parked_behind_capacity {
             // A resumed Main Run legitimately parked behind another active
             // Run in its lane or behind `max_concurrent_runs_per_bot` is not
@@ -436,7 +436,7 @@ async fn fail_stale_runs(server: &CommandPlane, deps: &RunDeps, halt: Option<&St
                         server.locks.groups(),
                         &server.runs,
                         current.bot,
-                        server.standing.limits.max_concurrent_runs_per_bot,
+                        server.automation.limits.max_concurrent_runs_per_bot,
                     )
                     .await
                     {

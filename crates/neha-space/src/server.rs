@@ -775,7 +775,7 @@ pub enum ServerError {
     Expiry(String),
     /// The startup Automation scan cannot complete.
     #[error("Automation error: {0}")]
-    Standing(String),
+    Automation(String),
     /// A listener beyond this machine has no TLS proxy in front.
     #[error("listener error: {0}")]
     UnencryptedListener(String),
@@ -1126,7 +1126,7 @@ pub mod test_support {
 
     /// Starts the real Automation scheduler for a cold runtime.
     #[cfg(feature = "postgres")]
-    pub async fn spawn_standing_for_test(
+    pub async fn spawn_automation_for_test(
         server: Arc<SpaceServer>,
     ) -> Result<tokio::task::JoinHandle<()>, String> {
         crate::commands::automation_loop::spawn(

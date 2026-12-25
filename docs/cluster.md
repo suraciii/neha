@@ -336,7 +336,7 @@ they are recommendations, not changes to the default render.
 | Space | `NEHA_MAX_HOSTED_COMPUTERS_PER_SPACE` | `5` | Platform ceiling for per-Space Hosted Computer quotas |
 | Space | `NEHA_MAX_SPACE_FILE_BYTES` | `10737418240` | Per-Space File safety limit in bytes (10 GiB); `0` or unset means unlimited |
 | Space | `NEHA_WORKER_IDLE_SECONDS` | `300` | Stop a Worker after five minutes without demand |
-| Space | `NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS` | `7` | Archive a silent Hosted Computer workspace to S3 and release its volume |
+| Space | `NEHA_WORKING_DIR_ARCHIVE_IDLE_DAYS` | `7` | Archive a silent Hosted Computer workspace to S3 and release its volume |
 
 Set the Hosted Computer defaults no higher than their platform ceilings; a
 larger default refuses startup. The optional file limit can also be set as
@@ -454,7 +454,7 @@ A Cluster deployment with an S3-compatible File store can archive the
 working directory of a Hosted Computer that stays unused for a configured number of
 days and release its PVC. The next wake restores the working directory into a new PVC
 in any available availability zone before the Worker starts. The switch is
-`NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS` on the `neha-space` Deployment: `0`, the
+`NEHA_WORKING_DIR_ARCHIVE_IDLE_DAYS` on the `neha-space` Deployment: `0`, the
 default, disables archiving, and a SaaS production deployment usually sets `7`
 or `14`. All shipped overlays keep the switch at `0`; set it in a
 deployment-owned patch to enable archiving. Values from 0 through 3650 are
@@ -476,7 +476,7 @@ spec:
       containers:
         - name: space
           env:
-            - name: NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS
+            - name: NEHA_WORKING_DIR_ARCHIVE_IDLE_DAYS
               value: "7"
 ```
 
@@ -565,7 +565,7 @@ download request needs no SSE-KMS header.
 ### Archive, restore, and failures
 
 A Hosted Computer with a Bot is eligible for archive after
-`NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS` days without a wake or demand. Removing its
+`NEHA_WORKING_DIR_ARCHIVE_IDLE_DAYS` days without a wake or demand. Removing its
 last Bot records the unassigned time and makes the Computer eligible on the next
 archive scan, at the earlier of that time and the normal idle deadline. Only a
 real wake or start, or assigning a Bot, clears the unassigned shortcut; a
@@ -594,7 +594,7 @@ bound cleans up the Job and Secret, deletes the failed generation's object
 best effort, and returns the Computer to `active`. A failure also resets the
 persisted archive clock to the failure time and clears the unassigned
 shortcut, so the next attempt runs after the full idle window
-(`NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS`); a pre-flight failure on an `active` row
+(`NEHA_WORKING_DIR_ARCHIVE_IDLE_DAYS`); a pre-flight failure on an `active` row
 records the same durable deferral, so neither a passivated Space nor a
 restarted one retries immediately. An explicit Wake, start, or Bot assignment
 refreshes the clock and lifts the deferral. The rollback clears the row's
@@ -622,7 +622,7 @@ is active, so a concurrent delete cannot remove the source volume mid-transfer.
 While a Computer is `archiving` or `restoring`, the Space schedules a 60-second
 resume wakeup so a passivated or restarted Space observes the transfer Job's
 terminal state. That resume wakeup runs even if archiving is later turned off
-(`NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS=0` or `NEHA_WORKER_ALWAYS_ON=1`), so an
+(`NEHA_WORKING_DIR_ARCHIVE_IDLE_DAYS=0` or `NEHA_WORKER_ALWAYS_ON=1`), so an
 in-flight transfer is never abandoned; idle Computers produce no archive wakeup
 while archiving is disabled. Each wake recomputes the deadline from the wake
 time, preventing hot loops. An `archived` Computer adds no wakeup and waits for

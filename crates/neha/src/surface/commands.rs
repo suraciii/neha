@@ -14,16 +14,17 @@ use crate::record::{
 use crate::seq::Seq;
 
 use super::{
-    AutomationCreate, BotCreate, BotSharing, BotTemplateExport, BotTemplateImport,
-    BotTemplatePreview, BotTemplatePublish, BotTemplateRevoke, BotTemplateStatus, BotUpdate,
-    CatalogSearch, ComputerCreate, ComputerSshCreate, ComputerSshProbe, ComputerSshUpdate,
-    ComputerUpdate, GroupCreate, GroupUpdate, LabsSet, LibraryPageCursor, LibraryPinKind, McpAdd,
-    McpAppCall, McpAppResource, McpSignInStart, MessageSend, ModelOverrideField, ModelSet,
-    ModelSetEnabled, ProcessSessionInspect, ProcessSessionList, ProcessSessionStop, ProviderAdd,
-    ProviderConnect, ProviderEdit, ProviderPreview, ProviderProtocol, ProviderTest, RunItemDetail,
-    RunList, RunTrace, Search, SkillAdd, SkillDraftConfirm, SkillDraftDismiss, SkillDraftShow,
-    SkillSaveUndo, SkillUpdate, SpaceQuotaDefaultSet, SpaceQuotaMemberSet, StoredWebSearchConfig,
-    UsageSummaryRequest, VaultSecret, VaultSet, VaultSubmission, VaultUpdate,
+    AutomationCreate, BackgroundProcessInspect, BackgroundProcessList, BackgroundProcessStop,
+    BotCreate, BotSharing, BotTemplateExport, BotTemplateImport, BotTemplatePreview,
+    BotTemplatePublish, BotTemplateRevoke, BotTemplateStatus, BotUpdate, CatalogSearch,
+    ComputerCreate, ComputerSshCreate, ComputerSshProbe, ComputerSshUpdate, ComputerUpdate,
+    GroupCreate, GroupUpdate, LabsSet, LibraryPageCursor, LibraryPinKind, McpAdd, McpAppCall,
+    McpAppResource, McpSignInStart, MessageSend, ModelOverrideField, ModelSet, ModelSetEnabled,
+    ProviderAdd, ProviderConnect, ProviderEdit, ProviderPreview, ProviderProtocol, ProviderTest,
+    RunItemDetail, RunList, RunTrace, Search, SkillAdd, SkillDraftConfirm, SkillDraftDismiss,
+    SkillDraftShow, SkillSaveUndo, SkillUpdate, SpaceQuotaDefaultSet, SpaceQuotaMemberSet,
+    StoredWebSearchConfig, UsageSummaryRequest, VaultSecret, VaultSet, VaultSubmission,
+    VaultUpdate,
 };
 // The pagination limits `CommandCall`'s doc links name live in the
 // facade module; rustdoc resolves intra-doc links in this module's
@@ -201,11 +202,11 @@ pub enum CommandCall {
     /// Lists the caller's Computers.
     ComputerList,
     /// Lists the background processes the caller may see.
-    ProcessSessionList(ProcessSessionList),
+    BackgroundProcessList(BackgroundProcessList),
     /// Reads one background process's terminal or stream.
-    ProcessSessionInspect(ProcessSessionInspect),
+    BackgroundProcessInspect(BackgroundProcessInspect),
     /// Stops one background process.
-    ProcessSessionStop(ProcessSessionStop),
+    BackgroundProcessStop(BackgroundProcessStop),
     /// Creates a Hosted Computer.
     ComputerCreate(ComputerCreate),
     /// Changes who may use a Computer.

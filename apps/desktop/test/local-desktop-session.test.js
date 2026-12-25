@@ -1308,7 +1308,7 @@ test("a signed-out Local Space starts page previews once its own sign-in establi
   respondHeaders(main, {
     method: "POST",
     statusCode: 200,
-    url: `${ORIGIN}/api/host/login/totp`,
+    url: `${ORIGIN}/api/host/login/authenticator`,
     responseHeaders: { "set-cookie": [hostCookieHeader("totp-session")] },
   });
   assert.deepEqual(
@@ -1355,7 +1355,7 @@ test("each Local sign-in route starts page previews from a signed-out cold start
     "/api/host/login",
     "/api/host/setup",
     "/api/host/passkeys/login/finish",
-    "/api/host/login/totp",
+    "/api/host/login/authenticator",
   ];
   for (const [index, route] of paths.entries()) {
     const previews = [];

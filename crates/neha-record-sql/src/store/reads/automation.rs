@@ -3,7 +3,7 @@
 
 use super::*;
 
-pub(super) async fn read_standing_active_runs(
+pub(super) async fn read_automation_active_runs(
     exec: &mut DbExec<'_>,
     work: Option<Id>,
 ) -> Result<Vec<Id>, StoreError> {
@@ -24,7 +24,7 @@ pub(super) async fn read_standing_active_runs(
         .collect()
 }
 
-pub(super) async fn read_standing_occurrence(
+pub(super) async fn read_automation_occurrence(
     exec: &mut DbExec<'_>,
     work: Id,
     scheduled_at: Timestamp,
@@ -66,7 +66,7 @@ pub(super) async fn read_standing_occurrence(
     })
 }
 
-pub(super) async fn read_standing_handled_occurrences(
+pub(super) async fn read_automation_handled_occurrences(
     exec: &mut DbExec<'_>,
     work: Id,
     from: Timestamp,
@@ -110,7 +110,7 @@ pub(super) async fn read_standing_handled_occurrences(
     Ok(handled)
 }
 
-pub(super) async fn read_standing_unfired_checks(
+pub(super) async fn read_automation_unfired_checks(
     exec: &mut DbExec<'_>,
 ) -> Result<Vec<Id>, StoreError> {
     let mut q = exec.sql();
@@ -264,7 +264,7 @@ pub(crate) async fn read_wakeup_hydration(
     Ok(hydration)
 }
 
-pub(super) async fn read_standing_history(
+pub(super) async fn read_automation_history(
     exec: &mut DbExec<'_>,
     work: Id,
     limit: usize,
@@ -299,7 +299,7 @@ pub(super) async fn read_standing_history(
         .map(Some)
 }
 
-pub(super) async fn read_standing_admissions_in_window(
+pub(super) async fn read_automation_admissions_in_window(
     exec: &mut DbExec<'_>,
     since: Timestamp,
     until: Timestamp,
@@ -374,7 +374,7 @@ pub(super) async fn read_standing_admissions_in_window(
     Ok(u64::try_from(fired.saturating_add(unfired_quiet)).unwrap_or(0))
 }
 
-pub(super) async fn read_standing_baseline(
+pub(super) async fn read_automation_baseline(
     exec: &mut DbExec<'_>,
     request: AutomationBaselineRequest,
 ) -> Result<Option<neha::computer::ShellOutput>, StoreError> {

@@ -8,13 +8,13 @@ import { type Accessor, createEffect, createMemo, createSignal, untrack } from "
 import type { Bot, Computer, Message, TaskView, ThreadSummary } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import {
+  type BackgroundProcessItem,
   buildCodingDirectory,
   type CodingDirectory,
   type CodingDirectoryOptions,
   type CodingEntry,
   type CodingMessageHit,
   type CodingScope,
-  type ProcessSessionItem,
 } from "@/shared/lib/computers";
 
 const PREVIEW_CHARS = 24;
@@ -87,7 +87,7 @@ export function codingDirectoryOptions(input: CodingContextInput): CodingDirecto
 }
 
 export function codingDirectoryFor(
-  items: readonly ProcessSessionItem[],
+  items: readonly BackgroundProcessItem[],
   options: CodingDirectoryOptions,
   scope: CodingScope,
 ): CodingDirectory {
@@ -142,7 +142,7 @@ export interface CodingSwitcherState {
 export type CodingLayer = "switcher" | "reader" | "directory";
 
 export interface CodingStateDeps {
-  items: Accessor<ProcessSessionItem[]>;
+  items: Accessor<BackgroundProcessItem[]>;
   options: Accessor<CodingDirectoryOptions>;
   hostScope: Accessor<CodingScope>;
   /** Shown on the reader footer when the current turn has no verified origin. */

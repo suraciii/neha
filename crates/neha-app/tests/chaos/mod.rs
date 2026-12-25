@@ -464,7 +464,7 @@ impl Cluster {
             ("NEHA_WORKER_COMPUTER".to_owned(), computer_id.to_string()),
             ("NEHA_WORKER_TOKEN".to_owned(), worker_token),
             (
-                "NEHA_WORKER_WORKSPACE".to_owned(),
+                "NEHA_WORKER_WORKING_DIR".to_owned(),
                 workspace.to_string_lossy().into_owned(),
             ),
             (
@@ -677,7 +677,7 @@ async fn ten_process_kill_rounds_preserve_the_record_and_resume_runs() -> Result
                 .command(CommandCall::ComputerUpdate(ComputerUpdate {
                     computer: cluster.computer_id,
                     sharing: Some(sharing),
-                    workspace: None,
+                    working_dir: None,
                     screen_geometry: None,
                 }))
                 .await?;

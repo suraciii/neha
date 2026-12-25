@@ -31,8 +31,8 @@ pub struct ComputerUpdate {
     ///
     /// A Local Computer's change is applied by its daemon on the machine, so
     /// the Space refuses it while the Computer is offline.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub workspace: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", alias = "workspace")]
+    pub working_dir: Option<String>,
     /// The Hosted Computer's desktop resolution after the change; absent
     /// changes only who may use it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -128,8 +128,8 @@ pub struct ComputerSshCreate {
     /// The host key fingerprint the owner confirmed.
     pub host_key_fingerprint: String,
     /// The default remote directory; absent or empty uses the login directory.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub workspace: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", alias = "workspace")]
+    pub working_dir: Option<String>,
     /// Who may use it.
     pub sharing: ComputerSharing,
     /// Whether the Space refuses every action that runs or writes there.
@@ -162,8 +162,8 @@ pub struct ComputerSshUpdate {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_key_fingerprint: Option<String>,
     /// Its new default remote directory; an empty value clears it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub workspace: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", alias = "workspace")]
+    pub working_dir: Option<String>,
     /// Who may use it now; absent leaves it unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sharing: Option<ComputerSharing>,
@@ -173,11 +173,11 @@ pub struct ComputerSshUpdate {
     pub read_only: Option<bool>,
 }
 
-/// The parameters of `process_session_list`.
+/// The parameters of `background_process_list`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
 #[ts(export_to = "surface.ts")]
-pub struct ProcessSessionList {
+pub struct BackgroundProcessList {
     /// Only this Chat's or Group's processes, when named.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -192,25 +192,25 @@ pub struct ProcessSessionList {
     pub computer: Option<Id>,
 }
 
-/// The parameters of `process_session_inspect`.
+/// The parameters of `background_process_inspect`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
 #[ts(export_to = "surface.ts")]
-pub struct ProcessSessionInspect {
+pub struct BackgroundProcessInspect {
     /// The Computer that runs the session.
     pub computer: Id,
     /// The Computer's session id.
     pub session_id: String,
     /// The stream view, or the rendered terminal screen.
     #[serde(default)]
-    pub view: ProcessSessionView,
+    pub view: BackgroundProcessView,
 }
 
-/// The parameters of `process_session_stop`.
+/// The parameters of `background_process_stop`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
 #[ts(export_to = "surface.ts")]
-pub struct ProcessSessionStop {
+pub struct BackgroundProcessStop {
     /// The Computer that runs the session.
     pub computer: Id,
     /// The Computer's session id.
@@ -220,7 +220,8 @@ pub struct ProcessSessionStop {
 /// Whether one background process still runs or has ended.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
-pub enum ProcessSessionStatus {
+#[ts(export_to = "surface.ts")]
+pub enum BackgroundProcessStatus {
     /// The process is running.
     #[default]
     Running,
@@ -231,7 +232,8 @@ pub enum ProcessSessionStatus {
 /// Which answer an inspection asks the Computer for.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
-pub enum ProcessSessionView {
+#[ts(export_to = "surface.ts")]
+pub enum BackgroundProcessView {
     /// The raw stdout and stderr streams.
     #[default]
     Stream,
@@ -251,7 +253,7 @@ pub enum ProcessSessionView {
 /// another User's process: those fields are absent, never empty strings.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "surface.ts")]
-pub struct ProcessSessionItem {
+pub struct BackgroundProcessItem {
     /// The Computer's session id.
     pub session_id: String,
     /// The Computer that runs the session.
@@ -259,7 +261,7 @@ pub struct ProcessSessionItem {
     /// The Bot whose access authorized it.
     pub bot: Id,
     /// Whether it still runs.
-    pub status: ProcessSessionStatus,
+    pub status: BackgroundProcessStatus,
     /// When it started.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -338,15 +340,15 @@ pub struct ProcessSessionItem {
 /// The list answer.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "surface.ts")]
-pub struct ProcessSessionListResult {
+pub struct BackgroundProcessListResult {
     /// The processes the caller may see.
-    pub sessions: Vec<ProcessSessionItem>,
+    pub sessions: Vec<BackgroundProcessItem>,
 }
 
 /// One rendered terminal screen.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "surface.ts")]
-pub struct ProcessSessionScreen {
+pub struct BackgroundProcessScreen {
     /// The screen's width in cells.
     pub columns: u16,
     /// The screen's height in rows.
@@ -362,7 +364,7 @@ pub struct ProcessSessionScreen {
 /// One raw stream page.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "surface.ts")]
-pub struct ProcessSessionStream {
+pub struct BackgroundProcessStream {
     /// The text the Computer answered.
     pub text: String,
     /// The first stdout byte this page starts at.
@@ -378,7 +380,7 @@ pub struct ProcessSessionStream {
 /// The stop answer.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "surface.ts")]
-pub struct ProcessSessionStopResult {
+pub struct BackgroundProcessStopResult {
     /// The Computer's session id.
     pub session_id: String,
     /// Whether the caller may treat it as stopping.
@@ -387,7 +389,7 @@ pub struct ProcessSessionStopResult {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "surface.ts")]
-pub struct ProcessSessionConversationTurn {
+pub struct BackgroundProcessConversationTurn {
     /// The Computer's session id that ran this turn.
     pub process_session_id: String,
     /// When the turn started.
@@ -425,7 +427,7 @@ pub struct ProcessSessionConversationTurn {
 /// session id.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "surface.ts")]
-pub struct ProcessSessionConversation {
+pub struct BackgroundProcessConversation {
     /// The agent that produced the conversation.
     pub tool: CodingAgentKind,
     /// The business session id the turns share, when the agent named one.
@@ -446,13 +448,13 @@ pub struct ProcessSessionConversation {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub truncated: bool,
     /// The turns in start order.
-    pub turns: Vec<ProcessSessionConversationTurn>,
+    pub turns: Vec<BackgroundProcessConversationTurn>,
 }
 
 /// The inspect answer.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "surface.ts")]
-pub struct ProcessSessionSnapshot {
+pub struct BackgroundProcessSnapshot {
     /// The Computer's session id.
     pub session_id: String,
     /// The Computer that runs it.
@@ -460,7 +462,7 @@ pub struct ProcessSessionSnapshot {
     /// The Bot whose access authorized it.
     pub bot: Id,
     /// Whether it still runs.
-    pub status: ProcessSessionStatus,
+    pub status: BackgroundProcessStatus,
     /// Whether it runs a terminal.
     pub pty: bool,
     /// Whether the caller may stop it.
@@ -488,13 +490,13 @@ pub struct ProcessSessionSnapshot {
     /// The rendered screen, when the caller asked for it and the session has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
-    pub screen: Option<ProcessSessionScreen>,
+    pub screen: Option<BackgroundProcessScreen>,
     /// The raw stream page, when the caller asked for the streams.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
-    pub stream: Option<ProcessSessionStream>,
+    pub stream: Option<BackgroundProcessStream>,
     /// The coding conversation, when the caller asked for it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
-    pub conversation: Option<ProcessSessionConversation>,
+    pub conversation: Option<BackgroundProcessConversation>,
 }

@@ -77,8 +77,8 @@ pub(crate) use self::automation::read_wakeup_hydration;
 pub use self::cold::{read_cold, read_cold_unchecked};
 pub use self::history::read_history_snapshot;
 pub use self::route::{
-    read_events_from, read_last_run_locale, read_raw_events_from, read_routing,
-    read_standing_prompt_source, read_task_created_origin,
+    read_automation_prompt_source, read_events_from, read_last_run_locale, read_raw_events_from,
+    read_routing, read_task_created_origin,
 };
 pub use self::snapshot::{read_projection_snapshot, read_projection_snapshot_with_batch};
 
@@ -112,9 +112,9 @@ pub(crate) async fn total_file_bytes(exec: &mut DbExec<'_>) -> Result<u64, Store
 }
 
 use self::automation::{
-    read_standing_active_runs, read_standing_admissions_in_window, read_standing_baseline,
-    read_standing_handled_occurrences, read_standing_history, read_standing_occurrence,
-    read_standing_unfired_checks,
+    read_automation_active_runs, read_automation_admissions_in_window, read_automation_baseline,
+    read_automation_handled_occurrences, read_automation_history, read_automation_occurrence,
+    read_automation_unfired_checks,
 };
 use self::detail::{
     decode_approval_card, read_approval, read_bot_affected_groups, read_compaction,

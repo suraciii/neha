@@ -1323,7 +1323,7 @@ export function createSettings(deps: SettingsDeps) {
       async () => {
         const updated = await commands.command("computer_update", {
           computer: computer.id,
-          workspace: next,
+          working_dir: next,
         });
         // The command answers the Computer as the Space now holds it, with the
         // canonical path its daemon confirmed. Put it in the shared list at

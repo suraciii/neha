@@ -233,7 +233,7 @@ impl Config {
         let computer =
             std::env::var("NEHA_WORKER_COMPUTER").context("NEHA_WORKER_COMPUTER is not set")?;
         let token = std::env::var("NEHA_WORKER_TOKEN").context("NEHA_WORKER_TOKEN is not set")?;
-        let workspace = std::env::var_os("NEHA_WORKER_WORKSPACE")
+        let workspace = std::env::var_os("NEHA_WORKER_WORKING_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("/workspace"));
         if token.trim().is_empty() {

@@ -2674,7 +2674,7 @@ fn workspace_archive_policy_defaults_to_off_and_validates_its_bounds() {
     );
     for raw in ["", "  ", "0"] {
         let policy = workspace_archive_policy_from_lookup(os_env_lookup(&[(
-            "NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS",
+            "NEHA_WORKING_DIR_ARCHIVE_IDLE_DAYS",
             raw,
         )]))
         .unwrap();
@@ -2684,7 +2684,7 @@ fn workspace_archive_policy_defaults_to_off_and_validates_its_bounds() {
     }
     for (raw, expected) in [("7", 7), (" 14 ", 14), ("3650", 3650)] {
         let policy = workspace_archive_policy_from_lookup(os_env_lookup(&[(
-            "NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS",
+            "NEHA_WORKING_DIR_ARCHIVE_IDLE_DAYS",
             raw,
         )]))
         .unwrap();
@@ -2700,7 +2700,7 @@ fn workspace_archive_policy_defaults_to_off_and_validates_its_bounds() {
     }
     for raw in ["-1", "abc", "1.5", "3651", "18446744073709551616"] {
         let error = workspace_archive_policy_from_lookup(os_env_lookup(&[(
-            "NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS",
+            "NEHA_WORKING_DIR_ARCHIVE_IDLE_DAYS",
             raw,
         )]))
         .unwrap_err();
@@ -2715,7 +2715,7 @@ fn workspace_archive_policy_defaults_to_off_and_validates_its_bounds() {
     // wake, matching the Worker configuration's accepted true values.
     for truthy in ["1", "true", "yes"] {
         let policy = workspace_archive_policy_from_lookup(os_env_lookup(&[
-            ("NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS", "7"),
+            ("NEHA_WORKING_DIR_ARCHIVE_IDLE_DAYS", "7"),
             ("NEHA_WORKER_ALWAYS_ON", truthy),
         ]))
         .unwrap();
@@ -2725,7 +2725,7 @@ fn workspace_archive_policy_defaults_to_off_and_validates_its_bounds() {
     }
     for falsy in ["0", "false", "no"] {
         let policy = workspace_archive_policy_from_lookup(os_env_lookup(&[
-            ("NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS", "7"),
+            ("NEHA_WORKING_DIR_ARCHIVE_IDLE_DAYS", "7"),
             ("NEHA_WORKER_ALWAYS_ON", falsy),
         ]))
         .unwrap();

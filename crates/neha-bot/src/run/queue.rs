@@ -3246,7 +3246,7 @@ impl PumpTurn<'_> {
             if thread_busy
                 || (lane.is_main()
                     && deps.plane.runs.executing_main_count(bot, Some(run.id))
-                        >= deps.plane.standing.limits.max_concurrent_runs_per_bot as usize)
+                        >= deps.plane.automation.limits.max_concurrent_runs_per_bot as usize)
             {
                 // Either a lane-migrated Run still executes in this Thread or
                 // the Bot reached its per-Bot Main concurrency limit; park
@@ -3424,7 +3424,7 @@ impl PumpTurn<'_> {
             });
             if thread_busy
                 || deps.plane.runs.executing_main_count(bot, Some(run.id))
-                    >= deps.plane.standing.limits.max_concurrent_runs_per_bot as usize
+                    >= deps.plane.automation.limits.max_concurrent_runs_per_bot as usize
             {
                 // Another Run holds this Thread or the last Main concurrency
                 // slot; keep this Run queued until it finishes or waits.
@@ -3466,7 +3466,7 @@ impl PumpTurn<'_> {
                         })
                     })
                     .count();
-                active >= deps.plane.standing.limits.max_concurrent_subagents as usize
+                active >= deps.plane.automation.limits.max_concurrent_subagents as usize
             } else {
                 false
             };
@@ -3636,7 +3636,7 @@ impl PumpTurn<'_> {
             &pending,
             &deps.plane.runs,
             &deps.plane.expiry,
-            &deps.plane.standing,
+            &deps.plane.automation,
         )
         .await
         {
@@ -4843,7 +4843,7 @@ async fn delivery_context(
 /// human cursor. The cursor log keeps a repeated Message ID's earlier writes,
 /// so a later rewrite cannot hide the User Message the budget resets on.
 fn delivery_budget_exhausted(context: &DeliveryContext, deps: &RunDeps) -> bool {
-    context.deliveries_since_user >= u64::from(deps.plane.standing.limits.max_subagent_deliveries)
+    context.deliveries_since_user >= u64::from(deps.plane.automation.limits.max_subagent_deliveries)
 }
 
 /// Reconciles suppressed Subagent deliveries, wakes other queued Main lanes

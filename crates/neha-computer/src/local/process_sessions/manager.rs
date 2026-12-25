@@ -79,7 +79,7 @@ impl Registry {
                 .count()
     }
 
-    fn background_sessions_for_bot(&self, bot: &str) -> usize {
+    fn background_processes_for_bot(&self, bot: &str) -> usize {
         self.sessions
             .values()
             .filter(|session| session.bot == bot && session.is_background())
@@ -93,7 +93,7 @@ impl Registry {
                 .count()
     }
 
-    fn background_sessions_for_owner(&self, bot: &str, owner_key: &str) -> usize {
+    fn background_processes_for_owner(&self, bot: &str, owner_key: &str) -> usize {
         self.sessions
             .values()
             .filter(|session| session.bot == bot && session.owner_key.as_deref() == Some(owner_key))
@@ -352,8 +352,8 @@ impl ProcessManager {
             }
             SessionScope::Background(owner_key) => {
                 let over = registry.sessions_for_bot(bot) >= MAX_SESSIONS_PER_BOT
-                    || registry.background_sessions_for_bot(bot) >= MAX_BACKGROUND_PER_BOT
-                    || registry.background_sessions_for_owner(bot, owner_key)
+                    || registry.background_processes_for_bot(bot) >= MAX_BACKGROUND_PER_BOT
+                    || registry.background_processes_for_owner(bot, owner_key)
                         >= MAX_BACKGROUND_PER_OWNER_PER_BOT;
                 if !over {
                     None
@@ -363,11 +363,11 @@ impl ProcessManager {
                         Some(format!(
                             "this Bot already runs {MAX_SESSIONS_PER_BOT} sessions on this Computer; stop one with process_stop first"
                         ))
-                    } else if registry.background_sessions_for_bot(bot) >= MAX_BACKGROUND_PER_BOT {
+                    } else if registry.background_processes_for_bot(bot) >= MAX_BACKGROUND_PER_BOT {
                         Some(format!(
                             "this Bot already runs {MAX_BACKGROUND_PER_BOT} background sessions; stop one with process_stop first"
                         ))
-                    } else if registry.background_sessions_for_owner(bot, owner_key)
+                    } else if registry.background_processes_for_owner(bot, owner_key)
                         >= MAX_BACKGROUND_PER_OWNER_PER_BOT
                     {
                         Some(format!(
@@ -1143,7 +1143,7 @@ impl ProcessManager {
     ///
     /// A reconnect compares this with the sessions the Space remembers, and a
     /// session the Space stopped waiting for can still be read afterwards.
-    pub fn background_sessions(&self) -> Vec<ProcessInfo> {
+    pub fn background_processes(&self) -> Vec<ProcessInfo> {
         let registry = self
             .registry
             .lock()

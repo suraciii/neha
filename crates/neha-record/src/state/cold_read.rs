@@ -130,9 +130,9 @@ pub struct ColdReadRequest {
     /// Question IDs not present in Hot `base.questions` to fetch from `questions`.
     pub sql_questions: BTreeSet<Id>,
     /// Targeted `(work_id, scheduled_at)` firing keys to fetch from `automation_firings`.
-    pub sql_standing_firing_occurrences: BTreeSet<(Id, Timestamp)>,
+    pub sql_automation_firing_occurrences: BTreeSet<(Id, Timestamp)>,
     /// Targeted `(work_id, run_id)` firing keys to fetch from `automation_firings`.
-    pub sql_standing_firing_runs: BTreeSet<(Id, Id)>,
+    pub sql_automation_firing_runs: BTreeSet<(Id, Id)>,
     /// Compaction keys `(chat, thread, bot)` to fetch from `compactions`.
     pub sql_compactions: BTreeSet<(Id, Option<Id>, Id)>,
     /// Group Thread keys `(group, thread)` to fetch from `threads`.
@@ -142,7 +142,7 @@ pub struct ColdReadRequest {
     pub chase_run_messages: BTreeSet<Id>,
     /// Run IDs (not in Hot `base.runs`) whose `automation_id` firing row
     /// must be chased on `RunFinished`.
-    pub chase_run_standing: BTreeSet<Id>,
+    pub chase_run_automation: BTreeSet<Id>,
     /// `(run, message)` pairs for `RunSteered` whose Run was not in Hot `base.runs`.
     pub chase_steer_messages: BTreeSet<(Id, Id)>,
     /// `(group, message)` pairs for `MessageAdded` in a Group whose parent or
@@ -186,12 +186,12 @@ impl Default for ColdReadRequest {
             sql_vault_requests_by_call: BTreeSet::new(),
             sql_runs: BTreeSet::new(),
             sql_questions: BTreeSet::new(),
-            sql_standing_firing_occurrences: BTreeSet::new(),
-            sql_standing_firing_runs: BTreeSet::new(),
+            sql_automation_firing_occurrences: BTreeSet::new(),
+            sql_automation_firing_runs: BTreeSet::new(),
             sql_compactions: BTreeSet::new(),
             sql_group_threads: BTreeSet::new(),
             chase_run_messages: BTreeSet::new(),
-            chase_run_standing: BTreeSet::new(),
+            chase_run_automation: BTreeSet::new(),
             chase_steer_messages: BTreeSet::new(),
             chase_group_thread_messages: BTreeSet::new(),
             read_set: ReadSet::default(),
@@ -226,12 +226,12 @@ impl ColdReadRequest {
             || !self.sql_vault_requests_by_call.is_empty()
             || !self.sql_runs.is_empty()
             || !self.sql_questions.is_empty()
-            || !self.sql_standing_firing_occurrences.is_empty()
-            || !self.sql_standing_firing_runs.is_empty()
+            || !self.sql_automation_firing_occurrences.is_empty()
+            || !self.sql_automation_firing_runs.is_empty()
             || !self.sql_compactions.is_empty()
             || !self.sql_group_threads.is_empty()
             || !self.chase_run_messages.is_empty()
-            || !self.chase_run_standing.is_empty()
+            || !self.chase_run_automation.is_empty()
             || !self.chase_steer_messages.is_empty()
             || !self.chase_group_thread_messages.is_empty()
             || !self.run_scopes.is_empty()
@@ -450,7 +450,7 @@ impl ColdReadRequest {
                     } else if !base.runs.contains_key(&finished.run)
                         && !batch_runs.contains_key(&finished.run)
                     {
-                        request.chase_run_standing.insert(finished.run);
+                        request.chase_run_automation.insert(finished.run);
                     }
                 }
                 EventData::RunStep(data) => request.run(base, &batch_runs, data.run),
@@ -691,14 +691,14 @@ impl ColdReadRequest {
     }
 
     fn automation_firing_occurrence(&mut self, work: Id, scheduled_at: Timestamp) {
-        self.read_set.insert_standing_firings(work);
-        self.sql_standing_firing_occurrences
+        self.read_set.insert_automation_firings(work);
+        self.sql_automation_firing_occurrences
             .insert((work, scheduled_at));
     }
 
     fn automation_firing_run(&mut self, work: Id, run: Id) {
-        self.read_set.insert_standing_firings(work);
-        self.sql_standing_firing_runs.insert((work, run));
+        self.read_set.insert_automation_firings(work);
+        self.sql_automation_firing_runs.insert((work, run));
     }
 
     fn compaction(&mut self, chat: Id, thread: Option<Id>, bot: Id) {

@@ -39,7 +39,7 @@ export function resetBots(space: FakeSpace): void {
   space.bot.name = "Scout";
   space.bot.instructions = null;
   space.bot.description = null;
-  delete space.bot.workspace_dir;
+  delete space.bot.working_dir;
   space.bot.computer = "p1";
   space.bot.full_access = false;
   space.bot.manage_bots = false;
@@ -55,7 +55,7 @@ export function resetBots(space: FakeSpace): void {
   space.otherBot.response_mode = "mentions";
   space.otherBot.instructions = null;
   space.otherBot.description = null;
-  delete space.otherBot.workspace_dir;
+  delete space.otherBot.working_dir;
   space.otherBot.usage = botUsageOf();
   space.otherBot.access = { kind: "owner_only" };
   space.otherBot.manage_bots = false;
@@ -65,7 +65,7 @@ export function resetBots(space: FakeSpace): void {
   space.thirdBot.response_mode = "mentions";
   space.thirdBot.instructions = null;
   space.thirdBot.description = null;
-  delete space.thirdBot.workspace_dir;
+  delete space.thirdBot.working_dir;
   space.thirdBot.usage = botUsageOf();
   space.thirdBot.access = { kind: "owner_only" };
   space.thirdBot.manage_bots = false;
@@ -77,7 +77,7 @@ export function resetBots(space: FakeSpace): void {
   space.sharedBot.name = "Aria";
   space.sharedBot.instructions = null;
   space.sharedBot.description = null;
-  delete space.sharedBot.workspace_dir;
+  delete space.sharedBot.working_dir;
   space.sharedBot.manage_bots = false;
   delete space.sharedBot.owner_memory_count;
   delete space.sharedBot.uses_personal_model;

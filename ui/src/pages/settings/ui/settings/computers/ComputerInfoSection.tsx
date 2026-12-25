@@ -93,7 +93,7 @@ export default function ComputerInfoSection(props: ComputerInfoSectionProps) {
   // Computers run no local daemon, so they never carry one.
   const mcpInside = () => hasDaemon() && owner() && !promoted();
   const factsVisible = () =>
-    ssh() || (computer().kind !== "local" && computer().workspace.trim() !== "");
+    ssh() || (computer().kind !== "local" && computer().working_dir.trim() !== "");
   const hasAdvanced = () => props.hasWorkspace === true || factsVisible() || mcpInside();
 
   return (
@@ -154,7 +154,7 @@ export default function ComputerInfoSection(props: ComputerInfoSectionProps) {
   function renderFacts() {
     return (
       <div class="computer-device__facts computer-advanced__row">
-        <Show when={computer().kind !== "local" && computer().workspace.trim() !== ""}>
+        <Show when={computer().kind !== "local" && computer().working_dir.trim() !== ""}>
           <DetailRow label={t("bot.computer.workspace")}>
             <span class="mono">{workspaceOf(computer())}</span>
           </DetailRow>

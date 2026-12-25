@@ -572,7 +572,7 @@ async fn finish_run_and_schedule(space: &TestSpace, owner: Id, bot: Id, run: Id,
         space.plane.locks.groups(),
         &space.plane.runs,
         board,
-        space.plane.standing.limits.max_concurrent_runs_per_bot,
+        space.plane.automation.limits.max_concurrent_runs_per_bot,
     )
     .await
     .expect("the claim schedules");

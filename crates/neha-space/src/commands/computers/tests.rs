@@ -204,16 +204,16 @@ async fn hosted_views_use_the_runtime_root_while_local_views_keep_the_recorded_p
     let links = ComputerLinks::default();
 
     assert_eq!(
-        viewed_computer(&hosted, &runtime, &links, &ssh, None, None).workspace,
+        viewed_computer(&hosted, &runtime, &links, &ssh, None, None).working_dir,
         "/current/workspace"
     );
     assert_eq!(
-        viewed_computer(&local, &runtime, &links, &ssh, None, None).workspace,
+        viewed_computer(&local, &runtime, &links, &ssh, None, None).working_dir,
         "/machine/workspace"
     );
     runtime.lock().unwrap().remove_hosted_workspace(hosted.id);
     assert_eq!(
-        viewed_computer(&hosted, &runtime, &links, &ssh, None, None).workspace,
+        viewed_computer(&hosted, &runtime, &links, &ssh, None, None).working_dir,
         "",
         "a missing hosted root fails closed instead of trusting Hot"
     );
@@ -696,7 +696,7 @@ async fn a_cancelled_size_change_closes_its_link_without_recording() {
     let arguments = neha::surface::ComputerUpdate {
         computer,
         sharing: Some(ComputerSharing::Exclusive),
-        workspace: None,
+        working_dir: None,
         screen_geometry: Some(neha::record::ScreenGeometry::Hd),
     };
     let mut update = Box::pin(computer_update(

@@ -328,7 +328,7 @@ pub fn plan_worker(
         format!("NEHA_WORKER_HOST={worker_host}"),
         format!("NEHA_WORKER_COMPUTER={}", request.computer),
         format!("NEHA_WORKER_TOKEN={}", request.token),
-        "NEHA_WORKER_WORKSPACE=/workspace".to_owned(),
+        "NEHA_WORKER_WORKING_DIR=/workspace".to_owned(),
     ];
     if target.egress_guard {
         environment.push(format!("{WORKER_EGRESS_GUARD_ENV}=1"));
@@ -888,7 +888,7 @@ mod tests {
                 "NEHA_WORKER_HOST=localhost:7337",
                 format!("NEHA_WORKER_COMPUTER={COMPUTER}"),
                 "NEHA_WORKER_TOKEN=computer-token",
-                "NEHA_WORKER_WORKSPACE=/workspace",
+                "NEHA_WORKER_WORKING_DIR=/workspace",
             ])
         );
     }

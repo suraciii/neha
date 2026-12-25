@@ -8187,7 +8187,9 @@ async fn a_summary_carrying_a_vault_secret_is_dropped_from_recorded_events() {
 #[tokio::test]
 async fn a_process_start_label_with_a_vault_secret_is_scrubbed_before_dispatch() {
     use neha::record::EventKind;
-    use neha::surface::{CommandCall, ProcessSessionList, ProcessSessionListResult, RunTrace};
+    use neha::surface::{
+        BackgroundProcessList, BackgroundProcessListResult, CommandCall, RunTrace,
+    };
     use neha_loop::{Dispatched, Recorder as _};
 
     let (space, owner, bot, chat, run) = vault_recorder_space().await;
@@ -8501,7 +8503,7 @@ async fn a_process_start_label_with_a_vault_secret_is_scrubbed_before_dispatch()
         &owner_account,
         &session,
         Id::new(),
-        CommandCall::ProcessSessionList(ProcessSessionList {
+        CommandCall::BackgroundProcessList(BackgroundProcessList {
             computer: Some(computer),
             ..Default::default()
         }),
@@ -8510,7 +8512,7 @@ async fn a_process_start_label_with_a_vault_secret_is_scrubbed_before_dispatch()
     .unwrap()
     .result;
     assert!(!listed.to_string().contains(secret));
-    let listed: ProcessSessionListResult = serde_json::from_value(listed).unwrap();
+    let listed: BackgroundProcessListResult = serde_json::from_value(listed).unwrap();
     let item = |session_id: &str| {
         listed
             .sessions

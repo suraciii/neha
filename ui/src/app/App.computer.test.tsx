@@ -271,7 +271,7 @@ describe("the Chat's Computer panel", () => {
 
     // A Local Computer's record names no Workspace, so the panel says nothing.
     space.bot.computer = "p1";
-    space.computer.workspace = "";
+    space.computer.working_dir = "";
     cleanup();
     const local = await inspectComputer();
     expect(fact(local, "Kind")).toBe("Local Computer");

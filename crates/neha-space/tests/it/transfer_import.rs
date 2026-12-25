@@ -1733,7 +1733,7 @@ async fn import_sqlite_archive_round_trip_sanitizes_and_verifies() {
         assert_eq!(computer.kind, "local");
         assert!(computer.space);
         assert_eq!(computer.name, "This computer");
-        assert_eq!(computer.workspace, "");
+        assert_eq!(computer.working_dir, "");
         assert_eq!(state.computer_order, vec![new_computer_id]);
         assert!(
             state

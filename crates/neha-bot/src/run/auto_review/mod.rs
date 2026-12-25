@@ -955,7 +955,7 @@ async fn review_context(log: &RunLog<'_>) -> Option<ReviewContext> {
         bot_name,
         bot_role,
         automation_id,
-        standing,
+        automation_meta,
         steer_ids,
         answer_ids,
         solo,
@@ -972,7 +972,7 @@ async fn review_context(log: &RunLog<'_>) -> Option<ReviewContext> {
             RunOrigin::Automation => run.automation.or(run.origin_automation),
             _ => run.origin_automation,
         };
-        let standing = automation_id.and_then(|work| {
+        let automation_meta = automation_id.and_then(|work| {
             state
                 .automation
                 .get(&work)
@@ -1020,7 +1020,7 @@ async fn review_context(log: &RunLog<'_>) -> Option<ReviewContext> {
             bot.name.clone(),
             bot.instructions.clone().unwrap_or_default(),
             automation_id,
-            standing,
+            automation_meta,
             steer_ids,
             answer_ids,
             solo,
@@ -1036,7 +1036,7 @@ async fn review_context(log: &RunLog<'_>) -> Option<ReviewContext> {
     // verifiable creator and fails closed rather than trusting a replay-only
     // instruction.
     let automation_prompt = if origin == RunOrigin::Automation || automation_id.is_some() {
-        let (work, creator, prompt, prompt_author) = standing?;
+        let (work, creator, prompt, prompt_author) = automation_meta?;
         if creator != acting {
             return None;
         }
@@ -1690,7 +1690,7 @@ mod tests {
             owner: Id::new(),
             kind: kind.to_owned(),
             online: true,
-            workspace: String::new(),
+            working_dir: String::new(),
             name: "Machine".to_owned(),
             sharing: ComputerSharing::Shared,
             space: false,

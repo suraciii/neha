@@ -1779,7 +1779,7 @@ space_env = {
 }
 assert space_env["NEHA_WORKER_IMAGE"] == expected_worker
 assert space_env["NEHA_ALLOW_PRIVATE_ENDPOINTS"] == "1"
-assert space_env["NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS"] == "0"
+assert space_env["NEHA_WORKING_DIR_ARCHIVE_IDLE_DAYS"] == "0"
 assert space_env["NEHA_COMPUTE_POOL"] == "default"
 assert space_env["NEHA_COMPUTE_POOLS"] == "default"
 gateway_env = {

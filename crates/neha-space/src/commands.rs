@@ -452,7 +452,7 @@ pub struct CommandContext<'a> {
     /// The clock and limit for unattended waiting requests.
     pub(crate) expiry: neha_bot::expiry::Expiry,
     /// Automation limits and serialized firing decisions.
-    pub(crate) standing: &'a neha_bot::automation::AutomationControl,
+    pub(crate) automation: &'a neha_bot::automation::AutomationControl,
     /// The live event stream a command may broadcast on.
     pub events: &'a tokio::sync::broadcast::Sender<Event>,
     /// Tells the sockets a command ended their session.
@@ -807,14 +807,14 @@ async fn execute_inner(
             .await
         }
         CommandCall::ComputerList => list_computers(context, account.id).await,
-        CommandCall::ProcessSessionList(filter) => {
-            processes::process_session_list(context, account.id, filter).await
+        CommandCall::BackgroundProcessList(filter) => {
+            processes::background_process_list(context, account.id, filter).await
         }
-        CommandCall::ProcessSessionInspect(request) => {
-            processes::process_session_inspect(context, account.id, request).await
+        CommandCall::BackgroundProcessInspect(request) => {
+            processes::background_process_inspect(context, account.id, request).await
         }
-        CommandCall::ProcessSessionStop(request) => {
-            processes::process_session_stop(context, account.id, request).await
+        CommandCall::BackgroundProcessStop(request) => {
+            processes::background_process_stop(context, account.id, request).await
         }
         CommandCall::ComputerCreate(arguments) => {
             computer_create(context, account, command_id, fingerprint, arguments).await

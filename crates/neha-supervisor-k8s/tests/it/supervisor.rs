@@ -1554,7 +1554,7 @@ async fn worker_pods_receive_the_egress_proxy_and_transfer_jobs_do_not() {
             "NEHA_PUBLIC_HOST",
             "NEHA_WORKER_COMPUTER",
             "NEHA_WORKER_TOKEN",
-            "NEHA_WORKER_WORKSPACE",
+            "NEHA_WORKER_WORKING_DIR",
             "HTTP_PROXY",
             "HTTPS_PROXY",
             "http_proxy",

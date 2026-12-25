@@ -32,7 +32,7 @@ use neha_record::store::{AppendRequest, AppendResult, ProjectedStore, StoreError
 /// The record seam Standing Operations use in production and focused tests.
 pub trait AutomationAppend: Send + Sync {
     /// Appends and reports whether the store already applied and published it.
-    fn append_for_standing(
+    fn append_for_automation(
         &self,
         request: AppendRequest,
     ) -> BoxFuture<'_, Result<(AppendResult, bool), StoreError>>;
@@ -54,7 +54,7 @@ pub trait AutomationAppend: Send + Sync {
 }
 
 impl AutomationAppend for ProjectedStore {
-    fn append_for_standing(
+    fn append_for_automation(
         &self,
         request: AppendRequest,
     ) -> BoxFuture<'_, Result<(AppendResult, bool), StoreError>> {
@@ -74,11 +74,11 @@ impl AutomationAppend for ProjectedStore {
 }
 
 impl AutomationAppend for Arc<ProjectedStore> {
-    fn append_for_standing(
+    fn append_for_automation(
         &self,
         request: AppendRequest,
     ) -> BoxFuture<'_, Result<(AppendResult, bool), StoreError>> {
-        self.as_ref().append_for_standing(request)
+        self.as_ref().append_for_automation(request)
     }
 
     fn automation_baseline(
@@ -703,7 +703,7 @@ impl<'a> AutomationOps<'a> {
         }
         let (appended, applied) = self
             .store
-            .append_for_standing(request)
+            .append_for_automation(request)
             .await
             .map_err(BotError::from_store_error)?;
         if !applied && !appended.existing {
@@ -1206,7 +1206,7 @@ impl<'a> AutomationOps<'a> {
     /// The authoritative projection answers through `runs_standing_active`;
     /// a bare recording store without projection reads falls back to Hot
     /// state in `seq` order.
-    pub async fn active_standing_run_ids(&self, work: Option<Id>) -> Result<Vec<Id>, BotError> {
+    pub async fn active_automation_run_ids(&self, work: Option<Id>) -> Result<Vec<Id>, BotError> {
         if let Some(reader) = self.store.automation_reader() {
             return reader
                 .automation_active_runs(work)
@@ -1234,7 +1234,7 @@ impl<'a> AutomationOps<'a> {
         &self,
         work: Option<Id>,
     ) -> Result<Vec<neha_record::state::RunView>, BotError> {
-        let ids = self.active_standing_run_ids(work).await?;
+        let ids = self.active_automation_run_ids(work).await?;
         let state = self
             .state
             .read()
@@ -1575,7 +1575,7 @@ impl<'a> AutomationOps<'a> {
 
     /// Ends queued Automation that never started within 24 hours.
     pub async fn scan_stale(&self) -> Result<(), BotError> {
-        let active_ids = self.active_standing_run_ids(None).await?;
+        let active_ids = self.active_automation_run_ids(None).await?;
         self.scan_stale_with_ids(&active_ids).await
     }
 

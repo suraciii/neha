@@ -3016,25 +3016,25 @@ async fn finished_run_merges_conversation_scoped_view_card_images_into_reply_fil
     running.shutdown().await;
 }
 
-struct FinishedStandingRun<'a> {
+struct FinishedAutomationRun<'a> {
     run: Id,
     status: &'a str,
     error: Option<&'a str>,
     reply: Option<(Id, &'a str)>,
 }
 
-async fn append_finished_standing_run(
+async fn append_finished_automation_run(
     server: &crate::server::SpaceServer,
     owner: Id,
     bot: Id,
     chat: Id,
     trigger: Id,
-    finished_run: FinishedStandingRun<'_>,
+    finished_run: FinishedAutomationRun<'_>,
 ) {
     use neha::record::{Author, EventDraft, EventKind, RunOrigin};
     use neha_record_sql::store::AppendRequest;
 
-    let FinishedStandingRun {
+    let FinishedAutomationRun {
         run,
         status,
         error,
@@ -3174,13 +3174,13 @@ async fn a_silent_automation_run_sends_no_channel_message() {
         .expect("seed the Chat");
 
     let silent_run = Id::new();
-    append_finished_standing_run(
+    append_finished_automation_run(
         server,
         owner,
         bot,
         chat,
         trigger,
-        FinishedStandingRun {
+        FinishedAutomationRun {
             run: silent_run,
             status: "succeeded",
             error: None,
@@ -3197,13 +3197,13 @@ async fn a_silent_automation_run_sends_no_channel_message() {
     );
 
     let failed_run = Id::new();
-    append_finished_standing_run(
+    append_finished_automation_run(
         server,
         owner,
         bot,
         chat,
         trigger,
-        FinishedStandingRun {
+        FinishedAutomationRun {
             run: failed_run,
             status: "failed",
             error: Some("boom"),
@@ -3222,13 +3222,13 @@ async fn a_silent_automation_run_sends_no_channel_message() {
 
     let answered_run = Id::new();
     let reply = Id::new();
-    append_finished_standing_run(
+    append_finished_automation_run(
         server,
         owner,
         bot,
         chat,
         trigger,
-        FinishedStandingRun {
+        FinishedAutomationRun {
             run: answered_run,
             status: "succeeded",
             error: None,

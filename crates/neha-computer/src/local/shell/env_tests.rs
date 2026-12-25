@@ -209,7 +209,7 @@ mod path_tests {
     async fn a_local_shell_preserves_host_terminal_env_strips_neha_vars_and_sets_workspace() {
         // Unique variable names: non-NEHA dev/proxy vars must survive, while
         // every `NEHA_*` (any ASCII case) from the daemon's environment must be
-        // stripped and replaced only by `NEHA_WORKSPACE` + `io.env`.
+        // stripped and replaced only by `NEHA_WORKING_DIR` + `io.env`.
         const HOST_PROXY_VAR: &str = "HTTPS_PROXY_NEHA_LOCAL_TEST";
         const HOST_DEV_VAR: &str = "CARGO_REGISTRIES_NEHA_LOCAL_TEST";
         const STRIP_UPPER: &str = "NEHA_MASTER_KEY_LOCAL_TEST";
@@ -228,14 +228,14 @@ mod path_tests {
             ("NEHA_BOT_TOKEN".to_owned(), "run-bot-token".to_owned()),
             ("CUSTOM_IO_VAR".to_owned(), "from-io-env".to_owned()),
             (
-                "NEHA_WORKSPACE".to_owned(),
+                "NEHA_WORKING_DIR".to_owned(),
                 "/shadowed-caller-workspace".to_owned(),
             ),
         ]);
 
         let command = format!(
             "printf 'HOME=%s\\nWS=%s\\nPROXY=%s\\nDEV=%s\\nUPPER=%s\\nLOWER=%s\\nTOKEN=%s\\nIO=%s\\n' \
-             \"$HOME\" \"$NEHA_WORKSPACE\" \"${HOST_PROXY_VAR}\" \"${HOST_DEV_VAR}\" \
+             \"$HOME\" \"$NEHA_WORKING_DIR\" \"${HOST_PROXY_VAR}\" \"${HOST_DEV_VAR}\" \
              \"${STRIP_UPPER}\" \"${STRIP_LOWER}\" \"$NEHA_BOT_TOKEN\" \"$CUSTOM_IO_VAR\""
         );
         let shell_result = runtime.shell(&command).await;
@@ -265,7 +265,7 @@ mod path_tests {
         }
         assert!(
             out.contains(&format!("WS={}\n", runtime.workspace().display())),
-            "a Local shell must set NEHA_WORKSPACE to the Bot folder: {out}"
+            "a Local shell must set NEHA_WORKING_DIR to the Bot folder: {out}"
         );
         assert!(
             out.contains("PROXY=http://127.0.0.1:7890\n"),
@@ -690,7 +690,7 @@ mod machine_office_env_tests {
                 "/caller/forged/python".to_owned(),
             ),
             (
-                "NEHA_WORKSPACE".to_owned(),
+                "NEHA_WORKING_DIR".to_owned(),
                 "/shadowed/workspace".to_owned(),
             ),
             ("NEHA_BOT_TOKEN".to_owned(), "run-bot-token".to_owned()),
@@ -704,9 +704,9 @@ mod machine_office_env_tests {
             "the verified interpreter must override host and caller values"
         );
         assert_eq!(
-            value_of(&shell, "NEHA_WORKSPACE"),
+            value_of(&shell, "NEHA_WORKING_DIR"),
             Some(runtime.workspace().as_os_str()),
-            "NEHA_WORKSPACE keeps its authoritative value"
+            "NEHA_WORKING_DIR keeps its authoritative value"
         );
         assert_eq!(
             value_of(&shell, "NEHA_BOT_TOKEN"),

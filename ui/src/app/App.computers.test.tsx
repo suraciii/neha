@@ -352,7 +352,7 @@ describe("App computer management", () => {
     space.computer.sandboxed = false;
     space.computer.supports_grants = false;
     space.computer.supports_full_access = false;
-    space.bot.workspace_dir = "Scout";
+    space.bot.working_dir = "Scout";
     const view = await openChat();
     await openBotPanel(view);
     await openBotTab(view, "computer");
@@ -384,7 +384,7 @@ describe("App computer management", () => {
     type(view, "computer_workspace", "/projects/tickets");
     press(view, "Save");
     await waitFor(() =>
-      expect(space.computerUpdates).toEqual([{ computer: "p1", workspace: "/projects/tickets" }]),
+      expect(space.computerUpdates).toEqual([{ computer: "p1", working_dir: "/projects/tickets" }]),
     );
     // The calm note above the pane names both directories.
     await waitFor(() =>
@@ -1014,8 +1014,8 @@ describe("App computer management", () => {
     // A Computer the User paired does not always name a workspace. The list
     // names it by the name the Space gave it rather than by that path, so no
     // row is a blank, and its details still say what it is.
-    space.computer.workspace = "";
-    space.otherComputer.workspace = "";
+    space.computer.working_dir = "";
+    space.otherComputer.working_dir = "";
     const view = await openSettings("Computers", "computers");
 
     await waitFor(() => expect(listRows(view)).toHaveLength(2));

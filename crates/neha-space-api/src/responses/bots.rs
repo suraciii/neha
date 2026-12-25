@@ -73,9 +73,13 @@ pub struct BotCreatedView {
     pub instructions: Option<String>,
     /// The folder name it locks inside its Computer's Workspace; absent for a
     /// Bot recorded before names were locked, which keeps using its own id.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "workspace_dir"
+    )]
     #[ts(optional = nullable)]
-    pub workspace_dir: Option<String>,
+    pub working_dir: Option<String>,
     /// Its Computer.
     pub computer: Id,
     /// Its Chat with the owner.

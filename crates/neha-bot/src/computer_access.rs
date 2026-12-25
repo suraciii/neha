@@ -130,7 +130,7 @@ pub fn computer_path_style(
     if let Some(style) = declared {
         return style;
     }
-    for path in [Some(computer.workspace.as_str()), run_cwd]
+    for path in [Some(computer.working_dir.as_str()), run_cwd]
         .into_iter()
         .flatten()
     {
@@ -332,7 +332,7 @@ pub fn run_workspace(
                 .or_else(|| links.reported_workspace(computer))
         })
         .filter(|workspace| !workspace.trim().is_empty())
-        .or_else(|| (!view.workspace.trim().is_empty()).then(|| view.workspace.clone()))
+        .or_else(|| (!view.working_dir.trim().is_empty()).then(|| view.working_dir.clone()))
 }
 
 /// Returns why the acting User may not use a Computer's local MCP server.

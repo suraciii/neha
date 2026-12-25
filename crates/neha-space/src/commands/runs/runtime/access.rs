@@ -222,7 +222,7 @@ impl RedactingRuntime<'_> {
         let current = computer
             .ssh
             .as_ref()
-            .map(|config| neha_ssh::settings_digest(config, &computer.workspace));
+            .map(|config| neha_ssh::settings_digest(config, &computer.working_dir));
         (current.as_deref() != Some(recorded))
             .then(|| neha_ssh::APPROVAL_SETTINGS_CHANGED.to_owned())
     }

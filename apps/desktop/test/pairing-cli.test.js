@@ -163,7 +163,7 @@ test("a desktop write and a concurrent Rust pair keep both records", {
       "--pairing-code",
       "--space",
       `http://127.0.0.1:${port}`,
-      "--workspace",
+      "--working-dir",
       workspace.b,
       "--yes",
     ],
@@ -255,7 +255,7 @@ test("a CLI pair that replaced A's record survives A's rollback", {
   // Meanwhile a CLI pair for the same Space finished with another Computer.
   const pair = spawn(
     BINARY,
-    ["computer", "pair", "--pairing-code", "--space", key, "--workspace", workspace.a, "--yes"],
+    ["computer", "pair", "--pairing-code", "--space", key, "--working-dir", workspace.a, "--yes"],
     {
       env: { ...process.env, NEHA_COMPUTER_HOME: config },
       stdio: ["ignore", "pipe", "pipe"],
@@ -366,7 +366,7 @@ test("the CLI refuses every unusable record alike and never echoes its token", {
         "https://third.example.com",
         "--computer",
         COMPUTER,
-        "--workspace",
+        "--working-dir",
         workspace.third,
       ],
       { input: JSON.stringify({ token: randomSecret() }) },
@@ -406,7 +406,7 @@ test("the CLI refuses parent and symlinked Workspaces", { skip: !AVAILABLE }, as
         ACME,
         "--computer",
         COMPUTER,
-        "--workspace",
+        "--working-dir",
         workspace,
       ],
       { input: token },

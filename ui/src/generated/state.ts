@@ -454,7 +454,7 @@ instructions?: string | null,
  * The folder name it locks inside its Computer's Workspace; absent for a
  * Bot recorded before names were locked, which keeps using its own id.
  */
-workspace_dir?: string | null,
+working_dir?: string | null,
 /**
  * Its Computer.
  */
@@ -853,9 +853,9 @@ kind: string,
  */
 online: boolean,
 /**
- * The Computer's workspace directory.
+ * The Computer's working directory.
  */
-workspace: string,
+working_dir: string,
 /**
  * Its name for its owner.
  */

@@ -859,7 +859,7 @@ impl ProjectedStore {
     /// Returns the earliest Automation deadline from the incremental
     /// `WakeupState` cache without scanning `State::runs` or
     /// `State::automation_firings`.
-    pub fn next_standing_wake(&self, now: Timestamp) -> Result<Option<Timestamp>, StoreError> {
+    pub fn next_automation_wake(&self, now: Timestamp) -> Result<Option<Timestamp>, StoreError> {
         let state = self
             .inner
             .state
@@ -882,7 +882,7 @@ impl ProjectedStore {
                 })?;
             cache.wakeup_dirty = false;
         }
-        Ok(cache.wakeup.next_standing_wake(&*state, now))
+        Ok(cache.wakeup.next_automation_wake(&*state, now))
     }
 
     /// Reports whether this Space holds any Run that must block passivation at

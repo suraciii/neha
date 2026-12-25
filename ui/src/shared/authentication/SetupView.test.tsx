@@ -108,7 +108,7 @@ describe("one-step setup", () => {
 
   it("uses Deployment copy for a multi-Space Hosted setup", async () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
-      answer({ totp_required: true, challenge: "challenge-1" }),
+      answer({ authenticator_required: true, challenge: "challenge-1" }),
     );
     const view = render(() => (
       <SetupView

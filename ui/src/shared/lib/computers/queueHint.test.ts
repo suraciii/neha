@@ -9,7 +9,7 @@ function computer(overrides: Partial<Computer> = {}): Computer {
     owner: "u1",
     kind: "local",
     online: true,
-    workspace: "/work",
+    working_dir: "/work",
     name: "Studio",
     sharing: "exclusive",
     space: false,

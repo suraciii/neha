@@ -48,7 +48,7 @@ export default function SetupView(props: SetupViewProps) {
           : { username: identifier().trim() }),
         password: password(),
       });
-      if ("totp_required" in result) {
+      if ("authenticator_required" in result) {
         setError(alreadyInitialized());
         return;
       }

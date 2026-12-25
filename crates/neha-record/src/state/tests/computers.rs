@@ -172,7 +172,7 @@ fn an_ssh_computer_replays_its_settings_and_accepts_an_update() {
     {
         let view = &state.computers[&computer];
         assert_eq!(view.kind, "ssh");
-        assert_eq!(view.workspace, "/srv");
+        assert_eq!(view.working_dir, "/srv");
         assert_eq!(view.ssh.as_ref(), Some(&ssh_settings(false)));
         // An SSH Computer runs on a host with no fence, from a Posix path, and
         // serves no granted folders or full access.
@@ -201,7 +201,7 @@ fn an_ssh_computer_replays_its_settings_and_accepts_an_update() {
         state.computers[&computer].ssh.as_ref(),
         Some(&ssh_settings(true))
     );
-    assert_eq!(state.computers[&computer].workspace, "/work");
+    assert_eq!(state.computers[&computer].working_dir, "/work");
 
     state
         .apply(&event(
@@ -817,7 +817,7 @@ fn a_local_computer_workspace_replays_without_changing_sharing() {
         .unwrap();
     {
         let view = &state.computers[&local];
-        assert_eq!(view.workspace, "/home/ada/project");
+        assert_eq!(view.working_dir, "/home/ada/project");
         assert_eq!(view.sharing, ComputerSharing::Shared);
     }
 
@@ -851,7 +851,7 @@ fn a_local_computer_workspace_replays_without_changing_sharing() {
             5,
         ))
         .unwrap();
-    assert_eq!(state.computers[&ssh].workspace, "/srv/other");
+    assert_eq!(state.computers[&ssh].working_dir, "/srv/other");
 
     // Historical records carried `default_working_dir` and its clear flag at
     // version 1; both replay cleanly and are ignored now.
@@ -879,7 +879,7 @@ fn a_local_computer_workspace_replays_without_changing_sharing() {
             7,
         ))
         .unwrap();
-    assert_eq!(state.computers[&local].workspace, "/home/ada/project");
+    assert_eq!(state.computers[&local].working_dir, "/home/ada/project");
 
     // A Hosted Computer does not apply a workspace update from the record.
     state
@@ -894,7 +894,7 @@ fn a_local_computer_workspace_replays_without_changing_sharing() {
             8,
         ))
         .unwrap();
-    assert_eq!(state.computers[&hosted].workspace, "workspaces/hosted");
+    assert_eq!(state.computers[&hosted].working_dir, "workspaces/hosted");
 
     // A Local Computer's sharing is fixed.
     let error = state

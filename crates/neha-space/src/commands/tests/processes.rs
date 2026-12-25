@@ -9,8 +9,9 @@ use super::test_support::*;
 use crate::computer_link::{AccessCapabilities, Answer, ScreenDeclaration};
 use neha::record::{GroupMemberRef, GroupPrincipal, GroupRole};
 use neha::surface::{
-    CommandCall, MessageSend, ProcessSessionInspect, ProcessSessionList, ProcessSessionListResult,
-    ProcessSessionSnapshot, ProcessSessionStop, ProcessSessionView,
+    BackgroundProcessInspect, BackgroundProcessList, BackgroundProcessListResult,
+    BackgroundProcessSnapshot, BackgroundProcessStop, BackgroundProcessView, CommandCall,
+    MessageSend,
 };
 use neha_bot::process_events::{delete_launch_secrets, store_launch_secrets};
 use neha_bot::process_sessions::LaunchSecrets;
@@ -216,14 +217,14 @@ async fn a_computer_owner_sees_resource_lines_but_never_another_terminal() {
         &computer_owner,
         &session(),
         Id::new(),
-        CommandCall::ProcessSessionList(ProcessSessionList {
+        CommandCall::BackgroundProcessList(BackgroundProcessList {
             computer: Some(fixture.computer),
             ..Default::default()
         }),
     )
     .await
     .unwrap();
-    let listed: ProcessSessionListResult = serde_json::from_value(listed.result).unwrap();
+    let listed: BackgroundProcessListResult = serde_json::from_value(listed.result).unwrap();
     assert_eq!(
         listed.sessions.len(),
         2,
@@ -260,14 +261,14 @@ async fn a_computer_owner_sees_resource_lines_but_never_another_terminal() {
         &author,
         &session(),
         Id::new(),
-        CommandCall::ProcessSessionList(ProcessSessionList {
+        CommandCall::BackgroundProcessList(BackgroundProcessList {
             computer: Some(fixture.computer),
             ..Default::default()
         }),
     )
     .await
     .unwrap();
-    let listed: ProcessSessionListResult = serde_json::from_value(listed.result).unwrap();
+    let listed: BackgroundProcessListResult = serde_json::from_value(listed.result).unwrap();
     assert_eq!(
         listed
             .sessions
@@ -286,14 +287,14 @@ async fn a_computer_owner_sees_resource_lines_but_never_another_terminal() {
         &admin,
         &session(),
         Id::new(),
-        CommandCall::ProcessSessionList(ProcessSessionList {
+        CommandCall::BackgroundProcessList(BackgroundProcessList {
             computer: Some(fixture.computer),
             ..Default::default()
         }),
     )
     .await
     .unwrap();
-    let listed: ProcessSessionListResult = serde_json::from_value(listed.result).unwrap();
+    let listed: BackgroundProcessListResult = serde_json::from_value(listed.result).unwrap();
     assert!(listed.sessions.is_empty(), "a stranger sees nothing here");
 }
 
@@ -305,10 +306,10 @@ async fn only_the_author_and_the_computer_owner_may_inspect_or_stop() {
     let computer_owner = fixture.account(fixture.member, true);
     let admin = fixture.account(fixture.admin, true);
     let inspect = || {
-        CommandCall::ProcessSessionInspect(ProcessSessionInspect {
+        CommandCall::BackgroundProcessInspect(BackgroundProcessInspect {
             computer: fixture.computer,
             session_id: "a-1".to_owned(),
-            view: ProcessSessionView::Screen,
+            view: BackgroundProcessView::Screen,
         })
     };
 
@@ -342,7 +343,7 @@ async fn only_the_author_and_the_computer_owner_may_inspect_or_stop() {
         &admin,
         &session(),
         Id::new(),
-        CommandCall::ProcessSessionStop(ProcessSessionStop {
+        CommandCall::BackgroundProcessStop(BackgroundProcessStop {
             computer: fixture.computer,
             session_id: "a-1".to_owned(),
         }),
@@ -368,7 +369,7 @@ async fn only_the_author_and_the_computer_owner_may_inspect_or_stop() {
         &computer_owner,
         &session(),
         Id::new(),
-        CommandCall::ProcessSessionStop(ProcessSessionStop {
+        CommandCall::BackgroundProcessStop(BackgroundProcessStop {
             computer: fixture.computer,
             session_id: "a-1".to_owned(),
         }),
@@ -402,7 +403,7 @@ async fn only_the_author_and_the_computer_owner_may_inspect_or_stop() {
         &author,
         &session(),
         Id::new(),
-        CommandCall::ProcessSessionStop(ProcessSessionStop {
+        CommandCall::BackgroundProcessStop(BackgroundProcessStop {
             computer: fixture.computer,
             session_id: "a-1".to_owned(),
         }),
@@ -423,7 +424,7 @@ async fn a_failed_stop_rolls_back_its_user_stop_mark() {
         &author,
         &session(),
         Id::new(),
-        CommandCall::ProcessSessionStop(ProcessSessionStop {
+        CommandCall::BackgroundProcessStop(BackgroundProcessStop {
             computer: fixture.computer,
             session_id: "a-1".to_owned(),
         }),
@@ -482,7 +483,7 @@ async fn a_stop_keeps_the_scrubbed_conversation_the_exit_cannot_read() {
             &author,
             &caller,
             Id::new(),
-            CommandCall::ProcessSessionStop(ProcessSessionStop {
+            CommandCall::BackgroundProcessStop(BackgroundProcessStop {
                 computer: fixture.computer,
                 session_id: "s-1".to_owned(),
             }),
@@ -539,16 +540,16 @@ async fn a_stop_keeps_the_scrubbed_conversation_the_exit_cannot_read() {
         }),
     )
     .await;
-    let snapshot: ProcessSessionSnapshot = serde_json::from_value(
+    let snapshot: BackgroundProcessSnapshot = serde_json::from_value(
         execute(
             &context,
             &author,
             &session(),
             Id::new(),
-            CommandCall::ProcessSessionInspect(ProcessSessionInspect {
+            CommandCall::BackgroundProcessInspect(BackgroundProcessInspect {
                 computer: fixture.computer,
                 session_id: "s-1".to_owned(),
-                view: ProcessSessionView::Conversation,
+                view: BackgroundProcessView::Conversation,
             }),
         )
         .await
@@ -591,7 +592,7 @@ async fn a_silent_computer_still_hears_the_stop() {
             &author,
             &caller,
             Id::new(),
-            CommandCall::ProcessSessionStop(ProcessSessionStop {
+            CommandCall::BackgroundProcessStop(BackgroundProcessStop {
                 computer: fixture.computer,
                 session_id: "s-2".to_owned(),
             }),
@@ -655,7 +656,7 @@ async fn a_second_failed_stop_does_not_roll_back_the_first_stops_mark() {
         &author,
         &session(),
         Id::new(),
-        CommandCall::ProcessSessionStop(ProcessSessionStop {
+        CommandCall::BackgroundProcessStop(BackgroundProcessStop {
             computer: fixture.computer,
             session_id: "a-1".to_owned(),
         }),
@@ -670,7 +671,7 @@ async fn a_second_failed_stop_does_not_roll_back_the_first_stops_mark() {
         &author,
         &session(),
         Id::new(),
-        CommandCall::ProcessSessionStop(ProcessSessionStop {
+        CommandCall::BackgroundProcessStop(BackgroundProcessStop {
             computer: fixture.computer,
             session_id: "a-1".to_owned(),
         }),
@@ -716,7 +717,7 @@ async fn a_stop_waits_for_the_terminal_gate_before_marking_the_row() {
             &author,
             &caller,
             Id::new(),
-            CommandCall::ProcessSessionStop(ProcessSessionStop {
+            CommandCall::BackgroundProcessStop(BackgroundProcessStop {
                 computer: fixture.computer,
                 session_id: "a-1".to_owned(),
             }),
@@ -780,7 +781,7 @@ async fn a_stopped_process_exit_wake_reports_a_user_stop() {
         &author,
         &session(),
         Id::new(),
-        CommandCall::ProcessSessionStop(ProcessSessionStop {
+        CommandCall::BackgroundProcessStop(BackgroundProcessStop {
             computer: fixture.computer,
             session_id: "w-1".to_owned(),
         }),
@@ -880,7 +881,7 @@ async fn a_stopped_process_that_vanished_elsewhere_still_reports_a_user_stop() {
         &author,
         &session(),
         Id::new(),
-        CommandCall::ProcessSessionStop(ProcessSessionStop {
+        CommandCall::BackgroundProcessStop(BackgroundProcessStop {
             computer: fixture.computer,
             session_id: "w-2".to_owned(),
         }),
@@ -982,7 +983,7 @@ async fn an_in_process_hosted_process_stop_marks_it_and_uses_its_manager() {
         &owner,
         &session(),
         Id::new(),
-        CommandCall::ProcessSessionStop(ProcessSessionStop {
+        CommandCall::BackgroundProcessStop(BackgroundProcessStop {
             computer: fixture.computer,
             session_id: "h-1".to_owned(),
         }),
@@ -1106,10 +1107,10 @@ async fn inspect_with_answer(
             author,
             caller,
             Id::new(),
-            CommandCall::ProcessSessionInspect(ProcessSessionInspect {
+            CommandCall::BackgroundProcessInspect(BackgroundProcessInspect {
                 computer: fixture.computer,
                 session_id: session.to_owned(),
-                view: ProcessSessionView::Stream,
+                view: BackgroundProcessView::Stream,
             }),
         ),
         answer_peek_with(std::sync::Arc::clone(link), outgoing, answer),
@@ -1278,10 +1279,10 @@ async fn a_terminal_inspect_scrubs_launch_secrets_and_withholds_when_they_are_lo
             &author,
             &session_id,
             Id::new(),
-            CommandCall::ProcessSessionInspect(ProcessSessionInspect {
+            CommandCall::BackgroundProcessInspect(BackgroundProcessInspect {
                 computer: fixture.computer,
                 session_id: "a-1".to_owned(),
-                view: ProcessSessionView::Screen,
+                view: BackgroundProcessView::Screen,
             }),
         ),
         answer_peek(
@@ -1290,7 +1291,8 @@ async fn a_terminal_inspect_scrubs_launch_secrets_and_withholds_when_they_are_lo
             peek_screen(&screen),
         ),
     );
-    let snapshot: ProcessSessionSnapshot = serde_json::from_value(result.unwrap().result).unwrap();
+    let snapshot: BackgroundProcessSnapshot =
+        serde_json::from_value(result.unwrap().result).unwrap();
     let rendered = snapshot.screen.expect("a screen answer").content;
     assert!(rendered.contains("[redacted]"), "{rendered}");
     for secret in [long, short, token] {
@@ -1315,10 +1317,10 @@ async fn a_terminal_inspect_scrubs_launch_secrets_and_withholds_when_they_are_lo
             &author,
             &session_id,
             Id::new(),
-            CommandCall::ProcessSessionInspect(ProcessSessionInspect {
+            CommandCall::BackgroundProcessInspect(BackgroundProcessInspect {
                 computer: fixture.computer,
                 session_id: "a-1".to_owned(),
-                view: ProcessSessionView::Stream,
+                view: BackgroundProcessView::Stream,
             }),
         ),
         answer_peek(
@@ -1327,7 +1329,8 @@ async fn a_terminal_inspect_scrubs_launch_secrets_and_withholds_when_they_are_lo
             peek_stream(&stdout, &stderr),
         ),
     );
-    let snapshot: ProcessSessionSnapshot = serde_json::from_value(result.unwrap().result).unwrap();
+    let snapshot: BackgroundProcessSnapshot =
+        serde_json::from_value(result.unwrap().result).unwrap();
     let stream = snapshot.stream.expect("a stream answer");
     for secret in [long, short, token] {
         assert!(
@@ -1366,10 +1369,10 @@ async fn a_terminal_inspect_scrubs_launch_secrets_and_withholds_when_they_are_lo
         &author,
         &session(),
         Id::new(),
-        CommandCall::ProcessSessionInspect(ProcessSessionInspect {
+        CommandCall::BackgroundProcessInspect(BackgroundProcessInspect {
             computer: fixture.computer,
             session_id: "a-1".to_owned(),
-            view: ProcessSessionView::Stream,
+            view: BackgroundProcessView::Stream,
         }),
     )
     .await
@@ -1405,10 +1408,10 @@ async fn inspect_maps_only_an_ended_process_without_its_session_to_not_found() {
         .process_sessions()
         .manager(fixture.computer);
     let inspect = |session: &str| {
-        CommandCall::ProcessSessionInspect(ProcessSessionInspect {
+        CommandCall::BackgroundProcessInspect(BackgroundProcessInspect {
             computer: fixture.computer,
             session_id: session.to_owned(),
-            view: ProcessSessionView::Stream,
+            view: BackgroundProcessView::Stream,
         })
     };
     let gone = execute(&context, &author, &session(), Id::new(), inspect("e-1"))
@@ -1455,10 +1458,10 @@ async fn inspect_keeps_other_unavailability() {
         }
     }
     let inspect = |session: &str| {
-        CommandCall::ProcessSessionInspect(ProcessSessionInspect {
+        CommandCall::BackgroundProcessInspect(BackgroundProcessInspect {
             computer: fixture.computer,
             session_id: session.to_owned(),
-            view: ProcessSessionView::Stream,
+            view: BackgroundProcessView::Stream,
         })
     };
     let offline = execute(&context, &author, &caller, Id::new(), inspect("e-offline"))
@@ -1623,10 +1626,10 @@ async fn a_screen_inspect_of_a_pipe_session_names_the_stream_view() {
         &author,
         &session(),
         Id::new(),
-        CommandCall::ProcessSessionInspect(ProcessSessionInspect {
+        CommandCall::BackgroundProcessInspect(BackgroundProcessInspect {
             computer: fixture.computer,
             session_id: "a-pipe".to_owned(),
-            view: ProcessSessionView::Screen,
+            view: BackgroundProcessView::Screen,
         }),
     )
     .await
@@ -2344,10 +2347,10 @@ async fn inspect_conversation_with_answer(
             author,
             &caller,
             Id::new(),
-            CommandCall::ProcessSessionInspect(ProcessSessionInspect {
+            CommandCall::BackgroundProcessInspect(BackgroundProcessInspect {
                 computer: fixture.computer,
                 session_id: session_id.to_owned(),
-                view: ProcessSessionView::Conversation,
+                view: BackgroundProcessView::Conversation,
             }),
         ),
         answer_peek(std::sync::Arc::clone(link), outgoing, reply),
@@ -2491,14 +2494,14 @@ async fn a_list_row_exposes_the_agent_and_session_only_when_inspectable() {
         &author,
         &session(),
         Id::new(),
-        CommandCall::ProcessSessionList(ProcessSessionList {
+        CommandCall::BackgroundProcessList(BackgroundProcessList {
             computer: Some(fixture.computer),
             ..Default::default()
         }),
     )
     .await
     .unwrap();
-    let listed: ProcessSessionListResult = serde_json::from_value(listed.result).unwrap();
+    let listed: BackgroundProcessListResult = serde_json::from_value(listed.result).unwrap();
     let first = listed
         .sessions
         .iter()
@@ -2529,14 +2532,14 @@ async fn a_list_row_exposes_the_agent_and_session_only_when_inspectable() {
         &computer_owner,
         &session(),
         Id::new(),
-        CommandCall::ProcessSessionList(ProcessSessionList {
+        CommandCall::BackgroundProcessList(BackgroundProcessList {
             computer: Some(fixture.computer),
             ..Default::default()
         }),
     )
     .await
     .unwrap();
-    let listed: ProcessSessionListResult = serde_json::from_value(listed.result).unwrap();
+    let listed: BackgroundProcessListResult = serde_json::from_value(listed.result).unwrap();
     for item in listed.sessions.iter().filter(|item| !item.can_inspect) {
         assert_eq!(item.agent_tool, None, "a resource line names no agent");
         assert_eq!(
@@ -2595,14 +2598,14 @@ async fn a_list_row_exposes_the_origin_and_end_only_when_inspectable() {
         &author,
         &session(),
         Id::new(),
-        CommandCall::ProcessSessionList(ProcessSessionList {
+        CommandCall::BackgroundProcessList(BackgroundProcessList {
             computer: Some(fixture.computer),
             ..Default::default()
         }),
     )
     .await
     .unwrap();
-    let listed: ProcessSessionListResult = serde_json::from_value(listed.result).unwrap();
+    let listed: BackgroundProcessListResult = serde_json::from_value(listed.result).unwrap();
     let ended_item = listed
         .sessions
         .iter()
@@ -2640,7 +2643,7 @@ async fn a_list_row_exposes_the_origin_and_end_only_when_inspectable() {
         &computer_owner,
         &session(),
         Id::new(),
-        CommandCall::ProcessSessionList(ProcessSessionList {
+        CommandCall::BackgroundProcessList(BackgroundProcessList {
             computer: Some(fixture.computer),
             ..Default::default()
         }),
@@ -2709,13 +2712,13 @@ async fn an_ended_conversation_reads_its_snapshot_after_the_session_is_released(
     // Neither row has launch rules; the snapshot path needs only current keys
     // and the fallback path fails closed.
     let inspect = |session: &str| {
-        CommandCall::ProcessSessionInspect(ProcessSessionInspect {
+        CommandCall::BackgroundProcessInspect(BackgroundProcessInspect {
             computer: fixture.computer,
             session_id: session.to_owned(),
-            view: ProcessSessionView::Conversation,
+            view: BackgroundProcessView::Conversation,
         })
     };
-    let snapshot: ProcessSessionSnapshot = serde_json::from_value(
+    let snapshot: BackgroundProcessSnapshot = serde_json::from_value(
         execute(&context, &author, &session(), Id::new(), inspect("e-conv"))
             .await
             .unwrap()
@@ -2786,10 +2789,10 @@ async fn a_conversation_read_keeps_the_privacy_and_recognition_gates() {
         .await
         .unwrap();
     let inspect = |session: &str| {
-        CommandCall::ProcessSessionInspect(ProcessSessionInspect {
+        CommandCall::BackgroundProcessInspect(BackgroundProcessInspect {
             computer: fixture.computer,
             session_id: session.to_owned(),
-            view: ProcessSessionView::Conversation,
+            view: BackgroundProcessView::Conversation,
         })
     };
 
@@ -2839,10 +2842,10 @@ async fn a_running_conversation_without_launch_rules_is_withheld() {
         &author,
         &session(),
         Id::new(),
-        CommandCall::ProcessSessionInspect(ProcessSessionInspect {
+        CommandCall::BackgroundProcessInspect(BackgroundProcessInspect {
             computer: fixture.computer,
             session_id: "r-conv".to_owned(),
-            view: ProcessSessionView::Conversation,
+            view: BackgroundProcessView::Conversation,
         }),
     )
     .await
@@ -2906,7 +2909,7 @@ async fn a_running_conversation_is_scrubbed_and_kept_with_its_live_word() {
             ..neha::coding_conversation::CodingConversationTurn::default()
         },
     );
-    let snapshot: ProcessSessionSnapshot = serde_json::from_value(
+    let snapshot: BackgroundProcessSnapshot = serde_json::from_value(
         inspect_conversation_with_answer(
             &fixture,
             &context,
@@ -2995,16 +2998,16 @@ async fn same_session_turns_stitch_only_inside_one_permission_domain() {
         neha_bot::process_events::owner_key(fixture.chat_owner, Some(other_thread), fixture.owner);
     insert_row(&fixture, threaded).await;
 
-    let snapshot: ProcessSessionSnapshot = serde_json::from_value(
+    let snapshot: BackgroundProcessSnapshot = serde_json::from_value(
         execute(
             &context,
             &author,
             &session(),
             Id::new(),
-            CommandCall::ProcessSessionInspect(ProcessSessionInspect {
+            CommandCall::BackgroundProcessInspect(BackgroundProcessInspect {
                 computer: fixture.computer,
                 session_id: "t-2".to_owned(),
-                view: ProcessSessionView::Conversation,
+                view: BackgroundProcessView::Conversation,
             }),
         )
         .await
@@ -3038,16 +3041,16 @@ async fn same_session_turns_stitch_only_inside_one_permission_domain() {
         insert_row(&fixture, turn).await;
     }
     ended_turn(&fixture, "th-none", 11_000, Some(11_500)).await;
-    let snapshot: ProcessSessionSnapshot = serde_json::from_value(
+    let snapshot: BackgroundProcessSnapshot = serde_json::from_value(
         execute(
             &context,
             &author,
             &session(),
             Id::new(),
-            CommandCall::ProcessSessionInspect(ProcessSessionInspect {
+            CommandCall::BackgroundProcessInspect(BackgroundProcessInspect {
                 computer: fixture.computer,
                 session_id: "th-2".to_owned(),
-                view: ProcessSessionView::Conversation,
+                view: BackgroundProcessView::Conversation,
             }),
         )
         .await
@@ -3109,7 +3112,7 @@ async fn an_unfinished_turn_is_answered_but_never_kept_as_its_snapshot() {
             ..neha::coding_conversation::CodingConversationTurn::default()
         },
     );
-    let snapshot: ProcessSessionSnapshot = serde_json::from_value(
+    let snapshot: BackgroundProcessSnapshot = serde_json::from_value(
         inspect_conversation_with_answer(
             &fixture,
             &context,
@@ -3160,7 +3163,7 @@ async fn an_unfinished_turn_is_answered_but_never_kept_as_its_snapshot() {
             ..neha::coding_conversation::CodingConversationTurn::default()
         },
     );
-    let snapshot: ProcessSessionSnapshot = serde_json::from_value(
+    let snapshot: BackgroundProcessSnapshot = serde_json::from_value(
         inspect_conversation_with_answer(
             &fixture,
             &context,
@@ -3256,16 +3259,16 @@ async fn a_conversation_header_names_its_newest_turn_state() {
         .await
         .unwrap();
 
-    let snapshot: ProcessSessionSnapshot = serde_json::from_value(
+    let snapshot: BackgroundProcessSnapshot = serde_json::from_value(
         execute(
             &context,
             &author,
             &session(),
             Id::new(),
-            CommandCall::ProcessSessionInspect(ProcessSessionInspect {
+            CommandCall::BackgroundProcessInspect(BackgroundProcessInspect {
                 computer: fixture.computer,
                 session_id: "n-1".to_owned(),
-                view: ProcessSessionView::Conversation,
+                view: BackgroundProcessView::Conversation,
             }),
         )
         .await
@@ -3317,16 +3320,16 @@ async fn more_than_twenty_turns_keep_the_newest_and_set_truncated() {
             .await
             .unwrap();
     }
-    let snapshot: ProcessSessionSnapshot = serde_json::from_value(
+    let snapshot: BackgroundProcessSnapshot = serde_json::from_value(
         execute(
             &context,
             &author,
             &session(),
             Id::new(),
-            CommandCall::ProcessSessionInspect(ProcessSessionInspect {
+            CommandCall::BackgroundProcessInspect(BackgroundProcessInspect {
                 computer: fixture.computer,
                 session_id: "h-22".to_owned(),
-                view: ProcessSessionView::Conversation,
+                view: BackgroundProcessView::Conversation,
             }),
         )
         .await
@@ -3371,10 +3374,10 @@ async fn overlapping_or_unended_turns_are_not_stitched() {
         insert_row(&fixture, turn).await;
     }
     let inspect = |session: &str| {
-        CommandCall::ProcessSessionInspect(ProcessSessionInspect {
+        CommandCall::BackgroundProcessInspect(BackgroundProcessInspect {
             computer: fixture.computer,
             session_id: session.to_owned(),
-            view: ProcessSessionView::Conversation,
+            view: BackgroundProcessView::Conversation,
         })
     };
     for (target, expected) in [
@@ -3383,7 +3386,7 @@ async fn overlapping_or_unended_turns_are_not_stitched() {
         ("mx-1", vec!["mx-1"]),
         ("mx-2", vec!["mx-2"]),
     ] {
-        let snapshot: ProcessSessionSnapshot = serde_json::from_value(
+        let snapshot: BackgroundProcessSnapshot = serde_json::from_value(
             execute(&context, &author, &session(), Id::new(), inspect(target))
                 .await
                 .unwrap()
@@ -3452,16 +3455,16 @@ async fn concurrent_turns_do_not_stitch_or_crowd_out_the_real_chain() {
             neha_bot::process_events::owner_key(fixture.chat_owner, Some(topic), fixture.owner);
         insert_row(&fixture, turn).await;
     }
-    let snapshot: ProcessSessionSnapshot = serde_json::from_value(
+    let snapshot: BackgroundProcessSnapshot = serde_json::from_value(
         execute(
             &context,
             &author,
             &session(),
             Id::new(),
-            CommandCall::ProcessSessionInspect(ProcessSessionInspect {
+            CommandCall::BackgroundProcessInspect(BackgroundProcessInspect {
                 computer: fixture.computer,
                 session_id: "c-2".to_owned(),
-                view: ProcessSessionView::Conversation,
+                view: BackgroundProcessView::Conversation,
             }),
         )
         .await
@@ -3574,16 +3577,16 @@ async fn a_read_snapshot_is_scrubbed_again_with_current_keys() {
         .insert_background_process(turn)
         .await
         .unwrap();
-    let snapshot: ProcessSessionSnapshot = serde_json::from_value(
+    let snapshot: BackgroundProcessSnapshot = serde_json::from_value(
         execute(
             &context,
             &author,
             &session(),
             Id::new(),
-            CommandCall::ProcessSessionInspect(ProcessSessionInspect {
+            CommandCall::BackgroundProcessInspect(BackgroundProcessInspect {
                 computer: fixture.computer,
                 session_id: "late-key".to_owned(),
-                view: ProcessSessionView::Conversation,
+                view: BackgroundProcessView::Conversation,
             }),
         )
         .await
@@ -3677,10 +3680,10 @@ async fn a_snapshot_with_an_unreadable_current_key_is_withheld() {
         &author,
         &session(),
         Id::new(),
-        CommandCall::ProcessSessionInspect(ProcessSessionInspect {
+        CommandCall::BackgroundProcessInspect(BackgroundProcessInspect {
             computer: fixture.computer,
             session_id: "damaged-key".to_owned(),
-            view: ProcessSessionView::Conversation,
+            view: BackgroundProcessView::Conversation,
         }),
     )
     .await
@@ -3694,7 +3697,7 @@ async fn a_snapshot_with_an_unreadable_current_key_is_withheld() {
     );
 }
 
-/// `process_session_list` projects `conversation_available` accurately across
+/// `background_process_list` projects `conversation_available` accurately across
 /// running, snapshotted, within-window, expired-without-snapshot, non-coding,
 /// and resource-only rows, and an old Computer without `coding_conversation`
 /// refuses with `UnsupportedVersion` instead of `Unavailable`.
@@ -3763,13 +3766,13 @@ async fn process_list_projects_conversation_available_and_old_computer_is_unsupp
     plain.command_summary = "npm run dev".to_owned();
     insert_row(&fixture, plain).await;
 
-    let listed: ProcessSessionListResult = serde_json::from_value(
+    let listed: BackgroundProcessListResult = serde_json::from_value(
         execute(
             &context,
             &author,
             &session(),
             Id::new(),
-            CommandCall::ProcessSessionList(ProcessSessionList::default()),
+            CommandCall::BackgroundProcessList(BackgroundProcessList::default()),
         )
         .await
         .unwrap()
@@ -3799,7 +3802,7 @@ async fn process_list_projects_conversation_available_and_old_computer_is_unsupp
         &computer_owner,
         &session(),
         Id::new(),
-        CommandCall::ProcessSessionList(ProcessSessionList {
+        CommandCall::BackgroundProcessList(BackgroundProcessList {
             computer: Some(fixture.computer),
             ..Default::default()
         }),
@@ -3843,10 +3846,10 @@ async fn process_list_projects_conversation_available_and_old_computer_is_unsupp
         &author,
         &session(),
         Id::new(),
-        CommandCall::ProcessSessionInspect(ProcessSessionInspect {
+        CommandCall::BackgroundProcessInspect(BackgroundProcessInspect {
             computer: fixture.computer,
             session_id: "c-running".to_owned(),
-            view: ProcessSessionView::Conversation,
+            view: BackgroundProcessView::Conversation,
         }),
     )
     .await
@@ -4040,13 +4043,13 @@ async fn same_group_non_acting_member_cannot_list_or_inspect_another_members_cod
         .unwrap();
 
     // The acting member sees their coding chat in the Group list and can read it.
-    let own_list: ProcessSessionListResult = serde_json::from_value(
+    let own_list: BackgroundProcessListResult = serde_json::from_value(
         execute(
             &context,
             &acting,
             &session(),
             Id::new(),
-            CommandCall::ProcessSessionList(ProcessSessionList {
+            CommandCall::BackgroundProcessList(BackgroundProcessList {
                 chat: Some(fixture.group),
                 ..Default::default()
             }),
@@ -4061,13 +4064,13 @@ async fn same_group_non_acting_member_cannot_list_or_inspect_another_members_cod
 
     // Another Group member (even Computer owner + Space Admin) gets zero rows
     // for the chat-scoped list and `Forbidden` on Conversation inspect.
-    let other_list: ProcessSessionListResult = serde_json::from_value(
+    let other_list: BackgroundProcessListResult = serde_json::from_value(
         execute(
             &context,
             &other,
             &session(),
             Id::new(),
-            CommandCall::ProcessSessionList(ProcessSessionList {
+            CommandCall::BackgroundProcessList(BackgroundProcessList {
                 chat: Some(fixture.group),
                 ..Default::default()
             }),
@@ -4087,10 +4090,10 @@ async fn same_group_non_acting_member_cannot_list_or_inspect_another_members_cod
         &other,
         &session(),
         Id::new(),
-        CommandCall::ProcessSessionInspect(ProcessSessionInspect {
+        CommandCall::BackgroundProcessInspect(BackgroundProcessInspect {
             computer: fixture.computer,
             session_id: "g-member-coding".to_owned(),
-            view: ProcessSessionView::Conversation,
+            view: BackgroundProcessView::Conversation,
         }),
     )
     .await
@@ -4154,7 +4157,7 @@ async fn manual_stop_capture_scrubs_secrets_fails_closed_and_skips_write_on_stop
             &author,
             &caller,
             Id::new(),
-            CommandCall::ProcessSessionStop(ProcessSessionStop {
+            CommandCall::BackgroundProcessStop(BackgroundProcessStop {
                 computer: fixture.computer,
                 session_id: "stop-scrub".to_owned(),
             }),
@@ -4201,7 +4204,7 @@ async fn manual_stop_capture_scrubs_secrets_fails_closed_and_skips_write_on_stop
             &author,
             &caller,
             Id::new(),
-            CommandCall::ProcessSessionStop(ProcessSessionStop {
+            CommandCall::BackgroundProcessStop(BackgroundProcessStop {
                 computer: fixture.computer,
                 session_id: "stop-no-rules".to_owned(),
             }),
@@ -4257,7 +4260,7 @@ async fn manual_stop_capture_scrubs_secrets_fails_closed_and_skips_write_on_stop
             &author,
             &caller,
             Id::new(),
-            CommandCall::ProcessSessionStop(ProcessSessionStop {
+            CommandCall::BackgroundProcessStop(BackgroundProcessStop {
                 computer: fixture.computer,
                 session_id: "stop-fails".to_owned(),
             }),

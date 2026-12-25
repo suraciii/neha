@@ -3824,10 +3824,10 @@ async fn a_client_reads_its_background_terminal_through_the_command_surface() {
     let inspect = command(
         &mut client,
         Id::new(),
-        CommandCall::ProcessSessionInspect(neha::surface::ProcessSessionInspect {
+        CommandCall::BackgroundProcessInspect(neha::surface::BackgroundProcessInspect {
             computer: local.computer,
             session_id: "bg-1".to_owned(),
-            view: neha::surface::ProcessSessionView::Screen,
+            view: neha::surface::BackgroundProcessView::Screen,
         }),
     );
     let (result, _) = tokio::join!(inspect, async {

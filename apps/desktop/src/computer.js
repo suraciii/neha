@@ -1122,7 +1122,7 @@ function createComputer({ ctx, electron, lib }) {
       spaceUrl,
       "--ticket-file",
       ticketFile,
-      "--workspace",
+      "--working-dir",
       workspace,
     ];
     const invocation = cliInvocation(ctx.binaryPath(), args);
@@ -1517,7 +1517,7 @@ function createComputer({ ctx, electron, lib }) {
     if (key === null) throw new Error("the Space address is not usable");
     // A saved pairing owns its Workspace: the daemon reads computer.json itself
     // and reports an unmounted drive when it tries to use it. This shell must
-    // not create the directory or pass a redundant --workspace.
+    // not create the directory or pass a redundant --working-dir.
     const saved = ctx.pairingFor(controller);
     const workspace = saved === null ? ctx.computerWorkspaceFor(controller) : saved.workspace;
     if (ctx.workspaceConflict(controller, workspace)) {
@@ -1530,7 +1530,7 @@ function createComputer({ ctx, electron, lib }) {
       const unavailable = ctx.workspaceMountProblem?.(workspace) ?? null;
       if (unavailable !== null) throw new Error(unavailable);
       fs.mkdirSync(workspace, { recursive: true });
-      args.push("--workspace", workspace);
+      args.push("--working-dir", workspace);
     }
     const invocation = cliInvocation(ctx.binaryPath(), args);
     const child = spawn(invocation.command, invocation.args, {

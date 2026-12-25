@@ -16,11 +16,11 @@ import {
 import type { Commands } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import {
+  type BackgroundProcessItem,
   type CodingAgentMeta,
   createProcessList,
   hasReadableConversation,
   listedProcesses,
-  type ProcessSessionItem,
   processCwd,
   processDetail,
   processTitle,
@@ -44,7 +44,7 @@ const PROCESS_CLOCK_FRESH_MS = 60_000;
 // A running process reports how long it has been up, so the row's words must
 // move on their own. One self-scheduling timeout serves a whole list and only
 // runs while a process is running; an ended list has nothing to count.
-export function createProcessClock(running: () => ProcessSessionItem[], focused: () => boolean) {
+export function createProcessClock(running: () => BackgroundProcessItem[], focused: () => boolean) {
   const [now, setNow] = createSignal(Date.now());
   createEffect(
     () => {
@@ -82,7 +82,7 @@ export function createProcessClock(running: () => ProcessSessionItem[], focused:
   return now;
 }
 
-function ProcessMeta(props: { item: ProcessSessionItem; now: number }) {
+function ProcessMeta(props: { item: BackgroundProcessItem; now: number }) {
   const detail = () => processDetail(props.item, props.now);
   return (
     <span class="process-meta">
@@ -133,7 +133,7 @@ export interface ProcessStopHandle {
 // While armed, Escape disarms the focused control without closing the surface
 // it sits in; closing that surface unmounts the control and disarms it too.
 function ProcessStop(props: {
-  item: ProcessSessionItem;
+  item: BackgroundProcessItem;
   commands: Commands;
   onChanged: () => void;
   /** Receives the control's handle once, for a host that steps back on Escape. */
@@ -227,7 +227,7 @@ function ProcessStop(props: {
     setStopping(true);
     setFailed(false);
     try {
-      await props.commands.command("process_session_stop", {
+      await props.commands.command("background_process_stop", {
         computer: props.item.computer,
         session_id: props.item.session_id,
       });
@@ -323,7 +323,7 @@ export function ProcessSessionRef(props: { agent: CodingAgentMeta | null }) {
 
 // One row's working directory and its copy action: nothing for a process the
 // reader may not inspect or that reported no directory.
-export function ProcessCwd(props: { item: ProcessSessionItem }) {
+export function ProcessCwd(props: { item: BackgroundProcessItem }) {
   const path = () => processCwd(props.item);
   return (
     <Show when={path()}>
@@ -340,12 +340,12 @@ export function ProcessCwd(props: { item: ProcessSessionItem }) {
 // One row's Stop control, offered only to a running process the reader may
 // stop: an ended or unstoppable one gets no empty action bar.
 export function ProcessActions(props: {
-  item: ProcessSessionItem;
+  item: BackgroundProcessItem;
   commands: Commands;
   onChanged: () => void;
   onHandle?: (handle: ProcessStopHandle) => void;
   /** The row control that opened the conversation, so Back returns focus to it. */
-  onOpenConversation?: (item: ProcessSessionItem, opener?: HTMLButtonElement) => void;
+  onOpenConversation?: (item: BackgroundProcessItem, opener?: HTMLButtonElement) => void;
 }) {
   const running = () => props.item.can_stop && props.item.status === "running";
   const canOpen = () =>
@@ -379,11 +379,11 @@ export function ProcessActions(props: {
 // Computer owner reading another User's process has no inspect fields, so the
 // row shows only its resource line and Stop control.
 function ProcessRow(props: {
-  item: ProcessSessionItem;
+  item: BackgroundProcessItem;
   commands: Commands;
   now: number;
   onChanged: () => void;
-  onOpenConversation?: (item: ProcessSessionItem) => void;
+  onOpenConversation?: (item: BackgroundProcessItem) => void;
 }) {
   const title = () => processTitle(props.item);
   const agent = createMemo(() => resolveCodingAgent(props.item));
@@ -417,14 +417,14 @@ function ProcessRow(props: {
 // The Activity panel's section. It owns no read: the panel hands it the
 // Computer's sessions, and the row actions ask the panel to read again.
 export function BackgroundProcessSection(props: {
-  items: ProcessSessionItem[];
+  items: BackgroundProcessItem[];
   commands: Commands;
   onChanged: () => void;
 }) {
   // The Activity panel and the Screen workbench can show this section at the
   // same time, so the heading id belongs to this instance, not the page.
   const titleId = createUniqueId();
-  const [conversation, setConversation] = createSignal<ProcessSessionItem | null>(null);
+  const [conversation, setConversation] = createSignal<BackgroundProcessItem | null>(null);
   const rows = () => listedProcesses(props.items);
   const runningRows = () => rows().filter((item) => item.status === "running");
   const now = createProcessClock(runningRows, () => false);
@@ -470,7 +470,7 @@ export function BackgroundProcessSection(props: {
 // The Chat header's quiet pill: the Conversation's running processes as one
 // terminal glyph and their count. It opens the same rows in one short list.
 export function BackgroundProcessPill(props: {
-  items: ProcessSessionItem[];
+  items: BackgroundProcessItem[];
   commands: Commands;
   onOpen: () => void;
   onChanged: () => void;
@@ -484,7 +484,7 @@ export function BackgroundProcessPill(props: {
 }) {
   const panelId = createUniqueId();
   const [localOpen, setLocalOpen] = createSignal(false);
-  const [conversation, setConversation] = createSignal<ProcessSessionItem | null>(null);
+  const [conversation, setConversation] = createSignal<BackgroundProcessItem | null>(null);
   const open = () => (props.hideTrigger ? props.open === true : localOpen());
   const setOpen = (next: boolean) => {
     if (props.hideTrigger) props.onOpenChange?.(next);
@@ -537,7 +537,7 @@ export function BackgroundProcessPill(props: {
   // The reader asked for a conversation from inside the quick list. The list
   // closes first, then the reading dialog opens over the place it came from;
   // closing that dialog gives focus back to the pill's own trigger.
-  function openConversation(item: ProcessSessionItem) {
+  function openConversation(item: BackgroundProcessItem) {
     setOpen(false);
     setConversation(item);
   }

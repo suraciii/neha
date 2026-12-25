@@ -1963,7 +1963,7 @@ fn screen_tools_need_a_worker_and_a_model_that_reads_images() {
         owner: Id::new(),
         kind: kind.to_owned(),
         online: true,
-        workspace: "/tmp/workspace".to_owned(),
+        working_dir: "/tmp/workspace".to_owned(),
         name: "Computer".to_owned(),
         sharing: neha::record::ComputerSharing::Shared,
         space: true,

@@ -284,7 +284,7 @@ pub(crate) async fn delivery_decision_locked(
     if snapshot.waiting || snapshot.undelivered == 0 {
         return Ok(DeliveryDecision::Wait);
     }
-    let limit = plane.standing.limits.max_subagent_deliveries;
+    let limit = plane.automation.limits.max_subagent_deliveries;
     let spent = {
         let thread = {
             let state = plane

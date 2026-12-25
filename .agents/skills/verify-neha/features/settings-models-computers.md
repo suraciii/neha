@@ -34,7 +34,7 @@
   - `neha provider add --base-url <url> [--model <name> | --discover] [--personal]`
   - `neha provider preview [--vendor <id> | --base-url <url> (--model <name> | --discover)]`
   - `neha computer pair [--space <url>] [--pairing-code | --connect | --connect-stdin]`, `neha computer pair-token [--name <label>] [--json]`, `neha computer pairings`, `neha computer unpair --space <url>`, `neha computer add <code>`, `neha computer create --name <name> [--shared | --exclusive]`, `neha computer policy <computer-id> allow|ask-first|ask-every`, `neha computer revoke <computer-id>`
-  - `neha computer update <id> --workspace <path>` (Local Computer working directory or SSH default remote directory)
+  - `neha computer update <id> --working-dir <path>` (Local Computer working directory or SSH default remote directory)
   - `neha computer ssh upgrade <computer-id> [--yes] [--release-base <url>]` upgrades a writable Linux SSH Computer through a background Space job and prints each step; `--connect`/`--connect-stdin` pairs with a one-time token and keeps `pending_pair.json` under the machine's Neha configuration directory for a retry after a lost answer
   - `neha space settings` prints `allow personal models` and `automations paused` plus the review Model; `neha space settings set [--allow-personal-providers true|false] [--pause-automations true|false]` changes only the flags it names (Space Owner or Admin)
   - `neha space quotas` and `neha space quotas set --per-user <n> --per-space <n>` read and change the Hosted Computer limits (Space Owner or Admin)

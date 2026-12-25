@@ -1012,7 +1012,7 @@ describe("Local Computer execution policy", () => {
 describe("Local Computer working directory", () => {
   it("writes the workspace, applies the answered Computer, and rereads the list", async () => {
     const seen: Array<{ name: string; args: unknown }> = [];
-    const updated = { id: "c1", kind: "local", workspace: "/projects/tickets" } as Computer;
+    const updated = { id: "c1", kind: "local", working_dir: "/projects/tickets" } as Computer;
     const { settings, state, command, setComputers, onComputerUpdated } = harness(
       account,
       config,
@@ -1034,7 +1034,7 @@ describe("Local Computer working directory", () => {
     expect(seen).toEqual([
       {
         name: "computer_update",
-        args: { computer: "c1", workspace: "/projects/tickets" },
+        args: { computer: "c1", working_dir: "/projects/tickets" },
       },
     ]);
     // The answer is the Computer as the Space now holds it.
@@ -1092,7 +1092,7 @@ describe("Computer MCP configuration", () => {
     owner: "u1",
     kind: "local",
     online: true,
-    workspace: "/w",
+    working_dir: "/w",
     name: "Work",
     sharing: "exclusive",
     space: false,
@@ -1216,7 +1216,7 @@ describe("SSH Computers", () => {
     username: "deploy",
     auth: { private_key: { private_key: "PRIVATE KEY" } },
     host_key_fingerprint: "SHA256:fresh",
-    workspace: "/srv/app",
+    working_dir: "/srv/app",
     sharing: "exclusive",
     read_only: false,
   };
@@ -1225,7 +1225,7 @@ describe("SSH Computers", () => {
     owner: "u1",
     kind: "ssh",
     online: true,
-    workspace: "/srv/app",
+    working_dir: "/srv/app",
     name: "Build",
     sharing: "exclusive",
     space: false,

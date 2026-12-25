@@ -1111,7 +1111,7 @@ mod tests {
                 owner: Id::new(),
                 kind: kind.to_owned(),
                 online: true,
-                workspace: String::new(),
+                working_dir: String::new(),
                 name: "Home".to_owned(),
                 sharing: neha::record::ComputerSharing::Shared,
                 space: false,

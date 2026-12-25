@@ -365,7 +365,7 @@ pub fn populate_known_spaces(credential: &mut HostCredential, spaces: &[SpaceVie
 struct LoginChallenge {
     /// Whether the Account still needs a current Authenticator code.
     #[serde(default)]
-    totp_required: bool,
+    authenticator_required: bool,
     /// The one-use challenge identifier.
     #[serde(default)]
     challenge: Option<String>,
@@ -480,7 +480,7 @@ pub async fn login(url: &str, identifier: &str, password: &str) -> Result<LoginO
         .context("the deployment did not answer with JSON")?;
     let challenge: LoginChallenge = serde_json::from_value(body.clone())
         .context("the deployment returned an invalid sign-in answer")?;
-    if challenge.totp_required {
+    if challenge.authenticator_required {
         return Ok(LoginOutcome::Authenticator {
             challenge: challenge
                 .challenge
@@ -495,10 +495,10 @@ pub async fn login(url: &str, identifier: &str, password: &str) -> Result<LoginO
 }
 
 /// Completes a password sign-in with a current Authenticator code.
-pub async fn login_totp(url: &str, challenge: &str, code: &str) -> Result<HostCredential> {
+pub async fn login_authenticator(url: &str, challenge: &str, code: &str) -> Result<HostCredential> {
     let url = crate::computer::normalized_any_space_url(url)?;
     let response = client()
-        .post(format!("{url}/api/host/login/totp"))
+        .post(format!("{url}/api/host/login/authenticator"))
         .header(ORIGIN, origin(&url)?)
         .json(&serde_json::json!({"challenge": challenge, "code": code}))
         .send()
@@ -582,7 +582,7 @@ pub async fn verify_email_otp(
         .context("the deployment did not answer with JSON")?;
     let challenge: LoginChallenge = serde_json::from_value(body.clone())
         .context("the deployment returned an invalid sign-in answer")?;
-    if challenge.totp_required {
+    if challenge.authenticator_required {
         return Ok(LoginOutcome::Authenticator {
             challenge: challenge
                 .challenge

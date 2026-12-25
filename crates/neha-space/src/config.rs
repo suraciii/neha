@@ -235,7 +235,7 @@ pub(crate) fn event_retention_policy_from_lookup(
 
 /// Reads the Workspace archive policy from the process environment.
 ///
-/// `NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS` is an integer number of days from 0
+/// `NEHA_WORKING_DIR_ARCHIVE_IDLE_DAYS` is an integer number of days from 0
 /// through [`MAX_WORKSPACE_ARCHIVE_IDLE_DAYS`]; unset, empty, or `0` disables
 /// archiving. A malformed value refuses the start, the same way every other
 /// deployment setting is validated. `NEHA_WORKER_ALWAYS_ON` is read with the
@@ -248,7 +248,7 @@ pub fn workspace_archive_policy_from_env() -> Result<WorkspaceArchivePolicy, Con
 pub(crate) fn workspace_archive_policy_from_lookup(
     mut lookup: impl FnMut(&str) -> Option<std::ffi::OsString>,
 ) -> Result<WorkspaceArchivePolicy, ConfigError> {
-    let idle_days = match utf8_env(&mut lookup, "NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS")? {
+    let idle_days = match utf8_env(&mut lookup, "NEHA_WORKING_DIR_ARCHIVE_IDLE_DAYS")? {
         None => DEFAULT_WORKSPACE_ARCHIVE_IDLE_DAYS,
         Some(value) => {
             let trimmed = value.trim();
@@ -257,12 +257,12 @@ pub(crate) fn workspace_archive_policy_from_lookup(
             } else {
                 let days = trimmed.parse::<u32>().map_err(|_| {
                     ConfigError::Invalid(format!(
-                        "NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS must be an integer from 0 through {MAX_WORKSPACE_ARCHIVE_IDLE_DAYS} days"
+                        "NEHA_WORKING_DIR_ARCHIVE_IDLE_DAYS must be an integer from 0 through {MAX_WORKSPACE_ARCHIVE_IDLE_DAYS} days"
                     ))
                 })?;
                 if days > MAX_WORKSPACE_ARCHIVE_IDLE_DAYS {
                     return Err(ConfigError::Invalid(format!(
-                        "NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS must be an integer from 0 through {MAX_WORKSPACE_ARCHIVE_IDLE_DAYS} days"
+                        "NEHA_WORKING_DIR_ARCHIVE_IDLE_DAYS must be an integer from 0 through {MAX_WORKSPACE_ARCHIVE_IDLE_DAYS} days"
                     )));
                 }
                 days
@@ -899,7 +899,7 @@ impl Config {
     /// Reads the deployment's Workspace archive policy from the environment.
     ///
     /// This is the single getter a Space startup or the archive state machine
-    /// needs: `NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS` and `NEHA_WORKER_ALWAYS_ON`
+    /// needs: `NEHA_WORKING_DIR_ARCHIVE_IDLE_DAYS` and `NEHA_WORKER_ALWAYS_ON`
     /// are deployment settings, not `config.toml` sections.
     pub fn workspace_archive_policy() -> Result<WorkspaceArchivePolicy, ConfigError> {
         workspace_archive_policy_from_env()

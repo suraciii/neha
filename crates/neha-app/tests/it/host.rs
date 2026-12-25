@@ -2000,7 +2000,13 @@ async fn deployment_email_change_without_a_mailer_asks_for_no_code() {
 
     let changed = cli(
         &credential,
-        &["email", "change", "new@example.com", "--totp", "123456"],
+        &[
+            "email",
+            "change",
+            "new@example.com",
+            "--authenticator",
+            "123456",
+        ],
         None,
     );
     assert!(
@@ -2028,7 +2034,7 @@ async fn deployment_email_change_without_a_mailer_asks_for_no_code() {
             json!({
                 "method": "POST",
                 "path": "/api/host/email/change/request",
-                "body": {"email": "new@example.com", "totp": "123456"},
+                "body": {"email": "new@example.com", "authenticator": "123456"},
                 "origin": server,
                 "cookie": "neha_host=host-token",
             }),

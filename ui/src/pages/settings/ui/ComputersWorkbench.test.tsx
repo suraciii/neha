@@ -35,7 +35,7 @@ function makeComputer(overrides: Partial<Computer> = {}): Computer {
     owner: "u1",
     kind: "hosted",
     online: true,
-    workspace: "/workspace/work",
+    working_dir: "/workspace/work",
     name: "Work",
     sharing: "exclusive",
     space: false,

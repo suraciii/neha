@@ -550,7 +550,7 @@ async fn primary_offer_keeps_the_runtime_root_of_an_existing_legacy_computer() {
         .expect("the Owner receives the primary Bot");
 
     assert_eq!(
-        outcome.result["computer"]["workspace"],
+        outcome.result["computer"]["working_dir"],
         derived.to_string_lossy().as_ref()
     );
     assert_eq!(
@@ -563,7 +563,7 @@ async fn primary_offer_keeps_the_runtime_root_of_an_existing_legacy_computer() {
         Some(&derived)
     );
     assert_eq!(
-        space.plane.state.read().unwrap().computers[&computer].workspace,
+        space.plane.state.read().unwrap().computers[&computer].working_dir,
         legacy.to_string_lossy(),
         "Hot keeps the N-1 record value"
     );
@@ -576,7 +576,7 @@ async fn primary_offer_keeps_the_runtime_root_of_an_existing_legacy_computer() {
             None,
             None,
         )
-        .workspace,
+        .working_dir,
         derived.to_string_lossy()
     );
 
@@ -621,11 +621,11 @@ async fn primary_offer_fills_the_runtime_root_for_a_new_computer() {
         Some(&derived)
     );
     assert_eq!(
-        outcome.result["computer"]["workspace"],
+        outcome.result["computer"]["working_dir"],
         derived.to_string_lossy().as_ref()
     );
     assert_eq!(
-        space.plane.state.read().unwrap().computers[&computer].workspace,
+        space.plane.state.read().unwrap().computers[&computer].working_dir,
         derived.to_string_lossy()
     );
 }
@@ -667,7 +667,7 @@ async fn bot_create_heals_a_missing_runtime_root_for_an_existing_legacy_computer
     .unwrap();
 
     assert_eq!(
-        outcome.result["computer"]["workspace"],
+        outcome.result["computer"]["working_dir"],
         derived.to_string_lossy().as_ref()
     );
     assert_eq!(
@@ -680,7 +680,7 @@ async fn bot_create_heals_a_missing_runtime_root_for_an_existing_legacy_computer
         Some(&derived)
     );
     assert_eq!(
-        space.plane.state.read().unwrap().computers[&computer].workspace,
+        space.plane.state.read().unwrap().computers[&computer].working_dir,
         legacy.to_string_lossy()
     );
     let bot: Id = serde_json::from_value(outcome.result["bot"]["id"].clone()).unwrap();
@@ -787,7 +787,7 @@ async fn primary_offer_records_the_owners_machine_without_a_hosted_sandbox() {
     assert_eq!(outcome.result["computer"]["space"], json!(true));
     assert_eq!(outcome.result["computer"]["online"], json!(false));
     assert_eq!(
-        outcome.result["bot"]["workspace_dir"],
+        outcome.result["bot"]["working_dir"],
         json!("Neha"),
         "the first Bot's folder is named after it, not its identifier"
     );
@@ -799,7 +799,7 @@ async fn primary_offer_records_the_owners_machine_without_a_hosted_sandbox() {
         assert_eq!(state.primary_bot(owner), Some(bot));
         assert!(state.primary_bot_initialized(owner));
         assert_eq!(
-            state.bots[&bot].workspace_dir.as_deref(),
+            state.bots[&bot].working_dir.as_deref(),
             Some("Neha"),
             "the BotCreated event locks the folder"
         );
@@ -825,7 +825,7 @@ async fn primary_offer_records_the_owners_machine_without_a_hosted_sandbox() {
     let second_id: Id = serde_json::from_value(second.result["bot"]["id"].clone()).unwrap();
     let suffix = &second_id.to_string()[second_id.to_string().len() - 4..];
     assert_eq!(
-        second.result["bot"]["workspace_dir"],
+        second.result["bot"]["working_dir"],
         json!(format!("Neha-{suffix}"))
     );
 }
@@ -1776,10 +1776,10 @@ async fn bot_create_locks_a_unique_workspace_folder_that_renaming_and_moving_kee
     let context = space.context();
     let first = create_named_bot(&space, &account, computer, "Scout", "folder-first").await;
     let first_id: Id = serde_json::from_value(first.result["bot"]["id"].clone()).unwrap();
-    assert_eq!(first.result["bot"]["workspace_dir"], json!("Scout"));
+    assert_eq!(first.result["bot"]["working_dir"], json!("Scout"));
     assert_eq!(
         space.plane.state.read().unwrap().bots[&first_id]
-            .workspace_dir
+            .working_dir
             .as_deref(),
         Some("Scout")
     );
@@ -1787,7 +1787,7 @@ async fn bot_create_locks_a_unique_workspace_folder_that_renaming_and_moving_kee
     // A second Bot with the same name never shares the first one's folder.
     let second = create_named_bot(&space, &account, computer, "Scout", "folder-second").await;
     let second_id: Id = serde_json::from_value(second.result["bot"]["id"].clone()).unwrap();
-    let folder = second.result["bot"]["workspace_dir"]
+    let folder = second.result["bot"]["working_dir"]
         .as_str()
         .unwrap()
         .to_owned();
@@ -1796,7 +1796,7 @@ async fn bot_create_locks_a_unique_workspace_folder_that_renaming_and_moving_kee
     assert!(neha::folder::is_safe_bot_folder_name(&folder), "{folder}");
     assert_eq!(
         space.plane.state.read().unwrap().bots[&second_id]
-            .workspace_dir
+            .working_dir
             .as_deref(),
         Some(folder.as_str())
     );
@@ -1815,7 +1815,7 @@ async fn bot_create_locks_a_unique_workspace_folder_that_renaming_and_moving_kee
     .await
     .unwrap();
     assert_eq!(renamed.result["name"], json!("Renamed"));
-    assert_eq!(renamed.result["workspace_dir"], json!("Scout"));
+    assert_eq!(renamed.result["working_dir"], json!("Scout"));
 
     // A move to another Computer keeps the locked folder.
     let created_computer = crate::commands::computers::computer_create(
@@ -1841,10 +1841,10 @@ async fn bot_create_locks_a_unique_workspace_folder_that_renaming_and_moving_kee
     )
     .await
     .unwrap();
-    assert_eq!(moved.result["bot"]["workspace_dir"], json!("Scout"));
+    assert_eq!(moved.result["bot"]["working_dir"], json!("Scout"));
     assert_eq!(
         space.plane.state.read().unwrap().bots[&first_id]
-            .workspace_dir
+            .working_dir
             .as_deref(),
         Some("Scout")
     );
@@ -1862,7 +1862,7 @@ async fn a_deleted_bots_folder_stays_taken_for_a_new_bot() {
         .expect("the owner has a Primary Bot");
     let first = create_named_bot(&space, &account, computer, "Scout", "tombstone-first").await;
     let first_id: Id = serde_json::from_value(first.result["bot"]["id"].clone()).unwrap();
-    assert_eq!(first.result["bot"]["workspace_dir"], json!("Scout"));
+    assert_eq!(first.result["bot"]["working_dir"], json!("Scout"));
     bot_delete(
         &context,
         &account,
@@ -1879,7 +1879,7 @@ async fn a_deleted_bots_folder_stays_taken_for_a_new_bot() {
     let second_id: Id = serde_json::from_value(second.result["bot"]["id"].clone()).unwrap();
     let suffix = &second_id.to_string()[second_id.to_string().len() - 4..];
     assert_eq!(
-        second.result["bot"]["workspace_dir"],
+        second.result["bot"]["working_dir"],
         json!(format!("Scout-{suffix}"))
     );
 }
@@ -1901,7 +1901,7 @@ async fn a_shared_reader_never_sees_the_bots_workspace_folder() {
         &HashMap::new(),
     )
     .unwrap();
-    assert_eq!(owner_view["workspace_dir"], json!("Scout"));
+    assert_eq!(owner_view["working_dir"], json!("Scout"));
     let other = Id::new();
     let shared_view = viewed_bot(
         &state,
@@ -1913,7 +1913,7 @@ async fn a_shared_reader_never_sees_the_bots_workspace_folder() {
     )
     .unwrap();
     assert!(
-        shared_view.get("workspace_dir").is_none(),
+        shared_view.get("working_dir").is_none(),
         "another reader never sees the folder: {shared_view}"
     );
     assert_eq!(owner_view["owner_memory_count"], json!(0));
@@ -2007,7 +2007,7 @@ async fn a_local_computers_bot_views_name_the_locked_folder() {
     .unwrap();
     let bot_id: Id = serde_json::from_value(created.result["bot"]["id"].clone()).unwrap();
     assert_eq!(
-        created.result["bot"]["workspace_dir"],
+        created.result["bot"]["working_dir"],
         json!("Scout"),
         "the create answer names the locked folder: {}",
         created.result["bot"]
@@ -2020,15 +2020,15 @@ async fn a_local_computers_bot_views_name_the_locked_folder() {
     assert_eq!(event.data["workspace_dir"], json!("Scout"));
     assert_eq!(
         space.plane.state.read().unwrap().bots[&bot_id]
-            .workspace_dir
+            .working_dir
             .as_deref(),
         Some("Scout")
     );
 
     let shown = bot_show(&context, &account, bot_id).await.unwrap();
-    assert_eq!(shown.result["bot"]["workspace_dir"], json!("Scout"));
+    assert_eq!(shown.result["bot"]["working_dir"], json!("Scout"));
     let listed = bot_list(&context, &account).await.unwrap();
-    assert_eq!(listed.result[0]["workspace_dir"], json!("Scout"));
+    assert_eq!(listed.result[0]["working_dir"], json!("Scout"));
     let renamed = bot_update(
         &context,
         &account,
@@ -2041,7 +2041,7 @@ async fn a_local_computers_bot_views_name_the_locked_folder() {
     )
     .await
     .unwrap();
-    assert_eq!(renamed.result["workspace_dir"], json!("Scout"));
+    assert_eq!(renamed.result["working_dir"], json!("Scout"));
 }
 
 #[tokio::test]

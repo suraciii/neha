@@ -388,7 +388,7 @@ mod tests {
             owner,
             kind: kind.to_owned(),
             online: true,
-            workspace: "/workspace".to_owned(),
+            working_dir: "/workspace".to_owned(),
             name: kind.to_owned(),
             sharing: ComputerSharing::Exclusive,
             space: false,

@@ -214,7 +214,7 @@ fn worker_environment_injects_the_egress_proxy_and_merged_no_proxy_list() {
             "NEHA_PUBLIC_HOST",
             "NEHA_WORKER_COMPUTER",
             "NEHA_WORKER_TOKEN",
-            "NEHA_WORKER_WORKSPACE",
+            "NEHA_WORKER_WORKING_DIR",
             WORKER_ORPHAN_DISCONNECT_ENV,
             "HTTP_PROXY",
             "HTTPS_PROXY",

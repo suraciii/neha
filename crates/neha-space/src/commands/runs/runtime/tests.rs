@@ -298,7 +298,7 @@ fn computer_view(id: Id, kind: &str) -> neha_record::state::ComputerView {
         owner: Id::new(),
         kind: kind.to_owned(),
         online: true,
-        workspace: "/deployment/specific".to_owned(),
+        working_dir: "/deployment/specific".to_owned(),
         name: kind.to_owned(),
         sharing: ComputerSharing::Exclusive,
         space: false,
@@ -1954,10 +1954,10 @@ async fn present_card_fails_closed_on_unreadable_vault_and_hides_local_workspace
         let comp = state.computers.get_mut(&computer).unwrap();
         comp.kind = "local".to_owned();
         comp.owner = owner;
-        comp.workspace = local_workspace.to_owned();
+        comp.working_dir = local_workspace.to_owned();
         let mut granted_view = computer_view(granted_computer, "local");
         granted_view.owner = owner;
-        granted_view.workspace = granted_workspace.to_owned();
+        granted_view.working_dir = granted_workspace.to_owned();
         state.computers.insert(granted_computer, granted_view);
         state.computer_order.push(granted_computer);
         state.computer_grants.insert((granted_computer, bot));
@@ -2193,7 +2193,7 @@ async fn present_card_prewrite_redactor_hides_pinned_workspace_revoked_computer_
         let comp = state.computers.get_mut(&computer).unwrap();
         comp.kind = "local".to_owned();
         comp.owner = member;
-        comp.workspace = "/Users/ada".to_owned();
+        comp.working_dir = "/Users/ada".to_owned();
 
         // Restrict `revoked_entry` to an unrelated Bot so it is ONLY discovered via
         // historical `vault_uses_on_computer(revoked_computer)` (proving `action.computer`
@@ -2506,7 +2506,7 @@ async fn process_read_wait_releases_early_on_user_steer_without_killing_process(
         state.bots.insert(bot, bot_v);
         let mut comp = computer_view(computer, "local");
         comp.owner = owner;
-        comp.workspace = dir.path().display().to_string();
+        comp.working_dir = dir.path().display().to_string();
         state.computers.insert(computer, comp);
         state.chats.insert(
             chat,
@@ -2653,7 +2653,7 @@ async fn background_process_read_enforces_async_wait_cap_and_allows_exited_drain
         state.bots.insert(bot, bot_v);
         let mut comp = computer_view(computer, "local");
         comp.owner = owner;
-        comp.workspace = dir.path().display().to_string();
+        comp.working_dir = dir.path().display().to_string();
         state.computers.insert(computer, comp);
         state.chats.insert(
             chat,
@@ -3032,7 +3032,7 @@ async fn foreground_exit_consumption_covers_screen_read_and_immediate_background
 }
 
 #[tokio::test]
-async fn load_background_sessions_enforces_thread_user_and_subagent_isolation() {
+async fn load_background_processes_enforces_thread_user_and_subagent_isolation() {
     use neha_bot::process_events::owner_key;
     use neha_record_sql::store::background::{BackgroundProcessRow, BackgroundProcessStatus};
 
@@ -3110,7 +3110,7 @@ async fn load_background_sessions_enforces_thread_user_and_subagent_isolation() 
     };
 
     // 1. Thread A receives only Thread A's owner row (not Thread B or other_user).
-    let note = neha_bot::run::load_background_sessions(
+    let note = neha_bot::run::load_background_processes(
         space.plane.store.as_ref(),
         &space.state,
         &snapshot_a,
@@ -3127,7 +3127,7 @@ async fn load_background_sessions_enforces_thread_user_and_subagent_isolation() 
     let mut snapshot_subagent = snapshot_a.clone();
     snapshot_subagent.runs.insert(run, run_subagent);
     assert!(
-        neha_bot::run::load_background_sessions(
+        neha_bot::run::load_background_processes(
             space.plane.store.as_ref(),
             &space.state,
             &snapshot_subagent,
@@ -3142,7 +3142,7 @@ async fn load_background_sessions_enforces_thread_user_and_subagent_isolation() 
     let mut snapshot_no_thread = snapshot_a;
     snapshot_no_thread.runs.insert(run, run_no_thread);
     assert!(
-        neha_bot::run::load_background_sessions(
+        neha_bot::run::load_background_processes(
             space.plane.store.as_ref(),
             &space.state,
             &snapshot_no_thread,

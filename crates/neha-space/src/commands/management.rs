@@ -1639,7 +1639,7 @@ async fn serve_add_ssh_computer(
         username: target.username.clone(),
         auth,
         host_key_fingerprint: pin,
-        workspace: (!target.workspace.is_empty()).then(|| target.workspace.clone()),
+        working_dir: (!target.workspace.is_empty()).then(|| target.workspace.clone()),
         sharing: target.sharing,
         read_only: target.read_only,
     };

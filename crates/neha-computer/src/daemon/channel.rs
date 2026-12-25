@@ -5336,7 +5336,7 @@ mod background_channel_tests {
             let reply: ProcessReply = serde_json::from_str(&output.text).expect("a reply");
             assert!(!reply.exited, "the session keeps running");
         }
-        let background = processes.background_sessions();
+        let background = processes.background_processes();
         assert_eq!(background.len(), 1);
         let background_id = background[0].session.clone();
 
@@ -5362,7 +5362,7 @@ mod background_channel_tests {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
         loop {
             let ended = processes
-                .background_sessions()
+                .background_processes()
                 .first()
                 .is_some_and(|session| session.exited);
             assert!(
@@ -5556,7 +5556,7 @@ mod background_channel_tests {
         std::fs::write(&gate, b"go").expect("the exit gate file");
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
         while !processes
-            .background_sessions()
+            .background_processes()
             .iter()
             .any(|info| info.session == started.session && info.exited)
         {
@@ -6931,7 +6931,7 @@ for line in sys.stdin:
                         && candidate.starts_with(&prefix)
                     {
                         return Err(format!(
-                            "the working directory {} is inside another Space's working directory {}; give each Space its own --workspace",
+                            "the working directory {} is inside another Space's working directory {}; give each Space its own --working-dir",
                             candidate.display(),
                             prefix.display()
                         ));

@@ -37,7 +37,7 @@ const BOT_CHAT_ENV: &str = "NEHA_CHAT";
 const BOT_HOST_ENV: &str = "NEHA_BOT_HOST";
 /// The Bot's Workspace directory when its shell keeps the machine user's real
 /// `HOME` (full access).
-const BOT_WORKSPACE_ENV: &str = "NEHA_WORKSPACE";
+const BOT_WORKSPACE_ENV: &str = "NEHA_WORKING_DIR";
 
 /// The short-lived session a Bot's shell has instead of a User credential.
 pub struct BotSession {
@@ -949,7 +949,7 @@ fn read_for_upload(path: &Path) -> Result<Vec<u8>> {
 }
 
 /// Returns the default directory for `file get` and `page get` when `--out` is
-/// omitted: `NEHA_WORKSPACE` when set to an existing directory, otherwise `HOME`.
+/// omitted: `NEHA_WORKING_DIR` when set to an existing directory, otherwise `HOME`.
 fn default_download_dir() -> Result<std::path::PathBuf> {
     default_download_dir_from(
         std::env::var_os(BOT_WORKSPACE_ENV),
@@ -970,7 +970,7 @@ fn default_download_dir_from(
                 .map(std::path::PathBuf::from)
                 .filter(|path| path.is_dir())
         })
-        .context("a Bot's shell has no NEHA_WORKSPACE or HOME folder")
+        .context("a Bot's shell has no NEHA_WORKING_DIR or HOME folder")
 }
 
 /// Writes one downloaded File to the destination a `file get` named.

@@ -746,7 +746,7 @@ fn plan_update(
     let access = context
         .links
         .access_capabilities(computer.id)
-        .unwrap_or_else(|| AccessCapabilities::unsupported_for_workspace(&computer.workspace));
+        .unwrap_or_else(|| AccessCapabilities::unsupported_for_workspace(&computer.working_dir));
     let path_style = neha_bot::computer_access::computer_path_style(
         computer,
         None,
@@ -1075,7 +1075,7 @@ fn plan_update(
     let mut result = serde_json::to_value(bot).map_err(json_error)?;
     result["user"] = json!(account);
     if !visible_folder && let Some(object) = result.as_object_mut() {
-        object.remove("workspace_dir");
+        object.remove("working_dir");
     }
     let updated = data.as_object().is_some_and(|data| data.len() > 1);
     Ok(BotPlan {

@@ -301,7 +301,7 @@ pub(in crate::commands) async fn plan_bot_create(
                     ));
                 }
                 if view.kind == "hosted" {
-                    view.workspace = hosted_workspace(context, computer)?
+                    view.working_dir = hosted_workspace(context, computer)?
                         .to_string_lossy()
                         .into_owned();
                 }
@@ -537,7 +537,7 @@ async fn bot_create_inner(
             "usage": neha_record::state::BotUsage::default(),
     });
     if plan.visible_workspace_dir {
-        created["workspace_dir"] = json!(plan.workspace_dir);
+        created["working_dir"] = json!(plan.workspace_dir);
     }
     if let Some(description) = &plan.description {
         created["description"] = json!(description);
@@ -732,7 +732,7 @@ pub async fn ensure_primary_bot(
         "user": account.id,
     });
     if visible_workspace_dir {
-        result["bot"]["workspace_dir"] = json!(workspace_dir);
+        result["bot"]["working_dir"] = json!(workspace_dir);
     }
     let offer = (
         primary_bot_offer_command(account.id),
@@ -831,5 +831,5 @@ fn local_workspace_rollback(
     computer: &neha_record::state::ComputerView,
 ) -> Option<std::path::PathBuf> {
     (computer_created && computer.kind == "hosted" && !context.hosted.is_worker())
-        .then(|| std::path::PathBuf::from(&computer.workspace))
+        .then(|| std::path::PathBuf::from(&computer.working_dir))
 }

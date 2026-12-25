@@ -185,7 +185,7 @@ async fn a_greeting_workspace_is_normalized_before_it_is_reported() {
             .iter()
             .find(|view| view["id"] == json!(computer))
             .expect("the listed Computer");
-        assert_eq!(shown["workspace"], json!(recorded));
+        assert_eq!(shown["working_dir"], json!(recorded));
     }
 
     socket.close(None).await.unwrap();
@@ -204,7 +204,7 @@ async fn a_local_ticket_pairing_backfills_the_default_local_workspace() {
             .computers
             .values()
             .find(|view| view.owner == owner && view.space && view.kind == "local")
-            .map(|view| (view.id, view.workspace.clone()))
+            .map(|view| (view.id, view.working_dir.clone()))
     };
     let computer = match existing {
         Some((computer, workspace)) => {
@@ -281,7 +281,7 @@ async fn a_local_ticket_pairing_backfills_the_default_local_workspace() {
         .computers
         .get(&computer)
         .unwrap()
-        .workspace
+        .working_dir
         .clone();
     assert_eq!(
         recorded, "/var/tmp/Neha ",
@@ -366,7 +366,7 @@ async fn pairing_a_machine_over_http_adds_a_real_computer() {
     let computer: Id = serde_json::from_value(added["id"].clone()).unwrap();
     assert_eq!(added["kind"], "local");
     assert_eq!(added["online"], false);
-    assert_eq!(added["workspace"], MACHINE_WORKSPACE);
+    assert_eq!(added["working_dir"], MACHINE_WORKSPACE);
 
     // The machine learns which Computer it controls.
     let approved: Value = poll_pairing(&running, &device, &machine_poll())

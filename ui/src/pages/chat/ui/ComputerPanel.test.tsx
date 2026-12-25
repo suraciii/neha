@@ -54,7 +54,7 @@ const computer: Computer = {
   owner: "u1",
   kind: "local",
   online: true,
-  workspace: "/work",
+  working_dir: "/work",
   name: "Studio Laptop",
   sharing: "exclusive",
   space: false,
@@ -75,7 +75,7 @@ const grantedComputer: Computer = {
   ...computer,
   id: "p2",
   name: "Kitchen PC",
-  workspace: "/home/me/work",
+  working_dir: "/home/me/work",
   online: false,
 };
 
@@ -83,7 +83,7 @@ const otherGrantedComputer: Computer = {
   ...computer,
   id: "p3",
   name: "Lab Box",
-  workspace: "/srv/work",
+  working_dir: "/srv/work",
   online: true,
 };
 
@@ -94,7 +94,7 @@ const sshComputer: Computer = {
   id: "p4",
   kind: "ssh",
   name: "Build Box",
-  workspace: "/srv/app",
+  working_dir: "/srv/app",
   supports_grants: false,
   supports_full_access: false,
   supports_cwd: true,
@@ -2547,7 +2547,7 @@ describe("ComputerPanel background processes", () => {
   it("hides the section for a Computer with no process", async () => {
     const panel = view();
     await waitFor(() =>
-      expect(panel.commands.command).toHaveBeenCalledWith("process_session_list", {
+      expect(panel.commands.command).toHaveBeenCalledWith("background_process_list", {
         computer: "p1",
       }),
     );
@@ -2557,7 +2557,7 @@ describe("ComputerPanel background processes", () => {
   it("renders running, ended, and redacted rows and stops a process after confirmation", async () => {
     const command = vi.fn(async (name: string, args?: { session_id?: string }) => {
       if (name === "subagent_list") return { subagents: [] };
-      if (name === "process_session_list") {
+      if (name === "background_process_list") {
         return {
           sessions: [
             session(),
@@ -2583,7 +2583,7 @@ describe("ComputerPanel background processes", () => {
           ],
         };
       }
-      if (name === "process_session_stop") {
+      if (name === "background_process_stop") {
         return { session_id: args?.session_id, stopped: true };
       }
       throw new Error(`unexpected command ${name}`);
@@ -2619,12 +2619,12 @@ describe("ComputerPanel background processes", () => {
     });
     fireEvent.click(confirm);
     await waitFor(() =>
-      expect(command).toHaveBeenCalledWith("process_session_stop", {
+      expect(command).toHaveBeenCalledWith("background_process_stop", {
         computer: "p1",
         session_id: "session-1",
       }),
     );
-    expect(command).not.toHaveBeenCalledWith("process_session_inspect", expect.anything());
+    expect(command).not.toHaveBeenCalledWith("background_process_inspect", expect.anything());
   });
 
   it("names the background processes a Computer stop ends", async () => {
@@ -2643,7 +2643,7 @@ describe("ComputerPanel background processes", () => {
           compute_paused: false,
         };
       }
-      if (name === "process_session_list") {
+      if (name === "background_process_list") {
         return {
           sessions: [session({ session_id: "s1" }), session({ session_id: "s2", label: "Build" })],
         };
@@ -2688,7 +2688,7 @@ describe("ComputerPanel background processes", () => {
           compute_paused: false,
         };
       }
-      if (name === "process_session_list") return { sessions };
+      if (name === "background_process_list") return { sessions };
       throw new Error(`unexpected command ${name}`);
     });
     const commands = { command } as unknown as Commands;
@@ -2733,7 +2733,7 @@ describe("ComputerPanel background processes", () => {
           compute_paused: false,
         };
       }
-      if (name === "process_session_list") return { sessions: [session({ session_id: "s1" })] };
+      if (name === "background_process_list") return { sessions: [session({ session_id: "s1" })] };
       throw new Error(`unexpected command ${name}`);
     });
     const commands = { command } as unknown as Commands;
@@ -2775,7 +2775,7 @@ describe("ComputerPanel background processes", () => {
   it("opens only the processes for the chosen Computer", async () => {
     const command = vi.fn(async (name: string, args?: Record<string, unknown>) => {
       if (name === "subagent_list") return { subagents: [] };
-      if (name === "process_session_list") {
+      if (name === "background_process_list") {
         if (args?.computer === "p1") {
           return { sessions: [session({ session_id: "home-1", label: "Dev server" })] };
         }
@@ -2807,7 +2807,7 @@ describe("ComputerPanel background processes", () => {
   it("keeps an armed process Stop through new activity and a refresh of the same Computer", async () => {
     const command = vi.fn(async (name: string, args?: { computer?: string }) => {
       if (name === "subagent_list") return { subagents: [] };
-      if (name === "process_session_list")
+      if (name === "background_process_list")
         return { sessions: args?.computer === "p1" ? [session()] : [] };
       throw new Error(`unexpected command ${name}`);
     });
@@ -2842,7 +2842,7 @@ describe("ComputerPanel background processes", () => {
       "Studio Mini",
     );
     expect(dialog.querySelector(".process-confirm-stop")).not.toBeNull();
-    expect(command).not.toHaveBeenCalledWith("process_session_inspect", expect.anything());
+    expect(command).not.toHaveBeenCalledWith("background_process_inspect", expect.anything());
   });
 });
 

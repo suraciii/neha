@@ -20,7 +20,7 @@ fn private_chat(bot: &BotView) -> ChatView {
 
 fn bot_view() -> BotView {
     BotView {
-        workspace_dir: None,
+        working_dir: None,
         id: Id::new(),
         owner: Id::new(),
         access: neha::record::BotAccess::OwnerOnly,
@@ -119,7 +119,7 @@ fn computer(state: &mut State, owner: Id, name: &str) -> Id {
             owner,
             kind: "local".to_owned(),
             online: true,
-            workspace: String::new(),
+            working_dir: String::new(),
             name: name.to_owned(),
             sharing: ComputerSharing::Shared,
             space: false,

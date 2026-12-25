@@ -169,7 +169,7 @@ pub async fn start_run<'a>(
     pending: &PendingRun,
     runs: &'a RunQueue,
     expiry: &Expiry,
-    standing: &AutomationControl,
+    automation: &AutomationControl,
 ) -> Result<StartRunOutcome<'a>, BotError> {
     // The start is recorded under the Bot's gate, so it cannot land after the
     // stop that ended the run it selected.
@@ -192,7 +192,7 @@ pub async fn start_run<'a>(
     if thread_busy
         || (pending.subagent.is_none()
             && runs.executing_main_count(pending.bot.id, Some(pending.run))
-                >= standing.limits.max_concurrent_runs_per_bot as usize)
+                >= automation.limits.max_concurrent_runs_per_bot as usize)
     {
         return Ok(StartRunOutcome::AtLimit);
     }
@@ -222,7 +222,7 @@ pub async fn start_run<'a>(
                 "message": pending.message,
                 "command": pending.command,
                 "subagent": pending.subagent,
-                "budget_deadline": run_deadline_at(pending, now, &standing.limits),
+                "budget_deadline": run_deadline_at(pending, now, &automation.limits),
             }),
         )
         .acting(pending.acting),
@@ -901,7 +901,7 @@ mod tests {
             }),
             thread_id: None,
             bot: BotView {
-                workspace_dir: None,
+                working_dir: None,
                 description: None,
                 id: bot,
                 owner: user,
@@ -1296,7 +1296,7 @@ mod tests {
         let next_view = state.runs[&next].clone();
         assert_eq!(resolve_run_cwd(&next_view), (None, false));
         let bot_view = state.bots[&bot_id].clone();
-        assert_eq!(bot_view.workspace_dir.as_deref(), Some("Scout"));
+        assert_eq!(bot_view.working_dir.as_deref(), Some("Scout"));
     }
 
     #[test]

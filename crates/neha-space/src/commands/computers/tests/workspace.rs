@@ -45,7 +45,7 @@ async fn a_size_change_rpc_does_not_hold_the_computer_assignment_lock() {
         neha::surface::ComputerUpdate {
             computer,
             sharing: Some(ComputerSharing::Exclusive),
-            workspace: None,
+            working_dir: None,
             screen_geometry: Some(ScreenGeometry::Hd),
         },
     ));
@@ -145,7 +145,7 @@ fn workspace_update(computer: Id, workspace: Option<&str>) -> neha::surface::Com
     neha::surface::ComputerUpdate {
         computer,
         sharing: None,
-        workspace: workspace.map(ToOwned::to_owned),
+        working_dir: workspace.map(ToOwned::to_owned),
         screen_geometry: None,
     }
 }
@@ -181,7 +181,7 @@ async fn a_local_workspace_change_is_recorded_only_after_the_daemon_acknowledges
         }
     };
     assert_eq!(
-        space.plane.state.read().unwrap().computers[&computer].workspace,
+        space.plane.state.read().unwrap().computers[&computer].working_dir,
         "/home/ada/Neha",
         "the record waits for the daemon's acknowledgement"
     );
@@ -193,9 +193,9 @@ async fn a_local_workspace_change_is_recorded_only_after_the_daemon_acknowledges
         },
     );
     let outcome = update.await.expect("the acknowledged change commits");
-    assert_eq!(outcome.result["workspace"], "/home/ada/Work");
+    assert_eq!(outcome.result["working_dir"], "/home/ada/Work");
     assert_eq!(
-        space.plane.state.read().unwrap().computers[&computer].workspace,
+        space.plane.state.read().unwrap().computers[&computer].working_dir,
         "/home/ada/Work"
     );
     assert_eq!(
@@ -261,7 +261,7 @@ async fn a_windows_workspace_acknowledgement_is_normalized_before_it_is_recorded
     let outcome = update
         .await
         .expect("the normalized acknowledgement commits");
-    assert_eq!(outcome.result["workspace"], r"C:\Users\Ada\Work");
+    assert_eq!(outcome.result["working_dir"], r"C:\Users\Ada\Work");
     let event = outcome.events.last().expect("the recorded event");
     assert_eq!(event.kind, EventKind::ComputerUpdated);
     assert_eq!(event.version, 2);
@@ -271,7 +271,7 @@ async fn a_windows_workspace_acknowledgement_is_normalized_before_it_is_recorded
         Some(r"C:\Users\Ada\Work")
     );
     assert_eq!(
-        space.plane.state.read().unwrap().computers[&computer].workspace,
+        space.plane.state.read().unwrap().computers[&computer].working_dir,
         r"C:\Users\Ada\Work"
     );
 }
@@ -343,7 +343,7 @@ async fn an_unusable_workspace_acknowledgement_is_refused_and_rolled_back() {
         "{error}"
     );
     assert_eq!(
-        space.plane.state.read().unwrap().computers[&computer].workspace,
+        space.plane.state.read().unwrap().computers[&computer].working_dir,
         "/home/ada/Neha"
     );
     assert_eq!(
@@ -419,7 +419,7 @@ async fn a_workspace_change_gate_is_per_computer() {
         .await
         .expect("the other Computer's change finishes")
         .expect("the change commits");
-    assert_eq!(outcome.result["workspace"], "/home/ada/OtherWork");
+    assert_eq!(outcome.result["working_dir"], "/home/ada/OtherWork");
     assert_eq!(
         link.reported_workspace().as_deref(),
         Some("/home/ada/OtherWork")
@@ -492,7 +492,7 @@ async fn a_failed_workspace_record_rolls_the_daemon_back() {
     };
     assert_eq!(error.code(), ErrorCode::Internal);
     assert_eq!(
-        space.plane.state.read().unwrap().computers[&computer].workspace,
+        space.plane.state.read().unwrap().computers[&computer].working_dir,
         "/home/ada/Neha"
     );
     assert_eq!(
@@ -570,7 +570,7 @@ async fn a_refused_workspace_rollback_disconnects_the_channel() {
     assert!(!links.online(computer), "the un-restored channel is closed");
     assert!(link.is_closed());
     assert_eq!(
-        space.plane.state.read().unwrap().computers[&computer].workspace,
+        space.plane.state.read().unwrap().computers[&computer].working_dir,
         "/home/ada/Neha"
     );
 }
@@ -733,7 +733,7 @@ async fn a_daemons_workspace_refusal_is_passed_through_without_recording() {
         "working directory /mnt/usb/Neha is unavailable: the disk is not connected"
     );
     assert_eq!(
-        space.plane.state.read().unwrap().computers[&computer].workspace,
+        space.plane.state.read().unwrap().computers[&computer].working_dir,
         "/home/ada/Neha",
         "the refused change leaves the record untouched"
     );
@@ -873,9 +873,9 @@ async fn only_the_owner_changes_a_workspace_and_only_for_local_or_ssh_computers(
     )
     .await
     .expect("an SSH workspace change commits");
-    assert_eq!(outcome.result["workspace"], "/srv/project");
+    assert_eq!(outcome.result["working_dir"], "/srv/project");
     assert_eq!(
-        space.plane.state.read().unwrap().computers[&ssh].workspace,
+        space.plane.state.read().unwrap().computers[&ssh].working_dir,
         "/srv/project"
     );
     let error = computer_update(
@@ -903,9 +903,9 @@ async fn only_the_owner_changes_a_workspace_and_only_for_local_or_ssh_computers(
     )
     .await
     .expect("clearing the SSH default directory commits");
-    assert_eq!(cleared.result["workspace"], "");
+    assert_eq!(cleared.result["working_dir"], "");
     assert_eq!(
-        space.plane.state.read().unwrap().computers[&ssh].workspace,
+        space.plane.state.read().unwrap().computers[&ssh].working_dir,
         ""
     );
 }
@@ -927,7 +927,7 @@ async fn a_connected_local_computer_shows_the_workspace_its_daemon_reports() {
         context.compute_meter(),
     );
     assert_eq!(
-        seen.workspace, "/home/ada/Neha",
+        seen.working_dir, "/home/ada/Neha",
         "without a report the record names the directory"
     );
 
@@ -941,7 +941,7 @@ async fn a_connected_local_computer_shows_the_workspace_its_daemon_reports() {
         context.compute_meter(),
     );
     assert_eq!(
-        seen.workspace, "/home/ada/Live",
+        seen.working_dir, "/home/ada/Live",
         "a connected daemon's report wins over the record"
     );
     let other = viewed_computer_for(
@@ -955,7 +955,7 @@ async fn a_connected_local_computer_shows_the_workspace_its_daemon_reports() {
         Id::new(),
     );
     assert_eq!(
-        other.workspace, "",
+        other.working_dir, "",
         "another User never learns the owner's directory"
     );
 
@@ -969,7 +969,7 @@ async fn a_connected_local_computer_shows_the_workspace_its_daemon_reports() {
         context.compute_meter(),
     );
     assert_eq!(
-        seen.workspace, "/home/ada/Neha",
+        seen.working_dir, "/home/ada/Neha",
         "an empty report names no directory and keeps the record"
     );
 }

@@ -267,7 +267,7 @@ enum FinishedRunInterest {
     /// An ordinary Run freed a slot for a queued Automation Run of its Bot.
     ReleaseSlot,
     /// The finished Run itself belongs to Automation.
-    Standing,
+    Automation,
     /// The lagged tracker cannot say; the record must name the Run.
     Lookup,
 }
@@ -281,7 +281,7 @@ fn finished_run_interest(
     work_for_bot: bool,
 ) -> FinishedRunInterest {
     if tracked {
-        return FinishedRunInterest::Standing;
+        return FinishedRunInterest::Automation;
     }
     if reliable {
         return if queued_for_bot {
@@ -297,7 +297,7 @@ fn finished_run_interest(
     }
 }
 
-fn has_queued_standing_run(state: &State, bot: Id) -> bool {
+fn has_queued_automation_run(state: &State, bot: Id) -> bool {
     state.runs.values().any(|run| {
         run.bot == bot && run.origin == RunOrigin::Automation && run.status == RunStatus::Queued
     })
@@ -393,7 +393,7 @@ pub(crate) async fn spawn_with_halt(
             if startup_stopped(&plane, halt.as_ref()) {
                 return Ok::<(), String>(());
             }
-            let _decision = plane.standing.lock.lock().await;
+            let _decision = plane.automation.lock.lock().await;
             let ops = plane.automation_ops();
             tick_with_halt(
                 &plane,
@@ -463,7 +463,7 @@ pub(crate) async fn spawn_with_halt(
                     }
                     Err(RecvError::Lagged(_)) => {
                         automation_runs.mark_lagged();
-                        let _decision = plane.standing.lock.lock().await;
+                        let _decision = plane.automation.lock.lock().await;
                         if let Err(error) = settle_watcher_result(
                             tick_with_halt(
                                 &plane,
@@ -504,7 +504,7 @@ pub(crate) async fn spawn_with_halt(
                     if startup_stopped(&plane, halt.as_ref()) {
                         return;
                     }
-                    let _decision = plane.standing.lock.lock().await;
+                    let _decision = plane.automation.lock.lock().await;
                     if startup_stopped(&plane, halt.as_ref()) {
                         return;
                     }
@@ -581,14 +581,14 @@ async fn on_event(
         let (queued, work_for_bot) = {
             let state = plane.state.read().map_err(|_| "state lock".to_owned())?;
             (
-                bot.is_some_and(|bot| has_queued_standing_run(&state, bot)),
+                bot.is_some_and(|bot| has_queued_automation_run(&state, bot)),
                 bot.is_some_and(|bot| has_automation_for_bot(&state, bot)),
             )
         };
         match finished_run_interest(tracked, automation_runs.reliable, queued, work_for_bot) {
             FinishedRunInterest::Ignore => return Ok(EventAction::Ignored),
             FinishedRunInterest::ReleaseSlot => {}
-            FinishedRunInterest::Standing => handle_finished = true,
+            FinishedRunInterest::Automation => handle_finished = true,
             FinishedRunInterest::Lookup => {
                 // A lagged broadcast may have dropped the RunQueued event. A
                 // Bot that still owns Automation gets one authoritative
@@ -617,7 +617,7 @@ async fn on_event(
         return Ok(EventAction::Ignored);
     }
 
-    let _decision = plane.standing.lock.lock().await;
+    let _decision = plane.automation.lock.lock().await;
     if startup_stopped(plane, halt) {
         return Ok(EventAction::Ignored);
     }
@@ -688,7 +688,7 @@ async fn tick_with_halt(
     }
     // One active-Run read serves both the stale scan and the wake pass.
     let active_ids = ops
-        .active_standing_run_ids(None)
+        .active_automation_run_ids(None)
         .await
         .map_err(|error| error.to_string())?;
     automation_runs.remember_active(&active_ids);
@@ -776,14 +776,14 @@ async fn tick_with_halt(
                 .map_err(|error| error.to_string())?;
         }
     }
-    wake_standing_bots(plane, deps, halt).await?;
+    wake_automation_bots(plane, deps, halt).await?;
     // The tick is complete: a later successful settle may mark the tracker
     // reliable once the broadcast backlog is drained.
     automation_runs.mark_resynced();
     Ok(())
 }
 
-async fn wake_standing_bots(
+async fn wake_automation_bots(
     plane: &Arc<CommandPlane>,
     deps: &RunDeps,
     halt: Option<&StartupHalt>,
@@ -840,7 +840,7 @@ fn next_wake(plane: &CommandPlane, now: Timestamp) -> Option<Timestamp> {
             .filter(|stale| *stale > now)
             .min();
     }
-    plane.store.next_standing_wake(now).ok().flatten()
+    plane.store.next_automation_wake(now).ok().flatten()
 }
 
 #[cfg(test)]
@@ -1014,7 +1014,7 @@ mod tests {
     fn finished_run_interest_keeps_slot_release_and_lag_fallback() {
         assert_eq!(
             finished_run_interest(true, false, false, false),
-            FinishedRunInterest::Standing
+            FinishedRunInterest::Automation
         );
         assert_eq!(
             finished_run_interest(false, true, false, true),
@@ -1072,10 +1072,10 @@ mod tests {
     fn a_queued_standing_run_is_looked_up_for_the_finished_runs_bot() {
         let bot = Id::new();
         let standing = state_with_queued_run(bot, RunOrigin::Automation);
-        assert!(has_queued_standing_run(&standing, bot));
-        assert!(!has_queued_standing_run(&standing, Id::new()));
+        assert!(has_queued_automation_run(&standing, bot));
+        assert!(!has_queued_automation_run(&standing, Id::new()));
         let ordinary = state_with_queued_run(bot, RunOrigin::User);
-        assert!(!has_queued_standing_run(&ordinary, bot));
+        assert!(!has_queued_automation_run(&ordinary, bot));
     }
 
     #[tokio::test(flavor = "multi_thread")]

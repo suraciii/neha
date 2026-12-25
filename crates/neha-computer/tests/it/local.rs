@@ -2777,7 +2777,7 @@ async fn a_local_shell_keeps_host_path_home_and_hides_neha_daemon_variables() {
     let runtime = LocalRuntime::machine(&bot).unwrap();
     let host_home = std::env::var("HOME").unwrap_or_default();
 
-    let command = r#"printf 'HOME=%s\nPATH=%s\nSECRET=%s\nWS=%s\n' "$HOME" "$PATH" "${NEHA_DAEMON_SECRET_LOCAL_TEST}" "$NEHA_WORKSPACE""#;
+    let command = r#"printf 'HOME=%s\nPATH=%s\nSECRET=%s\nWS=%s\n' "$HOME" "$PATH" "${NEHA_DAEMON_SECRET_LOCAL_TEST}" "$NEHA_WORKING_DIR""#;
     let result = runtime
         .execute(Action::Shell {
             command: command.to_owned(),
@@ -2801,7 +2801,7 @@ async fn a_local_shell_keeps_host_path_home_and_hides_neha_daemon_variables() {
     );
     assert!(
         text.contains(&format!("WS={}", bot.display())),
-        "NEHA_WORKSPACE was not set: {text}"
+        "NEHA_WORKING_DIR was not set: {text}"
     );
 }
 

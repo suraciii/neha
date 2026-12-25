@@ -15,7 +15,7 @@ import type {
   VaultRequest,
 } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
-import type { ProcessSessionItem } from "@/shared/lib/computers";
+import type { BackgroundProcessItem } from "@/shared/lib/computers";
 import ThreadView from "./ThreadView";
 
 const account = { id: "u1", display_name: "Ada", is_admin: true, role: "owner" } as Account;
@@ -87,7 +87,7 @@ function threadView(
     groupApprovals?: Parameters<typeof ThreadView>[0]["groupApprovals"];
     background?: typeof background;
     credentials?: VaultRequest[];
-    processes?: CommandResultMap["process_session_list"]["sessions"];
+    processes?: CommandResultMap["background_process_list"]["sessions"];
     questions?: Record<string, QuestionView>;
     messages?: Message[];
     decideQuestion?: Parameters<typeof ThreadView>[0]["onDecideQuestion"];
@@ -115,7 +115,7 @@ function threadView(
   const command = vi.fn(async (name: string, args?: Record<string, unknown>) => {
     // A list answer is a fresh wire object every time, never the fixture the
     // previous answer handed back.
-    if (name === "process_session_list") {
+    if (name === "background_process_list") {
       return { sessions: (options.processes ?? []).map((session) => ({ ...session })) };
     }
     if (name === "conversation_read") {
@@ -732,7 +732,7 @@ describe("ThreadView background processes", () => {
       expect(view.container.querySelector(".thread-view__head .chat__processes")).not.toBeNull(),
     );
     expect(view.container.querySelector(".chat__processes-count")?.textContent).toBe("1");
-    expect(view.command).toHaveBeenCalledWith("process_session_list", {
+    expect(view.command).toHaveBeenCalledWith("background_process_list", {
       chat: "g1",
       thread: "t1",
     });
@@ -779,12 +779,12 @@ describe("ThreadView background processes", () => {
     await waitFor(
       () =>
         expect(
-          view.command.mock.calls.filter(([name]) => name === "process_session_list").length,
+          view.command.mock.calls.filter(([name]) => name === "background_process_list").length,
         ).toBeGreaterThanOrEqual(2),
       { timeout: 2000 },
     );
     expect(panel.querySelector(".process-confirm-stop")).not.toBeNull();
-    expect(view.command).not.toHaveBeenCalledWith("process_session_inspect", expect.anything());
+    expect(view.command).not.toHaveBeenCalledWith("background_process_inspect", expect.anything());
   });
 
   it("completes Load earlier cleanly when a live Thread refresh lands in flight", async () => {
@@ -1086,7 +1086,7 @@ describe("ThreadView Task bar and archived Group", () => {
     };
     const view = threadView({ tasks: [draftTask], background: [] });
     view.command.mockImplementation(async (name: string, args?: Record<string, unknown>) => {
-      if (name === "process_session_list") return { sessions: [] };
+      if (name === "background_process_list") return { sessions: [] };
       if (name === "conversation_read") return { messages: [root], has_more: false };
       if (name === "task_set_state") return { task: args?.task, state: args?.state };
       throw new Error(`unexpected command ${name}`);
@@ -1163,7 +1163,7 @@ describe("ThreadView coding conversations", () => {
       seq: "r1",
       at: "2026-01-01T09:05:00.000Z",
     };
-    const runningCoding: ProcessSessionItem = {
+    const runningCoding: BackgroundProcessItem = {
       session_id: "s-thread-1",
       computer: "p1",
       bot: "b1",

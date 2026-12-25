@@ -267,8 +267,8 @@ async fn remove_account_inner(
     #[cfg(feature = "test-support")]
     pause_member_leave(account.id).await;
 
-    let standing = owned_work(&context, account.id)?;
-    for work in standing {
+    let automations = owned_work(&context, account.id)?;
+    for work in automations {
         automation_remove(
             &context,
             account,

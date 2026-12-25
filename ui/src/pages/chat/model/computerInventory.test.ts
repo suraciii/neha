@@ -8,7 +8,7 @@ const machine = (id: string, name: string): Computer => ({
   owner: "u1",
   kind: "local",
   online: true,
-  workspace: "/work",
+  working_dir: "/work",
   name,
   sharing: "shared",
   space: false,

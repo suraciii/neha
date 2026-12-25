@@ -10,7 +10,7 @@ import {
   BackgroundProcessSection,
 } from "./BackgroundProcesses";
 
-type Item = CommandResultMap["process_session_list"]["sessions"][number];
+type Item = CommandResultMap["background_process_list"]["sessions"][number];
 
 function item(overrides: Partial<Item> = {}): Item {
   return {
@@ -198,7 +198,7 @@ describe("BackgroundProcessSection", () => {
   it("stops a process only after two-step confirmation", async () => {
     const onChanged = vi.fn();
     const commands = commandOf((name, args) => {
-      if (name === "process_session_stop") {
+      if (name === "background_process_stop") {
         return { session_id: args?.session_id, stopped: true };
       }
       throw new Error(`unexpected command ${name}`);
@@ -209,7 +209,7 @@ describe("BackgroundProcessSection", () => {
 
     // The panel arms Stop first: the list stays open beside the process.
     fireEvent.click(element<HTMLButtonElement>(view.container, ".process-stop"));
-    expect(commands.command).not.toHaveBeenCalledWith("process_session_stop", expect.anything());
+    expect(commands.command).not.toHaveBeenCalledWith("background_process_stop", expect.anything());
     const confirm = await waitFor(() => {
       const found = view.container.querySelector<HTMLButtonElement>(".process-confirm-stop");
       if (!found) throw new Error("the stop control did not arm");
@@ -217,25 +217,28 @@ describe("BackgroundProcessSection", () => {
     });
     fireEvent.click(confirm);
     await waitFor(() =>
-      expect(commands.command).toHaveBeenCalledWith("process_session_stop", {
+      expect(commands.command).toHaveBeenCalledWith("background_process_stop", {
         computer: "p1",
         session_id: "session-1",
       }),
     );
     expect(onChanged).toHaveBeenCalled();
-    expect(commands.command).not.toHaveBeenCalledWith("process_session_inspect", expect.anything());
+    expect(commands.command).not.toHaveBeenCalledWith(
+      "background_process_inspect",
+      expect.anything(),
+    );
   });
 });
 
 describe("BackgroundProcessSection refreshes", () => {
   function listCalls(command: ReturnType<typeof vi.fn>) {
-    return command.mock.calls.filter(([name]) => name === "process_session_list").length;
+    return command.mock.calls.filter(([name]) => name === "background_process_list").length;
   }
 
   it("keeps an armed Stop and its focus across a refresh", async () => {
     let sessions = [item()];
     const command = vi.fn(async (name: string) => {
-      if (name === "process_session_list") return { sessions };
+      if (name === "background_process_list") return { sessions };
       throw new Error(`unexpected command ${name}`);
     });
     const commands = { command } as unknown as Commands;
@@ -267,7 +270,7 @@ describe("BackgroundProcessSection refreshes", () => {
   it("updates a row in place on a live exit wake without inspecting output", async () => {
     let sessions = [item()];
     const command = vi.fn(async (name: string) => {
-      if (name === "process_session_list") return { sessions };
+      if (name === "background_process_list") return { sessions };
       throw new Error(`unexpected command ${name}`);
     });
     const commands = { command } as unknown as Commands;
@@ -290,7 +293,7 @@ describe("BackgroundProcessSection refreshes", () => {
     expect(view.container.querySelector(".process-meta")?.textContent).toContain("Exit code 0");
     expect(view.container.querySelector(".process-stop")).toBeNull();
     expect(view.container.querySelector(".process-actions")).toBeNull();
-    expect(command).not.toHaveBeenCalledWith("process_session_inspect", expect.anything());
+    expect(command).not.toHaveBeenCalledWith("background_process_inspect", expect.anything());
   });
 
   it("drops inspect fields in place when inspect permission is revoked on refresh", async () => {
@@ -301,7 +304,7 @@ describe("BackgroundProcessSection refreshes", () => {
       }),
     ];
     const command = vi.fn(async (name: string) => {
-      if (name === "process_session_list") return { sessions };
+      if (name === "background_process_list") return { sessions };
       throw new Error(`unexpected command ${name}`);
     });
     const commands = { command } as unknown as Commands;
@@ -340,7 +343,7 @@ describe("BackgroundProcessSection refreshes", () => {
 
   it("coalesces a batch of wakes and ignores another Computer's", async () => {
     const command = vi.fn(async (name: string) => {
-      if (name === "process_session_list") return { sessions: [item()] };
+      if (name === "background_process_list") return { sessions: [item()] };
       throw new Error(`unexpected command ${name}`);
     });
     const commands = { command } as unknown as Commands;
@@ -393,7 +396,7 @@ describe("BackgroundProcessPill", () => {
   it("counts the running processes and stops one in the quick list", async () => {
     const onChanged = vi.fn();
     const commands = commandOf((name, args) => {
-      if (name === "process_session_stop") {
+      if (name === "background_process_stop") {
         return { session_id: args?.session_id, stopped: true };
       }
       throw new Error(`unexpected command ${name}`);
@@ -420,7 +423,7 @@ describe("BackgroundProcessPill", () => {
     // The quick list arms Stop first, like every other surface, so a phone
     // press cannot end a long-running process by accident.
     fireEvent.click(element<HTMLButtonElement>(panel, ".process-stop"));
-    expect(commands.command).not.toHaveBeenCalledWith("process_session_stop", expect.anything());
+    expect(commands.command).not.toHaveBeenCalledWith("background_process_stop", expect.anything());
     const confirm = await waitFor(() => {
       const found = panel.querySelector<HTMLButtonElement>(".process-confirm-stop");
       if (!found) throw new Error("the stop control did not arm");
@@ -428,13 +431,16 @@ describe("BackgroundProcessPill", () => {
     });
     fireEvent.click(confirm);
     await waitFor(() =>
-      expect(commands.command).toHaveBeenCalledWith("process_session_stop", {
+      expect(commands.command).toHaveBeenCalledWith("background_process_stop", {
         computer: "p1",
         session_id: "session-1",
       }),
     );
     expect(onChanged).toHaveBeenCalled();
-    expect(commands.command).not.toHaveBeenCalledWith("process_session_inspect", expect.anything());
+    expect(commands.command).not.toHaveBeenCalledWith(
+      "background_process_inspect",
+      expect.anything(),
+    );
   });
 
   it("names a single process in the singular", () => {
@@ -556,7 +562,7 @@ describe("BackgroundProcessPill", () => {
     const panel = await waitFor(() => element<HTMLElement>(document, ".chat__processes-panel"));
     fireEvent.click(element<HTMLButtonElement>(panel, ".process-stop"));
     const confirm = await waitFor(() => element<HTMLButtonElement>(panel, ".process-confirm-stop"));
-    expect(commands.command).not.toHaveBeenCalledWith("process_session_stop", expect.anything());
+    expect(commands.command).not.toHaveBeenCalledWith("background_process_stop", expect.anything());
 
     const escaped = vi.fn();
     document.addEventListener("keydown", escaped);
@@ -575,7 +581,7 @@ describe("BackgroundProcessPill", () => {
     await waitFor(() => expect(panel.querySelector(".process-confirm-stop")).toBeNull());
     expect(panel.querySelector(".process-stop")).not.toBeNull();
     expect(document.querySelector(".chat__processes-panel")).toBe(panel);
-    expect(commands.command).not.toHaveBeenCalledWith("process_session_stop", expect.anything());
+    expect(commands.command).not.toHaveBeenCalledWith("background_process_stop", expect.anything());
   });
 });
 
@@ -706,7 +712,7 @@ describe("ProcessStop safeguards", () => {
   it("keeps an in-flight stop armed when Escape is pressed", async () => {
     let release: (() => void) | undefined;
     const commands = commandOf((name) => {
-      if (name === "process_session_stop") {
+      if (name === "background_process_stop") {
         return new Promise((resolve) => {
           release = () => resolve({ session_id: "session-1", stopped: true });
         });
@@ -722,7 +728,7 @@ describe("ProcessStop safeguards", () => {
     );
     fireEvent.click(confirm);
     await waitFor(() =>
-      expect(commands.command).toHaveBeenCalledWith("process_session_stop", {
+      expect(commands.command).toHaveBeenCalledWith("background_process_stop", {
         computer: "p1",
         session_id: "session-1",
       }),
@@ -750,7 +756,7 @@ describe("ProcessStop safeguards", () => {
   it("keeps focus where the reader moved it when an in-flight stop completes", async () => {
     let release: (() => void) | undefined;
     const commands = commandOf((name) => {
-      if (name === "process_session_stop") {
+      if (name === "background_process_stop") {
         return new Promise((resolve) => {
           release = () => resolve({ session_id: "session-1", stopped: true });
         });
@@ -782,7 +788,7 @@ describe("ProcessStop safeguards", () => {
 
   it("clears the failed-stop message when the confirmation is cancelled", async () => {
     const commands = commandOf((name) => {
-      if (name === "process_session_stop") throw new Error("stop failed");
+      if (name === "background_process_stop") throw new Error("stop failed");
       throw new Error(`unexpected command ${name}`);
     });
     const view = render(() => (
@@ -935,7 +941,7 @@ describe("conversation entries", () => {
 
   it("opens the conversation from a row without any inspect request of its own", async () => {
     const commands = commandOf((name) => {
-      if (name === "process_session_inspect") return snapshot("agent-dsh");
+      if (name === "background_process_inspect") return snapshot("agent-dsh");
       throw new Error(`unexpected command ${name}`);
     });
     const view = render(() => (
@@ -951,7 +957,7 @@ describe("conversation entries", () => {
     const dialog = await waitFor(() => element<HTMLElement>(document, ".coding-conv"));
     expect(dialog).toBeTruthy();
     await waitFor(() =>
-      expect(commands.command).toHaveBeenCalledWith("process_session_inspect", {
+      expect(commands.command).toHaveBeenCalledWith("background_process_inspect", {
         computer: "p1",
         session_id: "agent-dsh",
         view: "conversation",
@@ -961,7 +967,7 @@ describe("conversation entries", () => {
 
   it("closes the quick list before the conversation opens, and returns focus to the pill", async () => {
     const commands = commandOf((name) => {
-      if (name === "process_session_inspect") return snapshot("agent-dsh");
+      if (name === "background_process_inspect") return snapshot("agent-dsh");
       throw new Error(`unexpected command ${name}`);
     });
     const view = render(() => (
@@ -990,7 +996,7 @@ describe("conversation entries", () => {
 
   it("closes an open conversation when the quick list moves to another Chat", async () => {
     const commands = commandOf((name) => {
-      if (name === "process_session_inspect") return snapshot("agent-dsh");
+      if (name === "background_process_inspect") return snapshot("agent-dsh");
       throw new Error(`unexpected command ${name}`);
     });
     const [resetKey, setResetKey] = createSignal("chat-1");

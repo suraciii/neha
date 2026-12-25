@@ -617,7 +617,7 @@ export default function ComputerPanel(props: ComputerPanelProps) {
   // instead of promising a bare sleep.
   async function countRunningProcesses(computer: string): Promise<number | null> {
     try {
-      const answer = await props.commands.command("process_session_list", { computer });
+      const answer = await props.commands.command("background_process_list", { computer });
       return runningProcesses(sessionsOf(answer)).length;
     } catch {
       return null;
@@ -1434,7 +1434,7 @@ export default function ComputerPanel(props: ComputerPanelProps) {
                           machine keeps it, and the Space holds no copy. Say
                           nothing rather than invent one. Long paths truncate
                           onto one line with a quiet copy action. */}
-                      <Show when={target.computer.workspace !== ""}>
+                      <Show when={target.computer.working_dir !== ""}>
                         <div class="computer__fact computer__fact--workspace">
                           <dt>
                             {t(
@@ -1445,7 +1445,7 @@ export default function ComputerPanel(props: ComputerPanelProps) {
                           </dt>
                           <dd class="computer__workspace">
                             <CopyableValue
-                              value={target.computer.workspace}
+                              value={target.computer.working_dir}
                               copyLabel={t("computer.panel.workspace.copy")}
                               copiedLabel={t("computer.panel.workspace.copied")}
                               failedLabel={t("chat.message.copyFailed")}

@@ -13,7 +13,7 @@ const home: Computer = {
   owner: "u1",
   kind: "local",
   online: true,
-  workspace: "/work",
+  working_dir: "/work",
   name: "Studio Laptop",
   sharing: "exclusive",
   space: false,
@@ -33,7 +33,7 @@ const laptop: Computer = {
   ...home,
   id: "p2",
   online: false,
-  workspace: "/Users/ada",
+  working_dir: "/Users/ada",
   name: "My MacBook",
 };
 
@@ -53,7 +53,7 @@ const sshHome: Computer = {
   ...home,
   id: "s1",
   kind: "ssh",
-  workspace: "/srv/app",
+  working_dir: "/srv/app",
   name: "Build Box",
   supports_grants: false,
   supports_full_access: false,
@@ -354,7 +354,7 @@ describe("ComputerTab native Local Computer", () => {
 
   it("shows the Bot's own folder read-only and the policy instead of grants and full access", () => {
     const onOpenApprovals = vi.fn();
-    const { view } = renderTab({ ...bot, workspace_dir: "tickets" }, [nativeHome()], {
+    const { view } = renderTab({ ...bot, working_dir: "tickets" }, [nativeHome()], {
       onOpenApprovals,
     });
     const text = view.container.textContent ?? "";
@@ -391,7 +391,7 @@ describe("ComputerTab native Local Computer", () => {
       configurable: true,
       value: { openSpaces: () => {}, localComputerId, openLocalWorkspace },
     });
-    const { view } = renderTab({ ...bot, workspace_dir: "tickets" }, [nativeHome()]);
+    const { view } = renderTab({ ...bot, working_dir: "tickets" }, [nativeHome()]);
     const open = await waitFor(() =>
       view.getByRole<HTMLButtonElement>("button", { name: "Open folder" }),
     );
@@ -411,7 +411,7 @@ describe("ComputerTab native Local Computer", () => {
 
   it("keeps the folder action to this machine's Local Computer with a calm refusal", async () => {
     // A browser tab has no shell action.
-    const browser = renderTab({ ...bot, workspace_dir: "tickets" }, [nativeHome()]);
+    const browser = renderTab({ ...bot, working_dir: "tickets" }, [nativeHome()]);
     await waitFor(() => expect(browser.view.container.textContent).toContain("/work/tickets"));
     expect(browser.view.queryByRole("button", { name: "Open folder" })).toBeNull();
     cleanup();
@@ -426,7 +426,7 @@ describe("ComputerTab native Local Computer", () => {
         openLocalWorkspace: async () => ({ ok: true }),
       },
     });
-    const other = renderTab({ ...bot, workspace_dir: "tickets" }, [nativeHome()]);
+    const other = renderTab({ ...bot, working_dir: "tickets" }, [nativeHome()]);
     await waitFor(() => expect(otherId).toHaveBeenCalledWith("p1"));
     expect(other.view.queryByRole("button", { name: "Open folder" })).toBeNull();
     cleanup();
@@ -437,7 +437,7 @@ describe("ComputerTab native Local Computer", () => {
       configurable: true,
       value: { openSpaces: () => {}, localComputerId: oldId },
     });
-    const old = renderTab({ ...bot, workspace_dir: "tickets" }, [nativeHome()]);
+    const old = renderTab({ ...bot, working_dir: "tickets" }, [nativeHome()]);
     await waitFor(() => expect(oldId).toHaveBeenCalledWith("p1"));
     expect(old.view.queryByRole("button", { name: "Open folder" })).toBeNull();
     cleanup();
@@ -462,7 +462,7 @@ describe("ComputerTab native Local Computer", () => {
         openLocalWorkspace,
       },
     });
-    const failed = renderTab({ ...bot, workspace_dir: "tickets" }, [nativeHome()]);
+    const failed = renderTab({ ...bot, working_dir: "tickets" }, [nativeHome()]);
     const open = await waitFor(() =>
       failed.view.getByRole<HTMLButtonElement>("button", { name: "Open folder" }),
     );
@@ -498,7 +498,7 @@ describe("ComputerTab native Local Computer", () => {
         openLocalWorkspace,
       },
     });
-    const [shown, setShown] = createSignal<Bot>({ ...bot, workspace_dir: "tickets" });
+    const [shown, setShown] = createSignal<Bot>({ ...bot, working_dir: "tickets" });
     const { view } = renderTab(shown(), [nativeHome()], { bot: shown });
     const open = await waitFor(() =>
       view.getByRole<HTMLButtonElement>("button", { name: "Open folder" }),
@@ -507,7 +507,7 @@ describe("ComputerTab native Local Computer", () => {
     await waitFor(() => expect(openLocalWorkspace).toHaveBeenCalledWith("tickets"));
 
     // The reader switches Bots while the shell still works on the old folder.
-    flush(() => setShown({ ...bot, id: "b2", name: "Other", workspace_dir: "other" }));
+    flush(() => setShown({ ...bot, id: "b2", name: "Other", working_dir: "other" }));
     answer({ ok: false, error: "drive E: is not connected" });
     await Promise.resolve();
     await Promise.resolve();
@@ -517,10 +517,10 @@ describe("ComputerTab native Local Computer", () => {
 
   it("joins a Windows Computer's Workspace with its own separator", () => {
     const windows = nativeHome({
-      workspace: "C:\\Users\\ada\\Neha",
+      working_dir: "C:\\Users\\ada\\Neha",
       path_style: "windows",
     });
-    const { view } = renderTab({ ...bot, workspace_dir: "Scout" }, [windows]);
+    const { view } = renderTab({ ...bot, working_dir: "Scout" }, [windows]);
     expect(view.container.textContent).toContain("C:\\Users\\ada\\Neha\\Scout");
   });
 
@@ -531,7 +531,7 @@ describe("ComputerTab native Local Computer", () => {
 
   it("keeps the folder and policy for an offline Local Computer that has not shaken hands", () => {
     const offline = nativeHome({ online: false, sandboxed: undefined });
-    const { view } = renderTab({ ...bot, workspace_dir: "tickets" }, [offline], {
+    const { view } = renderTab({ ...bot, working_dir: "tickets" }, [offline], {
       onOpenApprovals: vi.fn(),
     });
     const text = view.container.textContent ?? "";

@@ -913,7 +913,7 @@ export class FakeCommands {
               ...computer,
               // A Bot the caller does not own keeps its Computer kind, but not
               // the owner's local path.
-              ...(known.owner === space.account.id ? {} : { workspace: "" }),
+              ...(known.owner === space.account.id ? {} : { working_dir: "" }),
             },
             // The caller's Chat, or null for an allowed User who has none yet.
             chat: own ? project(own) : null,
@@ -966,7 +966,7 @@ export class FakeCommands {
           name,
           instructions: asked.instructions ?? null,
           description: asked.description ?? null,
-          workspace_dir: workspaceDir,
+          working_dir: workspaceDir,
           computer: target.id,
           chat: chatId,
           created: new Date().toISOString(),
@@ -1361,9 +1361,9 @@ export class FakeCommands {
           | "model_set_enabled"
           | "provider_preview"
           | "control_release"
-          | "process_session_list"
-          | "process_session_inspect"
-          | "process_session_stop"
+          | "background_process_list"
+          | "background_process_inspect"
+          | "background_process_stop"
           | "automation_create"
           | "subagent_show"
           | "subagent_stop"

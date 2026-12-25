@@ -5,7 +5,7 @@
 import { createMemo, createSignal, createUniqueId, untrack } from "solid-js";
 import type { Commands, Computer, FileSummary, RunActivity } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import type { ProcessSessionItem } from "@/shared/lib/computers";
+import type { BackgroundProcessItem } from "@/shared/lib/computers";
 import { listedProcesses } from "@/shared/lib/computers";
 import type { ScreenState } from "../model/screen";
 import { latestScreenIntent } from "../model/screenIntent";
@@ -57,7 +57,7 @@ export function createScreenWorkbench(inputs: ScreenWorkbenchInputs) {
   // rows are mirrored here so the header knows whether a Processes tab has
   // anything to offer.
   const [workbenchView, setWorkbenchView] = createSignal<WorkbenchView>("screen");
-  const [processItems, setProcessItems] = createSignal<ProcessSessionItem[]>([]);
+  const [processItems, setProcessItems] = createSignal<BackgroundProcessItem[]>([]);
   const workbenchId = createUniqueId();
   let processRefresh: (() => void) | null = null;
 

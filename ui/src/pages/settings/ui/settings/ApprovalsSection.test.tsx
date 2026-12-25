@@ -56,7 +56,7 @@ function computer(overrides: Partial<Computer> = {}): Computer {
     owner: "u1",
     kind: "local",
     online: true,
-    workspace: "/Users/ada",
+    working_dir: "/Users/ada",
     name: "Workstation",
     sharing: "exclusive",
     space: false,

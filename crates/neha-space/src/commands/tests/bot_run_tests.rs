@@ -799,7 +799,7 @@ mod approval {
                 .get(&panel.computer)
                 .expect("the Home Computer");
             let config = view.ssh.as_ref().expect("an SSH Computer's settings");
-            neha_ssh::settings_digest(config, &view.workspace)
+            neha_ssh::settings_digest(config, &view.working_dir)
         };
         match panel.plan("shell", json!({"command": "pwd"})) {
             ApprovalPlan::Wait(card) => assert_eq!(
@@ -967,7 +967,7 @@ mod approval {
             let state = panel.space.state.read().expect("the Space state");
             let view = state.computers.get(&granted).expect("the granted Computer");
             let config = view.ssh.as_ref().expect("an SSH Computer's settings");
-            neha_ssh::settings_digest(config, &view.workspace)
+            neha_ssh::settings_digest(config, &view.working_dir)
         };
 
         match panel.plan(
@@ -1064,7 +1064,7 @@ mod approval {
             let state = panel.space.state.read().expect("the Space state");
             let view = state.computers.get(&source).expect("the granted Computer");
             let config = view.ssh.as_ref().expect("an SSH Computer's settings");
-            neha_ssh::settings_digest(config, &view.workspace)
+            neha_ssh::settings_digest(config, &view.working_dir)
         };
         match panel.plan(
             "transfer_file",
@@ -1228,12 +1228,12 @@ mod approval {
                 .computers
                 .get_mut(&panel.computer)
                 .expect("the Computer")
-                .workspace = "/workspace".to_owned();
+                .working_dir = "/workspace".to_owned();
             state
                 .bots
                 .get_mut(&panel.bot.id)
                 .expect("the Bot")
-                .workspace_dir = Some("Scout".to_owned());
+                .working_dir = Some("Scout".to_owned());
         }
         let transfer = |to_path: &str| {
             panel.plan(
@@ -1290,7 +1290,7 @@ mod approval {
             .bots
             .get_mut(&panel.bot.id)
             .expect("the Bot")
-            .workspace_dir = None;
+            .working_dir = None;
         let id_path = format!("/workspace/{}/notes.txt", panel.bot.id);
         match transfer(&id_path) {
             ApprovalPlan::Allow(_) => {}
@@ -1316,7 +1316,7 @@ mod approval {
             .bots
             .get_mut(&panel.bot.id)
             .expect("the Bot")
-            .workspace_dir = Some("Scout".to_owned());
+            .working_dir = Some("Scout".to_owned());
         let (frames, _outgoing) = tokio::sync::mpsc::channel(4);
         panel.space.plane.links.connect_with_version(
             panel.computer,
@@ -3246,12 +3246,12 @@ mod approval {
                 .bots
                 .get_mut(&panel.bot.id)
                 .expect("the Bot")
-                .workspace_dir = Some("Scout".to_owned());
+                .working_dir = Some("Scout".to_owned());
             state
                 .computers
                 .get_mut(&panel.computer)
                 .expect("the Computer")
-                .workspace = "/srv/Recorded".to_owned();
+                .working_dir = "/srv/Recorded".to_owned();
         }
         // An explicit Ask rule sends the read through the read-grant check: a
         // path inside the Bot's own folder is ordinary rule traffic, while a
@@ -6614,7 +6614,7 @@ mod lifecycle {
             }),
             thread_id: None,
             bot: BotView {
-                workspace_dir: None,
+                working_dir: None,
                 description: None,
                 id: bot,
                 owner: user,
@@ -6899,7 +6899,7 @@ mod lifecycle {
                 state.runs[&run].clone(),
             )
         };
-        assert_eq!(bot.workspace_dir.as_deref(), Some("Scout"));
+        assert_eq!(bot.working_dir.as_deref(), Some("Scout"));
         assert_eq!(run_view.cwd, None);
         let mut pending = pending(RunOrigin::User);
         pending.run = run;
@@ -6922,7 +6922,7 @@ mod lifecycle {
                 &pending,
                 &space.plane.runs,
                 &space.plane.expiry,
-                &space.plane.standing,
+                &space.plane.automation,
             )
             .await
             .unwrap(),

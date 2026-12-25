@@ -348,12 +348,12 @@ async fn email_otp_handles_anti_enumeration_totp_passwordless_signup_and_initial
         .await;
     assert_eq!(owner_otp_verify.status(), StatusCode::OK);
     let challenge_body = owner_otp_verify.json::<Value>().await.unwrap();
-    assert_eq!(challenge_body["totp_required"], json!(true));
+    assert_eq!(challenge_body["authenticator_required"], json!(true));
     let challenge = challenge_body["challenge"].as_str().unwrap();
 
     let totp_done = fixture
         .post(
-            "/api/host/login/totp",
+            "/api/host/login/authenticator",
             DOMAIN,
             None,
             json!({ "challenge": challenge, "code": otp_totp_code(&secret, 1) }),

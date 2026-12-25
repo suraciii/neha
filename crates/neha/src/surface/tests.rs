@@ -1,9 +1,9 @@
 use super::{
-    BotComputer, BotCreate, BotPicture, BotPictureColour, BotTemplateExport, BotTemplateImport,
-    BotTemplatePreview, BotTemplatePublish, BotTemplateRevoke, BotTemplateStatus, BotUpdate,
-    CatCoatsId, CatEarsId, ClientFrame, CommandCall, GrokbotGaze, GrokbotShape, GummyMaterial,
-    MIN_PROTOCOL_VERSION, McpAdd, MessageSend, PROTOCOL_VERSION, PixelGuildCompanion,
-    PixelGuildVariant, ProcessSessionInspect, ProcessSessionList, ProcessSessionStop,
+    BackgroundProcessInspect, BackgroundProcessList, BackgroundProcessStop, BotComputer, BotCreate,
+    BotPicture, BotPictureColour, BotTemplateExport, BotTemplateImport, BotTemplatePreview,
+    BotTemplatePublish, BotTemplateRevoke, BotTemplateStatus, BotUpdate, CatCoatsId, CatEarsId,
+    ClientFrame, CommandCall, GrokbotGaze, GrokbotShape, GummyMaterial, MIN_PROTOCOL_VERSION,
+    McpAdd, MessageSend, PROTOCOL_VERSION, PixelGuildCompanion, PixelGuildVariant,
     ProviderProtocol, QuestionAnswer, ServerFrame, Thinking, ThinkingApi, ThinkingLevel,
     ThinkingOption, VaultSecret, VaultSet, VaultSubmission, VaultUpdate, WebSearchProviderKind,
     WebSearchTestResult, parse_client_frame, protocol_version_supported,
@@ -15,14 +15,14 @@ use crate::record::QuestionFieldAnswer;
 fn process_session_requests_reject_unknown_fields() {
     let id = Id::new();
     assert!(
-        serde_json::from_value::<ProcessSessionList>(serde_json::json!({
+        serde_json::from_value::<BackgroundProcessList>(serde_json::json!({
             "computer": id,
             "unexpected": true,
         }))
         .is_err()
     );
     assert!(
-        serde_json::from_value::<ProcessSessionInspect>(serde_json::json!({
+        serde_json::from_value::<BackgroundProcessInspect>(serde_json::json!({
             "computer": id,
             "session_id": "s1",
             "unexpected": true,
@@ -30,7 +30,7 @@ fn process_session_requests_reject_unknown_fields() {
         .is_err()
     );
     assert!(
-        serde_json::from_value::<ProcessSessionStop>(serde_json::json!({
+        serde_json::from_value::<BackgroundProcessStop>(serde_json::json!({
             "computer": id,
             "session_id": "s1",
             "unexpected": true,
@@ -1678,7 +1678,7 @@ fn bot_and_computer_commands_carry_no_per_bot_working_folder() {
 
     let computer = Id::new();
     let update: CommandCall = serde_json::from_str(&format!(
-        r#"{{"name":"computer_update","args":{{"computer":"{computer}","workspace":"/home/ada/project"}}}}"#
+        r#"{{"name":"computer_update","args":{{"computer":"{computer}","working_dir":"/home/ada/project"}}}}"#
     ))
     .unwrap();
     let CommandCall::ComputerUpdate(update) = update else {
@@ -1689,13 +1689,26 @@ fn bot_and_computer_commands_carry_no_per_bot_working_folder() {
         update.sharing, None,
         "an omitted sharing leaves it unchanged"
     );
-    assert_eq!(update.workspace.as_deref(), Some("/home/ada/project"));
+    assert_eq!(update.working_dir.as_deref(), Some("/home/ada/project"));
     let text = serde_json::to_string(&CommandCall::ComputerUpdate(update)).unwrap();
     assert!(
-        text.contains("\"workspace\":\"/home/ada/project\""),
+        text.contains("\"working_dir\":\"/home/ada/project\""),
         "{text}"
     );
     assert!(!text.contains("\"sharing\""), "{text}");
+
+    // N-1 clients sending the legacy `workspace` key still decode cleanly.
+    let legacy_alias: CommandCall = serde_json::from_str(&format!(
+        r#"{{"name":"computer_update","args":{{"computer":"{computer}","workspace":"/home/ada/legacy"}}}}"#
+    ))
+    .unwrap();
+    let CommandCall::ComputerUpdate(legacy_alias) = legacy_alias else {
+        panic!("computer_update legacy alias decodes");
+    };
+    assert_eq!(
+        legacy_alias.working_dir.as_deref(),
+        Some("/home/ada/legacy")
+    );
 
     let sharing: CommandCall = serde_json::from_str(&format!(
         r#"{{"name":"computer_update","args":{{"computer":"{computer}","sharing":"shared"}}}}"#
@@ -1708,7 +1721,7 @@ fn bot_and_computer_commands_carry_no_per_bot_working_folder() {
         sharing.sharing,
         Some(crate::record::ComputerSharing::Shared)
     );
-    assert_eq!(sharing.workspace, None);
+    assert_eq!(sharing.working_dir, None);
 
     // Historical requests that set or clear the default working folder still
     // deserialize; the retired keys are ignored.
@@ -1719,7 +1732,7 @@ fn bot_and_computer_commands_carry_no_per_bot_working_folder() {
     let CommandCall::ComputerUpdate(legacy) = legacy else {
         panic!("computer_update decodes to its parameters");
     };
-    assert_eq!(legacy.workspace, None);
+    assert_eq!(legacy.working_dir, None);
 }
 
 #[test]

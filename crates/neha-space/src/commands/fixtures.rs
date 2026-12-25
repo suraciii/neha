@@ -231,7 +231,7 @@ impl TestSpaceBuilder {
                 Arc::new(neha_record::clock::SystemClock),
                 std::time::Duration::from_secs(30 * 60),
             ),
-            standing: Arc::new(AutomationControl::new(limits)),
+            automation: Arc::new(AutomationControl::new(limits)),
             events,
             fanout: Arc::new(crate::fanout::FanoutRouter::default()),
             revocations,
@@ -254,7 +254,7 @@ impl TestSpaceBuilder {
             computer_updates: None,
         });
         plane
-            .standing
+            .automation
             .install_host(crate::commands::bot_ports::weak_plane_host(&plane));
         let deps = crate::commands::bot_ports::run_deps(
             &plane,
@@ -756,7 +756,7 @@ pub(crate) fn private_chat(bot: &BotView) -> neha_record::state::ChatView {
 
 pub(crate) fn bot_view() -> BotView {
     BotView {
-        workspace_dir: None,
+        working_dir: None,
         id: Id::new(),
         owner: Id::new(),
         owner_memory_count: None,

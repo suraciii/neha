@@ -91,7 +91,7 @@ export class ApiError extends Error {
 
 /** Step one of a sign-in for an account with an Authenticator. */
 export interface LoginChallenge {
-  totp_required: true;
+  authenticator_required: true;
   challenge: string;
 }
 
@@ -509,8 +509,8 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ identifier, password }),
     }),
-  loginTotp: (challenge: string, code: string): Promise<HostAccount> =>
-    apiRequest<HostAccount>("/api/host/login/totp", {
+  loginAuthenticator: (challenge: string, code: string): Promise<HostAccount> =>
+    apiRequest<HostAccount>("/api/host/login/authenticator", {
       method: "POST",
       body: JSON.stringify({ challenge, code }),
     }),
@@ -606,7 +606,7 @@ export const api = {
   // answers `{sent: true, account: null}` and a code goes to the new address; a
   // deployment without it changes the address at once and answers the updated
   // Account with `sent: false`.
-  requestEmailChange: (body: { email: string; password?: string; totp?: string }) =>
+  requestEmailChange: (body: { email: string; password?: string; authenticator?: string }) =>
     apiRequest<EmailChangeResponse>("/api/host/email/change/request", {
       method: "POST",
       body: JSON.stringify(body),

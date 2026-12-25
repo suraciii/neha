@@ -406,7 +406,7 @@ async function applyPairing(binaryPath, computerHome, entry) {
       record.space_url,
       "--computer",
       record.computer,
-      "--workspace",
+      "--working-dir",
       record.workspace,
     ],
     { input: JSON.stringify({ token: source.token }) },

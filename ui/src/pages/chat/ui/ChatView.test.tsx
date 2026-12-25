@@ -27,7 +27,7 @@ import type {
 import { ProtocolError } from "@/shared/api";
 import type { VoiceSessionCallbacks } from "@/shared/audio";
 import { t } from "@/shared/i18n";
-import type { ProcessSessionItem } from "@/shared/lib/computers";
+import type { BackgroundProcessItem } from "@/shared/lib/computers";
 import { timeOfDay } from "@/shared/lib/format";
 import { closeShortcutLayer } from "@/shared/lib/interaction";
 import { botUsageOf, fileOf, pageOf } from "@/test/fakeSpace";
@@ -117,7 +117,7 @@ const computer: Computer = {
   owner: "u1",
   kind: "local",
   online: true,
-  workspace: "/work",
+  working_dir: "/work",
   name: "Studio Laptop",
   sharing: "exclusive",
   space: false,
@@ -6395,7 +6395,7 @@ describe("ChatView coding conversations", () => {
   const AT = "2026-01-01T09:00:00.000Z";
   const ENDED_AT = "2026-01-01T09:09:00.000Z";
 
-  function codingItem(overrides: Partial<ProcessSessionItem> = {}): ProcessSessionItem {
+  function codingItem(overrides: Partial<BackgroundProcessItem> = {}): BackgroundProcessItem {
     return {
       session_id: "s1",
       computer: "p1",
@@ -6418,8 +6418,8 @@ describe("ChatView coding conversations", () => {
   }
 
   function codingSnapshot(
-    overrides: Partial<CommandResultMap["process_session_inspect"]> = {},
-  ): CommandResultMap["process_session_inspect"] {
+    overrides: Partial<CommandResultMap["background_process_inspect"]> = {},
+  ): CommandResultMap["background_process_inspect"] {
     return {
       session_id: "s1",
       computer: "p1",
@@ -6451,13 +6451,13 @@ describe("ChatView coding conversations", () => {
   }
 
   function codingCommands(
-    sessions: () => ProcessSessionItem[],
-    inspect: () => CommandResultMap["process_session_inspect"] = () => codingSnapshot(),
+    sessions: () => BackgroundProcessItem[],
+    inspect: () => CommandResultMap["background_process_inspect"] = () => codingSnapshot(),
   ): Commands {
     return {
       command: vi.fn(async (name: string) => {
-        if (name === "process_session_list") return { sessions: sessions() };
-        if (name === "process_session_inspect") return inspect();
+        if (name === "background_process_list") return { sessions: sessions() };
+        if (name === "background_process_inspect") return inspect();
         if (name === "group_threads_list" || name === "task_list") return [];
         if (name === "conversation_read") return { messages: [], has_more: false };
         return {};
@@ -6488,7 +6488,7 @@ describe("ChatView coding conversations", () => {
     expect(summary.textContent).toContain("Running");
     expect(
       (commands.command as unknown as ReturnType<typeof vi.fn>).mock.calls.filter(
-        ([name]) => name === "process_session_list",
+        ([name]) => name === "background_process_list",
       ),
     ).toHaveLength(1);
     const entry = element<HTMLButtonElement>(
@@ -6499,7 +6499,7 @@ describe("ChatView coding conversations", () => {
 
     flush(() => fireEvent.click(summary));
     await waitFor(() => expect(document.body.querySelector(".coding-conv__prompt")).toBeTruthy());
-    expect(commands.command).toHaveBeenCalledWith("process_session_inspect", {
+    expect(commands.command).toHaveBeenCalledWith("background_process_inspect", {
       computer: "p1",
       session_id: "s1",
       view: "conversation",
@@ -6633,7 +6633,7 @@ describe("ChatView coding conversations", () => {
 
   it("confirms a named stop, then keeps the reader open when the session ends", async () => {
     let sessions = [codingItem()];
-    let snapshot: CommandResultMap["process_session_inspect"] = codingSnapshot({
+    let snapshot: CommandResultMap["background_process_inspect"] = codingSnapshot({
       status: "running",
       can_stop: true,
       exit_code: undefined,
@@ -6679,7 +6679,7 @@ describe("ChatView coding conversations", () => {
     );
     expect(confirm.textContent).toContain('Stop "Fix the layout"?');
     await waitFor(() => expect(document.activeElement?.textContent).toBe("Cancel"));
-    expect(commands.command).not.toHaveBeenCalledWith("process_session_stop", expect.anything());
+    expect(commands.command).not.toHaveBeenCalledWith("background_process_stop", expect.anything());
     flush(() => fireEvent.click(element<HTMLButtonElement>(confirm, ".btn")));
     await waitFor(() =>
       expect(document.body.querySelector(".coding-conv__stop-confirm")).toBeNull(),
@@ -6773,11 +6773,11 @@ describe("ChatView coding conversations", () => {
     ];
     const commands = {
       command: vi.fn(async (name: string) => {
-        if (name === "process_session_list") {
+        if (name === "background_process_list") {
           if (refuse) throw new ProtocolError("forbidden", "grant revoked");
           return { sessions };
         }
-        if (name === "process_session_inspect") return codingSnapshot();
+        if (name === "background_process_inspect") return codingSnapshot();
         if (name === "group_threads_list" || name === "task_list") return [];
         if (name === "conversation_read") return { messages: [], has_more: false };
         return {};
@@ -7072,7 +7072,7 @@ describe("ChatView coding conversations", () => {
       ],
     } as unknown as Group;
     const root1 = message("Ship checkout", "user", "2026-01-01T08:50:00.000Z", "m1");
-    let sessions: ProcessSessionItem[] = [
+    let sessions: BackgroundProcessItem[] = [
       codingItem({
         session_id: "s1",
         chat: "g1",

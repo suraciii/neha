@@ -2450,7 +2450,7 @@ async fn admin_inventory_lists_every_managed_computer() {
         owner,
         kind: "local".to_owned(),
         online: true,
-        workspace: "/local".to_owned(),
+        working_dir: "/local".to_owned(),
         name: "Laptop".to_owned(),
         sharing: neha::record::ComputerSharing::Shared,
         space: false,
@@ -2509,6 +2509,7 @@ async fn admin_inventory_lists_every_managed_computer() {
     let ada_box = row("Ada Box");
     assert_eq!(ada_box["owner_name"], "Ada");
     assert_eq!(ada_box["bots"], json!([{"id": scout, "name": "Scout"}]));
+    assert!(ada_box.get("working_dir").is_none());
     assert!(ada_box.get("workspace").is_none());
     let space_row = rows
         .iter()
@@ -2948,7 +2949,7 @@ async fn desktops_can_be_renamed() {
         owner,
         kind: "local".to_owned(),
         online: true,
-        workspace: "/local".to_owned(),
+        working_dir: "/local".to_owned(),
         name: "Laptop".to_owned(),
         sharing: neha::record::ComputerSharing::Shared,
         space: false,
@@ -3489,7 +3490,7 @@ fn hosted_view(computer: Id, owner: Id, name: &str) -> neha_space::ComputerView 
         owner,
         kind: "hosted".to_owned(),
         online: false,
-        workspace: format!("workspaces/{computer}"),
+        working_dir: format!("workspaces/{computer}"),
         name: name.to_owned(),
         sharing: neha::record::ComputerSharing::Shared,
         space: false,

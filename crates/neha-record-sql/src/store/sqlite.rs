@@ -273,7 +273,7 @@ impl ReadBackend for SqliteReader {
         &self,
         work: Id,
     ) -> BoxFuture<'_, Result<Option<(String, Id)>, StoreError>> {
-        Box::pin(read_standing_prompt_source(&self.pool, work))
+        Box::pin(read_automation_prompt_source(&self.pool, work))
     }
     fn task_created_origin(
         &self,
@@ -329,7 +329,7 @@ impl ReadBackend for SqliteStore {
         &self,
         work: Id,
     ) -> BoxFuture<'_, Result<Option<(String, Id)>, StoreError>> {
-        Box::pin(read_standing_prompt_source(&self.reader, work))
+        Box::pin(read_automation_prompt_source(&self.reader, work))
     }
     fn task_created_origin(
         &self,
@@ -1639,12 +1639,12 @@ pub async fn verify_database(
     Ok(report)
 }
 
-async fn read_standing_prompt_source(
+async fn read_automation_prompt_source(
     pool: &SqlitePool,
     work: Id,
 ) -> Result<Option<(String, Id)>, StoreError> {
     let mut read = DbRead::acquire_sqlite(pool).await.map_err(sql_error)?;
-    reads::read_standing_prompt_source(&mut read.exec(), work)
+    reads::read_automation_prompt_source(&mut read.exec(), work)
         .await
         .map_err(StoreError::from)
 }

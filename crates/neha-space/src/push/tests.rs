@@ -74,7 +74,7 @@ fn state() -> (ReplayState, Id, Id, Id, Id) {
     state.bots.insert(
         bot,
         BotView {
-            workspace_dir: None,
+            working_dir: None,
             description: None,
             id: bot,
             owner: user,

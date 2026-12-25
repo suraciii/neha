@@ -274,7 +274,7 @@ pub(super) struct PairTicketRequest {
     /// The working directory the machine uses for this Space.
     ///
     /// The CLI names the directory it resolved (the saved one, an explicit
-    /// `--workspace`, or the platform default), so the record holds the real
+    /// `--working-dir`, or the platform default), so the record holds the real
     /// root instead of an empty placeholder. A request written before the
     /// field existed omits it and the record keeps its placeholder.
     #[serde(default)]
@@ -388,7 +388,7 @@ pub(super) async fn computer_pair(
             .computers
             .values()
             .find(|view| view.owner == owner && view.space && view.kind == "local")
-            .map(|view| (view.id, view.workspace.clone(), view.sharing))
+            .map(|view| (view.id, view.working_dir.clone(), view.sharing))
     };
     let (computer, is_default) = match &default_local {
         Some((computer, _, _)) => (*computer, false),

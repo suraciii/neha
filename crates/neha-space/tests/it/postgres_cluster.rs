@@ -833,7 +833,7 @@ async fn a_crashed_owner_wakes_its_due_automation_after_takeover() {
     scanner.commit().await.unwrap();
     assert!(due_while_owned.is_empty());
 
-    let standing = server_test::spawn_standing_for_test(Arc::clone(&second))
+    let standing = server_test::spawn_automation_for_test(Arc::clone(&second))
         .await
         .unwrap();
     let page = tokio::time::timeout(Duration::from_secs(2), async {

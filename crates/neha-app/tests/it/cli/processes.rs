@@ -5,8 +5,8 @@ use super::*;
 
 use neha::id::Id;
 use neha::surface::{
-    CommandCall, ProcessSessionListResult, ProcessSessionSnapshot, ProcessSessionStatus,
-    ProcessSessionView,
+    BackgroundProcessListResult, BackgroundProcessSnapshot, BackgroundProcessStatus,
+    BackgroundProcessView, CommandCall,
 };
 
 /// One process row the caller may inspect.
@@ -56,7 +56,7 @@ fn listed(computer: Id, bot: Id, pty: bool) -> serde_json::Value {
 }
 
 /// The snapshot one inspect answer reports for a screen or a stream read.
-fn snapshot(computer: Id, bot: Id, view: ProcessSessionView) -> serde_json::Value {
+fn snapshot(computer: Id, bot: Id, view: BackgroundProcessView) -> serde_json::Value {
     let mut snapshot = serde_json::json!({
         "session_id": "session-1",
         "computer": computer,
@@ -69,7 +69,7 @@ fn snapshot(computer: Id, bot: Id, view: ProcessSessionView) -> serde_json::Valu
         "cwd": "/home/ada/app",
     });
     match view {
-        ProcessSessionView::Screen => {
+        BackgroundProcessView::Screen => {
             snapshot["screen"] = serde_json::json!({
                 "columns": 80,
                 "rows": 24,
@@ -78,7 +78,7 @@ fn snapshot(computer: Id, bot: Id, view: ProcessSessionView) -> serde_json::Valu
                 "content": "hello\nworld",
             });
         }
-        ProcessSessionView::Stream => {
+        BackgroundProcessView::Stream => {
             snapshot["stream"] = serde_json::json!({
                 "text": "line one\nline two",
                 "stdout_cursor": 0,
@@ -87,7 +87,7 @@ fn snapshot(computer: Id, bot: Id, view: ProcessSessionView) -> serde_json::Valu
                 "at_end": true,
             });
         }
-        ProcessSessionView::Conversation => {
+        BackgroundProcessView::Conversation => {
             snapshot["conversation"] = serde_json::json!({
                 "tool": "claude",
                 "status": "completed",
@@ -112,7 +112,7 @@ async fn process_list_prints_the_full_result_as_json() {
         ],
     });
     let (url, commands, space) = fake_space(move |command| match command {
-        CommandCall::ProcessSessionList(_) => Ok(answer.clone()),
+        CommandCall::BackgroundProcessList(_) => Ok(answer.clone()),
         other => Err((
             neha::error::ErrorCode::InvalidArgument,
             format!("the fake Space did not expect {other:?}"),
@@ -147,14 +147,14 @@ async fn process_list_prints_the_full_result_as_json() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    let decoded: ProcessSessionListResult = serde_json::from_slice(&output.stdout)
+    let decoded: BackgroundProcessListResult = serde_json::from_slice(&output.stdout)
         .expect("process list --json decodes into its declared result type");
     assert_eq!(decoded.sessions.len(), 2);
     let shown = &decoded.sessions[0];
     assert_eq!(shown.session_id, "session-1");
     assert_eq!(shown.computer, computer);
     assert_eq!(shown.bot, bot);
-    assert_eq!(shown.status, ProcessSessionStatus::Running);
+    assert_eq!(shown.status, BackgroundProcessStatus::Running);
     assert_eq!(shown.chat, Some(chat));
     assert_eq!(shown.thread, Some(thread));
     assert_eq!(shown.label.as_deref(), Some("dev server"));
@@ -162,7 +162,7 @@ async fn process_list_prints_the_full_result_as_json() {
     assert_eq!(shown.cwd.as_deref(), Some("/home/ada/app"));
     assert!(shown.can_inspect && shown.can_stop);
     let redacted = &decoded.sessions[1];
-    assert_eq!(redacted.status, ProcessSessionStatus::Exited);
+    assert_eq!(redacted.status, BackgroundProcessStatus::Exited);
     assert_eq!(redacted.exit_code, Some(7));
     assert!(!redacted.can_inspect && redacted.can_stop);
     assert!(redacted.chat.is_none(), "no Conversation leaks into JSON");
@@ -180,7 +180,7 @@ async fn process_list_prints_the_full_result_as_json() {
     assert!(
         commands.iter().any(|command| matches!(
             command,
-            CommandCall::ProcessSessionList(filter)
+            CommandCall::BackgroundProcessList(filter)
                 if filter.computer == Some(computer)
                     && filter.chat == Some(chat)
                     && filter.thread == Some(thread)
@@ -195,14 +195,14 @@ async fn process_list_prints_the_full_result_as_json() {
 async fn process_show_reads_the_screen_of_a_process_that_runs_a_terminal() {
     let computer = Id::new();
     let bot = Id::new();
-    let screen = snapshot(computer, bot, ProcessSessionView::Screen);
-    let stream = snapshot(computer, bot, ProcessSessionView::Stream);
+    let screen = snapshot(computer, bot, BackgroundProcessView::Screen);
+    let stream = snapshot(computer, bot, BackgroundProcessView::Stream);
     let (url, commands, space) = fake_space(move |command| match command {
-        CommandCall::ProcessSessionList(_) => Ok(listed(computer, bot, true)),
-        CommandCall::ProcessSessionInspect(request) => Ok(match request.view {
-            ProcessSessionView::Screen => screen.clone(),
-            ProcessSessionView::Stream => stream.clone(),
-            ProcessSessionView::Conversation => {
+        CommandCall::BackgroundProcessList(_) => Ok(listed(computer, bot, true)),
+        CommandCall::BackgroundProcessInspect(request) => Ok(match request.view {
+            BackgroundProcessView::Screen => screen.clone(),
+            BackgroundProcessView::Stream => stream.clone(),
+            BackgroundProcessView::Conversation => {
                 panic!("the CLI never asks for the conversation view")
             }
         }),
@@ -255,7 +255,7 @@ async fn process_show_reads_the_screen_of_a_process_that_runs_a_terminal() {
         "stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let decoded: ProcessSessionSnapshot = serde_json::from_slice(&output.stdout)
+    let decoded: BackgroundProcessSnapshot = serde_json::from_slice(&output.stdout)
         .expect("process show --json decodes into its declared result type");
     assert_eq!(decoded.session_id, "session-1");
     assert_eq!(decoded.computer, computer);
@@ -273,7 +273,7 @@ async fn process_show_reads_the_screen_of_a_process_that_runs_a_terminal() {
     let filters: Vec<_> = commands
         .iter()
         .filter_map(|command| match command {
-            CommandCall::ProcessSessionList(filter) => Some(filter),
+            CommandCall::BackgroundProcessList(filter) => Some(filter),
             _ => None,
         })
         .collect();
@@ -286,16 +286,16 @@ async fn process_show_reads_the_screen_of_a_process_that_runs_a_terminal() {
                 && filter.thread.is_none()),
         "the lookup names only the Computer: {commands:?}"
     );
-    let views: Vec<ProcessSessionView> = commands
+    let views: Vec<BackgroundProcessView> = commands
         .iter()
         .filter_map(|command| match command {
-            CommandCall::ProcessSessionInspect(request) => Some(request.view),
+            CommandCall::BackgroundProcessInspect(request) => Some(request.view),
             _ => None,
         })
         .collect();
     assert_eq!(
         views,
-        [ProcessSessionView::Screen, ProcessSessionView::Screen],
+        [BackgroundProcessView::Screen, BackgroundProcessView::Screen],
         "{commands:?}"
     );
     drop(commands);
@@ -306,14 +306,14 @@ async fn process_show_reads_the_screen_of_a_process_that_runs_a_terminal() {
 async fn process_show_reads_the_view_the_caller_names() {
     let computer = Id::new();
     let bot = Id::new();
-    let screen = snapshot(computer, bot, ProcessSessionView::Screen);
-    let stream = snapshot(computer, bot, ProcessSessionView::Stream);
+    let screen = snapshot(computer, bot, BackgroundProcessView::Screen);
+    let stream = snapshot(computer, bot, BackgroundProcessView::Stream);
     // An explicit view never asks the list what shape the process has.
     let (url, commands, space) = fake_space(move |command| match command {
-        CommandCall::ProcessSessionInspect(request) => Ok(match request.view {
-            ProcessSessionView::Screen => screen.clone(),
-            ProcessSessionView::Stream => stream.clone(),
-            ProcessSessionView::Conversation => {
+        CommandCall::BackgroundProcessInspect(request) => Ok(match request.view {
+            BackgroundProcessView::Screen => screen.clone(),
+            BackgroundProcessView::Stream => stream.clone(),
+            BackgroundProcessView::Conversation => {
                 panic!("the CLI never asks for the conversation view")
             }
         }),
@@ -369,16 +369,16 @@ async fn process_show_reads_the_view_the_caller_names() {
     );
 
     let commands = commands.lock().unwrap();
-    let views: Vec<ProcessSessionView> = commands
+    let views: Vec<BackgroundProcessView> = commands
         .iter()
         .filter_map(|command| match command {
-            CommandCall::ProcessSessionInspect(request) => Some(request.view),
+            CommandCall::BackgroundProcessInspect(request) => Some(request.view),
             _ => None,
         })
         .collect();
     assert_eq!(
         views,
-        [ProcessSessionView::Screen, ProcessSessionView::Stream],
+        [BackgroundProcessView::Screen, BackgroundProcessView::Stream],
         "{commands:?}"
     );
     drop(commands);
@@ -395,10 +395,10 @@ async fn process_stop_calls_the_command_and_reports_the_answer() {
     );
     let refused_answer = refused.clone();
     let (url, commands, space) = fake_space(move |command| match command {
-        CommandCall::ProcessSessionStop(request) if request.session_id == "session-1" => {
+        CommandCall::BackgroundProcessStop(request) if request.session_id == "session-1" => {
             Ok(stopped.clone())
         }
-        CommandCall::ProcessSessionStop(_) => Err(refused_answer.clone()),
+        CommandCall::BackgroundProcessStop(_) => Err(refused_answer.clone()),
         other => Err((
             neha::error::ErrorCode::InvalidArgument,
             format!("the fake Space did not expect {other:?}"),
@@ -442,7 +442,7 @@ async fn process_stop_calls_the_command_and_reports_the_answer() {
     assert!(
         commands.iter().any(|command| matches!(
             command,
-            CommandCall::ProcessSessionStop(request)
+            CommandCall::BackgroundProcessStop(request)
                 if request.computer == computer && request.session_id == "session-1"
         )),
         "{commands:?}"

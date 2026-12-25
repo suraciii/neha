@@ -38,7 +38,7 @@ const computer: Computer = {
   owner: "u1",
   kind: "hosted",
   online: true,
-  workspace: "/workspace",
+  working_dir: "/workspace",
   name: "Computer",
   sharing: "exclusive",
   space: true,

@@ -358,7 +358,7 @@ fn a_relative_default_directory_is_refused_with_the_space_reason() {
         key_file.to_str().expect("the key path"),
         "--fingerprint",
         fixture.server.fingerprint(),
-        "--workspace",
+        "--working-dir",
         "./app",
     ]);
     assert!(

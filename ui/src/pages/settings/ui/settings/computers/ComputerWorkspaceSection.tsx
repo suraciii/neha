@@ -53,7 +53,7 @@ export default function ComputerWorkspaceSection(props: ComputerWorkspaceSection
   function workspaceDraftOf(computer: Computer): string {
     const draft = workspaceDraft();
     if (draft !== null && draft.computer === computer.id) return draft.value;
-    return computer.workspace;
+    return computer.working_dir;
   }
 
   function patchWorkspaceDraft(computer: Computer, value: string) {
@@ -63,7 +63,7 @@ export default function ComputerWorkspaceSection(props: ComputerWorkspaceSection
 
   function beginWorkspaceEdit(computer: Computer) {
     if (missingWorkspace() || computer.online !== true || props.busy) return;
-    setWorkspaceDraft({ computer: computer.id, value: computer.workspace });
+    setWorkspaceDraft({ computer: computer.id, value: computer.working_dir });
     setWorkspaceError(null);
     setWorkspaceOpenError(null);
   }
@@ -77,7 +77,7 @@ export default function ComputerWorkspaceSection(props: ComputerWorkspaceSection
     if (props.busy || workspaceSaving() || missingWorkspace() || computer.online !== true) return;
     // Capture the path the User saw before the write, so a list update or an
     // in-place Computer object cannot turn the old directory into the new one.
-    const previous = computer.workspace;
+    const previous = computer.working_dir;
     const next = workspaceDraftOf(computer).trim();
     if (next === "" || next === previous) return;
     setWorkspaceSaving(true);
@@ -105,7 +105,7 @@ export default function ComputerWorkspaceSection(props: ComputerWorkspaceSection
     // when the refreshed list already carries it.
     const updated = props.computers.find((known) => known.id === computer.id);
     const saved =
-      updated !== undefined && updated.workspace !== previous ? updated.workspace : next;
+      updated !== undefined && updated.working_dir !== previous ? updated.working_dir : next;
     props.onNote(
       previous === ""
         ? { key: "settings.computers.workspace.savedFresh", params: { next: saved } }
@@ -160,7 +160,7 @@ export default function ComputerWorkspaceSection(props: ComputerWorkspaceSection
                   {t("settings.computers.workspace.title")}
                 </span>
                 <span class="mono computer-working-dir__path">
-                  {computer().workspace.trim() === "" ? "—" : computer().workspace}
+                  {computer().working_dir.trim() === "" ? "—" : computer().working_dir}
                 </span>
               </span>
               <span class="computer-working-dir__actions">
@@ -225,7 +225,7 @@ export default function ComputerWorkspaceSection(props: ComputerWorkspaceSection
                   missingWorkspace() ||
                   computer().online !== true ||
                   workspaceDraftOf(computer()).trim() === "" ||
-                  workspaceDraftOf(computer()).trim() === computer().workspace
+                  workspaceDraftOf(computer()).trim() === computer().working_dir
                 }
               >
                 {t("common.save")}

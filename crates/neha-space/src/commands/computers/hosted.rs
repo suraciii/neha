@@ -71,7 +71,7 @@ fn new_hosted(
         owner: account.id,
         kind: "hosted".to_owned(),
         online: !worker_backed,
-        workspace: workspace.to_string_lossy().into_owned(),
+        working_dir: workspace.to_string_lossy().into_owned(),
         name,
         sharing,
         space,
@@ -129,7 +129,7 @@ fn computer_created(owner: Id, view: &ComputerView) -> EventDraft {
             "computer": view.id,
             "owner": view.owner,
             "kind": view.kind,
-            "workspace": view.workspace,
+            "workspace": view.working_dir,
             "name": view.name,
             "sharing": view.sharing,
             "space": view.space,
@@ -254,7 +254,7 @@ pub(crate) fn ensure_space_computer(
                 // Hot workspace is only the N-1 recorded value, not an
                 // authority. Keep the startup-derived runtime root, or heal a
                 // missing entry from the same deployment rules.
-                view.workspace = hosted_workspace(context, view.id)?
+                view.working_dir = hosted_workspace(context, view.id)?
                     .to_string_lossy()
                     .into_owned();
             }
@@ -378,7 +378,7 @@ fn default_local_computer(context: &CommandContext<'_>, account: &Account) -> Op
         owner: account.id,
         kind: "local".to_owned(),
         online: false,
-        workspace: String::new(),
+        working_dir: String::new(),
         name: "This computer".to_owned(),
         sharing: ComputerSharing::Shared,
         space: true,
@@ -504,7 +504,7 @@ pub(crate) async fn computer_create(
     }
     check_desktop_quota(context, account)?;
     let view = new_hosted(context, account, name, arguments.sharing, false)?;
-    let workspace = std::path::PathBuf::from(&view.workspace);
+    let workspace = std::path::PathBuf::from(&view.working_dir);
     let result = json!(viewed_computer(
         &view,
         context.runtime,

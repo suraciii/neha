@@ -429,7 +429,7 @@ fn refuse_stale_ssh_lasting(
         computer
             .ssh
             .as_ref()
-            .map(|config| neha_ssh::settings_digest(config, &computer.workspace))
+            .map(|config| neha_ssh::settings_digest(config, &computer.working_dir))
     });
     if current.as_deref() == Some(recorded) {
         return Ok(());

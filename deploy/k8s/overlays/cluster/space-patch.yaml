@@ -99,9 +99,9 @@ spec:
             # Stop an idle Worker after five minutes to reduce idle billing.
             # - name: NEHA_WORKER_IDLE_SECONDS
             #   value: "300"
-            # Base sets NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS to 0 (off). A SaaS
+            # Base sets NEHA_WORKING_DIR_ARCHIVE_IDLE_DAYS to 0 (off). A SaaS
             # production deployment with an S3 store sets 7 or 14 days here.
-            # - name: NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS
+            # - name: NEHA_WORKING_DIR_ARCHIVE_IDLE_DAYS
             #   value: "7"
             - name: NEHA_HOST_KEY
               valueFrom:

@@ -62,7 +62,7 @@ export function entryError(reason: unknown, context: EntryMode, requireEmail?: b
     }
     const field = credentialFieldMessage(reason.code);
     if (field !== null) return field;
-    if (reason.code === "challenge_expired") return t("auth.totp.timeout");
+    if (reason.code === "challenge_expired") return t("auth.authenticator.timeout");
     if (reason.code === "rate_limited") return t("error.rate");
     if (reason.code === "account_exists") return t("auth.spaceInvite.accountExists");
     if (context === "register" && reason.status === 403 && reason.code === "forbidden") {

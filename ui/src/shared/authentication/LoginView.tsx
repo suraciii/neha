@@ -254,7 +254,7 @@ export default function LoginView(props: LoginViewProps) {
     setPending(true);
     try {
       if (needsCode()) {
-        const account = await api.loginTotp(challenge() ?? "", totp());
+        const account = await api.loginAuthenticator(challenge() ?? "", totp());
         await finish(account);
         return;
       }
@@ -267,7 +267,7 @@ export default function LoginView(props: LoginViewProps) {
           return;
         }
         const result = await api.verifyLoginCode(identifier().trim(), emailCode().trim());
-        if ("totp_required" in result) {
+        if ("authenticator_required" in result) {
           setChallenge(result.challenge);
           setTotp("");
           return;
@@ -287,7 +287,7 @@ export default function LoginView(props: LoginViewProps) {
         return;
       }
       const result = await api.login(identifier().trim(), password());
-      if ("totp_required" in result) {
+      if ("authenticator_required" in result) {
         setChallenge(result.challenge);
         setTotp("");
         return;
@@ -296,7 +296,7 @@ export default function LoginView(props: LoginViewProps) {
     } catch (reason) {
       if (reason instanceof ApiError && reason.code === "challenge_expired") {
         backToPassword();
-        setNote(t("auth.totp.timeout"));
+        setNote(t("auth.authenticator.timeout"));
       } else {
         setError(
           entryError(
@@ -317,10 +317,10 @@ export default function LoginView(props: LoginViewProps) {
     setError(null);
     try {
       const result = await api.login(identifier().trim(), password());
-      if ("totp_required" in result) {
+      if ("authenticator_required" in result) {
         setChallenge(result.challenge);
         setTotp("");
-        setNote(t("auth.totp.resent"));
+        setNote(t("auth.authenticator.resent"));
       } else {
         await finish(result);
       }
@@ -360,7 +360,7 @@ export default function LoginView(props: LoginViewProps) {
 
   const title = () => {
     if (nameTakenAccount()) return t("auth.spaceInvite.nameTakenTitle");
-    if (needsCode()) return t("auth.totp.title");
+    if (needsCode()) return t("auth.authenticator.title");
     if (mode() === "otp") {
       return openRegistration() ? t("auth.otp.titleOpen") : t("auth.otp.title");
     }
@@ -381,7 +381,7 @@ export default function LoginView(props: LoginViewProps) {
     ) {
       return t("auth.external.hint");
     }
-    if (needsCode()) return t("auth.totp.hint");
+    if (needsCode()) return t("auth.authenticator.hint");
     if (mode() === "otp") {
       return openRegistration() ? t("auth.otp.hintOpen") : t("auth.otp.hint");
     }
@@ -391,7 +391,7 @@ export default function LoginView(props: LoginViewProps) {
 
   const submitLabel = () => {
     if (pending()) return t("auth.working");
-    if (needsCode()) return t("auth.totp.action");
+    if (needsCode()) return t("auth.authenticator.action");
     if (mode() === "otp") return emailCodeSent() ? t("auth.otp.action") : t("auth.otp.send");
     if (mode() === "register") return t("auth.register.action");
     return t("auth.login.action");
@@ -549,7 +549,7 @@ export default function LoginView(props: LoginViewProps) {
                   </>
                 }
               >
-                <Field label={t("auth.totp.code")}>
+                <Field label={t("auth.authenticator.code")}>
                   <Input
                     class="mono"
                     name="totp"
@@ -589,7 +589,7 @@ export default function LoginView(props: LoginViewProps) {
                     disabled={pending()}
                     onClick={backToPassword}
                   >
-                    {t("auth.totp.back")}
+                    {t("auth.authenticator.back")}
                   </Button>
                   <Show when={mode() === "password"}>
                     <Button
@@ -598,7 +598,7 @@ export default function LoginView(props: LoginViewProps) {
                       disabled={pending()}
                       onClick={() => void resend()}
                     >
-                      {t("auth.totp.resend")}
+                      {t("auth.authenticator.resend")}
                     </Button>
                   </Show>
                 </div>

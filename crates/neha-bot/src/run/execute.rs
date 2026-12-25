@@ -776,14 +776,16 @@ fn final_message_draft(
     let (mentions, automation) = {
         let state = state.read().map_err(|_| BotError::internal("state lock"))?;
         let viewed = state.runs.get(&run);
-        let standing = viewed.is_some_and(|run| run.origin == neha::record::RunOrigin::Automation);
+        let is_automation =
+            viewed.is_some_and(|run| run.origin == neha::record::RunOrigin::Automation);
         // Board replies address the Thread's members just like Group replies.
-        let mentions =
-            if neha_record::state::StateAccess::is_threaded_container(&*state, chat) && !standing {
-                resolve_message_mentions(&state, chat, text)?
-            } else {
-                Vec::new()
-            };
+        let mentions = if neha_record::state::StateAccess::is_threaded_container(&*state, chat)
+            && !is_automation
+        {
+            resolve_message_mentions(&state, chat, text)?
+        } else {
+            Vec::new()
+        };
         let automation = viewed.and_then(|run| state.automation_of(run));
         (mentions, automation)
     };

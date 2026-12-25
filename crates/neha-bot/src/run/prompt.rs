@@ -3432,15 +3432,15 @@ pub fn append_task_context(history: &mut Vec<LoopMessage>, note: Option<&str>) {
     }
 }
 
-const BACKGROUND_SESSIONS_PREFIX: &str =
+const BACKGROUND_PROCESSES_PREFIX: &str =
     "[Background processes & coding sessions in this conversation]";
-const MAX_BACKGROUND_SESSIONS_EXITED: usize = 4;
-const MAX_BACKGROUND_SESSIONS_CHARS: usize = 1_500;
+const MAX_BACKGROUND_PROCESSES_EXITED: usize = 4;
+const MAX_BACKGROUND_PROCESSES_CHARS: usize = 1_500;
 
 /// Builds a bounded, conversation-scoped pointer note of running and recent
 /// exited background processes (including coding-agent session anchors and
 /// working directories) so Runs stay oriented across turns and compactions.
-pub async fn load_background_sessions(
+pub async fn load_background_processes(
     store: &dyn neha_record::store::RecordBackend,
     state: neha_record::state::StateRef<'_>,
     snapshot: &HistorySnapshot,
@@ -3490,13 +3490,13 @@ pub async fn load_background_sessions(
             (home, names)
         })
         .unwrap_or_default();
-    format_background_sessions(&rows, home_computer, &computer_names)
+    format_background_processes(&rows, home_computer, &computer_names)
 }
 
 /// Attaches the background-sessions note onto the trailing User turn when one
 /// already ends `history`, or pushes a new trailing User turn so an older
 /// mid-prefix User message is never mutated (preserving KV prefix caching).
-pub fn append_background_sessions(history: &mut Vec<LoopMessage>, note: Option<&str>) {
+pub fn append_background_processes(history: &mut Vec<LoopMessage>, note: Option<&str>) {
     let Some(note) = note else {
         return;
     };
@@ -3505,7 +3505,7 @@ pub fn append_background_sessions(history: &mut Vec<LoopMessage>, note: Option<&
             && entry
                 .content
                 .as_deref()
-                .is_some_and(|content| content.contains(BACKGROUND_SESSIONS_PREFIX))
+                .is_some_and(|content| content.contains(BACKGROUND_PROCESSES_PREFIX))
     }) {
         return;
     }
@@ -3523,7 +3523,7 @@ pub fn append_background_sessions(history: &mut Vec<LoopMessage>, note: Option<&
     }
 }
 
-fn format_background_sessions(
+fn format_background_processes(
     rows: &[neha_record::store::background::BackgroundProcessRow],
     home_computer: Option<Id>,
     computer_names: &HashMap<Id, String>,
@@ -3551,7 +3551,7 @@ fn format_background_sessions(
         if row.status != BackgroundProcessStatus::Exited {
             continue;
         }
-        if exited_count >= MAX_BACKGROUND_SESSIONS_EXITED {
+        if exited_count >= MAX_BACKGROUND_PROCESSES_EXITED {
             break;
         }
         if let (Some(tool), Some(agent_session)) = (
@@ -3568,7 +3568,7 @@ fn format_background_sessions(
         return None;
     }
 
-    let mut out = String::from(BACKGROUND_SESSIONS_PREFIX);
+    let mut out = String::from(BACKGROUND_PROCESSES_PREFIX);
     for row in selected {
         let mut line = String::from("\n- ");
         match row.status {
@@ -3607,12 +3607,12 @@ fn format_background_sessions(
             line.push_str(" | cwd: ");
             line.push_str(&trim_inline(&row.cwd, 120));
         }
-        if out.len() + line.len() > MAX_BACKGROUND_SESSIONS_CHARS {
+        if out.len() + line.len() > MAX_BACKGROUND_PROCESSES_CHARS {
             break;
         }
         out.push_str(&line);
     }
-    (out.len() > BACKGROUND_SESSIONS_PREFIX.len()).then_some(out)
+    (out.len() > BACKGROUND_PROCESSES_PREFIX.len()).then_some(out)
 }
 
 fn delivered_by_run(snapshot: &HistorySnapshot, run_id: Id) -> Vec<String> {
@@ -7235,7 +7235,7 @@ mod tests {
         {
             let computer = local.state.computers.get_mut(&local.computer).unwrap();
             computer.kind = "local".to_owned();
-            computer.workspace = "/home/ada/Neha".to_owned();
+            computer.working_dir = "/home/ada/Neha".to_owned();
         }
         local.state.runs.get_mut(&local.run).unwrap().cwd = Some("/home/ada/project".to_owned());
         let text = prompt(&local);
@@ -7262,7 +7262,7 @@ mod tests {
         assert!(!text.contains("configured folder"), "{text}");
 
         // A Bot with a locked folder name is shown under that folder.
-        local.state.bots.get_mut(&local.bot).unwrap().workspace_dir = Some("English".to_owned());
+        local.state.bots.get_mut(&local.bot).unwrap().working_dir = Some("English".to_owned());
         let text = prompt(&local);
         assert!(
             text.contains("/home/ada/Neha/English"),
@@ -7293,7 +7293,7 @@ mod tests {
         {
             let computer = windows.state.computers.get_mut(&windows.computer).unwrap();
             computer.kind = "local".to_owned();
-            computer.workspace = "C:\\Users\\Ada\\Neha".to_owned();
+            computer.working_dir = "C:\\Users\\Ada\\Neha".to_owned();
         }
         let text = prompt(&windows);
         assert!(text.contains("PowerShell on Windows"), "{text}");
@@ -7488,9 +7488,9 @@ mod tests {
         {
             let computer = local.state.computers.get_mut(&local.computer).unwrap();
             computer.kind = "local".to_owned();
-            computer.workspace = "/home/ada/Neha".to_owned();
+            computer.working_dir = "/home/ada/Neha".to_owned();
         }
-        local.state.bots.get_mut(&local.bot).unwrap().workspace_dir = Some("English".to_owned());
+        local.state.bots.get_mut(&local.bot).unwrap().working_dir = Some("English".to_owned());
         // A second Bot on the same machine makes the shared directory available.
         let mut second = local.state.bots[&local.bot].clone();
         second.id = Id::new();
@@ -7530,9 +7530,9 @@ mod tests {
         {
             let computer = local.state.computers.get_mut(&local.computer).unwrap();
             computer.kind = "local".to_owned();
-            computer.workspace = "/home/ada/Recorded".to_owned();
+            computer.working_dir = "/home/ada/Recorded".to_owned();
         }
-        local.state.bots.get_mut(&local.bot).unwrap().workspace_dir = Some("English".to_owned());
+        local.state.bots.get_mut(&local.bot).unwrap().working_dir = Some("English".to_owned());
         let state = neha_record::state::SharedState::from_state(local.state.hot().clone());
         let prompt = |reported: HashMap<Id, String>, pinned: HashMap<(Id, Id), String>| {
             let links = DeclaredPathLinks {
@@ -7592,7 +7592,7 @@ mod tests {
         {
             let computer = local.state.computers.get_mut(&local.computer).unwrap();
             computer.kind = "local".to_owned();
-            computer.workspace = "/home/ada/Neha".to_owned();
+            computer.working_dir = "/home/ada/Neha".to_owned();
         }
         // The Run was recorded before it named its Computer; the Bot's Home
         // Computer decides instead.
@@ -7653,7 +7653,7 @@ mod tests {
                 .get_mut(&local.computer)
                 .expect("the Computer");
             computer.kind = "local".to_owned();
-            computer.workspace = "/home/ada/Neha".to_owned();
+            computer.working_dir = "/home/ada/Neha".to_owned();
         }
         let other = Id::new();
         {
@@ -7694,7 +7694,7 @@ mod tests {
         {
             let computer = local.state.computers.get_mut(&local.computer).unwrap();
             computer.kind = "local".to_owned();
-            computer.workspace = "/home/ada/Neha".to_owned();
+            computer.working_dir = "/home/ada/Neha".to_owned();
         }
         let python = "/home/ada/.neha/runtime/office/bin/python";
         let state = neha_record::state::SharedState::from_state(local.state.hot().clone());
@@ -7737,7 +7737,7 @@ mod tests {
         {
             let computer = local.state.computers.get_mut(&local.computer).unwrap();
             computer.kind = "local".to_owned();
-            computer.workspace = "/home/ada/Neha".to_owned();
+            computer.working_dir = "/home/ada/Neha".to_owned();
         }
         let state = neha_record::state::SharedState::from_state(local.state.hot().clone());
         let links = DeclaredPathLinks {
@@ -7777,7 +7777,7 @@ mod tests {
         {
             let computer = local.state.computers.get_mut(&local.computer).unwrap();
             computer.kind = "local".to_owned();
-            computer.workspace = "/home/ada/Neha".to_owned();
+            computer.working_dir = "/home/ada/Neha".to_owned();
         }
         let python = "/home/ada/.neha/runtime/office/bin/python";
         let links = links_with_office_python(local.computer, python);
@@ -7853,7 +7853,7 @@ mod tests {
         {
             let computer = group.state.computers.get_mut(&group.computer).unwrap();
             computer.kind = "local".to_owned();
-            computer.workspace = "/home/ada/Neha".to_owned();
+            computer.working_dir = "/home/ada/Neha".to_owned();
         }
         let links = links_with_office_python(group.computer, python);
         let prompt_for_group = |state: &State| {
@@ -7923,7 +7923,7 @@ mod tests {
                 .get_mut(&board_fixture.computer)
                 .unwrap();
             computer.kind = "local".to_owned();
-            computer.workspace = "/home/ada/Neha".to_owned();
+            computer.working_dir = "/home/ada/Neha".to_owned();
         }
         let board_links = links_with_office_python(board_fixture.computer, python);
         let board_member = Id::new();
@@ -8033,7 +8033,7 @@ mod tests {
         {
             let computer = local.state.computers.get_mut(&local.computer).unwrap();
             computer.kind = "local".to_owned();
-            computer.workspace = "/home/ada/Neha".to_owned();
+            computer.working_dir = "/home/ada/Neha".to_owned();
         }
         let python = "/home/ada/.neha/runtime/office/bin/python";
         let links = links_with_office_python(local.computer, python);
@@ -8530,7 +8530,7 @@ mod tests {
             .get_mut(&fixture.computer)
             .expect("the fixture Computer");
         view.kind = "ssh".to_owned();
-        view.workspace = "/srv/build".to_owned();
+        view.working_dir = "/srv/build".to_owned();
         view.ssh = Some(ssh_config(read_only));
     }
 
@@ -8744,7 +8744,7 @@ mod tests {
             let computer = local.state.computers.get_mut(&local.computer).unwrap();
             computer.kind = "local".to_owned();
             computer.name = "This computer".to_owned();
-            computer.workspace = String::new();
+            computer.working_dir = String::new();
             computer.space = true;
         }
         let state = neha_record::state::SharedState::from_state(local.state.hot().clone());
@@ -8840,7 +8840,7 @@ mod tests {
         {
             let computer = local.state.computers.get_mut(&local.computer).unwrap();
             computer.kind = "local".to_owned();
-            computer.workspace = String::new();
+            computer.working_dir = String::new();
         }
         // Grant a POSIX Computer to the parent Bot: a Subagent never uses
         // granted Computers, so its shell target stays PowerShell (not Mixed).
@@ -8848,7 +8848,7 @@ mod tests {
         let mut posix_view = local.state.computers[&local.computer].clone();
         posix_view.id = granted_posix;
         posix_view.name = "Linux Box".to_owned();
-        posix_view.workspace = "/home/ada/neha".to_owned();
+        posix_view.working_dir = "/home/ada/neha".to_owned();
         local.state.computers.insert(granted_posix, posix_view);
         local.state.computer_order.push(granted_posix);
         local
@@ -8921,7 +8921,7 @@ mod tests {
         view.id = win_pc;
         view.name = "Windows PC".to_owned();
         view.kind = "local".to_owned();
-        view.workspace = String::new();
+        view.working_dir = String::new();
         fixture.state.computers.insert(win_pc, view);
         fixture.state.computer_order.push(win_pc);
         fixture.state.computer_grants.insert((win_pc, fixture.bot));
@@ -10285,7 +10285,7 @@ mod tests {
     }
 
     #[test]
-    fn background_sessions_format_sorts_deduplicates_and_appends_without_mutating_prefix() {
+    fn background_processes_format_sorts_deduplicates_and_appends_without_mutating_prefix() {
         use neha_record::store::background::{BackgroundProcessRow, BackgroundProcessStatus};
 
         let home = Id::new();
@@ -10381,7 +10381,7 @@ mod tests {
                 .then_with(|| b.session_id.cmp(&a.session_id))
         });
         let names = HashMap::from([(granted, "pluto".to_owned())]);
-        let note = format_background_sessions(&rows, Some(home), &names).expect("note");
+        let note = format_background_processes(&rows, Some(home), &names).expect("note");
 
         // Running row comes first, non-Home computer name included, duplicate exited
         // (agy, conv-1) keeps only the newest row (`proc-new-agy`), superseded exited
@@ -10392,24 +10392,24 @@ mod tests {
         assert!(note.contains("exited(0) | session: proc-new-agy | computer: pluto"));
         assert!(!note.contains("proc-old-agy"));
         assert!(note.contains("exited(0) | session: proc-dsh | label: job proc-dsh | agent: dsh"));
-        assert!(note.len() <= MAX_BACKGROUND_SESSIONS_CHARS);
+        assert!(note.len() <= MAX_BACKGROUND_PROCESSES_CHARS);
 
-        // Appending background_sessions before interrupted_handoff on an Assistant-ending
+        // Appending background_processes before interrupted_handoff on an Assistant-ending
         // history pushes one trailing User turn and never duplicates interrupted_handoff.
         let mut assistant_tail = vec![
             LoopMessage::user("older".to_owned()),
             LoopMessage::assistant("reply".to_owned()),
         ];
         let handoff = format!("{INTERRUPTED_HANDOFF_PREFIX}\n- Status: failed");
-        append_background_sessions(&mut assistant_tail, Some(&note));
+        append_background_processes(&mut assistant_tail, Some(&note));
         append_interrupted_handoff(&mut assistant_tail, Some(&handoff));
-        append_background_sessions(&mut assistant_tail, Some(&note));
+        append_background_processes(&mut assistant_tail, Some(&note));
         append_interrupted_handoff(&mut assistant_tail, Some(&handoff));
         assert_eq!(assistant_tail.len(), 3);
         assert_eq!(assistant_tail[0].content.as_deref(), Some("older"));
         assert_eq!(assistant_tail[2].role, LoopRole::User);
         let tail_text = assistant_tail[2].content.as_deref().unwrap();
-        assert_eq!(tail_text.matches(BACKGROUND_SESSIONS_PREFIX).count(), 1);
+        assert_eq!(tail_text.matches(BACKGROUND_PROCESSES_PREFIX).count(), 1);
         assert_eq!(tail_text.matches(INTERRUPTED_HANDOFF_PREFIX).count(), 1);
     }
 

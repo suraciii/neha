@@ -30,7 +30,7 @@ const sshComputer: Computer = {
   ...computer,
   id: "s1",
   kind: "ssh",
-  workspace: "/srv/app",
+  working_dir: "/srv/app",
   screen: false,
   supports_local_viewing: false,
   supports_local_control: false,

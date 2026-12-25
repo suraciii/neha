@@ -129,7 +129,7 @@ mod tests {
     /// One Bot with every field the access lines read.
     fn bot(full_access: bool, grants: Vec<&str>) -> BotView {
         BotView {
-            workspace_dir: None,
+            working_dir: None,
             id: Id::new(),
             owner: Id::new(),
             owner_memory_count: None,

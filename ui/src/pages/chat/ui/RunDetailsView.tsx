@@ -29,9 +29,9 @@ import type {
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import {
+  type BackgroundProcessItem,
   computerNameOf,
   hasReadableConversation,
-  type ProcessSessionItem,
   sessionsOf,
 } from "@/shared/lib/computers";
 import { failureLooksLikeModel, failureLooksLikeQueueExhausted } from "@/shared/lib/errors";
@@ -119,7 +119,7 @@ interface ActionRowProps {
 interface ProcessConversationTarget {
   computer: string;
   sessionId: string;
-  item: ProcessSessionItem;
+  item: BackgroundProcessItem;
 }
 
 const PAGE_SIZE = 20;
@@ -480,7 +480,7 @@ function ActionRow(props: ActionRowProps) {
   // The links a finished built-in web tool left behind: a search's result list
   // or the page a fetch read. An MCP tool that borrows the name carries none.
   const webSources = () => webActionSources(action().tool, action().server, output());
-  const [conversationItem, setConversationItem] = createSignal<ProcessSessionItem | null>(null);
+  const [conversationItem, setConversationItem] = createSignal<BackgroundProcessItem | null>(null);
   let conversationGeneration = 0;
 
   const processStartSessionId = () => {
@@ -516,7 +516,7 @@ function ActionRow(props: ActionRowProps) {
         return;
       }
       void props.commands
-        .command("process_session_list", { computer })
+        .command("background_process_list", { computer })
         .then((answer) => {
           if (gen !== conversationGeneration) return;
           const match =

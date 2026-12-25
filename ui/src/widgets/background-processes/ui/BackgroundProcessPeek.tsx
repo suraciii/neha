@@ -16,8 +16,8 @@ import {
 import type { Commands } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import {
+  type BackgroundProcessItem,
   listedProcesses,
-  type ProcessSessionItem,
   processCwd,
   processDetail,
   processTitle,
@@ -41,7 +41,7 @@ import "./BackgroundProcessPeek.css";
 
 // The mark before an ended row: an alert for the exit code a reader looks
 // for, a check for a clean end, and a dash when the process ended without one.
-function endedMark(item: ProcessSessionItem): "check" | "alert" | "minus" {
+function endedMark(item: BackgroundProcessItem): "check" | "alert" | "minus" {
   if (item.exit_code === undefined) return "minus";
   return item.exit_code === 0 ? "check" : "alert";
 }
@@ -50,14 +50,14 @@ function endedMark(item: ProcessSessionItem): "check" | "alert" | "minus" {
 // time or exit code, and the directory, session, and Stop parts the Activity
 // panel shows, once the reader opens it.
 function PeekRow(props: {
-  item: ProcessSessionItem;
+  item: BackgroundProcessItem;
   commands: Commands;
   now: number;
   onChanged: () => void;
   expanded: boolean;
   onToggle: () => void;
   onHandle: (handle: ProcessStopHandle) => void;
-  onOpenConversation?: (item: ProcessSessionItem, opener?: HTMLButtonElement) => void;
+  onOpenConversation?: (item: BackgroundProcessItem, opener?: HTMLButtonElement) => void;
 }) {
   const detailId = createUniqueId();
   const running = () => props.item.status === "running";
@@ -143,7 +143,7 @@ function PeekRow(props: {
 }
 
 export function BackgroundProcessPeek(props: {
-  items: ProcessSessionItem[];
+  items: BackgroundProcessItem[];
   commands: Commands;
   onChanged: () => void;
   computer: string;
@@ -156,7 +156,7 @@ export function BackgroundProcessPeek(props: {
   // list takes the choice with it, since no row answers to it any more.
   const [expanded, setExpanded] = createSignal<string | null>(null);
   const [historyOpen, setHistoryOpen] = createSignal(false);
-  const [conversation, setConversation] = createSignal<ProcessSessionItem | null>(null);
+  const [conversation, setConversation] = createSignal<BackgroundProcessItem | null>(null);
   let trigger: HTMLButtonElement | undefined;
   // The card's own panel: while the card is open the page beneath it is inert,
   // so a focus restore that cannot reach its row returns here instead.
@@ -261,7 +261,7 @@ export function BackgroundProcessPeek(props: {
       : t("chat.processes.peek.endedOnly");
   // Written as JSX props rather than a spread object so each row keeps reading
   // the open row and the clock reactively.
-  const renderRow = (item: ProcessSessionItem) => (
+  const renderRow = (item: BackgroundProcessItem) => (
     <PeekRow
       item={item}
       commands={props.commands}

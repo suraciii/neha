@@ -82,7 +82,7 @@ pub const XFER_TERMINATION_LOG_ENV: &str = "NEHA_XFER_TERMINATION_LOG";
 pub const XFER_SHA256_ENV: &str = "NEHA_XFER_SHA256";
 /// A test-only override for the Workspace path; the transfer Job never sets it
 /// and always uses [`DEFAULT_WORKSPACE`] (or the Worker's existing
-/// `NEHA_WORKER_WORKSPACE` when a container sets that). Only compiled into
+/// `NEHA_WORKER_WORKING_DIR` when a container sets that). Only compiled into
 /// builds with `cfg(any(test, feature = "test-support"))`; a production
 /// `neha-worker` always uses [`DEFAULT_WORKSPACE`].
 pub const XFER_WORKSPACE_ENV: &str = "NEHA_XFER_WORKSPACE";
@@ -91,7 +91,7 @@ pub const XFER_WORKSPACE_ENV: &str = "NEHA_XFER_WORKSPACE";
 pub const XFER_MAX_BYTES_ENV: &str = "NEHA_XFER_MAX_BYTES";
 /// The Worker container's own Workspace override, honored as a fallback.
 #[cfg(any(test, feature = "test-support"))]
-const WORKER_WORKSPACE_ENV: &str = "NEHA_WORKER_WORKSPACE";
+const WORKER_WORKSPACE_ENV: &str = "NEHA_WORKER_WORKING_DIR";
 
 /// How long opening a connection to the object store may take.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);

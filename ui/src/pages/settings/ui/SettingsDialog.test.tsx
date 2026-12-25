@@ -98,7 +98,7 @@ const computer = {
   owner: "u1",
   kind: "hosted",
   online: true,
-  workspace: "/workspace/nova",
+  working_dir: "/workspace/nova",
   name: "Nova's Computer",
   sharing: "exclusive",
   space: false,
@@ -2282,7 +2282,7 @@ describe("SettingsDialog Permissions shell", () => {
     const localComputer = {
       ...computer,
       kind: "local",
-      workspace: "/home/ada",
+      working_dir: "/home/ada",
     } as Computer;
     const view = renderDialog("approvals", { state: { computers: [localComputer] } });
 

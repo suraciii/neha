@@ -30,7 +30,7 @@ const computers: Computer[] = [
     owner: "u1",
     kind: "hosted",
     online: true,
-    workspace: "/work",
+    working_dir: "/work",
     name: "Default Computer",
     sharing: "shared",
     space: true,
@@ -49,7 +49,7 @@ const computers: Computer[] = [
     owner: "u1",
     kind: "local",
     online: true,
-    workspace: "/Users/ada",
+    working_dir: "/Users/ada",
     name: "My MacBook",
     sharing: "exclusive",
     space: false,
@@ -1897,8 +1897,8 @@ describe("RunDetailsView conversation entry", () => {
     });
     const h = setup(initial, (name) => {
       if (name === "run_trace") return initial;
-      if (name === "process_session_list") return { sessions: [session()] };
-      if (name === "process_session_inspect") return conversationSnapshot;
+      if (name === "background_process_list") return { sessions: [session()] };
+      if (name === "background_process_inspect") return conversationSnapshot;
       throw new Error(`unexpected ${name}`);
     });
     await waitFor(() =>
@@ -1919,7 +1919,7 @@ describe("RunDetailsView conversation entry", () => {
     await waitFor(() =>
       expect(h.view.baseElement.querySelector(".coding-conv__prompt")).toBeTruthy(),
     );
-    expect(h.command).toHaveBeenCalledWith("process_session_inspect", {
+    expect(h.command).toHaveBeenCalledWith("background_process_inspect", {
       computer: "c1",
       session_id: "session-dsh",
       view: "conversation",
@@ -1930,7 +1930,7 @@ describe("RunDetailsView conversation entry", () => {
     const initial = trace({ steps: [step({ step: 1, actions: [processStart()] })] });
     const failing = setup(initial, (name) => {
       if (name === "run_trace") return initial;
-      if (name === "process_session_list") throw new Error("offline");
+      if (name === "background_process_list") throw new Error("offline");
       throw new Error(`unexpected ${name}`);
     });
     await waitFor(() =>
@@ -1940,14 +1940,14 @@ describe("RunDetailsView conversation entry", () => {
       element<HTMLButtonElement>(failing.view.baseElement, '[data-action="p1"] button'),
     );
     await waitFor(() =>
-      expect(failing.calls.some((call) => call.name === "process_session_list")).toBe(true),
+      expect(failing.calls.some((call) => call.name === "background_process_list")).toBe(true),
     );
     expect(failing.view.baseElement.querySelector(".run-details__action-head")).toBeNull();
     cleanup();
 
     const ordinary = setup(initial, (name) => {
       if (name === "run_trace") return initial;
-      if (name === "process_session_list")
+      if (name === "background_process_list")
         // No coding agent is named by the record or its command line.
         return { sessions: [session({ agent_tool: undefined, command: "bun dev" })] };
       throw new Error(`unexpected ${name}`);
@@ -1959,7 +1959,7 @@ describe("RunDetailsView conversation entry", () => {
       element<HTMLButtonElement>(ordinary.view.baseElement, '[data-action="p1"] button'),
     );
     await waitFor(() =>
-      expect(ordinary.calls.some((call) => call.name === "process_session_list")).toBe(true),
+      expect(ordinary.calls.some((call) => call.name === "background_process_list")).toBe(true),
     );
     expect(ordinary.view.baseElement.querySelector(".run-details__action-head")).toBeNull();
   });
@@ -1970,9 +1970,9 @@ describe("RunDetailsView conversation entry", () => {
     const initial = trace({ steps: [step({ step: 1, actions: [processStart()] })] });
     const h = setup(initial, (name) => {
       if (name === "run_trace") return initial;
-      if (name === "process_session_list")
+      if (name === "background_process_list")
         return { sessions: [session({ agent_tool: undefined })] };
-      if (name === "process_session_inspect") return conversationSnapshot;
+      if (name === "background_process_inspect") return conversationSnapshot;
       throw new Error(`unexpected ${name}`);
     });
     await waitFor(() =>
@@ -2010,7 +2010,7 @@ describe("RunDetailsView conversation entry", () => {
     );
     fireEvent.click(element<HTMLButtonElement>(h.view.baseElement, '[data-action="p1"] button'));
     await Promise.resolve();
-    expect(h.calls.some((call) => call.name === "process_session_list")).toBe(false);
+    expect(h.calls.some((call) => call.name === "background_process_list")).toBe(false);
     expect(h.view.baseElement.querySelector(".run-details__action-head")).toBeNull();
   });
 
@@ -2018,8 +2018,8 @@ describe("RunDetailsView conversation entry", () => {
     const initial = trace({ steps: [step({ step: 1, actions: [processStart()] })] });
     const h = setup(initial, (name) => {
       if (name === "run_trace") return initial;
-      if (name === "process_session_list") return { sessions: [session()] };
-      if (name === "process_session_inspect") return conversationSnapshot;
+      if (name === "background_process_list") return { sessions: [session()] };
+      if (name === "background_process_inspect") return conversationSnapshot;
       throw new Error(`unexpected ${name}`);
     });
     await waitFor(() =>

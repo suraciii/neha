@@ -342,7 +342,7 @@ async fn computer_ssh_create_inner(
         username,
         auth,
         host_key_fingerprint,
-        workspace,
+        working_dir: workspace,
         sharing,
         read_only,
     } = arguments;
@@ -437,7 +437,7 @@ async fn computer_ssh_create_inner(
             "computer": view.id,
             "owner": view.owner,
             "kind": "ssh",
-            "workspace": view.workspace,
+            "workspace": view.working_dir,
             "name": view.name,
             "sharing": view.sharing,
             "space": false,
@@ -529,9 +529,9 @@ pub(crate) async fn computer_ssh_update(
         .ok_or_else(|| ApiError::internal("an SSH Computer records its connection settings"))?;
     // The default directory is checked before the new endpoint is confirmed,
     // so a bad path never makes the Space dial a host.
-    let workspace = match arguments.workspace {
+    let workspace = match arguments.working_dir {
         Some(workspace) => normalize_ssh_workspace(&workspace)?,
-        None => current.workspace.clone(),
+        None => current.working_dir.clone(),
     };
     let name = match arguments.name {
         Some(name) => {
@@ -612,7 +612,7 @@ pub(crate) async fn computer_ssh_update(
         || config.username != recorded.username
         || config.host_key_fingerprint != recorded.host_key_fingerprint;
     let reset_policy = endpoint_changed && current_policy != LocalExecutionPolicy::AskEvery;
-    let workspace_changed = workspace != current.workspace;
+    let workspace_changed = workspace != current.working_dir;
     let sharing_changed = sharing != current.sharing;
     let renamed = name != current.name;
     if !settings_changed && !workspace_changed && !sharing_changed && !renamed && secret.is_none() {
@@ -676,7 +676,7 @@ pub(crate) async fn computer_ssh_update(
     let mut answered = current.clone();
     answered.name = name;
     answered.sharing = sharing;
-    answered.workspace = workspace;
+    answered.working_dir = workspace;
     answered.ssh = Some(config);
     if reset_policy {
         answered.execution_policy = Some(LocalExecutionPolicy::AskEvery);

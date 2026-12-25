@@ -130,7 +130,8 @@ async fn setup(
             HostLogin::Session { account, token } => (account, token),
             HostLogin::Authenticator { challenge } => {
                 return Ok(
-                    Json(json!({"totp_required": true, "challenge": challenge})).into_response()
+                    Json(json!({"authenticator_required": true, "challenge": challenge}))
+                        .into_response(),
                 );
             }
         };
