@@ -554,6 +554,21 @@ pub(super) enum FileCommand {
 
 pub(super) async fn chat(command: ChatCommand) -> Result<()> {
     if let Some(bot) = client::BotSession::from_env()? {
+        if let ChatCommand::Export {
+            chat,
+            group,
+            bot: named_bot,
+            out,
+        } = command
+        {
+            if chat.is_some() || group.is_some() || named_bot.is_some() {
+                bail!(
+                    "a Bot's shell exports only its own Conversation; omit --chat, --group, and --bot"
+                );
+            }
+            let bytes = bot.export_chat().await?;
+            return write_chat_export(&bytes, out.as_deref());
+        }
         let ChatCommand::Send {
             chat,
             bot: named,
@@ -571,7 +586,9 @@ pub(super) async fn chat(command: ChatCommand) -> Result<()> {
             queue: _,
         } = command
         else {
-            bail!("a Bot's shell can send a Message or a File with `neha chat send`");
+            bail!(
+                "a Bot's shell can run `neha chat send --file <path>` or `neha chat export [--out <path>]`"
+            );
         };
         if !named.is_empty() {
             bail!("a Bot's shell names no Bot");
@@ -825,31 +842,39 @@ pub(super) async fn chat(command: ChatCommand) -> Result<()> {
                 },
             };
             let bytes = client::export_chat(&credential, conversation).await?;
-            match out.as_deref() {
-                None => {
-                    use std::io::Write as _;
-                    std::io::stdout().write_all(&bytes)?;
-                }
-                Some(path) if path == std::path::Path::new("-") => {
-                    use std::io::Write as _;
-                    std::io::stdout().write_all(&bytes)?;
-                }
-                Some(path) => {
-                    if let Some(parent) = path.parent()
-                        && !parent.as_os_str().is_empty()
-                    {
-                        std::fs::create_dir_all(parent).with_context(|| {
-                            format!("cannot create directory {}", parent.display())
-                        })?;
-                    }
-                    std::fs::write(path, &bytes)
-                        .with_context(|| format!("cannot write {}", path.display()))?;
-                    println!("{}", path.display());
-                }
-            }
+            write_chat_export(&bytes, out.as_deref())?;
         }
     }
 
+    Ok(())
+}
+
+fn write_chat_export(bytes: &[u8], out: Option<&std::path::Path>) -> Result<()> {
+    match out {
+        None => {
+            use std::io::Write as _;
+            let mut stdout = std::io::stdout();
+            stdout.write_all(bytes)?;
+            stdout.flush()?;
+        }
+        Some(path) if path == std::path::Path::new("-") => {
+            use std::io::Write as _;
+            let mut stdout = std::io::stdout();
+            stdout.write_all(bytes)?;
+            stdout.flush()?;
+        }
+        Some(path) => {
+            if let Some(parent) = path.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                std::fs::create_dir_all(parent)
+                    .with_context(|| format!("cannot create directory {}", parent.display()))?;
+            }
+            std::fs::write(path, bytes)
+                .with_context(|| format!("cannot write {}", path.display()))?;
+            println!("{}", path.display());
+        }
+    }
     Ok(())
 }
 

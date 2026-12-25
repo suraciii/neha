@@ -105,6 +105,8 @@ enum Command {
         chat: Option<Id>,
         text: Option<String>,
     },
+    /// `neha chat export [--out <path>]`.
+    ChatExport { out: Option<PathBuf> },
     /// `neha page get <id> [--out <path>]`.
     PageGet { page: Id, out: Option<PathBuf> },
     /// `neha page save --file <path> --title <title> [--page <id>]`.
@@ -184,6 +186,10 @@ fn run(command: Command) -> Result<ExitCode> {
                     .chat_send(&file, chat, text.as_deref())
                     .await
             })?;
+        }
+        Command::ChatExport { out } => {
+            diag::init(Mode::Cli)?;
+            block_on(async { BotSession::from_env()?.chat_export(out.as_deref()).await })?;
         }
         Command::PageGet { page, out } => {
             diag::init(Mode::Cli)?;
@@ -409,14 +415,17 @@ fn parse(program: &str, args: &[String]) -> Result<Command> {
         },
         "chat" => match args.get(1).map(String::as_str) {
             Some("send") => chat_send(&args[2..]),
+            Some("export") => chat_export(&args[2..]),
             Some(word) if is_help_word(word) => {
                 print_chat_help();
                 Ok(Command::Help)
             }
             Some(other) => bail!(
-                "unknown chat command {other:?}; a Bot's shell runs `chat send --file <path>`"
+                "unknown chat command {other:?}; a Bot's shell runs `chat send --file <path>` or `chat export [--out <path>]`"
             ),
-            None => bail!("`chat` needs a command; a Bot's shell runs `chat send --file <path>`"),
+            None => bail!(
+                "`chat` needs a command; a Bot's shell runs `chat send --file <path>` or `chat export [--out <path>]`"
+            ),
         },
         "page" => match args.get(1).map(String::as_str) {
             Some("get") => page_get(&args[2..]),
@@ -701,6 +710,33 @@ fn chat_send(args: &[String]) -> Result<Command> {
         chat,
         text,
     })
+}
+
+/// Parses `chat export [--out <path>]`.
+fn chat_export(args: &[String]) -> Result<Command> {
+    if wants_help(args) {
+        print_chat_help();
+        return Ok(Command::Help);
+    }
+    let mut out = None;
+    let mut index = 0;
+    while let Some(arg) = args.get(index) {
+        if arg.starts_with("--") {
+            let Some((name, inline)) = long_flag(arg) else {
+                bail!("unknown option {arg:?} for `chat export`");
+            };
+            match name {
+                "out" => {
+                    out = Some(PathBuf::from(take_value(args, &mut index, inline, "out")?));
+                }
+                other => bail!("unknown option --{other} for `chat export`"),
+            }
+        } else {
+            bail!("unexpected argument {arg:?} for `chat export`");
+        }
+        index += 1;
+    }
+    Ok(Command::ChatExport { out })
 }
 
 /// Parses `page save --file <path> --title <title> [--page <id>]`.
@@ -1060,10 +1096,12 @@ fn print_file_help() {
 /// Prints the `chat` command's syntax.
 fn print_chat_help() {
     println!("neha chat send --file <path> [--chat <id>] [text]");
+    println!("neha chat export [--out <path>]");
     println!();
     println!("  --file PATH  the File in the Bot's directory to send");
     println!("  --chat ID    the Chat the token is bound to (optional)");
     println!("  text         an optional Message body");
+    println!("  --out PATH   destination Markdown file for `chat export` (stdout when omitted)");
 }
 
 /// Prints the `page` command's syntax.
@@ -1121,6 +1159,7 @@ fn print_help() {
         "  neha audio transcribe <file> [--timestamps] [--language <code>] [--model <name>] [--json]"
     );
     println!("  neha chat send --file <path> [--chat <id>] [text]");
+    println!("  neha chat export [--out <path>]");
     println!("  neha page get <id> [--out <path>]");
     println!("  neha page save --file <path> --title <title> [--page <id>]");
     println!("  neha board read [--json] [--no-canvas]");

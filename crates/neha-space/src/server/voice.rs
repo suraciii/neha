@@ -473,62 +473,55 @@ async fn execute_transcribe(
     let language = parse_language_hint(query.language.as_deref())?;
 
     let candidates = candidates_for_role(server, acting, SpeechRole::Transcribe).await?;
-    let candidate = choose_transcribe_candidate(candidates, selection)?;
-    let target = resolve_target(server, &candidate, SpeechRole::Transcribe).await?;
-    let meter = usage_meter(server, acting, &target, SpeechRole::Transcribe);
-    let meter = match bot {
-        Some((bot_id, bot_name, run_id)) => meter.with_bot(bot_id, bot_name).with_run(run_id),
-        None => meter,
-    };
-
-    let reservation = meter
-        .begin_attempt(CallEstimate {
-            // An audio-priced reservation never trusts the client's hint: the
-            // largest billable take is one hour, so a low hint cannot shrink
-            // the in-flight reservation below the real charge.
-            audio_milliseconds: MAX_DURATION_MILLISECONDS,
-            ..CallEstimate::default()
-        })
+    let auto_timestamps = matches!(selection, TranscribeSelection::Auto) && timestamps;
+    let selected = choose_transcribe_candidates(candidates, selection, timestamps)?;
+    let (target, meter, reservation, reply) = if auto_timestamps && selected.len() > 1 {
+        transcribe_auto_with_timestamps(
+            server,
+            acting,
+            bot.as_ref(),
+            &selected,
+            media_type,
+            bytes.as_ref(),
+            language.as_deref(),
+        )
+        .await?
+    } else {
+        let candidate = selected
+            .into_iter()
+            .next()
+            .ok_or_else(|| ApiError::invalid_argument(NO_TRANSCRIPTION_MODEL))?;
+        let target = resolve_target(server, &candidate, SpeechRole::Transcribe).await?;
+        let meter = make_transcribe_meter(server, acting, &target, bot.as_ref());
+        let reservation = reserve_transcribe_attempt(&meter, &target).await?;
+        let provider = target.provider_id.to_string();
+        let reply = match transcribe_with_fallback(
+            server,
+            &target,
+            &provider,
+            media_type,
+            bytes.as_ref(),
+            request_verbose,
+            language.as_deref(),
+        )
         .await
-        .map_err(|detail| {
-            tracing::warn!(
-                target: "neha::voice",
-                event = "voice.transcribe",
-                ok = false,
-                error_kind = "quota",
-                provider_scope = target.scope.as_str(),
-                model = %target.model_name,
-                "voice transcription refused by quota"
-            );
-            ApiError::quota(detail)
-        })?;
-
-    let provider = target.provider_id.to_string();
-    let reply = match transcribe_with_fallback(
-        server,
-        &target,
-        &provider,
-        media_type,
-        bytes.as_ref(),
-        request_verbose,
-        language.as_deref(),
-    )
-    .await
-    {
-        Ok(reply) => reply,
-        Err((api_error, kind, status)) => {
-            tracing::warn!(
-                target: "neha::voice",
-                event = "voice.transcribe",
-                ok = false,
-                error_kind = kind,
-                status = status,
-                provider_scope = target.scope.as_str(),
-                model = %target.model_name,
-                "voice transcription failed"
-            );
-            return Err(api_error);
-        }
+        {
+            Ok(reply) => reply,
+            Err((api_error, kind, status)) => {
+                tracing::warn!(
+                    target: "neha::voice",
+                    event = "voice.transcribe",
+                    ok = false,
+                    error_kind = kind,
+                    status = status,
+                    provider_scope = target.scope.as_str(),
+                    model = %target.model_name,
+                    "voice transcription failed"
+                );
+                return Err(api_error);
+            }
+        };
+        (target, meter, reservation, reply)
     };
     let TranscribeReply {
         text,
@@ -619,20 +612,58 @@ fn parse_language_hint(raw: Option<&str>) -> Result<Option<String>, ApiError> {
     Ok(Some(value.to_owned()))
 }
 
-/// Selects one transcription candidate by exact `(provider, model)` ids, by
-/// Model name, or automatically.
-fn choose_transcribe_candidate(
-    candidates: Vec<Candidate>,
+/// Ranks a speech-to-text Model by expected `verbose_json` segment-timestamp
+/// support when `Auto` selection serves a `--timestamps` request.
+///
+/// Known Whisper-family models rank first (`0`), custom or unknown models stay
+/// neutral (`1`), and models known to reject `verbose_json` (`gpt-4o-transcribe`
+/// family) rank last (`2`). Sorting with this key is stable, so existing
+/// Personal > Space > Deployment precedence holds within each tier.
+fn timestamp_candidate_rank(model_name: &str) -> u8 {
+    let lower = model_name.trim().to_ascii_lowercase();
+    if lower.contains("whisper") {
+        0
+    } else if lower.contains("gpt-4o-transcribe")
+        || lower.contains("gpt-4o-mini-transcribe")
+        || lower.contains("gpt-transcribe")
+    {
+        2
+    } else {
+        1
+    }
+}
+
+/// Selects one or more transcription candidates by exact `(provider, model)`
+/// ids, by Model name, or automatically.
+fn choose_transcribe_candidates(
+    mut candidates: Vec<Candidate>,
     selection: TranscribeSelection,
-) -> Result<Candidate, ApiError> {
+    timestamps: bool,
+) -> Result<Vec<Candidate>, ApiError> {
     match selection {
-        TranscribeSelection::Auto => choose_candidate(candidates, None, NO_TRANSCRIPTION_MODEL),
-        TranscribeSelection::Exact(provider, model) => {
-            choose_candidate(candidates, Some((provider, model)), NO_TRANSCRIPTION_MODEL)
+        TranscribeSelection::Auto => {
+            if candidates.is_empty() {
+                return Err(ApiError::invalid_argument(NO_TRANSCRIPTION_MODEL));
+            }
+            if timestamps {
+                candidates.sort_by_key(|candidate| timestamp_candidate_rank(&candidate.model.name));
+                Ok(candidates)
+            } else {
+                Ok(vec![choose_candidate(
+                    candidates,
+                    None,
+                    NO_TRANSCRIPTION_MODEL,
+                )?])
+            }
         }
+        TranscribeSelection::Exact(provider, model) => Ok(vec![choose_candidate(
+            candidates,
+            Some((provider, model)),
+            NO_TRANSCRIPTION_MODEL,
+        )?]),
         TranscribeSelection::ByName(wanted) => {
             let needle = wanted.to_ascii_lowercase();
-            candidates
+            let matched = candidates
                 .into_iter()
                 .find(|candidate| {
                     candidate.model.name.trim().to_ascii_lowercase() == needle
@@ -646,9 +677,159 @@ fn choose_transcribe_candidate(
                     ApiError::invalid_argument(format!(
                         "the selected speech-to-text Model {wanted:?} is not available"
                     ))
-                })
+                })?;
+            Ok(vec![matched])
         }
     }
+}
+
+fn make_transcribe_meter(
+    server: &Arc<SpaceServer>,
+    acting: Id,
+    target: &Target,
+    bot: Option<&(Id, String, Id)>,
+) -> RunUsageMeter {
+    let meter = usage_meter(server, acting, target, SpeechRole::Transcribe);
+    match bot {
+        Some((bot_id, bot_name, run_id)) => {
+            meter.with_bot(*bot_id, bot_name.clone()).with_run(*run_id)
+        }
+        None => meter,
+    }
+}
+
+async fn reserve_transcribe_attempt(
+    meter: &RunUsageMeter,
+    target: &Target,
+) -> Result<Option<neha::billing::ReservationGuard>, ApiError> {
+    meter
+        .begin_attempt(CallEstimate {
+            // An audio-priced reservation never trusts the client's hint: the
+            // largest billable take is one hour, so a low hint cannot shrink
+            // the in-flight reservation below the real charge.
+            audio_milliseconds: MAX_DURATION_MILLISECONDS,
+            ..CallEstimate::default()
+        })
+        .await
+        .map_err(|detail| {
+            tracing::warn!(
+                target: "neha::voice",
+                event = "voice.transcribe",
+                ok = false,
+                error_kind = "quota",
+                provider_scope = target.scope.as_str(),
+                model = %target.model_name,
+                "voice transcription refused by quota"
+            );
+            ApiError::quota(detail)
+        })
+}
+
+/// Tries `verbose_json` across Auto-selected candidates when timestamps were
+/// requested, advancing only on format-rejection 400/422 responses, and falls
+/// back once to plain transcription on the first candidate if none accept
+/// `verbose_json`.
+async fn transcribe_auto_with_timestamps(
+    server: &Arc<SpaceServer>,
+    acting: Id,
+    bot: Option<&(Id, String, Id)>,
+    candidates: &[Candidate],
+    media_type: &str,
+    audio: &[u8],
+    language: Option<&str>,
+) -> Result<
+    (
+        Target,
+        RunUsageMeter,
+        Option<neha::billing::ReservationGuard>,
+        TranscribeReply,
+    ),
+    ApiError,
+> {
+    for candidate in candidates {
+        let target = resolve_target(server, candidate, SpeechRole::Transcribe).await?;
+        let meter = make_transcribe_meter(server, acting, &target, bot);
+        let reservation = reserve_transcribe_attempt(&meter, &target).await?;
+        let provider = target.provider_id.to_string();
+        let request = TranscribeRequest {
+            base_url: &target.base_url,
+            api_key: &target.api_key,
+            model: &target.model_name,
+            provider: &provider,
+            provider_scope: target.scope,
+            protocol: target.protocol,
+            media_type,
+            audio,
+            timestamps: true,
+            language,
+        };
+        match server.model.transcribe(&request).await {
+            Ok(reply) => return Ok((target, meter, reservation, reply)),
+            Err(ModelError::Request {
+                status: 400 | 422, ..
+            }) => {
+                drop(reservation);
+                tracing::info!(
+                    target: "neha::voice",
+                    event = "voice.transcribe",
+                    provider_scope = target.scope.as_str(),
+                    model = %target.model_name,
+                    "Auto timestamp transcription candidate refused verbose_json; trying next candidate"
+                );
+            }
+            Err(error) => {
+                let (api_error, kind, status) = voice_error(error, TRANSCRIPTION);
+                tracing::warn!(
+                    target: "neha::voice",
+                    event = "voice.transcribe",
+                    ok = false,
+                    error_kind = kind,
+                    status = status,
+                    provider_scope = target.scope.as_str(),
+                    model = %target.model_name,
+                    "voice transcription failed"
+                );
+                return Err(api_error);
+            }
+        }
+    }
+
+    // No candidate accepted verbose_json; fall back once to plain transcription
+    // on the first candidate so callers still receive the text.
+    let first = candidates
+        .first()
+        .ok_or_else(|| ApiError::invalid_argument(NO_TRANSCRIPTION_MODEL))?;
+    let target = resolve_target(server, first, SpeechRole::Transcribe).await?;
+    let meter = make_transcribe_meter(server, acting, &target, bot);
+    let reservation = reserve_transcribe_attempt(&meter, &target).await?;
+    let provider = target.provider_id.to_string();
+    let request = TranscribeRequest {
+        base_url: &target.base_url,
+        api_key: &target.api_key,
+        model: &target.model_name,
+        provider: &provider,
+        provider_scope: target.scope,
+        protocol: target.protocol,
+        media_type,
+        audio,
+        timestamps: false,
+        language,
+    };
+    let reply = server.model.transcribe(&request).await.map_err(|error| {
+        let (api_error, kind, status) = voice_error(error, TRANSCRIPTION);
+        tracing::warn!(
+            target: "neha::voice",
+            event = "voice.transcribe",
+            ok = false,
+            error_kind = kind,
+            status = status,
+            provider_scope = target.scope.as_str(),
+            model = %target.model_name,
+            "voice transcription failed"
+        );
+        api_error
+    })?;
+    Ok((target, meter, reservation, reply))
 }
 
 /// Transcribes one recording, falling back once from `verbose_json` timestamps
@@ -2336,5 +2517,14 @@ first\nsecond\nthird\nquoted\n\nVisit or .\n\nEdit Cargo.toml in snake_case_path
         assert!(!acceptable_script(100, &"s".repeat(401)));
         assert!(acceptable_script(100, &"s".repeat(400)));
         assert!(acceptable_script(4096, &"s".repeat(MAX_SPEECH_CHARS)));
+    }
+
+    #[test]
+    fn timestamp_candidate_rank_prefers_whisper_then_custom_then_gpt4o_transcribe() {
+        assert_eq!(super::timestamp_candidate_rank("whisper-1"), 0);
+        assert_eq!(super::timestamp_candidate_rank("whisper-large-v3-turbo"), 0);
+        assert_eq!(super::timestamp_candidate_rank("custom-stt-v2"), 1);
+        assert_eq!(super::timestamp_candidate_rank("gpt-4o-transcribe"), 2);
+        assert_eq!(super::timestamp_candidate_rank("gpt-4o-mini-transcribe"), 2);
     }
 }

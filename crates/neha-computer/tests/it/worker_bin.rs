@@ -189,6 +189,11 @@ fn answer(request: &Request) -> Vec<u8> {
             "text/html; charset=utf-8",
             b"<h1>Design Review</h1>".to_vec(),
         )
+    } else if request.path == "/api/bot/export" && request.method == "GET" {
+        (
+            "text/markdown; charset=utf-8",
+            b"# Scout\n\n---\n\n### Owner\n\nHello from Bot export.\n".to_vec(),
+        )
     } else if request.path.starts_with("/api/bot/audio/transcribe") && request.method == "POST" {
         let payload = if request.path.contains("timestamps=1") {
             json!({
@@ -1071,6 +1076,8 @@ async fn every_worker_command_has_its_own_help_without_starting_the_daemon() {
         &["chat", "--help"][..],
         &["chat", "send", "--help"][..],
         &["chat", "send", "-h"][..],
+        &["chat", "export", "--help"][..],
+        &["chat", "export", "-h"][..],
         &["page", "--help"][..],
         &["page", "get", "--help"][..],
         &["page", "get", "-h"][..],
@@ -1272,4 +1279,45 @@ async fn worker_bot_cli_audio_transcribe_posts_to_space_and_formats_timestamps()
         Some("audio/mpeg")
     );
     assert_eq!(requests[0].body, b"fake-mp3-data");
+}
+
+#[tokio::test]
+async fn worker_bot_cli_chat_export_fetches_markdown_to_file_and_stdout() {
+    let stub = StubSpace::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir.path().join("archive").join("chat.md");
+
+    let mut to_file = tokio::process::Command::new(BIN);
+    clean_environment(&mut to_file);
+    to_file
+        .env("NEHA_SPACE_URL", &stub.url)
+        .env("NEHA_BOT_TOKEN", "bot-token-export")
+        .env("NEHA_CHAT", STUB_CHAT_ID)
+        .args(["chat", "export", "--out"])
+        .arg(&dest);
+    let output = output_of(to_file).await;
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(stdout(&output).trim(), dest.display().to_string());
+    let saved = std::fs::read_to_string(&dest).unwrap();
+    assert!(saved.contains("Hello from Bot export."), "{saved}");
+
+    let mut to_stdout = tokio::process::Command::new(BIN);
+    clean_environment(&mut to_stdout);
+    to_stdout
+        .env("NEHA_SPACE_URL", &stub.url)
+        .env("NEHA_BOT_TOKEN", "bot-token-export")
+        .env("NEHA_CHAT", STUB_CHAT_ID)
+        .args(["chat", "export"]);
+    let out = output_of(to_stdout).await;
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(
+        stdout(&out).contains("Hello from Bot export."),
+        "{}",
+        stdout(&out)
+    );
+
+    let requests = stub.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].method, "GET");
+    assert_eq!(requests[0].path, "/api/bot/export");
 }

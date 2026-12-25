@@ -3462,3 +3462,196 @@ async fn bot_audio_transcribe_supports_timestamps_billing_and_plain_fallback() {
     running.shutdown().await;
     drop(directory);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn auto_timestamp_transcription_prefers_whisper_and_falls_back_across_candidates() {
+    let (directory, running, mut socket, _owner_token, owner) = owner_setup().await;
+    add_chat_default(&mut socket, "http://127.0.0.1:9/v1").await;
+
+    // A plain-only gpt-4o-transcribe model (higher default priority than
+    // whisper-1) rejects verbose_json with 400; whisper-1 returns segments.
+    let calls = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let recorded = Arc::clone(&calls);
+    let app = axum::Router::new().route(
+        "/v1/audio/transcriptions",
+        axum::routing::post(move |body: axum::body::Bytes| {
+            let recorded = Arc::clone(&recorded);
+            async move {
+                let text = String::from_utf8_lossy(&body);
+                let model = if text.contains("\r\n\r\nwhisper-1\r\n") {
+                    "whisper-1"
+                } else if text.contains("\r\n\r\ngpt-4o-transcribe\r\n") {
+                    "gpt-4o-transcribe"
+                } else {
+                    "unknown"
+                };
+                recorded.lock().unwrap().push(model.to_owned());
+                if model == "gpt-4o-transcribe" && text.contains("verbose_json") {
+                    (
+                        axum::http::StatusCode::BAD_REQUEST,
+                        axum::Json(json!({"error": {"message": "verbose_json not supported"}})),
+                    )
+                        .into_response()
+                } else if model == "whisper-1" {
+                    (
+                        axum::http::StatusCode::OK,
+                        axum::Json(json!({
+                            "text": "Hello class.",
+                            "language": "en",
+                            "duration": 2.0,
+                            "segments": [
+                                {"start": 0.0, "end": 2.0, "text": "Hello class."}
+                            ]
+                        })),
+                    )
+                        .into_response()
+                } else {
+                    (
+                        axum::http::StatusCode::OK,
+                        axum::Json(json!({"text": "Plain text only"})),
+                    )
+                        .into_response()
+                }
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let base_url = format!("http://{addr}/v1");
+
+    add_stt_space(&mut socket, "Voice A", &base_url, "gpt-4o-transcribe", None).await;
+    add_stt_space(&mut socket, "Voice B", &base_url, "whisper-1", None).await;
+
+    let (bot_id, chat_id, _computer) = super::create_bot(&mut socket).await;
+    let run_id = running.queue_run_for_test(bot_id, chat_id, owner);
+    let bot_token = running.issue_bot_token_for_test(neha_record::state::BotToken {
+        subagent: None,
+        bot: bot_id,
+        chat: chat_id,
+        run: run_id,
+        acting: owner,
+        expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
+    });
+
+    // Auto with timestamps=1 picks whisper-1 immediately without failing on gpt-4o-transcribe.
+    let response = http_client()
+        .post(format!(
+            "{}/api/bot/audio/transcribe?timestamps=1",
+            running.url()
+        ))
+        .bearer_auth(&bot_token)
+        .header(reqwest::header::CONTENT_TYPE, "audio/mpeg")
+        .body(b"fake-mp3-bytes".to_vec())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["model"], json!("whisper-1"));
+    assert_eq!(
+        body["segments"],
+        json!([{"start_ms": 0, "end_ms": 2000, "text": "Hello class."}])
+    );
+    assert_eq!(*calls.lock().unwrap(), vec!["whisper-1".to_owned()]);
+
+    task.abort();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+    drop(directory);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn auto_timestamp_transcription_advances_across_400_and_falls_back_to_plain() {
+    let (directory, running, mut socket, _owner_token, owner) = owner_setup().await;
+    add_chat_default(&mut socket, "http://127.0.0.1:9/v1").await;
+
+    // Two candidates: rank-1 custom STT (rejects verbose_json with 400, accepts
+    // plain text) and rank-2 gpt-4o-transcribe (also rejects verbose_json with
+    // 400). Auto must try verbose_json across both, then fall back once to
+    // plain text on candidate 0 (`custom-stt-v2`).
+    let calls = Arc::new(std::sync::Mutex::new(Vec::<(String, bool)>::new()));
+    let recorded = Arc::clone(&calls);
+    let app = axum::Router::new().route(
+        "/v1/audio/transcriptions",
+        axum::routing::post(move |body: axum::body::Bytes| {
+            let recorded = Arc::clone(&recorded);
+            async move {
+                let text = String::from_utf8_lossy(&body);
+                let model = if text.contains("\r\n\r\ncustom-stt-v2\r\n") {
+                    "custom-stt-v2"
+                } else if text.contains("\r\n\r\ngpt-4o-transcribe\r\n") {
+                    "gpt-4o-transcribe"
+                } else {
+                    "unknown"
+                };
+                let verbose = text.contains("verbose_json");
+                recorded.lock().unwrap().push((model.to_owned(), verbose));
+                if verbose {
+                    (
+                        axum::http::StatusCode::BAD_REQUEST,
+                        axum::Json(json!({"error": {"message": "verbose_json not supported"}})),
+                    )
+                        .into_response()
+                } else {
+                    (
+                        axum::http::StatusCode::OK,
+                        axum::Json(json!({"text": "Plain fallback transcript"})),
+                    )
+                        .into_response()
+                }
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let base_url = format!("http://{addr}/v1");
+
+    add_stt_space(&mut socket, "Voice A", &base_url, "gpt-4o-transcribe", None).await;
+    add_stt_space(&mut socket, "Voice B", &base_url, "custom-stt-v2", None).await;
+
+    let (bot_id, chat_id, _computer) = super::create_bot(&mut socket).await;
+    let run_id = running.queue_run_for_test(bot_id, chat_id, owner);
+    let bot_token = running.issue_bot_token_for_test(neha_record::state::BotToken {
+        subagent: None,
+        bot: bot_id,
+        chat: chat_id,
+        run: run_id,
+        acting: owner,
+        expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
+    });
+
+    let response = http_client()
+        .post(format!(
+            "{}/api/bot/audio/transcribe?timestamps=1",
+            running.url()
+        ))
+        .bearer_auth(&bot_token)
+        .header(reqwest::header::CONTENT_TYPE, "audio/mpeg")
+        .body(b"fake-mp3-bytes".to_vec())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["model"], json!("custom-stt-v2"));
+    assert_eq!(body["text"], json!("Plain fallback transcript"));
+    assert_eq!(
+        *calls.lock().unwrap(),
+        vec![
+            ("custom-stt-v2".to_owned(), true),
+            ("gpt-4o-transcribe".to_owned(), true),
+            ("custom-stt-v2".to_owned(), false),
+        ]
+    );
+
+    task.abort();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+    drop(directory);
+}

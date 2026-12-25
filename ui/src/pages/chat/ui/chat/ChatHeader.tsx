@@ -124,6 +124,7 @@ type ChatHeaderProps = Pick<
   onOpenMembers: () => void;
   onGroupAction: (action: GroupAction) => void;
   onExportGroup?: () => void;
+  exportBusy?: boolean;
   groupView: GroupView;
   onGroupView: (view: GroupView) => void;
   canvasOpen: boolean;
@@ -804,6 +805,7 @@ export default function ChatHeader(props: ChatHeaderProps) {
                   icon="download"
                   label={t("chat.export.action")}
                   data-group-action="export"
+                  disabled={props.exportBusy}
                   onSelect={() => {
                     setMoreMenu(false);
                     props.onExportGroup?.();

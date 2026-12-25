@@ -1998,11 +1998,6 @@ export default function App() {
                                   commands={commands}
                                   vaultEvents={vaultEvents()}
                                   bot={chatState.pageBot}
-                                  chatId={
-                                    chatState.activeChat?.bot === chatState.pageBot?.id
-                                      ? chatState.activeChat?.id
-                                      : null
-                                  }
                                   computer={chatState.pageComputer}
                                   computers={chatState.computers}
                                   models={shellState.models}

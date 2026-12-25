@@ -99,6 +99,7 @@ function mountComposer(
     bot?: Bot | null;
     group?: Group | null;
     bots?: Bot[];
+    localComputerId?: string | null;
     draft?: string;
     quote?: ChatQuote | null;
     quoteRevision?: number;
@@ -119,6 +120,7 @@ function mountComposer(
   const viewProps: Parameters<typeof createComposer>[0] = {
     bot: options.bot ?? null,
     group: options.group ?? null,
+    localComputerId: options.localComputerId,
     submitting: false,
     draft: state.draft,
     get edits() {
@@ -1102,7 +1104,38 @@ describe("the composer's pending attachments", () => {
     await waitFor(() => expect(state.draft).toBe("`H:\\9班cz听前文本理解.pptx` "));
     expect(resolveFile).toHaveBeenCalledWith(small);
     expect(controller.attachments()).toEqual([]);
-    expect(controller.dropNotice()).toBeNull();
+    expect(controller.dropNotice()).toBe("Referenced local file path on this computer.");
+  });
+
+  it("shows the desktop Shift+Drop drag hint only when an addressed Bot runs on this computer", () => {
+    Reflect.deleteProperty(window, "nehaDesktop");
+    const browser = mountComposer({
+      bot: namedBot("b1", "p1", "Sage"),
+      localComputerId: "p1",
+    });
+    expect(browser.controller.desktopDragFileHint()).toBe(false);
+    browser.unmount();
+
+    Object.defineProperty(window, "nehaDesktop", {
+      configurable: true,
+      value: {
+        openSpaces: () => {},
+        resolveDroppedFilePath: vi.fn(async () => null),
+      },
+    });
+    const local = mountComposer({
+      bot: namedBot("b1", "p1", "Sage"),
+      localComputerId: "p1",
+    });
+    expect(local.controller.desktopDragFileHint()).toBe(true);
+    local.unmount();
+
+    const remote = mountComposer({
+      bot: namedBot("b1", "p2", "Sage"),
+      localComputerId: "p1",
+    });
+    expect(remote.controller.desktopDragFileHint()).toBe(false);
+    remote.unmount();
   });
 
   it("attaches normal files and references oversized files by local path in a mixed drop", async () => {

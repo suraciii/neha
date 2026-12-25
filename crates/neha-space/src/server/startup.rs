@@ -1860,6 +1860,7 @@ impl SpaceServer {
                 )),
             )
             .route("/api/bot/library", get(bot_library))
+            .route("/api/bot/export", get(super::export::bot_export_chat))
             .route("/api/bot/board", get(bot_board_read))
             .route("/api/bot/tasks", get(bot_task_list))
             .route("/api/bot/tasks/{task}", get(bot_task_get))

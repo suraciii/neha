@@ -2493,6 +2493,39 @@ async fn chat_export_returns_markdown_for_owner_and_hides_other_users_chats() {
         .unwrap();
     assert_eq!(outsider_group.status(), reqwest::StatusCode::NOT_FOUND);
 
+    // Bot run token can export its own Conversation via GET /api/bot/export,
+    // while unauthenticated calls are rejected with 401.
+    let unauth_bot = client
+        .get(format!("{}/api/bot/export", running.url()))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauth_bot.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+    let acting = {
+        let state = running.test_fields().state.read().unwrap();
+        state.bots[&_bot].owner
+    };
+    let bot_run = running.queue_run_for_test(_bot, chat, acting);
+    let bot_token = running.issue_bot_token_for_test(neha_record::state::BotToken {
+        subagent: None,
+        bot: _bot,
+        chat,
+        run: bot_run,
+        acting,
+        expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
+    });
+    let bot_exported = client
+        .get(format!("{}/api/bot/export", running.url()))
+        .bearer_auth(&bot_token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bot_exported.status(), reqwest::StatusCode::OK);
+    let bot_md = bot_exported.text().await.unwrap();
+    assert!(bot_md.contains("Please review this paper."), "{bot_md}");
+    assert!(bot_md.contains("`exam.docx` (10 bytes)"), "{bot_md}");
+
     socket.close(None).await.unwrap();
     running.shutdown().await;
 }

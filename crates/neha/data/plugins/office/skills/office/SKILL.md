@@ -7,7 +7,7 @@ description: "Create, read, edit, convert, recalculate, or visually inspect Word
 
 ## Workflow
 
-- Build and edit Office files with Python scripts, not hand-written XML or GUI automation.
+- Build and edit Office files with clean Python scripts written via `write_file` and run directly (avoid chaining long inline shell pipelines so Local Computer approvals stay readable); never hand-write XML or use GUI automation.
 - **Draft-first**: read the source once, generate the complete openable file in one script, reopen it in the same Python process to verify structure, text, and fonts, then deliver that verified draft immediately (aim for 30–60 s for a 5–10 page file).
 - **Large decks & multi-file requests** (>15 slides or multiple deliverables): deliver each verified file with `neha chat send --file` as soon as it is ready, and batch independent decks or long scanned PDFs (>5 pages) with Subagents when helpful. When a formatting choice carries high rework (such as renumbering labels, editable vs image-only scanned PDF conversion, or authoring new content before a full deck rebuild), clarify briefly with `ask_user` first. When an answer key accompanies a worksheet or exam, lock the official answers before writing explanations.
 - Keep the original file unless the User asks to replace it; write edited copies to a new filename.

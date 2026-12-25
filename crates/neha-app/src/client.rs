@@ -1290,6 +1290,22 @@ impl BotSession {
             .context("the Space's transcription answer is not valid JSON")
     }
 
+    /// Exports the Conversation bound to the Bot's run token as Markdown.
+    pub async fn export_chat(&self) -> Result<Vec<u8>> {
+        let response = self
+            .request(reqwest::Method::GET, format!("{}/api/bot/export", self.url))
+            .bearer_auth(&self.token)
+            .send()
+            .await
+            .context(SPACE_UNREACHABLE)?;
+        let bytes = accepted(response)
+            .await?
+            .bytes()
+            .await
+            .context("the exported conversation could not be read")?;
+        Ok(bytes.to_vec())
+    }
+
     /// Saves one Page version, creating the Page when `page` is absent.
     pub async fn save_page(
         &self,
