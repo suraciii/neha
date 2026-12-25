@@ -821,6 +821,8 @@ async fn a_handoff_then_a_newer_steer_posts_the_answer_again() {
         shown["reply"].is_string(),
         "a newer steer reopens the source Run's reply: {shown}"
     );
+    let helper_run = group_bot_run(&mut fixture.owner, fixture.group, fixture.bots[1]).await;
+    group_run(&mut fixture.owner, helper_run, "succeeded").await;
     let history = group_history(&mut fixture).await;
     assert!(
         history
@@ -904,6 +906,8 @@ async fn a_steer_before_a_handoff_still_suppresses_the_trailing_text() {
         shown["reply"].is_null(),
         "the source Run posts no trailing text: {shown}"
     );
+    let helper_run = group_bot_run(&mut fixture.owner, fixture.group, fixture.bots[1]).await;
+    group_run(&mut fixture.owner, helper_run, "succeeded").await;
     let history = group_history(&mut fixture).await;
     assert_eq!(
         history
@@ -2470,9 +2474,13 @@ async fn removing_group_members_ends_runs_but_revoking_global_access_does_not() 
 
     // Removing a User cancels that User's queued work, not the owner's active Run.
     let owner_sent = group_send(&mut fixture.owner, addressed.clone()).await;
+    let owner_root: Id = serde_json::from_value(owner_sent["message"].clone()).unwrap();
     let owner_run: Id = serde_json::from_value(owner_sent["runs"][0]["run"].clone()).unwrap();
     group_run(&mut fixture.owner, owner_run, "running").await;
-    let member_sent = group_send(&mut fixture.member, addressed.clone()).await;
+    group_wait_requests(&fixture, 1).await;
+    let mut member_addressed = addressed.clone();
+    member_addressed.reply_to = Some(owner_root);
+    let member_sent = group_send(&mut fixture.member, member_addressed).await;
     let member_run: Id = serde_json::from_value(member_sent["runs"][0]["run"].clone()).unwrap();
     group_run(&mut fixture.member, member_run, "queued").await;
     command(
@@ -2519,6 +2527,7 @@ async fn removing_group_members_ends_runs_but_revoking_global_access_does_not() 
     let owner_sent = group_send(&mut fixture.owner, addressed.clone()).await;
     let owner_run: Id = serde_json::from_value(owner_sent["runs"][0]["run"].clone()).unwrap();
     group_run(&mut fixture.owner, owner_run, "running").await;
+    group_wait_requests(&fixture, 2).await;
     command(
         &mut fixture.owner,
         CommandCall::GroupMemberRemove {
@@ -2655,7 +2664,9 @@ async fn a_revoked_members_access_ends_the_run_that_holds_their_steer() {
     // A Run queued behind the cancelled one answers only after the pump has
     // read and discarded the late Provider answer. Its success is the positive
     // barrier: no sleep and no guess about the pump's progress.
-    let barrier_sent = group_send(&mut fixture.owner, addressed).await;
+    let mut barrier_msg = addressed;
+    barrier_msg.reply_to = Some(root);
+    let barrier_sent = group_send(&mut fixture.owner, barrier_msg).await;
     let barrier: Id = serde_json::from_value(barrier_sent["run"].clone()).unwrap();
     fixture.provider.release(0);
     assert_eq!(
@@ -3152,6 +3163,7 @@ async fn a_group_around_read_locks_to_its_thread_and_mid_run_removal_fails_close
     let mut member_ask = group_message(fixture.group, "search while removed");
     member_ask.mentions.push(scout);
     let member_ask = group_send(&mut fixture.member, member_ask).await;
+    let member_root: Id = serde_json::from_value(member_ask["message"].clone()).unwrap();
     let member_run: Id = serde_json::from_value(member_ask["runs"][0]["run"].clone()).unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
         while fixture.provider.requests() < 7 {
@@ -3179,6 +3191,7 @@ async fn a_group_around_read_locks_to_its_thread_and_mid_run_removal_fails_close
     // so its completion proves the pump consumed and discarded the late reply.
     let mut barrier_msg = group_message(fixture.group, "barrier after removal");
     barrier_msg.mentions.push(scout);
+    barrier_msg.reply_to = Some(member_root);
     let barrier_sent = group_send(&mut fixture.owner, barrier_msg).await;
     let barrier_run: Id = serde_json::from_value(barrier_sent["runs"][0]["run"].clone()).unwrap();
     fixture.provider.set_reply(

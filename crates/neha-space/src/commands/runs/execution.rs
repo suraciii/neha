@@ -629,6 +629,8 @@ pub(crate) async fn finish_quiet_run(
         Err(LoopError::Cancelled) => return Ok(Finished::Cancelled),
         Err(error) => return Err(quiet_error(error)),
     }
+    #[cfg(any(test, feature = "test-support"))]
+    super::pause_quiet_finish_reached(pending.run).await;
     finish_quiet_terminal(
         store,
         state,
