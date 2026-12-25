@@ -2,7 +2,7 @@
 // Computer's execution policy. The policy starts folded to the value the Space
 // confirmed; opening it shows every choice's consequence and the scope the
 // choice covers, so a reader decides before pressing a radio.
-import { createSignal, For, Show } from "solid-js";
+import { createSignal, For, onCleanup, Show } from "solid-js";
 import {
   type Computer,
   computerOffersScreen,
@@ -41,6 +41,10 @@ export function ComputerPolicySection(props: ComputerPolicySectionProps) {
   const computer = () => props.computer;
   const [open, setOpen] = createSignal(false);
   const [saving, setSaving] = createSignal(false);
+  let alive = true;
+  onCleanup(() => {
+    alive = false;
+  });
   // A list refresh can replace the record while the row is open. Keep the
   // typed choice until its write settles, so the checked value does not jump
   // back to the old one mid-write.
@@ -66,19 +70,23 @@ export function ComputerPolicySection(props: ComputerPolicySectionProps) {
     ) {
       return;
     }
+    const targetId = computer.id;
     props.onNote(null);
     setPolicyError(null);
     setSaving(true);
-    setPolicyDraft({ computer: computer.id, policy });
+    setPolicyDraft({ computer: targetId, policy });
     let saved = false;
     try {
       saved = await props.onSetExecutionPolicy(computer, policy);
+    } catch {
+      saved = false;
     } finally {
       setSaving(false);
+      // A refused or rejected write returns the control to the recorded value
+      // so the radio list never stays stuck disabled.
+      setPolicyDraft((current) => (current?.computer === targetId ? null : current));
     }
-    // A refused write returns the control to the recorded value; the error
-    // stays on the row so the reader can try another choice.
-    setPolicyDraft(null);
+    if (!alive || props.computer.id !== targetId) return;
     if (saved) {
       props.onNote("settings.computers.policy.saved");
       return;
@@ -163,6 +171,10 @@ export function ComputerScreenSection(props: ComputerScreenSectionProps) {
   // refreshed record instead of pinning the first object it was rendered with.
   const computer = () => props.computer;
   const [saving, setSaving] = createSignal(false);
+  let alive = true;
+  onCleanup(() => {
+    alive = false;
+  });
   const geometryOf = (computer: Computer): ScreenGeometry => {
     const draft = screenGeometryDraft();
     if (draft !== null && draft.computer === computer.id) return draft.geometry;
@@ -173,16 +185,21 @@ export function ComputerScreenSection(props: ComputerScreenSectionProps) {
     // The Space applies the resolution to a running desktop, so an offline
     // Computer refuses it; the control stays disabled until it is awake.
     if (props.busy || saving() || !computer.online || geometryOf(computer) === geometry) return;
+    const targetId = computer.id;
     props.onNote(null);
     setSaving(true);
-    setScreenGeometryDraft({ computer: computer.id, geometry });
+    setScreenGeometryDraft({ computer: targetId, geometry });
     try {
       if (await props.onSetScreenGeometry(computer, geometry)) {
-        props.onNote("settings.computers.screen.saved");
+        if (alive && props.computer.id === targetId) {
+          props.onNote("settings.computers.screen.saved");
+        }
       }
+    } catch {
+      // Refusal state is owned by the dialog banner; never leave the draft stuck.
     } finally {
       setSaving(false);
-      setScreenGeometryDraft(null);
+      setScreenGeometryDraft((current) => (current?.computer === targetId ? null : current));
     }
   }
 

@@ -1,5 +1,5 @@
 // The Bot overview and its separate settings surface.
-import { fireEvent, waitFor } from "@solidjs/testing-library";
+import { fireEvent, waitFor, within } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import { api, type MemoryEntry, type PlanEntry, type Rule } from "@/shared/api";
@@ -639,12 +639,44 @@ describe("the profile's editing entries reach the settings home", () => {
     await drain();
   });
 
-  it("opens the picture chooser from the sidebar's picture", async () => {
+  it("opens the picture chooser from the sidebar's picture and cancels with zero writes", async () => {
     const view = await openChat();
     flush(() => fireEvent.click(element(view, ".chat__name")));
     await waitFor(() => expect(element(view, "[data-bot-profile-picture]")).toBeTruthy());
     flush(() => fireEvent.click(element(view, "[data-bot-profile-picture]")));
     await waitFor(() => expect(document.querySelector("[data-avatar-series]")).toBeTruthy());
+    const updatesBefore = space.asked.filter((name) => name === "bot_update").length;
+    flush(() => fireEvent.click(within(document.body).getByRole("button", { name: "Cancel" })));
+    await waitFor(() => expect(document.querySelector("[data-avatar-series]")).toBeNull());
+    // Closing the chooser stays on Bot settings and sends no bot_update.
+    expect(element(view, "[data-bot-home]")).toBeTruthy();
+    expect(space.asked.filter((name) => name === "bot_update")).toHaveLength(updatesBefore);
+    await drain();
+  });
+
+  it("returns to the Library tab after renaming via the sidebar's pencil", async () => {
+    const view = await openChat();
+    flush(() => fireEvent.click(element(view, ".chat__name")));
+    const libraryTab = await waitFor(() =>
+      within(view.container).getByRole("tab", { name: "Library" }),
+    );
+    flush(() => fireEvent.click(libraryTab));
+    await waitFor(() => expect(libraryTab.getAttribute("aria-selected")).toBe("true"));
+
+    flush(() => fireEvent.click(element(view, "[data-bot-profile-edit]")));
+    const nameInput = await waitFor(() =>
+      element<HTMLInputElement>(view, '.bot-panel [name="bot_name"]'),
+    );
+    flush(() => fireEvent.input(nameInput, { target: { value: "Scout Renamed" } }));
+    flush(() => fireEvent.blur(nameInput));
+    await waitFor(() => expect(space.bot.name).toBe("Scout Renamed"));
+
+    flush(() => fireEvent.click(element(view, ".bot-panel .page__back")));
+    await waitFor(() => expect(view.baseElement.querySelector(".bot-panel")).toBeNull());
+    const restoredTab = await waitFor(() =>
+      within(view.container).getByRole("tab", { name: "Library" }),
+    );
+    expect(restoredTab.getAttribute("aria-selected")).toBe("true");
     await drain();
   });
 

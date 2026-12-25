@@ -40,6 +40,12 @@ export default function ComputerInfoSection(props: ComputerInfoSectionProps) {
   // the reader is typing. Promotion is held until that editor closes; an
   // already-promoted table stays promoted.
   const [mcpEditing, setMcpEditing] = createSignal(false);
+  // Hold the saved notice and focus handback across a fold -> first-screen
+  // promotion when the first server is added from inside Advanced.
+  const [promotedNotice, setPromotedNotice] = createSignal<{
+    status: string;
+    focusAdd: boolean;
+  } | null>(null);
   // A table that earned the first screen keeps it. The rendered state is
   // derived so a configured table shows at once, while a table that starts
   // reporting during an edit waits for that editor to close.
@@ -55,17 +61,24 @@ export default function ComputerInfoSection(props: ComputerInfoSectionProps) {
 
   const ssh = () => computer().kind === "ssh";
   const owner = () => props.accountId === undefined || computer().owner === props.accountId;
+  // Only a Local Computer or a worker-backed Hosted Computer has a daemon
+  // channel for editing MCP. A process-local Hosted Computer keeps a promoted
+  // read-only list if it reported servers, without showing an empty Advanced
+  // fold that invites editing it cannot support.
+  const hasDaemon = () =>
+    computer().kind === "local" ||
+    (computer().kind === "hosted" && props.computeSupported === true);
   // A reported or refused MCP table is readable by anyone who can read the
   // Computer; only its owner may add one while the table is still empty. SSH
   // Computers run no local daemon, so they never carry one.
-  const mcpInside = () => !ssh() && owner() && !promoted();
+  const mcpInside = () => hasDaemon() && owner() && !promoted();
   const factsVisible = () =>
     ssh() || (computer().kind !== "local" && computer().workspace.trim() !== "");
   const hasAdvanced = () => props.hasWorkspace === true || factsVisible() || mcpInside();
 
   return (
     <>
-      <Show when={promoted() && !ssh()}>{renderMcp()}</Show>
+      <Show when={promoted() && !ssh()}>{renderMcp(true)}</Show>
       <Show when={hasAdvanced()}>
         <Disclosure
           class="computer-fold computer-advanced"
@@ -84,7 +97,7 @@ export default function ComputerInfoSection(props: ComputerInfoSectionProps) {
             <div class="computer-advanced__body">
               <Show when={props.hasWorkspace === true}>{props.workspace}</Show>
               <Show when={factsVisible()}>{renderFacts()}</Show>
-              <Show when={mcpInside()}>{renderMcp()}</Show>
+              <Show when={mcpInside()}>{renderMcp(false)}</Show>
             </div>
           </Show>
         </Disclosure>
@@ -92,13 +105,21 @@ export default function ComputerInfoSection(props: ComputerInfoSectionProps) {
     </>
   );
 
-  function renderMcp() {
+  function renderMcp(isPromoted: boolean) {
     return (
       <ComputerMcpSection
         computer={computer}
         accountId={props.accountId}
         busy={props.busy}
         computeSupported={props.computeSupported}
+        initialStatus={isPromoted ? () => promotedNotice()?.status ?? null : undefined}
+        focusAddOnMount={isPromoted ? () => promotedNotice()?.focusAdd === true : undefined}
+        onSavedNotice={
+          isPromoted
+            ? undefined
+            : (message) => setPromotedNotice({ status: message, focusAdd: true })
+        }
+        onNoticeConsumed={isPromoted ? () => setPromotedNotice(null) : undefined}
         onGetMcpConfig={props.onGetMcpConfig}
         onSetMcpConfig={props.onSetMcpConfig}
         onEditingChange={(editing) => setMcpEditing(editing)}

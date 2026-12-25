@@ -4254,6 +4254,60 @@ describe("the Bot overview's identity head", () => {
       .filter((entry) => entry.selectors.includes(".computer__name-space"))
       .flatMap((entry) => entry.declarations);
     expect(spacer.find((decl) => decl.prop === "width")?.value).toBe("var(--h-ctl-lg)");
+
+    // Touch screens have no hover, so the avatar edit mark must explicitly
+    // raise opacity back to 1 under `(hover: none)`.
+    const touchVeil = rules
+      .filter(
+        (entry) =>
+          entry.media.includes("(hover: none)") &&
+          entry.selectors.includes(".computer__avatar-veil"),
+      )
+      .flatMap((entry) => entry.declarations);
+    expect(touchVeil.find((decl) => decl.prop === "opacity")?.value).toBe("1");
+  });
+
+  it("keeps Bot settings pencil target, mobile share circle, and touch avatar mark consistent", () => {
+    const rules = readAllSheets()
+      .filter((known) => known.path === "pages/chat/ui/BotPanel.css")
+      .flatMap((known) => flatten(known));
+    const pencil = rules
+      .filter((entry) => entry.selectors.includes(".bot-settings__identity-toggle"))
+      .flatMap((entry) => entry.declarations);
+    expect(pencil.find((decl) => decl.prop === "width")?.value).toBe("var(--h-ctl-lg)");
+    expect(pencil.find((decl) => decl.prop === "height")?.value).toBe("var(--h-ctl-lg)");
+    const touchVeil = rules
+      .filter(
+        (entry) =>
+          entry.media.includes("(hover: none)") &&
+          entry.selectors.includes(".bot-settings__avatar-veil"),
+      )
+      .flatMap((entry) => entry.declarations);
+    expect(touchVeil.find((decl) => decl.prop === "opacity")?.value).toBe("1");
+    const mobileShare = rules
+      .filter(
+        (entry) =>
+          entry.media.includes("(max-width: 900px)") &&
+          entry.selectors.includes(".bot-settings__share"),
+      )
+      .flatMap((entry) => entry.declarations);
+    expect(mobileShare.find((decl) => decl.prop === "width")?.value).toBe("var(--h-ctl-lg)");
+    expect(mobileShare.find((decl) => decl.prop === "height")?.value).toBe("var(--h-ctl-lg)");
+  });
+
+  it("never double-pads the Computer execution policy fold body", () => {
+    const rules = readAllSheets()
+      .filter((known) => known.path === "pages/settings/ui/settings/ComputersSection.css")
+      .flatMap((known) => flatten(known));
+    const contentPads = rules
+      .filter((entry) =>
+        entry.selectors.some((selector) =>
+          /\.computer-policy\s*>\s*\.disclosure__content$/.test(selector),
+        ),
+      )
+      .flatMap((entry) => entry.declarations)
+      .filter((decl) => decl.prop === "padding-inline");
+    expect(contentPads).toHaveLength(0);
   });
 });
 

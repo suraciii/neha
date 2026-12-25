@@ -2,7 +2,7 @@
 // owner's add/edit/remove form. Opening the form reads the complete table
 // first, so saving replaces the whole table without dropping `cwd` or the
 // timeout overrides the form does not show. A refusal stays beside the draft.
-import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onSettled, Show, untrack } from "solid-js";
 import type {
   Computer,
   ComputerMcpConfigResult,
@@ -31,6 +31,11 @@ export interface ComputerMcpSectionProps {
   /** Whether this section is holding an unsaved edit, so its host can keep it
    *  where the reader is working instead of moving it between folds. */
   onEditingChange?: (editing: boolean) => void;
+  /** Carry the saved confirmation across a fold -> first-screen promotion. */
+  initialStatus?: () => string | null;
+  focusAddOnMount?: () => boolean;
+  onSavedNotice?: (status: string) => void;
+  onNoticeConsumed?: () => void;
   onGetMcpConfig?: (computer: Computer) => Promise<ComputerMcpConfigResult>;
   onSetMcpConfig?: (
     computer: Computer,
@@ -81,7 +86,9 @@ export default function ComputerMcpSection(props: ComputerMcpSectionProps) {
   const [pending, setPending] = createSignal<string | null>(null);
   const [actionError, setActionError] = createSignal<string | null>(null);
   const [formError, setFormError] = createSignal<string | null>(null);
-  const [status, setStatus] = createSignal<string | null>(null);
+  const [status, setStatus] = createSignal<string | null>(
+    untrack(() => props.initialStatus?.() ?? null),
+  );
   const [applied, setApplied] = createSignal<AppliedConfig | null>(null);
   const [armedRemove, setArmedRemove] = createSignal<string | null>(null);
   let envSeq = 0;
@@ -89,6 +96,20 @@ export default function ComputerMcpSection(props: ComputerMcpSectionProps) {
   let addButton: HTMLButtonElement | undefined;
   let returnFocus: HTMLElement | null = null;
   let lastEditorKey: string | null = null;
+
+  onSettled(() => {
+    const focusAdd = untrack(() => props.focusAddOnMount?.() === true);
+    const carried = untrack(() => props.initialStatus?.() ?? null);
+    if (carried !== null || focusAdd) props.onNoticeConsumed?.();
+    if (focusAdd) {
+      queueMicrotask(() => {
+        const active = document.activeElement;
+        if (addButton?.isConnected && (active === null || active === document.body)) {
+          addButton.focus();
+        }
+      });
+    }
+  });
 
   const working = () => props.busy === true || pending() !== null;
   const saving = () => pending() === "save";
@@ -376,8 +397,10 @@ export default function ComputerMcpSection(props: ComputerMcpSectionProps) {
         setFormError(mcpConfigErrorText(result.error ?? failure));
         return;
       }
+      const savedMessage = t("settings.computers.mcp.saved");
       setApplied({ computer: targetComputer.id, servers: result.servers ?? [], error: null });
-      setStatus(t("settings.computers.mcp.saved"));
+      setStatus(savedMessage);
+      props.onSavedNotice?.(savedMessage);
       closeEditor(false);
       queueMicrotask(() => {
         if (addButton?.isConnected) addButton.focus();

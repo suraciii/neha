@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
-import { createSignal, flush } from "solid-js";
+import { createSignal, flush, Show } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ApiError,
@@ -12,7 +12,7 @@ import {
 import { type MessageKey, setLocale } from "@/shared/i18n";
 import ComputerInfoSection from "./ComputerInfoSection";
 import ComputerPermissionSection from "./ComputerPermissionSection";
-import ComputerRuntimeSection from "./ComputerRuntimeSection";
+import ComputerRuntimeSection, { ComputerPolicySection } from "./ComputerRuntimeSection";
 import ComputerWorkspaceSection from "./ComputerWorkspaceSection";
 import SshUpgradeSection from "./SshUpgradeSection";
 import type {
@@ -146,6 +146,99 @@ describe("Computer detail sections", () => {
     expect(trigger.textContent).toContain("2 permissions granted");
     expect(detail.textContent).toContain("Accessibility · Granted");
     expect(detail.textContent).toContain("Screen Recording · Granted");
+  });
+
+  it("still shows the single denied permission and guidance buttons when sandboxed", () => {
+    const [openDevice, setOpenDevice] = createSignal<string | null>("c1");
+    const permission = createPermissionState();
+    const view = render(() => (
+      <ComputerPermissionSection
+        computer={makeComputer({
+          sandboxed: true,
+          permissions: [{ kind: "accessibility", state: "denied" }],
+        })}
+        openDevice={openDevice}
+        onToggleDevice={setOpenDevice}
+        selectedId={() => "c1"}
+        permission={permission}
+        onRequestPermission={async () => "Opened"}
+      />
+    ));
+    const detail = view.container.querySelector(".computer-device__permission-detail");
+    expect(detail?.textContent).toContain("Accessibility · Denied");
+    expect(within(view.container).getByRole("button", { name: "Request permission" })).toBeTruthy();
+    expect(within(view.container).getByRole("button", { name: "Open settings" })).toBeTruthy();
+  });
+
+  it("clears policyDraft and reports an error when onSetExecutionPolicy rejects", async () => {
+    const runtime = createRuntimeState();
+    const view = render(() => (
+      <ComputerPolicySection
+        computer={makeComputer({ kind: "local", execution_policy: "ask_first" })}
+        computerName="Studio"
+        busy={false}
+        runtime={runtime}
+        onSetExecutionPolicy={async () => {
+          throw new Error("network down");
+        }}
+        onNote={() => {}}
+      />
+    ));
+    const summary = view.container.querySelector<HTMLElement>(".computer-policy > summary");
+    if (!summary) throw new Error("no policy summary");
+    flush(() => fireEvent.click(summary));
+    const allow = view.container.querySelector<HTMLInputElement>('input[value="allow"]');
+    if (!allow) throw new Error("no allow radio");
+    flush(() => fireEvent.click(allow));
+    await waitFor(() => expect(view.getByRole("alert")).toBeTruthy());
+    expect(runtime.policyDraft()).toBeNull();
+    expect(allow.disabled).toBe(false);
+  });
+
+  it("clears workspaceSaving even when the Advanced fold unmounts mid-save", async () => {
+    let resolveSave!: (outcome: { ok: true }) => void;
+    const workspace = createWorkspaceState();
+    const [open, setOpen] = createSignal(true);
+    const computer = makeComputer({ workspace: "/workspace/first" });
+    const view = render(() => (
+      <Show when={open()}>
+        <ComputerWorkspaceSection
+          computer={computer}
+          busy={false}
+          accountId="u1"
+          computers={[computer]}
+          canOpenWorkspace={false}
+          selectedId={() => "c1"}
+          workspace={workspace}
+          onSetWorkspace={() =>
+            new Promise((resolve) => {
+              resolveSave = resolve;
+            })
+          }
+          onNote={() => {}}
+        />
+      </Show>
+    ));
+
+    fireEvent.click(view.getByRole("button", { name: "Change" }));
+    flush();
+    const input = view.container.querySelector<HTMLInputElement>(
+      'input[name="computer_workspace"]',
+    );
+    if (!input) throw new Error("no workspace input");
+    flush(() => fireEvent.input(input, { target: { value: "/workspace/next" } }));
+    const save = view.getByRole("button", { name: "Save" }) as HTMLButtonElement;
+    expect(save.disabled).toBe(false);
+    const form = input.closest("form");
+    if (!form) throw new Error("no workspace form");
+    flush(() => fireEvent.submit(form));
+    expect(workspace.workspaceSaving()).toBe(true);
+
+    // Collapsing Advanced unmounts the workspace section before the write settles.
+    flush(() => setOpen(false));
+    resolveSave({ ok: true });
+    await waitFor(() => expect(workspace.workspaceSaving()).toBe(false));
+    expect(workspace.workspaceDraft()).toBeNull();
   });
 
   it("keeps the workspace editor mounted and focused when the Computer changes", () => {
@@ -912,6 +1005,20 @@ describe("Computer MCP section", () => {
     expect(
       within(workerHosted.view.container).getByRole("button", { name: "Edit alpha" }),
     ).toBeTruthy();
+  });
+
+  it("hides the empty Advanced fold for a non-owner or an unconfigured process-local Hosted Computer", () => {
+    const nonOwner = renderInfo(makeComputer({ kind: "local", name: "Studio", mcp_servers: [] }), {
+      accountId: "u2",
+    });
+    expect(nonOwner.view.container.querySelector(".computer-advanced")).toBeNull();
+    cleanup();
+
+    const processLocal = renderInfo(
+      makeComputer({ kind: "hosted", name: "Space", workspace: "", mcp_servers: [] }),
+      { accountId: "u1", computeSupported: false },
+    );
+    expect(processLocal.view.container.querySelector(".computer-advanced")).toBeNull();
   });
 });
 

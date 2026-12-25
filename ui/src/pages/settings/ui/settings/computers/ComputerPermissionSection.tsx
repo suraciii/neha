@@ -83,9 +83,7 @@ export default function ComputerPermissionSection(props: ComputerPermissionSecti
           </button>
           <Show when={props.openDevice() === computer().id}>
             <div class="computer-device__permission-detail" id={`computer-device-${computer().id}`}>
-              <Show
-                when={(computer().permissions?.length ?? 0) > 1 || computer().sandboxed !== true}
-              >
+              <Show when={(computer().permissions?.length ?? 0) > 0}>
                 <ul class="computer-device__permissions">
                   <For each={computer().permissions ?? []}>
                     {(permission) => {

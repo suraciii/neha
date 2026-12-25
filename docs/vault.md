@@ -320,7 +320,7 @@ The Card's second mode answers a request with an entry you already hold, for one
 
 A persistent grant adds the Bot to the entry's Bots. A Run-only grant changes no sharing and ends with the Run. Both keep the entry's name, values, and last use.
 
-To grant an entry later, change its Bots in Settings → Vault or grant it from the **Vault** section under **Advanced settings → Tools & credentials** in the Bot's settings; [Grant or revoke a Bot's access](#grant-or-revoke-a-bots-access) covers both.
+To grant an entry later, change its Bots in Settings → Vault or grant it from the **Vault** section under **Tools & permissions → Tools & credentials** in the Bot's settings; [Grant or revoke a Bot's access](#grant-or-revoke-a-bots-access) covers both.
 
 ## One-off credentials
 
@@ -336,7 +336,7 @@ In the add form or the entry's **Edit** page, **All Bots** includes current and 
 
 **Unavailable Bot** means the entry still names a Bot outside your current list, for example after another Member stops sharing it. This is not the same as an empty grant list. Leave it checked to retain that grant, or uncheck it and choose **Save changes** to remove it.
 
-To grant a Bot an entry you already hold, open the Bot's settings, expand **Advanced settings**, and choose **Tools & credentials**. In its **Vault** section, choose the entry in **Choose an entry to grant**, then choose **Grant**. The Bot joins the entry's Bots, and the entry's other Bots stay.
+To grant a Bot an entry you already hold, open the Bot's settings, expand **Tools & permissions**, and choose **Tools & credentials**. In its **Vault** section, choose the entry in **Choose an entry to grant**, then choose **Grant**. The Bot joins the entry's Bots, and the entry's other Bots stay.
 
 The section lists the entries that Bot may use under **Granted access**. **Revoke** appears on any entry whose Bots are a chosen list, asks you to confirm, and then removes this Bot while keeping the entry and its other Bots.
 
