@@ -1,3 +1,4 @@
+import type { MessageKey } from "@/shared/i18n";
 import vermilion96 from "./assets/vermilion-96.png";
 import vermilion192 from "./assets/vermilion-192.png";
 
@@ -72,6 +73,14 @@ export const VERMILION_CLIPS: Record<VermilionCue, VermilionClipSpec> = {
 };
 
 export const VERMILION_CUES: readonly VermilionCue[] = ["empty", "typing", "work", "ask", "done"];
+
+export const VERMILION_CUE_LABEL_KEYS: Record<VermilionCue, MessageKey> = {
+  empty: "bot.picture.vermilion.cue.empty",
+  typing: "bot.picture.vermilion.cue.typing",
+  work: "bot.picture.vermilion.cue.work",
+  ask: "bot.picture.vermilion.cue.ask",
+  done: "bot.picture.vermilion.cue.done",
+};
 
 /** Frame interval in milliseconds from the handoff (25 Hz). */
 export const VERMILION_FRAME_MS = 40;

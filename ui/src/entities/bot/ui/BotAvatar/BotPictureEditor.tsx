@@ -1,5 +1,5 @@
 import { Dynamic } from "@solidjs/web";
-import { createMemo, createSignal, For, Show, untrack } from "solid-js";
+import { createMemo, createSignal, For, Loading, Show, untrack } from "solid-js";
 
 import type { BotPicture } from "@/shared/api";
 import { t } from "@/shared/i18n";
@@ -185,17 +185,21 @@ export function BotPictureEditor(props: BotPictureEditorProps) {
         </fieldset>
       </Show>
 
-      <Dynamic
-        component={resolved().engine.Controls}
-        picture={resolved().picture}
-        name={props.name}
-        disabled={props.disabled}
-        previewState={props.showPreview || props.onPreviewState ? previewState() : undefined}
-        onPreviewState={props.showPreview || props.onPreviewState ? updatePreviewState : undefined}
-        previewCue={props.showPreview ? previewCue() : undefined}
-        onPreviewCue={props.showPreview ? triggerPreviewCue : undefined}
-        onChange={handleControlChange}
-      />
+      <Loading fallback={null}>
+        <Dynamic
+          component={resolved().engine.Controls}
+          picture={resolved().picture}
+          name={props.name}
+          disabled={props.disabled}
+          previewState={props.showPreview || props.onPreviewState ? previewState() : undefined}
+          onPreviewState={
+            props.showPreview || props.onPreviewState ? updatePreviewState : undefined
+          }
+          previewCue={props.showPreview ? previewCue() : undefined}
+          onPreviewCue={props.showPreview ? triggerPreviewCue : undefined}
+          onChange={handleControlChange}
+        />
+      </Loading>
     </div>
   );
 }

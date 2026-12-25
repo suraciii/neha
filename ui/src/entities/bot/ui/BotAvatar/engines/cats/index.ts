@@ -1,3 +1,4 @@
+import { lazy } from "solid-js";
 import type { CatCoatsId, CatEarsId } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import type { AvatarEngine } from "../../engine";
@@ -9,45 +10,26 @@ import {
   pictureColour,
   randomBotColour,
 } from "../../palette";
-import {
-  act,
-  botStateToCatMotion,
-  CAT_DURATIONS,
-  CAT_MOTION_STATES,
-  CAT_PEAKS,
-  mixPose,
-  staticCatPose,
-} from "./beats";
-import {
-  CatCoatsAvatar,
-  type CatCoatsPicture,
-  CatEarsAvatar,
-  type CatEarsPicture,
-} from "./CatAvatar";
-import {
-  CAT_COATS_LABEL_KEYS,
-  CAT_EARS_LABEL_KEYS,
-  CatCoatsControls,
-  CatEarsControls,
-} from "./CatControls";
-import { CAT_COATS_IDS, CAT_EARS_IDS, renderCatSvg, reshapePath } from "./paint";
+import type { CatCoatsPicture, CatEarsPicture } from "./CatAvatar";
+import { CAT_COATS_IDS, CAT_COATS_LABEL_KEYS, CAT_EARS_IDS, CAT_EARS_LABEL_KEYS } from "./meta";
 
 export type { CatMotionState, CatPose } from "./beats";
 export type { CatCoatsPicture, CatEarsPicture } from "./CatAvatar";
 export type { CatRenderOptions, CatSeries } from "./paint";
-export {
-  act,
-  botStateToCatMotion,
-  CAT_COATS_IDS,
-  CAT_DURATIONS,
-  CAT_EARS_IDS,
-  CAT_MOTION_STATES,
-  CAT_PEAKS,
-  mixPose,
-  renderCatSvg,
-  reshapePath,
-  staticCatPose,
-};
+export { CAT_COATS_IDS, CAT_EARS_IDS };
+
+const LazyCatEarsAvatar = lazy(() =>
+  import("./CatAvatar").then((mod) => ({ default: mod.CatEarsAvatar })),
+);
+const LazyCatCoatsAvatar = lazy(() =>
+  import("./CatAvatar").then((mod) => ({ default: mod.CatCoatsAvatar })),
+);
+const LazyCatEarsControls = lazy(() =>
+  import("./CatControls").then((mod) => ({ default: mod.CatEarsControls })),
+);
+const LazyCatCoatsControls = lazy(() =>
+  import("./CatControls").then((mod) => ({ default: mod.CatCoatsControls })),
+);
 
 const EARS_SET = new Set<string>(CAT_EARS_IDS);
 const COATS_SET = new Set<string>(CAT_COATS_IDS);
@@ -125,8 +107,8 @@ export const catEarsEngine: AvatarEngine<CatEarsPicture> = {
       cat: t(CAT_EARS_LABEL_KEYS[picture.cat]),
     });
   },
-  Render: CatEarsAvatar,
-  Controls: CatEarsControls,
+  Render: LazyCatEarsAvatar,
+  Controls: LazyCatEarsControls,
 };
 
 export const catCoatsEngine: AvatarEngine<CatCoatsPicture> = {
@@ -162,6 +144,6 @@ export const catCoatsEngine: AvatarEngine<CatCoatsPicture> = {
   describe(picture) {
     return t(CAT_COATS_LABEL_KEYS[picture.cat]);
   },
-  Render: CatCoatsAvatar,
-  Controls: CatCoatsControls,
+  Render: LazyCatCoatsAvatar,
+  Controls: LazyCatCoatsControls,
 };

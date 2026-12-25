@@ -1,30 +1,28 @@
 import type { PixelGuildCompanion, PixelGuildVariant } from "@/shared/api";
-import { hashName } from "../../palette";
+import {
+  isValidPixelGuildCompanion,
+  isValidPixelGuildVariant,
+  nextPixelGuildLook,
+  PIXEL_GUILD_COMPANIONS,
+  PIXEL_GUILD_VARIANTS,
+  pixelGuildCompanionForName,
+  pixelGuildVariantForName,
+  randomPixelGuildCompanion,
+  randomPixelGuildVariant,
+} from "./meta";
 import rawSprites from "./sprites.json";
 
-export const PIXEL_GUILD_COMPANIONS: readonly PixelGuildCompanion[] = [
-  "die",
-  "cat",
-  "kingfisher",
-  "mage",
-  "botanist",
-  "tinker",
-  "ghost",
-  "rabbit",
-  "crafter",
-  "bear",
-  "owl",
-  "dragon",
-  "penguin",
-  "jelly",
-  "fox",
-  "shroom",
-];
-
-export const PIXEL_GUILD_VARIANTS: readonly PixelGuildVariant[] = ["a", "b"];
-
-const COMPANION_SET = new Set<string>(PIXEL_GUILD_COMPANIONS);
-const VARIANT_SET = new Set<string>(PIXEL_GUILD_VARIANTS);
+export {
+  isValidPixelGuildCompanion,
+  isValidPixelGuildVariant,
+  nextPixelGuildLook,
+  PIXEL_GUILD_COMPANIONS,
+  PIXEL_GUILD_VARIANTS,
+  pixelGuildCompanionForName,
+  pixelGuildVariantForName,
+  randomPixelGuildCompanion,
+  randomPixelGuildVariant,
+};
 
 interface PixelSpritesBundle {
   readonly palette: readonly string[];
@@ -33,61 +31,6 @@ interface PixelSpritesBundle {
 
 const BUNDLE = rawSprites as unknown as PixelSpritesBundle;
 const INNER_CACHE = new Map<string, string>();
-
-export function isValidPixelGuildCompanion(value: unknown): value is PixelGuildCompanion {
-  return typeof value === "string" && COMPANION_SET.has(value);
-}
-
-export function isValidPixelGuildVariant(value: unknown): value is PixelGuildVariant {
-  return typeof value === "string" && VARIANT_SET.has(value);
-}
-
-// Deterministic companion and variant derived on independent hash bands.
-export function pixelGuildCompanionForName(name: string): PixelGuildCompanion {
-  const idx = (hashName(name) >>> 8) % PIXEL_GUILD_COMPANIONS.length;
-  return PIXEL_GUILD_COMPANIONS[idx] ?? "die";
-}
-
-export function pixelGuildVariantForName(name: string): PixelGuildVariant {
-  const idx = (hashName(name) >>> 16) % PIXEL_GUILD_VARIANTS.length;
-  return PIXEL_GUILD_VARIANTS[idx] ?? "a";
-}
-
-function randomIndex(length: number): number {
-  if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
-    const buf = new Uint32Array(1);
-    crypto.getRandomValues(buf);
-    return (buf[0] ?? 0) % length;
-  }
-  return Math.floor(Math.random() * length);
-}
-
-export function randomPixelGuildCompanion(): PixelGuildCompanion {
-  return PIXEL_GUILD_COMPANIONS[randomIndex(PIXEL_GUILD_COMPANIONS.length)] ?? "die";
-}
-
-export function randomPixelGuildVariant(): PixelGuildVariant {
-  return PIXEL_GUILD_VARIANTS[randomIndex(PIXEL_GUILD_VARIANTS.length)] ?? "a";
-}
-
-// Picks uniformly among the other 31 (companion, variant) combinations so
-// Shuffle always produces a visible change on every press.
-export function nextPixelGuildLook(current: {
-  companion: PixelGuildCompanion;
-  variant: PixelGuildVariant;
-}): { companion: PixelGuildCompanion; variant: PixelGuildVariant } {
-  const total = PIXEL_GUILD_COMPANIONS.length * PIXEL_GUILD_VARIANTS.length;
-  const compIndex = PIXEL_GUILD_COMPANIONS.indexOf(current.companion);
-  const varIndex = PIXEL_GUILD_VARIANTS.indexOf(current.variant);
-  const currentIndex =
-    compIndex >= 0 && varIndex >= 0 ? compIndex * PIXEL_GUILD_VARIANTS.length + varIndex : -1;
-  const pick = randomIndex(total - 1);
-  const nextIndex = currentIndex >= 0 && pick >= currentIndex ? pick + 1 : pick;
-  const companion =
-    PIXEL_GUILD_COMPANIONS[Math.floor(nextIndex / PIXEL_GUILD_VARIANTS.length)] ?? "die";
-  const variant = PIXEL_GUILD_VARIANTS[nextIndex % PIXEL_GUILD_VARIANTS.length] ?? "a";
-  return { companion, variant };
-}
 
 function decodeSpriteInner(key: string): string {
   const cached = INNER_CACHE.get(key);

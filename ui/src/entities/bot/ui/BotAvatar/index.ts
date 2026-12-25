@@ -1,6 +1,13 @@
+import { lazy } from "solid-js";
+
 export { default } from "./BotAvatar";
 export type { BotPictureDialogProps, BotPictureEditorProps } from "./BotPictureEditor";
-export { BotPictureDialog, BotPictureEditor } from "./BotPictureEditor";
+export const BotPictureDialog = lazy(() =>
+  import("./BotPictureEditor").then((mod) => ({ default: mod.BotPictureDialog })),
+);
+export const BotPictureEditor = lazy(() =>
+  import("./BotPictureEditor").then((mod) => ({ default: mod.BotPictureEditor })),
+);
 export { default as ColourPicker } from "./ColourPicker";
 export type {
   AnyAvatarEngine,
@@ -35,24 +42,17 @@ export type {
 } from "./engines";
 export {
   AVATAR_ENGINES,
-  botStateToCatMotion,
   CAT_COATS_IDS,
-  CAT_DURATIONS,
   CAT_EARS_IDS,
-  CAT_MOTION_STATES,
-  CAT_PEAKS,
-  catAct,
   catCoatsEngine,
   catCoatsForName,
   catEarsEngine,
   catEarsForName,
   describePicture,
-  GROKBOT_ART_TABLE,
   GROKBOT_GAZES,
   GROKBOT_SHAPES,
   GUMMY_ASSETS,
   GUMMY_MATERIALS,
-  grokbotArt,
   grokbotEngine,
   grokbotGazeForName,
   grokbotShapeForName,
@@ -60,23 +60,18 @@ export {
   gummyMaterialForColour,
   gummyMaterialForName,
   loadPreferredEngine,
-  mixCatPose,
   nextGrokbotLook,
   nextGummyMaterial,
   nextPixelGuildLook,
   PIXEL_GUILD_COMPANIONS,
   PIXEL_GUILD_VARIANTS,
-  pixelGuildArt,
   pixelGuildCompanionForName,
   pixelGuildEngine,
   pixelGuildVariantForName,
   randomPicture,
-  renderCatSvg,
   resetVermilionAtlasCacheForTests,
-  reshapeCatPath,
   resolvePicture,
   savePreferredEngine,
-  staticCatPose,
   VERMILION_ASSETS,
   VERMILION_ATLAS_SCALE,
   VERMILION_CLIPS,
@@ -91,7 +86,9 @@ export {
   vermilionPlaybackMode,
 } from "./engines";
 export type { NewBotPictureDialogProps, NewBotPictureDraft } from "./NewBotPictureDialog";
-export { NewBotPictureDialog } from "./NewBotPictureDialog";
+export const NewBotPictureDialog = lazy(() =>
+  import("./NewBotPictureDialog").then((mod) => ({ default: mod.NewBotPictureDialog })),
+);
 export type { BotColour } from "./palette";
 export {
   BOT_COLOURS,

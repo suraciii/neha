@@ -1,4 +1,13 @@
-import { createSignal, createUniqueId, For, Match, onSettled, Show, Switch } from "solid-js";
+import {
+  createSignal,
+  createUniqueId,
+  For,
+  Loading,
+  Match,
+  onSettled,
+  Show,
+  Switch,
+} from "solid-js";
 import {
   BotAvatar,
   botColour,
@@ -528,13 +537,15 @@ export default function NewBotForm(props: {
   return (
     <Switch>
       <Match when={route() === "picture"}>
-        <NewBotPictureDialog
-          name={trimmedName()}
-          picture={previewPicture()}
-          draft={pictureDraft()}
-          onCancel={leaveSubpage}
-          onDone={finishPicture}
-        />
+        <Loading fallback={null}>
+          <NewBotPictureDialog
+            name={trimmedName()}
+            picture={previewPicture()}
+            draft={pictureDraft()}
+            onCancel={leaveSubpage}
+            onDone={finishPicture}
+          />
+        </Loading>
       </Match>
       <Match when={route() === "template"}>
         <NewBotTemplateForm

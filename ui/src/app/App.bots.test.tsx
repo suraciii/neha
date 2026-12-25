@@ -732,11 +732,14 @@ describe("App bots", () => {
     await openNewBot(view, "Kite");
     await openPicture(view);
     pickPictureOption('[data-avatar-series="cat_ears"]');
+    await waitFor(() => expect(document.querySelector('[data-cat-option="wink"]')).toBeTruthy());
     pickPictureOption('[data-cat-option="wink"]');
     pickPictureOption('[data-trait="colour"]');
     pickPictureOption('[data-colour-swatch="green"]');
     const preview = await acceptPicture(view);
-    expect(preview.querySelector("svg")?.getAttribute("data-cat-id")).toBe("wink");
+    await waitFor(() =>
+      expect(preview.querySelector("svg")?.getAttribute("data-cat-id")).toBe("wink"),
+    );
     type(view, "bot_name", "Nova");
     await openPicture(view);
     pickPictureOption('[data-avatar-series="vermilion"]');

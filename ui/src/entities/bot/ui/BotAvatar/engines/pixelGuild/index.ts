@@ -1,18 +1,18 @@
+import { lazy } from "solid-js";
 import type { AvatarEngine } from "../../engine";
-import PixelGuildAvatar, { type PixelGuildPicture } from "./PixelGuildAvatar";
-import PixelGuildControls, { pixelGuildLabel } from "./PixelGuildControls";
 import {
   isValidPixelGuildCompanion,
   isValidPixelGuildVariant,
   nextPixelGuildLook,
   PIXEL_GUILD_COMPANIONS,
   PIXEL_GUILD_VARIANTS,
-  pixelGuildArt,
   pixelGuildCompanionForName,
+  pixelGuildLabel,
   pixelGuildVariantForName,
   randomPixelGuildCompanion,
   randomPixelGuildVariant,
-} from "./pixelGuildArt";
+} from "./meta";
+import type { PixelGuildPicture } from "./PixelGuildAvatar";
 
 export type { PixelGuildPicture } from "./PixelGuildAvatar";
 export type { PixelGuildArt, PixelGuildArtOptions } from "./pixelGuildArt";
@@ -20,10 +20,12 @@ export {
   nextPixelGuildLook,
   PIXEL_GUILD_COMPANIONS,
   PIXEL_GUILD_VARIANTS,
-  pixelGuildArt,
   pixelGuildCompanionForName,
   pixelGuildVariantForName,
 };
+
+const LazyPixelGuildAvatar = lazy(() => import("./PixelGuildAvatar"));
+const LazyPixelGuildControls = lazy(() => import("./PixelGuildControls"));
 
 export const pixelGuildEngine: AvatarEngine<PixelGuildPicture> = {
   id: "pixel_guild",
@@ -65,6 +67,6 @@ export const pixelGuildEngine: AvatarEngine<PixelGuildPicture> = {
   describe(picture) {
     return pixelGuildLabel(picture.companion, picture.variant);
   },
-  Render: PixelGuildAvatar,
-  Controls: PixelGuildControls,
+  Render: LazyPixelGuildAvatar,
+  Controls: LazyPixelGuildControls,
 };

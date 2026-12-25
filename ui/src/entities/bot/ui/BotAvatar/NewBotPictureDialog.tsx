@@ -39,14 +39,10 @@ import {
   type VermilionChatCue,
   type VermilionCue,
 } from "./engines";
-import {
-  CAT_COATS_LABEL_KEYS,
-  CAT_EARS_LABEL_KEYS,
-  nextCatOption,
-} from "./engines/cats/CatControls";
-import { GROKBOT_SHAPE_LABEL_KEYS } from "./engines/grokbot/GrokbotControls";
-import { gummyMaterialLabel } from "./engines/gummy/GummyControls";
-import { pixelGuildLabel } from "./engines/pixelGuild/PixelGuildControls";
+import { CAT_COATS_LABEL_KEYS, CAT_EARS_LABEL_KEYS, nextCatOption } from "./engines/cats/meta";
+import { GROKBOT_SHAPE_LABEL_KEYS } from "./engines/grokbot/meta";
+import { gummyMaterialLabel } from "./engines/gummy/gummyArt";
+import { pixelGuildLabel } from "./engines/pixelGuild/meta";
 import { botColour, botColourLabel, pictureColour } from "./palette";
 import type { BotState } from "./types";
 

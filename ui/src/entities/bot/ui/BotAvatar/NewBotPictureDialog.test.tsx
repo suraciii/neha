@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BotPicture } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { closeShortcutLayer } from "@/shared/lib/interaction";
-import { NewBotPictureDialog, type NewBotPictureDraft } from "./index";
+import { NewBotPictureDialog, type NewBotPictureDraft } from "./NewBotPictureDialog";
 import { botColour, pictureColour } from "./palette";
 
 afterEach(() => {
@@ -170,6 +170,7 @@ describe("NewBotPictureDialog", () => {
     await waitFor(() => expect(document.querySelector(".new-bot-picture")).toBeTruthy());
 
     press('[data-avatar-series="cat_ears"]');
+    await waitFor(() => expect(document.querySelector('[data-cat-option="wink"]')).toBeTruthy());
     press('[data-cat-option="wink"]');
     press('[data-trait="colour"]');
     press('[data-colour-swatch="blue"]');
@@ -182,7 +183,7 @@ describe("NewBotPictureDialog", () => {
 
     // Back to the cat: its colour panel and hand-picked colour are still there.
     press('[data-avatar-series="cat_ears"]');
-    expect(hero().getAttribute("data-avatar-engine")).toBe("cat_ears");
+    await waitFor(() => expect(hero().getAttribute("data-avatar-engine")).toBe("cat_ears"));
     expect(pressed('[data-trait="colour"]')).toBe(true);
     expect(pressed('[data-colour-swatch="blue"]')).toBe(true);
     press('[data-trait="looks"]');
@@ -202,6 +203,7 @@ describe("NewBotPictureDialog", () => {
     expect(gummyMaterial()).toBe("amber");
     expect(option("[data-picture-undo]").hasAttribute("disabled")).toBe(false);
     press('[data-avatar-series="cat_ears"]');
+    await waitFor(() => expect(document.querySelector('button[data-trait="colour"]')).toBeTruthy());
     press('button[data-trait="colour"]');
     press("[data-picture-undo]");
     expect(pressed('[data-avatar-series="gummy"]')).toBe(true);
@@ -238,6 +240,7 @@ describe("NewBotPictureDialog", () => {
     await waitFor(() => expect(document.querySelector(".new-bot-picture")).toBeTruthy());
 
     press('[data-avatar-series="cat_ears"]');
+    await waitFor(() => expect(document.querySelector('[data-trait="colour"]')).toBeTruthy());
     press('[data-trait="colour"]');
     press('[data-colour-swatch="blue"]');
     // Switch to Grok Bot without picking its colour, then finish on Grok Bot.
@@ -269,6 +272,7 @@ describe("NewBotPictureDialog", () => {
 
     // The cat keeps its hand-picked blue despite the new name.
     press('[data-avatar-series="cat_ears"]');
+    await waitFor(() => expect(document.querySelector('[data-trait="colour"]')).toBeTruthy());
     press('[data-trait="colour"]');
     expect(pressed('[data-colour-swatch="blue"]')).toBe(true);
     expect(pressed(`[data-colour-swatch="${botColour(renamed)}"]`)).toBe(false);
@@ -303,7 +307,7 @@ describe("NewBotPictureDialog", () => {
     await waitFor(() => expect(document.querySelector(".new-bot-picture")).toBeTruthy());
 
     press('[data-avatar-series="cat_ears"]');
-    expect(hero().getAttribute("data-avatar-engine")).toBe("cat_ears");
+    await waitFor(() => expect(hero().getAttribute("data-avatar-engine")).toBe("cat_ears"));
     expect(pressed('[data-trait="colour"]')).toBe(true);
     expect(pressed('[data-colour-swatch="blue"]')).toBe(true);
     press('[data-trait="looks"]');
@@ -349,7 +353,9 @@ describe("NewBotPictureDialog", () => {
       expect(gaze.getAttribute("aria-label")).toBeTruthy();
     }
     press('[data-grokbot-gaze-option="left"]');
-    expect(hero().querySelector("svg")?.getAttribute("data-grokbot-gaze")).toBe("left");
+    await waitFor(() =>
+      expect(hero().querySelector("svg")?.getAttribute("data-grokbot-gaze")).toBe("left"),
+    );
 
     click(buttonNamed(t("bot.picture.done")));
     expect(onDone.mock.calls[0]?.[0]).toEqual({
@@ -383,7 +389,9 @@ describe("NewBotPictureDialog", () => {
     const picture: BotPicture = { engine: "cat_coats", cat: "calico" };
     const { onCancel, onDone } = open(picture);
     await waitFor(() => expect(document.querySelector(".new-bot-picture")).toBeTruthy());
-    expect(hero().querySelector("svg")?.getAttribute("data-cat-id")).toBe("calico");
+    await waitFor(() =>
+      expect(hero().querySelector("svg")?.getAttribute("data-cat-id")).toBe("calico"),
+    );
 
     const motion = option("[data-picture-motion]");
     click(motion);

@@ -1,25 +1,11 @@
 import { For, Show } from "solid-js";
 
-import type { GummyMaterial } from "@/shared/api";
-import { type MessageKey, t } from "@/shared/i18n";
+import { t } from "@/shared/i18n";
 import Button from "@/shared/ui/Button";
 import Icon from "@/shared/ui/Icon";
 import type { AvatarControlsProps } from "../../engine";
 import type { GummyPicture } from "./GummyAvatar";
-import { GUMMY_ASSETS, GUMMY_MATERIALS, nextGummyMaterial } from "./gummyArt";
-
-export const GUMMY_MATERIAL_LABEL_KEYS: Record<GummyMaterial, MessageKey> = {
-  raspberry: "bot.picture.gummy.raspberry",
-  sea_salt: "bot.picture.gummy.seaSalt",
-  galaxy: "bot.picture.gummy.galaxy",
-  lime: "bot.picture.gummy.lime",
-  amber: "bot.picture.gummy.amber",
-  peach: "bot.picture.gummy.peach",
-};
-
-export function gummyMaterialLabel(material: GummyMaterial): string {
-  return t(GUMMY_MATERIAL_LABEL_KEYS[material]);
-}
+import { GUMMY_ASSETS, GUMMY_MATERIALS, gummyMaterialLabel, nextGummyMaterial } from "./gummyArt";
 
 export default function GummyControls(props: AvatarControlsProps<GummyPicture>) {
   return (

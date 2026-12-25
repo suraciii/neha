@@ -1,4 +1,5 @@
 import type { GummyMaterial } from "@/shared/api";
+import { type MessageKey, t } from "@/shared/i18n";
 import { type BotColour, hashName } from "../../palette";
 import amber96 from "./assets/amber-96.png";
 import amber192 from "./assets/amber-192.png";
@@ -66,6 +67,19 @@ export function gummyMaterialForColour(colour: BotColour): GummyMaterial {
 
 export function randomGummyMaterial(): GummyMaterial {
   return GUMMY_MATERIALS[Math.floor(Math.random() * GUMMY_MATERIALS.length)] ?? "raspberry";
+}
+
+export const GUMMY_MATERIAL_LABEL_KEYS: Record<GummyMaterial, MessageKey> = {
+  raspberry: "bot.picture.gummy.raspberry",
+  sea_salt: "bot.picture.gummy.seaSalt",
+  galaxy: "bot.picture.gummy.galaxy",
+  lime: "bot.picture.gummy.lime",
+  amber: "bot.picture.gummy.amber",
+  peach: "bot.picture.gummy.peach",
+};
+
+export function gummyMaterialLabel(material: GummyMaterial): string {
+  return t(GUMMY_MATERIAL_LABEL_KEYS[material]);
 }
 
 export function nextGummyMaterial(current: GummyMaterial): GummyMaterial {

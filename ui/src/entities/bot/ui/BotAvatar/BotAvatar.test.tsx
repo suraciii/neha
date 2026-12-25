@@ -1,8 +1,12 @@
-import { cleanup, render } from "@solidjs/testing-library";
+import { cleanup, render, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { BotPicture } from "@/shared/api";
+import { staticCatPose } from "./engines/cats/beats";
+import { renderCatSvg } from "./engines/cats/paint";
+import { grokbotArt } from "./engines/grokbot/grokbotArt";
+import { pixelGuildArt } from "./engines/pixelGuild/pixelGuildArt";
 import BotAvatar, {
   type AnyAvatarEngine,
   AVATAR_ENGINES,
@@ -18,7 +22,6 @@ import BotAvatar, {
   GROKBOT_SHAPES,
   GUMMY_ASSETS,
   GUMMY_MATERIALS,
-  grokbotArt,
   grokbotGazeForName,
   grokbotShapeForName,
   gummyMaterialForName,
@@ -27,12 +30,9 @@ import BotAvatar, {
   nextPixelGuildLook,
   PIXEL_GUILD_COMPANIONS,
   PIXEL_GUILD_VARIANTS,
-  pixelGuildArt,
   pixelGuildCompanionForName,
   pixelGuildVariantForName,
-  renderCatSvg,
   resolvePicture,
-  staticCatPose,
 } from "./index";
 
 afterEach(() => {
@@ -112,7 +112,7 @@ describe("BotAvatar", () => {
     }
   });
 
-  it("uses a chosen picture over the name's derivation", () => {
+  it("uses a chosen picture over the name's derivation", async () => {
     const view = render(() => (
       <BotAvatar
         name="Ada"
@@ -122,7 +122,9 @@ describe("BotAvatar", () => {
     const root = view.container.querySelector(".bav");
     expect(root?.getAttribute("data-avatar-engine")).toBe("grokbot");
     expect(root?.classList.contains("bav-c--green")).toBe(true);
-    expect(view.container.querySelector("svg")?.getAttribute("data-grokbot-shape")).toBe("cloud");
+    await waitFor(() =>
+      expect(view.container.querySelector("svg")?.getAttribute("data-grokbot-shape")).toBe("cloud"),
+    );
   });
 
   it("falls back safely to the default engine when given an unknown engine or invalid data", () => {
@@ -224,7 +226,7 @@ describe("BotAvatar", () => {
     expect(view.art.getAttribute("aria-hidden")).toBe("true");
   });
 
-  it("draws all 16 Grok Bot (shape, gaze) SVGs cleanly and shuffles without repeating", () => {
+  it("draws all 16 Grok Bot (shape, gaze) SVGs cleanly and shuffles without repeating", async () => {
     const shapes = new Set<string>();
     const gazes = new Set<string>();
     for (const name of CORPUS.slice(0, 200)) {
@@ -263,11 +265,13 @@ describe("BotAvatar", () => {
     });
     expect(rendered.engine).toBe("grokbot");
     expect(rendered.colour).toBe("blue");
-    expect(rendered.art.querySelector("svg")?.getAttribute("data-grokbot-shape")).toBe("cloud");
-    expect(rendered.art.querySelector("svg")?.getAttribute("data-grokbot-gaze")).toBe("left");
+    await waitFor(() =>
+      expect(rendered.root.querySelector("svg")?.getAttribute("data-grokbot-shape")).toBe("cloud"),
+    );
+    expect(rendered.root.querySelector("svg")?.getAttribute("data-grokbot-gaze")).toBe("left");
   });
 
-  it("animates Grok Bot changes only in live preview and settles on completion, hide, or unmount", () => {
+  it("animates Grok Bot changes only in live preview and settles on completion, hide, or unmount", async () => {
     const callbacks = new Map<number, FrameRequestCallback>();
     let nextFrameId = 1;
     let clock = 1000;
@@ -299,6 +303,7 @@ describe("BotAvatar", () => {
       const liveView = render(() => (
         <BotAvatar name="Ada" picture={picture()} size="xl" pose="front" />
       ));
+      await waitFor(() => expect(liveView.container.querySelector("svg")).toBeTruthy());
 
       expect(callbacks.size).toBe(0);
       flush(() => setPicture({ engine: "grokbot", shape: "blob", gaze: "up", colour: "orange" }));
@@ -349,7 +354,7 @@ describe("BotAvatar", () => {
     }
   });
 
-  it("renders all 16 Neha Cats across states with unique mask and clipPath ids", () => {
+  it("renders all 16 Neha Cats across states with unique mask and clipPath ids", async () => {
     const earsSet = new Set<string>();
     const coatsSet = new Set<string>();
     for (const name of CORPUS.slice(0, 200)) {
@@ -405,6 +410,7 @@ describe("BotAvatar", () => {
         />
       </>
     ));
+    await waitFor(() => expect(view.container.querySelectorAll("clipPath")).toHaveLength(2));
     const clipIds = Array.from(view.container.querySelectorAll("clipPath")).map((n) =>
       n.getAttribute("id"),
     );
@@ -417,7 +423,7 @@ describe("BotAvatar", () => {
     expect(maskIds[0]).not.toBe(maskIds[1]);
   });
 
-  it("blends Neha Cats live motion across state transitions and settles hold states cleanly", () => {
+  it("blends Neha Cats live motion across state transitions and settles hold states cleanly", async () => {
     const callbacks = new Map<number, FrameRequestCallback>();
     let nextFrameId = 1;
     let clock = 1000;
@@ -449,6 +455,9 @@ describe("BotAvatar", () => {
         pose="front"
       />
     ));
+
+    await waitFor(() => expect(stillView.container.querySelector("svg")).toBeTruthy());
+    await waitFor(() => expect(liveView.container.querySelector("svg")).toBeTruthy());
 
     // Still surface shows working feet without registering a rAF loop.
     expect(stillView.container.querySelectorAll("[data-cat-feet]")).toHaveLength(2);
@@ -483,7 +492,7 @@ describe("BotAvatar", () => {
     expect(callbacks.size).toBe(0);
   });
 
-  it("pauses and resumes Neha Cats across tab visibility changes, honors reduced motion, and clears idle timers", () => {
+  it("pauses and resumes Neha Cats across tab visibility changes, honors reduced motion, and clears idle timers", async () => {
     const callbacks = new Map<number, FrameRequestCallback>();
     let nextFrameId = 1;
     const clock = 1000;
@@ -515,6 +524,7 @@ describe("BotAvatar", () => {
           pose="front"
         />
       ));
+      await waitFor(() => expect(view.container.querySelector("svg")).toBeTruthy());
       expect(view.container.querySelector("svg")?.getAttribute("data-cat-animating")).toBeNull();
       expect(callbacks.size).toBe(0);
 
@@ -599,7 +609,7 @@ describe("BotAvatar", () => {
     }
   });
 
-  it("draws all 32 Pixel Guild sprites cleanly, shuffles without repeating, and settles live transitions", () => {
+  it("draws all 32 Pixel Guild sprites cleanly, shuffles without repeating, and settles live transitions", async () => {
     const companions = new Set<string>();
     const variants = new Set<string>();
     for (const name of CORPUS.slice(0, 300)) {
@@ -647,6 +657,7 @@ describe("BotAvatar", () => {
     const liveView = render(() => (
       <BotAvatar name="Ember" picture={picture()} size="xl" pose="front" />
     ));
+    await waitFor(() => expect(liveView.container.querySelector("svg")).toBeTruthy());
     expect(callbacks.size).toBe(0);
 
     flush(() => setPicture({ engine: "pixel_guild", companion: "dragon", variant: "b" }));
