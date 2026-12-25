@@ -1,6 +1,11 @@
 import { createEffect, createSignal, createUniqueId, onCleanup, untrack } from "solid-js";
-import type { Bot, Message, MessageRoute } from "@/shared/api";
-import { localComputerId, resolveDroppedFolderPath, spacePageBridge } from "@/shared/desktop";
+import { type Bot, MAX_FILE_BYTES, type Message, type MessageRoute } from "@/shared/api";
+import {
+  localComputerId,
+  resolveDroppedFilePath,
+  resolveDroppedFolderPath,
+  spacePageBridge,
+} from "@/shared/desktop";
 import { t } from "@/shared/i18n";
 import { openShortcutLayer } from "@/shared/lib/interaction";
 import { type ChatQuote, withChatQuote } from "../../model/chatQuote";
@@ -172,6 +177,10 @@ export interface ComposerContextKeep {
 // paths. A browser page never learns a folder's path, so only the shell can.
 function desktopCanResolveDroppedFolder(): boolean {
   return typeof spacePageBridge()?.resolveDroppedFolderPath === "function";
+}
+
+function desktopCanResolveDroppedFile(): boolean {
+  return typeof spacePageBridge()?.resolveDroppedFilePath === "function";
 }
 
 // The folder in a drop, if there is one. A directory arrives with a
@@ -704,23 +713,62 @@ export function createComposer(
     const path = await resolveDroppedFolderPath(folder);
     if (visit() !== activeVisit) return;
     if (path === null) setDropNotice(t("chatActions.composer.dropFolderHint"));
-    else insertFolderPath(path);
+    else insertLocalPaths([path]);
   }
 
-  // The folder path replaces the selection as one quoted reference —
-  // backticks keep a path with spaces a single thing — and the caret ends up
-  // after it. Surrounding text keeps one separating space: one already beside
-  // the insertion is reused, never doubled. A path that already carries a
-  // backtick stays bare: quoting it would misread where the reference ends.
-  function insertFolderPath(path: string) {
-    const quoted = path.includes("`") ? path : `\`${path}\``;
+  // References regular local files by path in the desktop app when the User
+  // holds Shift (explicit path reference) or drops a file larger than the
+  // Space upload cap onto a Bot running on this computer.
+  async function admitDroppedLocalFiles(files: File[], reason: "oversized" | "explicit") {
+    const activeVisit = visit();
+    if (!desktopCanResolveDroppedFile()) {
+      if (reason === "explicit") setDropNotice(t("chatActions.composer.dropFileHint"));
+      else addFiles(files);
+      return;
+    }
+    const worksHere = await anAddressedBotWorksHere();
+    if (visit() !== activeVisit) return;
+    if (!worksHere) {
+      if (reason === "explicit") setDropNotice(t("chat.composer.dropFileUnavailable"));
+      else addFiles(files);
+      return;
+    }
+    const resolvedPaths: string[] = [];
+    const fallbackFiles: File[] = [];
+    for (const file of files) {
+      const path = await resolveDroppedFilePath(file);
+      if (visit() !== activeVisit) return;
+      if (path !== null) resolvedPaths.push(path);
+      else fallbackFiles.push(file);
+    }
+    if (resolvedPaths.length > 0) {
+      insertLocalPaths(resolvedPaths);
+      if (reason === "oversized") {
+        setDropNotice(t("chat.composer.dropFileOversizedReferenced"));
+      }
+    }
+    if (fallbackFiles.length > 0) {
+      if (reason === "explicit") {
+        setDropNotice(t("chatActions.composer.dropFileHint"));
+      } else {
+        addFiles(fallbackFiles);
+      }
+    }
+  }
+
+  // Quoted local path references replace the selection — backticks keep a path
+  // with spaces a single thing — and the caret ends up after them. Surrounding
+  // text keeps one separating space without doubling it. A path that already
+  // carries a backtick stays bare: quoting it would misread where it ends.
+  function insertLocalPaths(paths: readonly string[]) {
+    const formatted = paths.map((path) => (path.includes("`") ? path : `\`${path}\``)).join(" ");
     const start = composer?.selectionStart ?? props.draft.length;
     const end = Math.max(start, composer?.selectionEnd ?? start);
     const before = props.draft.slice(0, start);
     const after = props.draft.slice(end);
     const lead = before === "" || /\s$/.test(before) ? "" : " ";
     const trail = after === "" || !/^\s/.test(after) ? " " : "";
-    const inserted = `${lead}${quoted}${trail}`;
+    const inserted = `${lead}${formatted}${trail}`;
     props.onEdit(`${before}${inserted}${after}`);
     queueMicrotask(() => {
       composer?.focus();
@@ -976,7 +1024,24 @@ export function createComposer(
     const dropped = Array.from(event.dataTransfer?.files ?? []);
     if (dropped.length === 0) return;
     event.preventDefault();
-    addFiles(dropped);
+    if (event.shiftKey) {
+      void admitDroppedLocalFiles(dropped, "explicit");
+      return;
+    }
+    const normal: File[] = [];
+    const oversized: File[] = [];
+    for (const file of dropped) {
+      if (file.size > MAX_FILE_BYTES) oversized.push(file);
+      else normal.push(file);
+    }
+    if (normal.length > 0) addFiles(normal);
+    if (oversized.length > 0) {
+      if (desktopCanResolveDroppedFile()) {
+        void admitDroppedLocalFiles(oversized, "oversized");
+      } else {
+        addFiles(oversized);
+      }
+    }
   }
 
   // The field's hint is visually hidden, so the field names it: a stable id per

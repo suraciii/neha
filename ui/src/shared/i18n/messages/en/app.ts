@@ -1205,6 +1205,11 @@ const app = {
   "chat.composer.checkStatus": "Check status",
   "chat.composer.control": "{name} is paused while you use its screen.",
   "chat.composer.dropFolderUnavailable": "This Bot cannot access folders on this computer.",
+  "chat.composer.dropFileUnavailable": "This Bot cannot access files on this computer.",
+  "chat.composer.dropFileOversizedReferenced":
+    "Large file referenced by local path on this computer.",
+  "chat.export.action": "Export conversation",
+  "chat.export.failed": "The conversation could not be exported.",
   "chat.composer.question": "Your Message answers {name}'s Question",
   "chat.composer.queue": "Queue",
   "chat.composer.queued": "Sending a Message queues another request for {name}.",

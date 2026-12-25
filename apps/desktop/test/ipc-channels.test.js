@@ -29,9 +29,11 @@ test("every IPC channel is named once and the preload names exactly those", () =
     "pickLocalFolder",
     "openLocalWorkspace",
     "verifyDroppedFolder",
+    "verifyDroppedFile",
     "openSpaceFile",
     "saveSpaceFileAs",
     "saveSpaceExportAs",
+    "saveChatExportAs",
     "errorRetry",
     "errorOpenLauncher",
   ]) {

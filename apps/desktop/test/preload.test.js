@@ -114,8 +114,10 @@ test("preload exposes exact allowlisted bridge keys per page kind", () => {
     "pairLocalComputer",
     "pickLocalFolder",
     "reportCompanionSnapshot",
+    "resolveDroppedFilePath",
     "resolveDroppedFolderPath",
     "retryLocalComputer",
+    "saveChatExportAs",
     "saveSpaceExportAs",
     "saveSpaceFileAs",
     "setCompanionSettings",
@@ -233,9 +235,11 @@ test("a trusted page keeps the list bridge", () => {
     "pickLocalFolder",
     "openLocalWorkspace",
     "resolveDroppedFolderPath",
+    "resolveDroppedFilePath",
     "openSpaceFile",
     "saveSpaceFileAs",
     "saveSpaceExportAs",
+    "saveChatExportAs",
   ]) {
     assert.equal(exposed.nehaDesktop[name], undefined, name);
   }

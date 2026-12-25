@@ -170,6 +170,7 @@ test("the Space bridge maps each method to its own channel", async () => {
   await page.exposed.nehaDesktop.pickLocalFolder();
   await page.exposed.nehaDesktop.openLocalWorkspace("Neha");
   await page.exposed.nehaDesktop.resolveDroppedFolderPath({});
+  await page.exposed.nehaDesktop.resolveDroppedFilePath({});
   await page.exposed.nehaDesktop.openSpaceFile(
     "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b",
     "Report.pdf",
@@ -179,6 +180,10 @@ test("the Space bridge maps each method to its own channel", async () => {
     "Report.pdf",
   );
   await page.exposed.nehaDesktop.saveSpaceExportAs("neha-space-export.tar.gz");
+  await page.exposed.nehaDesktop.saveChatExportAs(
+    "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b",
+    "Neha.md",
+  );
   await page.exposed.nehaDesktop.hostedRoot();
   await page.exposed.nehaDesktop.openYourSpaces();
   await page.exposed.nehaDesktop.getPreferences();
@@ -200,9 +205,11 @@ test("the Space bridge maps each method to its own channel", async () => {
       CHANNELS.pickLocalFolder,
       CHANNELS.openLocalWorkspace,
       CHANNELS.verifyDroppedFolder,
+      CHANNELS.verifyDroppedFile,
       CHANNELS.openSpaceFile,
       CHANNELS.saveSpaceFileAs,
       CHANNELS.saveSpaceExportAs,
+      CHANNELS.saveChatExportAs,
       CHANNELS.hostedRoot,
       CHANNELS.openYourSpaces,
       CHANNELS.getPreferences,

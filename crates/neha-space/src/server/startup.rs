@@ -1820,6 +1820,7 @@ impl SpaceServer {
                 "/api/chats/{chat}/files",
                 post(file_upload).layer(DefaultBodyLimit::max(MAX_FILE_BYTES as usize)),
             )
+            .route("/api/chats/{chat}/export", get(super::export::export_chat))
             .route("/api/files/{id}", get(file_download))
             .route("/api/files/{id}/preview", get(file_preview))
             .route(

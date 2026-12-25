@@ -862,6 +862,10 @@ describe("ChatView", () => {
     flush(() => fireEvent.keyDown(document.activeElement ?? document, { key: "ArrowDown" }));
     expect(document.activeElement).toBe(element(screen.baseElement, '[data-group-action="mute"]'));
     flush(() => fireEvent.keyDown(document.activeElement ?? document, { key: "ArrowDown" }));
+    expect(document.activeElement).toBe(
+      element(screen.baseElement, '[data-group-action="export"]'),
+    );
+    flush(() => fireEvent.keyDown(document.activeElement ?? document, { key: "ArrowDown" }));
     expect(document.activeElement).toBe(element(screen.baseElement, '[data-group-action="leave"]'));
     let action = element<HTMLButtonElement>(screen.baseElement, '[data-group-action="leave"]');
     action.focus();
