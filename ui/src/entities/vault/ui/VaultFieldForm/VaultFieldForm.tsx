@@ -1,7 +1,21 @@
-import { createMemo, For, Show } from "solid-js";
+import type { JSX } from "@solidjs/web";
+import { createEffect, createMemo, createSignal, For, Show, untrack } from "solid-js";
 import type { VaultFieldSpec, VaultSchema } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { isMultilineField, isOneTimeCodeField, isSecretField } from "@/shared/lib/vault";
+import {
+  CARD_BILLING_KEYS,
+  detectCardBrand,
+  formatCardExpiry,
+  formatCardExpiryInput,
+  formatCardNumberInput,
+  isCardNumberField,
+  isCardSchema,
+  isMultilineField,
+  isOneTimeCodeField,
+  isSecretField,
+  normalizeCardDigits,
+  parseCardExpiryInput,
+} from "@/shared/lib/vault";
 import Button from "@/shared/ui/Button";
 import Checkbox from "@/shared/ui/Checkbox";
 import { Input, Select, Textarea } from "@/shared/ui/Field";
@@ -25,6 +39,9 @@ export interface VaultFieldFormProps {
   canReveal?: boolean;
   // Namespaces the control ids when several forms share a page.
   idPrefix?: string;
+  // Optional companion field placed beside Cardholder name on payment cards
+  // (e.g., Nickname on CreateCredentialPage).
+  cardNicknameSlot?: JSX.Element;
   onChange?: (values: Record<string, unknown>, secrets: Record<string, string>) => void;
 }
 
@@ -81,6 +98,7 @@ function VaultField(props: VaultFieldProps) {
   const secret = () => isSecretField(props.spec);
   const multiline = () => isMultilineField(props.spec);
   const oneTimeCode = () => isOneTimeCodeField(props.spec);
+  const cardNumber = () => isCardNumberField(props.spec);
   const hintId = () => `${props.id}-hint`;
   const errorId = () => `${props.id}-error`;
   const describedBy = () => {
@@ -149,27 +167,54 @@ function VaultField(props: VaultFieldProps) {
                 when={multiline()}
                 fallback={
                   <Show
-                    when={secret() && !oneTimeCode() && props.canReveal}
+                    when={secret() && !oneTimeCode() && !cardNumber() && props.canReveal}
                     fallback={
                       <Input
                         id={props.id}
                         name={props.id}
                         type={
-                          oneTimeCode() ? "text" : secret() ? "password" : inputType(props.spec)
+                          oneTimeCode() || cardNumber()
+                            ? "text"
+                            : secret()
+                              ? "password"
+                              : inputType(props.spec)
                         }
-                        value={secret() ? props.secretValue : typedValue()}
+                        inputmode={cardNumber() ? "numeric" : undefined}
+                        value={
+                          cardNumber()
+                            ? formatCardNumberInput(props.secretValue)
+                            : secret()
+                              ? props.secretValue
+                              : typedValue()
+                        }
                         disabled={props.disabled}
                         ariaLabel={ariaLabel()}
                         step={props.spec.type === "number" ? "any" : undefined}
                         ariaRequired={props.required}
                         autocomplete={
-                          oneTimeCode() ? "one-time-code" : secret() ? "off" : undefined
+                          cardNumber()
+                            ? "cc-number"
+                            : oneTimeCode()
+                              ? "one-time-code"
+                              : secret()
+                                ? "off"
+                                : undefined
                         }
-                        autocapitalize={oneTimeCode() || secret() ? "off" : undefined}
-                        spellcheck={oneTimeCode() || secret() ? false : undefined}
+                        autocapitalize={
+                          oneTimeCode() || cardNumber() || secret() ? "off" : undefined
+                        }
+                        spellcheck={oneTimeCode() || cardNumber() || secret() ? false : undefined}
                         ariaInvalid={props.error !== null}
                         ariaDescribedBy={describedBy()}
-                        onInput={(event) => (secret() ? onSecretInput(event) : onTextInput(event))}
+                        onInput={(event) =>
+                          cardNumber()
+                            ? props.onSecret(
+                                normalizeCardDigits(event.currentTarget.value).slice(0, 19),
+                              )
+                            : secret()
+                              ? onSecretInput(event)
+                              : onTextInput(event)
+                        }
                       />
                     }
                   >
@@ -331,6 +376,354 @@ function MultilineFileLoad(props: {
   );
 }
 
+function CardVaultForm(props: {
+  schema: VaultSchema;
+  values: Record<string, unknown>;
+  secrets: Record<string, string>;
+  errors?: Record<string, string>;
+  disabled: boolean;
+  canReveal: boolean;
+  prefix: string;
+  nicknameSlot?: JSX.Element;
+  onChange?: (values: Record<string, unknown>, secrets: Record<string, string>) => void;
+}) {
+  const fieldByKey = createMemo(
+    () => new Map(props.schema.fields.map((field) => [field.key, field])),
+  );
+  const hasField = (key: string) => fieldByKey().has(key);
+  const isRequired = (key: string) => props.schema.required.includes(key);
+  const errorFor = (key: string) => props.errors?.[key] ?? null;
+  const textOf = (key: string): string => {
+    const raw = props.values[key];
+    return typeof raw === "string" ? raw : "";
+  };
+
+  const initialExpiry = untrack(() => {
+    const formatted = formatCardExpiry(props.values.exp_month, props.values.exp_year);
+    return formatted ? formatted.replace("/", " / ") : "";
+  });
+  const [expiryDraft, setExpiryDraft] = createSignal(initialExpiry);
+  const initialBillingOpen = untrack(() =>
+    CARD_BILLING_KEYS.some((key) => {
+      const val = props.values[key];
+      return typeof val === "string" && val.trim() !== "";
+    }),
+  );
+  const [billingOpen, setBillingOpen] = createSignal(initialBillingOpen);
+
+  createEffect(
+    () => ({ month: props.values.exp_month, year: props.values.exp_year }),
+    ({ month, year }) => {
+      const current = parseCardExpiryInput(untrack(expiryDraft));
+      if (typeof month === "number" && typeof year === "number") {
+        if (!current || current.month !== month || current.year !== year) {
+          const formatted = formatCardExpiry(month, year);
+          setExpiryDraft(formatted ? formatted.replace("/", " / ") : "");
+        }
+      } else if (current !== null) {
+        setExpiryDraft("");
+      }
+    },
+  );
+
+  const cardNumberDisplay = () => formatCardNumberInput(props.secrets.card_number ?? "");
+  const detectedBrand = () => detectCardBrand(props.secrets.card_number ?? "");
+  const expiryError = () => errorFor("exp_month") ?? errorFor("exp_year");
+
+  function setValue(key: string, value: unknown) {
+    props.onChange?.({ ...props.values, [key]: value }, { ...props.secrets });
+  }
+
+  function setSecret(key: string, value: string) {
+    props.onChange?.({ ...props.values }, { ...props.secrets, [key]: value });
+  }
+
+  function onExpiryInput(raw: string) {
+    const formatted = formatCardExpiryInput(raw, expiryDraft());
+    setExpiryDraft(formatted);
+    const parsed = parseCardExpiryInput(formatted);
+    const nextValues = { ...props.values };
+    if (parsed) {
+      nextValues.exp_month = parsed.month;
+      nextValues.exp_year = parsed.year;
+    } else {
+      nextValues.exp_month = undefined;
+      nextValues.exp_year = undefined;
+    }
+    props.onChange?.(nextValues, { ...props.secrets });
+  }
+
+  const hasExpiry = () => hasField("exp_month") && hasField("exp_year");
+  const hasCvv = () => hasField("cvv");
+  const hasHolder = () => hasField("cardholder_name");
+  const hasBilling = () => CARD_BILLING_KEYS.some((key) => hasField(key));
+
+  return (
+    <div class="vault-field-form vault-card-form">
+      <Show when={hasField("card_number")}>
+        <div class="field vault-field">
+          <label class="field__label" for={`${props.prefix}-card_number`}>
+            <span class="vault-field__title">{t("vault.card.number")}</span>
+            <span class="vault-field__seal">
+              <Icon name="lock" size="sm" />
+              <span class="sr-only">{t("vault.field.secretTitle")}</span>
+            </span>
+            <Show when={isRequired("card_number")}>
+              <span class="vault-field__required" aria-hidden="true">
+                *
+              </span>
+            </Show>
+          </label>
+          <div class="vault-card-number">
+            <Input
+              id={`${props.prefix}-card_number`}
+              name={`${props.prefix}-card_number`}
+              class="vault-card-number__input"
+              type="text"
+              inputmode="numeric"
+              autocomplete="cc-number"
+              autocapitalize="off"
+              spellcheck={false}
+              value={cardNumberDisplay()}
+              disabled={props.disabled}
+              ariaLabel={t("vault.field.ariaValue", { title: t("vault.card.number") })}
+              ariaRequired={isRequired("card_number")}
+              ariaInvalid={errorFor("card_number") !== null}
+              ariaDescribedBy={
+                errorFor("card_number") ? `${props.prefix}-card_number-error` : undefined
+              }
+              onInput={(event) => {
+                const digits = normalizeCardDigits(event.currentTarget.value).slice(0, 19);
+                setSecret("card_number", digits);
+              }}
+            />
+            <Show when={detectedBrand()}>
+              {(brand) => <span class="vault-card-number__brand">{brand()}</span>}
+            </Show>
+          </div>
+          <Show when={errorFor("card_number")}>
+            {(message) => (
+              <p class="field__error" id={`${props.prefix}-card_number-error`} role="alert">
+                {message()}
+              </p>
+            )}
+          </Show>
+        </div>
+      </Show>
+
+      <Show when={hasExpiry() || hasCvv()}>
+        <div class={hasExpiry() && hasCvv() ? "vault-card-pair" : undefined}>
+          <Show when={hasExpiry()}>
+            <div class="field vault-field">
+              <label class="field__label" for={`${props.prefix}-expiry`}>
+                <span class="vault-field__title">{t("vault.card.expiry")}</span>
+                <Show when={isRequired("exp_month") || isRequired("exp_year")}>
+                  <span class="vault-field__required" aria-hidden="true">
+                    *
+                  </span>
+                </Show>
+              </label>
+              <Input
+                id={`${props.prefix}-expiry`}
+                name={`${props.prefix}-expiry`}
+                type="text"
+                inputmode="numeric"
+                autocomplete="cc-exp"
+                placeholder={t("vault.card.expiryPlaceholder")}
+                value={expiryDraft()}
+                disabled={props.disabled}
+                ariaLabel={t("vault.field.ariaValue", { title: t("vault.card.expiry") })}
+                ariaRequired={isRequired("exp_month") || isRequired("exp_year")}
+                ariaInvalid={expiryError() !== null}
+                ariaDescribedBy={expiryError() ? `${props.prefix}-expiry-error` : undefined}
+                onInput={(event) => onExpiryInput(event.currentTarget.value)}
+              />
+              <Show when={expiryError()}>
+                {(message) => (
+                  <p class="field__error" id={`${props.prefix}-expiry-error`} role="alert">
+                    {message()}
+                  </p>
+                )}
+              </Show>
+            </div>
+          </Show>
+
+          <Show when={hasCvv()}>
+            <div class="field vault-field">
+              <label class="field__label" for={`${props.prefix}-cvv`}>
+                <span class="vault-field__title">{t("vault.card.cvv")}</span>
+                <span class="vault-field__seal">
+                  <Icon name="lock" size="sm" />
+                  <span class="sr-only">{t("vault.field.secretTitle")}</span>
+                </span>
+              </label>
+              <Show
+                when={props.canReveal}
+                fallback={
+                  <Input
+                    id={`${props.prefix}-cvv`}
+                    name={`${props.prefix}-cvv`}
+                    type="password"
+                    inputmode="numeric"
+                    autocomplete="cc-csc"
+                    maxlength={4}
+                    value={props.secrets.cvv ?? ""}
+                    disabled={props.disabled}
+                    ariaLabel={t("vault.field.ariaValue", { title: t("vault.card.cvv") })}
+                    ariaInvalid={errorFor("cvv") !== null}
+                    ariaDescribedBy={errorFor("cvv") ? `${props.prefix}-cvv-error` : undefined}
+                    onInput={(event) =>
+                      setSecret("cvv", normalizeCardDigits(event.currentTarget.value).slice(0, 4))
+                    }
+                  />
+                }
+              >
+                <PasswordInput
+                  class="vault-secret"
+                  id={`${props.prefix}-cvv`}
+                  name={`${props.prefix}-cvv`}
+                  inputmode="numeric"
+                  autocomplete="cc-csc"
+                  maxlength={4}
+                  value={props.secrets.cvv ?? ""}
+                  disabled={props.disabled}
+                  ariaLabel={t("vault.field.ariaValue", { title: t("vault.card.cvv") })}
+                  ariaInvalid={errorFor("cvv") !== null}
+                  ariaDescribedBy={errorFor("cvv") ? `${props.prefix}-cvv-error` : undefined}
+                  showLabel={t("vault.field.showInput", { title: t("vault.card.cvv") })}
+                  hideLabel={t("common.hideSecret")}
+                  onInput={(event) =>
+                    setSecret("cvv", normalizeCardDigits(event.currentTarget.value).slice(0, 4))
+                  }
+                />
+              </Show>
+              <Show when={errorFor("cvv")}>
+                {(message) => (
+                  <p class="field__error" id={`${props.prefix}-cvv-error`} role="alert">
+                    {message()}
+                  </p>
+                )}
+              </Show>
+            </div>
+          </Show>
+        </div>
+      </Show>
+
+      <Show when={hasHolder() || props.nicknameSlot}>
+        <div class={hasHolder() && props.nicknameSlot ? "vault-card-pair--stackable" : undefined}>
+          <Show when={hasHolder()}>
+            <div class="field vault-field">
+              <label class="field__label" for={`${props.prefix}-cardholder_name`}>
+                <span class="vault-field__title">{t("vault.card.holder")}</span>
+                <span class="vault-field__optional">{t("vault.field.optional")}</span>
+              </label>
+              <Input
+                id={`${props.prefix}-cardholder_name`}
+                name={`${props.prefix}-cardholder_name`}
+                type="text"
+                autocomplete="cc-name"
+                value={textOf("cardholder_name")}
+                disabled={props.disabled}
+                ariaLabel={t("vault.field.ariaValue", { title: t("vault.card.holder") })}
+                onInput={(event) => setValue("cardholder_name", event.currentTarget.value)}
+              />
+            </div>
+          </Show>
+          {props.nicknameSlot}
+        </div>
+      </Show>
+
+      <Show when={hasBilling()}>
+        <div class="vault-card-billing">
+          <Button
+            type="button"
+            variant="ghost"
+            size="md"
+            icon={billingOpen() ? "minus" : "plus"}
+            class="vault-card-billing__toggle"
+            ariaExpanded={billingOpen()}
+            disabled={props.disabled}
+            onClick={() => setBillingOpen(!billingOpen())}
+          >
+            {billingOpen() ? t("vault.card.billingHide") : t("vault.card.billingAdd")}{" "}
+            <span class="vault-field__optional">{t("vault.field.optional")}</span>
+          </Button>
+          <Show when={billingOpen()}>
+            <div class="vault-card-billing__fields">
+              <Show when={hasField("billing_street")}>
+                <div class="field vault-field">
+                  <label class="field__label" for={`${props.prefix}-billing_street`}>
+                    <span class="vault-field__title">{t("vault.card.billingStreet")}</span>
+                  </label>
+                  <Input
+                    id={`${props.prefix}-billing_street`}
+                    name={`${props.prefix}-billing_street`}
+                    type="text"
+                    autocomplete="billing street-address"
+                    value={textOf("billing_street")}
+                    disabled={props.disabled}
+                    onInput={(event) => setValue("billing_street", event.currentTarget.value)}
+                  />
+                </div>
+              </Show>
+              <div class="vault-card-pair--stackable">
+                <Show when={hasField("billing_city")}>
+                  <div class="field vault-field">
+                    <label class="field__label" for={`${props.prefix}-billing_city`}>
+                      <span class="vault-field__title">{t("vault.card.billingCity")}</span>
+                    </label>
+                    <Input
+                      id={`${props.prefix}-billing_city`}
+                      name={`${props.prefix}-billing_city`}
+                      type="text"
+                      autocomplete="billing address-level2"
+                      value={textOf("billing_city")}
+                      disabled={props.disabled}
+                      onInput={(event) => setValue("billing_city", event.currentTarget.value)}
+                    />
+                  </div>
+                </Show>
+                <Show when={hasField("billing_postal")}>
+                  <div class="field vault-field">
+                    <label class="field__label" for={`${props.prefix}-billing_postal`}>
+                      <span class="vault-field__title">{t("vault.card.billingPostal")}</span>
+                    </label>
+                    <Input
+                      id={`${props.prefix}-billing_postal`}
+                      name={`${props.prefix}-billing_postal`}
+                      type="text"
+                      autocomplete="billing postal-code"
+                      value={textOf("billing_postal")}
+                      disabled={props.disabled}
+                      onInput={(event) => setValue("billing_postal", event.currentTarget.value)}
+                    />
+                  </div>
+                </Show>
+              </div>
+              <Show when={hasField("billing_country")}>
+                <div class="field vault-field">
+                  <label class="field__label" for={`${props.prefix}-billing_country`}>
+                    <span class="vault-field__title">{t("vault.card.billingCountry")}</span>
+                  </label>
+                  <Input
+                    id={`${props.prefix}-billing_country`}
+                    name={`${props.prefix}-billing_country`}
+                    type="text"
+                    autocomplete="billing country-name"
+                    value={textOf("billing_country")}
+                    disabled={props.disabled}
+                    onInput={(event) => setValue("billing_country", event.currentTarget.value)}
+                  />
+                </div>
+              </Show>
+            </div>
+          </Show>
+        </div>
+      </Show>
+    </div>
+  );
+}
+
 export default function VaultFieldForm(props: VaultFieldFormProps) {
   const fields = createMemo(() => props.schema.fields);
   const prefix = () => props.idPrefix ?? "vault-field";
@@ -345,26 +738,43 @@ export default function VaultFieldForm(props: VaultFieldFormProps) {
   }
 
   return (
-    <div class="vault-field-form">
-      <For each={fields()}>
-        {(spec) => {
-          const key = () => spec.key;
-          return (
-            <VaultField
-              spec={spec}
-              required={props.schema.required.includes(key())}
-              value={isSecretField(spec) ? props.secrets[key()] : props.values[key()]}
-              secretValue={props.secrets[key()] ?? ""}
-              error={errorFor(key())}
-              disabled={props.disabled === true}
-              canReveal={props.canReveal === true}
-              id={`${prefix()}-${key()}`}
-              onChange={(value) => changeValue(key(), value)}
-              onSecret={(value) => changeSecret(key(), value)}
-            />
-          );
-        }}
-      </For>
-    </div>
+    <Show
+      when={!isCardSchema(props.schema)}
+      fallback={
+        <CardVaultForm
+          schema={props.schema}
+          values={props.values}
+          secrets={props.secrets}
+          errors={props.errors}
+          disabled={props.disabled === true}
+          canReveal={props.canReveal === true}
+          prefix={prefix()}
+          nicknameSlot={props.cardNicknameSlot}
+          onChange={props.onChange}
+        />
+      }
+    >
+      <div class="vault-field-form">
+        <For each={fields()}>
+          {(spec) => {
+            const key = () => spec.key;
+            return (
+              <VaultField
+                spec={spec}
+                required={props.schema.required.includes(key())}
+                value={isSecretField(spec) ? props.secrets[key()] : props.values[key()]}
+                secretValue={props.secrets[key()] ?? ""}
+                error={errorFor(key())}
+                disabled={props.disabled === true}
+                canReveal={props.canReveal === true}
+                id={`${prefix()}-${key()}`}
+                onChange={(value) => changeValue(key(), value)}
+                onSecret={(value) => changeSecret(key(), value)}
+              />
+            );
+          }}
+        </For>
+      </div>
+    </Show>
   );
 }

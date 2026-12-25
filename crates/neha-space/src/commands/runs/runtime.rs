@@ -69,7 +69,7 @@ fn bot_secrets(secrets: Option<&Secrets>) -> Option<&dyn neha_bot::ports::BotSec
 }
 #[cfg(test)]
 use crate::vault::VaultValueRef;
-use crate::vault::{VaultSelection, secret_environment, secret_scrubber_selection};
+use crate::vault::{VaultSelection, secret_scrubber_selection};
 use neha_record::state::StateAccess as _;
 
 #[cfg(any(test, feature = "test-support"))]

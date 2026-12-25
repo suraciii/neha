@@ -7,7 +7,14 @@ import type { Bot, VaultEntry, VaultTemplate } from "@/shared/api";
 import type { MessageKey } from "@/shared/i18n";
 import { t } from "@/shared/i18n";
 import { openShortcutLayer } from "@/shared/lib/interaction";
-import { vaultBotsLabel, vaultShownValues, vaultTemplateLabel } from "@/shared/lib/vault";
+import {
+  cardSummary,
+  isCardExpired,
+  vaultBotsLabel,
+  vaultShownValues,
+  vaultTemplateLabel,
+} from "@/shared/lib/vault";
+import Badge from "@/shared/ui/Badge";
 import Button from "@/shared/ui/Button";
 import EmptyState from "@/shared/ui/EmptyState";
 import { Select } from "@/shared/ui/Field";
@@ -25,9 +32,9 @@ import { templateIcon } from "./VaultAddMenu";
 const CATEGORY_LABEL: Record<VaultCategory, MessageKey> = {
   all: "vault.category.all",
   login: "vault.category.login",
+  card: "vault.category.card",
   contact: "vault.category.contact",
-  secret: "vault.category.secret",
-  other: "vault.category.other",
+  secrets: "vault.category.secrets",
 };
 
 // What a row says under its name: the value the User knows the entry by, or
@@ -35,6 +42,7 @@ const CATEGORY_LABEL: Record<VaultCategory, MessageKey> = {
 function entrySummary(entry: VaultEntry): string {
   const template = effectiveTemplate(entry);
   if (template === "secret") return vaultTemplateLabel("secret") ?? "";
+  if (template === "card") return cardSummary(entry);
   const values = entry.values ?? {};
   const text = (key: string): string => {
     const value = values[key];
@@ -64,6 +72,7 @@ export default function VaultList(props: {
   bots: Bot[];
   botNames: ReadonlyMap<string, string>;
   tools?: JSX.Element;
+  inlineSearch?: boolean;
   addLabel: string;
   onCreate: (template: VaultTemplate) => void;
   onCloseSearch: () => void;
@@ -73,12 +82,16 @@ export default function VaultList(props: {
   const ready = () => w.status() === "ready";
   const emptyTemplate = () => {
     const group = w.category();
-    return group === "all" || group === "other" ? null : group;
+    return group === "all" || group === "secrets" ? null : group;
   };
   const unavailableScope = () => {
     const id = w.botScope();
     return id && id !== "none" && !props.botNames.has(id) ? id : null;
   };
+  const showInlineBotScope = () =>
+    props.inlineSearch === true &&
+    (props.bots.length > 1 || w.botScope() !== null) &&
+    (ready() || w.entries().length > 0);
 
   createEffect(w.searchOpen, (open) => {
     if (open) return openShortcutLayer({ id: "vault-search", close: props.onCloseSearch });
@@ -106,9 +119,32 @@ export default function VaultList(props: {
           </fieldset>
         </Show>
         {props.tools}
+        <Show when={showInlineBotScope()}>
+          <Select
+            class="vault-toolbar__scope"
+            ariaLabel={t("vault.filter.bot")}
+            value={w.botScope() ?? "all"}
+            onChange={(event) =>
+              w.setBotScope(event.currentTarget.value === "all" ? null : event.currentTarget.value)
+            }
+          >
+            <option value="all">{t("vault.filter.bot.all")}</option>
+            <option value="none">{t("vault.row.bots.none")}</option>
+            <Show when={unavailableScope()}>
+              {(id) => (
+                <option disabled value={id()}>
+                  {t("vault.field.bots.unavailable")}
+                </option>
+              )}
+            </Show>
+            <For each={props.bots}>
+              {(bot) => <option value={bot.id}>{props.botNames.get(bot.id)}</option>}
+            </For>
+          </Select>
+        </Show>
       </div>
 
-      <Show when={w.searchOpen()}>
+      <Show when={w.searchOpen() && !props.inlineSearch}>
         <div class="vault-search">
           <SearchInput
             class="vault-search__input"
@@ -164,7 +200,18 @@ export default function VaultList(props: {
                     <Icon name={rowMark(entry())} size="sm" />
                   </span>
                   <span class="vault-entry__copy">
-                    <span class="vault-entry__label">{entry().label || entry().name}</span>
+                    <span class="vault-entry__title-row">
+                      <span class="vault-entry__label">{entry().label || entry().name}</span>
+                      <Show
+                        when={
+                          effectiveTemplate(entry()) === "card" && isCardExpired(entry().values)
+                        }
+                      >
+                        <Badge tone="danger" class="vault-entry__expired">
+                          {t("vault.card.expired")}
+                        </Badge>
+                      </Show>
+                    </span>
                     <Show
                       when={entry().readable !== false}
                       fallback={
@@ -199,7 +246,7 @@ export default function VaultList(props: {
               description={
                 emptyTemplate()
                   ? undefined
-                  : t(w.category() === "other" ? "vault.empty.other" : "vault.empty.text", {
+                  : t(w.category() === "secrets" ? "vault.empty.secrets" : "vault.empty.text", {
                       add: props.addLabel,
                     })
               }

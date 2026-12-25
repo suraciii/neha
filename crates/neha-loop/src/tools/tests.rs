@@ -2963,7 +2963,9 @@ fn the_vault_request_schema_advertises_its_shapes() {
     let properties = &spec.parameters["properties"];
     assert_eq!(
         properties["template"]["enum"],
-        serde_json::json!(["secret", "ssh", "login", "database", "contact", "custom"])
+        serde_json::json!([
+            "secret", "ssh", "login", "database", "contact", "card", "custom"
+        ])
     );
     let field = &properties["schema"]["properties"]["fields"]["items"];
     assert_eq!(
@@ -2979,7 +2981,7 @@ fn the_vault_request_schema_advertises_its_shapes() {
     assert_eq!(properties["ephemeral_only"]["type"], "boolean");
     assert_eq!(
         field["properties"]["format"]["enum"],
-        serde_json::json!(["uri", "email", "multiline", "one_time_code"])
+        serde_json::json!(["uri", "email", "multiline", "one_time_code", "card_number"])
     );
     assert_eq!(
         spec.parameters["required"],

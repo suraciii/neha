@@ -72,7 +72,7 @@ pub use usage::{
 };
 
 /// The protocol version this build speaks.
-pub const PROTOCOL_VERSION: u16 = 48;
+pub const PROTOCOL_VERSION: u16 = 49;
 
 /// The oldest protocol version this build still accepts.
 ///

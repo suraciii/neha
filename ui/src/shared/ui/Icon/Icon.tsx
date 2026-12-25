@@ -96,7 +96,8 @@ export type IconName =
   | "volume-off"
   | "phone-off"
   | "channel-weixin"
-  | "channel-telegram";
+  | "channel-telegram"
+  | "credit-card";
 
 interface IconProps {
   name: IconName;

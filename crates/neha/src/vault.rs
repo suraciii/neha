@@ -300,18 +300,23 @@ pub enum VaultTemplate {
     Database,
     /// A contact's name, phone, email, and address; every field is public.
     Contact,
+    /// A payment card: sealed card number and optional security code, expiry,
+    /// optional cardholder and billing address, plus Space-derived network and
+    /// last four digits. Never injected into shell environments.
+    Card,
     /// Fields the caller declares in a schema.
     Custom,
 }
 
 impl VaultTemplate {
     /// Every template, in the order the Vault presents them.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Secret,
         Self::Ssh,
         Self::Login,
         Self::Database,
         Self::Contact,
+        Self::Card,
         Self::Custom,
     ];
 
@@ -324,8 +329,19 @@ impl VaultTemplate {
             Self::Login => "login",
             Self::Database => "database",
             Self::Contact => "contact",
+            Self::Card => "card",
             Self::Custom => "custom",
         }
+    }
+
+    /// Returns whether secret fields from this template may be injected into
+    /// Shell and Skill script environments.
+    ///
+    /// Payment cards never enter shell environments: they are delivered only
+    /// through blind browser, screen, or app fill under explicit confirmation.
+    #[must_use]
+    pub const fn allows_shell_delivery(self) -> bool {
+        !matches!(self, Self::Card)
     }
 
     /// Returns the built-in schema this template names, or `None` for `custom`.
@@ -337,6 +353,7 @@ impl VaultTemplate {
             Self::Login => Some(VaultSchema::login()),
             Self::Database => Some(VaultSchema::database()),
             Self::Contact => Some(VaultSchema::contact()),
+            Self::Card => Some(VaultSchema::card()),
             Self::Custom => None,
         }
     }
@@ -352,6 +369,7 @@ impl FromStr for VaultTemplate {
             "login" => Ok(Self::Login),
             "database" => Ok(Self::Database),
             "contact" => Ok(Self::Contact),
+            "card" => Ok(Self::Card),
             "custom" => Ok(Self::Custom),
             _ => Err(UnknownVaultTemplate(text.to_owned())),
         }
@@ -433,6 +451,9 @@ pub enum VaultFieldFormat {
     /// A short-lived verification code shown plainly to the User while typed,
     /// always marked `x-secret` so the value stays sealed.
     OneTimeCode,
+    /// A payment card number shown plainly with grouping while typed, always
+    /// marked `x-secret` so the digits stay sealed after saving.
+    CardNumber,
 }
 
 impl VaultFieldFormat {
@@ -444,6 +465,7 @@ impl VaultFieldFormat {
             Self::Email => "email",
             Self::Multiline => "multiline",
             Self::OneTimeCode => "one_time_code",
+            Self::CardNumber => "card_number",
         }
     }
 }
@@ -457,8 +479,10 @@ impl FromStr for VaultFieldFormat {
             "email" => Ok(Self::Email),
             "multiline" => Ok(Self::Multiline),
             "one_time_code" => Ok(Self::OneTimeCode),
+            "card_number" => Ok(Self::CardNumber),
             _ => Err(format!(
-                "a field format is uri, email, multiline, or one_time_code, not {text:?}"
+                "a field format is uri, email, multiline, one_time_code, or card_number, not \
+                 {text:?}"
             )),
         }
     }
@@ -562,6 +586,15 @@ impl VaultFieldSpec {
     pub fn one_time_code(key: &str, title: &str) -> Self {
         Self {
             format: Some(VaultFieldFormat::OneTimeCode),
+            ..Self::secret_text(key, title)
+        }
+    }
+
+    /// Returns a secret payment card number field.
+    #[must_use]
+    pub fn card_number(key: &str, title: &str) -> Self {
+        Self {
+            format: Some(VaultFieldFormat::CardNumber),
             ..Self::secret_text(key, title)
         }
     }
@@ -711,6 +744,33 @@ impl VaultSchema {
                 VaultFieldSpec::text("address", "Address"),
             ],
             vec!["contact".to_owned()],
+        )
+    }
+
+    /// Returns the built-in `card` schema: a payment card whose card number and
+    /// optional security code stay sealed while expiry, optional holder and
+    /// billing address, and Space-derived `brand`/`last4` remain readable.
+    #[must_use]
+    pub fn card() -> Self {
+        Self::new(
+            vec![
+                VaultFieldSpec::card_number("card_number", "Card number"),
+                VaultFieldSpec::integer("exp_month", "Expiration month"),
+                VaultFieldSpec::integer("exp_year", "Expiration year"),
+                VaultFieldSpec::secret_text("cvv", "Security code"),
+                VaultFieldSpec::text("cardholder_name", "Cardholder name"),
+                VaultFieldSpec::text("billing_street", "Billing address"),
+                VaultFieldSpec::text("billing_city", "City"),
+                VaultFieldSpec::text("billing_postal", "Postal code"),
+                VaultFieldSpec::text("billing_country", "Country"),
+                VaultFieldSpec::text("brand", "Card network"),
+                VaultFieldSpec::text("last4", "Last four digits"),
+            ],
+            vec![
+                "card_number".to_owned(),
+                "exp_month".to_owned(),
+                "exp_year".to_owned(),
+            ],
         )
     }
 
@@ -1026,9 +1086,12 @@ pub enum VaultError {
     /// The label is empty, too long, or carries a control character.
     #[error("a Vault entry label is 1 to 80 bytes of text without control characters")]
     Label,
-    /// The hint or purpose is empty, too long, or carries a control character.
-    #[error("a Vault hint or purpose is 1 to 200 bytes of text without control characters")]
+    /// The hint is too long, whitespace-only, or carries a control character.
+    #[error("a Vault hint is up to 200 bytes of printable text without control characters")]
     Hint,
+    /// The credential request purpose is empty, too long, or carries a control character.
+    #[error("a Vault request purpose is 1 to 200 bytes of text without control characters")]
+    Purpose,
     /// The value is empty, too long, or carries a control character.
     #[error("a Vault value is 1 to 16384 bytes of text without control characters")]
     Value,
@@ -1091,16 +1154,213 @@ pub fn check_label(label: &str) -> Result<(), VaultError> {
     }
 }
 
-/// Checks a Vault entry's hint, or a credential request's purpose.
+/// Checks a Vault entry's optional hint.
 ///
-/// The hint tells a Bot when to use the entry; the card shows the purpose to the
-/// User. One rule keeps both short and printable.
+/// The hint tells a Bot when to use the entry and may be empty; when present it
+/// is short, non-blank printable text.
 pub fn check_hint(hint: &str) -> Result<(), VaultError> {
-    let valid = !hint.trim().is_empty()
+    let valid = (hint.is_empty() || !hint.trim().is_empty())
         && hint.len() <= MAX_HINT_BYTES
         && !hint.chars().any(char::is_control);
 
     if valid { Ok(()) } else { Err(VaultError::Hint) }
+}
+
+/// Checks a credential request's purpose.
+///
+/// A Bot asking for a credential must always explain why in short printable
+/// text so the User can decide whether to answer.
+pub fn check_purpose(purpose: &str) -> Result<(), VaultError> {
+    let valid = !purpose.trim().is_empty()
+        && purpose.len() <= MAX_HINT_BYTES
+        && !purpose.chars().any(char::is_control);
+
+    if valid {
+        Ok(())
+    } else {
+        Err(VaultError::Purpose)
+    }
+}
+
+/// Public card metadata fields that the Space derives from `card_number`.
+///
+/// Clients never supply or patch these fields directly; the Space writes them
+/// whenever `card_number` is saved or replaced.
+pub const CARD_DERIVED_FIELDS: [&str; 2] = ["brand", "last4"];
+
+/// Strips ASCII spaces and dashes from a card number and verifies its digit
+/// length (12 to 19) and Luhn checksum.
+pub fn normalize_card_number(raw: &str) -> Result<String, VaultError> {
+    if raw.chars().any(char::is_control) {
+        return Err(VaultError::Field(
+            "the card number contains invalid characters".to_owned(),
+        ));
+    }
+    let mut digits = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        if ch.is_ascii_digit() {
+            digits.push(ch);
+        } else if matches!(ch, ' ' | '-') {
+            continue;
+        } else {
+            return Err(VaultError::Field(
+                "the card number may contain only digits, spaces, and dashes".to_owned(),
+            ));
+        }
+    }
+    if !(12..=19).contains(&digits.len()) || !luhn_valid(&digits) {
+        return Err(VaultError::Field(
+            "the card number is not valid; check the digits and try again".to_owned(),
+        ));
+    }
+    Ok(digits)
+}
+
+/// Returns whether a string of ASCII digits passes the Luhn check.
+#[must_use]
+fn luhn_valid(digits: &str) -> bool {
+    let mut sum = 0u32;
+    let mut double = false;
+    for byte in digits.bytes().rev() {
+        if !byte.is_ascii_digit() {
+            return false;
+        }
+        let mut digit = u32::from(byte - b'0');
+        if double {
+            digit *= 2;
+            if digit > 9 {
+                digit -= 9;
+            }
+        }
+        sum += digit;
+        double = !double;
+    }
+    sum.is_multiple_of(10)
+}
+
+/// Identifies the payment card network from normalized card digits.
+#[must_use]
+pub fn card_brand(digits: &str) -> &'static str {
+    let prefix2: Option<u32> = digits.get(..2).and_then(|s| s.parse().ok());
+    let prefix3: Option<u32> = digits.get(..3).and_then(|s| s.parse().ok());
+    let prefix4: Option<u32> = digits.get(..4).and_then(|s| s.parse().ok());
+    if digits.starts_with('4') {
+        "Visa"
+    } else if matches!(prefix2, Some(34 | 37)) {
+        "American Express"
+    } else if matches!(prefix2, Some(51..=55)) || matches!(prefix4, Some(2221..=2720)) {
+        "Mastercard"
+    } else if prefix2 == Some(62) {
+        "UnionPay"
+    } else if matches!(prefix4, Some(3528..=3589)) {
+        "JCB"
+    } else if prefix4 == Some(6011) || prefix2 == Some(65) || matches!(prefix3, Some(644..=649)) {
+        "Discover"
+    } else if matches!(prefix3, Some(300..=305)) || matches!(prefix2, Some(36 | 38 | 39)) {
+        "Diners Club"
+    } else {
+        "Card"
+    }
+}
+
+/// Returns the last four digits of normalized card digits.
+#[must_use]
+pub fn card_last4(digits: &str) -> String {
+    digits
+        .get(digits.len().saturating_sub(4)..)
+        .unwrap_or(digits)
+        .to_owned()
+}
+
+/// Normalizes and validates an optional card security code (3 or 4 ASCII digits).
+pub fn normalize_card_cvv(raw: &str) -> Result<String, VaultError> {
+    let trimmed = raw.trim();
+    if !(3..=4).contains(&trimmed.len()) || !trimmed.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(VaultError::Field(
+            "the security code must be 3 or 4 digits".to_owned(),
+        ));
+    }
+    Ok(trimmed.to_owned())
+}
+
+/// Validates a card's expiration month and four-digit year.
+pub fn check_card_expiry_values(
+    values: &BTreeMap<String, serde_json::Value>,
+) -> Result<(), VaultError> {
+    if let Some(month) = values.get("exp_month")
+        && !month.is_null()
+    {
+        let Some(month) = month.as_i64() else {
+            return Err(VaultError::Field(
+                "the expiration month must be between 1 and 12".to_owned(),
+            ));
+        };
+        if !(1..=12).contains(&month) {
+            return Err(VaultError::Field(
+                "the expiration month must be between 1 and 12".to_owned(),
+            ));
+        }
+    }
+    if let Some(year) = values.get("exp_year")
+        && !year.is_null()
+    {
+        let Some(year) = year.as_i64() else {
+            return Err(VaultError::Field(
+                "the expiration year must be a four-digit year".to_owned(),
+            ));
+        };
+        if !(2000..=2199).contains(&year) {
+            return Err(VaultError::Field(
+                "the expiration year must be between 2000 and 2199".to_owned(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Validates a public-value patch on a `card` entry, blocking edits to
+/// Space-derived metadata and enforcing expiry bounds.
+pub fn check_card_public_patch(
+    patch: &BTreeMap<String, serde_json::Value>,
+) -> Result<(), VaultError> {
+    for key in CARD_DERIVED_FIELDS {
+        if patch.contains_key(key) {
+            return Err(VaultError::Field(format!(
+                "the Vault field {key:?} is derived from the card number and cannot be edited directly"
+            )));
+        }
+    }
+    check_card_expiry_values(patch)
+}
+
+/// Normalizes a `card` entry's secrets and public values before sealing.
+///
+/// Strips formatting from `card_number`, validates `cvv` and expiration range,
+/// and authoritatively sets `brand` and `last4` from the normalized card
+/// number so callers cannot spoof or omit them.
+pub fn normalize_card_entry(
+    public: &mut BTreeMap<String, serde_json::Value>,
+    secrets: &mut BTreeMap<String, SecretString>,
+) -> Result<(), VaultError> {
+    check_card_expiry_values(public)?;
+    if let Some(raw_number) = secrets.get("card_number") {
+        let digits = normalize_card_number(raw_number.as_str())?;
+        let brand = card_brand(&digits);
+        let last4 = card_last4(&digits);
+        secrets.insert("card_number".to_owned(), SecretString::from(digits));
+        public.insert(
+            "brand".to_owned(),
+            serde_json::Value::String(brand.to_owned()),
+        );
+        public.insert("last4".to_owned(), serde_json::Value::String(last4));
+    }
+    if let Some(raw_cvv) = secrets.get("cvv")
+        && !raw_cvv.as_str().is_empty()
+    {
+        let cvv = normalize_card_cvv(raw_cvv.as_str())?;
+        secrets.insert("cvv".to_owned(), SecretString::from(cvv));
+    }
+    Ok(())
 }
 
 /// Checks a single-value Vault entry's value.
@@ -1348,6 +1608,11 @@ fn check_field_spec(field: &VaultFieldSpec) -> Result<(), VaultError> {
             "only a secret Vault field is a one-time code".to_owned(),
         ));
     }
+    if matches!(field.format, Some(VaultFieldFormat::CardNumber)) && !field.secret {
+        return Err(VaultError::Schema(
+            "only a secret Vault field is a card number".to_owned(),
+        ));
+    }
     if field.secret && field.field_type != VaultFieldType::String {
         return Err(VaultError::Schema(
             "a secret Vault field is a string field".to_owned(),
@@ -1489,26 +1754,28 @@ fn check_required_public_string(
 
 /// Checks one secret value against its field's format.
 fn check_secret_value(field: &VaultFieldSpec, value: &str) -> Result<(), VaultError> {
-    let valid = match field.format {
+    match field.format {
+        Some(VaultFieldFormat::CardNumber) => {
+            normalize_card_number(value)?;
+            Ok(())
+        }
         Some(VaultFieldFormat::Multiline) => {
-            !value.is_empty()
+            let valid = !value.is_empty()
                 && value.len() <= MAX_MULTILINE_VALUE_BYTES
                 && !value.chars().any(|character| {
                     character.is_control() && !matches!(character, '\n' | '\r' | '\t')
-                })
+                });
+            if valid {
+                Ok(())
+            } else {
+                Err(VaultError::Field(format!(
+                    "the Vault field {:?} holds 1 to {MAX_MULTILINE_VALUE_BYTES} bytes of text \
+                     without control characters other than line breaks and tabs",
+                    field.title
+                )))
+            }
         }
-        _ => check_value(value).is_ok(),
-    };
-    if valid {
-        Ok(())
-    } else if field.format == Some(VaultFieldFormat::Multiline) {
-        Err(VaultError::Field(format!(
-            "the Vault field {:?} holds 1 to {MAX_MULTILINE_VALUE_BYTES} bytes of text without \
-             control characters other than line breaks and tabs",
-            field.title
-        )))
-    } else {
-        Err(VaultError::Value)
+        _ => check_value(value),
     }
 }
 

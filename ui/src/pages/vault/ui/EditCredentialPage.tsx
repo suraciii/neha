@@ -7,14 +7,19 @@ import { createEffect, createSignal, Show, untrack } from "solid-js";
 import VaultFieldForm from "@/entities/vault";
 import type { Bot, VaultBots, VaultEntry, VaultUpdate } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { sameVaultBots, vaultTemplateLabel } from "@/shared/lib/vault";
+import { sameVaultBots, vaultTemplateLabel, vaultValidationErrors } from "@/shared/lib/vault";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import { Field, Input } from "@/shared/ui/Field";
 import PageHeader from "@/shared/ui/PageHeader";
 import SubpageFormFoot from "@/shared/ui/SubpageFormFoot";
 import { chosenBotIds } from "../model/display";
-import { entrySchemaSide, structuredEntry } from "../model/templates";
+import {
+  effectiveTemplate,
+  entrySchemaSide,
+  isConsumerTemplate,
+  structuredEntry,
+} from "../model/templates";
 import BotAccessFields from "./BotAccessFields";
 
 // The readable fields the User changed, by schema key. Clearing an optional
@@ -78,6 +83,7 @@ export default function EditCredentialPage(props: {
   const [recovered, setRecovered] = createSignal(false);
   const publicSchema = () => entrySchemaSide(props.entry, false);
   const structured = () => structuredEntry(props.entry);
+  const consumer = () => isConsumerTemplate(effectiveTemplate(props.entry));
 
   // A requested recovery adopts the refreshed Bots list as the displayed
   // selection and the next write's precondition. Everything the User typed
@@ -119,7 +125,7 @@ export default function EditCredentialPage(props: {
   }
 
   function canSave(): boolean {
-    if (props.busy || label().trim() === "" || hint().trim() === "") return false;
+    if (props.busy || label().trim() === "") return false;
     const input = changed();
     return (
       input.label !== undefined ||
@@ -134,9 +140,20 @@ export default function EditCredentialPage(props: {
     if (!canSave()) return;
     const errors: { label?: string; hint?: string } = {};
     if (label().trim() === "") errors.label = t("vault.error.label");
-    if (hint().trim() === "") errors.hint = t("vault.error.hint");
-    if (Object.keys(errors).length > 0) {
+    const hintText = hint().trim();
+    if (new TextEncoder().encode(hintText).length > 200 || /[\p{Cc}]/u.test(hintText)) {
+      errors.hint = t("vault.error.hint");
+    }
+    const schema = publicSchema();
+    const expiryChanged =
+      publicValues().exp_month !== props.entry.values?.exp_month ||
+      publicValues().exp_year !== props.entry.values?.exp_year;
+    const validation = schema
+      ? vaultValidationErrors(schema, publicValues(), {}, { allowExpired: !expiryChanged })
+      : {};
+    if (Object.keys(errors).length > 0 || Object.keys(validation).length > 0) {
       setFormErrors(errors);
+      setFieldErrors(validation);
       return;
     }
     setFormErrors({});
@@ -159,14 +176,39 @@ export default function EditCredentialPage(props: {
       </Show>
       <form class="vault-page__form" novalidate onSubmit={(event) => void submit(event)}>
         <div class="vault-page__body vault-form" data-vault-edit>
-          <div class="vault-form__identity">
-            <span>{vaultTemplateLabel(props.entry.template) ?? t("vault.kind.secret")}</span>
-            <span class="vault-form__name mono">{props.entry.name}</span>
-          </div>
+          <Show when={!consumer()}>
+            <div class="vault-form__identity">
+              <span>{vaultTemplateLabel(props.entry.template) ?? t("vault.kind.secret")}</span>
+              <span class="vault-form__name mono">{props.entry.name}</span>
+            </div>
+          </Show>
+
+          <Show when={consumer() && structured() && publicSchema()}>
+            {(schema) => (
+              <section class="vault-form__fields vault-form__fields--lead">
+                <VaultFieldForm
+                  schema={schema()}
+                  values={publicValues()}
+                  secrets={{}}
+                  errors={fieldErrors()}
+                  disabled={props.busy}
+                  idPrefix="vault-edit-field"
+                  onChange={(next) => {
+                    setPublicValues(next);
+                    setFieldErrors({});
+                  }}
+                />
+              </section>
+            )}
+          </Show>
 
           <div class="field-row">
             <Field
-              label={t("vault.field.label")}
+              label={
+                effectiveTemplate(props.entry) === "card"
+                  ? t("vault.card.nickname")
+                  : t("vault.field.label")
+              }
               forId="vault-edit-label"
               error={formErrors().label}
               errorId="vault-edit-label-error"
@@ -184,11 +226,14 @@ export default function EditCredentialPage(props: {
               />
             </Field>
             <Field
-              label={t("vault.field.hint")}
               forId="vault-edit-hint"
               error={formErrors().hint}
               errorId="vault-edit-hint-error"
             >
+              <label class="field__label" for="vault-edit-hint">
+                <span>{t("vault.field.hint")}</span>{" "}
+                <span class="vault-field__optional">{t("vault.field.optional")}</span>
+              </label>
               <Input
                 id="vault-edit-hint"
                 name="vault_edit_hint"
@@ -221,7 +266,7 @@ export default function EditCredentialPage(props: {
             />
           </div>
 
-          <Show when={structured()}>
+          <Show when={!consumer() && structured()}>
             <section class="vault-form__fields" aria-labelledby="vault-edit-values-label">
               <span class="field__label" id="vault-edit-values-label">
                 {t("vault.field.values")}

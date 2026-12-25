@@ -8,14 +8,14 @@ import { createSignal, For, Show } from "solid-js";
 import VaultFieldForm, { VaultSecretInput } from "@/entities/vault";
 import type { VaultEntry } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { isSecretField } from "@/shared/lib/vault";
+import { isCardNumberField, isSecretField, isValidCardLuhn } from "@/shared/lib/vault";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import Checkbox from "@/shared/ui/Checkbox";
 import { Field } from "@/shared/ui/Field";
 import PageHeader from "@/shared/ui/PageHeader";
 import SubpageFormFoot from "@/shared/ui/SubpageFormFoot";
-import { entrySchemaSide } from "../model/templates";
+import { effectiveTemplate, entrySchemaSide, isConsumerTemplate } from "../model/templates";
 
 export interface VaultReplaceChange {
   value?: string;
@@ -37,6 +37,9 @@ export default function ReplaceSecretPage(props: {
   // has no clear choice because the entry must keep it.
   const [clear, setClear] = createSignal<Record<string, boolean>>({});
   const [error, setError] = createSignal<string | null>(null);
+  const [fieldErrors, setFieldErrors] = createSignal<Record<string, string>>({});
+  const isCard = () => effectiveTemplate(props.entry) === "card";
+  const consumer = () => isConsumerTemplate(effectiveTemplate(props.entry));
   const secretSchema = () => entrySchemaSide(props.entry, true);
   // An entry whose sealed value cannot be opened is repaired rather than
   // patched: the Space holds no secret to merge over, so the form names every
@@ -73,11 +76,26 @@ export default function ReplaceSecretPage(props: {
       change = { value: value() };
     } else {
       const next: Record<string, string> = {};
+      const validation: Record<string, string> = {};
       for (const field of schema.fields) {
         if (!isSecretField(field)) continue;
+        if (!unreadable() && clear()[field.key] === true) continue;
         const draft = secrets()[field.key];
-        if (draft !== undefined && draft !== "") next[field.key] = draft;
+        if (draft !== undefined && draft !== "") {
+          if (isCardNumberField(field) && !isValidCardLuhn(draft)) {
+            validation[field.key] = t("vault.card.error.number");
+          }
+          if (isCard() && field.key === "cvv" && !/^\d{3,4}$/.test(draft.trim())) {
+            validation.cvv = t("vault.card.error.cvv");
+          }
+          next[field.key] = draft;
+        }
       }
+      if (Object.keys(validation).length > 0) {
+        setFieldErrors(validation);
+        return;
+      }
+      setFieldErrors({});
       // An explicit clear wins over text typed into the same field.
       if (!unreadable()) {
         for (const [key, cleared] of Object.entries(clear())) {
@@ -104,9 +122,13 @@ export default function ReplaceSecretPage(props: {
         <div class="vault-page__body vault-form" data-vault-replace>
           <div class="vault-form__identity">
             <span>{props.entry.label}</span>
-            <code class="vault-form__name">{props.entry.name}</code>
+            <Show when={!consumer()}>
+              <code class="vault-form__name">{props.entry.name}</code>
+            </Show>
           </div>
-          <p class="panel__note">{t("vault.replace.note")}</p>
+          <p class="panel__note">
+            {isCard() ? t("vault.card.replaceNote") : t("vault.replace.note")}
+          </p>
           <Show when={unreadable()}>
             <p class="field__hint" role="status">
               {t("vault.replace.unreadable")}
@@ -143,14 +165,16 @@ export default function ReplaceSecretPage(props: {
                   {t("vault.replace.fields")}
                 </span>
                 <VaultFieldForm
-                  schema={schema()}
+                  schema={unreadable() ? schema() : { ...schema(), required: [] }}
                   canReveal
                   values={{}}
                   secrets={secrets()}
+                  errors={fieldErrors()}
                   disabled={props.busy}
                   idPrefix="vault-replace-field"
                   onChange={(_, nextSecrets) => {
                     setSecrets(nextSecrets);
+                    setFieldErrors({});
                     setError(null);
                   }}
                 />
@@ -169,6 +193,13 @@ export default function ReplaceSecretPage(props: {
                               ...clear(),
                               [field.key]: checked,
                             });
+                            if (checked) {
+                              setFieldErrors((current) => {
+                                const next = { ...current };
+                                delete next[field.key];
+                                return next;
+                              });
+                            }
                             setError(null);
                           }}
                         >

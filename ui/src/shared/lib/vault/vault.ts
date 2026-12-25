@@ -110,6 +110,204 @@ export function isOneTimeCodeField(spec: VaultFieldSpec): boolean {
   return spec.type === "string" && spec.format === "one_time_code";
 }
 
+/** Whether a field collects a payment card number: sealed write-only after
+ * saving, shown plainly with digit grouping while the User types. */
+export function isCardNumberField(spec: VaultFieldSpec): boolean {
+  return spec.type === "string" && spec.format === "card_number";
+}
+
+/** Public card metadata fields derived by the Space from `card_number`. */
+export const CARD_DERIVED_KEYS = new Set(["brand", "last4"]);
+
+/** Billing address keys on the built-in `card` template. */
+export const CARD_BILLING_KEYS = [
+  "billing_street",
+  "billing_city",
+  "billing_postal",
+  "billing_country",
+] as const;
+
+/** Whether a schema field is Space-derived card metadata rather than user input. */
+export function isCardDerivedField(spec: VaultFieldSpec): boolean {
+  return CARD_DERIVED_KEYS.has(spec.key);
+}
+
+const CARD_SCHEMA_KEYS = new Set([
+  "card_number",
+  "exp_month",
+  "exp_year",
+  "cvv",
+  "cardholder_name",
+  "billing_street",
+  "billing_city",
+  "billing_postal",
+  "billing_country",
+  "brand",
+  "last4",
+]);
+
+/** Whether a schema represents the built-in payment card (full or partial side). */
+export function isCardSchema(schema: VaultSchema | null | undefined): boolean {
+  if (!schema || schema.fields.length === 0) return false;
+  if (!schema.fields.every((field) => CARD_SCHEMA_KEYS.has(field.key))) return false;
+  const byKey = new Map(schema.fields.map((field) => [field.key, field]));
+  const hasSecretCard = byKey.get("card_number")?.format === "card_number" && byKey.has("cvv");
+  const hasPublicCard =
+    byKey.get("exp_month")?.type === "integer" && byKey.get("exp_year")?.type === "integer";
+  return hasSecretCard || hasPublicCard;
+}
+
+/** Strips non-digit characters from a payment card number draft. */
+export function normalizeCardDigits(raw: string): string {
+  return raw.replace(/\D+/g, "");
+}
+
+/** Detects the payment card network from typed digits. */
+export function detectCardBrand(raw: string): string | null {
+  const digits = normalizeCardDigits(raw);
+  if (digits.length === 0) return null;
+  const prefix2 = Number.parseInt(digits.slice(0, 2), 10);
+  const prefix3 = Number.parseInt(digits.slice(0, 3), 10);
+  const prefix4 = Number.parseInt(digits.slice(0, 4), 10);
+  if (digits.startsWith("4")) return "Visa";
+  if (digits.length >= 2 && (prefix2 === 34 || prefix2 === 37)) return "American Express";
+  if (
+    (digits.length >= 2 && prefix2 >= 51 && prefix2 <= 55) ||
+    (digits.length >= 4 && prefix4 >= 2221 && prefix4 <= 2720)
+  ) {
+    return "Mastercard";
+  }
+  if (digits.length >= 2 && prefix2 === 62) return "UnionPay";
+  if (digits.length >= 4 && prefix4 >= 3528 && prefix4 <= 3589) return "JCB";
+  if (
+    (digits.length >= 4 && prefix4 === 6011) ||
+    (digits.length >= 2 && prefix2 === 65) ||
+    (digits.length >= 3 && prefix3 >= 644 && prefix3 <= 649)
+  ) {
+    return "Discover";
+  }
+  if (
+    (digits.length >= 3 && prefix3 >= 300 && prefix3 <= 305) ||
+    (digits.length >= 2 && (prefix2 === 36 || prefix2 === 38 || prefix2 === 39))
+  ) {
+    return "Diners Club";
+  }
+  return null;
+}
+
+/** Formats typed card digits into readable groups (4-6-5 for Amex, 4-4-4-4 otherwise). */
+export function formatCardNumberInput(raw: string): string {
+  const digits = normalizeCardDigits(raw).slice(0, 19);
+  if (digits === "") return "";
+  const isAmex = digits.startsWith("34") || digits.startsWith("37");
+  if (isAmex) {
+    const p1 = digits.slice(0, 4);
+    const p2 = digits.slice(4, 10);
+    const p3 = digits.slice(10, 15);
+    return [p1, p2, p3].filter(Boolean).join(" ");
+  }
+  return digits.replace(/(\d{4})(?=\d)/g, "$1 ");
+}
+
+/** Returns whether a normalized digit string passes the Luhn check. */
+export function isValidCardLuhn(raw: string): boolean {
+  const digits = normalizeCardDigits(raw);
+  if (digits.length < 12 || digits.length > 19) return false;
+  let sum = 0;
+  let dbl = false;
+  for (let i = digits.length - 1; i >= 0; i -= 1) {
+    let digit = digits.charCodeAt(i) - 48;
+    if (dbl) {
+      digit *= 2;
+      if (digit > 9) digit -= 9;
+    }
+    sum += digit;
+    dbl = !dbl;
+  }
+  return sum % 10 === 0;
+}
+
+/** Formats `exp_month` and `exp_year` as `MM/YY`. */
+export function formatCardExpiry(month: unknown, year: unknown): string | null {
+  if (typeof month !== "number" || typeof year !== "number") return null;
+  if (!Number.isInteger(month) || !Number.isInteger(year) || month < 1 || month > 12) return null;
+  return `${String(month).padStart(2, "0")}/${String(year % 100).padStart(2, "0")}`;
+}
+
+/** Formats an in-progress `MM / YY` text draft as the User types, pastes, or backspaces. */
+export function formatCardExpiryInput(raw: string, previous = ""): string {
+  const trimmed = raw.trim();
+  // Handle pasted `MM/YYYY` or `MM / YYYY` cleanly.
+  const fullYear = trimmed.match(/^(\d{1,2})\s*[/\-.\s]\s*(20\d{2})$/);
+  if (fullYear?.[1] && fullYear[2]) {
+    const mm = fullYear[1].padStart(2, "0");
+    const yy = fullYear[2].slice(-2);
+    return `${mm} / ${yy}`;
+  }
+  const deleting = previous !== "" && raw.length < previous.length;
+  const digits = trimmed.replace(/\D+/g, "").slice(0, 4);
+  if (digits.length === 0) return "";
+  if (digits.length === 1) {
+    return !deleting && Number(digits) > 1 ? `0${digits} / ` : digits;
+  }
+  if (digits.length === 2) {
+    if (deleting) return digits;
+    const month = Number(digits);
+    return trimmed.endsWith("/") || (month >= 1 && month <= 12) ? `${digits} / ` : digits;
+  }
+  return `${digits.slice(0, 2)} / ${digits.slice(2)}`;
+}
+
+/** Parses `MM / YY` or `MM / YYYY` into numeric month and four-digit year. */
+export function parseCardExpiryInput(raw: string): { month: number; year: number } | null {
+  const match = raw.trim().match(/^(\d{1,2})\s*[/\-.\s]?\s*(\d{2}|\d{4})$/);
+  if (!match?.[1] || !match[2]) return null;
+  const month = Number.parseInt(match[1], 10);
+  if (!Number.isInteger(month) || month < 1 || month > 12) return null;
+  const yearRaw = Number.parseInt(match[2], 10);
+  const year = match[2].length === 2 ? 2000 + yearRaw : yearRaw;
+  if (!Number.isInteger(year) || year < 2000 || year > 2199) return null;
+  return { month, year };
+}
+
+/** Returns whether a card's expiration month is before the current month. */
+export function isCardExpired(
+  values: Record<string, unknown> | null | undefined,
+  now: Date = new Date(),
+): boolean {
+  if (!values) return false;
+  const month = values.exp_month;
+  const year = values.exp_year;
+  if (typeof month !== "number" || typeof year !== "number") return false;
+  const currentYear = now.getFullYear();
+  const currentMonth = now.getMonth() + 1;
+  return year < currentYear || (year === currentYear && month < currentMonth);
+}
+
+/** Default display title for a card when the User omits a nickname. */
+export function cardDefaultLabel(brand: string | null | undefined, last4: string): string {
+  const network = brand && brand.trim() !== "" ? brand.trim() : t("vault.card.field.card");
+  return last4 ? t("vault.card.ending", { brand: network, last4 }) : network;
+}
+
+/** Concise one-line subtitle for a payment card row (`Visa · •••• 2452 · 08/28`). */
+export function cardSummary(entry: VaultEntry): string {
+  const values = entry.values ?? {};
+  const brand =
+    typeof values.brand === "string" && values.brand.trim() !== "" ? values.brand : null;
+  const last4 =
+    typeof values.last4 === "string" && values.last4.trim() !== "" ? values.last4 : null;
+  const expiry = formatCardExpiry(values.exp_month, values.exp_year);
+  const head =
+    last4 !== null
+      ? t("vault.card.masked", {
+          brand: brand ?? t("vault.card.field.card"),
+          last4,
+        })
+      : (brand ?? t("vault.template.card"));
+  return expiry ? `${head} · ${expiry}` : head;
+}
+
 // The readable values one schema-shaped write records, by schema key. An
 // untouched optional field is absent; a false switch and a zero stay because
 // they are values.
@@ -190,6 +388,7 @@ export function vaultValidationErrors(
   schema: VaultSchema,
   values: Record<string, unknown>,
   secrets: Record<string, string>,
+  options?: { allowExpired?: boolean },
 ): Record<string, string> {
   const errors: Record<string, string> = {};
   const required = new Set(schema.required);
@@ -198,10 +397,44 @@ export function vaultValidationErrors(
     const key = spec.key;
     if (isSecretField(spec)) {
       secretKeys.push(key);
-      if (required.has(key) && isBlank(secrets[key])) errors[key] = t("vault.field.required");
+      const raw = secrets[key] ?? "";
+      if (required.has(key) && isBlank(raw)) {
+        errors[key] = t("vault.field.required");
+      } else if (!isBlank(raw) && isCardNumberField(spec) && !isValidCardLuhn(raw)) {
+        errors[key] = t("vault.card.error.number");
+      } else if (
+        !isBlank(raw) &&
+        key === "cvv" &&
+        isCardSchema(schema) &&
+        !/^\d{3,4}$/.test(raw.trim())
+      ) {
+        errors[key] = t("vault.card.error.cvv");
+      }
       continue;
     }
     if (required.has(key) && isBlank(values[key])) errors[key] = t("vault.field.required");
+  }
+  if (
+    schema.fields.some((spec) => spec.key === "exp_month") &&
+    schema.fields.some((spec) => spec.key === "exp_year")
+  ) {
+    const month = values.exp_month;
+    const year = values.exp_year;
+    const validRange =
+      typeof month === "number" &&
+      Number.isInteger(month) &&
+      month >= 1 &&
+      month <= 12 &&
+      typeof year === "number" &&
+      Number.isInteger(year) &&
+      year >= 2000 &&
+      year <= 2199;
+    if (
+      !validRange ||
+      (!options?.allowExpired && isCardExpired({ exp_month: month, exp_year: year }))
+    ) {
+      errors.exp_month = t("vault.card.error.expiry");
+    }
   }
   // A Vault entry holds a credential, so it must carry at least one secret.
   // Name the first secret field so the error sits on a control.
@@ -294,6 +527,9 @@ function isCompatibleEntry(entry: VaultEntry, request: VaultRequest): boolean {
 function reuseRank(entry: VaultEntry, request: VaultRequest, requestHost: string | null): number {
   if (entry.name === request.name || (request.replace != null && entry.entry === request.replace)) {
     return 0;
+  }
+  if (request.template === "card") {
+    return isCardExpired(entry.values) ? 2 : 1;
   }
   if (hostsMatch(extractHost(entry.values), requestHost)) return 1;
   return 2;
@@ -395,6 +631,7 @@ export function vaultRequestTarget(
 // Short readable preview shown under a saved entry's label in the reuse picker
 // (e.g. username and site for a login) without surfacing internal slugs first.
 export function vaultEntryPreview(entry: VaultEntry): string | null {
+  if (entry.template === "card") return cardSummary(entry);
   const values = entry.values ?? {};
   const host = extractHost(values);
   const username =
@@ -403,7 +640,9 @@ export function vaultEntryPreview(entry: VaultEntry): string | null {
       : null;
   const email =
     typeof values.email === "string" && values.email.trim() !== "" ? values.email.trim() : null;
-  const parts = [username ?? email, host].filter((part): part is string => part !== null);
+  const phone =
+    typeof values.phone === "string" && values.phone.trim() !== "" ? values.phone.trim() : null;
+  const parts = [username ?? email ?? phone, host].filter((part): part is string => part !== null);
   return parts.length > 0 ? parts.join(" · ") : null;
 }
 
@@ -416,6 +655,8 @@ export function vaultTemplateLabel(template: string | null | undefined): string 
       return t("vault.template.ssh");
     case "login":
       return t("vault.template.login");
+    case "card":
+      return t("vault.template.card");
     case "contact":
       return t("vault.template.contact");
     case "database":
@@ -505,6 +746,34 @@ export function vaultTemplateSchema(
         ],
         required: ["contact"],
       };
+    case "card":
+      return {
+        type: "object",
+        fields: [
+          secretField("card_number", t("vault.card.number"), { format: "card_number" }),
+          {
+            key: "exp_month",
+            title: t("vault.card.expiry"),
+            type: "integer",
+            format: null,
+          },
+          {
+            key: "exp_year",
+            title: t("vault.card.expiry"),
+            type: "integer",
+            format: null,
+          },
+          secretField("cvv", t("vault.card.cvv")),
+          textField("cardholder_name", t("vault.card.holder")),
+          textField("billing_street", t("vault.card.billingStreet")),
+          textField("billing_city", t("vault.card.billingCity")),
+          textField("billing_postal", t("vault.card.billingPostal")),
+          textField("billing_country", t("vault.card.billingCountry")),
+          textField("brand", t("vault.card.field.card")),
+          textField("last4", t("vault.card.field.card")),
+        ],
+        required: ["card_number", "exp_month", "exp_year"],
+      };
     case "database":
       return {
         type: "object",
@@ -552,8 +821,34 @@ export interface VaultFillField {
   title: string;
 }
 
-/** The fields of a login entry a controlled screen can fill. */
+/** The fields of a login, payment card, or contact entry a controlled screen can fill. */
 export function vaultFillFields(entry: VaultEntry): VaultFillField[] {
+  if (entry.template === "card") {
+    const values = entry.values ?? {};
+    const fields: VaultFillField[] = [{ key: "card_number", title: t("vault.card.number") }];
+    if (formatCardExpiry(values.exp_month, values.exp_year) !== null) {
+      fields.push({ key: "expiry", title: t("vault.card.expiry") });
+    }
+    fields.push({ key: "cvv", title: t("vault.card.cvv") });
+    if (typeof values.cardholder_name === "string" && values.cardholder_name.trim() !== "") {
+      fields.push({ key: "cardholder_name", title: t("vault.card.holder") });
+    }
+    if (typeof values.billing_street === "string" && values.billing_street.trim() !== "") {
+      fields.push({ key: "billing_street", title: t("vault.card.billingStreet") });
+    }
+    return fields;
+  }
+  if (entry.template === "contact") {
+    const schema = vaultEntrySchema(entry);
+    const values = entry.values ?? {};
+    if (!schema) return [];
+    return schema.fields
+      .filter((field) => {
+        const value = values[field.key];
+        return typeof value === "string" && value.trim() !== "";
+      })
+      .map((field) => ({ key: field.key, title: field.title }));
+  }
   if (entry.template !== "login") return [];
   const schema = vaultEntrySchema(entry);
   if (!schema) return [];
@@ -609,6 +904,45 @@ export function vaultShownValues(entry: VaultEntry): VaultShownValue[] {
   const schema = vaultEntrySchema(entry);
   const values = entry.values ?? {};
   if (!schema) return [];
+  if (entry.template === "card") {
+    const shown: VaultShownValue[] = [];
+    const brand =
+      typeof values.brand === "string" && values.brand.trim() !== "" ? values.brand.trim() : null;
+    const last4 =
+      typeof values.last4 === "string" && values.last4.trim() !== "" ? values.last4.trim() : null;
+    if (last4 !== null) {
+      shown.push({
+        key: "card",
+        title: t("vault.card.field.card"),
+        text: t("vault.card.masked", {
+          brand: brand ?? t("vault.card.field.card"),
+          last4,
+        }),
+      });
+    }
+    const expiry = formatCardExpiry(values.exp_month, values.exp_year);
+    if (expiry !== null) {
+      shown.push({ key: "expiry", title: t("vault.card.expiry"), text: expiry });
+    }
+    if (typeof values.cardholder_name === "string" && values.cardholder_name.trim() !== "") {
+      shown.push({
+        key: "cardholder_name",
+        title: t("vault.card.holder"),
+        text: values.cardholder_name.trim(),
+      });
+    }
+    const addressParts = CARD_BILLING_KEYS.map((key) => values[key])
+      .filter((value): value is string => typeof value === "string" && value.trim() !== "")
+      .map((value) => value.trim());
+    if (addressParts.length > 0) {
+      shown.push({
+        key: "billing_address",
+        title: t("vault.card.billingStreet"),
+        text: addressParts.join(", "),
+      });
+    }
+    return shown;
+  }
   const shown: VaultShownValue[] = [];
   for (const field of schema.fields) {
     if (isSecretField(field)) continue;

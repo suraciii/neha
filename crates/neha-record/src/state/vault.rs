@@ -754,13 +754,26 @@ impl VaultView {
             .or_else(|| self.template.and_then(VaultTemplate::schema))
     }
 
+    /// Returns whether this entry's secret fields may be injected into Shell
+    /// and Skill script environments.
+    #[must_use]
+    pub fn allows_shell_delivery(&self) -> bool {
+        self.template
+            .is_none_or(VaultTemplate::allows_shell_delivery)
+    }
+
     /// Returns the environment variables the entry's secrets reach an action
     /// under.
     ///
-    /// The names were checked when the entry was saved, so a record that names
-    /// a reserved variable reads as no delivery rather than refusing to replay.
+    /// Entries excluded from shell delivery (such as payment cards) return no
+    /// variables. For all other entries, the names were checked when the entry
+    /// was saved, so a record that names a reserved variable reads as no
+    /// delivery rather than refusing to replay.
     #[must_use]
     pub fn variables(&self) -> Vec<VaultVariable> {
+        if !self.allows_shell_delivery() {
+            return Vec::new();
+        }
         entry_variables(&self.name, self.entry_schema().as_ref()).unwrap_or_default()
     }
 }

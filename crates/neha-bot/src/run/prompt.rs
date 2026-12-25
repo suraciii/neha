@@ -741,7 +741,7 @@ fn memory_tool_prompt(
 }
 
 /// Base Vault and secure-form guidance for main Runs.
-const VAULT_BASE_PROMPT: &str = "\n\nVault & secure forms: before asking for a login, key, or contact, call `list_credentials` to check what you may already use. Never ask the User to send passwords, tokens, or verification codes as plain Chat messages—always call `request_credential`, pre-filling any known non-secret fields (such as site URL or email) in `defaults`. For one-time inputs like SMS or email verification codes (OTP) or single-step confirmations that must not be saved, set `ephemeral_only: true` and mark OTP fields with `\"format\": \"one_time_code\"` and `\"x-secret\": true`.";
+const VAULT_BASE_PROMPT: &str = "\n\nVault & secure forms: before asking for a login, payment card, key, or contact, call `list_credentials` to check what you may already use. Never ask the User to send passwords, card numbers, security codes, tokens, or verification codes as plain Chat messages—always call `request_credential`, pre-filling any known non-secret fields (such as site URL or email) in `defaults`. Payment cards (`card` template) are never injected into shell environments and always require a one-time User confirmation before blind fill. For one-time inputs like SMS or email verification codes (OTP) or single-step confirmations that must not be saved, set `ephemeral_only: true` and mark OTP fields with `\"format\": \"one_time_code\"` and `\"x-secret\": true`.";
 
 /// Builds the Vault guidance tailored to the interactive tools actually offered
 /// to this Run, so the prompt never names tools absent from the tool list.
@@ -773,8 +773,8 @@ fn vault_prompt(screens: super::ScreenOffer, ssh_home: bool) -> String {
                 text.push_str(" To fill a secret field without seeing it, use ");
                 text.push_str(&methods.join(" or "));
                 text.push_str(
-                    " rather than reading or printing it, and never reveal password inputs \
-                     before a screenshot.",
+                    " rather than reading or printing it, batching a payment card's fields into \
+                     one call where possible, and never reveal password inputs before a screenshot.",
                 );
             }
             if takeover && (images || browser) {

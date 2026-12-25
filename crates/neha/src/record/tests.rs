@@ -3308,12 +3308,41 @@ fn a_vault_event_is_validated_where_it_decodes() {
     }
 
     let saved = serde_json::to_value(vault_saved()).unwrap();
+    let mut empty_hint = saved.clone();
+    empty_hint["hint"] = serde_json::json!("");
+    assert!(
+        EventKind::VaultSaved.decode(&empty_hint).is_ok(),
+        "empty hint is allowed on saved entries"
+    );
+    assert!(
+        EventKind::VaultSaved.check_version(1, &empty_hint).is_err(),
+        "empty hint requires version 2 on VaultSaved"
+    );
+    assert!(
+        EventKind::VaultSaved.check_version(2, &empty_hint).is_ok(),
+        "version 2 VaultSaved accepts an empty hint"
+    );
+    let mut empty_hint_update = serde_json::to_value(vault_updated()).unwrap();
+    empty_hint_update["hint"] = serde_json::json!("");
+    assert!(
+        EventKind::VaultUpdated
+            .check_version(1, &empty_hint_update)
+            .is_err(),
+        "empty hint requires version 2 on VaultUpdated"
+    );
+    assert!(
+        EventKind::VaultUpdated
+            .check_version(2, &empty_hint_update)
+            .is_ok(),
+        "version 2 VaultUpdated accepts an empty hint"
+    );
+
     let repeated_bot = Id::new();
     for (field, refused) in [
         ("kind", serde_json::json!("card")),
         ("name", serde_json::json!("api_key")),
         ("label", serde_json::json!(" ")),
-        ("hint", serde_json::json!("")),
+        ("hint", serde_json::json!("   ")),
         (
             "bots",
             serde_json::json!({"chosen": [repeated_bot, repeated_bot]}),

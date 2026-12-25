@@ -4744,7 +4744,7 @@ name: string,
  */
 label: string,
 /**
- * When a Bot should use it.
+ * When a Bot should use it; optional and defaults to empty.
  */
 hint: string,
 /**
@@ -4949,4 +4949,4 @@ result_count: number,
 error?: string, };
 
 /** The protocol version this client states in its hello frame. */
-export const PROTOCOL_VERSION = 48;
+export const PROTOCOL_VERSION = 49;
