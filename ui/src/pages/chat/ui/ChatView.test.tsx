@@ -4686,7 +4686,7 @@ describe("ChatView", () => {
     });
     await waitFor(() =>
       expect(screen.container.querySelector(".chat__quota-banner")?.textContent).toContain(
-        "Your Account Deployment credit is used up",
+        "Your Account Credits are used up",
       ),
     );
     const banner = screen.container.querySelector(".chat__quota-banner")?.textContent ?? "";
@@ -4694,7 +4694,7 @@ describe("ChatView", () => {
       "The Hosted Computer stopped; files in its working directory are kept",
     );
     expect(banner).not.toContain("Space Admin");
-    expect(banner).toContain("Check Billing in Console");
+    expect(banner).toContain("Check Credits in Console");
     expect(screen.container.querySelector(".chat__quota-banner a")).toBeNull();
   });
 
@@ -4738,14 +4738,14 @@ describe("ChatView", () => {
     });
     await waitFor(() =>
       expect(screen.container.querySelector(".chat__quota-banner")?.textContent).toContain(
-        "Your Account Deployment credit is used up",
+        "Your Account Credits are used up",
       ),
     );
     const banner = screen.container.querySelector(".chat__quota-banner");
     expect(banner?.textContent).not.toContain("Space Admin");
     expect(banner?.textContent).toContain("You can also switch to your own model.");
     const link = banner?.querySelector<HTMLAnchorElement>(".banner__action a");
-    expect(link?.textContent).toBe("Request more credit");
+    expect(link?.textContent).toBe("Request more credits");
     expect(link?.getAttribute("href")).toBe("https://example.com/credits");
     expect(link?.getAttribute("target")).toBe("_blank");
     expect(link?.getAttribute("rel")).toBe("noopener noreferrer");
@@ -4792,7 +4792,7 @@ describe("ChatView", () => {
     });
     await waitFor(() =>
       expect(screen.container.querySelector(".chat__quota-banner")?.textContent).toContain(
-        "Your Account Deployment credit is used up",
+        "Your Account Credits are used up",
       ),
     );
     expect(screen.container.querySelector(".chat__quota-banner")?.textContent).not.toContain(
@@ -4800,7 +4800,7 @@ describe("ChatView", () => {
     );
   });
 
-  it("guides a Member to Billing in Console and shows the Operator credit link", async () => {
+  it("guides a Member to Credits in Console and shows the Operator credit link", async () => {
     const commands = {
       command: vi.fn(async (name: string) => {
         if (name === "quota_status") {
@@ -4841,14 +4841,14 @@ describe("ChatView", () => {
     });
     await waitFor(() =>
       expect(screen.container.querySelector(".chat__quota-banner")?.textContent).toContain(
-        "Your Account Deployment credit is used up",
+        "Your Account Credits are used up",
       ),
     );
     const banner = screen.container.querySelector(".chat__quota-banner");
     expect(banner?.textContent).not.toContain("Contact the Space Owner");
     expect(banner?.textContent).not.toContain("Space Admin");
     expect(banner?.querySelector<HTMLAnchorElement>(".banner__action a")?.textContent).toBe(
-      "Request more credit",
+      "Request more credits",
     );
   });
 

@@ -29,9 +29,41 @@ describe("HostedComputeCard", () => {
     await waitFor(() => expect(view.getByRole("button", { name: "Confirm pause" })).toBeTruthy());
     expect(
       view.getByText(
-        "Pausing stops every Hosted Computer, including free $0/hr ones. They sleep within 60 seconds; their working directories stay saved.",
+        "Pausing stops every Hosted Computer, including free ones. They sleep within 60 seconds; their working directories stay saved.",
       ),
     ).toBeTruthy();
     expect(onTogglePause).toHaveBeenCalledTimes(1);
+  });
+
+  it("formats Credits/hr by default and USD/hr when unit is usd", () => {
+    const creditsView = render(() => (
+      <HostedComputeCard
+        rateMicroUsdPerHour={60_000}
+        paused={false}
+        busy={false}
+        armedPause={false}
+        onSaveRate={async () => true}
+        onTogglePause={async () => {}}
+        onCancelPause={() => {}}
+      />
+    ));
+    expect(creditsView.container.textContent).toContain("Hourly rate (Credits / hr)");
+    expect(creditsView.container.textContent).toContain("60 credits/hr");
+    cleanup();
+
+    const usdView = render(() => (
+      <HostedComputeCard
+        unit="usd"
+        rateMicroUsdPerHour={60_000}
+        paused={false}
+        busy={false}
+        armedPause={false}
+        onSaveRate={async () => true}
+        onTogglePause={async () => {}}
+        onCancelPause={() => {}}
+      />
+    ));
+    expect(usdView.container.textContent).toContain("Hourly rate (USD / hr)");
+    expect(usdView.container.textContent).toContain("$0.06/hr");
   });
 });

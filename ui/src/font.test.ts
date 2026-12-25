@@ -7,7 +7,7 @@ import { automationRelative } from "@/pages/chat/model/automation";
 import { catalogs, setLocale } from "@/shared/i18n";
 import { ZH_VENDOR_DISPLAY_NAMES } from "@/shared/lib/domain";
 import { dateTimeLabel, dayLabel } from "@/shared/lib/format";
-import { formatMicroUsd, MICRO_USD_PER_USD } from "@/shared/lib/usage";
+import { formatCredits, formatMicroUsd, MICRO_USD_PER_USD } from "@/shared/lib/usage";
 
 const CJK_WEIGHTS = [
   { name: "Regular", weight: 400, cssWeight: "400" },
@@ -96,7 +96,12 @@ describe("bundled CJK font", () => {
     flush(() => setLocale("zh-CN"));
     let moneyMarks: string[];
     try {
-      moneyMarks = [formatMicroUsd(MICRO_USD_PER_USD), formatMicroUsd(1), formatMicroUsd(0)];
+      moneyMarks = [
+        formatMicroUsd(MICRO_USD_PER_USD),
+        formatMicroUsd(1),
+        formatMicroUsd(0),
+        formatCredits(MICRO_USD_PER_USD),
+      ];
     } finally {
       flush(() => setLocale("en-US"));
     }

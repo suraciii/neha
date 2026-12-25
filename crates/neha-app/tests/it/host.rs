@@ -2898,10 +2898,10 @@ async fn operator_usage_passes_the_family_to_the_deployment() {
     );
     let stdout = String::from_utf8_lossy(&compute.stdout);
     assert!(
-        stdout.contains("Total cost:                $4.20"),
+        stdout.contains("Total spent:               4,200 credits"),
         "{stdout}"
     );
-    assert!(!stdout.contains("Models $"), "{stdout}");
+    assert!(!stdout.contains("Models "), "{stdout}");
     assert!(!stdout.contains("Calls:"), "{stdout}");
 
     let model = cli(

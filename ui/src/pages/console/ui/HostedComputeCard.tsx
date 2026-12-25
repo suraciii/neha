@@ -2,7 +2,14 @@
 
 import { createEffect, createSignal, Show, untrack } from "solid-js";
 import { t } from "@/shared/i18n";
-import { formatHourlyRate, microUsdToInput, parseUsdInputToMicroUsd } from "@/shared/lib/usage";
+import {
+  formatCreditsHourlyRate,
+  formatHourlyRate,
+  microUsdToInput,
+  milliCreditsToInput,
+  parseCreditsInputToMilli,
+  parseUsdInputToMicroUsd,
+} from "@/shared/lib/usage";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import { Field, Input } from "@/shared/ui/Field";
@@ -11,6 +18,8 @@ import StatePill from "@/shared/ui/StatePill";
 
 export interface HostedComputeCardProps {
   rateMicroUsdPerHour: number;
+  /** Multi-Space Hosted bills in Credits/hr; single-Space Hosted bills in USD/hr. */
+  unit?: "credits" | "usd";
   paused: boolean;
   busy: boolean;
   armedPause: boolean;
@@ -20,29 +29,45 @@ export interface HostedComputeCardProps {
 }
 
 export default function HostedComputeCard(props: HostedComputeCardProps) {
+  const isCredits = () => props.unit !== "usd";
+  const toInput = (value: number) =>
+    isCredits() ? milliCreditsToInput(value) : microUsdToInput(value);
+
   const [computeInput, setComputeInput] = createSignal(
-    microUsdToInput(untrack(() => props.rateMicroUsdPerHour)),
+    untrack(() => toInput(props.rateMicroUsdPerHour)),
   );
   const [computeError, setComputeError] = createSignal<string | null>(null);
 
   createEffect(
-    () => props.rateMicroUsdPerHour,
-    (value) => {
-      setComputeInput(microUsdToInput(value));
+    () => [props.rateMicroUsdPerHour, props.unit] as const,
+    ([value]) => {
+      setComputeInput(toInput(value));
     },
   );
 
-  const currentRateLabel = () =>
-    props.rateMicroUsdPerHour > 0
-      ? formatHourlyRate(props.rateMicroUsdPerHour)
-      : t("console.admin.compute.free");
+  const currentRateLabel = () => {
+    if (props.rateMicroUsdPerHour <= 0) {
+      return t(isCredits() ? "console.admin.compute.freeCredits" : "console.admin.compute.free");
+    }
+    return isCredits()
+      ? formatCreditsHourlyRate(props.rateMicroUsdPerHour)
+      : formatHourlyRate(props.rateMicroUsdPerHour);
+  };
 
   async function saveComputeRate(event: SubmitEvent) {
     event.preventDefault();
     setComputeError(null);
-    const parsed = parseUsdInputToMicroUsd(computeInput());
+    const parsed = isCredits()
+      ? parseCreditsInputToMilli(computeInput())
+      : parseUsdInputToMicroUsd(computeInput());
     if (parsed === null || parsed > 1_000_000_000) {
-      setComputeError(t("console.admin.compute.invalidRate"));
+      setComputeError(
+        t(
+          isCredits()
+            ? "console.admin.compute.invalidRateCredits"
+            : "console.admin.compute.invalidRate",
+        ),
+      );
       return;
     }
     await props.onSaveRate(parsed);
@@ -52,7 +77,11 @@ export default function HostedComputeCard(props: HostedComputeCardProps) {
     <form class="host__card host__compute" onSubmit={(event) => void saveComputeRate(event)}>
       <h3 class="host__compute-title">{t("console.admin.compute.title")}</h3>
       <div class="host__compute-row">
-        <Field label={t("console.admin.compute.rate")}>
+        <Field
+          label={t(
+            isCredits() ? "console.admin.compute.rateCredits" : "console.admin.compute.rate",
+          )}
+        >
           <Input
             class="host__num"
             type="text"
@@ -67,7 +96,9 @@ export default function HostedComputeCard(props: HostedComputeCardProps) {
           {t("common.save")}
         </Button>
       </div>
-      <p class="host__muted">{t("console.admin.compute.hint")}</p>
+      <p class="host__muted">
+        {t(isCredits() ? "console.admin.compute.hintCredits" : "console.admin.compute.hint")}
+      </p>
       <Show when={computeError()}>{(message) => <Banner tone="error">{message()}</Banner>}</Show>
       <p class="host__muted">{t("console.admin.compute.current", { rate: currentRateLabel() })}</p>
       <div class="host__billing-status">

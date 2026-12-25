@@ -65,6 +65,7 @@ function summary(overrides: Partial<UsageSummaryResult> = {}): UsageSummaryResul
     compute_rate_micro_usd_per_hour: 60_000,
     hosted_compute_paused: false,
     cache_savings_micro_usd: 500_000,
+    deployment_cache_savings_micro_usd: 0,
     usage: emptyUsage,
     run_count: 3,
     call_count: 10,
@@ -96,6 +97,7 @@ function summary(overrides: Partial<UsageSummaryResult> = {}): UsageSummaryResul
         calls: 7,
         usage: emptyUsage,
         cost_micro_usd: 11_600_000,
+        deployment_cost_micro_usd: 0,
         unpriced_calls: 0,
       },
       {
@@ -106,6 +108,7 @@ function summary(overrides: Partial<UsageSummaryResult> = {}): UsageSummaryResul
         calls: 3,
         usage: emptyUsage,
         cost_micro_usd: 2_600_000,
+        deployment_cost_micro_usd: 0,
         unpriced_calls: 0,
       },
     ],
@@ -115,6 +118,7 @@ function summary(overrides: Partial<UsageSummaryResult> = {}): UsageSummaryResul
         calls: 10,
         usage: emptyUsage,
         cost_micro_usd: 14_200_000,
+        deployment_cost_micro_usd: 0,
         unpriced_calls: 0,
       },
     ],
@@ -212,11 +216,13 @@ afterEach(() => {
 });
 
 describe("UsageSection bill", () => {
-  it("leads with the amount and its non-overlapping sources, then By Bot", () => {
+  it("leads with separated Credits and BYOK USD sources, then By Bot", () => {
     const view = renderSection();
-    expect(view.container.querySelector(".usage-bill__value")?.textContent).toBe("$18.40");
+    expect(view.container.querySelector(".usage-bill__value")?.textContent).toBe(
+      "2,500 credits · $15.90",
+    );
     const sources = view.container.querySelector(".usage-bill__sources")?.textContent;
-    expect(sources).toContain("Deployment models $2.50");
+    expect(sources).toContain("Deployment models 2,500 credits");
     expect(sources).toContain("Space models $10.00");
     expect(sources).toContain("Personal models $1.70");
     expect(sources).toContain("Hosted Computers $4.20");
@@ -254,18 +260,20 @@ describe("UsageSection bill", () => {
     );
   });
 
-  it("states the reference-rate estimate basis in both languages", () => {
+  it("states the reference-rate estimate basis in both languages without converting Credits", () => {
     const view = renderSection();
     expect(view.container.textContent).toContain(
-      "Costs are estimates, not a bill. Chinese-language views convert amounts at the reference rate 1 USD = ¥7.2; billing is in USD.",
+      "Space and Personal Model costs are USD estimates, not a bill. Chinese-language views convert USD estimates at 1 USD = ¥7.2; Credits are never currency-converted.",
     );
     cleanup();
     flush(() => setLocale("zh-CN"));
     const zh = renderSection();
     expect(zh.container.textContent).toContain(
-      "费用为估算，仅供参考。中文界面按参考汇率 1 USD 兑 ¥7.2 换算，实际按 USD 结算。",
+      "Space 与个人模型费用为 USD 估算，仅供参考（按 1 USD 兑 ¥7.2 换算）；账号积分不参与汇率换算。",
     );
-    expect(zh.container.querySelector(".usage-bill__value")?.textContent).toBe("约 ¥132.48");
+    expect(zh.container.querySelector(".usage-bill__value")?.textContent).toBe(
+      "2,500 积分 · 约 ¥114.48",
+    );
   });
 
   it("keeps the supporting counts and token counters behind the row", () => {
@@ -288,6 +296,7 @@ describe("UsageSection bill", () => {
             calls: 7,
             usage,
             cost_micro_usd: 11_600_000,
+            deployment_cost_micro_usd: 0,
             unpriced_calls: 2,
           },
         ],
@@ -475,6 +484,7 @@ describe("UsageSection bill", () => {
             calls: 1,
             usage: emptyUsage,
             cost_micro_usd: 1_000_000,
+            deployment_cost_micro_usd: 0,
             unpriced_calls: 0,
           },
           {
@@ -485,6 +495,7 @@ describe("UsageSection bill", () => {
             calls: 1,
             usage: emptyUsage,
             cost_micro_usd: 2_000_000,
+            deployment_cost_micro_usd: 0,
             unpriced_calls: 0,
           },
           {
@@ -495,6 +506,7 @@ describe("UsageSection bill", () => {
             calls: 1,
             usage: emptyUsage,
             cost_micro_usd: 3_000_000,
+            deployment_cost_micro_usd: 0,
             unpriced_calls: 0,
           },
         ],
@@ -541,6 +553,10 @@ describe("UsageSection bill", () => {
       summary: summary({
         total_cost_micro_usd: 1_000_000,
         model_cost_micro_usd: 1_000_000,
+        deployment_cost_micro_usd: 0,
+        space_provided_cost_micro_usd: 1_000_000,
+        space_owned_cost_micro_usd: 1_000_000,
+        personal_cost_micro_usd: 0,
         compute_cost_micro_usd: 0,
         compute_seconds: 0,
         compute_sessions: 0,
@@ -579,8 +595,8 @@ describe("UsageSection scope and compute", () => {
       (a) => a.getAttribute("href") === "https://neha.example/console/billing",
     );
     const supportLink = links.find((a) => a.getAttribute("href") === "https://example.com/credits");
-    expect(consoleLink?.textContent).toBe("View Billing in Console");
-    expect(supportLink?.textContent).toBe("Request more credit");
+    expect(consoleLink?.textContent).toBe("View Credits in Console");
+    expect(supportLink?.textContent).toBe("Request more credits");
     cleanup();
 
     // Non-admin Members own their Account credit and also see the support link.
@@ -589,7 +605,7 @@ describe("UsageSection scope and compute", () => {
       summary: summary({ deployment_credit: credit }),
     });
     expect(member.container.querySelector(".usage-credit a")?.textContent).toBe(
-      "Request more credit",
+      "Request more credits",
     );
     cleanup();
 
@@ -764,7 +780,9 @@ describe("UsageSection reads and recovery", () => {
 
   it("keeps the last successful data and a retry when a refresh fails", () => {
     const view = renderSection({ status: "error" });
-    expect(view.container.querySelector(".usage-bill__value")?.textContent).toBe("$18.40");
+    expect(view.container.querySelector(".usage-bill__value")?.textContent).toBe(
+      "2,500 credits · $15.90",
+    );
     expect(view.getByText("This could not be read.")).toBeTruthy();
     fireEvent.click(view.getByRole("button", { name: "Try again" }));
     expect(view.onRefresh).toHaveBeenCalledTimes(1);
@@ -901,10 +919,10 @@ describe("UsageSection supporting detail", () => {
     });
     const single = view.container.querySelector(".usage-daily__single");
     expect(single?.textContent).toContain("Dec 9");
-    expect(single?.textContent).toContain("$1.40+");
+    expect(single?.textContent).toContain("1,000 credits · $0.40+");
     const item = view.container.querySelector(".usage-daily__item");
     expect(item?.querySelector(".usage-daily__split")?.textContent).toContain("Deployment");
-    expect(item?.querySelector(".usage-daily__split")?.textContent).toContain("$1.00");
+    expect(item?.querySelector(".usage-daily__split")?.textContent).toContain("1,000 credits");
   });
 
   it("names the unpriced count in an expanded day without guessing its source", () => {
@@ -960,7 +978,14 @@ describe("UsageSection web search", () => {
       summary: summary({
         usage,
         by_origin: [
-          { kind: "web_search", calls: 2, usage, cost_micro_usd: 1_500, unpriced_calls: 0 },
+          {
+            kind: "web_search",
+            calls: 2,
+            usage,
+            cost_micro_usd: 1_500,
+            deployment_cost_micro_usd: 0,
+            unpriced_calls: 0,
+          },
         ],
       }),
     });

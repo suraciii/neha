@@ -1224,7 +1224,7 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
     const unpriced = current.unpriced_calls ?? 0;
     if (unpriced > 0 && cost === 0) return t("runDetails.cost.unpriced");
     if (cost > 0 || unpriced > 0 || current.provider_scope !== undefined) {
-      return formatRunCost(cost, unpriced);
+      return formatRunCost(cost, unpriced, current.provider_scope);
     }
     return null;
   };

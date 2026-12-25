@@ -373,18 +373,46 @@ pub trait HostDeploymentConfigExt: Sized {
     /// stays authoritative without mutating the process environment.
     #[must_use]
     fn with_rate_default(self, raw: Option<&str>) -> Self;
+
+    /// Applies Credits-first and USD-fallback raw environment defaults only
+    /// while no rate is explicitly configured.
+    #[must_use]
+    fn with_rate_defaults(self, credits_raw: Option<&str>, usd_raw: Option<&str>) -> Self;
 }
 
 impl HostDeploymentConfigExt for HostDeploymentConfig {
     fn with_environment_rate_default(self) -> Self {
-        if self.hosted_compute_rate_configured {
-            return self;
-        }
-        let raw = std::env::var("NEHA_HOSTED_COMPUTE_RATE_USD_PER_HOUR")
+        let credits_raw = std::env::var("NEHA_HOSTED_COMPUTE_RATE_CREDITS_PER_HOUR")
             .ok()
             .map(|value| value.trim().to_owned())
             .filter(|value| !value.is_empty());
-        self.with_rate_default(raw.as_deref())
+        let usd_raw = std::env::var("NEHA_HOSTED_COMPUTE_RATE_USD_PER_HOUR")
+            .ok()
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
+        self.with_rate_defaults(credits_raw.as_deref(), usd_raw.as_deref())
+    }
+
+    fn with_rate_defaults(mut self, credits_raw: Option<&str>, usd_raw: Option<&str>) -> Self {
+        if self.hosted_compute_rate_configured {
+            return self;
+        }
+        if let Some(raw) = credits_raw {
+            match neha::usage::parse_credits_to_milli(raw) {
+                Ok(rate) => {
+                    self.hosted_compute_rate_micro_usd_per_hour = rate;
+                    return self;
+                }
+                Err(error) => tracing::warn!(
+                    target: "neha::hosting",
+                    event = "hosting.compute_rate_invalid",
+                    rate = %raw,
+                    error = %error,
+                    "ignoring an invalid NEHA_HOSTED_COMPUTE_RATE_CREDITS_PER_HOUR"
+                ),
+            }
+        }
+        self.with_rate_default(usd_raw)
     }
 
     fn with_rate_default(mut self, raw: Option<&str>) -> Self {
@@ -432,6 +460,27 @@ mod tests {
                 .hosted_compute_rate_micro_usd_per_hour,
             0,
             "a malformed default keeps Hosted Compute Free"
+        );
+        assert_eq!(
+            free.clone()
+                .with_rate_defaults(Some("60"), Some("0.10"))
+                .hosted_compute_rate_micro_usd_per_hour,
+            60_000,
+            "NEHA_HOSTED_COMPUTE_RATE_CREDITS_PER_HOUR takes precedence over USD fallback"
+        );
+        assert_eq!(
+            free.clone()
+                .with_rate_defaults(Some("bad"), Some("0.075"))
+                .hosted_compute_rate_micro_usd_per_hour,
+            75_000,
+            "an invalid Credits default falls back to the USD default"
+        );
+        assert_eq!(
+            free.clone()
+                .with_rate_defaults(Some("bad"), None)
+                .hosted_compute_rate_micro_usd_per_hour,
+            0,
+            "an invalid Credits default with no USD fallback leaves Hosted Compute Free"
         );
         let stale_unconfigured = HostDeploymentConfig {
             hosted_compute_rate_micro_usd_per_hour: 65_000,

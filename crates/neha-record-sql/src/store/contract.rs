@@ -4051,6 +4051,9 @@ async fn bot_usage_cost_totals_follow_recorded_ledger<F: ContractFixture>() {
         total_cost_micro_usd: 500,
         last_30_days_cost_micro_usd: 400,
         last_7_days_cost_micro_usd: 400,
+        total_deployment_cost_micro_usd: 0,
+        last_30_days_deployment_cost_micro_usd: 0,
+        last_7_days_deployment_cost_micro_usd: 0,
         cache_savings_micro_usd: 50,
     };
     let costs = fixture

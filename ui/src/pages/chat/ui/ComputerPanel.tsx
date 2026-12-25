@@ -42,6 +42,7 @@ import {
   computeAwakeSeconds,
   computeDrainingReason,
   formatComputeDuration,
+  formatCreditsHourlyRate,
   formatHourlyRate,
 } from "@/shared/lib/usage";
 import Banner from "@/shared/ui/Banner";
@@ -1260,7 +1261,9 @@ export default function ComputerPanel(props: ComputerPanelProps) {
                       >
                         <p class="computer__compute">
                           {t("computer.panel.computeRate", {
-                            rate: formatHourlyRate(computeRate()),
+                            rate: resolvedCapability()?.compute_billed_in_credits
+                              ? formatCreditsHourlyRate(computeRate())
+                              : formatHourlyRate(computeRate()),
                           })}
                         </p>
                       </Show>

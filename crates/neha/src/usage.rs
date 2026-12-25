@@ -12,6 +12,13 @@ use crate::id::Id;
 /// Micro-USD in one US dollar (`$1.00 = 1_000_000`).
 pub const MICRO_USD_PER_USD: u64 = 1_000_000;
 
+/// Sub-units (milli-credits) in one currency-free Credit (`1 Credit = 1_000`).
+///
+/// Under Neha's built-in Catalog reference convention (`1,000 Credits ≈ $1`),
+/// one milli-credit equals one stored micro-unit (`1_000_000 = 1,000 Credits`),
+/// preserving lossless 1:1 numeric continuity across existing ledgers.
+pub const MILLI_CREDITS_PER_CREDIT: u64 = 1_000;
+
 /// DeepSeek's standalone web search price in micro-USD per 1,000 successful
 /// calls. A Deployment that reuses an official DeepSeek Provider key for
 /// standalone search bills this rate and uses it for hosted-search admission.
@@ -619,6 +626,189 @@ pub fn format_signed_micro_usd(delta_micro_usd: i64) -> String {
     format!("{sign}{}", format_micro_usd(delta_micro_usd.unsigned_abs()))
 }
 
+fn format_grouped_u64(value: u64) -> String {
+    let digits = value.to_string();
+    let len = digits.len();
+    if len <= 3 {
+        return digits;
+    }
+    let mut out = String::with_capacity(len + (len - 1) / 3);
+    for (idx, ch) in digits.chars().enumerate() {
+        if idx > 0 && (len - idx).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Parses a non-negative decimal Credits string (e.g. `"2000"`, `"2,000"`,
+/// `"12.5"`, `"0.125"`) into exact integer milli-credits (`1 Credit = 1_000`).
+pub fn parse_credits_to_milli(raw: &str) -> Result<u64, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Credits amount cannot be empty".to_owned());
+    }
+    if trimmed.starts_with('-') || trimmed.starts_with('+') {
+        return Err("Credits amount must be a non-negative number".to_owned());
+    }
+    let normalized = trimmed.replace(',', "");
+    let mut parts = normalized.split('.');
+    let whole_str = parts.next().unwrap_or("");
+    let frac_str = parts.next();
+    if parts.next().is_some() {
+        return Err("Credits amount has more than one decimal point".to_owned());
+    }
+    if whole_str.is_empty() {
+        return Err("Credits amount must start with a digit".to_owned());
+    }
+    if !whole_str.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("Credits amount contains invalid digits".to_owned());
+    }
+    let whole: u64 = whole_str
+        .parse()
+        .map_err(|_| "Credits amount is too large".to_owned())?;
+    let frac: u64 = match frac_str {
+        None | Some("") => 0,
+        Some(f) => {
+            if !f.bytes().all(|b| b.is_ascii_digit()) {
+                return Err("Credits fractional part contains invalid digits".to_owned());
+            }
+            if f.len() > 3 {
+                return Err("Credits amount supports at most 3 decimal places".to_owned());
+            }
+            let mut padded = f.to_owned();
+            while padded.len() < 3 {
+                padded.push('0');
+            }
+            padded
+                .parse()
+                .map_err(|_| "Credits fractional part is invalid".to_owned())?
+        }
+    };
+    whole
+        .checked_mul(MILLI_CREDITS_PER_CREDIT)
+        .and_then(|v| v.checked_add(frac))
+        .ok_or_else(|| "Credits amount is too large".to_owned())
+}
+
+/// Formats integer milli-credits as a clean form/CLI input string (e.g.
+/// `2_000_000` -> `"2000"`, `12_500` -> `"12.5"`).
+#[must_use]
+pub fn milli_credits_to_input(milli_credits: u64) -> String {
+    let whole = milli_credits / MILLI_CREDITS_PER_CREDIT;
+    let rem = milli_credits % MILLI_CREDITS_PER_CREDIT;
+    if rem == 0 {
+        return whole.to_string();
+    }
+    let frac = format!("{rem:03}");
+    let trimmed = frac.trim_end_matches('0');
+    format!("{whole}.{trimmed}")
+}
+
+/// Formats integer milli-credits for human-readable spend/total display
+/// (`0` -> `"0"`, `1..1_000` -> `"< 1"`, `>= 1_000` -> half-up rounded grouped
+/// integer such as `"1,850"`).
+#[must_use]
+pub fn format_credits(milli_credits: u64) -> String {
+    if milli_credits == 0 {
+        return "0".to_owned();
+    }
+    if milli_credits < MILLI_CREDITS_PER_CREDIT {
+        return "< 1".to_owned();
+    }
+    let rounded =
+        milli_credits.saturating_add(MILLI_CREDITS_PER_CREDIT / 2) / MILLI_CREDITS_PER_CREDIT;
+    format_grouped_u64(rounded)
+}
+
+/// Formats remaining Credits by flooring whole units so remaining balance is
+/// never overstated (`0` -> `"0"`, `1..1_000` -> `"< 1"`, `>= 1_000` -> floored
+/// grouped integer).
+#[must_use]
+pub fn format_credits_remaining(milli_credits: u64) -> String {
+    if milli_credits == 0 {
+        return "0".to_owned();
+    }
+    if milli_credits < MILLI_CREDITS_PER_CREDIT {
+        return "< 1".to_owned();
+    }
+    format_grouped_u64(milli_credits / MILLI_CREDITS_PER_CREDIT)
+}
+
+/// Formats milli-credits together with the English unit (`"0 credits"`,
+/// `"< 1 credit"`, `"1 credit"`, `"1,850 credits"`).
+#[must_use]
+pub fn format_credits_with_unit(milli_credits: u64) -> String {
+    let num = format_credits(milli_credits);
+    if num == "1" || num == "< 1" {
+        format!("{num} credit")
+    } else {
+        format!("{num} credits")
+    }
+}
+
+/// Formats remaining milli-credits together with the English unit.
+#[must_use]
+pub fn format_credits_remaining_with_unit(milli_credits: u64) -> String {
+    let num = format_credits_remaining(milli_credits);
+    if num == "1" || num == "< 1" {
+        format!("{num} credit")
+    } else {
+        format!("{num} credits")
+    }
+}
+
+/// Formats an Operator-configured Credit rate (preserving fractional precision
+/// up to 3 decimals when non-integer, e.g. `3_000_000` -> `"3,000"`,
+/// `12_500` -> `"12.5"`).
+#[must_use]
+pub fn format_credits_rate(milli_credits: u64) -> String {
+    let whole = milli_credits / MILLI_CREDITS_PER_CREDIT;
+    let rem = milli_credits % MILLI_CREDITS_PER_CREDIT;
+    let grouped = format_grouped_u64(whole);
+    if rem == 0 {
+        return grouped;
+    }
+    let frac = format!("{rem:03}");
+    let trimmed = frac.trim_end_matches('0');
+    format!("{grouped}.{trimmed}")
+}
+
+/// Formats signed Credit deltas (e.g. `"+2,000"`, `"-500"`, `"+12.5"`).
+#[must_use]
+pub fn format_signed_credits(delta_milli_credits: i64) -> String {
+    let sign = if delta_milli_credits < 0 { "-" } else { "+" };
+    let abs = delta_milli_credits.unsigned_abs();
+    if abs == 0 {
+        return "+0".to_owned();
+    }
+    if abs < MILLI_CREDITS_PER_CREDIT {
+        let tenths = abs.saturating_add(50) / 100;
+        if tenths == 0 {
+            return format!("{sign}< 1");
+        }
+        if tenths >= 10 {
+            return format!("{sign}1");
+        }
+        return format!("{sign}0.{tenths}");
+    }
+    if abs.is_multiple_of(MILLI_CREDITS_PER_CREDIT) {
+        return format!(
+            "{sign}{}",
+            format_grouped_u64(abs / MILLI_CREDITS_PER_CREDIT)
+        );
+    }
+    let tenths = abs.saturating_add(50) / 100;
+    let whole = tenths / 10;
+    let rem = tenths % 10;
+    if rem == 0 {
+        format!("{sign}{}", format_grouped_u64(whole))
+    } else {
+        format!("{sign}{}.{rem}", format_grouped_u64(whole))
+    }
+}
+
 /// The normalized usage of one Model call.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "usage.ts")]
@@ -789,6 +979,39 @@ mod tests {
         assert_eq!(format_micro_usd(4_200), "$0.0042");
         assert_eq!(format_micro_usd(12_350_000), "$12.35");
         assert_eq!(format_signed_micro_usd(-20_000_000), "-$20.00");
+    }
+
+    #[test]
+    fn parse_and_format_credits_are_exact() {
+        assert_eq!(parse_credits_to_milli("2000").unwrap(), 2_000_000);
+        assert_eq!(parse_credits_to_milli("2,000").unwrap(), 2_000_000);
+        assert_eq!(parse_credits_to_milli("12.5").unwrap(), 12_500);
+        assert_eq!(parse_credits_to_milli("0.125").unwrap(), 125);
+        assert_eq!(parse_credits_to_milli("0").unwrap(), 0);
+        assert!(parse_credits_to_milli("-5").is_err());
+        assert!(parse_credits_to_milli("1.1234").is_err());
+        assert!(parse_credits_to_milli("$10").is_err());
+
+        assert_eq!(milli_credits_to_input(2_000_000), "2000");
+        assert_eq!(milli_credits_to_input(12_500), "12.5");
+        assert_eq!(milli_credits_to_input(0), "0");
+
+        assert_eq!(format_credits(0), "0");
+        assert_eq!(format_credits(420), "< 1");
+        assert_eq!(format_credits(1_000), "1");
+        assert_eq!(format_credits(1_500), "2");
+        assert_eq!(format_credits(1_850_000), "1,850");
+        assert_eq!(format_credits_remaining(1_900), "1");
+        assert_eq!(format_credits_remaining(999), "< 1");
+        assert_eq!(format_credits_remaining(0), "0");
+        assert_eq!(format_credits_with_unit(1_000), "1 credit");
+        assert_eq!(format_credits_with_unit(500), "< 1 credit");
+        assert_eq!(format_credits_with_unit(2_000_000), "2,000 credits");
+        assert_eq!(format_credits_rate(3_000_000), "3,000");
+        assert_eq!(format_credits_rate(12_500), "12.5");
+        assert_eq!(format_signed_credits(2_000_000), "+2,000");
+        assert_eq!(format_signed_credits(-500_000), "-500");
+        assert_eq!(format_signed_credits(12_500), "+12.5");
     }
 
     #[test]

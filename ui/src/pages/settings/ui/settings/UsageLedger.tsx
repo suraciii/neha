@@ -2,7 +2,7 @@ import { For, Show } from "solid-js";
 import UsageCounts from "@/entities/usage";
 import type { Usage } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { formatModelRate, hasUsage } from "@/shared/lib/usage";
+import { formatDeploymentModelRate, formatModelRate, hasUsage } from "@/shared/lib/usage";
 import Button from "@/shared/ui/Button";
 import Disclosure from "@/shared/ui/Disclosure";
 import type { UsageModelPrice, UsageModelPriceTarget } from "./usagePrice";
@@ -102,7 +102,10 @@ export default function UsageLedger(props: {
                           <div>
                             {t("settings.usage.rate.title")}
                             <p>
-                              {formatModelRate(price().pricing) ?? t("settings.usage.rate.unknown")}
+                              {(row.model?.scope === "deployment"
+                                ? formatDeploymentModelRate(price().pricing)
+                                : formatModelRate(price().pricing)) ??
+                                t("settings.usage.rate.unknown")}
                             </p>
                           </div>
                           <Show when={price().onEdit}>

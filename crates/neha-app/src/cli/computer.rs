@@ -18,7 +18,7 @@ use neha_space::commands::responses::{
 };
 
 use super::resolve::{confirm_destructive, resolve_bot, resolve_computer};
-use super::{escape_text, format_compute_price, format_duration};
+use super::{escape_text, format_compute_credits_price, format_compute_price, format_duration};
 use crate::client;
 use crate::client::Credential;
 use crate::computer as computer_runtime;
@@ -970,9 +970,13 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
             // process, so they have no Worker to be asleep, starting, or
             // awake; only a worker-backed Space shows a Worker phase.
             let worker_backed = worker_backed(&capabilities);
+            let billed_in_credits = capabilities.compute_billed_in_credits.unwrap_or(false);
             let now = Timestamp::now().as_microseconds();
             for computer in &result {
-                println!("{}", computer_row(computer, rate, now, worker_backed)?);
+                println!(
+                    "{}",
+                    computer_row_with_unit(computer, rate, now, worker_backed, billed_in_credits)?
+                );
                 for line in local_computer_lines(computer) {
                     println!("{line}");
                 }
@@ -1225,7 +1229,11 @@ fn compute_rate(capabilities: &ComputerCapability) -> Option<u64> {
 /// Returns the footer naming what Hosted Compute costs in this Space.
 fn hosted_compute_footer(capabilities: &ComputerCapability) -> Option<String> {
     let rate = compute_rate(capabilities)?;
-    let price = format_compute_price(rate);
+    let price = if capabilities.compute_billed_in_credits.unwrap_or(false) {
+        format_compute_credits_price(rate)
+    } else {
+        format_compute_price(rate)
+    };
     Some(if capabilities.compute_paused.unwrap_or(false) {
         format!("Hosted Compute: {price} (paused)")
     } else {
@@ -1234,11 +1242,24 @@ fn hosted_compute_footer(capabilities: &ComputerCapability) -> Option<String> {
 }
 
 /// Renders one `computer list` row.
+#[cfg(test)]
 fn computer_row(
     view: &ComputerView,
     rate: Option<u64>,
     now_micros: i64,
     worker_backed: bool,
+) -> Result<String> {
+    computer_row_with_unit(view, rate, now_micros, worker_backed, false)
+}
+
+/// Renders one `computer list` row, formatting Hosted Compute rates in either
+/// Credits/hr (multi-Space Hosted) or USD/hr (single-Space Hosted).
+fn computer_row_with_unit(
+    view: &ComputerView,
+    rate: Option<u64>,
+    now_micros: i64,
+    worker_backed: bool,
+    billed_in_credits: bool,
 ) -> Result<String> {
     let id = view.id;
     let mut name = view.name.clone();
@@ -1269,7 +1290,14 @@ fn computer_row(
     // never charged, so its row names no rate even while the deployment has
     // one.
     let rate = match rate.filter(|rate| *rate > 0) {
-        Some(rate) if kind == "hosted" => format!("  {}", format_compute_price(rate)),
+        Some(rate) if kind == "hosted" => format!(
+            "  {}",
+            if billed_in_credits {
+                format_compute_credits_price(rate)
+            } else {
+                format_compute_price(rate)
+            }
+        ),
         _ => String::new(),
     };
     Ok(format!(
@@ -1528,6 +1556,7 @@ mod tests {
             max_hosted_computers_per_space: None,
             compute_supported: None,
             compute_rate_micro_usd_per_hour: rate,
+            compute_billed_in_credits: None,
             compute_paused: paused,
         }
     }
@@ -1600,6 +1629,17 @@ mod tests {
         assert!(row.contains("  online  "), "{row}");
         assert!(!row.contains("$0.06/hr"), "{row}");
         assert!(!row.contains("[default]"), "{row}");
+
+        let hosted_credits = super::computer_row_with_unit(
+            &hosted(false, false, None),
+            Some(60_000),
+            NOW,
+            true,
+            true,
+        )
+        .expect("a multi-Space hosted Computer row");
+        assert!(hosted_credits.contains("60 credits/hr"), "{hosted_credits}");
+        assert!(!hosted_credits.contains("$0.06/hr"), "{hosted_credits}");
 
         let mut offline = view.clone();
         offline.online = false;

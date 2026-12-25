@@ -836,7 +836,7 @@ describe("ConsoleApp administration", () => {
     expect(body.models).toBeUndefined();
   });
 
-  it("grants $100 Account credit with an audit note and displays the ledger in Credits", async () => {
+  it("grants 100,000 Account credits with an audit note and displays the ledger in Credits", async () => {
     window.history.replaceState(null, "", "/admin");
     const fetchSpy = mockHostApi({ account: operator, admin: {} });
     const view = render(() => <ConsoleApp />);
@@ -844,14 +844,14 @@ describe("ConsoleApp administration", () => {
     await waitFor(() => expect(view.getByRole("tab", { name: "Credits" })).toBeTruthy());
     flush(() => fireEvent.click(view.getByRole("tab", { name: "Credits" })));
     await waitFor(() => expect(view.baseElement.textContent).toContain("Alpha User"));
-    expect(view.baseElement.textContent).toContain("$15.00");
+    expect(view.baseElement.textContent).toContain("15,000 credits");
 
     const row = rowByText(view.baseElement, "Alpha User");
     flush(() => fireEvent.click(required(buttonByText(row, "Adjust"), "Adjust button missing")));
-    const amount = view.getByPlaceholderText("USD") as HTMLInputElement;
+    const amount = view.getByPlaceholderText("Credits") as HTMLInputElement;
     const note = view.getByPlaceholderText("Audit note") as HTMLInputElement;
     const panel = required(amount.closest("form"), "Adjust form missing");
-    flush(() => fireEvent.input(amount, { target: { value: "100" } }));
+    flush(() => fireEvent.input(amount, { target: { value: "100000" } }));
     flush(() => fireEvent.input(note, { target: { value: "Enterprise starter credit" } }));
     flush(() => fireEvent.submit(panel));
 
@@ -862,7 +862,7 @@ describe("ConsoleApp administration", () => {
       ),
     );
     await waitFor(() =>
-      expect(rowByText(view.baseElement, "Alpha User").textContent).toContain("$115.00"),
+      expect(rowByText(view.baseElement, "Alpha User").textContent).toContain("115,000 credits"),
     );
 
     flush(() =>
@@ -876,7 +876,7 @@ describe("ConsoleApp administration", () => {
     await waitFor(() =>
       expect(view.baseElement.textContent).toContain("Enterprise starter credit"),
     );
-    expect(view.baseElement.textContent).toContain("+$100.00");
+    expect(view.baseElement.textContent).toContain("+100,000 credits");
     expect(
       view.baseElement.querySelector(".host__ledger-item .host__badge.badge")?.textContent?.trim(),
     ).toBe("Grant");

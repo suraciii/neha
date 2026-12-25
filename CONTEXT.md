@@ -18,7 +18,7 @@ A subdomain is one class of problem: the same actor wanting the same outcome, fa
 | Vault | Supporting | Letting a Bot use a credential without seeing it | Vault: Vault entry; MCP server credentials are held the same way |
 | Plugin | Supporting | Adding MCP tools and Skills to Bots, and distributing them | Plugin: Plugin, the Space's Skills, MCP server |
 | Model access | Generic | Choosing what a Bot thinks with | Model access: Provider (Personal, Space, Deployment), Model |
-| Billing | Supporting | Metering what a Space and its Members consume, and settling who pays | Billing: Model and Compute usage ledgers, Compute session, Deployment credit, Space Member quota, Hourly rate |
+| Billing | Supporting | Metering what a Space and its Members consume, and settling who pays | Billing: Model and Compute usage ledgers, Compute session, Credit, Space Member quota, Hourly rate |
 | Client, CLI | Generic | Reaching Spaces and Deployments from anywhere | Delivery layer, not a context: no aggregates; conforms to the Command surface |
 
 A Grant is not one context's aggregate: each resource owns the Grants over it, and Identity supplies the Accounts and roles they name.
@@ -45,7 +45,7 @@ Each row reads from the downstream context to the one it depends on. Every cross
 | Vault | Space / Record, Identity | Depends: storage and the master key; the owner's Account |
 | Model access | Space / Record, Control Plane | Depends: the Space holds Space and Personal Providers; the Control Plane holds Deployment Providers and published Model prices |
 | Model access | Billing | Depends: a Model call records its Usage and settles its charge there |
-| Billing | Space / Record, Control Plane | Depends: the Space holds the Model and Compute ledgers and Member quotas; the Control Plane holds Deployment credit balances and the Deployment ledgers |
+| Billing | Space / Record, Control Plane | Depends: the Space holds the Model and Compute ledgers and Member quotas; the Control Plane holds Account Credit balances and the Deployment ledgers |
 | Plugin | Space / Record, Vault | Depends: Plugin installation writes to the Record; MCP credentials live in the Vault |
 | Plugin | Messaging | Depends: an MCP tool stages an `app` Card on a Message and receives `app_context` from the next Message through the application layer; Messaging carries `app` Cards and `app_context` as opaque payloads without depending on Plugin |
 | Client, CLI | Identity | Holds a User's Session; a Bot's shell holds a Run token |
@@ -80,7 +80,7 @@ The authority that owns a Deployment's Accounts, credentials, Sessions, invitati
 _Avoid_: host server, identity service, deployment root
 
 **Console**:
-The Control Plane's browser surface for every Account on a Hosted Deployment: its Spaces, received Space invitations, Account and security settings, Account billing and Deployment credit when hosted billing is active, and—for an Operator—Deployment administration.
+The Control Plane's browser surface for every Account on a Hosted Deployment: its Spaces, received Space invitations, Account and security settings, Account Credits when hosted billing is active, and—for an Operator—Deployment administration.
 _Avoid_: admin console, host app, host pages, deployment root, root view, account portal, space client (use Space view)
 
 **Account**:
@@ -352,7 +352,7 @@ A Card with which a Bot asks the Acting User for a Vault entry. The User may fil
 _Avoid_: secret prompt, credential card
 
 **Provider**:
-A source of Models reachable by a Deployment, a Space, or a User: a known vendor reached with an API key, or an OpenAI-compatible server reached with its address. A Provider has one scope: Personal (owned by one User inside a Space), Space (owned by a Space and administered by its Admins), or Deployment (owned by the Operator on the Control Plane and metered to Accounts through Deployment credit).
+A source of Models reachable by a Deployment, a Space, or a User: a known vendor reached with an API key, or an OpenAI-compatible server reached with its address. A Provider has one scope: Personal (owned by one User inside a Space), Space (owned by a Space and administered by its Admins), or Deployment (owned by the Operator on the Control Plane and metered to Accounts in Credits).
 _Avoid_: vendor, backend, adapter, service
 
 **Model**:
@@ -360,7 +360,7 @@ What a Bot thinks with, offered by a Provider. A Model states whether it reads i
 _Avoid_: LLM, engine, model name
 
 **Usage**:
-The recorded consumption of Neha's paid resources: the token counts a Provider reports for Model calls, normalized as uncached input, cache read, cache write, output, and reasoning, and the runtime a Hosted Computer consumes while awake, with their recorded cost in micro-USD. Each is attributed to a User and kept in its own immutable ledger.
+The recorded consumption of Neha's paid resources: the token counts a Provider reports for Model calls, normalized as uncached input, cache read, cache write, output, and reasoning, and the runtime a Hosted Computer consumes while awake, with their recorded charge (in Credits for multi-Space Deployment resources, or micro-USD estimates for Space, Personal, and single-Space resources). Each is attributed to a User and kept in its own immutable ledger.
 _Avoid_: raw billing log, unnormalized tokens, metering record
 
 **Compute session**:
@@ -372,15 +372,15 @@ The runtime a worker-backed Hosted Computer consumes while it is awake, priced p
 _Avoid_: cloud compute, CPU time, pod time, instance hours
 
 **Hourly rate**:
-The price of one hour of Hosted Compute for a Deployment, stored as integer micro-USD. A rate of zero is Free.
+The price of one hour of Hosted Compute for a Deployment, stored in Credits per hour on multi-Space Deployments or integer micro-USD on single-Space Hosted Deployments. A rate of zero is Free.
 _Avoid_: compute price, tariff, per-hour cost
 
-**Deployment credit**:
-The dollar balance an Account spends on Deployment Models, Deployment hosted web search, and Hosted Compute across every Space the Account uses on a multi-Space Deployment. The Control Plane holds it, the Operator funds it, and each call or Compute session debits the paying User's Account.
-_Avoid_: wallet, balance (unqualified), credit line
+**Credit**:
+The currency-free usage unit an Account spends on Deployment Models, Deployment hosted web search, and Hosted Compute across every Space the Account uses on a multi-Space Deployment. The Control Plane holds each Account's Credit balance, the Operator grants or revokes it (or an external storefront issues Credits upon purchase), and each call or Compute session debits the paying User's Account. Real-money currency lives strictly outside the ledger in external purchase or subscription flows.
+_Avoid_: deployment credit, account deployment credit, wallet, balance (unqualified), credit line, dollar credit
 
 **Space Member quota**:
-A Space Member's monthly spending limit, covering Space Providers—and Hosted Compute on single-Space Hosted Deployments that carry no Deployment credit. Personal Models and Account-funded Deployment resources never count against it.
+A Space Member's monthly spending limit, covering Space Providers—and Hosted Compute on single-Space Hosted Deployments that carry no Credits. Personal Models and Account Credit-funded Deployment resources never count against it.
 _Avoid_: user limit, seat budget, plan quota
 
 **MCP server**:

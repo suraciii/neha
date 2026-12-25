@@ -1,9 +1,20 @@
-import type { ModelPricing, Usage, UsageKindFilter, UsageSummaryResult } from "@/shared/api";
+import type {
+  ModelPricing,
+  ProviderScope,
+  Usage,
+  UsageKindFilter,
+  UsageSummaryResult,
+} from "@/shared/api";
 import { type Locale, locale, t } from "@/shared/i18n";
 import { distinctName } from "@/shared/lib/computers";
 import { safeProviderName } from "@/shared/lib/models";
 
 export const MICRO_USD_PER_USD = 1_000_000;
+
+// Sub-units (milli-credits) per currency-free Credit (1 Credit = 1,000).
+// Under the built-in Catalog reference convention (1,000 Credits ≈ $1),
+// 1,000,000 stored units equal 1,000 Credits cleanly with zero migration loss.
+export const MILLI_CREDITS_PER_CREDIT = 1_000;
 
 // Display-only reference rate for Chinese readers. The billing ledger stays in
 // micro-USD and the client never fetches a live rate: no currency switch exists.
@@ -187,12 +198,185 @@ export function modelSourceLabels(
   return labels;
 }
 
-/** Formats a Run's recorded cost; a Run has no call count beside it. */
-export function formatRunCost(microUsd: number, unpricedCalls: number): string {
+/** Formats a Run's recorded cost; Deployment Runs format in currency-free Credits. */
+export function formatRunCost(
+  microUsd: number,
+  unpricedCalls: number,
+  scope?: ProviderScope | null,
+): string {
+  if (scope === "deployment") {
+    return formatCredits(microUsd);
+  }
   if (unpricedCalls > 0) {
     return microUsd === 0 ? t("usage.cost.unknown") : `${formatMicroUsd(microUsd)}+`;
   }
   return formatMicroUsd(microUsd);
+}
+
+function groupedWhole(whole: number): string {
+  return whole.toLocaleString("en-US");
+}
+
+function creditsUnit(numberText: string, language: Locale): string {
+  if (language === "zh-CN") return `${numberText} 积分`;
+  return numberText === "1" || numberText === "< 1"
+    ? `${numberText} credit`
+    : `${numberText} credits`;
+}
+
+function formatCreditsRaw(milliCredits: number, mode: "round" | "floor"): string {
+  const safe = Number.isFinite(milliCredits) && milliCredits > 0 ? Math.round(milliCredits) : 0;
+  if (safe === 0) return "0";
+  if (safe < MILLI_CREDITS_PER_CREDIT) return "< 1";
+  const whole =
+    mode === "floor"
+      ? Math.floor(safe / MILLI_CREDITS_PER_CREDIT)
+      : Math.round(safe / MILLI_CREDITS_PER_CREDIT);
+  return groupedWhole(whole);
+}
+
+/**
+ * Formats spent/total milli-credits as currency-free Credits (`1,850 credits`
+ * / `1,850 积分`, or `< 1 credit` / `< 1 积分` below one whole Credit).
+ * Never applies fiat currency symbols or exchange-rate conversion.
+ */
+export function formatCredits(milliCredits: number, language: Locale = locale()): string {
+  return creditsUnit(formatCreditsRaw(milliCredits, "round"), language);
+}
+
+/**
+ * Formats remaining milli-credits by flooring whole units so available balance
+ * is never overstated.
+ */
+export function formatCreditsRemaining(milliCredits: number, language: Locale = locale()): string {
+  return creditsUnit(formatCreditsRaw(milliCredits, "floor"), language);
+}
+
+/**
+ * Formats a signed Credit delta (e.g. `+2,000 credits`, `-500 credits`,
+ * `+2,000 积分`). Preserves up to 1 decimal for fractional legacy grants.
+ */
+export function formatSignedCredits(
+  deltaMilliCredits: number,
+  language: Locale = locale(),
+): string {
+  const sign = deltaMilliCredits < 0 ? "-" : "+";
+  const abs = Number.isFinite(deltaMilliCredits) ? Math.abs(Math.round(deltaMilliCredits)) : 0;
+  if (abs === 0) return creditsUnit("+0", language);
+  let num: string;
+  if (abs < MILLI_CREDITS_PER_CREDIT) {
+    const tenths = Math.round(abs / 100);
+    if (tenths === 0) {
+      num = "< 1";
+    } else if (tenths >= 10) {
+      num = "1";
+    } else {
+      num = `0.${tenths}`;
+    }
+  } else if (abs % MILLI_CREDITS_PER_CREDIT === 0) {
+    num = groupedWhole(abs / MILLI_CREDITS_PER_CREDIT);
+  } else {
+    const tenths = Math.round(abs / 100);
+    const whole = Math.floor(tenths / 10);
+    const rem = tenths % 10;
+    num = rem === 0 ? groupedWhole(whole) : `${groupedWhole(whole)}.${rem}`;
+  }
+  const unit = language === "zh-CN" ? "积分" : num === "1" || num === "< 1" ? "credit" : "credits";
+  return `${sign}${num} ${unit}`;
+}
+
+/** Formats an Operator-configured Credit rate number (up to 3 trimmed decimals). */
+export function formatCreditsRateNumber(milliCredits: number): string {
+  const safe = Number.isFinite(milliCredits) && milliCredits > 0 ? Math.round(milliCredits) : 0;
+  const whole = Math.floor(safe / MILLI_CREDITS_PER_CREDIT);
+  const rem = safe % MILLI_CREDITS_PER_CREDIT;
+  const grouped = groupedWhole(whole);
+  if (rem === 0) return grouped;
+  const frac = String(rem).padStart(3, "0").replace(/0+$/, "");
+  return `${grouped}.${frac}`;
+}
+
+/** Formats a multi-Space Hosted Compute rate in Credits per hour. */
+export function formatCreditsHourlyRate(
+  milliCreditsPerHour: number,
+  language: Locale = locale(),
+): string {
+  const num = formatCreditsRateNumber(milliCreditsPerHour);
+  if (language === "zh-CN") return `${num} 积分 / 小时`;
+  return num === "1" ? "1 credit/hr" : `${num} credits/hr`;
+}
+
+/** Formats a Deployment web-search rate in Credits per 1,000 searches. */
+export function formatCreditsPer1k(milliCreditsPer1k: number, language: Locale = locale()): string {
+  const num = formatCreditsRateNumber(milliCreditsPer1k);
+  if (language === "zh-CN") return `${num} 积分`;
+  return num === "1" ? "1 credit" : `${num} credits`;
+}
+
+/** Formats milli-credits as a clean decimal form input value (e.g. `2000` or `12.5`). */
+export function milliCreditsToInput(milliCredits: number | null | undefined): string {
+  if (milliCredits == null || !Number.isFinite(milliCredits)) return "";
+  const credits = Math.round(milliCredits) / MILLI_CREDITS_PER_CREDIT;
+  return Number(credits.toFixed(3)).toString();
+}
+
+/** Parses a non-negative decimal Credits string into integer milli-credits, or null if invalid. */
+export function parseCreditsInputToMilli(raw: string): number | null {
+  const trimmed = raw.trim().replaceAll(",", "");
+  if (trimmed === "") return null;
+  if (!/^\d+(?:\.\d{0,3})?$/.test(trimmed)) return null;
+  const [wholeRaw, fracRaw = ""] = trimmed.split(".");
+  const whole = Number.parseInt(wholeRaw ?? "0", 10);
+  const frac = Number.parseInt(fracRaw.padEnd(3, "0"), 10);
+  const total = whole * MILLI_CREDITS_PER_CREDIT + frac;
+  return Number.isSafeInteger(total) && total >= 0 ? total : null;
+}
+
+/**
+ * Formats a Deployment Model's pricing in Credits per 1M tokens (or explicit
+ * `0 credits` / `0 积分` when Free).
+ */
+export function formatDeploymentModelRate(
+  pricing: ModelPricing | null | undefined,
+  language: Locale = locale(),
+): string | null {
+  if (!pricing) return null;
+  if (pricingIsFree(pricing)) return creditsUnit("0", language);
+  const rate = (milli: number) => formatCreditsRateNumber(milli);
+  const unit = language === "zh-CN" ? "积分" : "credits";
+  const parts: string[] = [];
+  if (pricing.input !== 0 || pricing.output !== 0) {
+    parts.push(`${rate(pricing.input)} / ${rate(pricing.output)} ${unit}`);
+  }
+  const audio = pricing.audio_input_per_minute ?? 0;
+  if (audio > 0) parts.push(`${rate(audio)} ${unit}/min`);
+  const tts = pricing.tts_per_million_chars ?? 0;
+  if (tts > 0) parts.push(`${rate(tts)} ${unit}/1M chars`);
+  const search = pricing.web_search_per_1k ?? 0;
+  if (search > 0) parts.push(`${rate(search)} ${unit}/1k`);
+  if (parts.length === 0) return `${rate(pricing.input)} / ${rate(pricing.output)} ${unit}`;
+  return parts.join(" · ");
+}
+
+/**
+ * Formats an aggregated row that may include both Deployment hosted Credits
+ * and Space/Personal BYOK USD estimates without ever adding incompatible units.
+ */
+export function formatMixedCost(
+  deploymentCreditsMilli: number,
+  byokMicroUsd: number,
+  unpricedCalls: number,
+  calls: number,
+  preferCreditsZero = false,
+): string {
+  const hasCredits = deploymentCreditsMilli > 0;
+  const hasByok = byokMicroUsd > 0 || unpricedCalls > 0;
+  if (hasCredits && hasByok) {
+    return `${formatCredits(deploymentCreditsMilli)} · ${formatCostCoverage(byokMicroUsd, unpricedCalls, calls)}`;
+  }
+  if (hasCredits) return formatCredits(deploymentCreditsMilli);
+  if (hasByok) return formatCostCoverage(byokMicroUsd, unpricedCalls, calls);
+  return preferCreditsZero ? formatCredits(0) : formatMicroUsd(0);
 }
 
 /** Formats a signed micro-USD delta (e.g. `+$100.00`, `-$25.00`, or `约 +¥720.00`). */

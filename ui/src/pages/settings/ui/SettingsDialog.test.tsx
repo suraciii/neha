@@ -1341,6 +1341,7 @@ describe("SettingsDialog section boundaries", () => {
           compute_rate_micro_usd_per_hour: 0,
           hosted_compute_paused: false,
           cache_savings_micro_usd: 0,
+          deployment_cache_savings_micro_usd: 0,
           space_provided_cost_micro_usd: 0,
           space_owned_cost_micro_usd: 0,
           deployment_cost_micro_usd: 0,

@@ -1094,6 +1094,7 @@ async fn desktops_have_a_lifecycle() {
             "compute_rate_micro_usd_per_hour": 0,
             "compute_paused": false,
             "compute_supported": true,
+            "compute_billed_in_credits": false,
         })
     );
     let created = command(
@@ -2155,6 +2156,7 @@ async fn capabilities_report_a_space_that_keeps_desktops_awake() {
             "compute_rate_micro_usd_per_hour": 0,
             "compute_paused": false,
             "compute_supported": true,
+            "compute_billed_in_credits": false,
         })
     );
 
@@ -2239,6 +2241,7 @@ async fn desktop_quotas_are_a_space_setting() {
             "compute_rate_micro_usd_per_hour": 0,
             "compute_paused": false,
             "compute_supported": true,
+            "compute_billed_in_credits": false,
         })
     );
 
@@ -3058,6 +3061,7 @@ async fn a_process_local_space_has_no_desktops() {
             "compute_rate_micro_usd_per_hour": 0,
             "compute_paused": false,
             "compute_supported": false,
+            "compute_billed_in_credits": false,
         })
     );
     let created = command(
@@ -3082,6 +3086,7 @@ async fn a_process_local_space_has_no_desktops() {
             "compute_rate_micro_usd_per_hour": 0,
             "compute_paused": false,
             "compute_supported": false,
+            "compute_billed_in_credits": false,
         })
     );
     // An Admin may record quotas, but a Space without workers has no Desktop

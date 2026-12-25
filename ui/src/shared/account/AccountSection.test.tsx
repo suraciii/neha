@@ -233,7 +233,7 @@ describe("AccountSection email verification", () => {
 
     expect(
       await view.findByText(
-        "Verify your email to reset your password and claim your initial Deployment credit. Until then, both stay unavailable.",
+        "Verify your email to reset your password and claim your initial Credits. Until then, both stay unavailable.",
       ),
     ).toBeTruthy();
 

@@ -270,5 +270,29 @@ pub async fn fill_bot_usage_costs(
         entry.last_7_days_cost_micro_usd = entry
             .last_7_days_cost_micro_usd
             .saturating_add(totals.last_7_days_cost_micro_usd);
+        if totals.total_deployment_cost_micro_usd > 0 {
+            entry.total_deployment_cost_micro_usd = Some(
+                entry
+                    .total_deployment_cost_micro_usd
+                    .unwrap_or(0)
+                    .saturating_add(totals.total_deployment_cost_micro_usd),
+            );
+        }
+        if totals.last_30_days_deployment_cost_micro_usd > 0 {
+            entry.last_30_days_deployment_cost_micro_usd = Some(
+                entry
+                    .last_30_days_deployment_cost_micro_usd
+                    .unwrap_or(0)
+                    .saturating_add(totals.last_30_days_deployment_cost_micro_usd),
+            );
+        }
+        if totals.last_7_days_deployment_cost_micro_usd > 0 {
+            entry.last_7_days_deployment_cost_micro_usd = Some(
+                entry
+                    .last_7_days_deployment_cost_micro_usd
+                    .unwrap_or(0)
+                    .saturating_add(totals.last_7_days_deployment_cost_micro_usd),
+            );
+        }
     }
 }

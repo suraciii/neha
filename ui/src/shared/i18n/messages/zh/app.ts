@@ -826,7 +826,7 @@ const app: Record<AppKey, string> = {
   "bot.automation.skip.active": "已跳过：上一次运行仍在进行",
   "bot.automation.skip.bot_unavailable": "已跳过：创建者已不能使用这个 Bot",
   "bot.automation.skip.paused": "已跳过：这项自动化已暂停",
-  "bot.automation.skip.quota_exceeded": "已跳过：已达到月度限额或 Space 额度上限",
+  "bot.automation.skip.quota_exceeded": "已跳过：已达到月度限额或账号积分上限",
   "bot.automation.skip.stale": "已跳过：原定时间已过去超过 24 小时",
   "bot.automation.skip.throttled": "已跳过：Space 的运行名额已用完",
   "bot.automation.spacePaused": "管理员已暂停这个 Space 中的所有自动化。",
@@ -985,16 +985,16 @@ const app: Record<AppKey, string> = {
   "chat.failure.quota.member_limit_other_member":
     "本月 Space 消费限额已用完。请联系 Space 管理员调整，或切换模型。",
   "chat.failure.quota.deployment_credit_admin":
-    "你的账号部署额度已用完。请前往控制台「账单与额度」查看，或切换模型。",
+    "你的账号积分已用完。请前往控制台「积分」查看，或切换模型。",
   "chat.failure.quota.deployment_credit_member":
-    "你的账号部署额度已用完。请前往控制台「账单与额度」查看，或切换模型。",
+    "你的账号积分已用完。请前往控制台「积分」查看，或切换模型。",
   "chat.failure.quota.deployment_paused_admin": "部署管理员已暂停部署模型。",
   "chat.failure.quota.deployment_paused_member": "部署管理员已暂停部署模型。",
   "chat.failure.quota.deployment_suspended_admin":
     "部署管理员已暂停你账号的部署模型访问。请切换模型或联系部署管理员。",
   "chat.failure.quota.deployment_suspended_member":
     "部署管理员已暂停你账号的部署模型访问。请切换模型或联系部署管理员。",
-  "chat.failure.quota.deployment_unavailable": "暂时无法确认 Space 的消费额度，请稍后重试。",
+  "chat.failure.quota.deployment_unavailable": "暂时无法确认账号积分状态，请稍后重试。",
   "chat.failure.quota.compute_member_limit":
     "你的本月 Space 消费限额已用完，托管电脑已暂停。工作目录文件已完整保留；请联系 Space 管理员调整限额，调整后发送消息即可恢复。",
   "chat.failure.quota.compute_member_limit_admin":
@@ -1004,9 +1004,9 @@ const app: Record<AppKey, string> = {
   "chat.failure.quota.compute_owner_limit_member":
     "这个 Bot 的托管电脑已达到其所有者的本月 Space 消费限额。工作目录文件已完整保留；请联系电脑所有者或 Space 管理员提高限额。",
   "chat.failure.quota.compute_credit_admin":
-    "你的账号部署额度已用完，托管电脑已暂停。工作目录文件已完整保留；请前往控制台「账单与额度」补充额度，之后发送消息即可恢复。",
+    "你的账号积分已用完，托管电脑已暂停。工作目录文件已完整保留；请前往控制台「积分」补充积分，之后发送消息即可恢复。",
   "chat.failure.quota.compute_credit_member":
-    "这台托管电脑所有者的账号部署额度已用完，托管电脑已暂停。工作目录文件已完整保留；请前往控制台「账单与额度」查看或联系电脑所有者。",
+    "这台托管电脑所有者的账号积分已用完，托管电脑已暂停。工作目录文件已完整保留；请前往控制台「积分」查看或联系电脑所有者。",
   "chat.failure.quota.compute_paused_admin":
     "部署管理员已暂停托管算力，这台电脑暂时无法唤醒。工作目录文件已完整保留。",
   "chat.failure.quota.compute_paused_member":
@@ -1283,9 +1283,9 @@ const app: Record<AppKey, string> = {
   "chat.online": "在线",
   "chat.onboarding.admin": "先连接一个模型，我们就能开始聊天。",
   "chat.onboarding.creditNeededAdmin":
-    "当前账号暂无可用部署额度。你可以前往控制台账单查看，或在下方连接自己的模型。",
+    "当前账号暂无可用积分。你可以前往控制台「积分」查看，或在下方连接自己的模型。",
   "chat.onboarding.creditNeededMember":
-    "当前账号暂无可用部署额度。你可以前往控制台账单查看，或在下方连接个人模型。",
+    "当前账号暂无可用积分。你可以前往控制台「积分」查看，或在下方连接个人模型。",
   "chat.onboarding.checking": "正在检查…",
   "chat.onboarding.connectPersonal": "连接我的个人模型",
   "chat.onboarding.member": "当前 Space 还没有可用的模型。请联系 Space 管理员接入模型。",
@@ -1433,17 +1433,17 @@ const app: Record<AppKey, string> = {
   "chat.queue.waiting.many": "前面还有 {count} 个请求，排队中",
   "chat.queue.waiting.one": "前面还有 1 个请求，排队中",
   "chat.quotaBanner.creditExhaustedAdmin":
-    "你的账号部署额度已用完。请前往控制台「账单与额度」查看，或切换模型。",
+    "你的账号积分已用完。请前往控制台「积分」查看，或切换模型。",
   "chat.quotaBanner.creditExhaustedMember":
-    "你的账号部署额度已用完。请前往控制台「账单与额度」查看，或切换模型。",
+    "你的账号积分已用完。请前往控制台「积分」查看，或切换模型。",
   "chat.quotaBanner.creditSuspendedAdmin": "部署管理员已暂停你账号的云端托管访问。",
   "chat.quotaBanner.creditSuspendedMember": "部署管理员已暂停你账号的云端托管访问。",
   "chat.quotaBanner.creditLow":
-    "你的账号部署额度余额偏少：可用 {remaining} / {granted}。额度归零后部署模型与计费的托管电脑会停止。",
+    "你的账号积分余额偏少：可用 {remaining} / {granted}。积分归零后部署模型与计费的托管电脑会停止。",
   "chat.quotaBanner.creditPausedAdmin": "部署管理员已暂停部署模型。",
   "chat.quotaBanner.creditPausedMember": "部署管理员已暂停部署模型。",
   "chat.quotaBanner.computeOwnerCredit":
-    "这台托管电脑因所有者的部署额度已用完，正在暂停，工作目录文件已完整保留；所有者补充额度后发送消息即可恢复。",
+    "这台托管电脑因所有者的账号积分已用完，正在暂停，工作目录文件已完整保留；所有者补充积分后发送消息即可恢复。",
   "chat.quotaBanner.computeOwnerLimit":
     "这台托管电脑因所有者的本月 Space 消费限额用完，正在暂停，工作目录文件已完整保留；限额提高或重置后发送消息即可恢复。",
   "chat.quotaBanner.computeOwnerSuspended":
@@ -1454,7 +1454,7 @@ const app: Record<AppKey, string> = {
     "这台托管电脑已暂停，工作目录文件已完整保留；补充额度后发送消息即可恢复。",
   "chat.quotaBanner.computePaused": "部署管理员已暂停托管算力，恢复前这台电脑无法唤醒。",
   "chat.quotaBanner.dismiss": "关闭",
-  "chat.quotaBanner.openBilling": "查看账单",
+  "chat.quotaBanner.openBilling": "查看积分",
   "chat.quotaBanner.personalModelHint": "也可以切换到自己的模型。",
   "chat.quotaBanner.memberExhausted":
     "已达到本月 Space 限额（{spent} / {limit}）。模型与托管电脑会停止，请联系 Space 管理员。",
@@ -2286,7 +2286,7 @@ const app: Record<AppKey, string> = {
   "roster.account": "账号",
   "roster.accountSecurity": "账号与安全",
   "roster.administration": "部署管理",
-  "roster.billing": "账单与额度",
+  "roster.billing": "积分",
   "roster.invitations": "邀请",
   "roster.yourSpaces": "你的 Space",
   "roster.accountFor": "{name} 的账号",
@@ -2850,7 +2850,7 @@ const app: Record<AppKey, string> = {
   "settings.computers.bots.none": "未分配 Bot",
   "settings.computers.bots.exclusive": "这台电脑只接受一个 Bot。",
   "settings.computers.bots.title": "哪些 Bot 能用这台电脑？",
-  "settings.computers.compute.free": "托管算力：免费（$0/小时）",
+  "settings.computers.compute.free": "托管算力：免费",
   "settings.computers.compute.draining": "正在停止：{reason}",
   "settings.computers.compute.paused": "托管算力：已暂停",
   "settings.computers.compute.rate": "托管算力：{rate}",
@@ -2871,7 +2871,8 @@ const app: Record<AppKey, string> = {
   "settings.computers.create.exclusiveHint": "只有单个 Bot 能使用这台电脑。",
   "settings.computers.create.free": "此 Space 的托管算力免费。",
   "settings.computers.create.name": "名称",
-  "settings.computers.create.rate": "运行时按 {rate} 计入你的账号部署额度。",
+  "settings.computers.create.rate": "运行时按 {rate} 计费。",
+  "settings.computers.create.rateCredits": "运行时按 {rate} 从你的账号积分扣除。",
   "settings.computers.create.sharing": "共享方式",
   "settings.computers.create.sharedHint": "你的任何 Bot 都能使用这台电脑。",
   "settings.computers.hosted.delete": "删除",
@@ -3319,7 +3320,7 @@ const app: Record<AppKey, string> = {
   "settings.models.default.search": "搜索模型或提供商",
   "settings.models.default.thinking": "默认推理等级：{level}。",
   "settings.models.default.title": "默认模型",
-  "settings.models.deployment.hint": "由部署管理员配置，使用你的账号部署额度。",
+  "settings.models.deployment.hint": "由部署管理员配置，使用你的账号积分。",
   "settings.models.deployment.paused": "部署管理员已停用所有部署模型。",
   "settings.models.deployment.suspended": "你的账号已无法使用部署模型。",
   "settings.models.deployment.title": "部署模型",
@@ -3570,8 +3571,8 @@ const app: Record<AppKey, string> = {
   "settings.spaceUsage.credit.detail": "已用 {spent} / 总计 {granted}",
   "settings.spaceUsage.credit.remaining": "可用 {remaining}",
   "settings.spaceUsage.credit.split": "模型 {models} · 电脑 {computers}",
-  "settings.spaceUsage.credit.title": "账号部署额度",
-  "settings.spaceUsage.credit.manage": "前往控制台账单",
+  "settings.spaceUsage.credit.title": "账号积分",
+  "settings.spaceUsage.credit.manage": "前往控制台积分",
   "settings.spaceUsage.defaultLimit.clear": "设为无限制",
   "settings.spaceUsage.defaultLimit.clearHint": "移除未单独设限成员的默认月度限额。",
   "settings.spaceUsage.defaultLimit.clearMembers":
@@ -3634,7 +3635,7 @@ const app: Record<AppKey, string> = {
   "settings.usage.compute.paused": "托管算力已在部署范围内暂停。",
   "settings.usage.compute.sessions": "{count} 个会话",
   "settings.usage.compute.sessions.one": "{count} 个会话",
-  "settings.usage.credit.exhausted": "部署额度已用完。",
+  "settings.usage.credit.exhausted": "账号积分已用完。",
   "settings.usage.daily.empty": "所选时间范围暂无用量记录。",
   "settings.usage.daily.peak": "单日最高 {amount}",
   "settings.usage.daily.runtimeTitle": "每日运行时间",
@@ -3651,7 +3652,7 @@ const app: Record<AppKey, string> = {
   "settings.usage.detail.title": "用量详情",
   "settings.usage.detail.unpriced": "未计价调用",
   "settings.usage.estimateNote":
-    "费用为估算，仅供参考。中文界面按参考汇率 1 USD 兑 ¥7.2 换算，实际按 USD 结算。",
+    "Space 与个人模型费用为 USD 估算，仅供参考（按 1 USD 兑 ¥7.2 换算）；账号积分不参与汇率换算。",
   "settings.usage.kind.all": "全部",
   "settings.usage.kind.compute": "电脑",
   "settings.usage.kind.model": "模型",

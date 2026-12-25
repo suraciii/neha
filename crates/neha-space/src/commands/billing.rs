@@ -178,7 +178,7 @@ pub(super) async fn usage_summary(
     } else {
         None
     };
-    let result = {
+    let mut result = {
         let state = context
             .state
             .read()
@@ -202,6 +202,7 @@ pub(super) async fn usage_summary(
             now,
         )
     };
+    result.compute_billed_in_credits = Some(multi_space);
     Ok(Outcome {
         committed: None,
         result: serde_json::to_value(result).map_err(json_error)?,

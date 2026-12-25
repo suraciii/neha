@@ -535,7 +535,7 @@ async fn free_hosted_search_needs_no_credit_but_still_honors_pause_and_suspensio
         .await
         .unwrap_err();
     assert!(
-        paid_refusal.contains("credit is exhausted"),
+        paid_refusal.contains("credits are exhausted"),
         "{paid_refusal}"
     );
 

@@ -57,7 +57,7 @@ import {
   botPersonalModelDisabled,
   modelUsable,
 } from "@/shared/lib/models";
-import { formatMicroUsd } from "@/shared/lib/usage";
+import { formatCredits, formatCreditsRemaining, formatMicroUsd } from "@/shared/lib/usage";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import CreditSupportLink from "@/shared/ui/CreditSupportLink";
@@ -1255,8 +1255,8 @@ export default function ChatView(props: ChatViewProps) {
       return {
         key: "credit-low",
         text: t("chat.quotaBanner.creditLow", {
-          remaining: formatMicroUsd(credit.remaining_micro_usd),
-          granted: formatMicroUsd(credit.granted_micro_usd),
+          remaining: formatCreditsRemaining(credit.remaining_micro_usd),
+          granted: formatCredits(credit.granted_micro_usd),
         }),
         billingUrl,
         supportUrl: credit.billing_support_url ?? undefined,

@@ -262,6 +262,9 @@ async fn model_usage_aggregate(
                 CAST(COALESCE(SUM(cost_micro_usd), 0) AS BIGINT) AS cost_micro_usd, \
                 CAST(COALESCE(SUM(cache_savings_micro_usd), 0) AS BIGINT) \
                     AS cache_savings_micro_usd, \
+                CAST(COALESCE(SUM(CASE WHEN provider_scope = 'deployment' \
+                    THEN cache_savings_micro_usd ELSE 0 END), 0) AS BIGINT) \
+                    AS deployment_cache_savings_micro_usd, \
                 CAST(COUNT(CASE WHEN pricing_status = 'unpriced' THEN 1 END) AS BIGINT) \
                     AS unpriced_calls, \
                 CAST(COUNT(DISTINCT run_id) AS BIGINT) AS runs, \
@@ -283,6 +286,8 @@ async fn model_usage_aggregate(
     let cost_micro_usd = saturating_non_negative_u64(totals.get_i64("cost_micro_usd")?);
     let cache_savings_micro_usd =
         saturating_non_negative_u64(totals.get_i64("cache_savings_micro_usd")?);
+    let deployment_cache_savings_micro_usd =
+        saturating_non_negative_u64(totals.get_i64("deployment_cache_savings_micro_usd")?);
     let unpriced_calls = saturating_non_negative_u64(totals.get_i64("unpriced_calls")?);
     let runs = saturating_non_negative_u64(totals.get_i64("runs")?);
     let deployment_calls = saturating_non_negative_u64(totals.get_i64("deployment_calls")?);
@@ -345,6 +350,8 @@ async fn model_usage_aggregate(
                 CAST(COALESCE(SUM(reasoning), 0) AS BIGINT) AS reasoning, \
                 CAST(COALESCE(SUM(web_search_requests), 0) AS BIGINT) AS web_search_requests, \
                 CAST(COALESCE(SUM(cost_micro_usd), 0) AS BIGINT) AS cost_micro_usd, \
+                CAST(COALESCE(SUM(CASE WHEN provider_scope = 'deployment' \
+                    THEN cost_micro_usd ELSE 0 END), 0) AS BIGINT) AS deployment_cost_micro_usd, \
                 CAST(COUNT(CASE WHEN pricing_status = 'unpriced' THEN 1 END) AS BIGINT) \
                     AS unpriced_calls \
          FROM usage_records WHERE ",
@@ -364,6 +371,9 @@ async fn model_usage_aggregate(
                 calls: saturating_non_negative_u64(row.get_i64("calls")?),
                 usage: usage_sums(row)?,
                 cost_micro_usd: saturating_non_negative_u64(row.get_i64("cost_micro_usd")?),
+                deployment_cost_micro_usd: saturating_non_negative_u64(
+                    row.get_i64("deployment_cost_micro_usd")?,
+                ),
                 unpriced_calls: saturating_non_negative_u64(row.get_i64("unpriced_calls")?),
             })
         })
@@ -381,6 +391,9 @@ async fn model_usage_aggregate(
                 CAST(COALESCE(SUM(cost_micro_usd), 0) AS BIGINT) AS cost_micro_usd, \
                 CAST(COALESCE(SUM(cache_savings_micro_usd), 0) AS BIGINT) \
                     AS cache_savings_micro_usd, \
+                CAST(COALESCE(SUM(CASE WHEN provider_scope = 'deployment' \
+                    THEN cache_savings_micro_usd ELSE 0 END), 0) AS BIGINT) \
+                    AS deployment_cache_savings_micro_usd, \
                 CAST(COUNT(CASE WHEN pricing_status = 'unpriced' THEN 1 END) AS BIGINT) \
                     AS unpriced_calls \
          FROM usage_records WHERE ",
@@ -419,7 +432,7 @@ async fn model_usage_aggregate(
     let mut q = exec.sql();
     q.push(
         "WITH ranked AS ( \
-            SELECT bot_id, acting_user_id, bot_name, run_id, pricing_status, \
+            SELECT bot_id, acting_user_id, bot_name, run_id, pricing_status, provider_scope, \
                     uncached_input, cache_read, cache_write, output, reasoning, \
                     web_search_requests, \
                    cost_micro_usd, cache_savings_micro_usd, created_at, id, \
@@ -442,6 +455,8 @@ async fn model_usage_aggregate(
                 CAST(COALESCE(SUM(reasoning), 0) AS BIGINT) AS reasoning, \
                     CAST(COALESCE(SUM(web_search_requests), 0) AS BIGINT) AS web_search_requests, \
                 CAST(COALESCE(SUM(cost_micro_usd), 0) AS BIGINT) AS cost_micro_usd, \
+                CAST(COALESCE(SUM(CASE WHEN provider_scope = 'deployment' \
+                    THEN cost_micro_usd ELSE 0 END), 0) AS BIGINT) AS deployment_cost_micro_usd, \
                 CAST(COUNT(CASE WHEN pricing_status = 'unpriced' THEN 1 END) AS BIGINT) \
                     AS unpriced_calls, \
                 CAST(COUNT(DISTINCT run_id) AS BIGINT) AS runs, \
@@ -470,6 +485,9 @@ async fn model_usage_aggregate(
                 calls: saturating_non_negative_u64(row.get_i64("calls")?),
                 usage: usage_sums(row)?,
                 cost_micro_usd: saturating_non_negative_u64(row.get_i64("cost_micro_usd")?),
+                deployment_cost_micro_usd: saturating_non_negative_u64(
+                    row.get_i64("deployment_cost_micro_usd")?,
+                ),
                 unpriced_calls: saturating_non_negative_u64(row.get_i64("unpriced_calls")?),
                 runs: saturating_non_negative_u64(row.get_i64("runs")?),
             })
@@ -530,6 +548,7 @@ async fn model_usage_aggregate(
         usage,
         cost_micro_usd,
         cache_savings_micro_usd,
+        deployment_cache_savings_micro_usd,
         unpriced_calls,
         runs,
         deployment_calls,
@@ -873,6 +892,9 @@ async fn bot_usage_costs_from_totals(
                 )?,
                 last_30_days_cost_micro_usd: 0,
                 last_7_days_cost_micro_usd: 0,
+                total_deployment_cost_micro_usd: 0,
+                last_30_days_deployment_cost_micro_usd: 0,
+                last_7_days_deployment_cost_micro_usd: 0,
             },
         );
     }
@@ -900,6 +922,22 @@ async fn bot_usage_costs_from_totals(
         "week_cost_hi",
         "week_cost_lo",
     );
+    push_saturating_sum(
+        &mut q,
+        dialect,
+        "CASE WHEN provider_scope = 'deployment' AND created_at <= bounds.now_at AND created_at >= bounds.cut_30 AND cost_micro_usd > 0 THEN cost_micro_usd ELSE 0 END",
+        "month_dep_cost",
+        "month_dep_cost_hi",
+        "month_dep_cost_lo",
+    );
+    push_saturating_sum(
+        &mut q,
+        dialect,
+        "CASE WHEN provider_scope = 'deployment' AND created_at <= bounds.now_at AND created_at >= bounds.cut_7 AND cost_micro_usd > 0 THEN cost_micro_usd ELSE 0 END",
+        "week_dep_cost",
+        "week_dep_cost_hi",
+        "week_dep_cost_lo",
+    );
     q.push(" FROM usage_records CROSS JOIN bounds WHERE ")
         .where_space()
         .push("acting_user_id = ")
@@ -925,9 +963,25 @@ async fn bot_usage_costs_from_totals(
             "month_cost_lo",
         )?;
         let week = read_saturating_sum(&row, dialect, "week_cost", "week_cost_hi", "week_cost_lo")?;
+        let month_dep = read_saturating_sum(
+            &row,
+            dialect,
+            "month_dep_cost",
+            "month_dep_cost_hi",
+            "month_dep_cost_lo",
+        )?;
+        let week_dep = read_saturating_sum(
+            &row,
+            dialect,
+            "week_dep_cost",
+            "week_dep_cost_hi",
+            "week_dep_cost_lo",
+        )?;
         if let Some(costs) = totals.get_mut(&bot_id) {
             costs.last_30_days_cost_micro_usd = month;
             costs.last_7_days_cost_micro_usd = week;
+            costs.last_30_days_deployment_cost_micro_usd = month_dep;
+            costs.last_7_days_deployment_cost_micro_usd = week_dep;
         } else {
             // A Bot with window rows but no summary row predates the schema 69
             // backfill (or the summary is being repaired); the bounded window
@@ -939,8 +993,44 @@ async fn bot_usage_costs_from_totals(
                     cache_savings_micro_usd: 0,
                     last_30_days_cost_micro_usd: month,
                     last_7_days_cost_micro_usd: week,
+                    total_deployment_cost_micro_usd: month_dep,
+                    last_30_days_deployment_cost_micro_usd: month_dep,
+                    last_7_days_deployment_cost_micro_usd: week_dep,
                 },
             );
+        }
+    }
+    // Separate all-time Deployment hosted Model spend (in milli-credits) without
+    // altering the schema-69 `bot_usage_cost_totals` table.
+    let mut dep_q = exec.sql();
+    dep_q.push("SELECT bot_id");
+    push_saturating_sum(
+        &mut dep_q,
+        dialect,
+        "CASE WHEN cost_micro_usd > 0 THEN cost_micro_usd ELSE 0 END",
+        "dep_total",
+        "dep_total_hi",
+        "dep_total_lo",
+    );
+    dep_q
+        .push(" FROM usage_records WHERE ")
+        .where_space()
+        .push("acting_user_id = ")
+        .bind(acting_user)
+        .push(" AND bot_id IS NOT NULL AND provider_scope = 'deployment'");
+    if let Some(bot) = bot_filter {
+        dep_q.push(" AND bot_id = ").bind(bot);
+    }
+    dep_q.push(" GROUP BY bot_id");
+    for row in exec.fetch_all(dep_q).await? {
+        let bot_id = row
+            .get_str("bot_id")?
+            .parse::<Id>()
+            .map_err(|_| corrupt("usage bot_id"))?;
+        let dep_total =
+            read_saturating_sum(&row, dialect, "dep_total", "dep_total_hi", "dep_total_lo")?;
+        if let Some(costs) = totals.get_mut(&bot_id) {
+            costs.total_deployment_cost_micro_usd = dep_total;
         }
     }
     Ok(totals)
@@ -998,6 +1088,30 @@ async fn bot_usage_costs_legacy(
         "week_cost_hi",
         "week_cost_lo",
     );
+    push_saturating_sum(
+        &mut q,
+        dialect,
+        "CASE WHEN provider_scope = 'deployment' AND cost_micro_usd > 0 THEN cost_micro_usd ELSE 0 END",
+        "total_dep_cost",
+        "total_dep_cost_hi",
+        "total_dep_cost_lo",
+    );
+    push_saturating_sum(
+        &mut q,
+        dialect,
+        "CASE WHEN provider_scope = 'deployment' AND created_at <= bounds.now_at AND created_at >= bounds.cut_30 AND cost_micro_usd > 0 THEN cost_micro_usd ELSE 0 END",
+        "month_dep_cost",
+        "month_dep_cost_hi",
+        "month_dep_cost_lo",
+    );
+    push_saturating_sum(
+        &mut q,
+        dialect,
+        "CASE WHEN provider_scope = 'deployment' AND created_at <= bounds.now_at AND created_at >= bounds.cut_7 AND cost_micro_usd > 0 THEN cost_micro_usd ELSE 0 END",
+        "week_dep_cost",
+        "week_dep_cost_hi",
+        "week_dep_cost_lo",
+    );
     q.push(" FROM usage_records CROSS JOIN bounds WHERE ")
         .where_space()
         .push("acting_user_id = ")
@@ -1043,6 +1157,27 @@ async fn bot_usage_costs_legacy(
                     "week_cost",
                     "week_cost_hi",
                     "week_cost_lo",
+                )?,
+                total_deployment_cost_micro_usd: read_saturating_sum(
+                    &row,
+                    dialect,
+                    "total_dep_cost",
+                    "total_dep_cost_hi",
+                    "total_dep_cost_lo",
+                )?,
+                last_30_days_deployment_cost_micro_usd: read_saturating_sum(
+                    &row,
+                    dialect,
+                    "month_dep_cost",
+                    "month_dep_cost_hi",
+                    "month_dep_cost_lo",
+                )?,
+                last_7_days_deployment_cost_micro_usd: read_saturating_sum(
+                    &row,
+                    dialect,
+                    "week_dep_cost",
+                    "week_dep_cost_hi",
+                    "week_dep_cost_lo",
                 )?,
             },
         );

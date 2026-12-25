@@ -1894,7 +1894,7 @@ mod tests {
             refusals[0].1,
             ComputeRefusal::AccountCreditExhausted { .. }
         ));
-        assert!(refusals[0].1.message().contains("credit is exhausted"));
+        assert!(refusals[0].1.message().contains("credits are exhausted"));
     }
 
     #[tokio::test]

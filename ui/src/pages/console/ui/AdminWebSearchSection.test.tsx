@@ -244,7 +244,7 @@ describe("AdminWebSearchSection", () => {
     expect(view.getByText("Key saved")).toBeTruthy();
   });
 
-  it("shows the current price in USD in both languages and keeps Save and Test in one row", async () => {
+  it("shows the current price in Credits in both languages and keeps Save and Test in one row", async () => {
     const fake = fakeController(
       config({
         provider: "deepseek",
@@ -255,7 +255,7 @@ describe("AdminWebSearchSection", () => {
     );
     const view = renderSection(fake.billing);
     await waitFor(() =>
-      expect(view.getByText("Current price: $0.50 per 1,000 searches")).toBeTruthy(),
+      expect(view.getByText("Current price: 500 credits per 1,000 searches")).toBeTruthy(),
     );
     const save = view.getByRole("button", { name: "Save" });
     const test = view.getByRole("button", { name: "Test" });
@@ -268,8 +268,9 @@ describe("AdminWebSearchSection", () => {
     cleanup();
     flush(() => setLocale("zh-CN"));
     const zhView = renderSection(fake.billing);
-    await waitFor(() => expect(zhView.getByText("当前价格：每 1,000 次 $0.50")).toBeTruthy());
+    await waitFor(() => expect(zhView.getByText("当前价格：每 1,000 次 500 积分")).toBeTruthy());
     expect(zhView.container.textContent).not.toContain("¥");
+    expect(zhView.container.textContent).not.toContain("$");
   });
 
   it("keeps the SearXNG keyless explanation in the backend field hint", async () => {
@@ -321,7 +322,7 @@ describe("AdminWebSearchSection", () => {
     flush(() => fireEvent.input(baseUrl, { target: { value: "http://127.0.0.1:8888" } }));
     const price = priceInput(view);
     if (!price) throw new Error("missing price field");
-    flush(() => fireEvent.input(price, { target: { value: "0.50" } }));
+    flush(() => fireEvent.input(price, { target: { value: "500" } }));
     flush(() => fireEvent.click(view.getByRole("button", { name: "Save" })));
 
     await waitFor(() => expect(fake.updateWebSearch).toHaveBeenCalledTimes(1));
@@ -332,7 +333,7 @@ describe("AdminWebSearchSection", () => {
       price_per_1k_micro_usd: 500_000,
     });
     await waitFor(() =>
-      expect(view.getByText("Current price: $0.50 per 1,000 searches")).toBeTruthy(),
+      expect(view.getByText("Current price: 500 credits per 1,000 searches")).toBeTruthy(),
     );
     expect(view.container.querySelector('input[name="deployment_web_search_key"]')).toBeNull();
   });
@@ -351,7 +352,7 @@ describe("AdminWebSearchSection", () => {
     flush(() => fireEvent.input(price, { target: { value: "" } }));
     flush(() => fireEvent.click(view.getByRole("button", { name: "Save" })));
     expect(
-      view.getByText("Enter a price from 0 to 1,000,000 USD per 1,000 searches."),
+      view.getByText("Enter a price from 0 to 1,000,000,000 credits per 1,000 searches."),
     ).toBeTruthy();
     expect(fake.updateWebSearch).not.toHaveBeenCalled();
 
@@ -381,7 +382,7 @@ describe("AdminWebSearchSection", () => {
       base_url: "https://search.example.com",
       price_per_1k_micro_usd: 0,
     });
-    await waitFor(() => expect(view.getByText("Free ($0 per 1,000 searches)")).toBeTruthy());
+    await waitFor(() => expect(view.getByText("Free (0 credits per 1,000 searches)")).toBeTruthy());
   });
 
   it("saves and clears the sealed key without echoing it", async () => {

@@ -1808,6 +1808,7 @@ mod tests {
             max_hosted_computers_per_space: None,
             compute_supported: None,
             compute_rate_micro_usd_per_hour: None,
+            compute_billed_in_credits: None,
             compute_paused: None,
         };
         let mut output = Vec::new();

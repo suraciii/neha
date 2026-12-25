@@ -10,10 +10,13 @@ use neha::surface::{
     SpaceQuotaGetResult, SpaceQuotaMemberSet, UsagePeriod, UsageQueryScope, UsageSummaryRequest,
     UsageSummaryResult,
 };
-use neha::usage::{ProviderScope, UsageKindFilter, format_micro_usd, parse_usd_to_micro_usd};
+use neha::usage::{
+    ProviderScope, UsageKindFilter, format_credits_remaining_with_unit, format_credits_with_unit,
+    format_micro_usd, parse_usd_to_micro_usd,
+};
 use neha_record::billing::safe_provider_label;
 
-use super::{compute_usage_text, escape_text, format_duration};
+use super::{compute_credits_usage_text, compute_usage_text, escape_text, format_duration};
 use crate::client::{self, Credential};
 
 #[derive(Subcommand)]
@@ -377,37 +380,121 @@ fn usage_summary_text(summary: &UsageSummaryResult, space_scope: bool, kind: Usa
         && free_compute
         && summary.compute_seconds > 0
         && summary.call_count == 0;
+    let uses_credits = summary
+        .compute_billed_in_credits
+        .unwrap_or_else(|| summary.deployment_credit.is_some());
+    let has_deployment = summary.deployment_cost_micro_usd > 0
+        || summary
+            .by_model
+            .iter()
+            .any(|row| row.provider_scope == ProviderScope::Deployment);
+    let deployment_only_models = has_deployment
+        && summary.space_owned_cost_micro_usd == 0
+        && summary.personal_cost_micro_usd == 0
+        && summary
+            .by_model
+            .iter()
+            .all(|row| row.provider_scope == ProviderScope::Deployment);
     let mut out = format!(
         "{} Usage ({:?})\n",
         if space_scope { "Space" } else { "Personal" },
         summary.period
     );
     if !runtime_only {
-        let total = if show_models {
-            covered(
-                summary.total_cost_micro_usd,
-                (summary.call_count, summary.unpriced_calls),
-            )
+        if uses_credits || has_deployment {
+            let hosted_models = if show_models {
+                summary.deployment_cost_micro_usd
+            } else {
+                0
+            };
+            let hosted_compute = if show_compute && uses_credits {
+                summary.compute_cost_micro_usd
+            } else {
+                0
+            };
+            let byok_compute = if show_compute && !uses_credits {
+                summary.compute_cost_micro_usd
+            } else {
+                0
+            };
+            let hosted_total = hosted_models.saturating_add(hosted_compute);
+            let byok_models = if show_models {
+                if space_scope {
+                    summary.space_owned_cost_micro_usd
+                } else {
+                    summary
+                        .space_owned_cost_micro_usd
+                        .saturating_add(summary.personal_cost_micro_usd)
+                }
+            } else {
+                0
+            };
+            let byok_total = byok_models.saturating_add(byok_compute);
+            let byok_calls = summary
+                .by_model
+                .iter()
+                .filter(|row| row.provider_scope != ProviderScope::Deployment)
+                .fold((0u64, 0u64), |(c, u), row| {
+                    (
+                        c.saturating_add(row.calls),
+                        u.saturating_add(row.unpriced_calls),
+                    )
+                });
+            if hosted_total > 0
+                || (uses_credits && byok_total == 0 && byok_calls.0 == 0)
+                || deployment_only_models
+            {
+                out.push_str(&format!(
+                    "  Hosted Credits: {}\n",
+                    format_credits_with_unit(hosted_total)
+                ));
+                if show_models && show_compute && has_compute && uses_credits {
+                    out.push_str(&format!(
+                        "    Models {} · Computers {}\n",
+                        format_credits_with_unit(hosted_models),
+                        if free_compute && hosted_compute == 0 {
+                            format_duration(summary.compute_seconds)
+                        } else {
+                            format_credits_with_unit(hosted_compute)
+                        }
+                    ));
+                }
+            }
+            if byok_total > 0 || byok_calls.0 > 0 {
+                let byok_text = if byok_calls.0 > 0 {
+                    covered(byok_total, byok_calls)
+                } else {
+                    format_micro_usd(byok_total)
+                };
+                out.push_str(&format!("  BYOK estimate: {byok_text}\n"));
+            }
         } else {
-            format_micro_usd(summary.total_cost_micro_usd)
-        };
-        out.push_str(&format!("  Total cost:    {total}\n"));
-    }
-    // The split only earns its line once Hosted Compute contributes; a
-    // Models-only report would otherwise repeat the total.
-    if show_models && show_compute && !runtime_only && has_compute {
-        out.push_str(&format!(
-            "    Models {} · Computers {}\n",
-            covered(
-                summary.model_cost_micro_usd,
-                (summary.call_count, summary.unpriced_calls)
-            ),
-            compute_amount(
-                summary.compute_cost_micro_usd,
-                summary.compute_seconds,
-                free_compute
-            )
-        ));
+            let total = if show_models {
+                covered(
+                    summary.total_cost_micro_usd,
+                    (summary.call_count, summary.unpriced_calls),
+                )
+            } else {
+                format_micro_usd(summary.total_cost_micro_usd)
+            };
+            out.push_str(&format!("  Total cost:    {total}\n"));
+            // The split only earns its line once Hosted Compute contributes; a
+            // Models-only report would otherwise repeat the total.
+            if show_models && show_compute && has_compute {
+                out.push_str(&format!(
+                    "    Models {} · Computers {}\n",
+                    covered(
+                        summary.model_cost_micro_usd,
+                        (summary.call_count, summary.unpriced_calls)
+                    ),
+                    compute_amount(
+                        summary.compute_cost_micro_usd,
+                        summary.compute_seconds,
+                        free_compute
+                    )
+                ));
+            }
+        }
     }
     if show_models && !runtime_only {
         let deployment = scope_coverage(summary, ProviderScope::Deployment);
@@ -415,9 +502,33 @@ fn usage_summary_text(summary: &UsageSummaryResult, space_scope: bool, kind: Usa
         if space_scope {
             out.push_str(&format!(
                 "    Deployment: {}  Space Providers: {}\n",
-                covered(summary.deployment_cost_micro_usd, deployment),
+                if uses_credits || has_deployment {
+                    format_credits_with_unit(summary.deployment_cost_micro_usd)
+                } else {
+                    covered(summary.deployment_cost_micro_usd, deployment)
+                },
                 covered(summary.space_owned_cost_micro_usd, space),
             ));
+        } else if uses_credits || has_deployment {
+            let personal = scope_coverage(summary, ProviderScope::Personal);
+            if summary.deployment_cost_micro_usd > 0 || deployment.0 > 0 {
+                out.push_str(&format!(
+                    "    Hosted Models:  {}\n",
+                    format_credits_with_unit(summary.deployment_cost_micro_usd)
+                ));
+            }
+            if summary.space_owned_cost_micro_usd > 0 || space.0 > 0 {
+                out.push_str(&format!(
+                    "    Space Models:   {}\n",
+                    covered(summary.space_owned_cost_micro_usd, space)
+                ));
+            }
+            if summary.personal_cost_micro_usd > 0 || personal.0 > 0 {
+                out.push_str(&format!(
+                    "    Personal:       {}\n",
+                    covered(summary.personal_cost_micro_usd, personal)
+                ));
+            }
         } else {
             let personal = scope_coverage(summary, ProviderScope::Personal);
             let provided = (
@@ -435,10 +546,23 @@ fn usage_summary_text(summary: &UsageSummaryResult, space_scope: bool, kind: Usa
                 covered(summary.personal_cost_micro_usd, personal)
             ));
         }
-        out.push_str(&format!(
-            "  Cache savings: {}\n",
-            format_micro_usd(summary.cache_savings_micro_usd)
-        ));
+        if uses_credits {
+            let byok_savings = summary
+                .cache_savings_micro_usd
+                .saturating_sub(summary.deployment_cache_savings_micro_usd);
+            let savings_text = format_mixed_amount(
+                summary.deployment_cache_savings_micro_usd,
+                byok_savings,
+                0,
+                0,
+            );
+            out.push_str(&format!("  Cache savings: {savings_text}\n"));
+        } else {
+            out.push_str(&format!(
+                "  Cache savings: {}\n",
+                format_micro_usd(summary.cache_savings_micro_usd)
+            ));
+        }
         out.push_str(&format!(
             "  Tokens:        {}  (in {}, cache read {}, out {})\n",
             format_tokens(summary.usage.budgeted()),
@@ -465,7 +589,11 @@ fn usage_summary_text(summary: &UsageSummaryResult, space_scope: bool, kind: Usa
             .then_some(summary.compute_cost_micro_usd);
         out.push_str(&format!(
             "  Hosted Compute: {}\n",
-            compute_usage_text(summary.compute_seconds, summary.compute_sessions, cost)
+            if uses_credits {
+                compute_credits_usage_text(summary.compute_seconds, summary.compute_sessions, cost)
+            } else {
+                compute_usage_text(summary.compute_seconds, summary.compute_sessions, cost)
+            }
         ));
     }
     if let Some(quota) = &summary.my_quota {
@@ -492,10 +620,10 @@ fn usage_summary_text(summary: &UsageSummaryResult, space_scope: bool, kind: Usa
             "active"
         };
         out.push_str(&format!(
-            "  Deployment credit: {} remaining ({} spent / {} granted) [{}]\n",
-            format_micro_usd(credit.remaining_micro_usd),
-            format_micro_usd(credit.spent_micro_usd),
-            format_micro_usd(credit.granted_micro_usd),
+            "  Account credits: {} remaining ({} spent / {} granted) [{}]\n",
+            format_credits_remaining_with_unit(credit.remaining_micro_usd),
+            format_credits_with_unit(credit.spent_micro_usd),
+            format_credits_with_unit(credit.granted_micro_usd),
             state
         ));
         // The credit is one balance: this split only finds the figure again
@@ -503,8 +631,8 @@ fn usage_summary_text(summary: &UsageSummaryResult, space_scope: bool, kind: Usa
         if show_models && show_compute && credit.compute_spent_micro_usd > 0 {
             out.push_str(&format!(
                 "    Models {} · Computers {}\n",
-                format_micro_usd(credit.model_spent_micro_usd),
-                format_micro_usd(credit.compute_spent_micro_usd)
+                format_credits_with_unit(credit.model_spent_micro_usd),
+                format_credits_with_unit(credit.compute_spent_micro_usd)
             ));
         }
     }
@@ -547,7 +675,13 @@ fn usage_summary_text(summary: &UsageSummaryResult, space_scope: bool, kind: Usa
             ),
         });
         for &row in &named {
-            out.push_str(&member_row(row, kind, summary.period, free_compute));
+            out.push_str(&member_row(
+                row,
+                kind,
+                summary.period,
+                free_compute,
+                uses_credits,
+            ));
         }
         if !former.is_empty() {
             out.push_str(&former_member_row(
@@ -555,6 +689,7 @@ fn usage_summary_text(summary: &UsageSummaryResult, space_scope: bool, kind: Usa
                 former.len(),
                 kind,
                 free_compute,
+                uses_credits,
             ));
         }
     }
@@ -566,13 +701,18 @@ fn usage_summary_text(summary: &UsageSummaryResult, space_scope: bool, kind: Usa
         ));
         let labels = model_row_labels(summary);
         for (row, label) in summary.by_model.iter().zip(&labels) {
+            let cost = if row.provider_scope == ProviderScope::Deployment {
+                format_credits_with_unit(row.cost_micro_usd)
+            } else {
+                format_cost_coverage(row.cost_micro_usd, row.unpriced_calls, row.calls)
+            };
             out.push_str(&format!(
                 "  {:<12} {:<28} {:<8} {:<10} {:<12}\n",
                 row.provider_scope.as_str(),
                 label,
                 row.calls,
                 format_tokens(row.usage.budgeted()),
-                format_cost_coverage(row.cost_micro_usd, row.unpriced_calls, row.calls)
+                cost
             ));
         }
     }
@@ -589,12 +729,32 @@ fn usage_summary_text(summary: &UsageSummaryResult, space_scope: bool, kind: Usa
                 .map(|row| (row.bot_name.as_str(), row.deleted, row.bot_id)),
         );
         for (row, label) in summary.by_bot.iter().zip(&labels) {
+            let byok = row
+                .cost_micro_usd
+                .saturating_sub(row.deployment_cost_micro_usd);
+            let cost = if row.deployment_cost_micro_usd > 0 {
+                let byok_calls = if byok == 0 && row.unpriced_calls > 0 {
+                    row.unpriced_calls
+                } else {
+                    row.calls
+                };
+                format_mixed_amount(
+                    row.deployment_cost_micro_usd,
+                    byok,
+                    row.unpriced_calls,
+                    byok_calls,
+                )
+            } else if deployment_only_models && row.cost_micro_usd == 0 && row.unpriced_calls == 0 {
+                format_credits_with_unit(0)
+            } else {
+                format_cost_coverage(row.cost_micro_usd, row.unpriced_calls, row.calls)
+            };
             out.push_str(&format!(
                 "  {:<24} {:<8} {:<10} {:<12}\n",
                 label,
                 row.runs,
                 format_tokens(row.usage.budgeted()),
-                format_cost_coverage(row.cost_micro_usd, row.unpriced_calls, row.calls)
+                cost
             ));
         }
     }
@@ -605,12 +765,32 @@ fn usage_summary_text(summary: &UsageSummaryResult, space_scope: bool, kind: Usa
             "KIND", "CALLS", "TOKENS", "COST"
         ));
         for row in &summary.by_origin {
+            let byok = row
+                .cost_micro_usd
+                .saturating_sub(row.deployment_cost_micro_usd);
+            let cost = if row.deployment_cost_micro_usd > 0 {
+                let byok_calls = if byok == 0 && row.unpriced_calls > 0 {
+                    row.unpriced_calls
+                } else {
+                    row.calls
+                };
+                format_mixed_amount(
+                    row.deployment_cost_micro_usd,
+                    byok,
+                    row.unpriced_calls,
+                    byok_calls,
+                )
+            } else if deployment_only_models && row.cost_micro_usd == 0 && row.unpriced_calls == 0 {
+                format_credits_with_unit(0)
+            } else {
+                format_cost_coverage(row.cost_micro_usd, row.unpriced_calls, row.calls)
+            };
             out.push_str(&format!(
                 "  {:<14} {:<8} {:<10} {:<12}\n",
                 row.kind.as_str(),
                 row.calls,
                 format_tokens(row.usage.budgeted()),
-                format_cost_coverage(row.cost_micro_usd, row.unpriced_calls, row.calls)
+                cost
             ));
         }
     }
@@ -640,7 +820,11 @@ fn usage_summary_text(summary: &UsageSummaryResult, space_scope: bool, kind: Usa
         );
         for (row, label) in summary.by_computer.iter().zip(&labels) {
             let cost = if show_cost {
-                format_micro_usd(row.cost_micro_usd)
+                if uses_credits {
+                    format_credits_with_unit(row.cost_micro_usd)
+                } else {
+                    format_micro_usd(row.cost_micro_usd)
+                }
             } else {
                 String::new()
             };
@@ -691,6 +875,28 @@ fn format_cost_coverage(micro_usd: u64, unpriced_calls: u64, calls: u64) -> Stri
         return format!("{}+", format_micro_usd(micro_usd));
     }
     format_micro_usd(micro_usd)
+}
+
+/// Formats a row that may contain both hosted Credits and BYOK USD estimates
+/// without ever summing incompatible units together.
+fn format_mixed_amount(
+    credits_milli: u64,
+    byok_micro_usd: u64,
+    unpriced_calls: u64,
+    calls: u64,
+) -> String {
+    let has_credits = credits_milli > 0;
+    let has_byok = byok_micro_usd > 0 || unpriced_calls > 0;
+    match (has_credits, has_byok) {
+        (true, false) => format_credits_with_unit(credits_milli),
+        (false, true) => format_cost_coverage(byok_micro_usd, unpriced_calls, calls),
+        (true, true) => format!(
+            "{} · {}",
+            format_credits_with_unit(credits_milli),
+            format_cost_coverage(byok_micro_usd, unpriced_calls, calls)
+        ),
+        (false, false) => "0 credits".to_owned(),
+    }
 }
 
 /// Formats a cost with the `(calls, unpriced calls)` coverage of its rows.
@@ -836,7 +1042,8 @@ fn member_month(row: &MemberUsageRow, period: UsagePeriod) -> String {
 /// The summed charges of the departed Members one table row replaces.
 #[derive(Default)]
 struct FormerMemberTotals {
-    models: u64,
+    space_models: u64,
+    deployment_models: u64,
     computers: u64,
     total: u64,
     seconds: u64,
@@ -847,10 +1054,10 @@ struct FormerMemberTotals {
 fn former_totals(rows: &[&MemberUsageRow]) -> FormerMemberTotals {
     rows.iter()
         .fold(FormerMemberTotals::default(), |mut totals, row| {
-            totals.models = totals.models.saturating_add(
-                row.period_spent_micro_usd
-                    .saturating_sub(row.compute_cost_micro_usd),
-            );
+            totals.space_models = totals.space_models.saturating_add(row.space_cost_micro_usd);
+            totals.deployment_models = totals
+                .deployment_models
+                .saturating_add(row.deployment_cost_micro_usd);
             totals.computers = totals.computers.saturating_add(row.compute_cost_micro_usd);
             totals.total = totals.total.saturating_add(row.period_spent_micro_usd);
             totals.seconds = totals.seconds.saturating_add(row.compute_seconds);
@@ -872,29 +1079,74 @@ fn member_limit(row: &MemberUsageRow) -> String {
 }
 
 /// One named Member row for the selected usage family.
-fn member_row(row: &MemberUsageRow, kind: UsageKind, period: UsagePeriod, free: bool) -> String {
+fn member_row(
+    row: &MemberUsageRow,
+    kind: UsageKind,
+    period: UsagePeriod,
+    free: bool,
+    uses_credits: bool,
+) -> String {
     let name = escape_text(&row.display_name);
     let role = format!("{:?}", row.role).to_lowercase();
-    let models = covered(
-        row.period_spent_micro_usd
-            .saturating_sub(row.compute_cost_micro_usd),
-        (row.calls, row.unpriced_calls),
-    );
+    let models = if row.deployment_cost_micro_usd > 0 {
+        let byok_calls = if row.space_cost_micro_usd == 0 && row.unpriced_calls > 0 {
+            row.unpriced_calls
+        } else {
+            row.calls
+        };
+        format_mixed_amount(
+            row.deployment_cost_micro_usd,
+            row.space_cost_micro_usd,
+            row.unpriced_calls,
+            byok_calls,
+        )
+    } else {
+        covered(row.space_cost_micro_usd, (row.calls, row.unpriced_calls))
+    };
+    let computers = if uses_credits {
+        if free && row.compute_cost_micro_usd == 0 {
+            format_duration(row.compute_seconds)
+        } else {
+            format_credits_with_unit(row.compute_cost_micro_usd)
+        }
+    } else {
+        compute_amount(row.compute_cost_micro_usd, row.compute_seconds, free)
+    };
+    let total =
+        if row.deployment_cost_micro_usd > 0 || (uses_credits && row.compute_cost_micro_usd > 0) {
+            let credits = row
+                .deployment_cost_micro_usd
+                .saturating_add(if uses_credits {
+                    row.compute_cost_micro_usd
+                } else {
+                    0
+                });
+            let byok = row.space_cost_micro_usd.saturating_add(if uses_credits {
+                0
+            } else {
+                row.compute_cost_micro_usd
+            });
+            let byok_calls = if row.space_cost_micro_usd == 0 && row.unpriced_calls > 0 {
+                row.unpriced_calls
+            } else {
+                row.calls
+            };
+            format_mixed_amount(credits, byok, row.unpriced_calls, byok_calls)
+        } else {
+            covered(row.period_spent_micro_usd, (row.calls, row.unpriced_calls))
+        };
     let month = member_month(row, period);
     let limit = member_limit(row);
     match kind {
         UsageKind::All => format!(
-            "  {name:<24} {role:<8} {models:<12} {:<12} {:<12} {month:<12} {limit:<12}\n",
-            compute_amount(row.compute_cost_micro_usd, row.compute_seconds, free),
-            covered(row.period_spent_micro_usd, (row.calls, row.unpriced_calls)),
+            "  {name:<24} {role:<8} {models:<12} {computers:<12} {total:<12} {month:<12} {limit:<12}\n",
         ),
         UsageKind::Model => {
             format!("  {name:<24} {role:<8} {models:<12} {month:<12} {limit:<12}\n")
         }
-        UsageKind::Compute => format!(
-            "  {name:<24} {role:<8} {:<12} {month:<12} {limit:<12}\n",
-            compute_amount(row.compute_cost_micro_usd, row.compute_seconds, free),
-        ),
+        UsageKind::Compute => {
+            format!("  {name:<24} {role:<8} {computers:<12} {month:<12} {limit:<12}\n",)
+        }
     }
 }
 
@@ -904,10 +1156,51 @@ fn former_member_row(
     members: usize,
     kind: UsageKind,
     free: bool,
+    uses_credits: bool,
 ) -> String {
-    let models = covered(totals.models, (totals.calls, totals.unpriced_calls));
-    let total = covered(totals.total, (totals.calls, totals.unpriced_calls));
-    let computers = compute_amount(totals.computers, totals.seconds, free);
+    let models = if totals.deployment_models > 0 {
+        let byok_calls = if totals.space_models == 0 && totals.unpriced_calls > 0 {
+            totals.unpriced_calls
+        } else {
+            totals.calls
+        };
+        format_mixed_amount(
+            totals.deployment_models,
+            totals.space_models,
+            totals.unpriced_calls,
+            byok_calls,
+        )
+    } else {
+        covered(totals.space_models, (totals.calls, totals.unpriced_calls))
+    };
+    let computers = if uses_credits {
+        if free && totals.computers == 0 {
+            format_duration(totals.seconds)
+        } else {
+            format_credits_with_unit(totals.computers)
+        }
+    } else {
+        compute_amount(totals.computers, totals.seconds, free)
+    };
+    let total = if totals.deployment_models > 0 || (uses_credits && totals.computers > 0) {
+        let credits = totals.deployment_models.saturating_add(if uses_credits {
+            totals.computers
+        } else {
+            0
+        });
+        let byok =
+            totals
+                .space_models
+                .saturating_add(if uses_credits { 0 } else { totals.computers });
+        let byok_calls = if totals.space_models == 0 && totals.unpriced_calls > 0 {
+            totals.unpriced_calls
+        } else {
+            totals.calls
+        };
+        format_mixed_amount(credits, byok, totals.unpriced_calls, byok_calls)
+    } else {
+        covered(totals.total, (totals.calls, totals.unpriced_calls))
+    };
     match kind {
         UsageKind::All => format!(
             "  {:<24} {:<8} {models:<12} {computers:<12} {total:<12} {:<12} {:<12}\n",
@@ -945,10 +1238,10 @@ fn print_space_quota(view: &SpaceQuotaGetResult) {
     println!("  Default Member limit: {default_limit}");
     if let Some(credit) = &view.deployment_credit {
         println!(
-            "  Deployment credit:    {} remaining ({} spent / {} granted)",
-            format_micro_usd(credit.remaining_micro_usd),
-            format_micro_usd(credit.spent_micro_usd),
-            format_micro_usd(credit.granted_micro_usd),
+            "  Account credits:      {} remaining ({} spent / {} granted)",
+            format_credits_remaining_with_unit(credit.remaining_micro_usd),
+            format_credits_with_unit(credit.spent_micro_usd),
+            format_credits_with_unit(credit.granted_micro_usd),
         );
     }
     if !view.unpriced_space_models.is_empty() {
@@ -999,10 +1292,10 @@ fn print_member_quota_status(view: &QuotaStatusResult) {
     );
     if let Some(credit) = &view.deployment_credit {
         println!(
-            "  Space Deployment credit: {} remaining ({} spent / {} granted)",
-            format_micro_usd(credit.remaining_micro_usd),
-            format_micro_usd(credit.spent_micro_usd),
-            format_micro_usd(credit.granted_micro_usd),
+            "  Account credits: {} remaining ({} spent / {} granted)",
+            format_credits_remaining_with_unit(credit.remaining_micro_usd),
+            format_credits_with_unit(credit.spent_micro_usd),
+            format_credits_with_unit(credit.granted_micro_usd),
         );
     }
 }
@@ -1167,7 +1460,8 @@ mod tests {
         let summary = summary();
 
         let all = usage_summary_text(&summary, false, UsageKind::All);
-        assert!(all.contains("Models $1.00 · Computers $4.20"), "{all}");
+        assert!(all.contains("Hosted Credits: 5,200 credits"), "{all}");
+        assert!(all.contains("BYOK estimate: $4.20"), "{all}");
         assert!(
             all.contains("Hosted Compute: 12h 35m · 8 sessions · $4.20"),
             "{all}"
@@ -1217,12 +1511,12 @@ mod tests {
             .lines()
             .find(|line| line.contains("Ada") && line.contains("owner"))
             .expect("a Member row");
-        assert!(member.contains("$1.00"), "{member}");
-        assert!(member.contains("$4.00"), "{member}");
-        assert!(member.contains("$5.00"), "{member}");
+        assert!(member.contains("1,000 credits"), "{member}");
+        assert!(member.contains("4,000 credits"), "{member}");
+        assert!(member.contains("5,000 credits"), "{member}");
         assert!(member.contains("$20.00"), "{member}");
         assert!(
-            report.contains("    Models $1.00 · Computers $4.00"),
+            report.contains("    Models 1,000 credits · Computers 4,000 credits"),
             "{report}"
         );
         assert!(
@@ -1275,8 +1569,11 @@ mod tests {
         let mut summary = summary();
         summary.total_cost_micro_usd = 0;
         summary.model_cost_micro_usd = 0;
+        summary.deployment_cost_micro_usd = 0;
+        summary.space_provided_cost_micro_usd = 0;
         summary.unpriced_calls = 1;
         summary.call_count = 1;
+        summary.by_model[0].provider_scope = ProviderScope::Space;
         summary.by_model[0].cost_micro_usd = 0;
         summary.by_model[0].unpriced_calls = 1;
         let report = usage_summary_text(&summary, false, UsageKind::Model);
@@ -1311,13 +1608,16 @@ mod tests {
         let summary = space_summary();
         assert!(
             usage_summary_text(&summary, true, UsageKind::All)
-                .contains("Models $1.00 · Computers $4.00")
+                .contains("Models 1,000 credits · Computers 4,000 credits")
         );
         assert!(
             !usage_summary_text(&summary, true, UsageKind::Model)
-                .contains("Models $1.00 · Computers")
+                .contains("Models 1,000 credits · Computers")
         );
-        assert!(!usage_summary_text(&summary, true, UsageKind::Compute).contains("Models $1.00"));
+        assert!(
+            !usage_summary_text(&summary, true, UsageKind::Compute)
+                .contains("Models 1,000 credits")
+        );
     }
 
     #[test]
@@ -1398,6 +1698,7 @@ mod tests {
     #[test]
     fn former_members_fold_into_one_anonymous_row() {
         let mut summary = space_summary();
+        summary.deployment_credit = None;
         let base = &summary.by_member[0];
         let member = |name: &str,
                       former: Option<bool>,
@@ -1409,6 +1710,8 @@ mod tests {
             row.former = former;
             row.period_spent_micro_usd = period;
             row.month_spent_micro_usd = period * 3;
+            row.space_cost_micro_usd = period.saturating_sub(compute);
+            row.deployment_cost_micro_usd = 0;
             row.compute_cost_micro_usd = compute;
             row.compute_seconds = 3_600;
             row.calls = calls;

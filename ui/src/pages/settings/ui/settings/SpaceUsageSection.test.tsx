@@ -60,6 +60,7 @@ function summary(overrides: Partial<UsageSummaryResult> = {}): UsageSummaryResul
     compute_rate_micro_usd_per_hour: 60_000,
     hosted_compute_paused: false,
     cache_savings_micro_usd: 0,
+    deployment_cache_savings_micro_usd: 0,
     usage: emptyUsage,
     run_count: 2,
     call_count: 2,
@@ -746,7 +747,7 @@ describe("SpaceUsageSection limits", () => {
     flush(() => setLocale("zh-CN"));
     const view = renderSection();
     expect(view.container.textContent).toContain(
-      "费用为估算，仅供参考。中文界面按参考汇率 1 USD 兑 ¥7.2 换算，实际按 USD 结算。",
+      "Space 与个人模型费用为 USD 估算，仅供参考（按 1 USD 兑 ¥7.2 换算）；账号积分不参与汇率换算。",
     );
     expect(view.container.textContent).not.toContain("月度限额（USD）");
     click(view.getByRole("button", { name: "修改" }));

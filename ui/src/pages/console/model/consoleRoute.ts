@@ -193,6 +193,9 @@ export function readConsoleAddress(): ConsoleAddress {
     if (name === "admin") {
       return { section: "admin", adminTab: adminTab(tab), canonical: null };
     }
+    if (name === "credits") {
+      return { section: "billing", adminTab: null, canonical: canonicalAt("billing", null) };
+    }
     if (name !== undefined && SECTIONS.has(name)) {
       return { section: name as ConsoleSection, adminTab: null, canonical: null };
     }

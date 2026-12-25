@@ -45,10 +45,16 @@ pub struct ComputerCapability {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub compute_supported: Option<bool>,
-    /// The effective Hosted Compute rate in micro-USD per hour; `0` is Free.
+    /// The effective Hosted Compute rate in micro-USD per hour (or milli-credits
+    /// per hour when `compute_billed_in_credits` is true); `0` is Free.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub compute_rate_micro_usd_per_hour: Option<u64>,
+    /// Whether Hosted Compute on this Space bills Account Credits (multi-Space Hosted)
+    /// instead of USD against the Space Member monthly limit (single-Space Hosted).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub compute_billed_in_credits: Option<bool>,
     /// Whether the Operator paused Hosted Computers deployment-wide.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

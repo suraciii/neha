@@ -5,10 +5,11 @@ import type { UsagePeriod } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
 import {
   formatComputeDuration,
-  formatMicroUsd,
-  formatSignedMicroUsd,
-  microUsdToInput,
-  parseUsdInputToMicroUsd,
+  formatCredits,
+  formatCreditsRemaining,
+  formatSignedCredits,
+  milliCreditsToInput,
+  parseCreditsInputToMilli,
   USAGE_KINDS,
   type UsageKind,
 } from "@/shared/lib/usage";
@@ -89,16 +90,16 @@ export default function AdminCreditsTab(props: AdminCreditsTabProps) {
   createEffect(
     () => props.billing.creditsOverview()?.config.default_initial_credit_micro_usd,
     (value) => {
-      if (value !== undefined) setInitialInput(microUsdToInput(value));
+      if (value !== undefined) setInitialInput(milliCreditsToInput(value));
     },
   );
 
   async function saveInitial(event: SubmitEvent) {
     event.preventDefault();
     setInitialError(null);
-    const parsed = parseUsdInputToMicroUsd(initialInput());
+    const parsed = parseCreditsInputToMilli(initialInput());
     if (parsed === null) {
-      setInitialError(t("settings.spaceUsage.invalidUsd"));
+      setInitialError(t("console.admin.credits.invalidAmount"));
       return;
     }
     await props.billing.saveInitialCredit(parsed);
@@ -119,9 +120,9 @@ export default function AdminCreditsTab(props: AdminCreditsTabProps) {
   async function submitAdjustment(event: SubmitEvent, row: AdminAccountCreditRow) {
     event.preventDefault();
     setAdjustError(null);
-    const parsed = parseUsdInputToMicroUsd(adjustAmount());
+    const parsed = parseCreditsInputToMilli(adjustAmount());
     if (parsed === null || parsed === 0) {
-      setAdjustError(t("settings.spaceUsage.invalidUsd"));
+      setAdjustError(t("console.admin.credits.invalidAmount"));
       return;
     }
     const ok = await props.billing.adjustCredit(row.account_id, adjustKind(), parsed, adjustNote());
@@ -203,19 +204,19 @@ export default function AdminCreditsTab(props: AdminCreditsTabProps) {
                   <div class="host__kpi">
                     <span class="host__kpi-label">{t("console.admin.credits.totalSpent")}</span>
                     <strong class="host__kpi-value">
-                      {formatMicroUsd(data().total_spent_micro_usd)}
+                      {formatCredits(data().total_spent_micro_usd)}
                     </strong>
                     <Show when={computeSplitShown()}>
                       <span class="host__kpi-sub">
                         {t("console.admin.credits.split", {
-                          models: formatMicroUsd(
+                          models: formatCredits(
                             Math.max(
                               0,
                               data().total_spent_micro_usd -
                                 (data().total_compute_spent_micro_usd ?? 0),
                             ),
                           ),
-                          computers: formatMicroUsd(data().total_compute_spent_micro_usd ?? 0),
+                          computers: formatCredits(data().total_compute_spent_micro_usd ?? 0),
                           runtime: formatComputeDuration(data().total_compute_seconds ?? 0),
                         })}
                       </span>
@@ -224,7 +225,7 @@ export default function AdminCreditsTab(props: AdminCreditsTabProps) {
                   <div class="host__kpi">
                     <span class="host__kpi-label">{t("console.admin.credits.activeExposure")}</span>
                     <strong class="host__kpi-value">
-                      {formatMicroUsd(data().active_remaining_exposure_micro_usd)}
+                      {formatCreditsRemaining(data().active_remaining_exposure_micro_usd)}
                     </strong>
                   </div>
                 </div>
@@ -258,6 +259,7 @@ export default function AdminCreditsTab(props: AdminCreditsTabProps) {
 
                   <Show when={data().compute_supported}>
                     <HostedComputeCard
+                      unit="credits"
                       rateMicroUsdPerHour={computeRate()}
                       paused={computePaused()}
                       busy={props.busy}
@@ -356,12 +358,12 @@ export default function AdminCreditsTab(props: AdminCreditsTabProps) {
                                       data-label={t("console.admin.credits.col.granted")}
                                       class="host__num"
                                     >
-                                      {formatMicroUsd(row.granted_micro_usd)}
+                                      {formatCredits(row.granted_micro_usd)}
                                     </td>
                                     <td data-label={t("console.admin.credits.col.spent")}>
                                       <div class="host__billing-split">
                                         <span class="host__num">
-                                          {formatMicroUsd(row.spent_micro_usd)}
+                                          {formatCredits(row.spent_micro_usd)}
                                         </span>
                                         <Show
                                           when={
@@ -371,7 +373,7 @@ export default function AdminCreditsTab(props: AdminCreditsTabProps) {
                                         >
                                           <span class="host__muted host__split">
                                             {t("console.admin.credits.models", {
-                                              amount: formatMicroUsd(
+                                              amount: formatCredits(
                                                 Math.max(
                                                   0,
                                                   row.spent_micro_usd -
@@ -382,7 +384,7 @@ export default function AdminCreditsTab(props: AdminCreditsTabProps) {
                                           </span>
                                           <span class="host__muted host__split">
                                             {t("console.admin.credits.computers", {
-                                              amount: formatMicroUsd(
+                                              amount: formatCredits(
                                                 row.compute_spent_micro_usd ?? 0,
                                               ),
                                               runtime: formatComputeDuration(
@@ -397,7 +399,7 @@ export default function AdminCreditsTab(props: AdminCreditsTabProps) {
                                       data-label={t("console.admin.credits.col.remaining")}
                                       class="host__num"
                                     >
-                                      {formatMicroUsd(row.remaining_micro_usd)}
+                                      {formatCreditsRemaining(row.remaining_micro_usd)}
                                     </td>
                                     <td data-label={t("console.admin.credits.col.status")}>
                                       <StatePill
@@ -570,7 +572,7 @@ export default function AdminCreditsTab(props: AdminCreditsTabProps) {
                                                   {(grant) => (
                                                     <li class="host__ledger-item">
                                                       <span class="host__num">
-                                                        {formatSignedMicroUsd(
+                                                        {formatSignedCredits(
                                                           grant.amount_micro_usd,
                                                         )}
                                                       </span>
@@ -611,7 +613,6 @@ export default function AdminCreditsTab(props: AdminCreditsTabProps) {
           <section class="host__section" aria-labelledby="host-admin-usage-title">
             <h3 id="host-admin-usage-title">{t("console.admin.usage.title")}</h3>
             <p class="host__muted">{t("console.admin.usage.hint")}</p>
-            <p class="host__muted">{t("console.admin.usage.estimateNote")}</p>
 
             <fieldset class="host__filters" aria-label={t("console.admin.usage.periodLabel")}>
               <For each={USAGE_PERIODS}>
@@ -649,7 +650,7 @@ export default function AdminCreditsTab(props: AdminCreditsTabProps) {
                       <div class="host__kpi">
                         <span class="host__kpi-label">{t("console.admin.usage.models")}</span>
                         <strong class="host__kpi-value">
-                          {formatMicroUsd(data().model_cost_micro_usd ?? 0)}
+                          {formatCredits(data().model_cost_micro_usd ?? 0)}
                         </strong>
                       </div>
                     </Show>
@@ -657,7 +658,7 @@ export default function AdminCreditsTab(props: AdminCreditsTabProps) {
                       <div class="host__kpi">
                         <span class="host__kpi-label">{t("console.admin.usage.computers")}</span>
                         <strong class="host__kpi-value">
-                          {formatMicroUsd(data().compute_cost_micro_usd ?? 0)}
+                          {formatCredits(data().compute_cost_micro_usd ?? 0)}
                         </strong>
                         <span class="host__kpi-sub">
                           {t("console.admin.usage.computersSub", {
@@ -670,7 +671,7 @@ export default function AdminCreditsTab(props: AdminCreditsTabProps) {
                     <div class="host__kpi">
                       <span class="host__kpi-label">{t("console.admin.usage.total")}</span>
                       <strong class="host__kpi-value">
-                        {formatMicroUsd(data().total_cost_micro_usd)}
+                        {formatCredits(data().total_cost_micro_usd)}
                       </strong>
                     </div>
                   </div>
@@ -709,7 +710,7 @@ export default function AdminCreditsTab(props: AdminCreditsTabProps) {
                                     class="host__num"
                                     data-label={t("console.admin.usage.col.models")}
                                   >
-                                    {formatMicroUsd(
+                                    {formatCredits(
                                       Math.max(
                                         0,
                                         point.cost_micro_usd - (point.compute_cost_micro_usd ?? 0),
@@ -722,7 +723,7 @@ export default function AdminCreditsTab(props: AdminCreditsTabProps) {
                                     class="host__num"
                                     data-label={t("console.admin.usage.col.computers")}
                                   >
-                                    {formatMicroUsd(point.compute_cost_micro_usd ?? 0)}
+                                    {formatCredits(point.compute_cost_micro_usd ?? 0)}
                                   </td>
                                   <td
                                     class="host__num"
@@ -743,7 +744,7 @@ export default function AdminCreditsTab(props: AdminCreditsTabProps) {
                                   class="host__num"
                                   data-label={t("console.admin.usage.col.cost")}
                                 >
-                                  {formatMicroUsd(point.cost_micro_usd)}
+                                  {formatCredits(point.cost_micro_usd)}
                                 </td>
                               </tr>
                             )}
@@ -790,7 +791,7 @@ export default function AdminCreditsTab(props: AdminCreditsTabProps) {
                                     class="host__num"
                                     data-label={t("console.admin.usage.col.models")}
                                   >
-                                    {formatMicroUsd(
+                                    {formatCredits(
                                       Math.max(
                                         0,
                                         row.cost_micro_usd - (row.compute_cost_micro_usd ?? 0),
@@ -803,7 +804,7 @@ export default function AdminCreditsTab(props: AdminCreditsTabProps) {
                                     class="host__num"
                                     data-label={t("console.admin.usage.col.computers")}
                                   >
-                                    {formatMicroUsd(row.compute_cost_micro_usd ?? 0)}
+                                    {formatCredits(row.compute_cost_micro_usd ?? 0)}
                                   </td>
                                   <td
                                     class="host__num"
@@ -816,13 +817,13 @@ export default function AdminCreditsTab(props: AdminCreditsTabProps) {
                                   class="host__num"
                                   data-label={t("console.admin.usage.col.cost")}
                                 >
-                                  {formatMicroUsd(row.cost_micro_usd)}
+                                  {formatCredits(row.cost_micro_usd)}
                                 </td>
                                 <td
                                   class="host__num"
                                   data-label={t("console.admin.usage.col.remaining")}
                                 >
-                                  {formatMicroUsd(row.remaining_micro_usd)}
+                                  {formatCreditsRemaining(row.remaining_micro_usd)}
                                 </td>
                               </tr>
                             )}
@@ -876,7 +877,7 @@ export default function AdminCreditsTab(props: AdminCreditsTabProps) {
                                     class="host__num"
                                     data-label={t("console.admin.usage.col.models")}
                                   >
-                                    {formatMicroUsd(
+                                    {formatCredits(
                                       Math.max(
                                         0,
                                         row.cost_micro_usd - (row.compute_cost_micro_usd ?? 0),
@@ -889,7 +890,7 @@ export default function AdminCreditsTab(props: AdminCreditsTabProps) {
                                     class="host__num"
                                     data-label={t("console.admin.usage.col.computers")}
                                   >
-                                    {formatMicroUsd(row.compute_cost_micro_usd ?? 0)}
+                                    {formatCredits(row.compute_cost_micro_usd ?? 0)}
                                   </td>
                                   <td
                                     class="host__num"
@@ -902,7 +903,7 @@ export default function AdminCreditsTab(props: AdminCreditsTabProps) {
                                   class="host__num"
                                   data-label={t("console.admin.usage.col.cost")}
                                 >
-                                  {formatMicroUsd(row.cost_micro_usd)}
+                                  {formatCredits(row.cost_micro_usd)}
                                 </td>
                               </tr>
                             )}
@@ -953,7 +954,7 @@ export default function AdminCreditsTab(props: AdminCreditsTabProps) {
                                   class="host__num"
                                   data-label={t("console.admin.usage.col.cost")}
                                 >
-                                  {formatMicroUsd(row.cost_micro_usd)}
+                                  {formatCredits(row.cost_micro_usd)}
                                 </td>
                               </tr>
                             )}

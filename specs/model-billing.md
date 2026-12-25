@@ -2,7 +2,7 @@
 
 ## Why
 
-A solo User wants to paste an API key and start chatting immediately. Teams need shared Space keys with per-Member limits, while Hosted Operators fund managed Models and Hosted Computers through one Account credit balance.
+A solo User wants to paste an API key and start chatting immediately. Teams need shared Space keys with per-Member limits, while Hosted Operators fund managed Models, hosted web search, and Hosted Computers through one currency-free Account Credit balance.
 
 Separating who supplies a resource from who consumes it keeps Personal keys private, Space spend bounded, and Operator keys strictly on the Control Plane.
 
@@ -10,7 +10,7 @@ Separating who supplies a resource from who consumes it keeps Personal keys priv
 
 - **Three Provider scopes match who pays**: `Personal` Providers stay private to one User, while `Space` Providers share an Admin-supplied key across the Space. `Deployment` Providers supply Operator-managed Models from the Control Plane without exposing keys to Spaces.
 - **One paste to connect**: A built-in Catalog supplies defaults for major vendors so connecting takes one key, while custom OpenAI-compatible and Anthropic endpoints support live model discovery and explicit overrides.
-- **One Account balance across Managed Models and Compute**: On multi-Space Deployments, managed Models, web search, and Hosted Compute draw from the paying User's Account credit across Spaces. Space Member limits bound Space Providers—and Hosted Compute on single-Space Hosted Deployments.
+- **One currency-free Account Credit balance**: Multi-Space Deployment Models, hosted web search, and Hosted Compute debit Account Credits while fiat pricing stays in external purchase flows. Space Member limits govern Space Providers (and single-Space Hosted Compute) in estimated USD without mixing units.
 - **Free is an explicit price**: Publishing a zero rate as Free lets Local and Hosted Deployments share one Computer and Model architecture without special-casing free tiers.
 
 ## Principles

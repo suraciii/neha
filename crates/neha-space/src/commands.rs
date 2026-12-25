@@ -2939,6 +2939,7 @@ async fn computer_capabilities(
         "space_used": space_used,
         "always_on": context.worker.is_some_and(|worker| worker.always_on()),
         "compute_rate_micro_usd_per_hour": compute_rate_micro_usd_per_hour,
+        "compute_billed_in_credits": context.delegated_models().is_some(),
         "compute_paused": compute_paused,
         "compute_supported": compute_supported,
     });

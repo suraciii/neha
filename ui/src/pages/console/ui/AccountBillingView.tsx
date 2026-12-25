@@ -8,9 +8,10 @@ import type { UsagePeriod } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
 import {
   formatComputeDuration,
-  formatHourlyRate,
-  formatMicroUsd,
-  formatSignedMicroUsd,
+  formatCredits,
+  formatCreditsHourlyRate,
+  formatCreditsRemaining,
+  formatSignedCredits,
 } from "@/shared/lib/usage";
 import Badge from "@/shared/ui/Badge";
 import Banner from "@/shared/ui/Banner";
@@ -84,19 +85,19 @@ export default function AccountBillingView(props: AccountBillingViewProps) {
                   <div class="host__kpi">
                     <span class="host__kpi-label">{t("console.billing.balance.remaining")}</span>
                     <strong class="host__kpi-value">
-                      {formatMicroUsd(balance().remaining_micro_usd)}
+                      {formatCreditsRemaining(balance().remaining_micro_usd)}
                     </strong>
                   </div>
                   <div class="host__kpi">
                     <span class="host__kpi-label">{t("console.billing.balance.spent")}</span>
                     <strong class="host__kpi-value">
-                      {formatMicroUsd(balance().spent_micro_usd)}
+                      {formatCredits(balance().spent_micro_usd)}
                     </strong>
                     <Show when={showCompute()}>
                       <span class="host__kpi-sub">
                         {t("console.billing.balance.split", {
-                          models: formatMicroUsd(balance().model_spent_micro_usd ?? 0),
-                          computers: formatMicroUsd(balance().compute_spent_micro_usd ?? 0),
+                          models: formatCredits(balance().model_spent_micro_usd ?? 0),
+                          computers: formatCredits(balance().compute_spent_micro_usd ?? 0),
                         })}
                       </span>
                     </Show>
@@ -104,7 +105,7 @@ export default function AccountBillingView(props: AccountBillingViewProps) {
                   <div class="host__kpi">
                     <span class="host__kpi-label">{t("console.billing.balance.granted")}</span>
                     <strong class="host__kpi-value">
-                      {formatMicroUsd(balance().granted_micro_usd)}
+                      {formatCredits(balance().granted_micro_usd)}
                     </strong>
                   </div>
                 </div>
@@ -124,8 +125,8 @@ export default function AccountBillingView(props: AccountBillingViewProps) {
                           : "accent"
                   }
                   valueText={t("console.billing.balance.detail", {
-                    spent: formatMicroUsd(balance().spent_micro_usd),
-                    granted: formatMicroUsd(balance().granted_micro_usd),
+                    spent: formatCredits(balance().spent_micro_usd),
+                    granted: formatCredits(balance().granted_micro_usd),
                   })}
                 />
 
@@ -135,7 +136,7 @@ export default function AccountBillingView(props: AccountBillingViewProps) {
                       ? t("console.billing.compute.paused")
                       : (overview()?.compute_rate_micro_usd_per_hour ?? 0) > 0
                         ? t("console.billing.compute.rate", {
-                            rate: formatHourlyRate(
+                            rate: formatCreditsHourlyRate(
                               overview()?.compute_rate_micro_usd_per_hour ?? 0,
                             ),
                           })
@@ -199,7 +200,6 @@ export default function AccountBillingView(props: AccountBillingViewProps) {
           <>
             <section class="host__section" aria-labelledby="console-billing-usage-title">
               <h2 id="console-billing-usage-title">{t("console.billing.usage.title")}</h2>
-              <p class="host__muted">{t("console.admin.usage.estimateNote")}</p>
 
               <fieldset class="host__filters" aria-label={t("console.admin.usage.periodLabel")}>
                 <For each={BILLING_PERIODS}>
@@ -219,14 +219,14 @@ export default function AccountBillingView(props: AccountBillingViewProps) {
                 <div class="host__kpi">
                   <span class="host__kpi-label">{t("console.admin.usage.models")}</span>
                   <strong class="host__kpi-value">
-                    {formatMicroUsd(data().usage.model_cost_micro_usd)}
+                    {formatCredits(data().usage.model_cost_micro_usd)}
                   </strong>
                 </div>
                 <Show when={showCompute()}>
                   <div class="host__kpi">
                     <span class="host__kpi-label">{t("console.admin.usage.computers")}</span>
                     <strong class="host__kpi-value">
-                      {formatMicroUsd(data().usage.compute_cost_micro_usd)}
+                      {formatCredits(data().usage.compute_cost_micro_usd)}
                     </strong>
                     <span class="host__kpi-sub">
                       {t("console.admin.usage.computersSub", {
@@ -239,7 +239,7 @@ export default function AccountBillingView(props: AccountBillingViewProps) {
                 <div class="host__kpi">
                   <span class="host__kpi-label">{t("console.admin.usage.total")}</span>
                   <strong class="host__kpi-value">
-                    {formatMicroUsd(data().usage.total_cost_micro_usd)}
+                    {formatCredits(data().usage.total_cost_micro_usd)}
                   </strong>
                 </div>
               </div>
@@ -280,7 +280,7 @@ export default function AccountBillingView(props: AccountBillingViewProps) {
                               </div>
                             </td>
                             <td class="host__num" data-label={t("console.admin.usage.col.models")}>
-                              {formatMicroUsd(
+                              {formatCredits(
                                 Math.max(0, row.cost_micro_usd - row.compute_cost_micro_usd),
                               )}
                             </td>
@@ -289,7 +289,7 @@ export default function AccountBillingView(props: AccountBillingViewProps) {
                                 class="host__num"
                                 data-label={t("console.admin.usage.col.computers")}
                               >
-                                {formatMicroUsd(row.compute_cost_micro_usd)}
+                                {formatCredits(row.compute_cost_micro_usd)}
                               </td>
                               <td
                                 class="host__num"
@@ -299,7 +299,7 @@ export default function AccountBillingView(props: AccountBillingViewProps) {
                               </td>
                             </Show>
                             <td class="host__num" data-label={t("console.admin.usage.col.cost")}>
-                              {formatMicroUsd(row.cost_micro_usd)}
+                              {formatCredits(row.cost_micro_usd)}
                             </td>
                           </tr>
                         )}
@@ -325,7 +325,7 @@ export default function AccountBillingView(props: AccountBillingViewProps) {
                         <li class="host__ledger-item">
                           <Badge>{grantKindLabel(grant.kind)}</Badge>
                           <span class="host__num">
-                            {formatSignedMicroUsd(grant.amount_micro_usd)}
+                            {formatSignedCredits(grant.amount_micro_usd)}
                           </span>
                           <Show when={grant.note}>
                             {(note) => <span class="host__muted">{note()}</span>}

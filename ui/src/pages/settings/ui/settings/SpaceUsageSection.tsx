@@ -14,7 +14,9 @@ import { locale, type MessageKey, t } from "@/shared/i18n";
 import {
   formatComputeDuration,
   formatCostCoverage,
+  formatCredits,
   formatMicroUsd,
+  formatMixedCost,
   hasUsage,
   microUsdToInput,
   parseUsdInputToMicroUsd,
@@ -55,10 +57,11 @@ function sessionsLabel(count: number): string {
 }
 
 function scopeCost(answer: UsageSummaryResult, scope: "space" | "deployment") {
+  if (scope === "deployment") {
+    return formatCredits(answer.deployment_cost_micro_usd);
+  }
   const { calls, unpriced } = scopeCoverage(answer, scope);
-  const amount =
-    scope === "space" ? answer.space_owned_cost_micro_usd : answer.deployment_cost_micro_usd;
-  return formatCostCoverage(amount, unpriced, calls);
+  return formatCostCoverage(answer.space_owned_cost_micro_usd, unpriced, calls);
 }
 
 // The server marks only a row it knows has left the current membership. An
@@ -466,24 +469,30 @@ export default function SpaceUsageSection(props: {
       {
         label: t("settings.usage.kind.model"),
         value: known
-          ? formatCostCoverage(
-              (spend.space_cost_micro_usd ?? 0) + (spend.deployment_cost_micro_usd ?? 0),
-              unpricedCalls,
-              calls,
-            )
+          ? (spend.deployment_cost_micro_usd ?? 0) > 0
+            ? formatMixedCost(
+                spend.deployment_cost_micro_usd ?? 0,
+                spend.space_cost_micro_usd ?? 0,
+                unpricedCalls,
+                (spend.space_cost_micro_usd ?? 0) === 0 && unpricedCalls > 0
+                  ? unpricedCalls
+                  : calls,
+                false,
+              )
+            : formatCostCoverage(spend.space_cost_micro_usd ?? 0, unpricedCalls, calls)
           : "—",
       },
     ];
     if (hasCompute()) {
       const computeCost = spend?.compute_cost_micro_usd ?? 0;
       const runtime = formatComputeDuration(spend?.compute_seconds ?? 0);
+      const computeText =
+        summary()?.compute_billed_in_credits === true
+          ? formatCredits(computeCost)
+          : formatMicroUsd(computeCost);
       facts.push({
         label: t("settings.usage.kind.compute"),
-        value: known
-          ? props.isLocalDeployment
-            ? runtime
-            : `${formatMicroUsd(computeCost)} · ${runtime}`
-          : "—",
+        value: known ? (props.isLocalDeployment ? runtime : `${computeText} · ${runtime}`) : "—",
       });
     }
     if (known && unpricedCalls > 0) {
@@ -515,7 +524,26 @@ export default function SpaceUsageSection(props: {
             ? "—"
             : localRuntimeOnlyMember
               ? formatComputeDuration(spend?.compute_seconds ?? 0)
-              : formatCostCoverage(periodSpent, unpricedCalls, calls),
+              : (spend?.deployment_cost_micro_usd ?? 0) > 0 ||
+                  (summary()?.compute_billed_in_credits === true &&
+                    (spend?.compute_cost_micro_usd ?? 0) > 0)
+                ? formatMixedCost(
+                    (spend?.deployment_cost_micro_usd ?? 0) +
+                      (summary()?.compute_billed_in_credits === true
+                        ? (spend?.compute_cost_micro_usd ?? 0)
+                        : 0),
+                    (spend?.space_cost_micro_usd ?? 0) +
+                      (summary()?.compute_billed_in_credits === true
+                        ? 0
+                        : (spend?.compute_cost_micro_usd ?? 0)),
+                    unpricedCalls,
+                    (spend?.space_cost_micro_usd ?? 0) === 0 && unpricedCalls > 0
+                      ? unpricedCalls
+                      : calls,
+                    summary()?.compute_billed_in_credits === true &&
+                      (spend?.space_cost_micro_usd ?? 0) === 0,
+                  )
+                : formatCostCoverage(periodSpent, unpricedCalls, calls),
         facts,
         usage: spend?.usage,
       },
@@ -526,15 +554,24 @@ export default function SpaceUsageSection(props: {
   // keeps the history exact without printing people who have left.
   const formerEntry = (rows: MemberUsageRow[]): UsageLedgerRow => {
     let cost = 0;
+    let deploymentCost = 0;
+    let spaceCost = 0;
+    let computeCost = 0;
     let calls = 0;
     let seconds = 0;
     let unpricedCalls = 0;
     for (const row of rows) {
       cost += row.period_spent_micro_usd;
+      deploymentCost += row.deployment_cost_micro_usd ?? 0;
+      spaceCost += row.space_cost_micro_usd ?? 0;
+      computeCost += row.compute_cost_micro_usd ?? 0;
       seconds += row.compute_seconds ?? 0;
       calls += row.calls;
       unpricedCalls += row.unpriced_calls;
     }
+    const creditsCompute = summary()?.compute_billed_in_credits === true;
+    const totalCredits = deploymentCost + (creditsCompute ? computeCost : 0);
+    const totalByok = spaceCost + (creditsCompute ? 0 : computeCost);
     return {
       key: "former-members",
       name: t("settings.spaceUsage.members.former"),
@@ -547,7 +584,15 @@ export default function SpaceUsageSection(props: {
       amount:
         props.isLocalDeployment && calls === 0 && cost === 0 && seconds > 0
           ? formatComputeDuration(seconds)
-          : formatCostCoverage(cost, unpricedCalls, calls),
+          : totalCredits > 0
+            ? formatMixedCost(
+                totalCredits,
+                totalByok,
+                unpricedCalls,
+                spaceCost === 0 && unpricedCalls > 0 ? unpricedCalls : calls,
+                creditsCompute && spaceCost === 0,
+              )
+            : formatCostCoverage(cost, unpricedCalls, calls),
       muted: true,
     };
   };
@@ -648,6 +693,7 @@ export default function SpaceUsageSection(props: {
   const computerRows = createMemo((): UsageLedgerRow[] =>
     computerUsageRows(summary()?.by_computer ?? [], {
       local: props.isLocalDeployment === true,
+      credits: summary()?.compute_billed_in_credits === true,
       ownerOf,
     }),
   );
@@ -685,6 +731,23 @@ export default function SpaceUsageSection(props: {
   const totalAmount = (): string => {
     const answer = summary();
     if (answer == null) return "";
+    const creditsCompute = answer.compute_billed_in_credits === true;
+    const credits =
+      answer.deployment_cost_micro_usd +
+      (creditsCompute ? (answer.compute_cost_micro_usd ?? 0) : 0);
+    const byok =
+      answer.space_owned_cost_micro_usd +
+      (creditsCompute ? 0 : (answer.compute_cost_micro_usd ?? 0));
+    if (credits > 0) {
+      const space = scopeCoverage(answer, "space");
+      return formatMixedCost(
+        credits,
+        byok,
+        space.unpriced,
+        space.calls,
+        creditsCompute && answer.space_owned_cost_micro_usd === 0 && space.calls === 0,
+      );
+    }
     return formatCostCoverage(
       answer.total_cost_micro_usd,
       answer.unpriced_calls,
@@ -744,7 +807,10 @@ export default function SpaceUsageSection(props: {
         items.push({
           key: "compute",
           label: t("settings.usage.source.compute"),
-          amount: formatMicroUsd(answer.compute_cost_micro_usd ?? 0),
+          amount:
+            answer.compute_billed_in_credits === true
+              ? formatCredits(answer.compute_cost_micro_usd ?? 0)
+              : formatMicroUsd(answer.compute_cost_micro_usd ?? 0),
         });
       }
     }
@@ -770,9 +836,14 @@ export default function SpaceUsageSection(props: {
       { label: t("settings.usage.col.runs"), value: answer.run_count.toLocaleString() },
     ];
     if (answer.cache_savings_micro_usd > 0) {
+      const depSavings = answer.deployment_cache_savings_micro_usd ?? 0;
+      const byokSavings = Math.max(0, answer.cache_savings_micro_usd - depSavings);
       facts.push({
         label: t("settings.usage.kpi.cacheSavings"),
-        value: formatMicroUsd(answer.cache_savings_micro_usd),
+        value:
+          depSavings > 0
+            ? formatMixedCost(depSavings, byokSavings, 0, 0, byokSavings === 0)
+            : formatMicroUsd(answer.cache_savings_micro_usd),
       });
     }
     if (hasCompute()) {

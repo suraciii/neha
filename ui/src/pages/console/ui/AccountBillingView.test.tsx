@@ -104,20 +104,21 @@ describe("AccountBillingView", () => {
       />
     ));
 
-    expect(container.textContent).toContain("$7.50");
-    expect(container.textContent).toContain("$2.50");
-    expect(container.textContent).toContain("$10.00");
-    expect(container.textContent).toContain("$0.06/hr");
+    expect(container.textContent).toContain("7,500 credits");
+    expect(container.textContent).toContain("2,500 credits");
+    expect(container.textContent).toContain("10,000 credits");
+    expect(container.textContent).toContain("60 credits/hr");
     expect(container.textContent).toContain("Alpha Space");
     expect(container.textContent).toContain("alpha.neha.example");
     expect(container.textContent).toContain("Beta Lab");
     expect(container.textContent).toContain("Welcome credit");
-    expect(container.textContent).toContain("+$10.00");
+    expect(container.textContent).toContain("+10,000 credits");
+    expect(container.textContent).not.toContain("$");
 
     const support = container.querySelector<HTMLAnchorElement>(
       'a[href="https://billing.example/topup"]',
     );
-    expect(support?.textContent).toBe("Request more credit");
+    expect(support?.textContent).toBe("Request more credits");
 
     fireEvent.click(getByRole("button", { name: "7 days" }));
     expect(onPeriod).toHaveBeenCalledWith("days7");
@@ -161,7 +162,26 @@ describe("AccountBillingView", () => {
       />
     ));
 
-    expect(container.textContent).toContain("No Deployment credit is active on this Account yet.");
-    expect(container.textContent).not.toContain("Your Account Deployment credit is used up.");
+    expect(container.textContent).toContain("No Credits are active on this Account yet.");
+    expect(container.textContent).not.toContain("Your Account Credits are used up.");
+  });
+
+  it("renders Chinese Credits without yuan currency conversion", () => {
+    setLocale("zh-CN");
+    const { container } = render(() => (
+      <AccountBillingView
+        overview={overviewOf()}
+        loading={false}
+        period="month"
+        domain="neha.example"
+        onPeriod={() => {}}
+      />
+    ));
+
+    expect(container.textContent).toContain("7,500 积分");
+    expect(container.textContent).toContain("60 积分 / 小时");
+    expect(container.textContent).toContain("+10,000 积分");
+    expect(container.textContent).not.toContain("¥");
+    expect(container.textContent).not.toContain("$");
   });
 });

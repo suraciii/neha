@@ -15,11 +15,19 @@ use crate::store::{HostAccountCreditGrant, HostDeploymentConfig};
 pub struct AdminBillingConfigPatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub managed_models_paused: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "hosted_compute_rate_milli_credits_per_hour"
+    )]
     pub hosted_compute_rate_micro_usd_per_hour: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hosted_compute_paused: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "default_initial_credit_milli_credits"
+    )]
     pub default_initial_credit_micro_usd: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

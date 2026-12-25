@@ -7,15 +7,24 @@ import {
   computeDrainingReason,
   formatComputeDuration,
   formatCostCoverage,
+  formatCredits,
+  formatCreditsHourlyRate,
+  formatCreditsPer1k,
+  formatCreditsRemaining,
+  formatDeploymentModelRate,
   formatHourlyRate,
   formatMicroUsd,
+  formatMixedCost,
   formatModelRate,
   formatRunCost,
+  formatSignedCredits,
   formatSignedMicroUsd,
   formatUsdRate,
   hasUsage,
+  milliCreditsToInput,
   modelProviderId,
   modelSourceLabels,
+  parseCreditsInputToMilli,
   pricingIsFree,
   usageEntityNames,
   usageFrom,
@@ -328,5 +337,51 @@ describe("web search requests in Usage", () => {
     });
     expect(parsed?.web_search_requests).toBe(2);
     expect(hasUsage(parsed)).toBe(true);
+  });
+});
+
+describe("currency-free Credits formatting and parsing", () => {
+  it("formats Credits cleanly in English and Chinese with zero currency conversion", () => {
+    expect(formatCredits(0, "en-US")).toBe("0 credits");
+    expect(formatCredits(1_000, "en-US")).toBe("1 credit");
+    expect(formatCredits(500, "en-US")).toBe("< 1 credit");
+    expect(formatCredits(1_500, "en-US")).toBe("2 credits");
+    expect(formatCredits(10_000_000, "en-US")).toBe("10,000 credits");
+    expect(formatCredits(1, "en-US")).toBe("< 1 credit");
+    expect(formatCreditsRemaining(1, "en-US")).toBe("< 1 credit");
+    expect(formatSignedCredits(10_000_000, "en-US")).toBe("+10,000 credits");
+    expect(formatSignedCredits(-2_500_000, "en-US")).toBe("-2,500 credits");
+    expect(formatCreditsHourlyRate(60_000, "en-US")).toBe("60 credits/hr");
+    expect(formatCreditsPer1k(500_000, "en-US")).toBe("500 credits");
+
+    expect(formatCredits(10_000_000, "zh-CN")).toBe("10,000 积分");
+    expect(formatCredits(1, "zh-CN")).toBe("< 1 积分");
+    expect(formatSignedCredits(10_000_000, "zh-CN")).toBe("+10,000 积分");
+    expect(formatCreditsHourlyRate(60_000, "zh-CN")).toBe("60 积分 / 小时");
+    expect(formatCreditsPer1k(500_000, "zh-CN")).toBe("500 积分");
+    expect(formatCredits(10_000_000, "zh-CN")).not.toContain("¥");
+    expect(formatCredits(10_000_000, "zh-CN")).not.toContain("$");
+  });
+
+  it("formats Deployment Model rates in Credits and never sums Credits with BYOK USD", () => {
+    const pricing = { input: 3_000_000, output: 15_000_000 };
+    expect(formatDeploymentModelRate(pricing, "en-US")).toBe("3,000 / 15,000 credits");
+    expect(formatDeploymentModelRate(pricing, "zh-CN")).toBe("3,000 / 15,000 积分");
+    expect(formatDeploymentModelRate({ input: 0, output: 0 }, "en-US")).toBe("0 credits");
+    expect(formatRunCost(2_500_000, 0, "deployment")).toBe("2,500 credits");
+    expect(formatRunCost(2_500_000, 0, "space")).toBe("$2.50");
+    expect(formatMixedCost(2_500_000, 1_500_000, 0, 2, false)).toBe("2,500 credits · $1.50");
+    expect(formatMixedCost(2_500_000, 0, 0, 1, true)).toBe("2,500 credits");
+  });
+
+  it("parses and round-trips Credits input up to 3 decimal places", () => {
+    expect(parseCreditsInputToMilli("10000")).toBe(10_000_000);
+    expect(parseCreditsInputToMilli("0.125")).toBe(125);
+    expect(parseCreditsInputToMilli("0")).toBe(0);
+    expect(parseCreditsInputToMilli("0.0001")).toBeNull();
+    expect(parseCreditsInputToMilli("-5")).toBeNull();
+    expect(milliCreditsToInput(10_000_000)).toBe("10000");
+    expect(milliCreditsToInput(65_000)).toBe("65");
+    expect(milliCreditsToInput(125)).toBe("0.125");
   });
 });

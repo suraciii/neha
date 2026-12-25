@@ -1375,6 +1375,12 @@ fn model_markers<T: ModelFacts>(model: &T) -> String {
     if let Some(pricing) = model.pricing() {
         if pricing.input == 0 && pricing.output == 0 {
             markers.push("free".to_owned());
+        } else if model.scope() == Some(ProviderScope::Deployment) {
+            markers.push(format!(
+                "{}/{} credits/1M",
+                neha::usage::format_credits_rate(pricing.input),
+                neha::usage::format_credits_rate(pricing.output)
+            ));
         } else {
             markers.push(format!(
                 "{}/{}/1M",

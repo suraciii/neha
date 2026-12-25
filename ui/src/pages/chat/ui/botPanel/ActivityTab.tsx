@@ -33,13 +33,28 @@ interface ActivityTabProps {
 const USAGE_GROUPS: {
   key: "total" | "last_7_days" | "last_30_days";
   costKey: "total_cost_micro_usd" | "last_7_days_cost_micro_usd" | "last_30_days_cost_micro_usd";
+  deploymentCostKey:
+    | "total_deployment_cost_micro_usd"
+    | "last_7_days_deployment_cost_micro_usd"
+    | "last_30_days_deployment_cost_micro_usd";
   label: MessageKey;
 }[] = [
-  { key: "total", costKey: "total_cost_micro_usd", label: "bot.activity.usage.total" },
-  { key: "last_7_days", costKey: "last_7_days_cost_micro_usd", label: "bot.activity.usage.last7" },
+  {
+    key: "total",
+    costKey: "total_cost_micro_usd",
+    deploymentCostKey: "total_deployment_cost_micro_usd",
+    label: "bot.activity.usage.total",
+  },
+  {
+    key: "last_7_days",
+    costKey: "last_7_days_cost_micro_usd",
+    deploymentCostKey: "last_7_days_deployment_cost_micro_usd",
+    label: "bot.activity.usage.last7",
+  },
   {
     key: "last_30_days",
     costKey: "last_30_days_cost_micro_usd",
+    deploymentCostKey: "last_30_days_deployment_cost_micro_usd",
     label: "bot.activity.usage.last30",
   },
 ];
@@ -296,7 +311,11 @@ export default function ActivityTab(props: ActivityTabProps) {
                         >
                           {" · "}
                           <span class="mono">
-                            {formatRunCost(entry.cost_micro_usd ?? 0, entry.unpriced_calls ?? 0)}
+                            {formatRunCost(
+                              entry.cost_micro_usd ?? 0,
+                              entry.unpriced_calls ?? 0,
+                              entry.provider_scope,
+                            )}
                           </span>
                         </Show>
                       </span>
@@ -344,6 +363,7 @@ export default function ActivityTab(props: ActivityTabProps) {
                   group={group}
                   usage={props.usage()[group.key]}
                   costMicroUsd={props.usage()[group.costKey]}
+                  deploymentCostMicroUsd={props.usage()[group.deploymentCostKey]}
                 />
               )}
             </For>

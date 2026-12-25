@@ -1,4 +1,4 @@
-//! Operator Deployment hosted Models and Space Credits state & HTTP actions.
+//! Operator Deployment hosted Models and Account Credits state & HTTP actions.
 
 import { createSignal } from "solid-js";
 import type {

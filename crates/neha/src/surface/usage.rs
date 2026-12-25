@@ -215,8 +215,11 @@ pub struct BotUsageRow {
     pub calls: u64,
     /// Normalized token totals.
     pub usage: crate::usage::Usage,
-    /// Total cost in micro-USD.
+    /// Total cost in micro-USD (Deployment + Space + Personal combined for legacy readers).
     pub cost_micro_usd: u64,
+    /// Portion of cost attributable to Deployment hosted Models (in milli-credits).
+    #[serde(default)]
+    pub deployment_cost_micro_usd: u64,
     /// Calls that lacked pricing and contributed zero cost.
     pub unpriced_calls: u64,
 }
@@ -231,8 +234,11 @@ pub struct OriginUsageRow {
     pub calls: u64,
     /// Normalized token totals.
     pub usage: crate::usage::Usage,
-    /// Total cost in micro-USD.
+    /// Total cost in micro-USD (Deployment + Space + Personal combined for legacy readers).
     pub cost_micro_usd: u64,
+    /// Portion of cost attributable to Deployment hosted Models (in milli-credits).
+    #[serde(default)]
+    pub deployment_cost_micro_usd: u64,
     /// Calls that lacked pricing and contributed zero cost.
     pub unpriced_calls: u64,
 }
@@ -328,8 +334,16 @@ pub struct UsageSummaryResult {
     /// Whether the Operator paused Hosted Compute deployment-wide.
     #[serde(default)]
     pub hosted_compute_paused: bool,
+    /// Whether Hosted Compute on this Space bills in Account Credits (`Some(true)` on
+    /// multi-Space Hosted Deployments, `Some(false)` on single-Space Hosted / Local).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub compute_billed_in_credits: Option<bool>,
     /// Total prompt cache savings in micro-USD.
     pub cache_savings_micro_usd: u64,
+    /// Prompt cache savings attributable to Deployment hosted Models (in milli-credits).
+    #[serde(default)]
+    pub deployment_cache_savings_micro_usd: u64,
     /// Normalized token totals.
     pub usage: crate::usage::Usage,
     /// Distinct Run count.

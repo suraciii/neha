@@ -1809,14 +1809,14 @@ describe("ActivityCard failure codes", () => {
     );
     expect(reason).not.toContain("Space Admin");
     const link = view.container.querySelector<HTMLAnchorElement>(".activity a");
-    expect(link?.textContent).toBe("Request more credit");
+    expect(link?.textContent).toBe("Request more credits");
     expect(link?.getAttribute("href")).toBe("https://example.com/credits");
     expect(link?.getAttribute("target")).toBe("_blank");
   });
 
-  it("guides a Member to Console Billing and offers the Operator support link", () => {
+  it("guides a Member to Console Credits and offers the Operator support link", () => {
     const raw =
-      "I could not answer: your Account Deployment credit is exhausted ($1.00 / $2.00); check Billing in Console or switch to a Space or Personal Model";
+      "I could not answer: your Account credits are exhausted (1,000 / 2,000 credits); check Credits in Console or switch to a Space or Personal Model";
     const { view } = renderCard(activity({ error: raw, errorCode: "quota_exceeded" }), {
       failed: true,
       expanded: true,
@@ -1827,9 +1827,9 @@ describe("ActivityCard failure codes", () => {
     expect(reason).toBe(
       t("chat.activity.reason", { reason: t("chat.failure.quota.deployment_credit_member") }),
     );
-    expect(reason).toContain("Account Deployment credit");
+    expect(reason).toContain("Account Credits");
     const link = view.container.querySelector<HTMLAnchorElement>(".activity a");
-    expect(link?.textContent).toBe("Request more credit");
+    expect(link?.textContent).toBe("Request more credits");
     expect(link?.getAttribute("href")).toBe("https://example.com/credits");
   });
 

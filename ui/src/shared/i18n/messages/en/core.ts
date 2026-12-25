@@ -732,7 +732,7 @@ const core = {
   "device.invalid.sub":
     "Codes work once and last 15 minutes. Run the sign-in command again on the terminal, then enter the new code.",
   "device.invalid.title": "That code isn't valid or has expired",
-  "credit.requestMore": "Request more credit",
+  "credit.requestMore": "Request more credits",
   "device.signin.banner": "Sign in to allow the terminal (code {code})",
   "error.alreadyMember": "This Account is already a Member of this Space.",
   "error.credentials.email": "Incorrect email or password.",
@@ -790,7 +790,7 @@ const core = {
   "console.verify.hint":
     "Verify your email to reset your password. Until then, password reset is unavailable.",
   "console.verify.hint_credit":
-    "Verify your email to reset your password and claim your initial Deployment credit. Until then, both stay unavailable.",
+    "Verify your email to reset your password and claim your initial Credits. Until then, both stay unavailable.",
   "console.verify.request_failed": "The code could not be sent. Try again.",
   "console.verify.resend": "Resend code",
   "console.verify.send": "Send code",
@@ -1063,11 +1063,11 @@ const core = {
   "settings.models.preview.thinking": "Thinking {levels}",
   "settings.models.pricing.cacheRead": "Cache read",
   "settings.models.pricing.cacheWrite": "Cache write",
-  "settings.models.pricing.free": "Free ($0)",
   "settings.models.pricing.input": "Input",
-  "settings.models.pricing.invalid": "Enter valid non-negative USD rates (up to 6 decimal places).",
+  "settings.models.pricing.invalid":
+    "Enter valid non-negative Credit rates (up to 3 decimal places).",
   "settings.models.pricing.output": "Output",
-  "settings.models.pricing.title": "Pricing (USD per 1M tokens)",
+  "settings.models.pricing.title": "Pricing (Credits / 1M tokens)",
   "settings.models.providerModels": "{count} Models",
   "settings.models.quick.added": "Added",
   "settings.models.quick.added.another": "Connect another {name}",

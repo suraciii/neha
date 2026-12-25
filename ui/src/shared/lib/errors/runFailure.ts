@@ -144,6 +144,15 @@ function takeDuration(text: string): string | null {
 
 // Splits one amount of Model spending the quota gate writes (`$1.2345`)
 // from the rest of a sentence.
+function takeCredits(text: string): string | null {
+  if (text.startsWith("< 1")) return text.slice(3);
+  const match = /^(\d[\d,]*)/.exec(text);
+  if (!match) return null;
+  const token = match[1] ?? "";
+  if (token.startsWith(",") || token.endsWith(",") || token.includes(",,")) return null;
+  return text.slice(token.length);
+}
+
 function takeMoney(text: string): string | null {
   if (!text.startsWith("$")) return null;
   const dollars = takeDigits(text.slice(1));
@@ -219,8 +228,13 @@ function quotaFailureKindInText(text: string): QuotaFailureKind | null {
   }
   if (
     text.startsWith("this Space's Deployment Hosted Compute credit is exhausted (") ||
+    (text.startsWith("your Account credits are exhausted (") &&
+      text.endsWith("; check Credits in Console or run the Bot on a Local Computer")) ||
     (text.startsWith("your Account Deployment credit is exhausted (") &&
       text.endsWith("; check Billing in Console or run the Bot on a Local Computer")) ||
+    text.startsWith(
+      "this Bot's Hosted Computer cannot run because its owner's Account credits are exhausted",
+    ) ||
     text.startsWith(
       "this Bot's Hosted Computer cannot run because its owner's Deployment credit is exhausted",
     )
@@ -229,6 +243,7 @@ function quotaFailureKindInText(text: string): QuotaFailureKind | null {
   }
   if (
     text.startsWith("this Space's Deployment Hosted Compute access is suspended by the Operator") ||
+    text.startsWith("your Account's Hosted Compute access is suspended by the Operator") ||
     text.startsWith(
       "your Account's Deployment Hosted Compute access is suspended by the Operator",
     ) ||
@@ -252,6 +267,10 @@ function quotaFailureKindInText(text: string): QuotaFailureKind | null {
     text ===
       "this Space's Deployment hosted Model access is suspended by the Operator; switch to a Space or Personal Model or contact your Operator" ||
     text ===
+      "your Account's hosted access is suspended by the Operator; switch to a Space or Personal Model or contact your Operator" ||
+    text ===
+      "hosted access for this request is suspended by the Operator; switch to a Space or Personal Model" ||
+    text ===
       "your Account's Deployment hosted access is suspended by the Operator; switch to a Space or Personal Model or contact your Operator" ||
     text ===
       "Deployment hosted access for this request is suspended by the Operator; switch to a Space or Personal Model"
@@ -268,6 +287,8 @@ function quotaFailureKindInText(text: string): QuotaFailureKind | null {
   const legacyOperator =
     "); ask your Deployment Operator for more credit or switch to a Space or Personal Model";
   const accountOperator = "); check Billing in Console or switch to a Space or Personal Model";
+  const accountCreditsOperator =
+    " credits); check Credits in Console or switch to a Space or Personal Model";
   const ownerLimit = "your monthly Space Model spending limit is reached (";
   if (text.startsWith(ownerLimit)) {
     const spent = takeMoney(text.slice(ownerLimit.length));
@@ -288,9 +309,18 @@ function quotaFailureKindInText(text: string): QuotaFailureKind | null {
   }
   if (
     text ===
-    "Deployment hosted Model credit is exhausted; check Billing in Console or switch to a Space or Personal Model"
+      "Account credits for this request are exhausted; check Credits in Console or switch to a Space or Personal Model" ||
+    text ===
+      "Deployment hosted Model credit is exhausted; check Billing in Console or switch to a Space or Personal Model"
   ) {
     return "deployment_credit";
+  }
+  const accountCreditsLead = "your Account credits are exhausted (";
+  if (text.startsWith(accountCreditsLead)) {
+    const spent = takeCredits(text.slice(accountCreditsLead.length));
+    if (spent === null || !spent.startsWith(" / ")) return null;
+    const total = takeCredits(spent.slice(3));
+    return total === accountCreditsOperator ? "deployment_credit" : null;
   }
   const accountCreditLead = "your Account Deployment credit is exhausted (";
   if (text.startsWith(accountCreditLead)) {
