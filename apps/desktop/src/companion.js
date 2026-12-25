@@ -17,6 +17,7 @@ const ORB_SNAP_THRESHOLD = 18;
 const BAR_WIDTH = 580;
 const BAR_MIN_HEIGHT = 84;
 const BAR_MAX_HEIGHT = 520;
+const BAR_SUBMITTING_TIMEOUT_MS = 10_000;
 
 const MAX_SNAPSHOT_BOTS = 64;
 const MAX_MESSAGE_CHARS = 32_000;
@@ -365,8 +366,17 @@ function createCompanionShell({ ctx, electron, lib }) {
   const snapshots = new Map();
   let barHeight = BAR_MIN_HEIGHT;
   let barDrafting = false;
-  /** @type {string | null} */
-  let barSubmittingRequestId = null;
+  /** @type {{ spaceKey: string, requestId: string, priorReplyRequestId: string | null, timer: ReturnType<typeof setTimeout> | null } | null} */
+  let barSubmitting = null;
+
+  function clearBarSubmitting() {
+    if (barSubmitting === null) return false;
+    if (barSubmitting.timer !== null) {
+      clearTimeout(barSubmitting.timer);
+    }
+    barSubmitting = null;
+    return true;
+  }
 
   const picker = createPointAndChatController({
     ctx,
@@ -439,6 +449,9 @@ function createCompanionShell({ ctx, electron, lib }) {
 
   function companionStateView() {
     const key = activeSpaceKey();
+    if (barSubmitting !== null && barSubmitting.spaceKey !== key) {
+      clearBarSubmitting();
+    }
     const snapshot = (key ? snapshots.get(key) : null) ?? {
       signedIn: false,
       bots: [],
@@ -465,7 +478,7 @@ function createCompanionShell({ ctx, electron, lib }) {
       bots: snapshot.bots,
       activeBotId,
       barDrafting,
-      barSubmitting: barSubmittingRequestId !== null,
+      barSubmitting: barSubmitting !== null,
       reply: snapshot.reply,
       voice: snapshot.voice,
       ...picker.stateView(),
@@ -517,8 +530,8 @@ function createCompanionShell({ ctx, electron, lib }) {
   function forgetCompanionSnapshot(spaceKey) {
     if (typeof spaceKey !== "string" || spaceKey === "") return;
     const removed = snapshots.delete(spaceKey);
-    if (removed) {
-      if (spaceKey === activeSpaceKey()) barSubmittingRequestId = null;
+    const cleared = barSubmitting?.spaceKey === spaceKey ? clearBarSubmitting() : false;
+    if (removed || cleared) {
       broadcastCompanionState();
     }
   }
@@ -899,7 +912,7 @@ function createCompanionShell({ ctx, electron, lib }) {
     }
     ctx.writeModel(selection.setCompanion(ctx.model, nextPatch));
     if (!isEnabled()) {
-      barSubmittingRequestId = null;
+      clearBarSubmitting();
       closeCompanionBar();
     }
     syncGlobalShortcut();
@@ -917,14 +930,17 @@ function createCompanionShell({ ctx, electron, lib }) {
     if (typeof spaceKey !== "string" || spaceKey === "") return;
     const clean = sanitizeCompanionSnapshot(rawSnapshot);
     snapshots.set(spaceKey, clean);
-    if (spaceKey === activeSpaceKey()) {
-      if (
-        barSubmittingRequestId !== null &&
-        (!clean.signedIn ||
-          (clean.reply?.requestId === barSubmittingRequestId && clean.reply.status !== "sending"))
-      ) {
-        barSubmittingRequestId = null;
+    if (barSubmitting !== null && barSubmitting.spaceKey === spaceKey) {
+      const matchedRequest = clean.reply?.requestId === barSubmitting.requestId;
+      const supersededByDifferentReply =
+        clean.reply !== null &&
+        (clean.reply.requestId === null ||
+          clean.reply.requestId !== barSubmitting.priorReplyRequestId);
+      if (!clean.signedIn || matchedRequest || supersededByDifferentReply) {
+        clearBarSubmitting();
       }
+    }
+    if (spaceKey === activeSpaceKey()) {
       broadcastCompanionState();
     }
   }
@@ -1073,7 +1089,24 @@ function createCompanionShell({ ctx, electron, lib }) {
       });
       if (ok) {
         barDrafting = false;
-        barSubmittingRequestId = requestId;
+        clearBarSubmitting();
+        const submittingSpaceKey = state.activeSpaceKey;
+        if (submittingSpaceKey) {
+          const priorReplyRequestId = snapshots.get(submittingSpaceKey)?.reply?.requestId ?? null;
+          const timer = setTimeout(() => {
+            if (barSubmitting?.requestId === requestId) {
+              clearBarSubmitting();
+              broadcastCompanionState();
+            }
+          }, BAR_SUBMITTING_TIMEOUT_MS);
+          timer?.unref?.();
+          barSubmitting = {
+            spaceKey: submittingSpaceKey,
+            requestId,
+            priorReplyRequestId,
+            timer,
+          };
+        }
         picker.stop({ keepContexts: false });
       }
       broadcastCompanionState();
@@ -1212,7 +1245,7 @@ function createCompanionShell({ ctx, electron, lib }) {
           ? ctx.model?.local != null
           : selection.addressOf(ctx.model, key) !== null;
       if (!saved) return { ok: false };
-      barSubmittingRequestId = null;
+      clearBarSubmitting();
       void ctx
         .showSpace(key)
         .then(() => broadcastCompanionState())
@@ -1224,6 +1257,7 @@ function createCompanionShell({ ctx, electron, lib }) {
   }
 
   function destroyCompanion() {
+    clearBarSubmitting();
     picker.destroy();
     if (registeredShortcut && globalShortcut) {
       try {

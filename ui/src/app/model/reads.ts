@@ -191,21 +191,19 @@ export function createAppReads(inputs: AppReadsInputs) {
   // the field), fall back to the local deployment + member count rule.
   const [serverSoloLocal, setServerSoloLocal] = createSignal<boolean | undefined>(undefined);
   const [spaceSettings, setSpaceSettings] = createSignal<SpaceSettings | null>(null);
-  function acceptSpaceSettings(space: Partial<SpaceSettings>): void {
+  function acceptSpaceSettings(space: SpaceSettings): void {
     if (typeof space.solo_local === "boolean") setServerSoloLocal(space.solo_local);
-    setSpaceSettings((current) => ({ ...(current ?? {}), ...space }) as SpaceSettings);
+    setSpaceSettings(space);
     if (spacePageBridge() !== null) {
       setHostedSpace(null);
       return;
     }
     const config = untrack(deployment);
     if (config?.address_mode === "subdomain" && config.ux_mode === "multi") {
-      if ("space_name" in space) {
-        setHostedSpace({
-          name: space.space_name ?? null,
-          yourSpacesUrl: consoleUrl(config, "spaces") ?? "",
-        });
-      }
+      setHostedSpace({
+        name: space.space_name ?? null,
+        yourSpacesUrl: consoleUrl(config, "spaces") ?? "",
+      });
     } else {
       setHostedSpace(null);
     }

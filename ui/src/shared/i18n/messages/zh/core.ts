@@ -672,6 +672,7 @@ const core: Record<CoreKey, string> = {
   "device.invalid.action": "再试一个码",
   "device.invalid.sub": "码只能用一次、15 分钟内有效。在终端重新运行登录命令，再用新码试一次。",
   "device.invalid.title": "登录码无效或已过期",
+  "credit.requestMore": "申请补充额度",
   "device.signin.banner": "登录后即可同意终端登录（码 {code}）",
   "error.alreadyMember": "这个账号已经是这个 Space 的成员。",
   "error.credentials.email": "邮箱或密码不正确。",
@@ -698,6 +699,9 @@ const core: Record<CoreKey, string> = {
   "error.session": "会话已结束。请刷新页面并重新登录。",
   "error.username": "用户名需要 1 至 64 个可打印字符，且前后不能有空格。",
   "error.unreachable": "客户端无法连接这个 Space。它还在运行吗？",
+  "fault.close": "关闭",
+  "fault.retry": "重试",
+  "fault.text": "这部分内容无法显示。页面其余部分仍然可用。",
   // 桌面端的文件操作，File 卡片、图片查看器与资料库行共用。
   "file.open": "打开",
   "file.openFailed": "无法打开此文件：{error}",

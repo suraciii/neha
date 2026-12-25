@@ -2302,6 +2302,8 @@ function createComputer({ ctx, electron, lib }) {
     // Both writes are durable and the request is still live: this pairing is
     // committed, so starting the daemon may no longer roll it back.
     controller.credentialRejected = false;
+    controller.lastFailure = null;
+    controller.reportConnectFailure = true;
     controller.phase = "starting";
     controller.status = "Offline";
     ctx.refreshSpaceLists?.();
@@ -2311,6 +2313,9 @@ function createComputer({ ctx, electron, lib }) {
     try {
       child = await ctx.startControllerDaemon(controller, session.origin);
     } catch (error) {
+      if (controller.generation === session.generation) {
+        controller.reportConnectFailure = false;
+      }
       if (!ctx.sessionIsLive(session)) throw ctx.stalePairing();
       // A spawn that failed before creating a child never reached the close
       // cleanup that returns the controller to Offline.
@@ -2325,6 +2330,9 @@ function createComputer({ ctx, electron, lib }) {
       throw error;
     }
     if (!ctx.sessionIsLive(session)) {
+      if (controller.generation === session.generation) {
+        controller.reportConnectFailure = false;
+      }
       // A Stop, Remove, or Quit that won the race still ends this exact child.
       // Only the child this transaction started may be touched: a newer
       // generation may already own the controller, so keep the committed

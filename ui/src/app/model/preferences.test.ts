@@ -5,10 +5,12 @@ import { createPreferences } from "./preferences";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
-  const promise = new Promise<T>((done) => {
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((done, fail) => {
     resolve = done;
+    reject = fail;
   });
-  return { promise, resolve };
+  return { promise, resolve, reject };
 }
 
 function setup() {
@@ -249,5 +251,60 @@ describe("preferences", () => {
     expect(state.approvalExceptions).toEqual([
       { id: "builtin:payments", effect: "ask", text: "", enabled: false, created_at: 0 },
     ]);
+  });
+
+  it("drops an in-flight preference_list resolved after reset()", async () => {
+    const { state, command, preferences } = setup();
+    const stale = deferred<{
+      in_flight_mode: "queue";
+      approval_mode: "auto";
+      auto_review_available: boolean;
+    }>();
+    command.mockReturnValueOnce(stale.promise);
+
+    const read = preferences.readPreferences();
+    // Simulate session leave resetting preferences and store state.
+    preferences.reset();
+    state.inFlightMode = "steer";
+    state.approvalMode = "standard";
+
+    stale.resolve({
+      in_flight_mode: "queue",
+      approval_mode: "auto",
+      auto_review_available: true,
+    });
+    await read;
+
+    expect(state.inFlightMode).toBe("steer");
+    expect(state.approvalMode).toBe("standard");
+    expect(state.autoReviewAvailable).toBeNull();
+
+    // A subsequent read after reset issues a fresh command rather than reusing the old promise.
+    command.mockResolvedValueOnce({
+      in_flight_mode: "queue",
+      approval_mode: "standard",
+      auto_review_available: false,
+    });
+    await preferences.readPreferences();
+    expect(command).toHaveBeenCalledTimes(2);
+    expect(state.inFlightMode).toBe("queue");
+  });
+
+  it("does not write reviewModelConfigured in catch after reset()", async () => {
+    const { state, command, preferences } = setup();
+    const save = deferred<{ model: string }>();
+    const refresh = deferred<never>();
+    command.mockReturnValueOnce(save.promise).mockReturnValueOnce(refresh.promise);
+
+    const write = preferences.writeReviewModel("m-stale");
+    save.resolve({ model: "m-stale" });
+    await Promise.resolve();
+
+    preferences.reset();
+    state.reviewModelConfigured = null;
+    refresh.reject(new Error("disconnected"));
+    await write;
+
+    expect(state.reviewModelConfigured).toBeNull();
   });
 });

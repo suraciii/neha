@@ -367,14 +367,13 @@ final class SpaceBootstrap {
      * <p>A requested page on {@code rootOrigin} is preserved, except a bare
      * root path ({@code /} or empty, with no query or fragment) rewrites to
      * {@code /console} so users land in the Console instead of the public
-     * landing page. An absent or unrelated URL falls back to
-     * {@code /console/spaces}.
+     * landing page. An absent or unrelated URL falls back to {@code /console}.
      */
     static String resolveDeploymentRootPage(String rootOrigin, String pageUrl) {
         String normalizedRoot = normalizeRootOrigin(rootOrigin);
         if (normalizedRoot == null) return null;
         if (pageUrl == null || !isRootOriginUrl(normalizedRoot, pageUrl)) {
-            return normalizedRoot + "/console/spaces";
+            return normalizedRoot + "/console";
         }
         URI uri = parseUri(pageUrl.trim());
         if (uri != null) {

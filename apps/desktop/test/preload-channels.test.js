@@ -235,9 +235,9 @@ test("the Space bridge maps each method to its own channel", async () => {
     [...page.listeners.keys()],
     [
       CHANNELS.notificationOpen,
-      CHANNELS.localComputerState,
       CHANNELS.spaceOpenPhoneConnect,
       CHANNELS.spaceOpenAddComputer,
+      CHANNELS.localComputerState,
       CHANNELS.spaceAttention,
       CHANNELS.preferencesChanged,
       CHANNELS.companionCommand,

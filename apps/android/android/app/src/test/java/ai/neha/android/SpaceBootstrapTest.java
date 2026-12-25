@@ -270,11 +270,11 @@ public class SpaceBootstrapTest {
             SpaceBootstrap.resolveDeploymentRootPage(root, "https://example.com/register")
         );
         assertEquals(
-            "https://example.com/console/spaces",
+            "https://example.com/console",
             SpaceBootstrap.resolveDeploymentRootPage(root, null)
         );
         assertEquals(
-            "https://example.com/console/spaces",
+            "https://example.com/console",
             SpaceBootstrap.resolveDeploymentRootPage(root, "https://other.example.com/")
         );
         assertNull(SpaceBootstrap.resolveDeploymentRootPage("http://example.com", "http://example.com/"));

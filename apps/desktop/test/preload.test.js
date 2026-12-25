@@ -468,3 +468,44 @@ test("onNotificationOpen buffers cold-start payloads and replays the latest on f
   ]);
   stopRemount();
 });
+
+test("onAddComputerRequest and onOpenPhoneConnect buffer cold-start events until subscribed", () => {
+  const { exposed, listeners } = load("space", "https:");
+  const dispatchAdd = listeners.get("desktop:space-open-add-computer");
+  const dispatchPhone = listeners.get("desktop:space-open-phone-connect");
+  assert.equal(typeof dispatchAdd, "function");
+  assert.equal(typeof dispatchPhone, "function");
+
+  // Events fired before the Space page mounts its listener are buffered once
+  // and delivered immediately upon subscription.
+  dispatchAdd({});
+  dispatchAdd({});
+  let addCount = 0;
+  const stopAdd = exposed.nehaDesktop.onAddComputerRequest(() => {
+    addCount += 1;
+  });
+  assert.equal(addCount, 1);
+
+  // A second subscriber does not replay the already-consumed buffered event.
+  let secondAddCount = 0;
+  const stopSecondAdd = exposed.nehaDesktop.onAddComputerRequest(() => {
+    secondAddCount += 1;
+  });
+  assert.equal(secondAddCount, 0);
+
+  // Live events deliver to active subscribers and stop after unsubscribe.
+  dispatchAdd({});
+  assert.equal(addCount, 2);
+  assert.equal(secondAddCount, 1);
+  stopAdd();
+  stopSecondAdd();
+
+  // Phone-connect requests follow the same single-slot buffer.
+  dispatchPhone({});
+  let phoneCount = 0;
+  const stopPhone = exposed.nehaDesktop.onOpenPhoneConnect(() => {
+    phoneCount += 1;
+  });
+  assert.equal(phoneCount, 1);
+  stopPhone();
+});

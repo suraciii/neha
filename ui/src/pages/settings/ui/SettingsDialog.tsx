@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createEffect, createSignal, Errored, For, onSettled, Show } from "solid-js";
+import { createEffect, createSignal, For, onSettled, Show } from "solid-js";
 import { AccountSection } from "@/shared/account";
 import type {
   Account,
@@ -64,6 +64,7 @@ import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import ConfirmDialog from "@/shared/ui/ConfirmDialog";
 import DialogShell from "@/shared/ui/DialogShell";
+import FaultBoundary from "@/shared/ui/FaultBoundary";
 import Icon, { type IconName } from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
 import PageHeader from "@/shared/ui/PageHeader";
@@ -535,29 +536,7 @@ function SettingsPane(props: {
         </p>
       </Show>
       <section ref={pane} class="settings__pane" aria-label={props.title} tabindex={-1}>
-        <Errored
-          fallback={(_error, reset) => (
-            <div class="select-chat" role="alert">
-              <p class="select-chat__text">{t("fault.text")}</p>
-              <div class="select-chat__actions">
-                <Button
-                  variant="quiet"
-                  onClick={() => {
-                    props.onClose();
-                    reset();
-                  }}
-                >
-                  {t("fault.close")}
-                </Button>
-                <Button variant="primary" onClick={reset}>
-                  {t("fault.retry")}
-                </Button>
-              </div>
-            </div>
-          )}
-        >
-          {props.children}
-        </Errored>
+        <FaultBoundary onClose={props.onClose}>{props.children}</FaultBoundary>
       </section>
     </div>
   );

@@ -459,3 +459,131 @@ test("companion locks window navigation/popups and refuses switching to unsaved 
 
   shell.destroyCompanion();
 });
+
+test("barSubmitting clears on Space switch, view reload, sending/superseding reply, and timeout", (t) => {
+  const OTHER = "https://other.example.com";
+  const makeView = () => ({
+    webContents: {
+      isDestroyed: () => false,
+      send: () => {},
+    },
+  });
+  let model = selection.withLocal(selection.emptyModel(), { localComputer: true });
+  model = selection.withRemote(model, OTHER);
+  model = selection.setCompanion(model, { enabled: true });
+
+  const ctx = {
+    UI_SCHEME: "neha",
+    LAUNCHER_KEY: "launcher",
+    activeKey: selection.LOCAL_KEY,
+    model,
+    spaces: new Map([
+      [selection.LOCAL_KEY, { key: selection.LOCAL_KEY, view: makeView() }],
+      [OTHER, { key: OTHER, view: makeView() }],
+    ]),
+    quitting: false,
+    effectiveLocale: () => "en-US",
+    labelFor: (key) => (key === selection.LOCAL_KEY ? "This computer" : "Other"),
+    writeModel(next) {
+      this.model = next;
+    },
+    async showSpace(key) {
+      this.activeKey = key;
+    },
+    installMenu() {},
+    showMainWindow() {},
+    log() {},
+  };
+
+  const shell = createCompanionShell({
+    ctx,
+    electron: {
+      BrowserWindow: undefined,
+      Menu: { buildFromTemplate: () => ({ popup() {} }) },
+      globalShortcut: { register: () => true, unregister: () => {} },
+      screen: {
+        getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1440, height: 900 } }),
+        getCursorScreenPoint: () => ({ x: 500, y: 400 }),
+        getDisplayNearestPoint: () => ({ workArea: { x: 0, y: 0, width: 1440, height: 900 } }),
+      },
+    },
+    lib: {
+      path: require("node:path"),
+      process: { platform: "darwin", env: {} },
+      selection,
+      URL,
+    },
+  });
+
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    shell.updateCompanionSnapshot(selection.LOCAL_KEY, {
+      signedIn: true,
+      bots: [{ id: "b1", name: "Neha", primary: true }],
+    });
+
+    // 1. Switching active Space via any shell path auto-clears barSubmitting.
+    assert.equal(
+      shell.handleCompanionAction({ type: "sendMessage", text: "Hi", requestId: "req-switch" }).ok,
+      true,
+    );
+    assert.equal(shell.companionStateView().barSubmitting, true);
+    ctx.activeKey = OTHER;
+    assert.equal(shell.companionStateView().barSubmitting, false);
+    ctx.activeKey = selection.LOCAL_KEY;
+    assert.equal(shell.companionStateView().barSubmitting, false);
+
+    // 2. Space view reload (signedIn: false) clears barSubmitting.
+    assert.equal(
+      shell.handleCompanionAction({ type: "sendMessage", text: "Hi", requestId: "req-reload" }).ok,
+      true,
+    );
+    assert.equal(shell.companionStateView().barSubmitting, true);
+    shell.updateCompanionSnapshot(selection.LOCAL_KEY, { signedIn: false, bots: [] });
+    assert.equal(shell.companionStateView().barSubmitting, false);
+
+    // 3. Matching reply even with status === "sending" takes over and clears barSubmitting.
+    shell.updateCompanionSnapshot(selection.LOCAL_KEY, {
+      signedIn: true,
+      bots: [{ id: "b1", name: "Neha", primary: true }],
+    });
+    assert.equal(
+      shell.handleCompanionAction({ type: "sendMessage", text: "Hi", requestId: "req-sending" }).ok,
+      true,
+    );
+    assert.equal(shell.companionStateView().barSubmitting, true);
+    shell.updateCompanionSnapshot(selection.LOCAL_KEY, {
+      signedIn: true,
+      bots: [{ id: "b1", name: "Neha", primary: true }],
+      reply: { requestId: "req-sending", botId: "b1", status: "sending", text: "" },
+    });
+    assert.equal(shell.companionStateView().barSubmitting, false);
+
+    // 4. A different superseding reply clears barSubmitting.
+    assert.equal(
+      shell.handleCompanionAction({ type: "sendMessage", text: "Hi", requestId: "req-old" }).ok,
+      true,
+    );
+    assert.equal(shell.companionStateView().barSubmitting, true);
+    shell.updateCompanionSnapshot(selection.LOCAL_KEY, {
+      signedIn: true,
+      bots: [{ id: "b1", name: "Neha", primary: true }],
+      reply: { requestId: "req-newer", botId: "b1", status: "working", text: "" },
+    });
+    assert.equal(shell.companionStateView().barSubmitting, false);
+
+    // 5. Unanswered submission clears after the bounded 10s fallback timer.
+    assert.equal(
+      shell.handleCompanionAction({ type: "sendMessage", text: "Hi", requestId: "req-timeout" }).ok,
+      true,
+    );
+    assert.equal(shell.companionStateView().barSubmitting, true);
+    t.mock.timers.tick(9_999);
+    assert.equal(shell.companionStateView().barSubmitting, true);
+    t.mock.timers.tick(1);
+    assert.equal(shell.companionStateView().barSubmitting, false);
+  } finally {
+    shell.destroyCompanion();
+    t.mock.timers.reset();
+  }
+});

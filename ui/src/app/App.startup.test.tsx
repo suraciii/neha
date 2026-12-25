@@ -1224,11 +1224,11 @@ describe("App fault isolation", () => {
       // opens it, so the failure comes from choosing it in the Workspace menu.
       await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
       await chooseWorkspace(view, "Boards");
-      await waitFor(() => expect(element(view, ".select-chat")).toBeTruthy());
+      await waitFor(() => expect(view.getByRole("alert")).toBeTruthy());
 
       expect(view.container.querySelector(".roster")).toBeTruthy();
       expect(view.container.querySelector(".roster__account")).toBeTruthy();
-      expect(element(view, ".select-chat").textContent).toContain("This part could not be shown");
+      expect(view.getByRole("alert").textContent).toContain("This part could not be shown");
       expect(view.container.querySelector("form.composer")).toBeNull();
       expect(button(view, "Retry")).toBeTruthy();
       expect(button(view, "Close")).toBeTruthy();
@@ -1236,7 +1236,7 @@ describe("App fault isolation", () => {
       fault.boards = false;
       flush(() => fireEvent.click(button(view, "Retry")));
       await waitFor(() => expect(view.container.querySelector(".boards-page")).toBeTruthy());
-      expect(view.container.querySelector(".select-chat")).toBeNull();
+      expect(view.queryByRole("alert")).toBeNull();
       expect(view.container.querySelector(".roster")).toBeTruthy();
       await drain();
     } finally {

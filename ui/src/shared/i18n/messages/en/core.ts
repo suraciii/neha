@@ -732,6 +732,7 @@ const core = {
   "device.invalid.sub":
     "Codes work once and last 15 minutes. Run the sign-in command again on the terminal, then enter the new code.",
   "device.invalid.title": "That code isn't valid or has expired",
+  "credit.requestMore": "Request more credit",
   "device.signin.banner": "Sign in to allow the terminal (code {code})",
   "error.alreadyMember": "This Account is already a Member of this Space.",
   "error.credentials.email": "Incorrect email or password.",
@@ -765,6 +766,9 @@ const core = {
   "error.session": "The session ended. Reload the page and sign in again.",
   "error.username": "Use a username of 1 to 64 printable characters, with no spaces at the ends.",
   "error.unreachable": "The client cannot reach this Space. Is it still running?",
+  "fault.close": "Close",
+  "fault.retry": "Retry",
+  "fault.text": "This part could not be shown. The rest of the page still works.",
   // The desktop shell's own File actions, shared by the File card, the image
   // viewer, and the Library rows.
   "file.open": "Open",

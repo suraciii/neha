@@ -14,6 +14,7 @@ import {
   restoreShellRoute,
 } from "@/shared/lib/browser";
 import { isConsoleAddress } from "@/shared/lib/navigation";
+import FaultBoundary from "@/shared/ui/FaultBoundary";
 import App from "./App";
 
 installPreloadReload();
@@ -88,7 +89,14 @@ function activateStyles(): Promise<void> {
 }
 
 function start(): void {
-  render(() => <App />, mount);
+  render(
+    () => (
+      <FaultBoundary>
+        <App />
+      </FaultBoundary>
+    ),
+    mount,
+  );
   // The static boot surface was painted by index.html before this module could
   // arrive. The app now owns the opening state (its Boot fallback), so retire
   // the static one and let the app answer for itself from here.

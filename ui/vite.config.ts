@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readFileSync, rmSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { basename, extname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import solid from "@solidjs/vite-plugin";
@@ -35,11 +35,12 @@ function deferEntryStyles(): Plugin {
 // Content-hashes the static boot and icon sprite files into `/assets/*` during
 // production builds so they receive `immutable` caching and never force
 // blocking revalidation round-trips, while keeping `ui/public/` intact for dev,
-// Vitest, and strict CSP (`script-src 'self'; style-src 'self'`).
+// Vitest, and strict CSP (`script-src 'self'; style-src 'self'`). The unhashed
+// copies remain in `dist/` alongside `/assets/*` so N-1 HTML documents served
+// during rolling upgrades can still load their static boot assets.
 function hashStaticAssets(): Plugin {
   const uiDir = fileURLToPath(new URL(".", import.meta.url));
   const publicDir = resolve(uiDir, "public");
-  let outDir = resolve(uiDir, "dist");
   let isBuild = false;
   const names = ["theme-boot.js", "boot.css", "boot.js", "sprite.svg"] as const;
   type StaticName = (typeof names)[number];
@@ -83,7 +84,6 @@ function hashStaticAssets(): Plugin {
     },
     configResolved(config) {
       isBuild = config.command === "build";
-      outDir = resolve(config.root, config.build.outDir);
     },
     generateBundle() {
       if (!isBuild) return;
@@ -114,12 +114,6 @@ function hashStaticAssets(): Plugin {
         }
         return next;
       },
-    },
-    closeBundle() {
-      if (!isBuild) return;
-      for (const name of names) {
-        rmSync(resolve(outDir, name), { force: true });
-      }
     },
   };
 }

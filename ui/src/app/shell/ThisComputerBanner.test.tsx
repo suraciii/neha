@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
+import { createSignal } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Commands } from "@/shared/api";
 import ThisComputerBanner from "./ThisComputerBanner";
@@ -172,6 +173,55 @@ describe("ThisComputerBanner", () => {
     stateListener?.({ phase: "failed" });
     await screen.findByRole("alert");
     expect(screen.getByRole("alert").textContent).toBe("This computer cannot be reached.");
+
+    // A background daemon restart that later connects must recover the banner
+    // out of the failed state cleanly.
+    stateListener?.({ phase: "connected" });
+    await screen.findByText(/Your Primary Bot can use it right away/);
+    expect(screen.queryByRole("alert")).toBeNull();
+    view.unmount();
+  });
+
+  it("resets connecting and failed state when leaving the signed-in workspace", async () => {
+    let stateListener: ((state: { phase: string }) => void) | undefined;
+    const [accountId, setAccountId] = createSignal<string | null>("u-1");
+    setDesktopBridge({
+      isLocalSpace: false,
+      getSpaceLabel: async () => "Acme",
+      openSpaces: () => {},
+      onSpaceAttention: () => () => {},
+      localComputerId: vi.fn(async () => null),
+      pairLocalComputer: vi.fn(async () => ({ ok: true, code: "PAIR-9999" })),
+      onLocalComputerState: (listener: (state: { phase: string }) => void) => {
+        stateListener = listener;
+        return () => {
+          stateListener = undefined;
+        };
+      },
+    });
+    const command = vi.fn(async () => ({ id: "c-reset" }));
+    const view = render(() => (
+      <ThisComputerBanner
+        workspaceReady
+        accountId={accountId()}
+        commands={{ command } as unknown as Commands}
+        spaceName="Acme"
+        onConnected={vi.fn()}
+      />
+    ));
+
+    fireEvent.click(await screen.findByRole("button", { name: "Add this computer" }));
+    await waitFor(() =>
+      expect(command).toHaveBeenCalledWith("computer_add", { code: "PAIR-9999" }),
+    );
+    stateListener?.({ phase: "failed" });
+    await screen.findByRole("alert");
+
+    setAccountId(null);
+    await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
+    setAccountId("u-2");
+    await screen.findByRole("button", { name: "Add this computer" });
+    expect(screen.queryByRole("alert")).toBeNull();
     view.unmount();
   });
 });
