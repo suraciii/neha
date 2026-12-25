@@ -243,6 +243,25 @@
     gap: 6px;
   }
 
+  /* The description and its expand row are one quiet group card, like the
+     Computer and Memory groups around it. The card's own padding steps aside
+     while the full-width row is present, so the words end where the row's
+     44px target begins. */
+
+  .computer__about-card {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    padding: var(--sp-3) var(--sp-4);
+    border: 1px solid var(--line);
+    border-radius: var(--r-xl);
+    background: var(--raised);
+  }
+
+  .computer__about-card:has(.computer__about-toggle) {
+    padding-bottom: 0;
+  }
+
   .computer__about-text {
     display: -webkit-box;
     overflow: hidden;
@@ -264,13 +283,27 @@
   }
 
   .computer__about-toggle {
-    align-self: flex-start;
-    min-height: var(--h-ctl-sm);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--sp-1);
+    width: 100%;
+    min-height: var(--h-ctl-lg);
     padding: 0;
-    color: var(--ink-2);
+    border: 0;
+    background: transparent;
+    color: var(--ink-3);
     font-size: var(--text-sm);
-    text-decoration: underline;
-    text-underline-offset: 3px;
+    text-align: center;
+    cursor: pointer;
+  }
+
+  .computer__about-toggle:hover {
+    color: var(--ink);
+  }
+
+  .computer__about-toggle :where(.icon) {
+    flex: none;
   }
 
   .computer__tabs {
@@ -333,11 +366,18 @@
     list-style: none;
   }
 
+  /* One card per group, its rows divided by hairlines inside the surface. */
+  .computer__machines--card {
+    border: 1px solid var(--line);
+    border-radius: var(--r-xl);
+    background: var(--raised);
+  }
+
   .computer__machine-row {
     display: flex;
     flex-direction: column;
     gap: var(--gap-cluster);
-    padding-block: var(--gap-item);
+    padding: var(--gap-item) var(--sp-4);
   }
 
   .computer__machine-row + .computer__machine-row {
@@ -609,16 +649,12 @@
   }
 
   /* The record's facts, the platform permissions, and the steady-state screen
-   explanation are one native disclosure. The summary reads as a quiet row; the
-   chevron turns over when it opens. */
-
-  .computer__more {
-    border-top: 1px solid var(--line);
-  }
+     explanation are one native disclosure. The summary reads as a quiet row; the
+     chevron turns over when it opens. */
 
   .computer__more > .disclosure__trigger {
+    padding-inline: var(--sp-4);
     min-height: var(--h-ctl-md);
-    padding-inline: 0;
     color: var(--ink-3);
     font-size: var(--text-sm);
   }
@@ -635,7 +671,7 @@
     display: flex;
     flex-direction: column;
     gap: var(--sp-4);
-    padding: var(--sp-2) 0 0;
+    padding: var(--sp-2) var(--sp-4) var(--sp-3);
   }
 
   .computer__target-details {
@@ -813,15 +849,26 @@
   /* The low-frequency entry beside the scheduled tasks: the same quiet row
    geometry as the prototype's Manage memory link, after the real state. */
 
+  .computer__extras {
+    display: grid;
+    min-width: 0;
+    border: 1px solid var(--line);
+    border-radius: var(--r-xl);
+    background: var(--raised);
+  }
+
+  .computer__extras > * + * {
+    border-top: 1px solid var(--line-soft);
+  }
+
   .computer__memory {
     display: flex;
     align-items: center;
     gap: var(--gap-item);
     width: 100%;
     min-height: var(--h-ctl-md);
-    padding: 0;
+    padding: 0 var(--sp-4);
     border: 0;
-    border-radius: var(--r-sm);
     background: transparent;
     color: var(--ink-2);
     font: inherit;
@@ -843,6 +890,23 @@
   .computer__memory-label {
     flex: 1;
     min-width: 0;
+  }
+
+  /* The first row follows the card's own corner so its hover and focus stay
+     inside the group surface. */
+  .computer__extras > .computer__memory:first-child {
+    border-start-start-radius: var(--r-xl);
+    border-start-end-radius: var(--r-xl);
+  }
+
+  .computer__extras > .computer__more:first-child > .disclosure__trigger {
+    border-start-start-radius: var(--r-xl);
+    border-start-end-radius: var(--r-xl);
+  }
+
+  .computer__extras > .computer__more:last-child:not([open]) > .disclosure__trigger {
+    border-end-start-radius: var(--r-xl);
+    border-end-end-radius: var(--r-xl);
   }
 
   /* Hosted Compute stays quiet beside the Computer card: the rate is a fact,

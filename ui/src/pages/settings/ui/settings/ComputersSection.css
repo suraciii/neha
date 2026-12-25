@@ -159,22 +159,46 @@
 
   .computer-bots {
     display: grid;
+    gap: var(--sp-2);
     min-width: 0;
+  }
+
+  /* The Bots group: its title and grant entry sit above one card of rows.
+     Rows, notes, errors, and the open picker are separated inside it by
+     hairlines, never by nested cards. */
+  .computer-bots__surface {
+    display: grid;
+    min-width: 0;
+    border: 1px solid var(--line);
+    border-radius: var(--r-xl);
+    background: var(--raised);
+  }
+
+  .computer-bots__surface > * + * {
+    border-top: 1px solid var(--line-soft);
+  }
+
+  /* The first row follows the card's corner, so its hover fill never paints
+     outside the group surface. */
+  .computer-bots__surface > .computer-bot:first-child > .computer-bot__row {
+    border-start-start-radius: var(--r-xl);
+    border-start-end-radius: var(--r-xl);
+  }
+
+  .computer-bots__surface > .computer-bot:last-child > .computer-bot__row {
+    border-end-start-radius: var(--r-xl);
+    border-end-end-radius: var(--r-xl);
   }
 
   .computer-bots__empty {
     margin: 0;
-    padding: var(--sp-3) 0;
+    padding: var(--sp-3) var(--sp-4);
     color: var(--ink-4);
     font-size: var(--text-sm);
   }
 
   .computer-bot {
     min-width: 0;
-  }
-
-  .computer-bot + .computer-bot {
-    border-top: 1px solid var(--line-soft);
   }
 
   .computer-bot__row {
@@ -184,7 +208,7 @@
     gap: var(--sp-3);
     width: 100%;
     min-height: var(--h-ctl-lg);
-    padding: var(--sp-3) 0;
+    padding: var(--sp-3) var(--sp-4);
     border-radius: var(--r-sm);
     text-align: left;
     transition: background-color var(--dur-fast) var(--ease-soft);
@@ -219,7 +243,7 @@
   .computer-bot__detail {
     display: grid;
     gap: var(--sp-2);
-    padding: 0 var(--sp-2) var(--sp-3) calc(32px + 2 * var(--sp-3));
+    padding: 0 var(--sp-4) var(--sp-3) calc(var(--sp-4) + 32px + var(--sp-3));
     min-width: 0;
   }
 
@@ -248,9 +272,7 @@
   .computer-grant {
     display: grid;
     gap: var(--sp-2);
-    margin-top: var(--sp-3);
-    padding-top: var(--sp-3);
-    border-top: 1px solid var(--line-soft);
+    padding: var(--sp-3) var(--sp-4);
   }
 
   .computer-grant__choices {
@@ -277,8 +299,15 @@
     display: grid;
     gap: var(--sp-2);
     min-width: 0;
-    padding-top: var(--sp-3);
-    border-top: 1px solid var(--line);
+  }
+
+  /* The update group answers a first-screen question of its own, so it sits
+     on the same group surface as the Bots, Permissions, and Advanced groups. */
+  .computer-policy.computer-update {
+    padding: var(--sp-3) var(--sp-4);
+    border: 1px solid var(--line);
+    border-radius: var(--r-xl);
+    background: var(--raised);
   }
 
   .computer-policy__hint {
@@ -308,13 +337,36 @@
   }
 
   .computer-working-dir__path {
-    flex: 1 1 auto;
+    display: block;
     min-width: 0;
-    overflow: hidden;
     color: var(--ink-2);
     font-size: var(--text-sm);
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+  }
+
+  /* The read row keeps the label and path on the left and the actions at the
+     far end, the way the Computer's other read rows read. The path takes its
+     own line under the label inside the left block, never a third column. */
+  .computer-working-dir__read {
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-3);
+  }
+
+  .computer-working-dir__text {
+    display: grid;
+    flex: 1 1 180px;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .computer-working-dir__actions {
+    display: flex;
+    flex: none;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+    margin-inline-start: auto;
   }
 
   .computer-working-dir .btn {
@@ -370,8 +422,19 @@
     display: grid;
     gap: var(--sp-2);
     min-width: 0;
-    padding-top: var(--sp-3);
-    border-top: 1px solid var(--line);
+  }
+
+  /* A promoted MCP section keeps its title above one card of rows. Inside the
+     Advanced fold the same section is a row of that fold's card, so its own
+     surface is removed. */
+  .computer-mcp__body {
+    display: grid;
+    gap: var(--sp-2);
+    min-width: 0;
+    padding: var(--sp-3) var(--sp-4);
+    border: 1px solid var(--line);
+    border-radius: var(--r-xl);
+    background: var(--raised);
   }
 
   .computer-mcp__head {
@@ -527,10 +590,16 @@
     min-width: 0;
   }
 
-  /* An MCP table that stays inside the Advanced fold needs no second border. */
+  /* An MCP table that stays inside the Advanced fold needs no second card. */
   .computer-advanced .computer-mcp {
-    padding-top: 0;
-    border-top: 0;
+    padding-top: var(--sp-3);
+  }
+
+  .computer-advanced .computer-mcp__body {
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
   }
 
   .computer-device__permission-detail {
@@ -786,7 +855,7 @@
     }
 
     .computer-bot__detail {
-      padding-inline-start: calc(32px + var(--sp-2));
+      padding-inline-start: calc(var(--sp-4) + 32px + var(--sp-2));
     }
 
     .computers-add__head {
@@ -893,8 +962,7 @@
   }
 
   .computers-detail > .computer-device__head {
-    padding-bottom: var(--sp-3);
-    border-bottom: 1px solid var(--line);
+    padding-bottom: 0;
   }
 
   .computers-detail__name {
@@ -921,8 +989,6 @@
     justify-content: space-between;
     gap: var(--sp-2) var(--sp-4);
     min-width: 0;
-    padding-bottom: var(--sp-2);
-    border-bottom: 1px solid var(--line);
   }
 
   .computer-bots__title {
@@ -940,6 +1006,7 @@
   .computer-bots__note,
   .computer-bots__error {
     margin: 0;
+    padding: var(--sp-3) var(--sp-4);
     color: var(--ink-3);
     font-size: var(--text-sm);
     line-height: 1.45;
@@ -962,18 +1029,20 @@
   }
 
   /* A group on the Computer's page: a quiet heading, then its rows. Groups are
-     separated by the page's own 16px rhythm, never by nested cards. */
+     separated by the page's own 16px rhythm; each group is one card of rows,
+     never a card per row. */
   .computer-group {
     display: grid;
     gap: var(--sp-2);
     min-width: 0;
-    padding-top: var(--sp-3);
-    border-top: 1px solid var(--line);
   }
 
   .computer-group__body {
     display: grid;
     min-width: 0;
+    border: 1px solid var(--line);
+    border-radius: var(--r-xl);
+    background: var(--raised);
   }
 
   .computer-section__title {
@@ -986,6 +1055,33 @@
 
   .computer-group__body > * + * {
     border-top: 1px solid var(--line-soft);
+  }
+
+  /* Rows keep the card's own inset, so a full-width row's hover and focus stay
+     inside the group surface. */
+  .computer-group__body > .computer-policy > .disclosure__trigger,
+  .computer-group__body > .computer-policy > .disclosure__content,
+  .computer-group__body .computer-device__permission,
+  .computer-group__body .computer-screen {
+    padding-inline: var(--sp-4);
+  }
+
+  .computer-group__body > .computer-policy:first-child > .disclosure__trigger {
+    border-start-start-radius: var(--r-xl);
+    border-start-end-radius: var(--r-xl);
+  }
+
+  .computer-group__body > .computer-policy:last-child:not([open]) > .disclosure__trigger {
+    border-end-start-radius: var(--r-xl);
+    border-end-end-radius: var(--r-xl);
+  }
+
+  .computer-group__body .computer-screen {
+    padding-block: var(--sp-3);
+  }
+
+  .computer-group__body .computer-device__permission-detail {
+    padding-inline: calc(var(--sp-4) + 16px + var(--sp-2)) var(--sp-4);
   }
 
   /* The page's two folds (execution policy, Advanced) share one trigger shape:
@@ -1041,12 +1137,35 @@
     padding: 0 0 var(--sp-2);
   }
 
+  /* The Advanced fold is itself the group card, like the Bots and Permissions
+     groups above it. Its rows divide inside the one surface. */
+  .computer-fold.computer-advanced {
+    border: 1px solid var(--line);
+    border-radius: var(--r-xl);
+    background: var(--raised);
+  }
+
+  .computer-fold.computer-advanced > .disclosure__trigger {
+    padding-inline: var(--sp-4);
+    border-start-start-radius: var(--r-xl);
+    border-start-end-radius: var(--r-xl);
+  }
+
+  .computer-fold.computer-advanced:not([open]) > .disclosure__trigger {
+    border-end-start-radius: var(--r-xl);
+    border-end-end-radius: var(--r-xl);
+  }
+
   .computer-policy__body,
   .computer-advanced__body {
     display: grid;
     gap: var(--sp-2);
     min-width: 0;
-    padding-top: var(--sp-1);
+    padding: var(--sp-1) var(--sp-4) 0;
+  }
+
+  .computer-advanced__body > * + * {
+    border-top: 1px solid var(--line-soft);
   }
 
   .computer-policy__error {
@@ -1089,17 +1208,11 @@
     border-top: 0;
   }
 
-  .computer-advanced .computer-working-dir__path {
-    flex: 1 1 100%;
-    white-space: normal;
-    overflow-wrap: anywhere;
-    text-overflow: clip;
-  }
-
   .computer-screen {
     display: grid;
     gap: var(--sp-2);
     min-width: 0;
+    padding-block: var(--sp-3);
   }
 
   .computer-device__rename {
@@ -1113,14 +1226,22 @@
   }
 
   .computers-detail__remove {
-    display: grid;
-    justify-items: start;
-    padding-top: var(--sp-3);
-    border-top: 1px solid var(--line);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
   }
 
   .computers-detail__remove-trigger {
-    padding-inline: 0;
+    min-height: var(--h-ctl-lg);
+    padding-inline: var(--sp-3);
+    font-size: var(--text-md);
+    font-weight: 500;
+  }
+
+  /* The open confirmation spans the reading width; only the resting Remove
+     link is centred. */
+  .computers-detail__remove > .inline-confirm {
+    align-self: stretch;
   }
 
   .computer-device__facts {
@@ -1169,7 +1290,7 @@
 
     .computers-detail__remove-trigger {
       width: 100%;
-      justify-content: flex-start;
+      justify-content: center;
     }
 
     /* A phone keeps the whole chosen value: it wraps onto the row's second
@@ -1201,8 +1322,10 @@
     display: grid;
     gap: var(--sp-2);
     min-width: 0;
-    padding-top: var(--sp-3);
-    border-top: 1px solid var(--line);
+    padding: var(--sp-3) var(--sp-4);
+    border: 1px solid var(--line);
+    border-radius: var(--r-xl);
+    background: var(--raised);
   }
 
   .computer-ssh-upgrade__title {
@@ -1299,10 +1422,9 @@
     gap: var(--sp-3);
     min-width: 0;
     margin: 0;
-    padding: var(--sp-3);
-    border: 1px solid var(--line);
-    border-radius: var(--r-sm);
-    background: var(--sunken);
+    padding: var(--sp-3) 0 0;
+    border: 0;
+    border-top: 1px solid var(--line-soft);
   }
 
   .computer-ssh-upgrade__confirm-title {

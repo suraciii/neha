@@ -1699,6 +1699,21 @@ describe("ComputerPanel activity and details", () => {
     expect(empty.container.textContent).toContain("Manage memory");
   });
 
+  it("draws the Computer rows and the low-frequency entries on one surface each", () => {
+    const panel = view({}, null, bot, { schedule: scheduleProps() });
+    const machine = element<HTMLElement>(panel.container, ".computer__machine");
+    const list = element<HTMLElement>(machine, "ul.computer__machines--card");
+    expect(list.querySelectorAll(".computer__machine-row").length).toBeGreaterThan(0);
+    // The group title stays outside the card.
+    expect(element(machine, ".computer__section").contains(list)).toBe(false);
+
+    const extras = element<HTMLElement>(panel.container, ".computer__extras");
+    expect(extras.contains(element<HTMLElement>(panel.container, ".computer__memory"))).toBe(true);
+    expect(extras.contains(element<HTMLElement>(panel.container, "details.computer__more"))).toBe(
+      true,
+    );
+  });
+
   it("drops a late last-Run answer after switching Bots", async () => {
     let releaseFirst: (answer: { runs: RunListItem[] }) => void = () => {};
     const first = new Promise<{ runs: RunListItem[] }>((resolve) => {
@@ -2979,6 +2994,34 @@ describe("ComputerPanel about", () => {
       Object.defineProperty(text, "scrollHeight", { configurable: true, get: () => 20 });
       flush(() => RecordingResizeObserver.instances[0]?.report());
       expect(view2.container.querySelector("[data-bot-about-toggle]")).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+      RecordingResizeObserver.instances = [];
+    }
+  });
+
+  it("puts the description and its expand row on one group card", async () => {
+    RecordingResizeObserver.instances = [];
+    vi.stubGlobal("ResizeObserver", RecordingResizeObserver);
+    try {
+      const view2 = view({}, undefined, { ...bot, description: "A long story. ".repeat(40) });
+      const about = element<HTMLElement>(view2.container, "[data-bot-about]");
+      const card = element<HTMLElement>(about, ".computer__about-card");
+      const text = element<HTMLElement>(card, "[data-bot-about-text]");
+      clampLayout(text, 4);
+      // The group title names the card from outside it, like the Computer and
+      // Memory groups around it.
+      expect(card.contains(element<HTMLElement>(about, ".computer__work-title"))).toBe(false);
+
+      await waitFor(() =>
+        expect(view2.container.querySelector("[data-bot-about-toggle]")).toBeTruthy(),
+      );
+      const toggle = element<HTMLButtonElement>(card, "[data-bot-about-toggle]");
+      expect(toggle.getAttribute("aria-controls")).toBe(text.id);
+      expect(toggle.getAttribute("aria-expanded")).toBe("false");
+      flush(() => fireEvent.click(toggle));
+      expect(toggle.getAttribute("aria-expanded")).toBe("true");
+      expect(toggle.textContent).toBe(t("bot.sidebar.about.less"));
     } finally {
       vi.unstubAllGlobals();
       RecordingResizeObserver.instances = [];

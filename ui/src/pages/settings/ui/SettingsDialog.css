@@ -65,10 +65,61 @@
     line-height: 1.3;
   }
 
+  /* A Computer's own page centres its title between the Back square and the
+     action slot: the device is the subject, and the shared head otherwise
+     reads the title from the left like a directory. The three tracks keep the
+     title centred whatever the action slot holds. */
+  .settings__head--centered .page__head-inner {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    align-items: center;
+    gap: var(--sp-3);
+  }
+
+  .settings__head--centered .page__back {
+    grid-column: 1;
+    justify-self: start;
+  }
+
+  .settings__head--centered .page__titles {
+    grid-column: 2;
+    min-width: 0;
+    max-width: min(60vw, 420px);
+    text-align: center;
+  }
+
+  .settings__head--centered .page__actions {
+    grid-column: 3;
+    justify-self: end;
+  }
+
   .settings > .dialog__head > .settings__head {
     flex: 1;
     min-width: 0;
     padding-inline: var(--settings-inset) var(--sp-3);
+  }
+
+  /* On the wide dialog the pane is the content column, so the Computer's
+     title centres on that column between the Back square and the Close
+     circle. Close floats in the corner instead of taking a flex track, so it
+     cannot pull the title off centre, and the head's inset matches the
+     pane's on both sides. */
+  @media (width > 900px) {
+    .settings--centered > .dialog__head {
+      position: relative;
+      padding-right: 0;
+    }
+
+    .settings--centered > .dialog__head > .settings__head {
+      padding-inline: var(--settings-inset);
+    }
+
+    .settings--centered > .dialog__head > .dialog__close {
+      position: absolute;
+      inset-block: 0;
+      right: var(--sp-5);
+      margin-block: auto;
+    }
   }
 
   .settings__actions {
@@ -522,6 +573,32 @@
 
     .settings--approvals > .dialog__head > .dialog__title {
       text-align: center;
+    }
+
+    /* The phone's Computer page keeps the same centred subject between its
+       Back and Close circles. Other sections and the directory keep the
+       shared left-aligned title. */
+    .settings--centered > .dialog__head {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+      align-items: center;
+    }
+
+    .settings--centered > .dialog__head > .settings__back {
+      grid-column: 1;
+      justify-self: start;
+    }
+
+    .settings--centered > .dialog__head > .dialog__title {
+      grid-column: 2;
+      flex: none;
+      max-width: min(60vw, 420px);
+      text-align: center;
+    }
+
+    .settings--centered > .dialog__head > .dialog__close {
+      grid-column: 3;
+      justify-self: end;
     }
 
     /* Collapse Settings' desktop split head onto the shared phone dialog head:
