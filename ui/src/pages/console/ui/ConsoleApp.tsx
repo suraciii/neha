@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Loading, onSettled, Show } from "solid-js";
 import type { AdmissionSettings, HostAccount, RegistrationMode } from "@/shared/api";
 import {
   fragmentToken,
@@ -1765,14 +1765,16 @@ export default function ConsoleApp() {
       </Show>
       <Show when={appsOpen() ? config() : null}>
         {(known) => (
-          <GetAppsDialog
-            deployment={known()}
-            downloads={appDownloads()}
-            location={pageLocation}
-            env={clientEnv}
-            macArchitecture={macArchitecture()}
-            onClose={() => setAppsOpen(false)}
-          />
+          <Loading fallback={null}>
+            <GetAppsDialog
+              deployment={known()}
+              downloads={appDownloads()}
+              location={pageLocation}
+              env={clientEnv}
+              macArchitecture={macArchitecture()}
+              onClose={() => setAppsOpen(false)}
+            />
+          </Loading>
         )}
       </Show>
     </div>

@@ -1,4 +1,4 @@
-import { createMemo, createSignal, onSettled, Show } from "solid-js";
+import { createMemo, createSignal, Loading, onSettled, Show } from "solid-js";
 import {
   ApiError,
   api,
@@ -716,14 +716,16 @@ export default function LoginView(props: LoginViewProps) {
         )}
       </Show>
       <Show when={appsOpen()}>
-        <GetAppsDialog
-          deployment={props.config ?? { root_origin: window.location.origin }}
-          downloads={downloads()}
-          location={pageLocation}
-          env={clientEnv}
-          macArchitecture={macArchitecture()}
-          onClose={() => setAppsOpen(false)}
-        />
+        <Loading fallback={null}>
+          <GetAppsDialog
+            deployment={props.config ?? { root_origin: window.location.origin }}
+            downloads={downloads()}
+            location={pageLocation}
+            env={clientEnv}
+            macArchitecture={macArchitecture()}
+            onClose={() => setAppsOpen(false)}
+          />
+        </Loading>
       </Show>
     </AuthShell>
   );

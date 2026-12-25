@@ -1,3 +1,4 @@
+import "./account.css";
 import { createEffect, createSignal, For, onCleanup, onSettled, Show } from "solid-js";
 import type { ApiError, PasskeyView } from "@/shared/api";
 import { ApiError as ApiFailure, api } from "@/shared/api";

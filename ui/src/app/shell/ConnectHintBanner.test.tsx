@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -234,7 +234,7 @@ describe("the hint's installer and step links", () => {
     expect(bare.queryByRole("button", { name: "View steps" })).toBeNull();
   });
 
-  it("opens the Home Screen steps on an iPhone once the page knows its Deployment", () => {
+  it("opens the Home Screen steps on an iPhone once the page knows its Deployment", async () => {
     setEnvironment(IPHONE, "iPhone", 5);
     const view = render(() => (
       <ConnectHintBanner
@@ -247,7 +247,11 @@ describe("the hint's installer and step links", () => {
     const steps = view.getByRole("button", { name: "View steps" });
     expect(view.baseElement.querySelector('[role="dialog"]')).toBeNull();
     flush(() => fireEvent.click(steps));
-    const dialog = view.baseElement.querySelector('[role="dialog"]');
+    const dialog = await waitFor(() => {
+      const found = view.baseElement.querySelector('[role="dialog"]');
+      expect(found).not.toBeNull();
+      return found;
+    });
     expect(dialog?.textContent).toContain("Tap the Share button at the bottom of the browser.");
     const close = screen.getByRole("button", { name: "Close" });
     flush(() => fireEvent.click(close));

@@ -60,6 +60,7 @@ export function createNotificationMutes(deps: {
   const pending = new Set<string>();
   const queues = new Map<string, MuteQueue>();
   let epoch = 0;
+  let inFlightLoad: { epoch: number; account: string; promise: Promise<void> } | null = null;
 
   const muted = (scope: NotificationScope): boolean =>
     mutes()[notificationScopeKey(scope)] === true;
@@ -123,14 +124,25 @@ export function createNotificationMutes(deps: {
     if (deps.listMutes === undefined) return;
     const account = untrack(() => deps.account()?.id);
     if (account === undefined) return;
+    if (inFlightLoad !== null && inFlightLoad.epoch === epoch && inFlightLoad.account === account) {
+      return inFlightLoad.promise;
+    }
     const requested = epoch;
     const sent = new Map(versions);
+    const promise = (async () => {
+      try {
+        const list = await deps.listMutes!();
+        if (epoch === requested && untrack(() => deps.account()?.id) === account)
+          mergeList(list, sent);
+      } catch {
+        // An older Space has no list command; incremental events still apply.
+      }
+    })();
+    inFlightLoad = { epoch: requested, account, promise };
     try {
-      const list = await deps.listMutes();
-      if (epoch === requested && untrack(() => deps.account()?.id) === account)
-        mergeList(list, sent);
-    } catch {
-      // An older Space has no list command; incremental events still apply.
+      await promise;
+    } finally {
+      if (inFlightLoad?.promise === promise) inFlightLoad = null;
     }
   }
 
@@ -192,6 +204,7 @@ export function createNotificationMutes(deps: {
 
   function reset(): void {
     epoch += 1;
+    inFlightLoad = null;
     for (const queue of queues.values()) {
       for (const write of queue.writes) write.resolve(false);
       queue.writes.length = 0;

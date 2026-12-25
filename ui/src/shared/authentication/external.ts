@@ -6,6 +6,8 @@
 import { api, type ExternalSignInRequest } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
 
+export { oauthErrorCode } from "@/shared/lib/navigation";
+
 /** The query values a provider sign-in must carry through the redirect. */
 export interface ExternalStartOptions {
   /** A safe in-site path to open once the sign-in finishes. */
@@ -50,12 +52,6 @@ export async function externalSignInUrl(
   if (options.spaceInvite) request.spaceInvite = options.spaceInvite;
   const answer = await api.startExternalSignIn(request);
   return answer.url;
-}
-
-/** The failure code the callback returned, when this page is its landing page. */
-export function oauthErrorCode(): string | null {
-  const value = new URLSearchParams(window.location.search).get("oauth_error")?.trim();
-  return value === undefined || value === "" ? null : value;
 }
 
 /** The one-time value a link callback left for this browser to finish. */

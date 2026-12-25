@@ -188,7 +188,7 @@ describe("the Page viewer", () => {
     flush(() => setViewWidth(1440));
     space.bot.computer = space.hostedComputer.id;
     const view = await openPageCard();
-    openComputerPanel(view);
+    await openComputerPanel(view);
     // The Computer panel takes the third column's room, so a Page over this
     // Chat covers it instead of docking beside it: the viewer reads the room
     // the Chat has left, and the harness answers from the viewport alone.

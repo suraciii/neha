@@ -6,21 +6,23 @@ import {
   ApiError,
   api,
   applySpaceBootstrap,
+  clearSpaceBootPrefetch,
   type DeploymentConfig,
   deploymentFromSpaceBootstrap,
   isLocalDeployment,
   type SpaceBootstrap,
   spaceServesPublicPages,
 } from "@/shared/api";
+import { rememberDeploymentMode } from "@/shared/lib/browser";
 import {
+  browserLocation,
   fragmentToken,
+  isConsoleAddress,
   normalizeDeviceCode,
   oauthErrorCode,
   returnToFromLocation,
   safeReturnTo,
-} from "@/shared/authentication";
-import { rememberDeploymentMode } from "@/shared/lib/browser";
-import { browserLocation, isConsoleAddress } from "@/shared/lib/navigation";
+} from "@/shared/lib/navigation";
 import type { AuthStep } from "./session";
 
 // The device route owns the address bar until a decision. Reading it from the
@@ -274,5 +276,7 @@ export async function bootApp(deps: EntryBootDeps): Promise<void> {
   } catch {
     setReady(true);
     session.setOffline(true);
+  } finally {
+    clearSpaceBootPrefetch();
   }
 }

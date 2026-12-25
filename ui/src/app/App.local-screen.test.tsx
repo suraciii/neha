@@ -116,7 +116,7 @@ describe("Local Computer screen viewing", () => {
     const bridge = desktopBridge(space.computer.id);
     desktop();
     const view = await openChat();
-    openComputerPanel(view);
+    await openComputerPanel(view);
 
     // This machine's own screen is status-only and its Chat is idle: one row,
     // with the same reason in the row and the details.
@@ -153,7 +153,7 @@ describe("Local Computer screen viewing", () => {
     desktop();
     const view = await openChat();
 
-    openComputerPanel(view);
+    await openComputerPanel(view);
     fireEvent.click(element(view, ".computer__watch"));
     await waitFor(() => expect(opened.screens).toHaveLength(1));
     expect(opened.options[0]?.readOnly).toBe(true);
@@ -257,7 +257,7 @@ describe("Local Computer screen viewing", () => {
     desktop();
     const view = await openChat();
     await waitFor(() => expect(bridge.localComputerId).toHaveBeenCalled());
-    openComputerPanel(view);
+    await openComputerPanel(view);
     expect(view.container.querySelector(".computer__watch")).toBeNull();
     expect(opened.screens).toHaveLength(0);
   });
@@ -268,7 +268,7 @@ describe("Local Computer screen viewing", () => {
     legacyDesktopBridge();
     desktop();
     const view = await openChat();
-    openComputerPanel(view);
+    await openComputerPanel(view);
     expect(view.container.querySelector(".computer__watch")).toBeNull();
     expect(view.container.querySelector(".chat__screen")).toBeNull();
     expect(view.container.querySelector(".screen")).toBeNull();
@@ -281,7 +281,7 @@ describe("Local Computer screen viewing", () => {
     desktopBridge(null);
     desktop();
     const view = await openChat();
-    openComputerPanel(view);
+    await openComputerPanel(view);
     expect(element(view, ".computer__note").textContent).toContain(
       "Read-only viewing is not available yet.",
     );
@@ -298,7 +298,7 @@ describe("Local Computer screen viewing", () => {
     desktop();
     const websocket = vi.spyOn(globalThis, "WebSocket");
     const view = await openChat();
-    openComputerPanel(view);
+    await openComputerPanel(view);
     await waitFor(() => {
       const row = element(view, ".computer__machine-row");
       expect(row.textContent).toContain("Workstation");

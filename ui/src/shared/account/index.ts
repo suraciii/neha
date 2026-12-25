@@ -1,5 +1,3 @@
-import "./account.css";
-
 export { default as AccountAuthenticator } from "./AccountAuthenticator";
 export { default as AccountPasskeys } from "./AccountPasskeys";
 export { default as AccountSection } from "./AccountSection";

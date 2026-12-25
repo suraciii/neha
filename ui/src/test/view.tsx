@@ -415,11 +415,11 @@ export function chooseSettingsScope(view: View, name: string): void {
   flush(() => fireEvent.click(found));
 }
 
-export function openComputerPanel(view: View) {
+export async function openComputerPanel(view: View): Promise<HTMLElement> {
   if (!view.container.querySelector(".computer")) {
     flush(() => fireEvent.click(element(view, ".chat__name")));
   }
-  return element<HTMLElement>(view, ".computer");
+  return waitFor(() => element<HTMLElement>(view, ".computer"));
 }
 
 export async function openBotPanel(view: View): Promise<void> {

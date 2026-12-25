@@ -478,7 +478,7 @@ describe("a personal Local Deployment", () => {
     ];
     space.files = [fileOf()];
     const view = await openLocal();
-    openComputerPanel(view);
+    await openComputerPanel(view);
     flush(() => fireEvent.click(view.getByRole("tab", { name: "Library" })));
     await waitFor(() => expect(element(view, '[data-library-page="own"]')).toBeTruthy());
 

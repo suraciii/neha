@@ -66,6 +66,14 @@
     outline: none;
   }
 
+  /* Blink shapes hidden <option> labels (including "简体中文") to compute the
+     native <select>'s intrinsic width. Keep the English page's switcher on
+     Inter + OS CJK fallback so en-US visits never download the 179 KB bundled
+     Neha Sans SC Medium subset just for one hidden option. */
+  html:not([lang="zh-CN"]) .locale-switch__select {
+    font-family: "Inter", "PingFang SC", "Microsoft YaHei", sans-serif;
+  }
+
   .locale-switch__caret {
     position: absolute;
     right: 9px;

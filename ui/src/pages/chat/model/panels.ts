@@ -2,6 +2,11 @@
 
 import type { MemoryList } from "@/shared/api";
 
+// The viewport that gives the Chat its third column: the roster and the panel
+// leave the conversation the room a single reading column needs. Below it the
+// panel is absent and the Chat keeps the whole main area.
+export const COMPUTER_PANEL_MEDIA = "(min-width: 1280px)";
+
 // The Bot details panel's pages a Chat surface opens directly.
 export type BotPanelEntry = "info" | "memory" | "computer" | "rules" | "automations" | "activity";
 

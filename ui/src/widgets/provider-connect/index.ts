@@ -3,10 +3,9 @@ export type {
   ProviderConnectFormProps,
   ProviderConnectInput,
   ProviderPreviewInput,
-} from "./ui/ProviderConnectForm";
+} from "./ui/arguments";
 export {
   customProviderArguments,
-  default,
-  default as ProviderConnectForm,
   vendorConnectArguments,
-} from "./ui/ProviderConnectForm";
+} from "./ui/arguments";
+export { default, default as ProviderConnectForm } from "./ui/ProviderConnectForm";

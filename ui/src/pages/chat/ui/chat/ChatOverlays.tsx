@@ -1,10 +1,11 @@
-import { createEffect, Show } from "solid-js";
+import { createEffect, Loading, lazy, Show } from "solid-js";
 import { t } from "@/shared/i18n";
 import type { GroupMembersRequest } from "../../model/groupView";
 import type { GroupAction } from "../GroupActionDialog";
-import GroupActionDialog from "../GroupActionDialog";
-import GroupMembers from "../GroupMembers";
 import type { ChatViewProps } from "./props";
+
+const GroupActionDialog = lazy(() => import("../GroupActionDialog"));
+const GroupMembers = lazy(() => import("../GroupMembers"));
 
 type ChatOverlaysProps = Pick<
   ChatViewProps,
@@ -69,38 +70,44 @@ export default function ChatOverlays(props: ChatOverlaysProps) {
         }
       >
         {(choice) => (
-          <GroupActionDialog
-            action={choice().action}
-            groupName={choice().group.name}
-            onConfirm={() =>
-              props.onGroupAction?.(choice().action) ?? Promise.resolve(t("error.generic"))
-            }
-            onClose={props.onCloseGroupAction}
-          />
+          <Loading fallback={null}>
+            <GroupActionDialog
+              action={choice().action}
+              groupName={choice().group.name}
+              onConfirm={() =>
+                props.onGroupAction?.(choice().action) ?? Promise.resolve(t("error.generic"))
+              }
+              onClose={props.onCloseGroupAction}
+            />
+          </Loading>
         )}
       </Show>
 
       <Show when={props.group && props.membersOpen ? props.group : null}>
         {(group) => (
-          <GroupMembers
-            account={props.account}
-            users={props.users}
-            bots={props.bots ?? []}
-            computers={props.computers ?? []}
-            soloLocal={props.soloLocal}
-            group={group()}
-            onChange={(member, add) => props.onChangeMember?.(member, add) ?? Promise.resolve(null)}
-            onChangeGrant={(principal, role) =>
-              props.onChangeGrant?.(principal, role) ?? Promise.resolve(null)
-            }
-            onChangeSubscription={(bot, subscription) =>
-              props.onChangeSubscription?.(bot, subscription) ?? Promise.resolve(null)
-            }
-            onOpenThreads={props.onOpenThreads ?? (() => {})}
-            onOpenBotMemory={props.onOpenBotMemory}
-            onOpenBotModel={props.onOpenBotModel}
-            onClose={props.onCloseMembers}
-          />
+          <Loading fallback={null}>
+            <GroupMembers
+              account={props.account}
+              users={props.users}
+              bots={props.bots ?? []}
+              computers={props.computers ?? []}
+              soloLocal={props.soloLocal}
+              group={group()}
+              onChange={(member, add) =>
+                props.onChangeMember?.(member, add) ?? Promise.resolve(null)
+              }
+              onChangeGrant={(principal, role) =>
+                props.onChangeGrant?.(principal, role) ?? Promise.resolve(null)
+              }
+              onChangeSubscription={(bot, subscription) =>
+                props.onChangeSubscription?.(bot, subscription) ?? Promise.resolve(null)
+              }
+              onOpenThreads={props.onOpenThreads ?? (() => {})}
+              onOpenBotMemory={props.onOpenBotMemory}
+              onOpenBotModel={props.onOpenBotModel}
+              onClose={props.onCloseMembers}
+            />
+          </Loading>
         )}
       </Show>
     </>

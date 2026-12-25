@@ -1,7 +1,16 @@
 import { ApiError, type DeploymentConfig, type HostAccount } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { credentialFieldMessage } from "@/shared/lib/errors";
-import { browserLocation } from "@/shared/lib/navigation";
+import {
+  browserLocation,
+  formatDeviceCode,
+  fragmentToken,
+  normalizeDeviceCode,
+  returnToFromLocation,
+  safeReturnTo,
+} from "@/shared/lib/navigation";
+
+export { formatDeviceCode, fragmentToken, normalizeDeviceCode, returnToFromLocation, safeReturnTo };
 
 export type EntryMode = "login" | "setup" | "space-invite" | "register" | "reset";
 
@@ -16,16 +25,6 @@ export function authHomeHref(config: { address_mode?: string | null } | null | u
   return config?.address_mode === "subdomain" ? "/console" : "/";
 }
 
-export function fragmentToken(): string {
-  const raw = window.location.hash.slice(1);
-  if (raw === "") return "";
-  try {
-    return decodeURIComponent(raw);
-  } catch {
-    return raw;
-  }
-}
-
 export function clearFragment(): void {
   if (window.location.hash === "") return;
   // Keep the history entry's state so a fragment cleanup never erases the
@@ -35,22 +34,6 @@ export function clearFragment(): void {
     "",
     `${window.location.pathname}${window.location.search}`,
   );
-}
-
-export function returnToFromLocation(): string {
-  const value = new URLSearchParams(window.location.search).get("return_to")?.trim() ?? "";
-  return safeReturnTo(value);
-}
-
-export function safeReturnTo(value: string): string {
-  if (value === "" || !value.startsWith("/") || value.startsWith("//")) return "";
-  try {
-    const url = new URL(value, window.location.origin);
-    if (url.origin !== window.location.origin) return "";
-    return `${url.pathname}${url.search}${url.hash}`;
-  } catch {
-    return "";
-  }
 }
 
 export function entryError(reason: unknown, context: EntryMode, requireEmail?: boolean): string {
@@ -120,17 +103,4 @@ export function accountLabel(account: HostAccount): string {
 
 export function normalizeCode(value: string): string {
   return value.replace(/\D/g, "").slice(0, 6);
-}
-
-export function normalizeDeviceCode(value: string): string {
-  return value.replace(/\s+/g, "").toUpperCase().slice(0, 9);
-}
-
-/** Shows a device code the way a terminal prints it: `XXXX-XXXX`. */
-export function formatDeviceCode(value: string): string {
-  const code = value
-    .replace(/[^0-9a-z]/gi, "")
-    .toUpperCase()
-    .slice(0, 8);
-  return code.length === 8 ? `${code.slice(0, 4)}-${code.slice(4)}` : code;
 }

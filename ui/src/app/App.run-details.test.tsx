@@ -468,7 +468,7 @@ describe("App Run details", () => {
     ];
     space.runTraces.r1 = runTraceResult(runListItem({ run: "r1", status: "running" }));
     const view = await openChat();
-    openComputerPanel(view);
+    await openComputerPanel(view);
     record("neha.run.started", {
       chat: "h1",
       run: "r1",
@@ -524,7 +524,7 @@ describe("App Run details", () => {
     space.runs["r1"] = { status: "running" };
     space.runTraces.r1 = runTraceResult(runListItem({ run: "r1", status: "running" }));
     const view = await openChat();
-    openComputerPanel(view);
+    await openComputerPanel(view);
     record("neha.run.started", { chat: "h1", run: "r1", bot: "b1", command: "c1", message: "m1" });
     record("neha.run.planned", {
       run: "r1",
@@ -580,7 +580,7 @@ describe("App Run details", () => {
     ];
     const release = space.holdCommand("run_list");
     const view = await openChat();
-    openComputerPanel(view);
+    await openComputerPanel(view);
     await waitFor(() => expect(space.holds.run_list).toHaveLength(0));
 
     flush(() => fireEvent.click(rosterRow(view, "Quill")));

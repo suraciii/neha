@@ -2,6 +2,8 @@ import {
   createEffect,
   createMemo,
   createSignal,
+  Loading,
+  lazy,
   onCleanup,
   onSettled,
   Show,
@@ -105,10 +107,11 @@ import { createMessageTimeline } from "./chat/useMessageTimeline";
 import { createVermilionChatMotion } from "./chat/vermilionChatMotion";
 import { exportConversation } from "./exportConversation";
 import type { GroupAction } from "./GroupActionDialog";
-import GroupCanvas from "./GroupCanvas";
-import GroupThreads from "./GroupThreads";
-import ThreadView from "./ThreadView";
 import "./ChatView.css";
+
+const GroupCanvas = lazy(() => import("./GroupCanvas"));
+const GroupThreads = lazy(() => import("./GroupThreads"));
+const ThreadView = lazy(() => import("./ThreadView"));
 
 export type { ChatViewProps } from "./chat/props";
 
@@ -247,6 +250,16 @@ export default function ChatView(props: ChatViewProps) {
   const [composerStop, setComposerStop] = createSignal(false);
   const [groupView, setGroupView] = createSignal<GroupMainView>("stream");
   const [canvasOpen, setCanvasOpen] = createSignal(false);
+  // Latches once the Canvas is first opened so its chunk stays unloaded on
+  // 1:1 Chats and Groups that never open Canvas, while keeping mounted state
+  // across accidental close or Group switches once opened.
+  const [canvasOpenedOnce, setCanvasOpenedOnce] = createSignal(false);
+  createEffect(
+    () => canvasOpen(),
+    (open) => {
+      if (open) setCanvasOpenedOnce(true);
+    },
+  );
   const [threadId, setThreadId] = createSignal<string | null>(null);
   const [openedThreadFromBoard, setOpenedThreadFromBoard] = createSignal(false);
   const [chatRefTasks, setChatRefTasks] = createSignal<Record<string, TaskView>>({});
@@ -862,9 +875,12 @@ export default function ChatView(props: ChatViewProps) {
     },
   );
   createEffect(
-    () => [props.conversationId, props.status, props.retiring === true] as const,
-    ([, runStatus, retiring]) => {
-      if (retiring || runStatus === "working" || typeof props.commands?.command !== "function") {
+    () =>
+      props.retiring === true || props.status === "working"
+        ? null
+        : `${props.conversationId}:${props.status}`,
+    (key, previous) => {
+      if (key === null || key === previous || typeof props.commands?.command !== "function") {
         return;
       }
       const generation = ++quotaGeneration;
@@ -884,8 +900,14 @@ export default function ChatView(props: ChatViewProps) {
   // Operator paused Hosted Compute. A billed Computer spends Deployment credit
   // and its owner's Space quota no matter which Model the Bot runs.
   createEffect(
-    () => (props.computer?.kind === "hosted" ? props.computer.id : null),
+    () =>
+      props.computerCapability !== undefined
+        ? false
+        : props.computer?.kind === "hosted"
+          ? props.computer.id
+          : null,
     (id) => {
+      if (id === false) return;
       if (id === null) {
         setComputerCapability(null);
         return;
@@ -904,10 +926,12 @@ export default function ChatView(props: ChatViewProps) {
       };
     },
   );
+  const resolvedComputerCapability = (): ComputerCapability | null =>
+    props.computerCapability !== undefined ? props.computerCapability : computerCapability();
   // A Hosted Computer runs on a Worker only when the Space supports Compute; a
   // process-local Hosted Computer has no Worker for the pause to stop.
   const hostedComputer = (): boolean =>
-    props.computer?.kind === "hosted" && computerComputeSupported(computerCapability());
+    props.computer?.kind === "hosted" && computerComputeSupported(resolvedComputerCapability());
   // Whether this Computer bills its running time: only a Worker-backed Hosted
   // Computer at a rate above zero spends Deployment credit and the owner's
   // quota. The Compute pause has its own banner gate, so a pause alone does not
@@ -915,7 +939,7 @@ export default function ChatView(props: ChatViewProps) {
   const billedComputer = (): boolean => {
     const computer = props.computer;
     if (computer === null || computer.kind !== "hosted") return false;
-    const capability = computerCapability();
+    const capability = resolvedComputerCapability();
     return (
       computerComputeSupported(capability) && (capability?.compute_rate_micro_usd_per_hour ?? 0) > 0
     );
@@ -934,7 +958,10 @@ export default function ChatView(props: ChatViewProps) {
     const current = quotaStatus() as
       | (QuotaStatusResult & { hosted_compute_paused?: boolean })
       | null;
-    return current?.hosted_compute_paused === true || computerCapability()?.compute_paused === true;
+    return (
+      current?.hosted_compute_paused === true ||
+      resolvedComputerCapability()?.compute_paused === true
+    );
   };
 
   // The Space resolves the level a following Bot runs at. The composer's
@@ -947,8 +974,25 @@ export default function ChatView(props: ChatViewProps) {
   }>({ thinking: null, preference: null, allowPersonalProviders: null });
   let thinkingRequest = 0;
   createEffect(
+    () => props.spaceSettings,
+    (settings) => {
+      if (!settings) return;
+      setSpaceDefault({
+        thinking: settings.default_thinking ?? null,
+        preference: settings.default_thinking_preference ?? null,
+        allowPersonalProviders: settings.allow_personal_providers === true,
+      });
+    },
+  );
+  createEffect(
     () => props.models?.find((model) => model.is_default)?.id ?? "",
-    () => {
+    (_defaultModelId, previousDefaultModelId) => {
+      // When the shell already read `space_settings` during workspace boot,
+      // adopt it on mount without issuing a duplicate RPC; only re-read when
+      // the default Model changes afterwards.
+      if (previousDefaultModelId === undefined && untrack(() => props.spaceSettings != null)) {
+        return;
+      }
       const request = ++thinkingRequest;
       // A new default Model makes the previous answer stale before the read
       // starts; leaving it in place would name the wrong level meanwhile.
@@ -2555,20 +2599,22 @@ export default function ChatView(props: ChatViewProps) {
               id={props.retiring ? undefined : "group-threads-panel"}
               aria-label={t("group.threads.region")}
             >
-              <GroupThreads
-                group={group()}
-                users={props.users}
-                bots={props.bots ?? []}
-                threads={threadView().threads}
-                loaded={threadView().loaded}
-                loading={threadView().loading}
-                error={threadView().error}
-                onRetry={() => void loadThreads(group().id)}
-                onOpen={openThread}
-                onBack={() => chooseGroupView("stream")}
-                accountId={props.account.id}
-                drafts={props.threadDrafts}
-              />
+              <Loading fallback={null}>
+                <GroupThreads
+                  group={group()}
+                  users={props.users}
+                  bots={props.bots ?? []}
+                  threads={threadView().threads}
+                  loaded={threadView().loaded}
+                  loading={threadView().loading}
+                  error={threadView().error}
+                  onRetry={() => void loadThreads(group().id)}
+                  onOpen={openThread}
+                  onBack={() => chooseGroupView("stream")}
+                  accountId={props.account.id}
+                  drafts={props.threadDrafts}
+                />
+              </Loading>
             </section>
           )}
         </Show>
@@ -2656,43 +2702,45 @@ export default function ChatView(props: ChatViewProps) {
         {(thread) => (
           <Show when={props.group}>
             {(group) => (
-              <ThreadView
-                {...props}
-                group={group()}
-                thread={thread}
-                summaries={summaries()}
-                tasks={tasks()}
-                titles={taskTitles()}
-                onPromoteTask={(root) => setTaskForm({ mode: "promote", root })}
-                onEditTask={(task) => setTaskForm({ mode: "edit", task })}
-                onTaskChanged={() => {
-                  if (props.group) {
-                    void loadTasks(props.group.id);
-                    void loadThreads(props.group.id);
+              <Loading fallback={null}>
+                <ThreadView
+                  {...props}
+                  group={group()}
+                  thread={thread}
+                  summaries={summaries()}
+                  tasks={tasks()}
+                  titles={taskTitles()}
+                  onPromoteTask={(root) => setTaskForm({ mode: "promote", root })}
+                  onEditTask={(task) => setTaskForm({ mode: "edit", task })}
+                  onTaskChanged={() => {
+                    if (props.group) {
+                      void loadTasks(props.group.id);
+                      void loadThreads(props.group.id);
+                    }
+                  }}
+                  onClose={closeThread}
+                  onOpenPage={showPage}
+                  openedFromBoard={openedThreadFromBoard()}
+                  onRestoreGroup={props.onRestoreGroup ? restoreArchivedGroup : undefined}
+                  restoringGroup={restoringGroup()}
+                  restoreGroupError={restoreGroupError()}
+                  focusRequest={threadFocusRequest()}
+                  locateMessage={
+                    threadLocateRequest()?.thread === thread ? threadLocateRequest() : null
                   }
-                }}
-                onClose={closeThread}
-                onOpenPage={showPage}
-                openedFromBoard={openedThreadFromBoard()}
-                onRestoreGroup={props.onRestoreGroup ? restoreArchivedGroup : undefined}
-                restoringGroup={restoringGroup()}
-                restoreGroupError={restoreGroupError()}
-                focusRequest={threadFocusRequest()}
-                locateMessage={
-                  threadLocateRequest()?.thread === thread ? threadLocateRequest() : null
-                }
-                onLocateMessageHandled={(seq) =>
-                  setThreadLocateRequest((current) => (current?.seq === seq ? null : current))
-                }
-                threadComposerState={() => threadComposerSlot(thread)}
-                onThreadComposerPublish={(field, value, base, options) =>
-                  publishThreadComposer(thread, field, value, base, options)
-                }
-                onThreadComposerRelease={releaseThreadComposerAttachments}
-                mobile={compactThread()}
-                wide={threadWide() && !compactThread()}
-                onToggleWide={toggleThreadWide}
-              />
+                  onLocateMessageHandled={(seq) =>
+                    setThreadLocateRequest((current) => (current?.seq === seq ? null : current))
+                  }
+                  threadComposerState={() => threadComposerSlot(thread)}
+                  onThreadComposerPublish={(field, value, base, options) =>
+                    publishThreadComposer(thread, field, value, base, options)
+                  }
+                  onThreadComposerRelease={releaseThreadComposerAttachments}
+                  mobile={compactThread()}
+                  wide={threadWide() && !compactThread()}
+                  onToggleWide={toggleThreadWide}
+                />
+              </Loading>
             )}
           </Show>
         )}
@@ -2746,26 +2794,28 @@ export default function ChatView(props: ChatViewProps) {
           };
           const fromChat = () => current().mode === "create-from-chat";
           return (
-            <TaskFormSheet
-              mode={sheetMode()}
-              group={fromChat() ? undefined : (props.group ?? undefined)}
-              overview={fromChat()}
-              inPlace={current().mode === "promote" && props.group != null}
-              defaultState={current().mode === "edit" ? undefined : "draft"}
-              account={props.account}
-              groups={fromChat() ? props.groups : undefined}
-              boards={props.boards}
-              onCreateBoard={props.onCreateBoard}
-              sourceChat={fromChat() ? props.conversationId : undefined}
-              task={task()}
-              rootMessage={rootMessage()}
-              tasks={tasks()}
-              titles={taskTitles()}
-              bots={props.bots ?? []}
-              commands={props.commands}
-              onClose={() => setTaskForm(null)}
-              onSaved={saveTask}
-            />
+            <Loading fallback={null}>
+              <TaskFormSheet
+                mode={sheetMode()}
+                group={fromChat() ? undefined : (props.group ?? undefined)}
+                overview={fromChat()}
+                inPlace={current().mode === "promote" && props.group != null}
+                defaultState={current().mode === "edit" ? undefined : "draft"}
+                account={props.account}
+                groups={fromChat() ? props.groups : undefined}
+                boards={props.boards}
+                onCreateBoard={props.onCreateBoard}
+                sourceChat={fromChat() ? props.conversationId : undefined}
+                task={task()}
+                rootMessage={rootMessage()}
+                tasks={tasks()}
+                titles={taskTitles()}
+                bots={props.bots ?? []}
+                commands={props.commands}
+                onClose={() => setTaskForm(null)}
+                onSaved={saveTask}
+              />
+            </Loading>
           );
         }}
       </Show>
@@ -2776,35 +2826,39 @@ export default function ChatView(props: ChatViewProps) {
           keep writing while the Page refreshes from the record. */}
       <Show when={openPage()}>
         {(page) => (
-          <PageViewer
-            page={page()}
-            commands={props.commands}
-            account={props.account}
-            users={props.users}
-            groups={props.groups ?? []}
-            boards={props.boards ?? []}
-            soloLocal={props.soloLocal}
-            publicPagesEnabled={props.publicPagesEnabled}
-            pageEvents={props.pageEvents}
-            docked={pageDocked()}
-            onClose={closePage}
-          />
+          <Loading fallback={null}>
+            <PageViewer
+              page={page()}
+              commands={props.commands}
+              account={props.account}
+              users={props.users}
+              groups={props.groups ?? []}
+              boards={props.boards ?? []}
+              soloLocal={props.soloLocal}
+              publicPagesEnabled={props.publicPagesEnabled}
+              pageEvents={props.pageEvents}
+              docked={pageDocked()}
+              onClose={closePage}
+            />
+          </Loading>
         )}
       </Show>
 
-      {/* The Canvas stays mounted per Group so an accidental close keeps the
-          unsaved draft; while closed it mounts no modal and reads nothing. */}
-      <Show when={props.group}>
+      {/* The Canvas stays mounted per Group once opened so an accidental close
+          keeps the unsaved draft; while never opened it keeps its chunk unloaded. */}
+      <Show when={props.group && canvasOpenedOnce() ? props.group : null}>
         {(group) => (
-          <GroupCanvas
-            group={group()}
-            account={props.account}
-            users={props.users}
-            bots={props.bots ?? []}
-            commands={props.commands}
-            open={canvasOpen()}
-            onClose={closeCanvas}
-          />
+          <Loading fallback={null}>
+            <GroupCanvas
+              group={group()}
+              account={props.account}
+              users={props.users}
+              bots={props.bots ?? []}
+              commands={props.commands}
+              open={canvasOpen()}
+              onClose={closeCanvas}
+            />
+          </Loading>
         )}
       </Show>
     </section>

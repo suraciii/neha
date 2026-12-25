@@ -1,3 +1,4 @@
+import "./account.css";
 import qrcode from "qrcode-generator";
 import { createMemo, Show } from "solid-js";
 import { isAndroidWebView, isDesktopShell } from "@/shared/lib/browser";

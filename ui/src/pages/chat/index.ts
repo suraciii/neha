@@ -89,18 +89,17 @@ export const AutomationsPage = lazy(() => import("./ui/AutomationsPage"));
 export type { BotPanelIntent } from "./model/panels";
 export type { BotPanelEntry } from "./ui/BotPanel";
 export const BotPanel = lazy(() => import("./ui/BotPanel"));
+export { COMPUTER_PANEL_MEDIA } from "./model/panels";
 // The plan quick look shares the one Run details overlay; the shell imports
 // the source contract through this public entry.
 export type { PlanPeekSource } from "./model/planPeek";
 export { default as ChatPage } from "./ui/ChatPage";
-export { COMPUTER_PANEL_MEDIA } from "./ui/ComputerPanel";
-export { default as DeleteBotDialog } from "./ui/DeleteBotDialog";
-export { default as GroupActionDialog, type GroupAction } from "./ui/GroupActionDialog";
+export const DeleteBotDialog = lazy(() => import("./ui/DeleteBotDialog"));
+export type { GroupAction } from "./ui/GroupActionDialog";
+export const GroupActionDialog = lazy(() => import("./ui/GroupActionDialog"));
 export const PlanPeekView = lazy(() => import("./ui/PlanPeekView"));
 export const RunDetailsView = lazy(() => import("./ui/RunDetailsView"));
-export { default as BotTemplateDrawer } from "./ui/BotTemplateDrawer";
-export {
-  BotTemplateImportReview,
-  type BotTemplateImportReviewProps,
-} from "./ui/BotTemplateImportReview";
+export const BotTemplateDrawer = lazy(() => import("./ui/BotTemplateDrawer"));
+export type { BotTemplateImportReviewProps } from "./ui/BotTemplateImportReview";
+export const BotTemplateImportReview = lazy(() => import("./ui/BotTemplateImportReview"));
 export { default as WorkspaceFailure } from "./ui/WorkspaceFailure";

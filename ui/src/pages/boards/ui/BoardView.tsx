@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Loading, onCleanup, Show } from "solid-js";
 import type {
   Account,
   AttentionEntry,
@@ -1327,40 +1327,44 @@ export default function BoardView(props: BoardViewProps) {
 
           <Show when={taskFormOpen() && board()}>
             {(shown) => (
-              <TaskFormSheet
-                mode="create"
-                group={shown()}
-                tasks={tasks()}
-                titles={titles()}
-                bots={props.bots}
-                commands={props.commands}
-                onClose={() => setTaskFormOpen(false)}
-                onSaved={() => {
-                  setTaskFormOpen(false);
-                  void loadTasks();
-                  void props.refreshBoards();
-                }}
-              />
+              <Loading fallback={null}>
+                <TaskFormSheet
+                  mode="create"
+                  group={shown()}
+                  tasks={tasks()}
+                  titles={titles()}
+                  bots={props.bots}
+                  commands={props.commands}
+                  onClose={() => setTaskFormOpen(false)}
+                  onSaved={() => {
+                    setTaskFormOpen(false);
+                    void loadTasks();
+                    void props.refreshBoards();
+                  }}
+                />
+              </Loading>
             )}
           </Show>
 
           <Show when={editingTask() !== null && board()}>
             {(shown) => (
-              <TaskFormSheet
-                mode="edit"
-                group={shown()}
-                task={editingTask() ?? undefined}
-                tasks={tasks()}
-                titles={titles()}
-                bots={props.bots}
-                commands={props.commands}
-                onClose={() => setEditingTask(null)}
-                onSaved={() => {
-                  setEditingTask(null);
-                  void loadTasks();
-                  void props.refreshBoards();
-                }}
-              />
+              <Loading fallback={null}>
+                <TaskFormSheet
+                  mode="edit"
+                  group={shown()}
+                  task={editingTask() ?? undefined}
+                  tasks={tasks()}
+                  titles={titles()}
+                  bots={props.bots}
+                  commands={props.commands}
+                  onClose={() => setEditingTask(null)}
+                  onSaved={() => {
+                    setEditingTask(null);
+                    void loadTasks();
+                    void props.refreshBoards();
+                  }}
+                />
+              </Loading>
             )}
           </Show>
         </section>

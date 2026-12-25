@@ -1,5 +1,6 @@
 // The one "Get the app / Add to Home Screen" guidance surface, and the pure
 // functions every touchpoint uses to decide whether to offer it.
+import { lazy } from "solid-js";
 
 export {
   type AndroidPairing,
@@ -10,7 +11,9 @@ export {
   type DesktopBlocker,
   resolveAppConnectability,
 } from "./connectability";
-export { default as GetAppsDialog, type GetAppsDialogProps } from "./GetAppsDialog";
+export type { GetAppsDialogProps } from "./GetAppsDialog";
+
+export const GetAppsDialog = lazy(() => import("./GetAppsDialog"));
 export {
   type AppDownloadState,
   appDownloadStateFrom,

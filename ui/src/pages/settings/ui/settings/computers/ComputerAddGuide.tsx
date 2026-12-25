@@ -2,7 +2,7 @@
 // install and sign-in help for a browser, the real pairing action when the
 // desktop shell can pair this machine, and the other ways to add a Computer.
 // The section owns navigation and focus; this view offers the next step.
-import { createMemo, createSignal, onSettled, Show } from "solid-js";
+import { createMemo, createSignal, Loading, onSettled, Show } from "solid-js";
 import { appDownloadStateFrom, desktopOpenHref, GetAppsDialog } from "@/shared/client-apps";
 import { t } from "@/shared/i18n";
 import {
@@ -357,14 +357,16 @@ export default function ComputerAddGuide(props: { ctx: ComputersViewContext }) {
       </div>
       <Show when={appsOpen() ? sectionProps.deployment : null}>
         {(deployment) => (
-          <GetAppsDialog
-            deployment={deployment()}
-            downloads={downloads()}
-            location={pageLocation}
-            env={clientEnv}
-            macArchitecture={macArchitecture()}
-            onClose={() => setAppsOpen(false)}
-          />
+          <Loading fallback={null}>
+            <GetAppsDialog
+              deployment={deployment()}
+              downloads={downloads()}
+              location={pageLocation}
+              env={clientEnv}
+              macArchitecture={macArchitecture()}
+              onClose={() => setAppsOpen(false)}
+            />
+          </Loading>
         )}
       </Show>
     </section>

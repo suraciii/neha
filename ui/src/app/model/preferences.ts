@@ -56,9 +56,30 @@ export function createPreferences(deps: PreferenceDeps) {
   // A review Model save reads the effective answer itself; a record event for
   // that same save must not start a competing read while the save is in flight.
   let reviewModelSaves = 0;
+  // Coalesce concurrent `preference_list` reads (e.g. startup or Settings
+  // opening both Sending and Approval sections together) into one WS command.
+  let inFlightRead: ReturnType<Commands["command"]> | null = null;
+
+  function fetchPreferences(): Promise<Awaited<ReturnType<typeof readPreferenceCommand>>> {
+    if (inFlightRead !== null) {
+      return inFlightRead as Promise<Awaited<ReturnType<typeof readPreferenceCommand>>>;
+    }
+    const request = readPreferenceCommand().finally(() => {
+      if (inFlightRead === request) inFlightRead = null;
+    });
+    inFlightRead = request;
+    return request;
+  }
+
+  function readPreferenceCommand() {
+    return deps.commands.command("preference_list");
+  }
 
   function updateSettings(patch: Partial<SettingsState>) {
-    if (patch.inFlightMode !== undefined) inFlightModeVersion += 1;
+    if (patch.inFlightMode !== undefined) {
+      inFlightModeVersion += 1;
+      inFlightRead = null;
+    }
     if (
       patch.approvalMode !== undefined ||
       patch.autoReviewAvailable !== undefined ||
@@ -67,6 +88,7 @@ export function createPreferences(deps: PreferenceDeps) {
       patch.approvalExceptions !== undefined
     ) {
       approvalModeVersion += 1;
+      inFlightRead = null;
     }
     deps.setSettings((draft) => {
       Object.assign(draft, patch);
@@ -95,12 +117,13 @@ export function createPreferences(deps: PreferenceDeps) {
   // answer from either cannot restore a preference a streamed change replaced.
   async function readInFlightMode(): Promise<void> {
     const token = beginInFlightMode();
-    const answer = await deps.commands.command("preference_list");
+    const answer = await fetchPreferences();
     settleInFlightMode(token, answer.in_flight_mode);
   }
   // A write's answer is arbitrated the same way: a change recorded elsewhere
   // after the write was sent is newer than the write's own snapshot.
   async function writeInFlightMode(mode: InFlightMode): Promise<void> {
+    inFlightRead = null;
     const token = beginInFlightMode();
     const answer = await deps.commands.command("preference_set", {
       in_flight_mode: mode,
@@ -130,10 +153,20 @@ export function createPreferences(deps: PreferenceDeps) {
   // version so one preference's change cannot restore the other's older value.
   async function readApprovalMode(): Promise<void> {
     const token = beginApprovalMode();
-    const answer = await deps.commands.command("preference_list");
+    const answer = await fetchPreferences();
     settleApprovalMode(token, approvalPreferencesOf(answer));
   }
+  // Reads both preferences in one `preference_list` round trip, settling each
+  // under its own version token.
+  async function readPreferences(): Promise<void> {
+    const inFlightToken = beginInFlightMode();
+    const approvalToken = beginApprovalMode();
+    const answer = await fetchPreferences();
+    settleInFlightMode(inFlightToken, answer.in_flight_mode);
+    settleApprovalMode(approvalToken, approvalPreferencesOf(answer));
+  }
   async function writeApprovalMode(mode: ApprovalMode): Promise<void> {
+    inFlightRead = null;
     const token = beginApprovalMode();
     const answer = await deps.commands.command("preference_approval_mode_set", {
       approval_mode: mode,
@@ -150,6 +183,7 @@ export function createPreferences(deps: PreferenceDeps) {
   // and availability come from the same read the settings page already uses,
   // so a save lands with the Model that will really review.
   async function writeReviewModel(model: string | null): Promise<void> {
+    inFlightRead = null;
     const token = beginApprovalMode();
     reviewModelSaves += 1;
     try {
@@ -170,11 +204,13 @@ export function createPreferences(deps: PreferenceDeps) {
   // The local save's own answer is authoritative while it is in flight.
   async function refreshApprovalPreferences(): Promise<void> {
     if (reviewModelSaves > 0) return;
+    inFlightRead = null;
     await readApprovalMode();
   }
 
   return {
     updateSettings,
+    readPreferences,
     readInFlightMode,
     writeInFlightMode,
     readApprovalMode,

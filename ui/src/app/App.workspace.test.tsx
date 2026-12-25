@@ -21,7 +21,7 @@ describe("the Chat workspace layout", () => {
     flush(() => fireEvent.click(element(view, ".chat__name")));
 
     expect(element(view, ".main").className).toContain("main--detail-overlay");
-    expect(element(view, ".computer")).toBeTruthy();
+    await waitFor(() => expect(element(view, ".computer")).toBeTruthy());
     expect(chat.isConnected).toBe(true);
     expect(chat.hasAttribute("inert")).toBe(true);
     expect(element(view, ".chat-shell-scrim")).toBeTruthy();

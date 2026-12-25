@@ -1,4 +1,4 @@
-import { createEffect, createSignal, For, onCleanup, Show, untrack } from "solid-js";
+import { createEffect, createSignal, For, Loading, onCleanup, Show, untrack } from "solid-js";
 import { FileCard, type FileCardMenuExtras, type FileMenuAction } from "@/entities/file";
 import type {
   Account,
@@ -939,18 +939,20 @@ export default function BoardLibrary(props: BoardLibraryProps) {
 
       <Show when={pageOverlay.openPage()}>
         {(page) => (
-          <PageViewer
-            page={page()}
-            commands={props.commands}
-            account={props.account}
-            users={props.users}
-            groups={props.groups ?? []}
-            boards={props.boards}
-            soloLocal={props.soloLocal}
-            publicPagesEnabled={props.publicPagesEnabled}
-            pageEvents={props.pageEvents}
-            onClose={pageOverlay.close}
-          />
+          <Loading fallback={null}>
+            <PageViewer
+              page={page()}
+              commands={props.commands}
+              account={props.account}
+              users={props.users}
+              groups={props.groups ?? []}
+              boards={props.boards}
+              soloLocal={props.soloLocal}
+              publicPagesEnabled={props.publicPagesEnabled}
+              pageEvents={props.pageEvents}
+              onClose={pageOverlay.close}
+            />
+          </Loading>
         )}
       </Show>
       <MenuPanel

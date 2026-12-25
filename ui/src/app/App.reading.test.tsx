@@ -91,7 +91,7 @@ function textMessage(
 
 async function openLibrary(view: View) {
   if (!view.container.querySelector(".computer")) {
-    openComputerPanel(view);
+    await openComputerPanel(view);
   }
   const tab = view.getByRole("tab", { name: "Library" });
   if (tab.getAttribute("aria-selected") !== "true") {
@@ -284,7 +284,7 @@ describe("reading and returning in a single Chat", () => {
       flush(() => fireEvent.click(element<HTMLButtonElement>(view, ".chat__name")));
       await waitFor(() => expect(history.state?.view).toBe("bot-overview"));
       const steps = history.length;
-      const tab = view.getByRole("tab", { name: "Library" });
+      const tab = await view.findByRole("tab", { name: "Library" });
       flush(() => fireEvent.click(tab));
       const locate = await waitFor(() =>
         element<HTMLButtonElement>(view, '[data-library-locate="file:f3"]'),

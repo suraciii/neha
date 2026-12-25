@@ -570,7 +570,7 @@ describe("App Groups", () => {
       expect(view.baseElement.querySelector('[data-group-menu-panel="g2"]')).toBeTruthy(),
     );
     flush(() => fireEvent.click(element(view, '[data-group-delete="g2"]')));
-    const dialog = element<HTMLElement>(view, ".group-action");
+    const dialog = await waitFor(() => element<HTMLElement>(view, ".group-action"));
     expect(dialog.textContent).toContain("Delete Ops?");
     flush(() => fireEvent.click(dialog.querySelector<HTMLButtonElement>(".btn--danger")!));
     await waitFor(() => expect(space.groupDeletes).toEqual(["g2"]));
@@ -757,7 +757,7 @@ describe("App Groups", () => {
     const view = await openGroup();
     flush(() => fireEvent.click(element(view, ".chat__group-more")));
     flush(() => fireEvent.click(element(view, '[data-group-action="delete"]')));
-    const dialog = element<HTMLElement>(view, ".group-action");
+    const dialog = await waitFor(() => element<HTMLElement>(view, ".group-action"));
     expect(dialog.textContent).toContain("Delete Launch?");
     expect(space.groupDeletes).toEqual([]);
     flush(() => fireEvent.click(dialog.querySelector<HTMLButtonElement>(".btn--danger")!));
@@ -983,7 +983,7 @@ describe("App Groups", () => {
     const trigger = element<HTMLButtonElement>(view, ".chat__name--group");
     trigger.focus();
     flush(() => fireEvent.click(trigger));
-    const sheet = groupSheet();
+    const sheet = await waitFor(() => groupSheet());
     if (!sheet) throw new Error("no Group members sheet");
     // Threads is a page-level quiet action, not a control wedged into the head.
     expect(sheet.querySelector(".dialog__head .btn")).toBeNull();
@@ -1041,7 +1041,7 @@ describe("App Groups", () => {
   it("renders member roles and keeps Bot and Everyone grants within their roles", async () => {
     const view = await openGroup([], { ...groupFixture(), everyone: "post" });
     flush(() => fireEvent.click(element(view, ".chat__name--group")));
-    const sheet = groupSheet();
+    const sheet = await waitFor(() => groupSheet());
     if (!sheet) throw new Error("no Group members sheet");
     const row = (name: string) =>
       [...sheet.querySelectorAll<HTMLElement>(".group-members__row")].find((known) =>

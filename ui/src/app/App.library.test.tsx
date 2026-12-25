@@ -49,7 +49,7 @@ function page(overrides: Partial<PageView> = {}): PageView {
 // Library belongs to the overview and needs no settings read.
 async function openLibrary(): Promise<View> {
   const view = await openChat();
-  openComputerPanel(view);
+  await openComputerPanel(view);
   flush(() => fireEvent.click(view.getByRole("tab", { name: "Library" })));
   return view;
 }
@@ -96,7 +96,7 @@ describe("the Bot's Library tab", () => {
     const view = await openChat();
     const input = element<HTMLTextAreaElement>(view, ".composer__input");
     flush(() => fireEvent.input(input, { target: { value: "Review this" } }));
-    openComputerPanel(view);
+    await openComputerPanel(view);
     expect(space.asked).not.toContain("page_library");
     const activity = view.getByRole("tab", { name: "Activity" });
     flush(() => fireEvent.keyDown(activity, { key: "ArrowRight" }));

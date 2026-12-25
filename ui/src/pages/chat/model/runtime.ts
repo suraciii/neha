@@ -31,8 +31,12 @@ import { t } from "@/shared/i18n";
 import { approvalConversation } from "@/shared/lib/chat";
 import { attentionId, compareBotIds, isSoloOwnerContainer, orderBots } from "@/shared/lib/domain";
 import { providerWriteError } from "@/shared/lib/errors";
-import type { CustomProviderInput, ProviderConnectInput } from "@/widgets/provider-connect";
-import { customProviderArguments, vendorConnectArguments } from "@/widgets/provider-connect";
+import {
+  type CustomProviderInput,
+  customProviderArguments,
+  type ProviderConnectInput,
+  vendorConnectArguments,
+} from "@/shared/lib/models";
 import { createAttentionRuntime } from "./attentionRuntime";
 import { createAutomationRuntime } from "./automationRuntime";
 import { createBackgroundProjection } from "./backgroundProjection";
@@ -946,7 +950,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     followNamed: (run) => followNamed(run),
     clearFollowed: () => clearFollowed(),
   });
-  const { calibrate } = calibration;
+  const { calibrate, seedRunsFromLists } = calibration;
 
   const groups = createGroupRuntime({
     commands,
@@ -1846,6 +1850,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     applyRecordEvent: handleRecordEvent,
     applyMutedEvent: (event: RecordEvent) => notifications.applyEvent(event),
     calibrate,
+    seedRunsFromLists,
     refreshAfterResume,
     loadMutes: notifications.loadMutes,
     startPresence: () => {

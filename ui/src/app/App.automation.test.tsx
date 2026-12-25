@@ -111,7 +111,7 @@ describe("Automations previews", () => {
       }),
     ];
     const view = await openChat();
-    openComputerPanel(view);
+    await openComputerPanel(view);
     await waitFor(() =>
       expect(element(view, ".computer__schedule-summary").textContent).toBe("1 active"),
     );
@@ -147,7 +147,7 @@ describe("Automations previews", () => {
   it("starts a new scheduled task in the composer without replacing or sending a draft", async () => {
     desktop();
     const view = await openChat();
-    openComputerPanel(view);
+    await openComputerPanel(view);
     const input = element<HTMLTextAreaElement>(view, ".composer__input");
     flush(() => fireEvent.input(input, { target: { value: "Keep my notes" } }));
     const create = await view.findByRole("button", { name: "New automation" });
@@ -161,7 +161,7 @@ describe("Automations previews", () => {
     desktop();
     space.automation = [automationsOf()];
     const view = await openChat();
-    openComputerPanel(view);
+    await openComputerPanel(view);
     const manage = await view.findByRole("button", { name: "Manage in Automations" });
     flush(() => fireEvent.click(manage));
     await waitFor(() => expect(element(view, ".automations-page")).toBeTruthy());

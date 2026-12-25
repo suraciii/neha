@@ -5,6 +5,8 @@ import {
   For,
   getOwner,
   isDisposed,
+  Loading,
+  lazy,
   onCleanup,
   Show,
   untrack,
@@ -54,8 +56,9 @@ import type { ChatViewProps } from "./props";
 import type { ChatStatusView } from "./status";
 import { type ComposerController, type ComposerModelChoice, isImageFile } from "./useComposer";
 import { useComposerFit } from "./useComposerFit";
-import VoiceDock from "./VoiceDock";
 import "./Composer.group.css";
+
+const VoiceDock = lazy(() => import("./VoiceDock"));
 
 type ComposerProps = Pick<
   ChatViewProps,
@@ -1672,23 +1675,25 @@ export default function Composer(props: ComposerProps) {
           }
         >
           {(session) => (
-            <VoiceDock
-              session={session}
-              botName={props.bot?.name ?? props.chat?.bot_name ?? t("chat.title")}
-              phase={voicePhase()}
-              mode={voiceMode()}
-              muted={voiceMuted()}
-              level={voiceLevel()}
-              waiting={voiceWaiting()}
-              error={voiceError()}
-              canAnswerAloud={props.canAnswerAloud ?? true}
-              waitInView={props.waitInView}
-              canJumpToWait={props.canJumpToWait}
-              onJumpToWait={props.onJumpToWait}
-              onOpenModelsSettings={openModelSettings()}
-              onRetry={retryVoiceDock}
-              onExit={exitVoiceDock}
-            />
+            <Loading fallback={null}>
+              <VoiceDock
+                session={session}
+                botName={props.bot?.name ?? props.chat?.bot_name ?? t("chat.title")}
+                phase={voicePhase()}
+                mode={voiceMode()}
+                muted={voiceMuted()}
+                level={voiceLevel()}
+                waiting={voiceWaiting()}
+                error={voiceError()}
+                canAnswerAloud={props.canAnswerAloud ?? true}
+                waitInView={props.waitInView}
+                canJumpToWait={props.canJumpToWait}
+                onJumpToWait={props.onJumpToWait}
+                onOpenModelsSettings={openModelSettings()}
+                onRetry={retryVoiceDock}
+                onExit={exitVoiceDock}
+              />
+            </Loading>
           )}
         </Show>
       </div>

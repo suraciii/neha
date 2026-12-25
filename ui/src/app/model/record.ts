@@ -76,7 +76,13 @@ export interface RecordFeedDeps {
   /** Applies a mute event that arrived in a snapshot that was not resumed. */
   applyMutedEvent(event: RecordEvent): void;
   /** Reads every waiting answer after a resumed snapshot. */
-  calibrate(): Promise<void>;
+  calibrate(options?: { skipListsAndActive?: boolean }): Promise<void>;
+  /** Seeds active Run projections from freshly loaded workspace lists. */
+  seedRunsFromLists?: (
+    chats: readonly Chat[],
+    groups: readonly Group[],
+    groupsRead: boolean,
+  ) => void;
   /** Re-reads ephemeral Computer notices after a resumed snapshot. */
   refreshAfterResume(): Promise<void>;
   /** Reads this User's notification mutes. */
@@ -116,6 +122,7 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
     applyRecordEvent,
     applyMutedEvent,
     calibrate,
+    seedRunsFromLists,
     refreshAfterResume,
     loadMutes,
     startPresence,
@@ -136,6 +143,11 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
   let following = false;
   let calibrating = false;
   let calibrateAgain = false;
+  let calibrateAgainFull = false;
+  let initialSnapshotHandled = false;
+  let mutesLoadedThisSession = false;
+  let presenceStartedThisSession = false;
+  let presencePending = false;
   // A calibration belongs to the session that asked for it: the events that
   // landed while it read must not replay over a workspace that replaced it.
   let calibrateGeneration = 0;
@@ -290,12 +302,16 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
               }
               saveCursor(cursor);
             }
-            queueCalibrate();
+            const wasInitialHandled = initialSnapshotHandled;
+            const skipInitialDuplicates =
+              !resumed && !wasInitialHandled && (workspaceLoading || workspaceRead);
+            initialSnapshotHandled = true;
+            queueCalibrate(skipInitialDuplicates);
             // A resumed snapshot may have missed ephemeral Computer notices.
             if (resumed) {
               void refreshAfterResume();
-              void loadMutes();
-              void loadFeatureFlags();
+              if (mutesLoadedThisSession) void loadMutes();
+              if (wasInitialHandled) void loadFeatureFlags();
             }
           },
           onEvent: (event) => {
@@ -309,11 +325,19 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
         },
         { cursor: readCursor() },
       );
-      startPresence();
+      if (workspaceLoading && !workspaceRead) {
+        presencePending = true;
+      } else if (!presenceStartedThisSession) {
+        presenceStartedThisSession = true;
+        startPresence();
+      }
       await loadMutes();
+      mutesLoadedThisSession = true;
       markMutesLoaded();
       setAutomationsSupported(commands.supportsAutomations());
-      void loadFeatureFlags();
+      if (!workspaceLoading && !workspaceRead) {
+        void loadFeatureFlags();
+      }
     } catch (reason) {
       following = false;
       updateShell({ error: reason });
@@ -322,16 +346,17 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
 
   // Coalesces the calibrations a burst of snapshot frames asks for: the page
   // takes the Space's word now, and once more after the last frame has landed.
-  function queueCalibrate(): void {
+  function queueCalibrate(skipListsAndActive = false): void {
     if (calibrating) {
       calibrateAgain = true;
+      if (!skipListsAndActive) calibrateAgainFull = true;
       return;
     }
     calibrating = true;
     const generation = calibrateGeneration;
     const during: RecordEvent[] = [];
     calibrateEvents = during;
-    void calibrate()
+    void calibrate(skipListsAndActive ? { skipListsAndActive: true } : undefined)
       .catch(() => {})
       .finally(() => {
         if (generation !== calibrateGeneration) return;
@@ -341,8 +366,10 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
         // answer the User has already given stays given.
         for (const event of during) handleRecordEvent(event);
         if (calibrateAgain) {
+          const runFull = calibrateAgainFull;
           calibrateAgain = false;
-          queueCalibrate();
+          calibrateAgainFull = false;
+          queueCalibrate(!runFull && skipListsAndActive);
         }
       });
   }
@@ -377,17 +404,19 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
       void loadFeatureFlags();
       const orderedBots = orderBots(bots);
       const orderedChats = [...chats].sort((left, right) => left.id.localeCompare(right.id));
+      const orderedGroups = [...groups].sort((left, right) => left.id.localeCompare(right.id));
       // The workspace snapshot names every Subagent working in each
       // Conversation: take them into the page's own record before a read of
       // one Chat or Group answers with only its own copy.
       seedChats(orderedChats);
-      seedGroups(groups);
+      seedGroups(orderedGroups);
       updateChat({
         bots: orderedBots,
         chats: orderedChats,
-        groups: [...groups].sort((left, right) => left.id.localeCompare(right.id)),
+        groups: orderedGroups,
         users,
       });
+      seedRunsFromLists?.(orderedChats, orderedGroups, true);
       const firstSuccess = !workspaceRead;
       workspaceRead = true;
       updateShell({ workspace: "ready" });
@@ -487,6 +516,11 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
           workspaceAgainSelect = false;
         }
       }
+      if (presencePending && !presenceStartedThisSession) {
+        presencePending = false;
+        presenceStartedThisSession = true;
+        startPresence();
+      }
       // The store writes above are batched; entry work reads the store, so it
       // must run after the batch, not inside this turn.
       if (firstSuccess) queueMicrotask(() => void runWorkspaceReady());
@@ -502,6 +536,11 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
       // the lock a newer session's read holds.
       if (generation === workspaceLoad) {
         workspaceLoading = false;
+        if (presencePending && !presenceStartedThisSession) {
+          presencePending = false;
+          presenceStartedThisSession = true;
+          startPresence();
+        }
         if (workspaceAgain) {
           const select = workspaceAgainSelect;
           workspaceAgain = false;
@@ -552,8 +591,13 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
     resolveWorkspaceWaiters();
     calibrating = false;
     calibrateAgain = false;
+    calibrateAgainFull = false;
     calibrateEvents = null;
     calibrateGeneration += 1;
+    initialSnapshotHandled = false;
+    mutesLoadedThisSession = false;
+    presenceStartedThisSession = false;
+    presencePending = false;
     following = false;
   }
 

@@ -1,5 +1,5 @@
-import { createEffect, createSignal, For, Show } from "solid-js";
-import type { PlanEntry, RunActivity } from "@/shared/api";
+import { createEffect, createSignal, For, Loading, lazy, Show } from "solid-js";
+import type { ComputerCapability, PlanEntry, RunActivity } from "@/shared/api";
 import { localComputerId as readLocalComputerId } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
 import { isFeatureEnabled } from "@/shared/lib/flags";
@@ -23,11 +23,12 @@ import { canReadRun } from "../model/runAccess";
 import type { SubagentItem, SubagentListItem } from "../model/runtime";
 import { setDraft, setDraftQuote, setQuestionDraft, setThreadDraft } from "../model/store";
 import { type ChatPageDeps, type ChatShellPorts, createChatPageSurface } from "../model/surface";
-import BotTemplateDrawer from "./BotTemplateDrawer";
-import ChatSidebar from "./ChatSidebar";
 import ChatView from "./ChatView";
-import ComputerPanel from "./ComputerPanel";
 import { SubagentList } from "./chat/ChatHeader";
+
+const BotTemplateDrawer = lazy(() => import("./BotTemplateDrawer"));
+const ChatSidebar = lazy(() => import("./ChatSidebar"));
+const ComputerPanel = lazy(() => import("./ComputerPanel"));
 
 // The reader's explicit choice to show the Bot overview beside a wide Chat.
 // The third column is closed by default, so a Chat opens as two columns; an
@@ -178,6 +179,31 @@ export default function ChatPage(props: ChatPageProps) {
     status?: BotTemplateCardStatus;
   } | null>(null);
   const [templateHintChat, setTemplateHintChat] = createSignal<string | null>(null);
+  // Shared Hosted Computer capability read for both ChatView and ComputerPanel
+  // so opening a Hosted Bot's Chat issues one `computer_capabilities` command
+  // instead of two.
+  const [sharedComputerCapability, setSharedComputerCapability] =
+    createSignal<ComputerCapability | null>(null);
+  createEffect(
+    () => (chat.activeComputer?.kind === "hosted" ? chat.activeComputer.id : null),
+    (id) => {
+      if (id === null) {
+        setSharedComputerCapability(null);
+        return;
+      }
+      let live = true;
+      void Promise.resolve(commands.command("computer_capabilities"))
+        .then((answer) => {
+          if (live && answer && typeof answer === "object") setSharedComputerCapability(answer);
+        })
+        .catch(() => {
+          // Older Spaces omit Compute fields; child surfaces degrade cleanly.
+        });
+      return () => {
+        live = false;
+      };
+    },
+  );
 
   // Only the explicit prepare action may send a prompt. Check the destination
   // again at dispatch, not just when the settings panel starts to close.
@@ -806,6 +832,12 @@ export default function ChatPage(props: ChatPageProps) {
                 onOpenChannels={onOpenChannels}
                 peopleEvents={peopleEvents()}
                 allowPersonalProviders={chat.spacePolicy.allowPersonalProviders ?? undefined}
+                spaceSettings={props.shell.workspace.spaceSettings?.()}
+                computerCapability={
+                  computer()?.kind === "hosted" && computer()?.id === chat.activeComputer?.id
+                    ? sharedComputerCapability()
+                    : null
+                }
                 onOpenAction={onOpenAction}
                 onGroupSettings={onGroupSettings}
                 onOpenBotMemory={(botId) => openBotSettings(botId, "memory")}
@@ -1017,61 +1049,64 @@ export default function ChatPage(props: ChatPageProps) {
       </Show>
       <Show when={chatSurface() && sidebarBot()}>
         {(bot) => (
-          <ChatSidebar
-            bot={bot()}
-            soloLocal={soloLocal()}
-            publicPagesEnabled={props.shell.publicPagesEnabled()}
-            account={account()}
-            users={users()}
-            groups={groups()}
-            boards={boards()}
-            commands={commands}
-            pageEvents={pageEvents()}
-            fileEvents={fileEvents()}
-            tab={sidebarTab()}
-            onTab={(tab) => setLibraryBot(tab === "library" ? bot().id : null)}
-            onBot={(tab, intent?: BotPanelIntent) => openBotPanel(bot(), tab, intent)}
-            onClose={closeSidebar}
-            fullPage={fullDetail()}
-            chatId={chat.activeGroup ? null : (chat.activeChat?.id ?? null)}
-            messages={chat.messages}
-            onLocate={locateFromLibrary}
-          >
-            <ComputerPanel
+          <Loading fallback={null}>
+            <ChatSidebar
               bot={bot()}
-              schedule={{
-                get soloLocal() {
-                  return soloLocal();
-                },
-                get standing() {
-                  return chat.standing;
-                },
-                onManage: onAutomations,
-                onLoad: () => onAutomationLoad(bot().id),
-                onCreate: createSchedule,
-                onBot: (tab) => openBotPanel(bot(), tab),
-              }}
-              computer={chat.activeComputer}
-              computers={chat.computers}
-              accountId={account().id}
+              soloLocal={soloLocal()}
+              publicPagesEnabled={props.shell.publicPagesEnabled()}
+              account={account()}
+              users={users()}
+              groups={groups()}
+              boards={boards()}
               commands={commands}
-              conversationId={chat.activeChat?.id ?? null}
+              pageEvents={pageEvents()}
+              fileEvents={fileEvents()}
+              tab={sidebarTab()}
+              onTab={(tab) => setLibraryBot(tab === "library" ? bot().id : null)}
+              onBot={(tab, intent?: BotPanelIntent) => openBotPanel(bot(), tab, intent)}
+              onClose={closeSidebar}
+              fullPage={fullDetail()}
+              chatId={chat.activeGroup ? null : (chat.activeChat?.id ?? null)}
               messages={chat.messages}
-              background={chat.activeChat?.background}
-              localComputerId={localComputerId()}
-              localAppControlEnabled={isFeatureEnabled(
-                props.shell.featureFlags?.() ?? {},
-                "local_app_control",
-              )}
-              status={chatStatus()}
-              activity={shownActivity() ?? (chatStatus() === "waiting" ? activity() : null)}
-              screenOpen={!leavingChat() && screenOpen()}
-              onWatch={watchScreen}
-              onOpenRun={onOpenRun}
-              onOpenPlan={currentPlan() ? openPlanPeek : undefined}
-              groupIds={groups().map((group) => group.id)}
-            />
-          </ChatSidebar>
+              onLocate={locateFromLibrary}
+            >
+              <ComputerPanel
+                bot={bot()}
+                schedule={{
+                  get soloLocal() {
+                    return soloLocal();
+                  },
+                  get standing() {
+                    return chat.standing;
+                  },
+                  onManage: onAutomations,
+                  onLoad: () => onAutomationLoad(bot().id),
+                  onCreate: createSchedule,
+                  onBot: (tab) => openBotPanel(bot(), tab),
+                }}
+                computer={chat.activeComputer}
+                computerCapability={sharedComputerCapability()}
+                computers={chat.computers}
+                accountId={account().id}
+                commands={commands}
+                conversationId={chat.activeChat?.id ?? null}
+                messages={chat.messages}
+                background={chat.activeChat?.background}
+                localComputerId={localComputerId()}
+                localAppControlEnabled={isFeatureEnabled(
+                  props.shell.featureFlags?.() ?? {},
+                  "local_app_control",
+                )}
+                status={chatStatus()}
+                activity={shownActivity() ?? (chatStatus() === "waiting" ? activity() : null)}
+                screenOpen={!leavingChat() && screenOpen()}
+                onWatch={watchScreen}
+                onOpenRun={onOpenRun}
+                onOpenPlan={currentPlan() ? openPlanPeek : undefined}
+                groupIds={groups().map((group) => group.id)}
+              />
+            </ChatSidebar>
+          </Loading>
         )}
       </Show>
       {/* A Group has no single Computer column, but its background Runs are
@@ -1130,21 +1165,23 @@ export default function ChatPage(props: ChatPageProps) {
       </Show>
       <Show when={templateDrawer()}>
         {(open) => (
-          <BotTemplateDrawer
-            reference={open().reference}
-            bot={open().bot}
-            commands={commands}
-            computers={chat.computers}
-            publicPagesEnabled={props.shell.publicPagesEnabled()}
-            templateLink={props.shell.templateLinks.statusOf(open().bot) ?? null}
-            cardStatus={open().status}
-            onPublished={() => props.shell.templateLinks.refresh(open().bot)}
-            onClose={() => setTemplateDrawer(null)}
-            onImported={(result) => {
-              setTemplateDrawer(null);
-              void props.shell.navigate.onTemplateImported(result);
-            }}
-          />
+          <Loading fallback={null}>
+            <BotTemplateDrawer
+              reference={open().reference}
+              bot={open().bot}
+              commands={commands}
+              computers={chat.computers}
+              publicPagesEnabled={props.shell.publicPagesEnabled()}
+              templateLink={props.shell.templateLinks.statusOf(open().bot) ?? null}
+              cardStatus={open().status}
+              onPublished={() => props.shell.templateLinks.refresh(open().bot)}
+              onClose={() => setTemplateDrawer(null)}
+              onImported={(result) => {
+                setTemplateDrawer(null);
+                void props.shell.navigate.onTemplateImported(result);
+              }}
+            />
+          </Loading>
         )}
       </Show>
     </Show>

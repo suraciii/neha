@@ -310,4 +310,16 @@ describe("the interface font wiring", () => {
     const worker = readFileSync(resolve(process.cwd(), "public", "sw.js"), "utf8");
     expect(worker).toContain('"/fonts/GeistMono-latin.woff2"');
   });
+
+  it("keeps the English locale switcher off Neha Sans SC so hidden options do not fetch CJK fonts", () => {
+    const css = readFileSync(
+      resolve(process.cwd(), "src", "shared", "ui", "LocaleSwitch", "LocaleSwitch.css"),
+      "utf8",
+    );
+    const match = css.match(
+      /html:not\(\[lang="zh-CN"\]\)\s+\.locale-switch__select\s*\{[^}]*font-family:\s*([^;]+);/,
+    );
+    expect(match).toBeTruthy();
+    expect(match?.[1]).not.toContain("Neha Sans SC");
+  });
 });

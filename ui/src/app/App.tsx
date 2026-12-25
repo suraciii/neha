@@ -13,9 +13,6 @@ import {
 } from "solid-js";
 import { createChatShell } from "@/app/chat/shell";
 import { createChatSurfaces } from "@/app/chat/surfaces";
-import ConnectRoute from "@/app/entry/ConnectRoute";
-import DeviceRoute from "@/app/entry/DeviceRoute";
-import SignedOutRoutes from "@/app/entry/SignedOutRoutes";
 import { createAccountActions } from "@/app/model/account";
 import { installDesktopCompanion } from "@/app/model/desktopCompanion";
 import {
@@ -37,11 +34,9 @@ import { createRunDetailsOverlay } from "@/app/model/runDetailsOverlay";
 import { createSession } from "@/app/model/session";
 import { emptyShellState, type ShellState } from "@/app/model/store";
 import { createTaskCardController } from "@/app/model/taskCard";
-import BoardRequestsSheet from "@/app/shell/BoardRequestsSheet";
 import Boot from "@/app/shell/Boot";
 import ConnectHintBanner from "@/app/shell/ConnectHintBanner";
 import FaultBoundary from "@/app/shell/FaultBoundary";
-import GroupSettingsSheet from "@/app/shell/GroupSettingsSheet";
 import Offline from "@/app/shell/Offline";
 import PageExpired from "@/app/shell/PageExpired";
 import PaneResizer from "@/app/shell/PaneResizer";
@@ -100,7 +95,6 @@ import {
   type Group,
   isLocalDeployment,
 } from "@/shared/api";
-import { normalizeDeviceCode, returnToFromLocation } from "@/shared/authentication";
 import { appDownloadStateFrom } from "@/shared/client-apps";
 import { spacePageBridge } from "@/shared/desktop";
 import { locale, t, useCatalog } from "@/shared/i18n";
@@ -129,13 +123,20 @@ import { modelSourceLabel } from "@/shared/lib/models";
 import {
   browserLocation,
   createHistoryDialog,
+  normalizeDeviceCode,
   parseActionDsl,
   parseLandingQuery,
+  returnToFromLocation,
 } from "@/shared/lib/navigation";
 import Banner from "@/shared/ui/Banner";
 import PageViewer from "@/widgets/page-viewer";
 
 const ConsoleApp = lazy(() => import("@/pages/console"));
+const ConnectRoute = lazy(() => import("@/app/entry/ConnectRoute"));
+const DeviceRoute = lazy(() => import("@/app/entry/DeviceRoute"));
+const SignedOutRoutes = lazy(() => import("@/app/entry/SignedOutRoutes"));
+const BoardRequestsSheet = lazy(() => import("@/app/shell/BoardRequestsSheet"));
+const GroupSettingsSheet = lazy(() => import("@/app/shell/GroupSettingsSheet"));
 
 export default function App() {
   const [chatState, setChatState] = createStore<ChatState>(emptyChatState());
@@ -160,6 +161,7 @@ export default function App() {
   const commands = new Commands();
   const {
     updateSettings,
+    readPreferences,
     readInFlightMode,
     writeInFlightMode,
     readApprovalMode,
@@ -195,7 +197,6 @@ export default function App() {
     hostIdentityReading,
     readComputers,
     syncDesktopCapability,
-    readHostedSpace,
     handleSpaceRenamed,
     refreshHostedInvitationCount,
     refreshInvitationCountOnFocus,
@@ -206,6 +207,7 @@ export default function App() {
     readHostIdentity,
     acceptHostIdentity,
     acceptSpaceSettings,
+    spaceSettings,
     clearForSignedOut,
     resetHostedInvitationCount,
     invalidateComputers,
@@ -547,12 +549,14 @@ export default function App() {
   const [libraryOpened, setLibraryOpened] = createSignal(false);
   const [automationsOpened, setAutomationsOpened] = createSignal(false);
   const [settingsOpened, setSettingsOpened] = createSignal(false);
+  const [searchOpened, setSearchOpened] = createSignal(false);
   createEffect(
-    () => [view(), settingsOpen()] as const,
-    ([nextView, open]) => {
+    () => [view(), settingsOpen(), searchOpen()] as const,
+    ([nextView, open, searching]) => {
       if (nextView === "plugins") setLibraryOpened(true);
       if (nextView === "automations") setAutomationsOpened(true);
       if (open) setSettingsOpened(true);
+      if (searching) setSearchOpened(true);
     },
   );
   // The latches belong to one signed-in visit: signing out drops them so the
@@ -564,6 +568,7 @@ export default function App() {
       setLibraryOpened(false);
       setAutomationsOpened(false);
       setSettingsOpened(false);
+      setSearchOpened(false);
     },
   );
   const manageMcpCredentials = () => {
@@ -1170,17 +1175,14 @@ export default function App() {
     () => ready() && shellState.account !== null && pendingDeviceCode() === undefined,
     (signedIn) => {
       if (!signedIn) return;
-      void readInFlightMode().catch(() => {
-        // A failed read keeps the default the composer already shows.
-      });
-      void readApprovalMode().catch(() => {
-        // A failed read keeps the default the Settings section shows.
+      void readPreferences().catch(() => {
+        // A failed read keeps the defaults the composer and Settings show.
       });
     },
   );
 
-  // The same entry reads the Hosted Space, so the roster names it before the
-  // reader opens Settings. Signing out forgets the Space with the session.
+  // The same entry reads the Host identity; the Hosted Space name comes from
+  // `loadWorkspace()`'s `space_settings` read via `acceptSpaceSettings`.
   createEffect(
     () => (pendingDeviceCode() === undefined ? (shellState.account?.id ?? null) : null),
     (account) => {
@@ -1193,7 +1195,6 @@ export default function App() {
         runDetails.reset();
         return;
       }
-      void readHostedSpace();
       void readHostIdentity();
     },
   );
@@ -1532,6 +1533,7 @@ export default function App() {
         recheck: () => chatRuntime.recheckWorkspace(),
         models: () => shellState.models,
         providers: () => shellState.providers,
+        spaceSettings,
       },
       frame: { chatView, showChat, chatSurface },
       viewport: { isMobile: route.isMobile, isWide: route.isWide },
@@ -1612,45 +1614,49 @@ export default function App() {
               <Show
                 when={pendingDeviceCode() === undefined && connectPair() === undefined}
                 fallback={
-                  connectPair() === undefined ? (
-                    <DeviceRoute
-                      account={shellState.account}
-                      config={deployment()}
-                      deviceCode={untrack(() => pendingDeviceCode() ?? null)}
-                      returnTo={deviceLoginReturnTo(pendingDeviceCode())}
-                      onAuthed={afterAuthed}
-                      onLeave={leaveDevice}
-                      onOpenSessions={() => void openDeviceSessions()}
-                    />
-                  ) : (
-                    <ConnectRoute
-                      config={untrack(() => deployment())}
-                      pair={untrack(() => connectPair() ?? null)}
-                      onAuthed={afterConnect}
-                      initiallyOffline={
-                        untrack(() => deployment()) === null &&
-                        lastKnownDeploymentMode() === "local"
-                      }
-                      onRetryConfig={() => void boot()}
-                    />
-                  )
+                  <Loading fallback={<Boot />}>
+                    {connectPair() === undefined ? (
+                      <DeviceRoute
+                        account={shellState.account}
+                        config={deployment()}
+                        deviceCode={untrack(() => pendingDeviceCode() ?? null)}
+                        returnTo={deviceLoginReturnTo(pendingDeviceCode())}
+                        onAuthed={afterAuthed}
+                        onLeave={leaveDevice}
+                        onOpenSessions={() => void openDeviceSessions()}
+                      />
+                    ) : (
+                      <ConnectRoute
+                        config={untrack(() => deployment())}
+                        pair={untrack(() => connectPair() ?? null)}
+                        onAuthed={afterConnect}
+                        initiallyOffline={
+                          untrack(() => deployment()) === null &&
+                          lastKnownDeploymentMode() === "local"
+                        }
+                        onRetryConfig={() => void boot()}
+                      />
+                    )}
+                  </Loading>
                 }
               >
                 <Show
                   when={shellState.account}
                   fallback={
-                    <SignedOutRoutes
-                      mode={authMode()}
-                      config={deployment()}
-                      token={authSecret()}
-                      returnTo={returnToFromLocation()}
-                      invitationToken={
-                        new URLSearchParams(location.search).get("join") === "1"
-                          ? authSecret()
-                          : undefined
-                      }
-                      onAuthed={afterAuthed}
-                    />
+                    <Loading fallback={<Boot />}>
+                      <SignedOutRoutes
+                        mode={authMode()}
+                        config={deployment()}
+                        token={authSecret()}
+                        returnTo={returnToFromLocation()}
+                        invitationToken={
+                          new URLSearchParams(location.search).get("join") === "1"
+                            ? authSecret()
+                            : undefined
+                        }
+                        onAuthed={afterAuthed}
+                      />
+                    </Loading>
                   }
                 >
                   {(account) => (
@@ -1810,110 +1816,112 @@ export default function App() {
                           onNotificationMute={setNotificationMuted}
                         />
                         <Show when={boardInbox.open()}>
-                          <BoardRequestsSheet
-                            entries={attentionEntries()}
-                            outcomes={chatState.recentOutcomes}
-                            boards={allBoards()}
-                            groups={chatState.groups}
-                            attentionGroups={attentionGroups()}
-                            users={chatState.users}
-                            bots={chatState.bots}
-                            computers={chatState.computers}
-                            computerUpdates={computerUpdates()}
-                            account={account()}
-                            commands={commands}
-                            vaultEntries={settingsState.vault}
-                            onOpenComputer={(computer) => {
-                              boardInbox.dismiss();
-                              openComputerSettings(computer);
-                            }}
-                            onOpenApprovalsSettings={openApprovalsSettings}
-                            onOpen={(id, request) => {
-                              boardInbox.dismiss();
-                              openBoardRequest(id, request, { replace: true });
-                            }}
-                            onOpenConversation={(entry) => {
-                              boardInbox.dismiss();
-                              const conversation = entry.conversation;
-                              if (conversation === null) return;
-                              setView("chats");
-                              remember({
-                                chat: conversation.id,
-                                view: "chats",
-                                settings: false,
-                                search: false,
-                                section: null,
-                                bot: null,
-                              });
-                              const waiting =
-                                entry.kind !== "control_request" ? attentionId(entry) : null;
-                              if ("members" in conversation) {
-                                void selectGroup(conversation, waiting);
-                              } else {
-                                void selectChat(conversation, waiting);
-                              }
-                            }}
-                            onOpenOutcome={(outcome) => {
-                              boardInbox.dismiss();
-                              if (chatState.groups.some((group) => group.id === outcome.board)) {
-                                void openGroupThreadTarget(outcome.board, outcome.thread, {
-                                  replace: true,
-                                });
-                                return;
-                              }
-                              const snapshot =
-                                boards.tasks().find((task) => task.task === outcome.task) ?? null;
-                              openTaskCard(
-                                {
-                                  container: outcome.board,
-                                  kind: "board",
-                                  task: outcome.task,
-                                  thread: outcome.thread,
-                                },
-                                {
-                                  origin: "sheet",
-                                  replaceHistory: true,
-                                  initialTitle: outcome.title ?? undefined,
-                                },
-                                snapshot,
-                              );
-                            }}
-                            onOpenPage={(page, outcome) => {
-                              boardInbox.dismiss();
-                              if (chatState.groups.some((group) => group.id === outcome.board)) {
-                                requestPageOpen(outcome.board, page);
+                          <Loading fallback={null}>
+                            <BoardRequestsSheet
+                              entries={attentionEntries()}
+                              outcomes={chatState.recentOutcomes}
+                              boards={allBoards()}
+                              groups={chatState.groups}
+                              attentionGroups={attentionGroups()}
+                              users={chatState.users}
+                              bots={chatState.bots}
+                              computers={chatState.computers}
+                              computerUpdates={computerUpdates()}
+                              account={account()}
+                              commands={commands}
+                              vaultEntries={settingsState.vault}
+                              onOpenComputer={(computer) => {
+                                boardInbox.dismiss();
+                                openComputerSettings(computer);
+                              }}
+                              onOpenApprovalsSettings={openApprovalsSettings}
+                              onOpen={(id, request) => {
+                                boardInbox.dismiss();
+                                openBoardRequest(id, request, { replace: true });
+                              }}
+                              onOpenConversation={(entry) => {
+                                boardInbox.dismiss();
+                                const conversation = entry.conversation;
+                                if (conversation === null) return;
                                 setView("chats");
                                 remember({
-                                  chat: outcome.board,
+                                  chat: conversation.id,
                                   view: "chats",
                                   settings: false,
                                   search: false,
                                   section: null,
                                   bot: null,
                                 });
-                                const group = chatState.groups.find(
-                                  (known) => known.id === outcome.board,
+                                const waiting =
+                                  entry.kind !== "control_request" ? attentionId(entry) : null;
+                                if ("members" in conversation) {
+                                  void selectGroup(conversation, waiting);
+                                } else {
+                                  void selectChat(conversation, waiting);
+                                }
+                              }}
+                              onOpenOutcome={(outcome) => {
+                                boardInbox.dismiss();
+                                if (chatState.groups.some((group) => group.id === outcome.board)) {
+                                  void openGroupThreadTarget(outcome.board, outcome.thread, {
+                                    replace: true,
+                                  });
+                                  return;
+                                }
+                                const snapshot =
+                                  boards.tasks().find((task) => task.task === outcome.task) ?? null;
+                                openTaskCard(
+                                  {
+                                    container: outcome.board,
+                                    kind: "board",
+                                    task: outcome.task,
+                                    thread: outcome.thread,
+                                  },
+                                  {
+                                    origin: "sheet",
+                                    replaceHistory: true,
+                                    initialTitle: outcome.title ?? undefined,
+                                  },
+                                  snapshot,
                                 );
-                                if (group) void selectGroup(group);
-                                return;
-                              }
-                              openBoard(outcome.board, {
-                                replace: true,
-                                focus: { tab: "library", page },
-                              });
-                            }}
-                            onChanged={() => refreshAttention()}
-                            onMarkSeen={() => void digestAck()}
-                            onControlRequest={async (bot, run, request, decision) => {
-                              await openControlRequest(bot, run, request, decision);
-                              // The Chat replaced the phone's sheet entry, so
-                              // hiding the sheet leaves no Back marker behind.
-                              boardInbox.dismiss();
-                            }}
-                            onClose={() => {
-                              boardInbox.close();
-                            }}
-                          />
+                              }}
+                              onOpenPage={(page, outcome) => {
+                                boardInbox.dismiss();
+                                if (chatState.groups.some((group) => group.id === outcome.board)) {
+                                  requestPageOpen(outcome.board, page);
+                                  setView("chats");
+                                  remember({
+                                    chat: outcome.board,
+                                    view: "chats",
+                                    settings: false,
+                                    search: false,
+                                    section: null,
+                                    bot: null,
+                                  });
+                                  const group = chatState.groups.find(
+                                    (known) => known.id === outcome.board,
+                                  );
+                                  if (group) void selectGroup(group);
+                                  return;
+                                }
+                                openBoard(outcome.board, {
+                                  replace: true,
+                                  focus: { tab: "library", page },
+                                });
+                              }}
+                              onChanged={() => refreshAttention()}
+                              onMarkSeen={() => void digestAck()}
+                              onControlRequest={async (bot, run, request, decision) => {
+                                await openControlRequest(bot, run, request, decision);
+                                // The Chat replaced the phone's sheet entry, so
+                                // hiding the sheet leaves no Back marker behind.
+                                boardInbox.dismiss();
+                              }}
+                              onClose={() => {
+                                boardInbox.close();
+                              }}
+                            />
+                          </Loading>
                         </Show>
                         <Show when={!isMobile() && !libraryView()}>
                           <PaneResizer
@@ -2135,18 +2143,20 @@ export default function App() {
                                 does. */}
                             <Show when={strayPage()}>
                               {(page) => (
-                                <PageViewer
-                                  page={page()}
-                                  commands={commands}
-                                  account={account()}
-                                  users={chatState.users}
-                                  groups={chatState.groups}
-                                  boards={allBoards()}
-                                  soloLocal={soloLocal()}
-                                  publicPagesEnabled={publicPagesEnabled()}
-                                  pageEvents={pageEvents()}
-                                  onClose={() => setStrayPage(null)}
-                                />
+                                <Loading fallback={null}>
+                                  <PageViewer
+                                    page={page()}
+                                    commands={commands}
+                                    account={account()}
+                                    users={chatState.users}
+                                    groups={chatState.groups}
+                                    boards={allBoards()}
+                                    soloLocal={soloLocal()}
+                                    publicPagesEnabled={publicPagesEnabled()}
+                                    pageEvents={pageEvents()}
+                                    onClose={() => setStrayPage(null)}
+                                  />
+                                </Loading>
                               )}
                             </Show>
                             <Show when={runDetails.run()} keyed>
@@ -2225,17 +2235,21 @@ export default function App() {
                               />
                             </Loading>
                           </Show>
-                          <SearchPage
-                            commands={commands}
-                            account={account}
-                            bots={() => chatState.bots}
-                            groups={() => chatState.groups}
-                            boards={allBoards}
-                            users={() => chatState.users}
-                            open={searchOpen}
-                            onOpen={(kind, result) => openSearchResult(kind, result)}
-                            onClose={() => closeSearch()}
-                          />
+                          <Show when={searchOpened()}>
+                            <Loading fallback={null}>
+                              <SearchPage
+                                commands={commands}
+                                account={account}
+                                bots={() => chatState.bots}
+                                groups={() => chatState.groups}
+                                boards={allBoards}
+                                users={() => chatState.users}
+                                open={searchOpen}
+                                onOpen={(kind, result) => openSearchResult(kind, result)}
+                                onClose={() => closeSearch()}
+                              />
+                            </Loading>
+                          </Show>
                           <Show when={settingsOpened()}>
                             <Loading fallback={null}>
                               <SettingsPage
@@ -2471,33 +2485,37 @@ export default function App() {
                       </Show>
                       <Show keyed when={groupSettings()}>
                         {(group) => (
-                          <GroupSettingsSheet
-                            group={group}
-                            onSave={(name, description) =>
-                              updateGroupDetails(group.id, name, description)
-                            }
-                            onSaved={() => setGroupSettings(null)}
-                            onClose={() => setGroupSettings(null)}
-                          />
+                          <Loading fallback={null}>
+                            <GroupSettingsSheet
+                              group={group}
+                              onSave={(name, description) =>
+                                updateGroupDetails(group.id, name, description)
+                              }
+                              onSaved={() => setGroupSettings(null)}
+                              onClose={() => setGroupSettings(null)}
+                            />
+                          </Loading>
                         )}
                       </Show>
                       <Show keyed when={pendingGroupAction()}>
                         {(pending) => (
-                          <GroupActionDialog
-                            action={pending.action}
-                            groupName={pending.group.name}
-                            onConfirm={async () => {
-                              const refused =
-                                pending.action === "leave"
-                                  ? await chatRuntime.leaveGroup(pending.group)
-                                  : pending.action === "archive"
-                                    ? await chatRuntime.archiveGroup(pending.group, true)
-                                    : await chatRuntime.deleteGroup(pending.group);
-                              if (refused === null) refreshAttention();
-                              return refused;
-                            }}
-                            onClose={() => setPendingGroupAction(null)}
-                          />
+                          <Loading fallback={null}>
+                            <GroupActionDialog
+                              action={pending.action}
+                              groupName={pending.group.name}
+                              onConfirm={async () => {
+                                const refused =
+                                  pending.action === "leave"
+                                    ? await chatRuntime.leaveGroup(pending.group)
+                                    : pending.action === "archive"
+                                      ? await chatRuntime.archiveGroup(pending.group, true)
+                                      : await chatRuntime.deleteGroup(pending.group);
+                                if (refused === null) refreshAttention();
+                                return refused;
+                              }}
+                              onClose={() => setPendingGroupAction(null)}
+                            />
+                          </Loading>
                         )}
                       </Show>
                       <Show when={boardSettings()}>
@@ -2558,13 +2576,15 @@ export default function App() {
                       re-running its effects with a null Bot. */}
                       <Show keyed when={pendingDeleteBot()}>
                         {(bot) => (
-                          <DeleteBotDialog
-                            bot={bot}
-                            status={chatStates()[bot.chat] ?? "idle"}
-                            computerName={deleteComputerName(bot)}
-                            onConfirm={() => deleteBot(bot.id)}
-                            onClose={() => setPendingDeleteBot(null)}
-                          />
+                          <Loading fallback={null}>
+                            <DeleteBotDialog
+                              bot={bot}
+                              status={chatStates()[bot.chat] ?? "idle"}
+                              computerName={deleteComputerName(bot)}
+                              onConfirm={() => deleteBot(bot.id)}
+                              onClose={() => setPendingDeleteBot(null)}
+                            />
+                          </Loading>
                         )}
                       </Show>
                       <ReconnectNotice commands={commands} />

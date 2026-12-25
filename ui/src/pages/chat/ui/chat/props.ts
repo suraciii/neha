@@ -11,6 +11,7 @@ import type {
   ChatStatus,
   Commands,
   Computer,
+  ComputerCapability,
   FileSummary,
   Group,
   GroupApproval,
@@ -30,6 +31,7 @@ import type {
   RunProgress,
   RunWait,
   SendOutcome,
+  SpaceSettings,
   ThinkingLevel,
   User,
   VaultEntry,
@@ -171,6 +173,13 @@ export interface ChatViewProps {
   // shell learns it from a SpaceUpdated event; the view keeps its own policy
   // read as the fallback for that first answer.
   allowPersonalProviders?: boolean;
+  // Space settings already read during workspace boot; when provided, avoids a
+  // redundant initial `space_settings` command.
+  spaceSettings?: SpaceSettings | null;
+  // Hosted computer capabilities already read by the enclosing ChatPage; when
+  // provided, avoids duplicating `computer_capabilities` across ChatView and
+  // ComputerPanel.
+  computerCapability?: ComputerCapability | null;
   // Opens an action Card's target. Absent leaves the bar without a handler.
   onOpenAction?: (target: ActionTarget) => Promise<string | null> | string | null;
   // Opens a 1:1 `task_ref` Card's Thread or Board Task.

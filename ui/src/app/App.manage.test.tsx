@@ -186,7 +186,7 @@ describe("App management", () => {
     await openBotPanel(view);
     openBotMenu(view);
     flush(() => fireEvent.click(botMenuItem("Delete Bot")));
-    const dialog = element<HTMLElement>(view, ".delete-bot-dialog");
+    const dialog = await waitFor(() => element<HTMLElement>(view, ".delete-bot-dialog"));
     expect(dialog.textContent).toContain("Delete Scout?");
     expect(space.botDeletes).toEqual([]);
     flush(() => fireEvent.click(dialog.querySelector<HTMLButtonElement>(".btn--danger")!));

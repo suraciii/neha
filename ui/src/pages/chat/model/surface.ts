@@ -25,6 +25,7 @@ import type {
   ProviderTestResult,
   RunActivity,
   RunWait,
+  SpaceSettings,
   ThinkingLevel,
   User,
   VaultEntry,
@@ -100,6 +101,7 @@ export interface ChatShellPorts {
     recheck: () => Promise<void>;
     models: Accessor<Model[]>;
     providers: Accessor<Provider[]>;
+    spaceSettings?: Accessor<SpaceSettings | null>;
   };
 
   frame: {

@@ -1,3 +1,4 @@
+import "./account.css";
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import {
   type Account,

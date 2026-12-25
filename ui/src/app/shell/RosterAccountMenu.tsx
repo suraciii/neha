@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, onSettled, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, Loading, onSettled, Show } from "solid-js";
 import type { DeploymentConfig } from "@/shared/api";
 import {
   type AppGuide,
@@ -187,17 +187,19 @@ export default function RosterAccountMenu(props: {
       </MenuPanel>
       <Show when={appsOpen() ? props.deployment : null}>
         {(deployment) => (
-          <GetAppsDialog
-            deployment={deployment()}
-            downloads={appDownloads()}
-            location={pageLocation}
-            env={clientEnv}
-            macArchitecture={macArchitecture()}
-            onOpenNotifications={jump(props.onOpenNotifications)}
-            onOpenConnect={jump(props.onOpenConnect)}
-            onOpenRemoteAccess={jump(props.onOpenRemoteAccess)}
-            onClose={() => setAppsOpen(false)}
-          />
+          <Loading fallback={null}>
+            <GetAppsDialog
+              deployment={deployment()}
+              downloads={appDownloads()}
+              location={pageLocation}
+              env={clientEnv}
+              macArchitecture={macArchitecture()}
+              onOpenNotifications={jump(props.onOpenNotifications)}
+              onOpenConnect={jump(props.onOpenConnect)}
+              onOpenRemoteAccess={jump(props.onOpenRemoteAccess)}
+              onClose={() => setAppsOpen(false)}
+            />
+          </Loading>
         )}
       </Show>
     </div>

@@ -1,3 +1,4 @@
+import "./account.css";
 import { createSignal, Show } from "solid-js";
 import type { AuthenticatorSetup, User } from "@/shared/api";
 import { t } from "@/shared/i18n";

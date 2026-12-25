@@ -2,6 +2,7 @@
 import "@/shared/styles/base.css";
 import "./styles.css";
 import { render } from "@solidjs/web";
+import { prefetchSpaceBoot } from "@/shared/api";
 import { hydrateDesktopPreferences } from "@/shared/desktop";
 import { useCatalogs } from "@/shared/i18n";
 import {
@@ -12,6 +13,7 @@ import {
   reloadAfterBrowserHandoff,
   restoreShellRoute,
 } from "@/shared/lib/browser";
+import { isConsoleAddress } from "@/shared/lib/navigation";
 import App from "./App";
 
 installPreloadReload();
@@ -94,15 +96,32 @@ function start(): void {
   (window as Window & { __nehaBootDone?: () => void }).__nehaBootDone?.();
 }
 
-// The main client renders the Chat, Settings, and Host surfaces, so it reads
-// those catalogs in the reader's language before the first paint. The styles
-// activate either way: a language chunk that cannot load must not leave the
-// page unstyled or blank.
+// Start activating the deferred entry stylesheets right away so they load in
+// parallel with desktop preference hydration, i18n catalogs, and API boot
+// prefetching instead of waiting in sequence after catalogs settle.
+const stylesReady: Promise<void> = document.querySelector('link[data-neha-style][href^="/assets/"]')
+  ? activateStyles()
+  : Promise.resolve();
+
 function startWhenReady(): void {
-  const styles = document.querySelector('link[data-neha-style][href^="/assets/"]')
-    ? activateStyles()
-    : Promise.resolve();
-  void styles.then(start, start);
+  void stylesReady.then(start, start);
+}
+
+// Kick off the Space boot reads while catalogs and styles finish loading.
+// Special routes (`/connect`, `/device`, auth forms, `/console*`) keep their
+// own entry paths without speculating on `/api/me`.
+function startBootPrefetch(): void {
+  const path = location.pathname.replace(/\/+$/, "") || "/";
+  if (path === "/connect") return;
+  const skipMe =
+    path === "/device" ||
+    path === "/setup" ||
+    path === "/login" ||
+    path === "/reset" ||
+    path === "/register" ||
+    path === "/space-invite" ||
+    isConsoleAddress(path);
+  prefetchSpaceBoot(!skipMe);
 }
 
 // The desktop shell's saved language and time zone are read before the first
@@ -118,20 +137,13 @@ void hydrateDesktopPreferences()
     // The cookie cannot change the signed-out HTML this page already parsed;
     // reload so the Space renders its name into the Home Screen title.
     if (await reloadAfterBrowserHandoff(redeemed)) return false;
-    await useCatalogs(
-      "core",
-      "app",
-      "botGrants",
-      "chatActions",
-      "chatGrants",
-      "chatTarget",
-      "settingsGrants",
-    );
+    startBootPrefetch();
+    await Promise.all([useCatalogs("core", "app"), stylesReady]);
     return true;
   })
   .then(
-    (start) => {
-      if (start) startWhenReady();
+    (shouldStart) => {
+      if (shouldStart) start();
     },
     () => startWhenReady(),
   );
