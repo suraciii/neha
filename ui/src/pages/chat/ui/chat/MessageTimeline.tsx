@@ -11,7 +11,7 @@ import {
   Switch,
   untrack,
 } from "solid-js";
-import { BotAvatar, MemberPictures } from "@/entities/bot";
+import { BotAvatar, type BotAvatarChatCue, MemberPictures } from "@/entities/bot";
 import { canReadRun } from "@/pages/chat/model/runAccess";
 import type {
   Approval,
@@ -263,6 +263,8 @@ type MessageTimelineProps = Pick<
    * found readable work related to it (its origin, or its Group topic).
    */
   codingAction?: (message: Message) => { ariaLabel: string; onSelect: () => void } | null;
+  /** Optional one-shot vermilion cue for an eligible empty Primary Bot hero. */
+  emptyAvatarCue?: BotAvatarChatCue | null;
 };
 
 type GroupAvatar =
@@ -1584,6 +1586,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                           name={props.status.title()}
                           size="lg"
                           picture={props.bot?.picture ?? props.chat?.bot_picture}
+                          chatCue={props.emptyAvatarCue ?? null}
                         />
                       </div>
                     </Show>

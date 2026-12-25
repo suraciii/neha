@@ -9,7 +9,12 @@ import {
   onSettled,
   Show,
 } from "solid-js";
-import { BotAvatar, type BotState as BotAvatarState, MemberPictures } from "@/entities/bot";
+import {
+  BotAvatar,
+  type BotAvatarChatCue,
+  type BotState as BotAvatarState,
+  MemberPictures,
+} from "@/entities/bot";
 import type { ChatStatus, Commands, RunStatus } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { botStateOf } from "@/shared/lib/bots";
@@ -144,6 +149,8 @@ type ChatHeaderProps = Pick<
   /** Whether the scope has any readable coding conversation, running or ended. */
   codingAvailable?: boolean;
   onOpenCoding?: () => void;
+  /** Optional one-shot vermilion cue for an eligible active Primary Bot header. */
+  headerAvatarCue?: BotAvatarChatCue | null;
 };
 
 function subagentStatus(status: RunStatus): string {
@@ -945,6 +952,7 @@ export default function ChatHeader(props: ChatHeaderProps) {
                           size="sm"
                           state={avatarState()}
                           pose="front"
+                          chatCue={props.headerAvatarCue ?? null}
                           showDot={false}
                           picture={bot().picture}
                         />

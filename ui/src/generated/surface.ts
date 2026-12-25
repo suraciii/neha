@@ -124,7 +124,7 @@ description?: string | null, };
  * new built-in engine is a new variant here, which keeps server validation,
  * generated wire types, and the client engine registry exhaustively aligned.
  */
-export type BotPicture = { "engine": "gummy",
+export type BotPicture = { "engine": "vermilion" } | { "engine": "gummy",
 /**
  * Which gummy material.
  */

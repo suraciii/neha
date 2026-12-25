@@ -199,6 +199,48 @@
     pointer-events: none;
   }
 
+  /* The official vermilion brand die: optical 1.14x scale matches the gummy
+   * silhouette and aligns seamlessly with the 1.48 × 1.14 motion canvas. */
+
+  .bav__art--vermilion {
+    position: relative;
+    overflow: visible;
+  }
+
+  .bav__vermilion {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    display: block;
+    width: 114%;
+    height: 114%;
+    transform: translate(-50%, -50%);
+    object-fit: contain;
+    user-select: none;
+    pointer-events: none;
+  }
+
+  .bav__vermilion.is-hidden {
+    opacity: 0;
+  }
+
+  .bav__vermilion-canvas {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    pointer-events: none;
+    user-select: none;
+  }
+
+  .bpe__vermilion-note {
+    margin: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+    text-align: center;
+  }
+
   /* The dice engine. The SVG draws the rounded d20 inside its 256×256 viewBox;
    * the XL preview allows the subtle roll hop to breathe past the box edge. */
 

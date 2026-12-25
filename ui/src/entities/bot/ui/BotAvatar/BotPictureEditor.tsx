@@ -7,7 +7,15 @@ import { sameJson } from "@/shared/lib/primitives";
 import DialogShell from "@/shared/ui/DialogShell";
 import BotAvatar from "./BotAvatar";
 import type { AnyAvatarEngine, AvatarChangeMeta } from "./engine";
-import { AVATAR_ENGINES, describePicture, resolvePicture, savePreferredEngine } from "./engines";
+import {
+  ALL_AVATAR_ENGINES,
+  AVATAR_ENGINES,
+  describePicture,
+  resolvePicture,
+  savePreferredEngine,
+  type VermilionChatCue,
+  type VermilionCue,
+} from "./engines";
 import { pictureColour } from "./palette";
 import type { BotState } from "./types";
 
@@ -36,8 +44,22 @@ export interface BotPictureEditorProps {
  */
 export function BotPictureEditor(props: BotPictureEditorProps) {
   const engines = () => props.engines ?? AVATAR_ENGINES;
-  const resolved = createMemo(() => resolvePicture(props.picture, props.name, engines()));
+  // Resolve persisted legacy pictures (such as `dice`) through the complete
+  // registry when using default engines so opening the editor never rewrites
+  // an existing Bot's picture before the owner selects a replacement.
+  const lookupEngines = () => props.engines ?? ALL_AVATAR_ENGINES;
+  const resolved = createMemo(() => resolvePicture(props.picture, props.name, lookupEngines()));
   const [localPreviewState, setLocalPreviewState] = createSignal<BotState>("idle");
+  const [previewCue, setPreviewCue] = createSignal<VermilionChatCue | null>(null);
+  let previewCueSeq = 0;
+  const triggerPreviewCue = (cue: VermilionCue | null) => {
+    if (cue === null) {
+      setPreviewCue(null);
+      return;
+    }
+    previewCueSeq += 1;
+    setPreviewCue({ cue, seq: previewCueSeq });
+  };
   const previewState = () => props.previewState ?? localPreviewState();
   const updatePreviewState = (next: BotState) => {
     setLocalPreviewState(next);
@@ -80,6 +102,7 @@ export function BotPictureEditor(props: BotPictureEditorProps) {
     drafts.set(engine.id, next);
     setAnnouncement(null);
     updatePreviewState("idle");
+    setPreviewCue(null);
     props.onChange(next);
   }
 
@@ -103,7 +126,7 @@ export function BotPictureEditor(props: BotPictureEditorProps) {
     return sameJson(current.picture, resolved().picture) ? current : null;
   };
   const summary = () =>
-    activeAnnouncement()?.text ?? describePicture(resolved().picture, props.name, engines());
+    activeAnnouncement()?.text ?? describePicture(resolved().picture, props.name, lookupEngines());
   // Re-keying the live region child on every explicit announcement or summary
   // change forces a genuine DOM node replacement so consecutive identical rolls
   // re-announce reliably to assistive tech without visual flicker.
@@ -120,9 +143,10 @@ export function BotPictureEditor(props: BotPictureEditorProps) {
             name={props.name}
             picture={resolved().picture}
             state={previewState()}
+            chatCue={resolved().engine.id === "vermilion" ? previewCue() : null}
             size="xl"
             pose="front"
-            engines={engines()}
+            engines={lookupEngines()}
           />
           <p class="bpe__summary" aria-hidden="true">
             {summary()}
@@ -173,6 +197,8 @@ export function BotPictureEditor(props: BotPictureEditorProps) {
         disabled={props.disabled}
         previewState={props.showPreview || props.onPreviewState ? previewState() : undefined}
         onPreviewState={props.showPreview || props.onPreviewState ? updatePreviewState : undefined}
+        previewCue={props.showPreview ? previewCue() : undefined}
+        onPreviewCue={props.showPreview ? triggerPreviewCue : undefined}
         onChange={handleControlChange}
       />
     </div>
@@ -193,8 +219,10 @@ export interface BotPictureDialogProps {
  * Bot's picture. Writes a single update only when the owner confirms Save.
  */
 export function BotPictureDialog(props: BotPictureDialogProps) {
-  const engines = () => props.engines ?? AVATAR_ENGINES;
-  const baseline = untrack(() => resolvePicture(props.initial, props.name, engines()).picture);
+  const lookupEngines = () => props.engines ?? ALL_AVATAR_ENGINES;
+  const baseline = untrack(
+    () => resolvePicture(props.initial, props.name, lookupEngines()).picture,
+  );
   const [draft, setDraft] = createSignal<BotPicture>(baseline);
   const [saving, setSaving] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
@@ -254,7 +282,7 @@ export function BotPictureDialog(props: BotPictureDialogProps) {
         name={props.name}
         picture={draft()}
         disabled={busy()}
-        engines={engines()}
+        engines={props.engines}
         showPreview
         onChange={(next) => {
           setError(null);

@@ -724,23 +724,22 @@ describe("App bots", () => {
     });
   });
 
-  it("keeps an explicit colour and roll across name edits and a canceled picture change", async () => {
+  it("keeps an explicit colour and look across name edits and a canceled picture change", async () => {
     history.replaceState(null, "");
     mobile();
     space.chats = [];
     const view = await openBotsList();
     await openNewBot(view, "Kite");
     await openPicture(view);
-    pickPictureOption('[data-avatar-series="dice"]');
+    pickPictureOption('[data-avatar-series="cat_ears"]');
+    pickPictureOption('[data-cat-option="wink"]');
+    pickPictureOption('[data-trait="colour"]');
     pickPictureOption('[data-colour-swatch="green"]');
-    // The first roll is 1. A reroll replaces it with 20 with this seed.
-    vi.spyOn(Math, "random").mockReturnValue(0.999);
-    flush(() => fireEvent.click(pressed(view, "Roll again")));
     const preview = await acceptPicture(view);
-    expect(preview.querySelector("svg[data-die-value]")?.getAttribute("data-die-value")).toBe("20");
+    expect(preview.querySelector("svg")?.getAttribute("data-cat-id")).toBe("wink");
     type(view, "bot_name", "Nova");
     await openPicture(view);
-    pickPictureOption('[data-avatar-series="cat_ears"]');
+    pickPictureOption('[data-avatar-series="vermilion"]');
     fireEvent.keyDown(document, { key: "Escape" });
     await readyToCreate(view);
     expect(element(doc(), ".create-bot__preview .bav").classList.contains("bav-c--green")).toBe(
@@ -751,7 +750,28 @@ describe("App bots", () => {
     await waitFor(() => expect(frames("bot_create")).toHaveLength(1));
     expect(frames("bot_create")[0]?.args).toMatchObject({
       name: "Nova",
-      picture: { engine: "dice", colour: "green", value: 20 },
+      picture: { engine: "cat_ears", cat: "wink", colour: "green" },
+    });
+  });
+
+  it("can create a Bot with the Neha Die (vermilion) brand avatar series", async () => {
+    history.replaceState(null, "");
+    mobile();
+    space.chats = [];
+    const view = await openBotsList();
+    await openNewBot(view, "Brand");
+    await openPicture(view);
+    expect(document.querySelector('[data-avatar-series="dice"]')).toBeNull();
+    pickPictureOption('[data-avatar-series="vermilion"]');
+    expect(document.querySelectorAll("[data-vermilion-preview]")).toHaveLength(5);
+    const preview = await acceptPicture(view);
+    expect(preview.getAttribute("data-avatar-engine")).toBe("vermilion");
+
+    flush(() => fireEvent.click(pressed(view, "Create Bot")));
+    await waitFor(() => expect(frames("bot_create")).toHaveLength(1));
+    expect(frames("bot_create")[0]?.args).toMatchObject({
+      name: "Brand",
+      picture: { engine: "vermilion" },
     });
   });
 
@@ -832,30 +852,32 @@ describe("App bots", () => {
     });
   });
 
-  it("keeps the roll through name and colour edits in separate visits", async () => {
+  it("keeps the look through name and colour edits in separate visits", async () => {
     history.replaceState(null, "");
     mobile();
     space.chats = [];
     const view = await openBotsList();
     await openNewBot(view, "");
     await openPicture(view);
-    pickPictureOption('[data-avatar-series="dice"]');
+    pickPictureOption('[data-avatar-series="cat_ears"]');
+    pickPictureOption('[data-cat-option="hello"]');
+    pickPictureOption('[data-trait="colour"]');
     expect(document.querySelectorAll("[data-colour-swatch]")).toHaveLength(11);
     flush(() => fireEvent.click(pressed(view, "Done")));
-    const dice = () => element(doc(), ".create-bot__preview .bav");
-    expect(dice().classList.contains("bav-c--violet")).toBe(true);
-    expect(dice().querySelector("svg")?.getAttribute("data-die-value")).toBe("1");
+    const cat = () => element(doc(), ".create-bot__preview .bav");
+    expect(cat().querySelector("svg")?.getAttribute("data-cat-id")).toBe("hello");
     type(view, "bot_name", "Nova");
     await readyToCreate(view);
     await openPicture(view);
+    pickPictureOption('[data-trait="colour"]');
     pickPictureOption('[data-colour-swatch="green"]');
     await acceptPicture(view);
-    expect(dice().querySelector("svg")?.getAttribute("data-die-value")).toBe("1");
+    expect(cat().querySelector("svg")?.getAttribute("data-cat-id")).toBe("hello");
     flush(() => fireEvent.click(pressed(view, "Create Bot")));
     await waitFor(() => expect(frames("bot_create")).toHaveLength(1));
     expect(frames("bot_create")[0]?.args).toMatchObject({
       name: "Nova",
-      picture: { engine: "dice", colour: "green", value: 1 },
+      picture: { engine: "cat_ears", cat: "hello", colour: "green" },
     });
   });
 

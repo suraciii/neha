@@ -31,8 +31,14 @@ export type {
   PixelGuildArt,
   PixelGuildArtOptions,
   PixelGuildPicture,
+  VermilionChatCue,
+  VermilionClipSpec,
+  VermilionCue,
+  VermilionPicture,
+  VermilionPlaybackMode,
 } from "./engines";
 export {
+  ALL_AVATAR_ENGINES,
   AVATAR_ENGINES,
   botStateToCatMotion,
   botValue,
@@ -76,10 +82,23 @@ export {
   pixelGuildVariantForName,
   randomPicture,
   renderCatSvg,
+  resetVermilionAtlasCacheForTests,
   reshapeCatPath,
   resolvePicture,
   savePreferredEngine,
   staticCatPose,
+  VERMILION_ASSETS,
+  VERMILION_ATLAS_SCALE,
+  VERMILION_CLIPS,
+  VERMILION_CUE_LABEL_KEYS,
+  VERMILION_CUES,
+  VERMILION_FRAME_MS,
+  VERMILION_STATIC_SCALE,
+  VERMILION_STILL_SRC,
+  vermilionCellRect,
+  vermilionEngine,
+  vermilionFrameIndex,
+  vermilionPlaybackMode,
 } from "./engines";
 export type { NewBotPictureDialogProps, NewBotPictureDraft } from "./NewBotPictureDialog";
 export { NewBotPictureDialog } from "./NewBotPictureDialog";
@@ -92,4 +111,4 @@ export {
   isBotColour,
   pictureColour,
 } from "./palette";
-export type { BotAvatarProps, BotSize, BotState } from "./types";
+export type { BotAvatarChatCue, BotAvatarProps, BotSize, BotState } from "./types";

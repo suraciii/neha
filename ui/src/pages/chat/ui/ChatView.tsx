@@ -102,6 +102,7 @@ import {
   releasePendingAttachments,
 } from "./chat/useComposer";
 import { createMessageTimeline } from "./chat/useMessageTimeline";
+import { createVermilionChatMotion } from "./chat/vermilionChatMotion";
 import { exportConversation } from "./exportConversation";
 import type { GroupAction } from "./GroupActionDialog";
 import GroupCanvas from "./GroupCanvas";
@@ -1837,6 +1838,43 @@ export default function ChatView(props: ChatViewProps) {
     },
   );
 
+  const [composerComposing, setComposerComposing] = createSignal(false);
+  createEffect(
+    () => props.conversationId,
+    () => {
+      setComposerComposing(false);
+    },
+  );
+  const latestBotMessageId = (): string | null => {
+    for (let index = props.messages.length - 1; index >= 0; index -= 1) {
+      const message = props.messages[index];
+      if (message?.author.kind === "bot") return message.id;
+    }
+    return null;
+  };
+  const vermilionMotion = createVermilionChatMotion(() => ({
+    conversationId: props.conversationId,
+    conversationLoaded: props.conversationLoaded,
+    hasContent: timeline.hasContent(),
+    emptyOnboarding: emptyOnboarding() !== null,
+    isGroup: Boolean(props.group),
+    botPrimary: props.bot?.primary === true,
+    botPictureEngine: props.bot?.picture?.engine ?? null,
+    unavailable: unavailable(),
+    retiring: props.retiring === true,
+    draft: props.draft,
+    composing: composerComposing(),
+    submitting: props.submitting,
+    busy: props.busy,
+    stopping: props.stopping,
+    stoppedRunId: props.stopped?.run ?? null,
+    failed: status.failed(),
+    questionWaiting: status.questionWaiting(),
+    quietWait:
+      status.approvalWaiting() || status.credentialWaiting() || status.controlRequest() !== null,
+    latestBotMessageId: latestBotMessageId(),
+  }));
+
   const streamContent = () => (
     <>
       <Show when={!unavailable()}>
@@ -1848,6 +1886,7 @@ export default function ChatView(props: ChatViewProps) {
         status={status}
         timeline={timeline}
         emptyOnboarding={emptyOnboarding()}
+        emptyAvatarCue={vermilionMotion.emptyCue()}
         fold={foldController}
         playback={audioPlayback}
         billingSupportUrl={quotaStatus()?.deployment_credit?.billing_support_url ?? null}
@@ -2255,6 +2294,7 @@ export default function ChatView(props: ChatViewProps) {
         <ChatHeader
           {...props}
           status={status}
+          headerAvatarCue={vermilionMotion.headerCue()}
           processList={processList}
           codingAvailable={codingAvailable()}
           onOpenCoding={() => coding.openHostDirectory()}
@@ -2567,6 +2607,7 @@ export default function ChatView(props: ChatViewProps) {
                     onVoiceActiveChange={(active) => setVoiceActive(active)}
                     onComposerStopChange={(active) => setComposerStop(active)}
                     onVoiceWaitChange={(kind) => setVoiceWaitKind(kind)}
+                    onComposingChange={(active) => setComposerComposing(active)}
                   />
                 </div>
                 <Show when={threadId() !== null && props.group}>

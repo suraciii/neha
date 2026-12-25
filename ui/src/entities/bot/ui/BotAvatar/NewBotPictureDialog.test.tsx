@@ -81,7 +81,7 @@ const gummy: BotPicture = { engine: "gummy", material: "raspberry" };
 
 const STYLE_LABEL_KEYS = {
   gummy: "bot.picture.engine.gummy",
-  dice: "bot.picture.engine.dice",
+  vermilion: "bot.picture.engine.vermilion",
   grokbot: "bot.picture.engine.grokbot",
   cat_ears: "bot.picture.engine.catEars",
   cat_coats: "bot.picture.engine.catCoats",
@@ -96,7 +96,7 @@ describe("NewBotPictureDialog", () => {
     const styles = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-avatar-series]"));
     expect(styles.map((style) => style.getAttribute("data-avatar-series"))).toEqual([
       "gummy",
-      "dice",
+      "vermilion",
       "grokbot",
       "cat_ears",
       "cat_coats",
@@ -155,10 +155,10 @@ describe("NewBotPictureDialog", () => {
     expect(Object.keys(draft.pictures).sort()).toEqual([
       "cat_coats",
       "cat_ears",
-      "dice",
       "grokbot",
       "gummy",
       "pixel_guild",
+      "vermilion",
     ]);
     expect(draft.pictures.gummy).toEqual({ engine: "gummy", material: "sea_salt" });
     expect(draft.pickedColours).toEqual([]);
@@ -175,7 +175,8 @@ describe("NewBotPictureDialog", () => {
     press('[data-colour-swatch="blue"]');
     expect(pressed('[data-colour-swatch="blue"]')).toBe(true);
 
-    press('[data-avatar-series="dice"]');
+    press('[data-avatar-series="grokbot"]');
+    press('[data-trait="colour"]');
     press('[data-colour-swatch="green"]');
     expect(pressed('[data-colour-swatch="green"]')).toBe(true);
 
@@ -187,8 +188,8 @@ describe("NewBotPictureDialog", () => {
     press('[data-trait="looks"]');
     expect(pressed('[data-cat-option="wink"]')).toBe(true);
 
-    // The die kept its own colour too.
-    press('[data-avatar-series="dice"]');
+    // Grok Bot kept its own colour too.
+    press('[data-avatar-series="grokbot"]');
     expect(pressed('[data-colour-swatch="green"]')).toBe(true);
   });
 
@@ -238,8 +239,8 @@ describe("NewBotPictureDialog", () => {
     press('[data-avatar-series="cat_ears"]');
     press('[data-trait="colour"]');
     press('[data-colour-swatch="blue"]');
-    // Switch to the die without picking its colour, then finish on the die.
-    press('[data-avatar-series="dice"]');
+    // Switch to Grok Bot without picking its colour, then finish on Grok Bot.
+    press('[data-avatar-series="grokbot"]');
     click(buttonNamed(t("bot.picture.done")));
     expect(first.onDone).toHaveBeenCalledTimes(1);
     const [returned, draft, colourChanged] = first.onDone.mock.calls[0] as [
@@ -247,20 +248,20 @@ describe("NewBotPictureDialog", () => {
       NewBotPictureDraft,
       boolean,
     ];
-    if (returned.engine !== "dice") throw new Error("expected the die picture");
+    if (returned.engine !== "grokbot") throw new Error("expected the grokbot picture");
     expect(colourChanged).toBe(false);
     expect(draft.pickedColours).toEqual(["cat_ears"]);
     expect(pictureColour(draft.pictures.cat_ears ?? null)).toBe("blue");
 
     cleanup();
-    const staleDiceColour = pictureColour(returned);
-    if (staleDiceColour === null) throw new Error("the die picture carries no colour");
+    const staleGrokColour = pictureColour(returned);
+    if (staleGrokColour === null) throw new Error("the grokbot picture carries no colour");
     const renamed =
       ["Nova", "Kite", "Aura", "Milo", "Rune"].find(
-        (name) => botColour(name) !== "blue" && botColour(name) !== staleDiceColour,
+        (name) => botColour(name) !== "blue" && botColour(name) !== staleGrokColour,
       ) ?? "Nova";
     // The form re-derives the unpicked colour from the new name before it
-    // reopens the subpage; the die carries that colour in.
+    // reopens the subpage; Grok Bot carries that colour in.
     const reopened: BotPicture = { ...returned, colour: botColour(renamed) };
     const second = open(reopened, { name: renamed, draft });
     await waitFor(() => expect(document.querySelector(".new-bot-picture")).toBeTruthy());
@@ -271,10 +272,11 @@ describe("NewBotPictureDialog", () => {
     expect(pressed('[data-colour-swatch="blue"]')).toBe(true);
     expect(pressed(`[data-colour-swatch="${botColour(renamed)}"]`)).toBe(false);
 
-    // The die was never hand-picked, so it takes the new name's colour.
-    press('[data-avatar-series="dice"]');
+    // Grok Bot was never hand-picked, so it takes the new name's colour.
+    press('[data-avatar-series="grokbot"]');
+    press('[data-trait="colour"]');
     expect(pressed(`[data-colour-swatch="${botColour(renamed)}"]`)).toBe(true);
-    expect(pressed(`[data-colour-swatch="${staleDiceColour}"]`)).toBe(false);
+    expect(pressed(`[data-colour-swatch="${staleGrokColour}"]`)).toBe(false);
 
     // Finishing on the cat reports that its colour was hand-picked.
     press('[data-avatar-series="cat_ears"]');

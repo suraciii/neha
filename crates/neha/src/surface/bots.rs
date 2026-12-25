@@ -75,6 +75,8 @@ pub const DICE_MAX_VALUE: u8 = 20;
 #[ts(export_to = "surface.ts")]
 #[serde(tag = "engine", rename_all = "snake_case")]
 pub enum BotPicture {
+    /// Neha's official vermilion brand die: the default identity for a new Primary Bot.
+    Vermilion,
     /// Neha's gummy d20 engine: one of six translucent gummy materials.
     Gummy {
         /// Which gummy material.
@@ -129,7 +131,8 @@ impl BotPicture {
                     Err("a Bot picture's d20 result is 1 through 20")
                 }
             }
-            Self::Gummy { .. }
+            Self::Vermilion
+            | Self::Gummy { .. }
             | Self::Grokbot { .. }
             | Self::CatEars { .. }
             | Self::CatCoats { .. }

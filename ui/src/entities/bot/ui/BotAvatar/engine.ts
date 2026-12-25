@@ -2,6 +2,7 @@ import type { Component } from "solid-js";
 
 import type { BotPicture } from "@/shared/api";
 import type { MessageKey } from "@/shared/i18n";
+import type { VermilionChatCue, VermilionCue } from "./engines/vermilion/vermilionMotion";
 import type { BotColour } from "./palette";
 import type { BotSize, BotState } from "./types";
 
@@ -23,6 +24,8 @@ export interface AvatarRenderProps<P extends BotPicture = BotPicture> {
   size: BotSize;
   /** True only in interactive previews (create/edit); identity surfaces stay still. */
   live: boolean;
+  /** Optional one-shot chat motion cue for eligible vermilion Primary Bot surfaces. */
+  chatCue?: VermilionChatCue | null;
   /** Reactive reduced-motion preference owned by the BotAvatar shell. */
   reducedMotion: boolean;
 }
@@ -34,6 +37,9 @@ export interface AvatarControlsProps<P extends BotPicture = BotPicture> {
   /** Optional interactive motion state preview driven by the editor. */
   previewState?: BotState;
   onPreviewState?: (state: BotState) => void;
+  /** Optional interactive vermilion cue preview driven by the editor. */
+  previewCue?: VermilionChatCue | null;
+  onPreviewCue?: (cue: VermilionCue | null) => void;
   onChange: (next: P, meta?: AvatarChangeMeta) => void;
 }
 

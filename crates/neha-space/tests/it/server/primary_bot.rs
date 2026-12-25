@@ -66,8 +66,8 @@ async fn a_new_space_offers_the_owner_neha_as_primary_before_any_provider() {
     assert_eq!(known[0]["primary"], true);
     assert_eq!(
         known[0]["picture"],
-        json!({"engine": "gummy", "material": "raspberry"}),
-        "the current protocol reads Neha's gummy picture"
+        json!({"engine": "vermilion"}),
+        "the current protocol reads Neha's vermilion brand die picture"
     );
     assert!(known[0]["model"].is_null());
     let bot: Id = serde_json::from_value(known[0]["id"].clone()).unwrap();

@@ -32,8 +32,8 @@ async fn a_member_joining_a_space_with_a_model_receives_neha() {
     assert_eq!(bot["access"], json!({"kind": "owner_only"}));
     assert_eq!(
         bot["picture"],
-        json!({"engine": "gummy", "material": "raspberry"}),
-        "the welcome Bot carries its gummy picture"
+        json!({"engine": "vermilion"}),
+        "the welcome Bot carries its vermilion brand die picture"
     );
 
     // Its Chat belongs to the Member.

@@ -127,6 +127,8 @@ type ComposerProps = Pick<
   // that stops it; absent on a view that only mounts a send composer.
   stopping?: boolean;
   onStop?: () => void;
+  /** Reports IME composition state so empty-chat motion waits for committed text. */
+  onComposingChange?: (composing: boolean) => void;
 };
 
 interface DictationRestore {
@@ -229,6 +231,12 @@ export default function Composer(props: ComposerProps) {
   let inputTouched = false;
   let pendingSelection: { start: number; end: number } | undefined;
   let composing = false;
+  onCleanup(() => {
+    if (composing) {
+      composing = false;
+      queueMicrotask(() => props.onComposingChange?.(false));
+    }
+  });
   let pressed: { action: "send" | "stop" | "composing"; pointer: boolean } | null = null;
   const setInput = (element: HTMLTextAreaElement | undefined) => {
     inputEl = element;
@@ -1515,9 +1523,11 @@ export default function Composer(props: ComposerProps) {
                       }}
                       onCompositionStart={() => {
                         composing = true;
+                        props.onComposingChange?.(true);
                       }}
                       onCompositionEnd={() => {
                         composing = false;
+                        props.onComposingChange?.(false);
                       }}
                       onInput={(event) => {
                         inputTouched = true;
