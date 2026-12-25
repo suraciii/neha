@@ -674,7 +674,7 @@ Space container upgrades and contracts the database schema automatically on
 startup across multiple schema versions (waiting briefly for the previous
 container's heartbeat to expire if needed). If you leave
 `NEHA_PG_INIT_DATABASE_URL` empty to manage migrations out of band, stop the
-Space container and run `neha migrate-schema --offline` with the owner
+Space container and run `neha deployment migrate-schema --offline` with the owner
 connection and `NEHA_PG_RUNTIME_ROLE` before starting the new image.
 
 `docker compose pull` fetches the Space, Supervisor, and Caddy images but not

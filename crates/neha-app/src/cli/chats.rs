@@ -1918,7 +1918,7 @@ fn action_place(target: &ActionTarget, show: &dyn Fn(&str) -> String) -> (String
             ),
             SettingsSection::Approvals => (
                 "open Settings → Approvals in Neha".to_owned(),
-                "neha approval list / neha rule list".to_owned(),
+                "neha approval list / neha approval rule list".to_owned(),
             ),
             SettingsSection::Usage => (
                 "open Settings → Usage in Neha".to_owned(),

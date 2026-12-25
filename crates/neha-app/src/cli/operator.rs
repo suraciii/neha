@@ -84,6 +84,7 @@ pub(super) enum OperatorCommand {
         id: String,
     },
     /// Apply an invitation to the signed-in deployment Account.
+    #[command(hide = true)]
     Accept {
         /// The invitation link or its token.
         link_or_token: String,
@@ -1352,7 +1353,7 @@ async fn revoke(credential: HostCredential, id: &str) -> Result<()> {
     Ok(())
 }
 
-async fn accept(link_or_token: &str) -> Result<()> {
+pub(super) async fn accept(link_or_token: &str) -> Result<()> {
     let mut credential = HostCredential::load()?;
     let token = invitation_token(link_or_token, &credential.url)?;
     let (account, consumed) = host::accept(&credential, &token).await?;

@@ -19,8 +19,19 @@ pub(super) struct MigrateDb {
 }
 
 pub(super) async fn run(command: MigrateDb) -> Result<()> {
-    let report =
-        neha_deployment::migrate_database(&command.data, command.dry_run, command.resume).await?;
-    print!("{report}");
-    Ok(())
+    #[cfg(feature = "postgres")]
+    {
+        let report =
+            neha_deployment::migrate_database(&command.data, command.dry_run, command.resume)
+                .await?;
+        print!("{report}");
+        Ok(())
+    }
+    #[cfg(not(feature = "postgres"))]
+    {
+        let _ = (&command.data, command.dry_run, command.resume);
+        anyhow::bail!(
+            "this build does not support PostgreSQL; use a server build compiled with --features postgres"
+        )
+    }
 }

@@ -73,6 +73,7 @@ pub(super) enum SpaceCommand {
         json: bool,
     },
     /// Make an invitation link (or direct email invite) for the selected Space; a link appears once.
+    #[command(hide = true)]
     Invite {
         /// Land the new Member on this Board, which you manage;
         /// `neha board list` prints identifiers.
@@ -90,7 +91,7 @@ pub(super) enum SpaceCommand {
         to: Option<String>,
         /// Maximum Accounts this link may admit (`0` for unlimited, up to 10000).
         /// A direct invitation admits one Account, so it takes no `--max-uses`.
-        #[arg(long, default_value_t = 1)]
+        #[arg(long, default_value_t = 1, conflicts_with = "to")]
         max_uses: u32,
         /// Print the invitation metadata as JSON.
         #[arg(long)]

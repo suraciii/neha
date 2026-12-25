@@ -2,8 +2,8 @@
 //!
 //! `clap` 4 renders every subcommand into one flat list. This module owns the
 //! progressive-disclosure grouping for `neha`, `neha --help`, `neha computer --help`,
-//! and `neha library --help`, plus the entry-point allowlist when `NEHA_BOT_TOKEN`
-//! is active inside a Bot's Computer shell.
+//! `neha library --help`, and `neha task --help`, plus the entry-point allowlist
+//! when `NEHA_BOT_TOKEN` is active inside a Bot's Computer shell.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -33,9 +33,7 @@ pub(super) const TOP_COMMAND_GROUPS: &[(&str, &[&str])] = &[
             "attention",
             "digest",
             "approval",
-            "rule",
             "question",
-            "control",
             "file",
             "audio",
             "page",
@@ -68,10 +66,6 @@ pub(super) const TOP_COMMAND_GROUPS: &[(&str, &[&str])] = &[
             "device",
             "space",
             "account",
-            "password",
-            "email",
-            "authenticator",
-            "session",
             "user",
             "invitation",
             "provider",
@@ -96,19 +90,7 @@ pub(super) const TOP_COMMAND_GROUPS: &[(&str, &[&str])] = &[
             "guide",
         ],
     ),
-    (
-        "Deployment & Operations",
-        &[
-            "operator",
-            "deployment",
-            "downloads",
-            "db",
-            #[cfg(feature = "postgres")]
-            "migrate-db",
-            #[cfg(feature = "postgres")]
-            "migrate-schema",
-        ],
-    ),
+    ("Deployment & Operations", &["operator", "deployment"]),
 ];
 
 /// Subcommand groups shown by `neha computer --help`.
@@ -158,9 +140,9 @@ pub(super) enum PreParseAction {
 ///   for allowed families and subcommands, and early refusal of disallowed
 ///   commands, flags (`--target`), or help probes.
 /// - Human mode empty-argument quick start guide.
-/// - Human mode grouped `neha --help`, grouped `neha computer --help`, and
-///   User-scoped `neha library --help` (including leading `--target` forms and
-///   `<cmd> help` / bare `<cmd>` invocations).
+/// - Human mode grouped `neha --help`, grouped `neha computer --help`,
+///   User-scoped `neha library --help`, and User-scoped `neha task --help`
+///   (including leading `--target` forms and `<cmd> help` / bare `<cmd>` invocations).
 pub(super) fn evaluate_pre_parse(
     args: &[OsString],
     root: &Command,
@@ -207,6 +189,12 @@ fn evaluate_human_pre_parse(args: &[&str], built_root: &Command) -> PreParseActi
         }
         ["library", "--help" | "help"] | ["help", "library"] => {
             PreParseAction::PrintAndExit(render_user_library_help(built_root, true))
+        }
+        ["task"] | ["task", "-h"] => {
+            PreParseAction::PrintAndExit(render_user_task_help(built_root, false))
+        }
+        ["task", "--help" | "help"] | ["help", "task"] => {
+            PreParseAction::PrintAndExit(render_user_task_help(built_root, true))
         }
         _ => PreParseAction::Continue,
     }
@@ -503,6 +491,28 @@ pub(super) fn render_user_library_help(built_root: &Command, long_help: bool) ->
     out
 }
 
+/// Renders `neha task --help` for a human User, hiding the Bot-oriented `get`
+/// alias in favor of `show` while preserving propagated global options.
+pub(super) fn render_user_task_help(built_root: &Command, long_help: bool) -> String {
+    let Some(task) = built_root.find_subcommand("task") else {
+        return String::new();
+    };
+    let mut cmd = task
+        .clone()
+        .bin_name("neha task")
+        .mut_subcommand("get", |sub| sub.hide(true));
+    let rendered = if long_help {
+        cmd.render_long_help()
+    } else {
+        cmd.render_help()
+    };
+    let mut out = rendered.to_string();
+    if !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out
+}
+
 /// Renders Clap's own `Options:` block from `cmd` so custom grouped help pages
 /// never drift from the live `Cli` argument definitions.
 fn append_options_section(out: &mut String, cmd: &Command, long_help: bool) {
@@ -705,7 +715,7 @@ mod tests {
         COMPUTER_COMMAND_GROUPS, PreParseAction, TOP_COMMAND_GROUPS,
         assert_groups_cover_visible_subcommands, enforce_bot_shell_allowlist, evaluate_pre_parse,
         render_bot_top_help, render_grouped_computer_help, render_grouped_top_help,
-        render_quick_start, render_user_library_help,
+        render_quick_start, render_user_library_help, render_user_task_help,
     };
     use crate::cli::Cli;
 
@@ -855,6 +865,31 @@ mod tests {
             );
         }
         assert!(render_user_library_help(&built, true).contains("neha page list --bot"));
+
+        for args in [
+            &["neha", "task"][..],
+            &["neha", "task", "--help"][..],
+            &["neha", "task", "help"][..],
+            &["neha", "--target", "foo", "task", "--help"][..],
+        ] {
+            let PreParseAction::PrintAndExit(task_help) =
+                evaluate_pre_parse(&os_args(args), &root, false)
+            else {
+                panic!("expected user task help for {args:?}");
+            };
+            assert!(task_help.contains("show"), "{task_help}");
+            assert!(
+                task_help.contains("--target <TARGET>"),
+                "propagated global --target must remain in task help:\n{task_help}"
+            );
+            assert!(
+                !task_help
+                    .lines()
+                    .any(|line| line.trim_start().starts_with("get ")),
+                "Bot-oriented `task get` must be hidden from User help: {task_help}"
+            );
+        }
+        assert!(render_user_task_help(&built, true).contains("show"));
     }
 
     #[test]
@@ -1134,6 +1169,71 @@ mod tests {
             ],
             vec!["neha".into(), "whoami".into()],
             vec!["neha".into(), "vault".into(), "list".into()],
+            vec![
+                "neha".into(),
+                "deployment".into(),
+                "db".into(),
+                "verify".into(),
+            ],
+            vec![
+                "neha".into(),
+                "deployment".into(),
+                "downloads".into(),
+                "sync".into(),
+                "--dir".into(),
+                "installers".into(),
+            ],
+            vec![
+                "neha".into(),
+                "deployment".into(),
+                "migrate-db".into(),
+                "--data".into(),
+                "home".into(),
+            ],
+            vec![
+                "neha".into(),
+                "deployment".into(),
+                "migrate-schema".into(),
+                "--expand".into(),
+            ],
+            vec!["neha".into(), "account".into(), "password".into()],
+            vec![
+                "neha".into(),
+                "account".into(),
+                "email".into(),
+                "verify".into(),
+            ],
+            vec![
+                "neha".into(),
+                "account".into(),
+                "authenticator".into(),
+                "setup".into(),
+            ],
+            vec![
+                "neha".into(),
+                "account".into(),
+                "session".into(),
+                "list".into(),
+            ],
+            vec![
+                "neha".into(),
+                "account".into(),
+                "redeem".into(),
+                "https://example.com/invite/abc".into(),
+            ],
+            vec![
+                "neha".into(),
+                "approval".into(),
+                "rule".into(),
+                "list".into(),
+            ],
+            vec![
+                "neha".into(),
+                "computer".into(),
+                "control".into(),
+                "decline".into(),
+                sample_id.clone(),
+            ],
         ];
 
         for args in &refused_cases {

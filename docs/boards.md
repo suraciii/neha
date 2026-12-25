@@ -44,7 +44,7 @@ neha board update "$BOARD" --clear-description
 neha board grant set "$BOARD" --user Ada post
 neha board grant set "$BOARD" --everyone read
 neha board grant list "$BOARD"
-neha board revoke "$BOARD" --everyone
+neha board grant revoke "$BOARD" --everyone
 ```
 
 `read` lets someone read the Board. `post` adds Messages, Tasks, and Library Files, and edits the Canvas. `manage` also lets a person change Grants, remove Library Files, archive, or restore the Board. The Owner always has `manage`. A Bot can hold only `post`. Everyone can hold `read` or `post`.

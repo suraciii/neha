@@ -144,7 +144,7 @@ pub(super) enum ProviderCommand {
     ///
     /// Reads the new key from `--api-key-stdin`, `--api-key-file`,
     /// `NEHA_PROVIDER_KEY`, or a hidden terminal prompt.
-    #[command(visible_alias = "set-key")]
+    #[command(hide = true, alias = "set-key")]
     Update {
         /// The Provider identifier or exact name.
         provider: String,

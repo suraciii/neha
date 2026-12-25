@@ -680,16 +680,16 @@ Working directory archive under `workspaces/<computer-id>/`.
 
 ### Working directory archive upgrades and migration
 
-Run `neha migrate-schema --expand` before rolling out a new Cluster release so
-existing Pods continue serving, then run `neha migrate-schema --contract` after
+Run `neha deployment migrate-schema --expand` before rolling out a new Cluster release so
+existing Pods continue serving, then run `neha deployment migrate-schema --contract` after
 all previous-release Space and Host Pods have exited (see
 [Expand-and-contract schema rollouts](#expand-and-contract-schema-rollouts)).
 Active archive scheduling and in-flight transfer resume wakeups remain preserved
 across rolling upgrades.
 
-When migrating an offline SQLite deployment with `neha migrate-db`, stop the
+When migrating an offline SQLite deployment with `neha deployment migrate-db`, stop the
 source first and ensure it has been opened on the current release if it came
-from an older version. `neha migrate-db` copies workspace archive metadata
+from an older version. `neha deployment migrate-db` copies workspace archive metadata
 alongside Space records, verifies SHA-256 checksums, and rebuilds background
 wakeup schedules for Automations, pending expiries, and active or in-flight
 archives.
@@ -1214,7 +1214,7 @@ Cross-pool control keeps the client contract:
 | Creating a Space in a non-default pool answers `503` | Check that the release's schema contract has completed and that no older Cluster node without compute-pool support is still active. The caller gets a generic unavailable message; read the Host log for the detailed reason. |
 | A Space answers `421` to every caller | The Space Pod's `NEHA_COMPUTE_POOL` does not match the Space's assigned pool; only a Pod in the Space's pool may serve it. |
 | Pool Gateway answers `404` at the root domain | Expected when `NEHA_GATEWAY_POOL_ONLY=1`: Host and root-origin paths are unavailable there, while `/healthz`, `/readyz`, Space subdomains, and `/internal/*` remain. |
-| A new Pod refuses the schema | Run the release's expand Job (`neha migrate-schema --expand`) before starting new Gateways and Pods. |
+| A new Pod refuses the schema | Run the release's expand Job (`neha deployment migrate-schema --expand`) before starting new Gateways and Pods. |
 
 ## Expand-and-contract schema rollouts
 
@@ -1222,7 +1222,7 @@ Cluster deployments use a two-step expand-and-contract workflow so new Pods (N)
 and previous-release Pods (N-1) can run side by side during zero-downtime
 rolling upgrades without breaking active Spaces.
 
-1. **Expand (`neha migrate-schema --expand`)**: run the expand Job before
+1. **Expand (`neha deployment migrate-schema --expand`)**: run the expand Job before
    starting Pods on the new release. Expand installs additive tables, columns,
    PostgreSQL extensions (`btree_gin` and `pg_trgm` for full-text and CJK
    search), row-level security policies, runtime grants, and concurrent indexes
@@ -1231,7 +1231,7 @@ rolling upgrades without breaking active Spaces.
    `migrate-schema --expand` in its error.
 2. **Roll out Pods**: update Gateway, Host, Space, and Supervisor Deployments
    to the new image and wait until every previous-release Pod has exited.
-3. **Contract (`neha migrate-schema --contract`)**: run the contract Job only
+3. **Contract (`neha deployment migrate-schema --contract`)**: run the contract Job only
    after all previous-release Space and Host Pods have stopped. Contract
    finishes any deferred backfills, drops retired tables or compatibility
    triggers, tightens runtime privileges, and advances the minimum supported
@@ -1247,7 +1247,7 @@ Operational rules to keep in mind:
   When a Cluster has fallen further behind and you can take a brief maintenance
   window, scale all Gateway, Host, and Space Deployments to zero, wait up to 15
   seconds for active heartbeats in `cluster_nodes` to expire, and run
-  `neha migrate-schema --offline` once before starting the new release. Offline
+  `neha deployment migrate-schema --offline` once before starting the new release. Offline
   migration refuses to run while any Pod still heartbeats, applies every
   additive DDL change, builds concurrent indexes, runs deferred backfills, and
   contracts the schema in one command from the release's required upgrade stop.
@@ -1256,7 +1256,7 @@ Operational rules to keep in mind:
 - Certain features (such as enrolling a new Authenticator or assigning Spaces
   to a newly added non-default compute pool) remain gated until the contract
   Job completes so an N-1 Pod cannot misinterpret the new state.
-- Run `neha db verify` offline to verify database continuity and integrity
+- Run `neha deployment db verify` offline to verify database continuity and integrity
   without modifying any rows.
 
 ## Roll out a release
@@ -1352,7 +1352,7 @@ start the new image before the expand Job commits.
 
 Let N be the new Space schema version and H be the new Host schema version. See
 [Cluster](../specs/space/cluster.md) for expand-and-contract rollout principles
-and run `neha migrate-schema --help` for CLI options.
+and run `neha deployment migrate-schema --help` for CLI options.
 
 The expand phase adds only backward-compatible objects. It leaves each physical
 schema version unchanged. It also preserves every global and per-Space minimum
@@ -1683,7 +1683,7 @@ the Secret, restore PostgreSQL, restore S3 objects, run the expand Job, then
 start the Cluster. Verify a Space, a File, a Vault entry, and a Worker working directory
 before you route traffic.
 
-`neha migrate-db --data <path>` moves a stopped SQLite Home or deployment to
+`neha deployment migrate-db --data <path>` moves a stopped SQLite Home or deployment to
 PostgreSQL. It is an offline logical migration, not the Cluster rolling-upgrade
 command. Stop the source Space first, open it once on the current release if it
 came from an older version, and keep the source backup until the target passes
@@ -1692,7 +1692,7 @@ verification.
 The target PostgreSQL database must be freshly initialized (or expanded for the
 current release) and must not have served live traffic. If a source Host holds a
 confirmed Authenticator, migrate into a freshly initialized or contracted target
-database. `neha migrate-db` copies Space and Host records in bounded
+database. `neha deployment migrate-db` copies Space and Host records in bounded
 transactions, verifies sorted SHA-256 checksums across the copied tables,
 rebuilds background wakeup schedules (including active and in-flight working
 directory archive wakeups), and cleans up partial chunks automatically if

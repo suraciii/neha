@@ -217,7 +217,7 @@ the Run after it finishes. To require a card before every read, add an Ask
 rule for the skill and script (use `mail-read.ps1` on Windows):
 
 ```bash
-neha rule add --bot "$BOT_ID" --effect ask \
+neha approval rule add --bot "$BOT_ID" --effect ask \
   --tool run_skill_script --skill email --script mail-read.sh
 ```
 

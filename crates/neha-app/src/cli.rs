@@ -34,9 +34,7 @@ mod downloads;
 mod feature;
 mod guide;
 mod mcp;
-#[cfg(feature = "postgres")]
 mod migrate_db;
-#[cfg(feature = "postgres")]
 mod migrate_schema;
 mod notifications;
 mod operator;
@@ -181,39 +179,43 @@ enum Top {
         #[command(subcommand)]
         command: account::InvitationCommand,
     },
-    /// Manage deployment Accounts and Spaces, or Account invitations.
+    /// Administer Deployment Accounts, Spaces, credits, Models, and policies (Operator only).
     Operator {
         #[command(subcommand)]
         command: operator::OperatorCommand,
     },
-    /// Back up or restore an offline deployment on its data host.
+    /// Back up, verify, restore, migrate, or maintain a Deployment on its data host.
     Deployment {
         #[command(subcommand)]
         command: deployment::DeploymentCommand,
     },
     /// Download or refresh the client installers a Deployment serves.
+    #[command(hide = true)]
     Downloads {
         #[command(subcommand)]
         command: downloads::DownloadsCommand,
     },
     /// Inspect and verify Space database integrity offline.
+    #[command(hide = true)]
     Db {
         #[command(subcommand)]
         command: db::DbCommand,
     },
     /// Migrate a stopped SQLite Home or deployment to PostgreSQL.
-    #[cfg(feature = "postgres")]
+    #[command(hide = true)]
     MigrateDb(#[command(flatten)] migrate_db::MigrateDb),
     /// Expand or contract the PostgreSQL schema for a Cluster rollout.
-    #[cfg(feature = "postgres")]
+    #[command(hide = true)]
     MigrateSchema(#[command(flatten)] migrate_schema::MigrateSchema),
     /// Manage an Authenticator: the app that shows the code a sign-in asks
     /// for after the password.
+    #[command(hide = true)]
     Authenticator {
         #[command(subcommand)]
         command: account::AuthenticatorCommand,
     },
     /// List or end the clients signed in as you.
+    #[command(hide = true)]
     Session {
         #[command(subcommand)]
         command: account::SessionCommand,
@@ -225,16 +227,18 @@ enum Top {
         all: bool,
     },
     /// Change your password, or reset a forgotten deployment password.
+    #[command(hide = true)]
     Password {
         #[command(subcommand)]
         command: Option<account::PasswordSubcommand>,
     },
     /// Verify this deployment Account's email address.
+    #[command(hide = true)]
     Email {
         #[command(subcommand)]
         command: account::EmailCommand,
     },
-    /// Manage the external identities linked to this Account.
+    /// Manage your Account billing, security, sessions, linked identities, and Passkeys.
     Account {
         #[command(subcommand)]
         command: account::AccountCommand,
@@ -376,6 +380,7 @@ enum Top {
         command: Option<attention::DigestCommand>,
     },
     /// Decline a waiting screen control request.
+    #[command(hide = true)]
     Control {
         #[command(subcommand)]
         command: run::ControlCommand,
@@ -392,6 +397,7 @@ enum Top {
         command: automation::AutomationCommand,
     },
     /// Manage approval rules.
+    #[command(hide = true)]
     Rule {
         #[command(subcommand)]
         command: approvals::RuleCommand,
@@ -555,9 +561,7 @@ async fn run_command_inner(cli: Cli, bot_shell: bool) -> Result<()> {
         Top::Deployment { command } => deployment::run(command).await,
         Top::Downloads { command } => downloads::run(command).await,
         Top::Db { command } => db::run(command).await,
-        #[cfg(feature = "postgres")]
         Top::MigrateDb(command) => migrate_db::run(command).await,
-        #[cfg(feature = "postgres")]
         Top::MigrateSchema(command) => migrate_schema::run(command).await,
         Top::Authenticator { command } => account::authenticator(command).await,
         Top::Session { command } => account::session(command).await,

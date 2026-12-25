@@ -321,25 +321,35 @@ fn web_search_commands_parse_modes_providers_and_safe_key_sources() {
     }
 }
 
-#[cfg(feature = "postgres")]
 #[test]
 fn migrate_schema_requires_exactly_one_rollout_phase() {
-    assert!(matches!(
-        parse(&["migrate-schema", "--expand"]),
-        Top::MigrateSchema(_)
-    ));
-    assert!(matches!(
-        parse(&["migrate-schema", "--contract"]),
-        Top::MigrateSchema(_)
-    ));
-    assert!(matches!(
-        parse(&["migrate-schema", "--offline"]),
-        Top::MigrateSchema(_)
-    ));
-    assert!(Cli::try_parse_from(["neha", "migrate-schema"]).is_err());
-    assert!(Cli::try_parse_from(["neha", "migrate-schema", "--expand", "--contract"]).is_err());
-    assert!(Cli::try_parse_from(["neha", "migrate-schema", "--expand", "--offline"]).is_err());
-    assert!(Cli::try_parse_from(["neha", "migrate-schema", "--contract", "--offline"]).is_err());
+    for prefix in [vec!["migrate-schema"], vec!["deployment", "migrate-schema"]] {
+        let mut expand = prefix.clone();
+        expand.push("--expand");
+        let mut contract = prefix.clone();
+        contract.push("--contract");
+        let mut offline = prefix.clone();
+        offline.push("--offline");
+        assert!(Cli::try_parse_from(std::iter::once("neha").chain(expand)).is_ok());
+        assert!(Cli::try_parse_from(std::iter::once("neha").chain(contract)).is_ok());
+        assert!(Cli::try_parse_from(std::iter::once("neha").chain(offline)).is_ok());
+
+        assert!(Cli::try_parse_from(std::iter::once("neha").chain(prefix.clone())).is_err());
+        for pair in [
+            ["--expand", "--contract"],
+            ["--expand", "--offline"],
+            ["--contract", "--offline"],
+        ] {
+            assert!(
+                Cli::try_parse_from(
+                    std::iter::once("neha")
+                        .chain(prefix.iter().copied())
+                        .chain(pair)
+                )
+                .is_err()
+            );
+        }
+    }
 }
 
 #[test]
@@ -1674,7 +1684,7 @@ fn every_action_target_names_the_app_and_only_real_commands() {
         ),
         (
             settings(SettingsSection::Approvals, false),
-            "neha rule list".to_owned(),
+            "neha approval rule list".to_owned(),
         ),
         (
             settings(SettingsSection::Usage, false),
@@ -5579,6 +5589,46 @@ fn commands_parse_and_hide_retired() {
         vec![
             "space", "invite", "--group", &id_text, "--for", "Team", "--json",
         ],
+        // Converged canonical paths (PR 2) alongside retained hidden aliases.
+        vec!["deployment", "db", "verify"],
+        vec![
+            "deployment",
+            "downloads",
+            "sync",
+            "--dir",
+            "/tmp/installers",
+        ],
+        vec![
+            "deployment",
+            "migrate-db",
+            "--data",
+            "/tmp/home",
+            "--dry-run",
+        ],
+        vec!["deployment", "migrate-schema", "--expand"],
+        vec!["account", "password"],
+        vec!["account", "password", "reset", "--email", "ada@example.com"],
+        vec!["account", "email", "verify"],
+        vec!["account", "email", "change", "new@example.com"],
+        vec!["account", "authenticator", "setup"],
+        vec!["account", "session", "list", "--json"],
+        vec!["account", "session", "revoke-others"],
+        vec!["account", "redeem", "https://example.com/invite/abc"],
+        vec!["operator", "accept", "https://example.com/invite/abc"],
+        vec!["approval", "rule", "list"],
+        vec!["rule", "list"],
+        vec!["computer", "control", "decline", &id_text],
+        vec![
+            "computer",
+            "control",
+            "decline",
+            &id_text,
+            "--request",
+            &id_text,
+            "--json",
+        ],
+        vec!["board", "grant", "revoke", &id_text, "--everyone"],
+        vec!["board", "revoke", &id_text, "--everyone"],
     ] {
         let result = Cli::try_parse_from(std::iter::once("neha").chain(argv.iter().copied()));
         assert!(
@@ -5631,6 +5681,79 @@ fn commands_parse_and_hide_retired() {
     );
     assert!(
         cmd.find_subcommand("takeover").is_none(),
-        "`neha takeover` is removed in favor of `neha control`"
+        "`neha takeover` is removed in favor of `neha computer control`"
+    );
+
+    // Converged legacy top-level commands stay parseable as hidden aliases.
+    for hidden in [
+        "db",
+        "downloads",
+        "migrate-db",
+        "migrate-schema",
+        "password",
+        "email",
+        "authenticator",
+        "session",
+        "rule",
+        "control",
+    ] {
+        let sub = cmd
+            .find_subcommand(hidden)
+            .unwrap_or_else(|| panic!("hidden alias `neha {hidden}` must stay parseable"));
+        assert!(sub.is_hide_set(), "`neha {hidden}` must be hidden");
+    }
+
+    // Converged nested aliases stay hidden while canonical peers stay visible.
+    assert!(
+        cmd.find_subcommand("operator")
+            .unwrap()
+            .find_subcommand("accept")
+            .unwrap()
+            .is_hide_set(),
+        "`neha operator accept` must be hidden in favor of `neha account redeem`"
+    );
+    assert!(
+        cmd.find_subcommand("space")
+            .unwrap()
+            .find_subcommand("invite")
+            .unwrap()
+            .is_hide_set(),
+        "`neha space invite` must be hidden in favor of `neha invitation create`"
+    );
+    let provider_update = cmd
+        .find_subcommand("provider")
+        .unwrap()
+        .find_subcommand("update")
+        .unwrap();
+    assert!(
+        provider_update.is_hide_set(),
+        "`neha provider update` must be hidden in favor of `neha provider edit`"
+    );
+    assert!(
+        provider_update.get_visible_aliases().next().is_none(),
+        "`neha provider set-key` alias must stay hidden"
+    );
+    assert!(
+        cmd.find_subcommand("board")
+            .unwrap()
+            .find_subcommand("revoke")
+            .unwrap()
+            .is_hide_set(),
+        "`neha board revoke` must be hidden in favor of `neha board grant revoke`"
+    );
+
+    // `neha account email change` must never inherit the legacy raw `--password` flag.
+    assert!(
+        Cli::try_parse_from([
+            "neha",
+            "account",
+            "email",
+            "change",
+            "new@example.com",
+            "--password",
+            "secret",
+        ])
+        .is_err(),
+        "`neha account email change` must reject raw --password flags"
     );
 }

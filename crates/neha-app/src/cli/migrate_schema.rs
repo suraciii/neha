@@ -18,13 +18,23 @@ pub(super) struct MigrateSchema {
 }
 
 pub(super) async fn run(command: MigrateSchema) -> Result<()> {
-    let phase = match (command.expand, command.contract, command.offline) {
-        (true, false, false) => neha_deployment::SchemaMigration::Expand,
-        (false, true, false) => neha_deployment::SchemaMigration::Contract,
-        (false, false, true) => neha_deployment::SchemaMigration::Offline,
-        _ => anyhow::bail!("choose exactly one of --expand, --contract, or --offline"),
-    };
-    let report = neha_deployment::migrate_schema(phase).await?;
-    print!("{report}");
-    Ok(())
+    #[cfg(feature = "postgres")]
+    {
+        let phase = match (command.expand, command.contract, command.offline) {
+            (true, false, false) => neha_deployment::SchemaMigration::Expand,
+            (false, true, false) => neha_deployment::SchemaMigration::Contract,
+            (false, false, true) => neha_deployment::SchemaMigration::Offline,
+            _ => anyhow::bail!("choose exactly one of --expand, --contract, or --offline"),
+        };
+        let report = neha_deployment::migrate_schema(phase).await?;
+        print!("{report}");
+        Ok(())
+    }
+    #[cfg(not(feature = "postgres"))]
+    {
+        let _ = (command.expand, command.contract, command.offline);
+        anyhow::bail!(
+            "this build does not support PostgreSQL; use a server build compiled with --features postgres"
+        )
+    }
 }

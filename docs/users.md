@@ -63,7 +63,7 @@ neha invitation accept <invitation-id> --display-name "Another name"
 neha invitation decline <invitation-id>
 ```
 
-`received` lists the invitations addressed to the signed-in Account, and `--json` prints the same answer for scripts. `accept` joins the Space and selects it; `--display-name` supplies another name for that Space when its display name is already taken; `decline` removes the invitation. When the email is unverified, `received` asks for `neha email verify` and prints no invitation. `accept` prints the Space and its public address rather than the one-time handoff URL; its `--json` answer carries only that public address.
+`received` lists the invitations addressed to the signed-in Account, and `--json` prints the same answer for scripts. `accept` joins the Space and selects it; `--display-name` supplies another name for that Space when its display name is already taken; `decline` removes the invitation. When the email is unverified, `received` asks for `neha account email verify` and prints no invitation. `accept` prints the Space and its public address rather than the one-time handoff URL; its `--json` answer carries only that public address.
 
 The invited person opens the link in an app or a browser, chooses a username and password in a Local Deployment (or email, display name, and password in a Hosted Deployment), and joins as a Member. An existing Account signs in and accepts the invitation. On a multi-Space Hosted Deployment, a signed-in Account can also paste the link into the Console's **Invitations** page (`/console/invitations`); a single-Space Hosted Deployment has no link form there, and the link opens at the root origin. A used or revoked Space invitation admits no one.
 
@@ -198,7 +198,7 @@ On a personal Local Space in the desktop app, **Sign out this client** and **Sig
 
 To change your password, open the password section, enter the current password and type the new one twice. The Control Plane signs your other clients out and keeps this one signed in. A passwordless Local account skips the current-password field.
 
-From a terminal, `neha session list` shows the same list, `neha session revoke <session>` ends one, `neha logout` signs this client out, `neha logout --all` signs out everywhere, and `neha password` changes the password without echoing it.
+From a terminal, `neha account session list` shows the same list, `neha account session revoke <session>` ends one, `neha logout` signs this client out, `neha logout --all` signs out everywhere, and `neha account password` changes the password without echoing it.
 
 A terminal whose session ended says so and asks you to run `neha login`, instead of reporting the Space as unreachable. If a Local Account has no password, password sign-in is refused; run `neha login --device-code --url <origin>` and approve the code in a signed-in browser, or set a password in the desktop app under **Devices & security → Password & sign-in** first.
 
@@ -223,7 +223,7 @@ Each code works once. The code that turned the Authenticator on is spent, so whe
 
 To remove yours, choose Remove in **Account & security** and enter a code. If another User loses their app, only an Operator can reset it: on a Hosted Deployment, open the Console's **Administration** → Accounts (`/console/admin`) and choose Reset Authenticator, or run `neha operator account reset-authenticator <account>`. That User then signs in with the password alone and adds a new Authenticator. Changing your password also ends any sign-in that was waiting for a code.
 
-From a terminal, `neha authenticator setup` prints the key, `neha authenticator confirm <code>` turns it on, and `neha authenticator remove <code>` removes it. An Operator runs `neha operator account reset-authenticator <account>` for another User. `neha login --name` asks for the code when the Account has one.
+From a terminal, `neha account authenticator setup` prints the key, `neha account authenticator confirm <code>` turns it on, and `neha account authenticator remove <code>` removes it. An Operator runs `neha operator account reset-authenticator <account>` for another User. `neha login --name` asks for the code when the Account has one.
 
 ## Move or export a Space
 

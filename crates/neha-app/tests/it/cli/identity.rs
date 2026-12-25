@@ -1008,7 +1008,7 @@ fn unlinking_the_last_sign_in_method_is_refused_with_a_way_forward() {
         stderr.contains("is the only way this Account can sign in"),
         "{stderr}"
     );
-    assert!(stderr.contains("neha password"), "{stderr}");
+    assert!(stderr.contains("neha account password"), "{stderr}");
     assert!(stderr.contains("passkey"), "{stderr}");
     assert!(
         run(
@@ -1139,7 +1139,7 @@ fn a_passwordless_deployment_unlink_names_the_methods_it_can_offer() {
         "{stderr}"
     );
     assert!(
-        !stderr.contains("neha password"),
+        !stderr.contains("neha account password"),
         "the advice named a command the deployment refuses: {stderr}"
     );
     let listed = run(&home, &credential, &["account", "identities", "list"]);
