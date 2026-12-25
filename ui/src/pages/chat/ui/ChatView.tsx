@@ -1282,24 +1282,44 @@ export default function ChatView(props: ChatViewProps) {
   // Only the composer-owned error is kept out of the Banner. A failed workspace
   // read still shows its own retry Banner.
   const bannerError = () => (composerOwnsError() ? null : shownError());
+  const [exportBusy, setExportBusy] = createSignal(false);
+  const [exportStatus, setExportStatus] = createSignal<string | null>(null);
   const [exportError, setExportError] = createSignal<string | null>(null);
+  let exportGeneration = 0;
+  onCleanup(() => {
+    exportGeneration += 1;
+  });
   createEffect(
     () => props.conversationId,
     () => {
+      exportGeneration += 1;
+      setExportBusy(false);
+      setExportStatus(null);
       setExportError(null);
     },
   );
-  function exportActiveGroup() {
+  async function exportActiveGroup(): Promise<void> {
     const group = props.group;
-    if (!group) return;
+    if (!group || exportBusy()) return;
+    const current = ++exportGeneration;
+    setExportBusy(true);
+    setExportStatus(null);
     setExportError(null);
     const groupId = group.id;
     const exportFileName = `${group.name.trim() || "group"}.md`;
-    void exportConversation(groupId, exportFileName).then((result) => {
-      if (!result.ok && props.conversationId === groupId) {
+    try {
+      const result = await exportConversation(groupId, exportFileName);
+      if (current !== exportGeneration || props.conversationId !== groupId) return;
+      if (!result.ok) {
         setExportError(result.error ?? t("chat.export.failed"));
+      } else if (result.saved && !result.canceled) {
+        setExportStatus(
+          result.path ? t("chat.export.savedPath", { path: result.path }) : t("chat.export.saved"),
+        );
       }
-    });
+    } finally {
+      if (current === exportGeneration) setExportBusy(false);
+    }
   }
 
   // Brief non-persisted ready confirmation when a Bot transitions from needing
@@ -2005,7 +2025,8 @@ export default function ChatView(props: ChatViewProps) {
           narrowColumn={chatNarrow()}
           onOpenMembers={openMembers}
           onGroupAction={openGroupAction}
-          onExportGroup={props.group ? exportActiveGroup : undefined}
+          onExportGroup={props.group ? () => void exportActiveGroup() : undefined}
+          exportBusy={exportBusy()}
         />
         <Show when={coding.hostDirectory().active.length > 0}>
           <div class="chat__coding-bar">
@@ -2015,6 +2036,20 @@ export default function ChatView(props: ChatViewProps) {
               onOpenEntry={(entry) => coding.openHostEntry(entry)}
             />
           </div>
+        </Show>
+
+        <Show when={exportStatus()}>
+          {(said) => (
+            <Banner
+              tone="info"
+              role="status"
+              class="banner--inchat"
+              data-group-export-status
+              onDismiss={() => setExportStatus(null)}
+            >
+              {said()}
+            </Banner>
+          )}
         </Show>
 
         <Show

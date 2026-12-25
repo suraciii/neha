@@ -239,6 +239,13 @@ fn classify(method: &Method, path: &str) -> Result<Access, ()> {
                 Err(())
             }
         }
+        ["api", "bot", "export"] => {
+            if method == Method::GET {
+                Ok(Access::Http)
+            } else {
+                Err(())
+            }
+        }
         ["api", "bot", "board"] | ["api", "bot", "tasks"] => {
             if method == Method::GET {
                 Ok(Access::Http)
@@ -639,6 +646,7 @@ mod tests {
                 "/api/files/01a22339-d491-72c4-96c4-aa076e308e2e",
             ),
             (Method::GET, "/api/bot/library"),
+            (Method::GET, "/api/bot/export"),
             (Method::GET, "/api/bot/board"),
             (Method::GET, "/api/bot/tasks"),
             (

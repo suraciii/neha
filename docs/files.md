@@ -111,7 +111,9 @@ Dragging a regular file attaches it as a File by default (up to 32 MiB). In the 
 
 ## Export a conversation
 
-To export a full Chat or readable Group as Markdown without spending Model tokens, open the Bot's profile menu (or the Group's More menu) and choose **Export conversation**, or run `neha chat export --out chat.md`.
+To export a full Chat or readable Group as Markdown without spending Model tokens, open the Bot's overview panel (or the Group's More menu) and choose **Export conversation**, or run `neha chat export --out chat.md`.
+
+Inside its own shell, a Bot can also run `neha chat export --out chat.md` for its current Conversation. Ask the Bot directly when you want a custom bundle—such as a Word document, a filtered summary, or a `.zip` package that combines the transcript with Chat Files.
 
 ## Let the Bot take and deliver
 

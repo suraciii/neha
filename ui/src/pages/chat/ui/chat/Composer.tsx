@@ -1359,7 +1359,14 @@ export default function Composer(props: ComposerProps) {
           </p>
         )}
       </Show>
-      <Show when={composer.dropNotice()}>
+      <Show when={composer.dragging() && composer.desktopDragFileHint()}>
+        <p class="composer__pending" role="status" data-composer-drag-hint>
+          {t("chat.composer.dropLocalHint")}
+        </p>
+      </Show>
+      <Show
+        when={!(composer.dragging() && composer.desktopDragFileHint()) && composer.dropNotice()}
+      >
         {(text) => (
           <p class="composer__pending" role="status">
             {text()}

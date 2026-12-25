@@ -883,9 +883,15 @@
     font-size: var(--text-md);
     text-align: start;
     white-space: normal;
+    cursor: pointer;
   }
 
-  .computer__memory:hover {
+  .computer__memory:disabled {
+    opacity: 0.55;
+    cursor: default;
+  }
+
+  .computer__memory:hover:not(:disabled) {
     background: var(--ink-hover-soft);
     color: var(--ink);
   }

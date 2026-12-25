@@ -3043,4 +3043,49 @@ describe("ComputerPanel about", () => {
       RecordingResizeObserver.instances = [];
     }
   });
+
+  it("exports the conversation from the overview and reports desktop save or refusal", async () => {
+    const saveChatExportAs = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: true, path: "/Users/ada/Scout.md" })
+      .mockResolvedValueOnce({ ok: true, canceled: true })
+      .mockResolvedValueOnce({ ok: false, error: "Could not save file." });
+    Object.defineProperty(window, "nehaDesktop", {
+      configurable: true,
+      value: {
+        openSpaces: () => {},
+        saveChatExportAs,
+      },
+    });
+    try {
+      const rendered = view();
+      const button = element<HTMLButtonElement>(rendered.container, "[data-bot-export]");
+
+      fireEvent.click(button);
+      await waitFor(() =>
+        expect(rendered.container.querySelector("[data-bot-export-status]")?.textContent).toBe(
+          "Exported to /Users/ada/Scout.md",
+        ),
+      );
+      await waitFor(() => expect(button.disabled).toBe(false));
+      expect(saveChatExportAs).toHaveBeenCalledWith("h1", "Scout.md");
+      expect(rendered.container.querySelector("[data-bot-export-error]")).toBeNull();
+
+      fireEvent.click(button);
+      await waitFor(() => expect(saveChatExportAs).toHaveBeenCalledTimes(2));
+      await waitFor(() => expect(button.disabled).toBe(false));
+      expect(rendered.container.querySelector("[data-bot-export-status]")).toBeNull();
+      expect(rendered.container.querySelector("[data-bot-export-error]")).toBeNull();
+
+      fireEvent.click(button);
+      await waitFor(() =>
+        expect(rendered.container.querySelector("[data-bot-export-error]")?.textContent).toContain(
+          "Could not save file.",
+        ),
+      );
+      await waitFor(() => expect(button.disabled).toBe(false));
+    } finally {
+      Reflect.deleteProperty(window, "nehaDesktop");
+    }
+  });
 });

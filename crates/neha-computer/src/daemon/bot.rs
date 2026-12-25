@@ -166,6 +166,50 @@ impl BotSession {
         Ok(())
     }
 
+    /// Exports the Conversation bound to the token as Markdown, writing to
+    /// stdout when `out` is absent or `-`, or creating parent directories and
+    /// writing to `out`.
+    pub async fn chat_export(&self, out: Option<&Path>) -> Result<()> {
+        let response = accepted(
+            self.request(reqwest::Method::GET, format!("{}/api/bot/export", self.url))
+                .bearer_auth(&self.token)
+                .send()
+                .await
+                .context(SPACE_UNREACHABLE)?,
+        )
+        .await?;
+        let bytes = response
+            .bytes()
+            .await
+            .context("the exported conversation could not be read")?;
+        match out {
+            None => {
+                use std::io::Write as _;
+                let mut stdout = std::io::stdout();
+                stdout.write_all(&bytes)?;
+                stdout.flush()?;
+            }
+            Some(path) if path == Path::new("-") => {
+                use std::io::Write as _;
+                let mut stdout = std::io::stdout();
+                stdout.write_all(&bytes)?;
+                stdout.flush()?;
+            }
+            Some(path) => {
+                if let Some(parent) = path.parent()
+                    && !parent.as_os_str().is_empty()
+                {
+                    std::fs::create_dir_all(parent)
+                        .with_context(|| format!("cannot create directory {}", parent.display()))?;
+                }
+                std::fs::write(path, &bytes)
+                    .with_context(|| format!("cannot write {}", path.display()))?;
+                println!("{}", path.display());
+            }
+        }
+        Ok(())
+    }
+
     /// Reads the Board or Group this Bot's shell is bound to.
     pub async fn board_read(&self, include_canvas: bool, json_output: bool) -> Result<()> {
         let value = self

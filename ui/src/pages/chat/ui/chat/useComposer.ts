@@ -16,6 +16,7 @@ type ComposerProps = Pick<
   ChatViewProps,
   | "group"
   | "bot"
+  | "localComputerId"
   | "submitting"
   | "draft"
   | "edits"
@@ -694,6 +695,16 @@ export function createComposer(
     );
   }
 
+  // Synchronous drag-hover check: only show the Shift+Drop local-path hint in
+  // the desktop shell when an addressed Bot actually runs on this computer.
+  function desktopDragFileHint(): boolean {
+    const localId = props.localComputerId;
+    if (!localId || !desktopCanResolveDroppedFile()) return false;
+    return addressedBots().some(
+      (bot) => bot.computer === localId || (bot.granted_computers ?? []).includes(localId),
+    );
+  }
+
   // A folder lands as a path at the caret, or as one calm line: only the
   // shell can turn a dropped folder into a path, and only a Bot on this
   // machine can use one. Every other case says what works instead, and no
@@ -743,9 +754,13 @@ export function createComposer(
     }
     if (resolvedPaths.length > 0) {
       insertLocalPaths(resolvedPaths);
-      if (reason === "oversized") {
-        setDropNotice(t("chat.composer.dropFileOversizedReferenced"));
-      }
+      setDropNotice(
+        t(
+          reason === "oversized"
+            ? "chat.composer.dropFileOversizedReferenced"
+            : "chat.composer.dropFileReferenced",
+        ),
+      );
     }
     if (fallbackFiles.length > 0) {
       if (reason === "explicit") {
@@ -1061,6 +1076,7 @@ export function createComposer(
     setAttachments,
     removeAttachment,
     dragging,
+    desktopDragFileHint,
     dropNotice,
     mentionOpen,
     setMentionOpen,

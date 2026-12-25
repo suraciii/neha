@@ -2,6 +2,9 @@ import { saveChatExportAsInDesktop, spacePageBridge } from "@/shared/desktop";
 
 export interface ConversationExportResult {
   ok: boolean;
+  canceled?: boolean;
+  saved?: boolean;
+  path?: string;
   error?: string;
 }
 
@@ -15,11 +18,15 @@ export async function exportConversation(
 ): Promise<ConversationExportResult> {
   if (typeof spacePageBridge()?.saveChatExportAs === "function") {
     const answer = await saveChatExportAsInDesktop(chatId, fileName);
-    if (answer.canceled) return { ok: true };
+    if (answer.canceled) return { ok: true, canceled: true };
     if (!answer.ok) {
       return { ok: false, error: answer.error };
     }
-    return { ok: true };
+    return {
+      ok: true,
+      saved: true,
+      ...(answer.path ? { path: answer.path } : {}),
+    };
   }
   const link = document.createElement("a");
   link.href = `/api/chats/${encodeURIComponent(chatId)}/export`;

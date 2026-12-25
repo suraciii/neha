@@ -67,6 +67,7 @@ import {
 import { planProgress } from "../model/runs";
 import { listSubagents, type SubagentItem, type SubagentListItem } from "../model/runtime";
 import { SubagentList } from "./chat/ChatHeader";
+import { exportConversation } from "./exportConversation";
 import { preloadScreenPanel, screenAvailable } from "./preloadScreenPanel";
 import SidebarSchedule, { type SidebarScheduleProps } from "./SidebarSchedule";
 import "./ComputerPanel.css";
@@ -304,6 +305,44 @@ export default function ComputerPanel(props: ComputerPanelProps) {
   // answer names the next step for the reader.
   const [permissionBusy, setPermissionBusy] = createSignal<string | null>(null);
   const [permissionFeedback, setPermissionFeedback] = createSignal<string | null>(null);
+  const [exportBusy, setExportBusy] = createSignal(false);
+  const [exportStatus, setExportStatus] = createSignal<string | null>(null);
+  const [exportError, setExportError] = createSignal<string | null>(null);
+  let exportGeneration = 0;
+  onCleanup(() => {
+    exportGeneration += 1;
+  });
+  createEffect(
+    () => props.conversationId,
+    () => {
+      exportGeneration += 1;
+      setExportBusy(false);
+      setExportStatus(null);
+      setExportError(null);
+    },
+  );
+  async function exportCurrentChat(): Promise<void> {
+    const chatId = props.conversationId;
+    if (!chatId || exportBusy()) return;
+    const current = ++exportGeneration;
+    const exportFileName = `${props.bot?.name.trim() || "chat"}.md`;
+    setExportBusy(true);
+    setExportStatus(null);
+    setExportError(null);
+    try {
+      const result = await exportConversation(chatId, exportFileName);
+      if (current !== exportGeneration || props.conversationId !== chatId) return;
+      if (!result.ok) {
+        setExportError(result.error ?? t("chat.export.failed"));
+      } else if (result.saved && !result.canceled) {
+        setExportStatus(
+          result.path ? t("chat.export.savedPath", { path: result.path }) : t("chat.export.saved"),
+        );
+      }
+    } finally {
+      if (current === exportGeneration) setExportBusy(false);
+    }
+  }
   // Bumping this re-reads the browser's ignored-update preference after the
   // reader hides one available-update hint.
   const [ignoredUpdates, setIgnoredUpdates] = createSignal(0);
@@ -1318,6 +1357,19 @@ export default function ComputerPanel(props: ComputerPanelProps) {
           </button>
         </Show>
 
+        <Show when={props.conversationId}>
+          <button
+            type="button"
+            class="computer__memory"
+            data-bot-export
+            disabled={exportBusy()}
+            onClick={() => void exportCurrentChat()}
+          >
+            <Icon name="download" size="sm" />
+            <span class="computer__memory-label">{t("chat.export.action")}</span>
+          </button>
+        </Show>
+
         {/* The record's low-frequency facts, the platform permissions, and the
             steady-state screen explanation stay one native disclosure. It opens
             in place, so the Workspace can still be read and copied. */}
@@ -1517,6 +1569,22 @@ export default function ComputerPanel(props: ComputerPanelProps) {
           </div>
         </Disclosure>
       </div>
+
+      <Show when={exportStatus()}>
+        {(said) => (
+          <p class="computer__notice" role="status" data-bot-export-status>
+            {said()}
+          </p>
+        )}
+      </Show>
+
+      <Show when={exportError()}>
+        {(said) => (
+          <Banner tone="error" data-bot-export-error>
+            {said()}
+          </Banner>
+        )}
+      </Show>
     </>
   );
 }

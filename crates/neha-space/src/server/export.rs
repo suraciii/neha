@@ -13,7 +13,7 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::extract::{Path as PathParams, State};
 use axum::http::header::{CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_TYPE};
-use axum::http::{HeaderValue, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::Response;
 use bytes::Bytes;
 use neha::id::Id;
@@ -268,7 +268,7 @@ pub(super) async fn export_chat(
     let chat: Id = chat
         .parse()
         .map_err(|_| ApiError::not_found("no such Conversation"))?;
-    let (title, users, bots) = {
+    {
         let state = server
             .state
             .read()
@@ -276,6 +276,52 @@ pub(super) async fn export_chat(
         if !state.reads_container(chat, account.id) {
             return Err(ApiError::not_found("no such Conversation"));
         }
+    }
+    render_chat_export_response(&server, chat).await
+}
+
+/// Exports the Conversation bound to a Bot's live run token as Markdown so the
+/// Bot can archive, filter, summarize, or bundle the conversation without
+/// spending Model context tokens paginating history.
+pub(super) async fn bot_export_chat(
+    State(server): State<Arc<SpaceServer>>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let (token, _) = super::files::bot_bearer(&server, &headers).await?;
+    {
+        let state = server
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        if !super::files::bot_reads_conversation(&state, &token) {
+            return Err(ApiError::not_found("no such Conversation"));
+        }
+    }
+    let response = render_chat_export_response(&server, token.chat).await?;
+    // Re-check live token and Conversation access after async Store reads so
+    // a revocation or run cancellation during export cannot release bytes.
+    crate::commands::ensure_bot_token_live(&server.state, &server.bot_runtime, &token)?;
+    {
+        let state = server
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        if !super::files::bot_reads_conversation(&state, &token) {
+            return Err(ApiError::not_found("no such Conversation"));
+        }
+    }
+    Ok(response)
+}
+
+async fn render_chat_export_response(
+    server: &Arc<SpaceServer>,
+    chat: Id,
+) -> Result<Response, ApiError> {
+    let (title, users, bots) = {
+        let state = server
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
         let title = if let Some(chat_view) = state.chats.get(&chat) {
             state
                 .bots
