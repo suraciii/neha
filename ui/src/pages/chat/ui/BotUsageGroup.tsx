@@ -4,18 +4,35 @@ import type { Usage } from "@/shared/api";
 import type { MessageKey } from "@/shared/i18n";
 import { t } from "@/shared/i18n";
 import { tokenCount } from "@/shared/lib/format";
-import { formatMicroUsd, hasUsage } from "@/shared/lib/usage";
+import { formatCredits, formatMicroUsd, formatMixedCost, hasUsage } from "@/shared/lib/usage";
 
 interface BotUsageGroupProps {
   group: { key: "total" | "last_7_days" | "last_30_days"; label: MessageKey };
   usage: Usage;
   costMicroUsd?: number;
+  deploymentCostMicroUsd?: number;
 }
 
 export default function BotUsageGroup(props: BotUsageGroupProps) {
   const [expanded, setExpanded] = createSignal(false);
   const empty = () => !hasUsage(props.usage);
   const detailsId = `bot-usage-${props.group.key}-counts`;
+
+  const costText = () => {
+    const total = props.costMicroUsd ?? 0;
+    const deployment = props.deploymentCostMicroUsd ?? 0;
+    const byok = Math.max(0, total - deployment);
+    if (deployment > 0 && byok > 0) {
+      return formatMixedCost(deployment, byok, 0, 1, false);
+    }
+    if (deployment > 0) {
+      return formatCredits(deployment);
+    }
+    if (byok > 0) {
+      return t("bot.activity.usage.cost", { cost: formatMicroUsd(byok) });
+    }
+    return null;
+  };
 
   createEffect(
     () => empty(),
@@ -32,12 +49,8 @@ export default function BotUsageGroup(props: BotUsageGroupProps) {
           fallback={
             <span class="bot-usage__head">
               <span>{t(props.group.label)}</span>
-              <Show when={(props.costMicroUsd ?? 0) > 0}>
-                <span class="bot-usage__cost">
-                  {t("bot.activity.usage.cost", {
-                    cost: formatMicroUsd(props.costMicroUsd ?? 0),
-                  })}
-                </span>
+              <Show when={costText()}>
+                {(text) => <span class="bot-usage__cost">{text()}</span>}
               </Show>
             </span>
           }

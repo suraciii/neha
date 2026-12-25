@@ -3,7 +3,7 @@
 import { createSignal, For, Show } from "solid-js";
 import type { ProviderProtocol } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { formatModelRate } from "@/shared/lib/usage";
+import { formatDeploymentModelRate } from "@/shared/lib/usage";
 import Badge from "@/shared/ui/Badge";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
@@ -552,7 +552,7 @@ export default function AdminModelsTab(props: AdminModelsTabProps) {
               <tbody>
                 <For each={props.billing.adminModels()}>
                   {(model) => {
-                    const rate = () => formatModelRate(model.pricing);
+                    const rate = () => formatDeploymentModelRate(model.pricing);
                     return (
                       <tr>
                         <td data-label={t("console.admin.tabs.models")}>

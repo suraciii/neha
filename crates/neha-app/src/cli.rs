@@ -59,7 +59,8 @@ mod web_search;
 
 // Command modules keep using the CLI module's existing `super::` imports.
 pub(in crate::cli) use output::{
-    compute_usage_text, escape_text, format_compute_price, format_duration, visible_text,
+    compute_credits_usage_text, compute_usage_text, escape_text, format_compute_credits_price,
+    format_compute_price, format_duration, visible_text,
 };
 
 /// Run a Space and talk to its Bots.

@@ -406,6 +406,18 @@ last_7_days_cost_micro_usd: number,
  */
 last_30_days_cost_micro_usd: number,
 /**
+ * Total recorded Deployment hosted Model cost in milli-credits.
+ */
+total_deployment_cost_micro_usd?: number,
+/**
+ * Last-7-days recorded Deployment hosted Model cost in milli-credits.
+ */
+last_7_days_deployment_cost_micro_usd?: number,
+/**
+ * Last-30-days recorded Deployment hosted Model cost in milli-credits.
+ */
+last_30_days_deployment_cost_micro_usd?: number,
+/**
  * Total recorded cache savings in micro-USD.
  */
 cache_savings_micro_usd: number, };

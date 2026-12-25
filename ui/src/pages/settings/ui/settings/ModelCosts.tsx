@@ -2,7 +2,13 @@ import { createMemo, Show } from "solid-js";
 import type { UsagePeriod, UsageSummaryResult } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { dateTimeLabel } from "@/shared/lib/format";
-import { formatCostCoverage, formatMicroUsd } from "@/shared/lib/usage";
+import {
+  formatCostCoverage,
+  formatCredits,
+  formatMicroUsd,
+  formatMixedCost,
+  scopeCoverage,
+} from "@/shared/lib/usage";
 import Banner from "@/shared/ui/Banner";
 import EmptyState from "@/shared/ui/EmptyState";
 import Meter from "@/shared/ui/Meter";
@@ -56,11 +62,37 @@ export default function ModelCosts(props: {
                     ? t("settings.usage.models.mine")
                     : t("settings.usage.models.space")
                 }
-                amount={formatCostCoverage(
-                  bill().model_cost_micro_usd,
-                  bill().unpriced_calls,
-                  bill().call_count,
-                )}
+                amount={(() => {
+                  const summary = bill();
+                  const space = scopeCoverage(summary, "space");
+                  const personal = scopeCoverage(summary, "personal");
+                  const byokCalls = space.calls + personal.calls;
+                  const byokUnpriced = space.unpriced + personal.unpriced;
+                  const byokCost =
+                    summary.space_owned_cost_micro_usd + summary.personal_cost_micro_usd;
+                  const deploymentOnly =
+                    summary.by_model.length > 0 &&
+                    byokCost === 0 &&
+                    byokCalls === 0 &&
+                    summary.by_model.every((row) => row.provider_scope === "deployment");
+                  if (summary.deployment_cost_micro_usd > 0) {
+                    return formatMixedCost(
+                      summary.deployment_cost_micro_usd,
+                      byokCost,
+                      byokUnpriced,
+                      byokCalls,
+                      byokCost === 0 && byokCalls === 0,
+                    );
+                  }
+                  if (deploymentOnly && summary.model_cost_micro_usd === 0) {
+                    return formatCredits(0);
+                  }
+                  return formatCostCoverage(
+                    summary.model_cost_micro_usd,
+                    summary.unpriced_calls,
+                    summary.call_count,
+                  );
+                })()}
                 calls={bill().call_count}
                 usage={bill().usage}
                 facts={[]}

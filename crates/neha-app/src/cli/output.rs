@@ -58,6 +58,21 @@ pub(super) fn format_duration(seconds: u64) -> String {
     }
 }
 
+/// Formats a multi-Space Hosted Compute hourly rate in Credits per hour,
+/// naming the explicit Free rate instead of a bare zero.
+pub(super) fn format_compute_credits_price(rate_milli_credits_per_hour: u64) -> String {
+    if rate_milli_credits_per_hour == 0 {
+        "Free (0 credits/hr)".to_owned()
+    } else if rate_milli_credits_per_hour == neha::usage::MILLI_CREDITS_PER_CREDIT {
+        "1 credit/hr".to_owned()
+    } else {
+        format!(
+            "{} credits/hr",
+            neha::usage::format_credits_rate(rate_milli_credits_per_hour)
+        )
+    }
+}
+
 /// Formats a Hosted Compute hourly rate in micro-USD per hour, naming the
 /// explicit Free rate instead of a bare zero.
 pub(super) fn format_compute_price(rate_micro_usd_per_hour: u64) -> String {
@@ -90,6 +105,26 @@ fn format_hourly_rate(rate_micro_usd_per_hour: u64) -> String {
         fraction.pop();
     }
     format!("${whole}.{fraction}")
+}
+
+/// Formats the body of a Hosted Compute line in Credits for multi-Space Hosted
+/// reports.
+pub(super) fn compute_credits_usage_text(
+    seconds: u64,
+    sessions: u64,
+    cost_milli_credits: Option<u64>,
+) -> String {
+    let mut text = format_duration(seconds);
+    if sessions > 0 {
+        text.push_str(&format!(" · {sessions} sessions"));
+    }
+    if let Some(cost) = cost_milli_credits {
+        text.push_str(&format!(
+            " · {}",
+            neha::usage::format_credits_with_unit(cost)
+        ));
+    }
+    text
 }
 
 /// Formats the body of a Hosted Compute line: the runtime, the session count

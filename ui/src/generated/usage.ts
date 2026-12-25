@@ -77,9 +77,13 @@ calls: number,
  */
 usage: Usage,
 /**
- * Total cost in micro-USD.
+ * Total cost in micro-USD (Deployment + Space + Personal combined for legacy readers).
  */
 cost_micro_usd: number,
+/**
+ * Portion of cost attributable to Deployment hosted Models (in milli-credits).
+ */
+deployment_cost_micro_usd: number,
 /**
  * Calls that lacked pricing and contributed zero cost.
  */
@@ -398,9 +402,13 @@ calls: number,
  */
 usage: Usage,
 /**
- * Total cost in micro-USD.
+ * Total cost in micro-USD (Deployment + Space + Personal combined for legacy readers).
  */
 cost_micro_usd: number,
+/**
+ * Portion of cost attributable to Deployment hosted Models (in milli-credits).
+ */
+deployment_cost_micro_usd: number,
 /**
  * Calls that lacked pricing and contributed zero cost.
  */
@@ -646,9 +654,18 @@ compute_rate_micro_usd_per_hour: number,
  */
 hosted_compute_paused: boolean,
 /**
+ * Whether Hosted Compute on this Space bills in Account Credits (`Some(true)` on
+ * multi-Space Hosted Deployments, `Some(false)` on single-Space Hosted / Local).
+ */
+compute_billed_in_credits?: boolean,
+/**
  * Total prompt cache savings in micro-USD.
  */
 cache_savings_micro_usd: number,
+/**
+ * Prompt cache savings attributable to Deployment hosted Models (in milli-credits).
+ */
+deployment_cache_savings_micro_usd: number,
 /**
  * Normalized token totals.
  */

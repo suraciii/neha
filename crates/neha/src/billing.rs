@@ -349,18 +349,18 @@ impl QuotaRefusal {
                 spent_micro_usd,
                 for_owner: true,
             } => format!(
-                "your Account Deployment credit is exhausted ({} / {}); check Billing in Console or switch to a Space or Personal Model",
-                crate::usage::format_micro_usd(*spent_micro_usd),
-                crate::usage::format_micro_usd(*granted_micro_usd),
+                "your Account credits are exhausted ({} / {} credits); check Credits in Console or switch to a Space or Personal Model",
+                crate::usage::format_credits(*spent_micro_usd),
+                crate::usage::format_credits(*granted_micro_usd),
             ),
             Self::AccountCreditExhausted {
                 for_owner: false, ..
-            } => "Deployment hosted Model credit is exhausted; check Billing in Console or switch to a Space or Personal Model".to_owned(),
+            } => "Account credits for this request are exhausted; check Credits in Console or switch to a Space or Personal Model".to_owned(),
             Self::AccountCreditSuspended { for_owner: true } => {
-                "your Account's Deployment hosted access is suspended by the Operator; switch to a Space or Personal Model or contact your Operator".to_owned()
+                "your Account's hosted access is suspended by the Operator; switch to a Space or Personal Model or contact your Operator".to_owned()
             }
             Self::AccountCreditSuspended { for_owner: false } => {
-                "Deployment hosted access for this request is suspended by the Operator; switch to a Space or Personal Model".to_owned()
+                "hosted access for this request is suspended by the Operator; switch to a Space or Personal Model".to_owned()
             }
             Self::DeploymentPaused => {
                 "Deployment hosted Models are paused by the Operator; switch to a Space or Personal Model or try again later".to_owned()

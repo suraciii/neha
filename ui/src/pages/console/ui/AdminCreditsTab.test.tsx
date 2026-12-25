@@ -268,17 +268,17 @@ describe("AdminCreditsTab hosted pricing and Account adjustments", () => {
   it("rejects a malformed rate without saving, and saves a valid one", async () => {
     const { container, controller } = renderTab();
     const input = rateInput(container);
-    await waitFor(() => expect(input.value).toBe("0.06"));
+    await waitFor(() => expect(input.value).toBe("60"));
 
     fireEvent.input(input, { target: { value: "not-a-rate" } });
     flush();
     fireEvent.submit(input.closest("form") as HTMLFormElement);
     await waitFor(() =>
-      expect(container.textContent).toContain("Enter an hourly rate from 0 to 1000."),
+      expect(container.textContent).toContain("Enter an hourly rate from 0 to 1,000,000 credits."),
     );
     expect(controller.saveHostedComputeRate).not.toHaveBeenCalled();
 
-    fireEvent.input(input, { target: { value: "0.065" } });
+    fireEvent.input(input, { target: { value: "65" } });
     flush();
     fireEvent.submit(input.closest("form") as HTMLFormElement);
     await waitFor(() => expect(controller.saveHostedComputeRate).toHaveBeenCalledWith(65_000));
@@ -296,15 +296,15 @@ describe("AdminCreditsTab hosted pricing and Account adjustments", () => {
 
   it("opens an on-demand Adjust panel for one Account and submits grant or revoke", async () => {
     const { getByRole, getByPlaceholderText, queryByPlaceholderText, controller } = renderTab();
-    expect(queryByPlaceholderText("USD")).toBeNull();
+    expect(queryByPlaceholderText("Credits")).toBeNull();
 
     fireEvent.click(getByRole("button", { name: "Adjust" }));
     flush();
-    const amount = getByPlaceholderText("USD") as HTMLInputElement;
+    const amount = getByPlaceholderText("Credits") as HTMLInputElement;
     const note = getByPlaceholderText("Audit note") as HTMLInputElement;
     const panel = amount.closest("form") as HTMLFormElement;
 
-    fireEvent.input(amount, { target: { value: "12.50" } });
+    fireEvent.input(amount, { target: { value: "12500" } });
     fireEvent.input(note, { target: { value: "Starter top-up" } });
     flush();
     fireEvent.submit(panel);
@@ -378,7 +378,7 @@ describe("AdminCreditsTab Deployment usage", () => {
     await waitFor(() => expect(chip("Computers").getAttribute("aria-pressed")).toBe("true"));
     expect(chip("All").getAttribute("aria-pressed")).toBe("false");
 
-    expect(container.textContent).toContain("Hosted Computer cost");
+    expect(container.textContent).toContain("Hosted Computer credits");
     expect(queryAllByRole("columnheader", { name: "Models" })).toHaveLength(0);
     expect(queryAllByRole("columnheader", { name: "Calls" })).toHaveLength(0);
     expect(getAllByRole("columnheader", { name: "Computers" }).length).toBeGreaterThan(0);
@@ -387,40 +387,40 @@ describe("AdminCreditsTab Deployment usage", () => {
 
     const [acctRow] = usageRows(container, "Usage by Account");
     expect(acctRow?.[0]).toContain("Ada Lovelace");
-    expect(acctRow?.[1]).toBe("$0.50");
+    expect(acctRow?.[1]).toBe("500 credits");
     expect(acctRow?.[2]).toBe("2h 30m");
-    expect(acctRow?.[3]).toBe("$0.50");
-    expect(acctRow?.[4]).toBe("$8.50");
+    expect(acctRow?.[3]).toBe("500 credits");
+    expect(acctRow?.[4]).toBe("8,500 credits");
 
     // Space usage rows are a drill-down only and carry no Remaining column.
     const [spaceRow] = usageRows(container, "Usage by Space");
     expect(spaceRow).toHaveLength(4);
     expect(spaceRow?.[0]).toContain("Studio");
-    expect(spaceRow?.[1]).toBe("$0.50");
+    expect(spaceRow?.[1]).toBe("500 credits");
     expect(spaceRow?.[2]).toBe("2h 30m");
-    expect(spaceRow?.[3]).toBe("$0.50");
+    expect(spaceRow?.[3]).toBe("500 credits");
   });
 
-  it("splits Account and Space usage rows into Models and Computers under a cost total", () => {
+  it("splits Account and Space usage rows into Models and Computers under a credits total", () => {
     const { container, getByRole } = renderTab();
     fireEvent.click(getByRole("button", { name: "Usage" }));
     flush();
 
     const [acctRow] = usageRows(container, "Usage by Account");
     expect(acctRow?.[0]).toContain("Ada Lovelace");
-    expect(acctRow?.[1]).toBe("$1.00");
-    expect(acctRow?.[2]).toBe("$0.50");
+    expect(acctRow?.[1]).toBe("1,000 credits");
+    expect(acctRow?.[2]).toBe("500 credits");
     expect(acctRow?.[3]).toBe("2h 30m");
-    expect(acctRow?.[4]).toBe("$1.50");
-    expect(acctRow?.[5]).toBe("$8.50");
+    expect(acctRow?.[4]).toBe("1,500 credits");
+    expect(acctRow?.[5]).toBe("8,500 credits");
 
     const [spaceRow] = usageRows(container, "Usage by Space");
     expect(spaceRow).toHaveLength(5);
     expect(spaceRow?.[0]).toContain("Studio");
-    expect(spaceRow?.[1]).toBe("$1.00");
-    expect(spaceRow?.[2]).toBe("$0.50");
+    expect(spaceRow?.[1]).toBe("1,000 credits");
+    expect(spaceRow?.[2]).toBe("500 credits");
     expect(spaceRow?.[3]).toBe("2h 30m");
-    expect(spaceRow?.[4]).toBe("$1.50");
+    expect(spaceRow?.[4]).toBe("1,500 credits");
     expect(container.textContent).toContain("Usage by Computer");
   });
 });

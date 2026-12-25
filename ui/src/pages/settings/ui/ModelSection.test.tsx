@@ -456,16 +456,18 @@ describe("the default Model card", () => {
     if (!meter) throw new Error("no deployment credit meter");
     // The bar grows with spend: a quarter spent is a quarter filled.
     expect(meter.getAttribute("role")).toBe("progressbar");
-    expect(meter.getAttribute("aria-label")).toBe("Account Deployment credit");
+    expect(meter.getAttribute("aria-label")).toBe("Account Credits");
     expect(meter.getAttribute("aria-valuemin")).toBe("0");
     expect(meter.getAttribute("aria-valuemax")).toBe("100000000");
     expect(meter.getAttribute("aria-valuenow")).toBe("25000000");
-    expect(meter.getAttribute("aria-valuetext")).toBe("$25.00 spent of $100.00 granted");
+    expect(meter.getAttribute("aria-valuetext")).toBe(
+      "25,000 credits spent of 100,000 credits granted",
+    );
     expect(meter.className).not.toContain("meter--danger");
     expect(meter.querySelector<HTMLElement>(".meter__fill")?.style.width).toBe("25%");
     const line = view.container.querySelector(".model-credit__line");
-    expect(line?.textContent).toContain("$75.00 remaining");
-    expect(line?.textContent).toContain("$25.00 spent of $100.00 granted");
+    expect(line?.textContent).toContain("75,000 credits remaining");
+    expect(line?.textContent).toContain("25,000 credits spent of 100,000 credits granted");
 
     cleanup();
     const exhausted = renderSection({
@@ -531,7 +533,7 @@ describe("the default Model card", () => {
       },
     });
     const link = low.container.querySelector<HTMLAnchorElement>(".model-credit a");
-    expect(link?.textContent).toBe("Request more credit");
+    expect(link?.textContent).toBe("Request more credits");
     expect(link?.getAttribute("href")).toBe("https://example.com/credits");
     expect(link?.getAttribute("target")).toBe("_blank");
     expect(link?.getAttribute("rel")).toBe("noopener noreferrer");
@@ -550,7 +552,7 @@ describe("the default Model card", () => {
       },
     });
     expect(member.container.querySelector(".model-credit a")?.textContent).toBe(
-      "Request more credit",
+      "Request more credits",
     );
     cleanup();
 

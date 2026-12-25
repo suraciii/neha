@@ -11,7 +11,9 @@ use neha::surface::{
 };
 use neha::time::Timestamp;
 use neha::usage::{
-    ModelPricing, format_micro_usd, format_signed_micro_usd, parse_usd_to_micro_usd,
+    ModelPricing, format_credits, format_credits_rate, format_credits_remaining,
+    format_credits_remaining_with_unit, format_credits_with_unit, format_signed_credits,
+    parse_credits_to_milli, parse_usd_to_micro_usd,
 };
 use neha_host::{AdminCreditsOverview, AdminUsageSummary};
 use serde_json::{Value, json};
@@ -19,7 +21,10 @@ use serde_json::{Value, json};
 use crate::cli::providers::{parse_protocol, provider_key, read_provider_key};
 use crate::cli::resolve::{confirm_destructive, read_secret};
 use crate::cli::usage::UsageKind;
-use crate::cli::{compute_usage_text, escape_text, format_compute_price, format_duration};
+use crate::cli::{
+    compute_credits_usage_text, escape_text, format_compute_credits_price, format_compute_price,
+    format_duration,
+};
 use crate::host::{
     self, AdminMcpOAuthClientInput, AdminMcpOAuthClientView, AdminPluginIndex, AdminPluginSettings,
     AdminPluginSettingsView, HostCredential, HostInvitation,
@@ -349,8 +354,13 @@ pub(super) enum OperatorWebSearchCommand {
         /// SearXNG base URL (only valid with `--provider searxng`).
         #[arg(long)]
         base_url: Option<String>,
-        /// Price in USD per 1,000 successful searches (0 is Free).
-        #[arg(long, value_name = "USD", conflicts_with = "free")]
+        /// Price in Credits per 1,000 successful searches (0 is Free).
+        #[arg(
+            long = "price-per-1k",
+            alias = "price-per-1k-usd",
+            value_name = "CREDITS",
+            conflicts_with = "free"
+        )]
         price_per_1k_usd: Option<String>,
         /// Mark the selected dedicated backend explicitly Free.
         #[arg(long, conflicts_with = "price_per_1k_usd")]
@@ -403,23 +413,23 @@ pub(super) enum OperatorModelCommand {
         /// Deployment Model id or exact name.
         model: String,
     },
-    /// Set authoritative pricing on a Deployment Model.
+    /// Set authoritative Credit pricing on a Deployment Model.
     Price {
         /// Deployment Model id or exact name.
         model: String,
-        /// Input price in USD per 1M tokens.
-        #[arg(long, value_name = "USD", conflicts_with = "free")]
+        /// Input price in Credits per 1M tokens.
+        #[arg(long, value_name = "CREDITS", conflicts_with = "free")]
         input_price: Option<String>,
-        /// Output price in USD per 1M tokens.
-        #[arg(long, value_name = "USD", conflicts_with = "free")]
+        /// Output price in Credits per 1M tokens.
+        #[arg(long, value_name = "CREDITS", conflicts_with = "free")]
         output_price: Option<String>,
-        /// Optional prompt cache read price in USD per 1M tokens.
-        #[arg(long, value_name = "USD", conflicts_with = "free")]
+        /// Optional prompt cache read price in Credits per 1M tokens.
+        #[arg(long, value_name = "CREDITS", conflicts_with = "free")]
         cache_read_price: Option<String>,
-        /// Optional prompt cache write price in USD per 1M tokens.
-        #[arg(long, value_name = "USD", conflicts_with = "free")]
+        /// Optional prompt cache write price in Credits per 1M tokens.
+        #[arg(long, value_name = "CREDITS", conflicts_with = "free")]
         cache_write_price: Option<String>,
-        /// Mark this Deployment Model explicitly free ($0 / $0).
+        /// Mark this Deployment Model explicitly free (0 / 0 credits).
         #[arg(long)]
         free: bool,
     },
@@ -446,42 +456,42 @@ pub(super) enum OperatorCreditCommand {
         #[arg(long)]
         json: bool,
     },
-    /// Grant positive Deployment credit to an Account.
+    /// Grant positive Account Credits to an Account.
     Grant {
         /// Account id, email, or username.
         account: String,
-        /// Dollar amount to grant (e.g. 100 or 25.50).
-        #[arg(long, value_name = "USD")]
+        /// Credits amount to grant (e.g. 2000 or 500).
+        #[arg(long, value_name = "CREDITS")]
         amount: String,
         /// Audit note recorded in the credit ledger.
         #[arg(long)]
         note: Option<String>,
     },
-    /// Revoke remaining Deployment credit from an Account.
+    /// Revoke remaining Account Credits from an Account.
     Revoke {
         /// Account id, email, or username.
         account: String,
-        /// Dollar amount to revoke (cannot exceed remaining balance).
-        #[arg(long, value_name = "USD")]
+        /// Credits amount to revoke (cannot exceed remaining balance).
+        #[arg(long, value_name = "CREDITS")]
         amount: String,
         /// Audit note recorded in the credit ledger.
         #[arg(long)]
         note: Option<String>,
     },
-    /// Suspend an Account's access to Deployment hosted Models and Hosted Compute.
+    /// Suspend an Account's access to hosted Models and Hosted Compute.
     Suspend {
         /// Account id, email, or username.
         account: String,
     },
-    /// Resume a suspended Account's access to Deployment hosted Models and Hosted Compute.
+    /// Resume a suspended Account's access to hosted Models and Hosted Compute.
     Resume {
         /// Account id, email, or username.
         account: String,
     },
-    /// Set the one-time initial Deployment credit granted to each newly verified Account.
+    /// Set the one-time initial Credits granted to each newly eligible Account.
     DefaultInitial {
-        /// Dollar amount (e.g. 5 or 0 to disable).
-        #[arg(long, value_name = "USD")]
+        /// Credits amount (e.g. 2000, or 0 to disable).
+        #[arg(long, value_name = "CREDITS")]
         amount: String,
     },
     /// Pause Deployment hosted Models globally across every Account.
@@ -494,10 +504,10 @@ pub(super) enum OperatorCreditCommand {
 pub(super) enum OperatorComputeCommand {
     /// Show the Hosted Compute hourly rate, pause state, and billed totals.
     Show,
-    /// Set the Hosted Compute hourly rate in USD (0 = explicitly Free).
+    /// Set the Hosted Compute hourly rate (Credits/hr on multi-Space, USD/hr on single-Space; 0 = Free).
     Price {
-        /// Hourly rate in USD per Computer (e.g. 0.06; 0 is Free).
-        #[arg(long, value_name = "USD")]
+        /// Hourly rate per Computer (e.g. 120 credits/hr on multi-Space, or 0.06 USD/hr on single-Space; 0 is Free).
+        #[arg(long, value_name = "RATE")]
         per_hour: String,
     },
     /// Pause every Hosted Computer in the Deployment.
@@ -1679,10 +1689,10 @@ async fn resolve_operator_model(credential: &HostCredential, target: &str) -> Re
     }
 }
 
-/// The stored price is micro-USD per 1,000 successful searches, so the
-/// operator's USD-per-1,000 input converts directly to micro-USD.
+/// The stored price is milli-credits per 1,000 successful searches, so the
+/// operator's Credits-per-1,000 input converts directly to milli-credits.
 fn parse_web_search_price(raw: &str) -> Result<u64, String> {
-    parse_usd_to_micro_usd(raw)
+    parse_credits_to_milli(raw)
 }
 
 fn update_web_search_config(
@@ -1761,8 +1771,10 @@ fn print_web_search_view(view: &neha::surface::WebSearchConfigView, json_out: bo
             |price| {
                 if price == 0 {
                     "Free".to_owned()
+                } else if price == neha::usage::MILLI_CREDITS_PER_CREDIT {
+                    "1 credit".to_owned()
                 } else {
-                    format_micro_usd(price)
+                    format!("{} credits", format_credits_rate(price))
                 }
             },
         )
@@ -1793,7 +1805,7 @@ async fn operator_web_search(
                 && !free
             {
                 bail!(
-                    "specify at least one of --mode, --provider, --base-url, --price-per-1k-usd, or --free"
+                    "specify at least one of --mode, --provider, --base-url, --price-per-1k, or --free"
                 );
             }
             let price = if free {
@@ -1879,7 +1891,7 @@ async fn operator_model(credential: HostCredential, command: OperatorModelComman
             }
             println!(
                 "{:<38} {:<16} {:<26} {:<10} {:<18} DEFAULT",
-                "ID", "PROVIDER", "MODEL", "STATE", "PRICE (/1M)"
+                "ID", "PROVIDER", "MODEL", "STATE", "PRICE (CREDITS/1M)"
             );
             for m in models {
                 let price = m
@@ -1891,8 +1903,8 @@ async fn operator_model(credential: HostCredential, command: OperatorModelComman
                         } else {
                             format!(
                                 "{}/{}",
-                                format_micro_usd(p.input),
-                                format_micro_usd(p.output)
+                                format_credits_rate(p.input),
+                                format_credits_rate(p.output)
                             )
                         }
                     })
@@ -1940,13 +1952,13 @@ async fn operator_model(credential: HostCredential, command: OperatorModelComman
             let pricing = if free {
                 ModelPricing::free()
             } else {
-                let input = parse_usd_to_micro_usd(
+                let input = parse_credits_to_milli(
                     input_price
                         .as_deref()
                         .context("provide --input-price and --output-price, or --free")?,
                 )
                 .map_err(|e| anyhow::anyhow!("invalid --input-price: {e}"))?;
-                let output = parse_usd_to_micro_usd(
+                let output = parse_credits_to_milli(
                     output_price
                         .as_deref()
                         .context("provide --input-price and --output-price, or --free")?,
@@ -1955,14 +1967,14 @@ async fn operator_model(credential: HostCredential, command: OperatorModelComman
                 let cache_read = cache_read_price
                     .as_deref()
                     .map(|raw| {
-                        parse_usd_to_micro_usd(raw)
+                        parse_credits_to_milli(raw)
                             .map_err(|e| anyhow::anyhow!("invalid --cache-read-price: {e}"))
                     })
                     .transpose()?;
                 let cache_write = cache_write_price
                     .as_deref()
                     .map(|raw| {
-                        parse_usd_to_micro_usd(raw)
+                        parse_credits_to_milli(raw)
                             .map_err(|e| anyhow::anyhow!("invalid --cache-write-price: {e}"))
                     })
                     .transpose()?;
@@ -2021,18 +2033,18 @@ async fn operator_credit(credential: HostCredential, command: OperatorCreditComm
             }
             let cfg = &overview.config;
             println!(
-                "Deployment Credits  (hosted models: {}, default initial credit: {})",
+                "Account Credits  (hosted models: {}, default initial credits: {})",
                 if cfg.managed_models_paused {
                     "PAUSED"
                 } else {
                     "active"
                 },
-                format_micro_usd(cfg.default_initial_credit_micro_usd)
+                format_credits_with_unit(cfg.default_initial_credit_micro_usd)
             );
             println!(
                 "  Total spent: {}  |  Active remaining exposure: {}",
-                format_micro_usd(overview.total_spent_micro_usd),
-                format_micro_usd(overview.active_remaining_exposure_micro_usd),
+                format_credits_with_unit(overview.total_spent_micro_usd),
+                format_credits_remaining_with_unit(overview.active_remaining_exposure_micro_usd),
             );
             if !overview.accounts.is_empty() {
                 println!();
@@ -2056,9 +2068,9 @@ async fn operator_credit(credential: HostCredential, command: OperatorCreditComm
                         account.account_id,
                         escape_text(identifier),
                         status,
-                        format_micro_usd(account.granted_micro_usd),
-                        format_micro_usd(account.spent_micro_usd),
-                        format_micro_usd(account.remaining_micro_usd),
+                        format_credits(account.granted_micro_usd),
+                        format_credits(account.spent_micro_usd),
+                        format_credits_remaining(account.remaining_micro_usd),
                     );
                 }
             }
@@ -2082,13 +2094,13 @@ async fn operator_credit(credential: HostCredential, command: OperatorCreditComm
             println!("Account {} ({})", escape_text(identifier), row.account_id);
             println!(
                 "  Granted: {}  |  Spent: {}  |  Remaining: {}  |  Suspended: {}",
-                format_micro_usd(row.granted_micro_usd),
-                format_micro_usd(row.spent_micro_usd),
-                format_micro_usd(row.remaining_micro_usd),
+                format_credits_with_unit(row.granted_micro_usd),
+                format_credits_with_unit(row.spent_micro_usd),
+                format_credits_remaining_with_unit(row.remaining_micro_usd),
                 row.suspended,
             );
             if !detail.grants.is_empty() {
-                println!("\nLedger:");
+                println!("\nLedger (credits):");
                 for grant in &detail.grants {
                     println!("{}", credit_grant_row(grant));
                 }
@@ -2099,15 +2111,18 @@ async fn operator_credit(credential: HostCredential, command: OperatorCreditComm
             amount,
             note,
         } => {
+            let milli = parse_credits_to_milli(&amount)
+                .map_err(|e| anyhow::anyhow!("invalid amount: {e}"))?;
             let id = account_target(&credential, &account).await?;
-            let body = host::admin_grant_credit(&credential, &id, &amount, note.as_deref()).await?;
+            let body = host::admin_grant_credit(&credential, &id, milli, note.as_deref()).await?;
             let remaining = body
                 .credit
                 .granted_micro_usd
                 .saturating_sub(body.credit.spent_micro_usd);
             println!(
-                "Granted ${amount} to Account {id}. Remaining balance: {}.",
-                format_micro_usd(remaining)
+                "Granted {} to Account {id}. Remaining balance: {}.",
+                format_credits_with_unit(milli),
+                format_credits_remaining_with_unit(remaining)
             );
         }
         OperatorCreditCommand::Revoke {
@@ -2115,39 +2130,41 @@ async fn operator_credit(credential: HostCredential, command: OperatorCreditComm
             amount,
             note,
         } => {
+            let milli = parse_credits_to_milli(&amount)
+                .map_err(|e| anyhow::anyhow!("invalid amount: {e}"))?;
             let id = account_target(&credential, &account).await?;
-            let body =
-                host::admin_revoke_credit(&credential, &id, &amount, note.as_deref()).await?;
+            let body = host::admin_revoke_credit(&credential, &id, milli, note.as_deref()).await?;
             let remaining = body
                 .credit
                 .granted_micro_usd
                 .saturating_sub(body.credit.spent_micro_usd);
             println!(
-                "Revoked ${amount} from Account {id}. Remaining balance: {}.",
-                format_micro_usd(remaining)
+                "Revoked {} from Account {id}. Remaining balance: {}.",
+                format_credits_with_unit(milli),
+                format_credits_remaining_with_unit(remaining)
             );
         }
         OperatorCreditCommand::Suspend { account } => {
             let id = account_target(&credential, &account).await?;
             host::admin_set_credit_suspended(&credential, &id, true).await?;
-            println!("Suspended Deployment hosted access for Account {id}.");
+            println!("Suspended hosted access for Account {id}.");
         }
         OperatorCreditCommand::Resume { account } => {
             let id = account_target(&credential, &account).await?;
             host::admin_set_credit_suspended(&credential, &id, false).await?;
-            println!("Resumed Deployment hosted access for Account {id}.");
+            println!("Resumed hosted access for Account {id}.");
         }
         OperatorCreditCommand::DefaultInitial { amount } => {
-            let micro = parse_usd_to_micro_usd(&amount)
+            let milli = parse_credits_to_milli(&amount)
                 .map_err(|e| anyhow::anyhow!("invalid --amount: {e}"))?;
             host::admin_update_billing_config(
                 &credential,
-                &json!({"default_initial_credit_micro_usd": micro}),
+                &json!({"default_initial_credit_micro_usd": milli}),
             )
             .await?;
             println!(
-                "Default one-time Account initial credit set to {}.",
-                format_micro_usd(micro)
+                "Default one-time Account initial credits set to {}.",
+                format_credits_with_unit(milli)
             );
         }
         OperatorCreditCommand::Pause => {
@@ -2173,19 +2190,37 @@ async fn operator_compute(
 ) -> Result<()> {
     match command {
         OperatorComputeCommand::Show => {
+            let multi_space =
+                host::config(&credential.url).await?.ux_mode != neha::deployment::UxMode::Single;
             let overview = host::admin_credits(&credential).await?;
-            print!("{}", hosted_compute_text(&overview));
+            print!("{}", hosted_compute_text(&overview, multi_space));
         }
         OperatorComputeCommand::Price { per_hour } => {
-            let rate = parse_usd_to_micro_usd(&per_hour)
-                .map_err(|error| anyhow::anyhow!("invalid --per-hour: {error}"))?;
+            let multi_space =
+                host::config(&credential.url).await?.ux_mode != neha::deployment::UxMode::Single;
+            let rate = if multi_space {
+                parse_credits_to_milli(&per_hour)
+                    .map_err(|error| anyhow::anyhow!("invalid --per-hour: {error}"))?
+            } else {
+                parse_usd_to_micro_usd(&per_hour)
+                    .map_err(|error| anyhow::anyhow!("invalid --per-hour: {error}"))?
+            };
             host::admin_update_billing_config(
                 &credential,
                 &json!({"hosted_compute_rate_micro_usd_per_hour": rate}),
             )
             .await?;
             if rate == 0 {
-                println!("Hosted Compute is Free ($0/hr).");
+                if multi_space {
+                    println!("Hosted Compute is Free (0 credits/hr).");
+                } else {
+                    println!("Hosted Compute is Free ($0/hr).");
+                }
+            } else if multi_space {
+                println!(
+                    "Hosted Compute hourly rate set to {}.",
+                    format_compute_credits_price(rate)
+                );
             } else {
                 println!(
                     "Hosted Compute hourly rate set to {}.",
@@ -2220,25 +2255,38 @@ fn credit_grant_row(grant: &neha_host::HostAccountCreditGrant) -> String {
     format!(
         "  {}  {:<12}  {}",
         instant(grant.created_at),
-        format_signed_micro_usd(grant.amount_micro_usd),
+        format_signed_credits(grant.amount_micro_usd),
         escape_text(grant.note.as_deref().unwrap_or("-"))
     )
 }
 
 /// Renders the Operator's Hosted Compute overview.
-fn hosted_compute_text(overview: &AdminCreditsOverview) -> String {
+fn hosted_compute_text(overview: &AdminCreditsOverview, multi_space: bool) -> String {
     let config = &overview.config;
     let rate = config.hosted_compute_rate_micro_usd_per_hour;
     let paused = config.hosted_compute_paused;
+    let (rate_text, spent_text) = if multi_space {
+        (
+            format_compute_credits_price(rate),
+            format_credits_with_unit(overview.total_compute_spent_micro_usd),
+        )
+    } else {
+        (
+            format_compute_price(rate),
+            neha::usage::format_micro_usd(overview.total_compute_spent_micro_usd),
+        )
+    };
     let mut out = format!(
-        "Hosted Compute: {}\n  Paused:        {}\n  Total spent:   {}\n  Total runtime: {}\n",
-        format_compute_price(rate),
+        "Hosted Compute: {rate_text}\n  Paused:        {}\n  Total spent:   {spent_text}\n  Total runtime: {}\n",
         if paused { "yes" } else { "no" },
-        format_micro_usd(overview.total_compute_spent_micro_usd),
         format_duration(overview.total_compute_seconds),
     );
     if !overview.accounts.is_empty() {
-        out.push_str("\nBy Account:\n");
+        out.push_str(if multi_space {
+            "\nBy Account (credits):\n"
+        } else {
+            "\nBy Account (USD):\n"
+        });
         out.push_str(&format!(
             "  {:<38} {:<26} {:<10} {:<12}\n",
             "ACCOUNT ID", "IDENTIFIER", "RUNTIME", "COMPUTE"
@@ -2249,12 +2297,17 @@ fn hosted_compute_text(overview: &AdminCreditsOverview) -> String {
                 .as_deref()
                 .or(account.username.as_deref())
                 .unwrap_or(&account.display_name);
+            let amount = if multi_space {
+                format_credits(account.compute_spent_micro_usd)
+            } else {
+                neha::usage::format_micro_usd(account.compute_spent_micro_usd)
+            };
             out.push_str(&format!(
                 "  {:<38} {:<26} {:<10} {:<12}\n",
                 account.account_id,
                 escape_text(identifier),
                 format_duration(account.compute_seconds),
-                format_micro_usd(account.compute_spent_micro_usd),
+                amount,
             ));
         }
     }
@@ -2311,8 +2364,8 @@ fn operator_usage_text(summary: &AdminUsageSummary, period: &str, kind: UsageKin
         UsageKind::Compute => compute_cost,
     };
     let mut out = format!(
-        "Deployment Hosted Usage ({period})\n  Total cost:                {}\n",
-        format_micro_usd(total_cost)
+        "Deployment Hosted Usage ({period})\n  Total spent:               {}\n",
+        format_credits_with_unit(total_cost)
     );
     // The split only earns its line once Hosted Compute contributes, matching
     // the Space and User reports.
@@ -2320,20 +2373,20 @@ fn operator_usage_text(summary: &AdminUsageSummary, period: &str, kind: UsageKin
         if show_models {
             out.push_str(&format!(
                 "    Models {} · Computers {}\n",
-                format_micro_usd(model_cost),
-                format_micro_usd(compute_cost)
+                format_credits_with_unit(model_cost),
+                format_credits_with_unit(compute_cost)
             ));
         } else {
             out.push_str(&format!(
                 "    Computers {}\n",
-                format_micro_usd(compute_cost)
+                format_credits_with_unit(compute_cost)
             ));
         }
     }
     if show_compute && (compute_seconds > 0 || compute_sessions > 0) {
         out.push_str(&format!(
             "  Hosted Compute:            {}\n",
-            compute_usage_text(
+            compute_credits_usage_text(
                 compute_seconds,
                 compute_sessions,
                 (compute_cost > 0).then_some(compute_cost),
@@ -2343,16 +2396,16 @@ fn operator_usage_text(summary: &AdminUsageSummary, period: &str, kind: UsageKin
     if show_models {
         out.push_str(&format!(
             "  Cache savings:             {}\n",
-            format_micro_usd(summary.cache_savings_micro_usd)
+            format_credits_with_unit(summary.cache_savings_micro_usd)
         ));
         out.push_str(&format!("  Calls:                     {}\n", summary.calls));
     }
     out.push_str(&format!(
         "  Active remaining exposure: {}\n",
-        format_micro_usd(summary.active_remaining_exposure_micro_usd)
+        format_credits_remaining_with_unit(summary.active_remaining_exposure_micro_usd)
     ));
     if !summary.by_account.is_empty() {
-        out.push_str("\nBy Account:\n");
+        out.push_str("\nBy Account (credits):\n");
         match kind {
             UsageKind::All => {
                 out.push_str(&format!(
@@ -2371,10 +2424,10 @@ fn operator_usage_text(summary: &AdminUsageSummary, period: &str, kind: UsageKin
                     out.push_str(&format!(
                         "  {:<24} {:<12} {:<12} {:<12} {:<12}\n",
                         escape_text(identifier),
-                        format_micro_usd(models),
-                        format_micro_usd(computers),
-                        format_micro_usd(total),
-                        format_micro_usd(row.remaining_micro_usd),
+                        format_credits(models),
+                        format_credits(computers),
+                        format_credits(total),
+                        format_credits_remaining(row.remaining_micro_usd),
                     ));
                 }
             }
@@ -2393,8 +2446,8 @@ fn operator_usage_text(summary: &AdminUsageSummary, period: &str, kind: UsageKin
                         "  {:<24} {:<8} {:<12} {:<12}\n",
                         escape_text(identifier),
                         row.calls,
-                        format_micro_usd(row.cost_micro_usd),
-                        format_micro_usd(row.remaining_micro_usd),
+                        format_credits(row.cost_micro_usd),
+                        format_credits_remaining(row.remaining_micro_usd),
                     ));
                 }
             }
@@ -2413,15 +2466,15 @@ fn operator_usage_text(summary: &AdminUsageSummary, period: &str, kind: UsageKin
                         "  {:<24} {:<10} {:<12} {:<12}\n",
                         escape_text(identifier),
                         format_duration(row.compute_seconds),
-                        format_micro_usd(row.compute_cost_micro_usd),
-                        format_micro_usd(row.remaining_micro_usd),
+                        format_credits(row.compute_cost_micro_usd),
+                        format_credits_remaining(row.remaining_micro_usd),
                     ));
                 }
             }
         }
     }
     if !summary.by_space.is_empty() {
-        out.push_str("\nBy Space:\n");
+        out.push_str("\nBy Space (credits):\n");
         match kind {
             UsageKind::All => {
                 out.push_str(&format!(
@@ -2438,9 +2491,9 @@ fn operator_usage_text(summary: &AdminUsageSummary, period: &str, kind: UsageKin
                         "  {:<22} {:<16} {:<12} {:<12} {:<12}\n",
                         escape_text(&row.space_name),
                         escape_text(&row.space_address),
-                        format_micro_usd(models),
-                        format_micro_usd(computers),
-                        format_micro_usd(total),
+                        format_credits(models),
+                        format_credits(computers),
+                        format_credits(total),
                     ));
                 }
             }
@@ -2455,7 +2508,7 @@ fn operator_usage_text(summary: &AdminUsageSummary, period: &str, kind: UsageKin
                         escape_text(&row.space_name),
                         escape_text(&row.space_address),
                         row.calls,
-                        format_micro_usd(row.cost_micro_usd),
+                        format_credits(row.cost_micro_usd),
                     ));
                 }
             }
@@ -2470,17 +2523,17 @@ fn operator_usage_text(summary: &AdminUsageSummary, period: &str, kind: UsageKin
                         escape_text(&row.space_name),
                         escape_text(&row.space_address),
                         format_duration(row.compute_seconds),
-                        format_micro_usd(row.compute_cost_micro_usd),
+                        format_credits(row.compute_cost_micro_usd),
                     ));
                 }
             }
         }
     }
     if show_compute && !summary.by_computer.is_empty() {
-        out.push_str("\nBy Computer:\n");
+        out.push_str("\nBy Computer (credits):\n");
         out.push_str(&format!(
             "  {:<38} {:<38} {:<8} {:<10} {:<12}\n",
-            "SPACE ID", "COMPUTER ID", "SESSIONS", "RUNTIME", "COST"
+            "SPACE ID", "COMPUTER ID", "SESSIONS", "RUNTIME", "CREDITS"
         ));
         for row in &summary.by_computer {
             out.push_str(&format!(
@@ -2489,15 +2542,15 @@ fn operator_usage_text(summary: &AdminUsageSummary, period: &str, kind: UsageKin
                 row.computer_id,
                 row.sessions,
                 format_duration(row.seconds),
-                format_micro_usd(row.cost_micro_usd),
+                format_credits(row.cost_micro_usd),
             ));
         }
     }
     if show_models && !summary.by_model.is_empty() {
-        out.push_str("\nBy Model:\n");
+        out.push_str("\nBy Model (credits):\n");
         out.push_str(&format!(
             "  {:<18} {:<26} {:<8} {:<12}\n",
-            "PROVIDER", "MODEL", "CALLS", "COST"
+            "PROVIDER", "MODEL", "CALLS", "CREDITS"
         ));
         for row in &summary.by_model {
             out.push_str(&format!(
@@ -2505,7 +2558,7 @@ fn operator_usage_text(summary: &AdminUsageSummary, period: &str, kind: UsageKin
                 escape_text(&row.provider_name),
                 escape_text(&row.model_name),
                 row.calls,
-                format_micro_usd(row.cost_micro_usd),
+                format_credits(row.cost_micro_usd),
             ));
         }
     }
@@ -3419,10 +3472,11 @@ mod tests {
     }
 
     #[test]
-    fn web_search_price_input_converts_to_micro_usd_per_thousand() {
+    fn web_search_price_input_converts_to_milli_credits_per_thousand() {
         assert_eq!(parse_web_search_price("0").unwrap(), 0);
-        assert_eq!(parse_web_search_price("0.50").unwrap(), 500_000);
-        assert_eq!(parse_web_search_price("$1.25").unwrap(), 1_250_000);
+        assert_eq!(parse_web_search_price("500").unwrap(), 500_000);
+        assert_eq!(parse_web_search_price("1250").unwrap(), 1_250_000);
+        assert_eq!(parse_web_search_price("0.5").unwrap(), 500);
     }
 
     #[test]
@@ -3738,7 +3792,7 @@ mod tests {
             created_at: 0,
         };
         let row = credit_grant_row(&grant);
-        assert!(row.contains("+$5.00"), "{row}");
+        assert!(row.contains("+5,000"), "{row}");
         assert!(row.contains("Launch credit"), "{row}");
 
         let revoke = HostAccountCreditGrant {
@@ -3748,7 +3802,7 @@ mod tests {
             ..grant
         };
         let row = credit_grant_row(&revoke);
-        assert!(row.contains("-$2.00"), "{row}");
+        assert!(row.contains("-2,000"), "{row}");
         assert!(row.ends_with('-'), "{row}");
     }
 
@@ -3790,19 +3844,30 @@ mod tests {
         }))
         .expect("a credits overview");
 
-        let text = hosted_compute_text(&overview);
-        assert!(text.contains("Hosted Compute: $0.06/hr"), "{text}");
-        assert!(text.contains("Total spent:   $4.20"), "{text}");
+        let text = hosted_compute_text(&overview, true);
+        assert!(text.contains("Hosted Compute: 60 credits/hr"), "{text}");
+        assert!(text.contains("Total spent:   4,200 credits"), "{text}");
         assert!(text.contains("Total runtime: 12h 35m"), "{text}");
         assert!(text.contains("owner@example.com"), "{text}");
         assert!(text.contains("12h 35m"), "{text}");
 
-        // `operator compute show` keeps a sub-cent rate's own precision.
-        overview.config.hosted_compute_rate_micro_usd_per_hour = 65_000;
+        let single_text = hosted_compute_text(&overview, false);
         assert!(
-            hosted_compute_text(&overview).contains("Hosted Compute: $0.065/hr"),
+            single_text.contains("Hosted Compute: $0.06/hr"),
+            "{single_text}"
+        );
+        assert!(
+            single_text.contains("Total spent:   $4.20"),
+            "{single_text}"
+        );
+        assert!(single_text.contains("By Account (USD):"), "{single_text}");
+
+        // `operator compute show` keeps a fractional Credit rate's own precision.
+        overview.config.hosted_compute_rate_micro_usd_per_hour = 65_500;
+        assert!(
+            hosted_compute_text(&overview, true).contains("Hosted Compute: 65.5 credits/hr"),
             "{}",
-            hosted_compute_text(&overview)
+            hosted_compute_text(&overview, true)
         );
     }
 
@@ -3852,21 +3917,24 @@ mod tests {
         .expect("a usage summary");
 
         let all = operator_usage_text(&summary, "month", UsageKind::All);
-        assert!(all.contains("Models $1.00 · Computers $4.20"), "{all}");
+        assert!(
+            all.contains("Models 1,000 credits · Computers 4,200 credits"),
+            "{all}"
+        );
         let work_row = all
             .lines()
             .find(|line| line.contains("Work"))
             .expect("the per-Space row");
         assert!(
-            work_row.contains("$1.00") && work_row.contains("$4.20") && work_row.contains("$5.20"),
+            work_row.contains("1,000") && work_row.contains("4,200") && work_row.contains("5,200"),
             "Models and TOTAL split the per-Space total: {work_row}"
         );
         assert!(
-            all.contains("Hosted Compute:            12h 35m · 8 sessions · $4.20"),
+            all.contains("Hosted Compute:            12h 35m · 8 sessions · 4,200 credits"),
             "{all}"
         );
-        assert!(all.contains("By Computer:"), "{all}");
-        assert!(all.contains("By Model:"), "{all}");
+        assert!(all.contains("By Computer (credits):"), "{all}");
+        assert!(all.contains("By Model (credits):"), "{all}");
 
         // The server filters one family, so its per-Space cost is that family's
         // spend alone.
@@ -3878,11 +3946,11 @@ mod tests {
         compute_summary.by_model = Vec::new();
         let compute = operator_usage_text(&compute_summary, "month", UsageKind::Compute);
         assert!(
-            compute.contains("Total cost:                $4.20"),
+            compute.contains("Total spent:               4,200 credits"),
             "{compute}"
         );
-        assert!(compute.contains("By Computer:"), "{compute}");
-        assert!(!compute.contains("By Model:"), "{compute}");
+        assert!(compute.contains("By Computer (credits):"), "{compute}");
+        assert!(!compute.contains("By Model"), "{compute}");
         assert!(!compute.contains("Calls:"), "{compute}");
 
         let mut models_summary = summary.clone();
@@ -3896,11 +3964,11 @@ mod tests {
         models_summary.by_computer = Vec::new();
         let models = operator_usage_text(&models_summary, "month", UsageKind::Model);
         assert!(
-            models.contains("Total cost:                $1.00"),
+            models.contains("Total spent:               1,000 credits"),
             "{models}"
         );
         assert!(!models.contains("Hosted Compute:"), "{models}");
-        assert!(models.contains("By Model:"), "{models}");
+        assert!(models.contains("By Model (credits):"), "{models}");
     }
 
     fn plugin_settings_fixture() -> AdminPluginSettings {

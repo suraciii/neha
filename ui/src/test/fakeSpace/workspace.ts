@@ -408,6 +408,7 @@ export function workspaceCommand(ctx: FakeContext, name: string, args: unknown):
         compute_rate_micro_usd_per_hour: 0,
         hosted_compute_paused: false,
         cache_savings_micro_usd: 0,
+        deployment_cache_savings_micro_usd: 0,
         usage: {
           uncached_input: 0,
           cache_read: 0,

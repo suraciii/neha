@@ -305,10 +305,8 @@ describe("ChatModelOnboarding first-run language switch", () => {
         onProvider={async () => true}
       />
     ));
-    expect(view.container.textContent).toContain(
-      "No Deployment credit is active on this Account yet.",
-    );
-    const link = view.getByRole<HTMLAnchorElement>("link", { name: "Open Billing" });
+    expect(view.container.textContent).toContain("No Credits are active on this Account yet.");
+    const link = view.getByRole<HTMLAnchorElement>("link", { name: "Open Credits" });
     expect(link.getAttribute("href")).toBe("https://neha.example/console/billing");
   });
 });

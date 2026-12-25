@@ -8,7 +8,7 @@ Every Provider belongs to one of three scopes:
 
 - **Personal**: configured under Settings → Models → My models for your own private Bots. You pay for these calls. They are invisible to other Members and Admins and exempt from Space quotas.
 - **Space**: configured by an Admin under Settings → Models on the Space scope for everyone in the Space. Subject to Space monthly Member quotas.
-- **Deployment**: configured by a multi-Space Deployment Operator in `/console/admin` and funded per Account through a dollar credit balance that follows the User across every Space they use. Subject to the paying User's Deployment credit balance and never counted against Space monthly Member quotas.
+- **Deployment**: configured by a multi-Space Deployment Operator in `/console/admin` and funded per Account through a currency-free **Credits** balance that follows the User across every Space they use. Subject to the paying User's Account Credits and never counted against Space monthly Member quotas.
 
 ## See your Usage and cost
 
@@ -24,7 +24,7 @@ When Providers offer Models with the same name, check the source in the Model pi
 
 For both cost and token counts, open [Run details](#run-activity) or **Usage & runs** in the Bot's settings. In Run details, open **Model and usage** below the steps to see the five counters.
 
-Costs for Personal and Space Providers are estimates derived from the built-in Catalog price table, explicit Model overrides, or native cost values reported by compatible gateways. Deployment hosted Model and hosted web search charges are authoritative debits against the Acting User's Account credit balance.
+Costs for Personal and Space Providers are USD estimates derived from the built-in Catalog price table, explicit Model overrides, or native cost values reported by compatible gateways. Deployment hosted Model, hosted web search, and multi-Space Hosted Compute charges are authoritative debits in currency-free **Credits** against the paying User's Account, kept separate from Personal and Space USD estimates rather than added into one total.
 
 A missing price is not `$0.00`. Unpriced calls still count toward token totals. Choose **View source** to locate an unpriced Model. Open its row to see the current rate and, if you manage that source, set or edit its price. New prices apply to future calls; they do not recalculate earlier charges.
 
@@ -48,16 +48,16 @@ In multi-Member Spaces, the Space Owner and Admins manage team spend by choosing
 
 - **Default monthly limit**: the Space Owner can edit the dollar amount inherited by Members without an override. Entering `0` gives them a zero allowance. To remove the cap, explicitly choose unlimited and confirm. Clearing the amount does not remove the cap.
 - **Per-Member overrides**: the Space Owner may customize any User's monthly limit (`custom`, `$0`, or `unlimited`); an Admin may customize Members.
-- **Scope**: Member limits govern Space Providers (and Hosted Compute on single-Space Hosted Deployments, which carry no Deployment credit). Personal Models and Account-funded Deployment Models, Deployment web search, and multi-Space Hosted Compute never count against Space Member limits.
+- **Scope**: Member limits govern Space Providers (and Hosted Compute on single-Space Hosted Deployments, which carry no Credits). Personal Models and Account Credit-funded Deployment Models, Deployment web search, and multi-Space Hosted Compute never count against Space Member limits.
 - **Enforcement**: Neha checks quotas before a Run starts, before every subsequent Model step, and before a Hosted Computer wakes. Automations skip due Firings with `quota_exceeded` instead of triggering failure auto-pause, and Board Tasks mark `failed` instead of looping.
 
 If the Space has unpriced Space Models while a Member quota is active, **Settings → Usage → Space usage & limits** warns Admins so they can configure prices or mark those Models free (`$0`).
 
-## Deployment hosted credits
+## Account Credits
 
-In a multi-Space Deployment, the Operator configures Deployment Providers, published Models, and authoritative prices in `/console/admin` (or with `neha operator`).
+In a multi-Space Deployment, the Operator configures Deployment Providers, published Models, and authoritative Credit rates in `/console/admin` (or with `neha operator`). Built-in Catalog models prefill default Credit prices using a `1,000 Credits ≈ $1` reference scale, and the Operator can adjust any rate freely or mark a Model `0` (Free).
 
-Each Account has a single dollar credit balance (`granted`, `spent`, `remaining`) for Deployment Models, Deployment hosted web search, and Hosted Compute across every Space the Account owns or joins. Models and web search debit the Acting User's Account; Hosted Compute debits the Computer owner's Account. Users view their balance, cross-Space spend, and grant history in the Console's **Billing** page (`/console/billing`) or with `neha account billing`, and see a read-only summary in **Settings → Usage → My usage**. The Operator can grant or revoke credits with an audit note, suspend an Account's hosted access, set a one-time default initial credit per Account (granted automatically once eligible without waiting for a Space), pause all Deployment hosted Models globally, or pause Hosted Compute.
+Each Account has a single currency-free **Credits** balance (`granted`, `spent`, `remaining`) for Deployment Models, Deployment hosted web search, and Hosted Compute across every Space the Account owns or joins. Real-money currency applies only outside the ledger when an external storefront or subscription issues Credits. Models and web search debit the Acting User's Account; Hosted Compute debits the Computer owner's Account. Users view their balance, cross-Space Credit usage, and grant history in the Console's **Credits** page (`/console/billing`) or with `neha account credits` (alias `neha account billing`), and see a read-only summary in **Settings → Usage → My usage**. The Operator can grant or revoke Credits with an audit note, suspend an Account's hosted access, set a one-time default initial Credit grant per Account (granted automatically once eligible without waiting for a Space), pause all Deployment hosted Models globally, or pause Hosted Compute.
 
 ## Deployment safety limits
 
@@ -92,7 +92,7 @@ support URL on `neha-host`. The File limit can instead be configured as
 
 A worker-backed Hosted Computer runs on the deployment's infrastructure and is billed for the time it is awake. A Local Computer and a process-local Hosted Computer are never billed.
 
-On a Hosted deployment, the Operator sets one hourly rate for every Space, and a rate of `$0` means Free. A single-Space deployment sets it with `neha operator compute price`; a multi-Space deployment sets it in `/console/admin → Credits` or with the same command. `NEHA_HOSTED_COMPUTE_RATE_USD_PER_HOUR` supplies the default when the Control Plane names no rate.
+On a Hosted deployment, the Operator sets one hourly rate for every Space, and a rate of `0` means Free. A multi-Space deployment prices Hosted Compute in **Credits / hr** in `/console/admin → Credits` or with `neha operator compute price` (`NEHA_HOSTED_COMPUTE_RATE_CREDITS_PER_HOUR`, falling back to `NEHA_HOSTED_COMPUTE_RATE_USD_PER_HOUR` at `1,000 Credits ≈ $1`, supplies the default when the Control Plane names no rate). A single-Space Hosted deployment keeps no Credits balance and prices Hosted Compute in **USD / hr** with `neha operator compute price` (or `NEHA_HOSTED_COMPUTE_RATE_USD_PER_HOUR`) so it shares the Space Member monthly limit cleanly.
 
 The effective rate appears on the Computer's row under **My computers** or **Hosted Computers** in **Settings → Computers**, and under **Activity → Computer** in the Chat overview. A Local Deployment shows runtime without a rate.
 
@@ -100,7 +100,7 @@ Billing starts when the Computer wakes and stops when it sleeps. Awake time incl
 
 Open **Settings → Computers**, or the Chat overview's **Activity** tab, and choose **Stop** to stop paying for a Computer you are not using. A Space Owner or Admin can switch to **Hosted Computers** at the top of **Settings → Computers** to stop any Hosted Computer.
 
-On a multi-Space deployment, each Account's Deployment credit balance covers that User's Deployment Models, Deployment hosted web search, and Hosted Computers across every Space they use. A single-Space Hosted deployment keeps no credit balance, so the Space Member limit bounds Hosted Compute there. When the applicable balance or limit runs out, the Computer refuses new work and stops within 60 seconds, and its working directory and files stay. Add credit or raise the limit, then send a Message to wake it again.
+On a multi-Space deployment, each Account's Credits balance covers that User's Deployment Models, Deployment hosted web search, and Hosted Computers across every Space they use. A single-Space Hosted deployment keeps no Credits balance, so the Space Member limit bounds Hosted Compute there. When the applicable balance or limit runs out, the Computer refuses new work and stops within 60 seconds, and its working directory and files stay. Add Credits or raise the limit, then send a Message to wake it again.
 
 Pausing Hosted Compute stops every Hosted Computer the same way. Pausing Deployment hosted Models is a separate switch: it refuses Model calls and leaves Computers running. When an Account has no credit, a Local Computer and a Bot with a Space or Personal model key still work.
 

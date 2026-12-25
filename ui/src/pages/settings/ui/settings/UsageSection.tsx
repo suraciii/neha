@@ -5,8 +5,12 @@ import { dateTimeLabel } from "@/shared/lib/format";
 import {
   formatComputeDuration,
   formatCostCoverage,
+  formatCredits,
+  formatCreditsHourlyRate,
+  formatCreditsRemaining,
   formatHourlyRate,
   formatMicroUsd,
+  formatMixedCost,
   hasUsage,
   scopeCoverage,
   USAGE_KINDS,
@@ -212,7 +216,21 @@ export default function UsageSection(props: {
   const showBill = () =>
     localRuntimeOnly() || showModel() || (showCompute() && !props.isLocalDeployment);
 
+  const usesCredits = () =>
+    current()?.compute_billed_in_credits ?? current()?.deployment_credit != null;
+
+  const deploymentOnlyModels = () => {
+    const summary = current();
+    if (summary == null || summary.by_model.length === 0) return false;
+    return (
+      summary.space_owned_cost_micro_usd === 0 &&
+      summary.personal_cost_micro_usd === 0 &&
+      summary.by_model.every((row) => row.provider_scope === "deployment")
+    );
+  };
+
   const sourceAmount = (scope: ProviderScope, cost: number): string => {
+    if (scope === "deployment") return formatCredits(cost);
     const summary = current();
     if (summary == null) return formatMicroUsd(cost);
     const stats = scopeCoverage(summary, scope);
@@ -222,9 +240,37 @@ export default function UsageSection(props: {
   const totalAmount = (): string => {
     const summary = current();
     if (summary == null) return "";
-    return showModel()
-      ? formatCostCoverage(summary.total_cost_micro_usd, summary.unpriced_calls, summary.call_count)
-      : formatMicroUsd(summary.total_cost_micro_usd);
+    if (!showModel()) {
+      return usesCredits()
+        ? formatCredits(summary.compute_cost_micro_usd)
+        : formatMicroUsd(summary.total_cost_micro_usd);
+    }
+    const hostedCredits =
+      summary.deployment_cost_micro_usd +
+      (usesCredits() && showCompute() ? summary.compute_cost_micro_usd : 0);
+    const byokUsd =
+      summary.space_owned_cost_micro_usd +
+      summary.personal_cost_micro_usd +
+      (!usesCredits() && showCompute() ? summary.compute_cost_micro_usd : 0);
+    if (hostedCredits > 0 || usesCredits() || deploymentOnlyModels()) {
+      const space = scopeCoverage(summary, "space");
+      const personal = scopeCoverage(summary, "personal");
+      return formatMixedCost(
+        hostedCredits,
+        byokUsd,
+        space.unpriced + personal.unpriced,
+        space.calls + personal.calls,
+        (usesCredits() || deploymentOnlyModels()) &&
+          summary.space_owned_cost_micro_usd === 0 &&
+          summary.personal_cost_micro_usd === 0 &&
+          space.calls + personal.calls === 0,
+      );
+    }
+    return formatCostCoverage(
+      summary.total_cost_micro_usd,
+      summary.unpriced_calls,
+      summary.call_count,
+    );
   };
 
   // Only sources that answered in this period appear, so an unused provider
@@ -272,7 +318,9 @@ export default function UsageSection(props: {
         items.push({
           key: "compute",
           label: t("settings.usage.source.compute"),
-          amount: formatMicroUsd(summary.compute_cost_micro_usd),
+          amount: usesCredits()
+            ? formatCredits(summary.compute_cost_micro_usd)
+            : formatMicroUsd(summary.compute_cost_micro_usd),
         });
       }
     }
@@ -310,9 +358,14 @@ export default function UsageSection(props: {
       { label: t("settings.usage.col.runs"), value: summary.run_count.toLocaleString() },
     ];
     if (showModel() && summary.cache_savings_micro_usd > 0) {
+      const depSavings = summary.deployment_cache_savings_micro_usd ?? 0;
+      const byokSavings = Math.max(0, summary.cache_savings_micro_usd - depSavings);
       facts.push({
         label: t("settings.usage.kpi.cacheSavings"),
-        value: formatMicroUsd(summary.cache_savings_micro_usd),
+        value:
+          depSavings > 0
+            ? formatMixedCost(depSavings, byokSavings, 0, 0, true)
+            : formatMicroUsd(summary.cache_savings_micro_usd),
       });
     }
     if (showCompute()) {
@@ -325,7 +378,9 @@ export default function UsageSection(props: {
       if (!props.isLocalDeployment && summary.compute_rate_micro_usd_per_hour > 0) {
         facts.push({
           label: t("settings.usage.kpi.rate"),
-          value: formatHourlyRate(summary.compute_rate_micro_usd_per_hour),
+          value: usesCredits()
+            ? formatCreditsHourlyRate(summary.compute_rate_micro_usd_per_hour)
+            : formatHourlyRate(summary.compute_rate_micro_usd_per_hour),
         });
       }
     }
@@ -344,7 +399,23 @@ export default function UsageSection(props: {
       name: row.deleted
         ? t("settings.usage.deletedBot", { name: names[index] ?? row.bot_name })
         : (names[index] ?? row.bot_name),
-      amount: formatCostCoverage(row.cost_micro_usd, row.unpriced_calls, row.calls),
+      amount: (() => {
+        const dep = row.deployment_cost_micro_usd ?? 0;
+        const byok = Math.max(0, row.cost_micro_usd - dep);
+        if (dep > 0) {
+          return formatMixedCost(
+            dep,
+            byok,
+            row.unpriced_calls,
+            byok === 0 && row.unpriced_calls > 0 ? row.unpriced_calls : row.calls,
+            usesCredits() && byok === 0 && row.unpriced_calls === 0,
+          );
+        }
+        if (deploymentOnlyModels() && row.cost_micro_usd === 0 && row.unpriced_calls === 0) {
+          return formatCredits(0);
+        }
+        return formatCostCoverage(row.cost_micro_usd, row.unpriced_calls, row.calls);
+      })(),
       facts: [
         { label: t("settings.usage.col.runs"), value: row.runs.toLocaleString() },
         { label: t("settings.usage.col.calls"), value: row.calls.toLocaleString() },
@@ -368,7 +439,23 @@ export default function UsageSection(props: {
     (current()?.by_origin ?? []).map((row, index) => ({
       key: `origin:${row.kind}:${index}`,
       name: t(originLabel(row.kind)),
-      amount: formatCostCoverage(row.cost_micro_usd, row.unpriced_calls, row.calls),
+      amount: (() => {
+        const dep = row.deployment_cost_micro_usd ?? 0;
+        const byok = Math.max(0, row.cost_micro_usd - dep);
+        if (dep > 0) {
+          return formatMixedCost(
+            dep,
+            byok,
+            row.unpriced_calls,
+            byok === 0 && row.unpriced_calls > 0 ? row.unpriced_calls : row.calls,
+            usesCredits() && byok === 0 && row.unpriced_calls === 0,
+          );
+        }
+        if (deploymentOnlyModels() && row.cost_micro_usd === 0 && row.unpriced_calls === 0) {
+          return formatCredits(0);
+        }
+        return formatCostCoverage(row.cost_micro_usd, row.unpriced_calls, row.calls);
+      })(),
       facts: [
         { label: t("settings.usage.col.calls"), value: row.calls.toLocaleString() },
         ...(row.unpriced_calls > 0
@@ -386,7 +473,10 @@ export default function UsageSection(props: {
 
   // Computer rows keep one mapping shared with Space Usage.
   const computerRows = createMemo((): UsageLedgerRow[] =>
-    computerUsageRows(current()?.by_computer ?? [], { local: props.isLocalDeployment === true }),
+    computerUsageRows(current()?.by_computer ?? [], {
+      local: props.isLocalDeployment === true,
+      credits: usesCredits(),
+    }),
   );
 
   const activeRows = (): UsageLedgerRow[] => {
@@ -478,7 +568,27 @@ export default function UsageSection(props: {
 
   const dayAmount = (point: UsageSummaryResult["daily"][number]): string => {
     if (runtimeOnly()) return formatComputeDuration(point.compute_seconds ?? 0);
-    if (!showModel()) return formatMicroUsd(point.compute_cost_micro_usd ?? 0);
+    if (!showModel()) {
+      return usesCredits()
+        ? formatCredits(point.compute_cost_micro_usd ?? 0)
+        : formatMicroUsd(point.compute_cost_micro_usd ?? 0);
+    }
+    const credits =
+      point.deployment_cost_micro_usd +
+      (usesCredits() && showCompute() ? (point.compute_cost_micro_usd ?? 0) : 0);
+    const byok =
+      point.space_cost_micro_usd +
+      point.personal_cost_micro_usd +
+      (!usesCredits() && showCompute() ? (point.compute_cost_micro_usd ?? 0) : 0);
+    if (credits > 0 || usesCredits()) {
+      return formatMixedCost(
+        credits,
+        byok,
+        point.unpriced_calls,
+        point.calls,
+        usesCredits() && byok === 0,
+      );
+    }
     return formatCostCoverage(point.cost_micro_usd, point.unpriced_calls, point.calls);
   };
 
@@ -491,7 +601,7 @@ export default function UsageSection(props: {
         rows.push({
           key: "deployment",
           label: t("settings.usage.scope.deployment"),
-          amount: formatMicroUsd(point.deployment_cost_micro_usd),
+          amount: formatCredits(point.deployment_cost_micro_usd),
         });
       }
       if (point.space_cost_micro_usd > 0) {
@@ -513,7 +623,9 @@ export default function UsageSection(props: {
       rows.push({
         key: "compute",
         label: t("settings.usage.source.compute"),
-        amount: formatMicroUsd(point.compute_cost_micro_usd ?? 0),
+        amount: usesCredits()
+          ? formatCredits(point.compute_cost_micro_usd ?? 0)
+          : formatMicroUsd(point.compute_cost_micro_usd ?? 0),
       });
     }
     // Pricing can be missing for any Model kind, so the day names only the
@@ -540,21 +652,34 @@ export default function UsageSection(props: {
     if (!showModel()) {
       return t("settings.usage.daily.computeTooltip", {
         day: point.day,
-        computers: formatMicroUsd(point.compute_cost_micro_usd ?? 0),
+        computers: usesCredits()
+          ? formatCredits(point.compute_cost_micro_usd ?? 0)
+          : formatMicroUsd(point.compute_cost_micro_usd ?? 0),
         runtime: formatComputeDuration(point.compute_seconds ?? 0),
       });
     }
-    const total = formatCostCoverage(point.cost_micro_usd, point.unpriced_calls, point.calls);
+    const total = dayAmount(point);
     if (!showCompute() || props.isLocalDeployment) return `${point.day}: ${total}`;
     return t("settings.usage.daily.tooltip", {
       day: point.day,
       total,
-      models: formatCostCoverage(
-        Math.max(0, point.cost_micro_usd - (point.compute_cost_micro_usd ?? 0)),
-        point.unpriced_calls,
-        point.calls,
-      ),
-      computers: formatMicroUsd(point.compute_cost_micro_usd ?? 0),
+      models:
+        point.deployment_cost_micro_usd > 0
+          ? formatMixedCost(
+              point.deployment_cost_micro_usd,
+              point.space_cost_micro_usd + point.personal_cost_micro_usd,
+              point.unpriced_calls,
+              point.calls,
+              usesCredits(),
+            )
+          : formatCostCoverage(
+              Math.max(0, point.cost_micro_usd - (point.compute_cost_micro_usd ?? 0)),
+              point.unpriced_calls,
+              point.calls,
+            ),
+      computers: usesCredits()
+        ? formatCredits(point.compute_cost_micro_usd ?? 0)
+        : formatMicroUsd(point.compute_cost_micro_usd ?? 0),
     });
   };
 
@@ -566,7 +691,7 @@ export default function UsageSection(props: {
     }
     if (peak == null || peak.cost_micro_usd <= 0) return null;
     return t("settings.usage.daily.peak", {
-      amount: formatCostCoverage(peak.cost_micro_usd, peak.unpriced_calls, peak.calls),
+      amount: dayAmount(peak),
     });
   };
 
@@ -802,12 +927,12 @@ export default function UsageSection(props: {
                       </span>
                       <span class="usage-credit__meta">
                         {t("settings.spaceUsage.credit.remaining", {
-                          remaining: formatMicroUsd(credit().remaining_micro_usd),
+                          remaining: formatCreditsRemaining(credit().remaining_micro_usd),
                         })}{" "}
                         ·{" "}
                         {t("settings.spaceUsage.credit.detail", {
-                          spent: formatMicroUsd(credit().spent_micro_usd),
-                          granted: formatMicroUsd(credit().granted_micro_usd),
+                          spent: formatCredits(credit().spent_micro_usd),
+                          granted: formatCredits(credit().granted_micro_usd),
                         })}
                       </span>
                     </div>
@@ -821,15 +946,15 @@ export default function UsageSection(props: {
                         credit().exhausted ? "danger" : credit().low_credit ? "warning" : "accent"
                       }
                       valueText={t("settings.spaceUsage.credit.detail", {
-                        spent: formatMicroUsd(credit().spent_micro_usd),
-                        granted: formatMicroUsd(credit().granted_micro_usd),
+                        spent: formatCredits(credit().spent_micro_usd),
+                        granted: formatCredits(credit().granted_micro_usd),
                       })}
                     />
                     <Show when={showModel() && showCompute() && !props.isLocalDeployment}>
                       <p class="usage-note">
                         {t("settings.spaceUsage.credit.split", {
-                          models: formatMicroUsd(credit().model_spent_micro_usd ?? 0),
-                          computers: formatMicroUsd(credit().compute_spent_micro_usd ?? 0),
+                          models: formatCredits(credit().model_spent_micro_usd ?? 0),
+                          computers: formatCredits(credit().compute_spent_micro_usd ?? 0),
                         })}
                       </p>
                     </Show>

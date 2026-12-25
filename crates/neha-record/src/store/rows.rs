@@ -165,6 +165,12 @@ pub struct BotCostTotals {
     pub last_7_days_cost_micro_usd: u64,
     /// Trailing 30-day call costs in micro-USD.
     pub last_30_days_cost_micro_usd: u64,
+    /// Total recorded Deployment hosted Model costs in milli-credits.
+    pub total_deployment_cost_micro_usd: u64,
+    /// Trailing 7-day Deployment hosted Model costs in milli-credits.
+    pub last_7_days_deployment_cost_micro_usd: u64,
+    /// Trailing 30-day Deployment hosted Model costs in milli-credits.
+    pub last_30_days_deployment_cost_micro_usd: u64,
     /// Total recorded cache savings in micro-USD.
     pub cache_savings_micro_usd: u64,
 }

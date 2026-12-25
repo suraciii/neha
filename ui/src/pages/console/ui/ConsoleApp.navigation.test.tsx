@@ -176,10 +176,10 @@ describe("Console navigation", () => {
     });
     const view = render(() => <ConsoleApp />);
 
-    await waitFor(() => expect(view.getByRole("link", { name: "Billing" })).toBeTruthy());
-    flush(() => fireEvent.click(view.getByRole("link", { name: "Billing" })));
+    await waitFor(() => expect(view.getByRole("link", { name: "Credits" })).toBeTruthy());
+    flush(() => fireEvent.click(view.getByRole("link", { name: "Credits" })));
     await waitFor(() => expect(window.location.pathname).toBe("/console/billing"));
-    await waitFor(() => expect(view.getByRole("heading", { name: "Billing" })).toBeTruthy());
+    await waitFor(() => expect(view.getByRole("heading", { name: "Credits" })).toBeTruthy());
     expect(fetchSpy.mock.calls.some(([url]) => String(url).startsWith("/api/host/billing"))).toBe(
       true,
     );
@@ -236,7 +236,7 @@ describe("Console navigation", () => {
     expect(window.location.pathname).toBe("/console/billing");
 
     await submitLogin(view.baseElement, account.email);
-    await waitFor(() => expect(view.getByRole("heading", { name: "Billing" })).toBeTruthy());
+    await waitFor(() => expect(view.getByRole("heading", { name: "Credits" })).toBeTruthy());
     expect(window.location.pathname).toBe("/console/billing");
   });
 
@@ -926,7 +926,7 @@ describe("ConsoleApp email verification", () => {
       expect(view.getByRole("heading", { name: "Verify your email" })).toBeTruthy(),
     );
     expect(view.baseElement.textContent).toContain(
-      "Verify your email to reset your password and claim your initial Deployment credit.",
+      "Verify your email to reset your password and claim your initial Credits.",
     );
   });
 

@@ -2,7 +2,7 @@ import { createEffect, createSignal, createUniqueId, For, Show } from "solid-js"
 import { computerComputeSupported } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
 import { hostedWorkerStateLabel } from "@/shared/lib/computers";
-import { formatHourlyRate } from "@/shared/lib/usage";
+import { formatCreditsHourlyRate, formatHourlyRate } from "@/shared/lib/usage";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import DetailRow from "@/shared/ui/DetailRow";
@@ -218,7 +218,10 @@ export default function SpaceComputersSection(props: {
       return t("settings.computers.quotas.compute.paused");
     }
     const rate = props.capability.compute_rate_micro_usd_per_hour ?? 0;
-    return rate > 0 ? formatHourlyRate(rate) : t("settings.computers.quotas.compute.free");
+    if (rate <= 0) return t("settings.computers.quotas.compute.free");
+    return props.capability.compute_billed_in_credits
+      ? formatCreditsHourlyRate(rate)
+      : formatHourlyRate(rate);
   }
 
   async function stopAdminComputer(computer: string) {

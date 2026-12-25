@@ -19,7 +19,7 @@ import type {
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { modelProviderSource, providerSourceName, safeProviderName } from "@/shared/lib/models";
-import { formatMicroUsd } from "@/shared/lib/usage";
+import { formatCredits, formatCreditsRemaining } from "@/shared/lib/usage";
 import Badge from "@/shared/ui/Badge";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
@@ -112,15 +112,15 @@ function DeploymentCredit(props: { credit: AccountCreditSummary }) {
   const credit = () => props.credit;
   const spentOfGrant = () =>
     t("settings.spaceUsage.credit.detail", {
-      spent: formatMicroUsd(credit().spent_micro_usd),
-      granted: formatMicroUsd(credit().granted_micro_usd),
+      spent: formatCredits(credit().spent_micro_usd),
+      granted: formatCredits(credit().granted_micro_usd),
     });
   return (
     <div class="model-credit">
       <div class="model-credit__line">
         <span>
           {t("settings.spaceUsage.credit.remaining", {
-            remaining: formatMicroUsd(credit().remaining_micro_usd),
+            remaining: formatCreditsRemaining(credit().remaining_micro_usd),
           })}{" "}
           · {spentOfGrant()}
         </span>

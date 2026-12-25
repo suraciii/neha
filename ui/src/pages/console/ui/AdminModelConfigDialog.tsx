@@ -6,7 +6,7 @@
 import { createSignal, Show } from "solid-js";
 import type { ModelPricing } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { microUsdToInput, parseUsdInputToMicroUsd } from "@/shared/lib/usage";
+import { milliCreditsToInput, parseCreditsInputToMilli } from "@/shared/lib/usage";
 import Banner from "@/shared/ui/Banner";
 import Checkbox from "@/shared/ui/Checkbox";
 import DialogShell from "@/shared/ui/DialogShell";
@@ -25,8 +25,8 @@ function positiveInteger(raw: string): boolean {
   return Number.isInteger(value) && value > 0;
 }
 
-function priceText(microUsd: number | null | undefined): string {
-  return microUsd == null ? "" : microUsdToInput(microUsd);
+function priceText(milliCredits: number | null | undefined): string {
+  return milliCredits == null ? "" : milliCreditsToInput(milliCredits);
 }
 
 export default function AdminModelConfigDialog(props: AdminModelConfigDialogProps) {
@@ -50,7 +50,7 @@ export default function AdminModelConfigDialog(props: AdminModelConfigDialogProp
   // An untouched schedule is omitted from the PATCH: the Model may carry a
   // tier or reasoning rate the dialog does not show, and those must survive a
   // spec edit. Empty headline rates keep the current schedule; a stated pair
-  // needs both, and a stated `$0` is a real free rate.
+  // needs both, and a stated `0` is a real free rate.
   function buildPricing(): {
     ok: boolean;
     pricing: ModelPricing | null;
@@ -67,21 +67,21 @@ export default function AdminModelConfigDialog(props: AdminModelConfigDialogProp
     if (inputRaw === "" || outputRaw === "") {
       return { ok: false, pricing: initial, dirty: false };
     }
-    const input = parseUsdInputToMicroUsd(inputRaw);
-    const output = parseUsdInputToMicroUsd(outputRaw);
+    const input = parseCreditsInputToMilli(inputRaw);
+    const output = parseCreditsInputToMilli(outputRaw);
     if (input === null || output === null) {
       return { ok: false, pricing: initial, dirty: false };
     }
     const pricing: ModelPricing = { ...(initial ?? {}), input, output };
     if (cacheReadRaw !== "") {
-      const cacheRead = parseUsdInputToMicroUsd(cacheReadRaw);
+      const cacheRead = parseCreditsInputToMilli(cacheReadRaw);
       if (cacheRead === null) return { ok: false, pricing: initial, dirty: false };
       pricing.cache_read = cacheRead;
     } else {
       delete pricing.cache_read;
     }
     if (cacheWriteRaw !== "") {
-      const cacheWrite = parseUsdInputToMicroUsd(cacheWriteRaw);
+      const cacheWrite = parseCreditsInputToMilli(cacheWriteRaw);
       if (cacheWrite === null) return { ok: false, pricing: initial, dirty: false };
       pricing.cache_write = cacheWrite;
     } else {
@@ -198,7 +198,7 @@ export default function AdminModelConfigDialog(props: AdminModelConfigDialogProp
                 type="text"
                 inputmode="decimal"
                 name="admin_model_pricing_input"
-                placeholder="0.00"
+                placeholder="0"
                 value={priceInput()}
                 disabled={props.busy}
                 onInput={(event) => setPriceInput(event.currentTarget.value)}
@@ -210,7 +210,7 @@ export default function AdminModelConfigDialog(props: AdminModelConfigDialogProp
                 type="text"
                 inputmode="decimal"
                 name="admin_model_pricing_output"
-                placeholder="0.00"
+                placeholder="0"
                 value={priceOutput()}
                 disabled={props.busy}
                 onInput={(event) => setPriceOutput(event.currentTarget.value)}
@@ -222,7 +222,7 @@ export default function AdminModelConfigDialog(props: AdminModelConfigDialogProp
                 type="text"
                 inputmode="decimal"
                 name="admin_model_pricing_cache_read"
-                placeholder="0.00"
+                placeholder="0"
                 value={priceCacheRead()}
                 disabled={props.busy}
                 onInput={(event) => setPriceCacheRead(event.currentTarget.value)}
@@ -234,7 +234,7 @@ export default function AdminModelConfigDialog(props: AdminModelConfigDialogProp
                 type="text"
                 inputmode="decimal"
                 name="admin_model_pricing_cache_write"
-                placeholder="0.00"
+                placeholder="0"
                 value={priceCacheWrite()}
                 disabled={props.busy}
                 onInput={(event) => setPriceCacheWrite(event.currentTarget.value)}

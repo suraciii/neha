@@ -13,10 +13,10 @@ import type {
 import { type MessageKey, t } from "@/shared/i18n";
 import { messageFor } from "@/shared/lib/errors";
 import {
-  formatUsdRate,
+  formatCreditsPer1k,
   MICRO_USD_PER_USD,
-  microUsdToInput,
-  parseUsdInputToMicroUsd,
+  milliCreditsToInput,
+  parseCreditsInputToMilli,
 } from "@/shared/lib/usage";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
@@ -123,7 +123,7 @@ export default function AdminWebSearchSection(props: AdminWebSearchSectionProps)
       setPriceInput(
         current.price_per_1k_micro_usd === undefined
           ? ""
-          : microUsdToInput(current.price_per_1k_micro_usd),
+          : milliCreditsToInput(current.price_per_1k_micro_usd),
       );
       setApiKey("");
       setBaseUrlError(null);
@@ -228,7 +228,7 @@ export default function AdminWebSearchSection(props: AdminWebSearchSectionProps)
     }
     let price: number | undefined;
     if (provider() !== "auto") {
-      const parsed = parseUsdInputToMicroUsd(priceInput());
+      const parsed = parseCreditsInputToMilli(priceInput());
       if (parsed === null || parsed > 1_000_000 * MICRO_USD_PER_USD) {
         setPriceError(t("console.admin.webSearch.price.invalid"));
         return;
@@ -406,7 +406,7 @@ export default function AdminWebSearchSection(props: AdminWebSearchSectionProps)
                   {current().price_per_1k_micro_usd === 0
                     ? t("console.admin.webSearch.price.free")
                     : t("console.admin.webSearch.price.current", {
-                        price: formatUsdRate(current().price_per_1k_micro_usd ?? 0),
+                        price: formatCreditsPer1k(current().price_per_1k_micro_usd ?? 0),
                       })}
                 </p>
               </Show>

@@ -2104,11 +2104,11 @@ pub async fn admin_credit_detail(
         .context("the deployment did not answer with JSON")
 }
 
-/// Grants Deployment credit to one Account (Operator only).
+/// Grants Account Credits to one Account (Operator only).
 pub async fn admin_grant_credit(
     credential: &HostCredential,
     account_id: &str,
-    amount_usd: &str,
+    amount_milli_credits: u64,
     note: Option<&str>,
 ) -> Result<AdminCreditAdjustmentResponse> {
     let account_id = path_segment(account_id)?;
@@ -2120,7 +2120,7 @@ pub async fn admin_grant_credit(
         ))
         .header(ORIGIN, origin)
         .bearer_auth(&credential.token)
-        .json(&serde_json::json!({"amount_usd": amount_usd, "note": note}))
+        .json(&serde_json::json!({"amount_micro_usd": amount_milli_credits, "note": note}))
         .send()
         .await
         .map_err(reqwest::Error::without_url)
@@ -2132,11 +2132,11 @@ pub async fn admin_grant_credit(
         .context("the deployment did not answer with JSON")
 }
 
-/// Revokes remaining Deployment credit from one Account (Operator only).
+/// Revokes remaining Account Credits from one Account (Operator only).
 pub async fn admin_revoke_credit(
     credential: &HostCredential,
     account_id: &str,
-    amount_usd: &str,
+    amount_milli_credits: u64,
     note: Option<&str>,
 ) -> Result<AdminCreditAdjustmentResponse> {
     let account_id = path_segment(account_id)?;
@@ -2148,7 +2148,7 @@ pub async fn admin_revoke_credit(
         ))
         .header(ORIGIN, origin)
         .bearer_auth(&credential.token)
-        .json(&serde_json::json!({"amount_usd": amount_usd, "note": note}))
+        .json(&serde_json::json!({"amount_micro_usd": amount_milli_credits, "note": note}))
         .send()
         .await
         .map_err(reqwest::Error::without_url)
@@ -3080,7 +3080,7 @@ mod tests {
         let answer = admin_grant_credit(
             &credential,
             "01890a5d-ac96-774b-bcce-b302099a805c",
-            "5.00",
+            5_000_000,
             Some("Launch credit"),
         )
         .await
@@ -3089,7 +3089,7 @@ mod tests {
         assert_eq!(answer.credit.spent_micro_usd, 3_000_000);
         assert_eq!(
             seen.lock().unwrap().as_slice(),
-            [json!({"amount_usd": "5.00", "note": "Launch credit"})]
+            [json!({"amount_micro_usd": 5_000_000, "note": "Launch credit"})]
         );
         server.abort();
     }

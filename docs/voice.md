@@ -340,7 +340,7 @@ Live conversation is not part of spaces that do not advertise the capability.
 - Provider admission follows the usual rules: a Personal Model is not metered
   against Space limits; a Space Model passes Space monthly limits and is
   refused when the acting User's limit is exhausted or the Model is unpriced
-  under a finite limit; a Deployment Model passes Deployment credit checks.
+  under a finite limit; a Deployment Model passes Account Credit checks.
 - Quota refusals appear as a calm failure row. No ledger row is written when
   admission refuses a transcription, or when the synthesis Provider rejects the
   request.

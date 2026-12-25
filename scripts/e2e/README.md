@@ -48,7 +48,7 @@ light/dark and desktop (`1440x900`) / phone (`390x800`):
 | Chat | ChatHeader identity, Bot avatar, working state, Stop, Composer, and a held Run reply |
 | Search | Command Palette opens, queries, highlights matches, and shows the bottom Kbd hints on desktop |
 | Settings | Settings opens on its first screen (Preferences pane on desktop, section list on a phone) |
-| Settings · Models | The Models pane shows its title, default Model card, connected Provider, and an expanded model row; a deployment credit Meter, when present, is checked for its spent-of-grant reading and remaining label |
+| Settings · Models | The Models pane shows its title, default Model card, connected Provider, and an expanded model row; an Account Credits Meter, when present, is checked for its spent-of-grant reading and remaining label |
 | Settings · Account | Connect phone opens as an in-place Account subview with the QR and a single `role="dialog"`; Back returns to the Account pane without a second dialog |
 | Vault | Vault renders the flat list with a credential added through the Settings → Vault form |
 | Plugins | Plugins DialogShell shows the Discover directory (expanded on desktop, the full-height phone sheet on a phone); the root has no back key and exactly one close key |
@@ -66,8 +66,7 @@ the deployment can name a public external origin and the Account pane's
 Connect phone entry exists (`config.connect_enabled`); the browser still visits
 the loopback Local origin, and the pairing QR is drawn client-side. The
 `settings-models` surface checks the credit Meter only when the deployment
-reports a credit balance, because a fresh Local solo Space has no hosted
-deployment credit.
+reports a credit balance, because a fresh Local solo Space has no Account Credits.
 
 Every screenshot records checks in `proof.json`: no `pageerror`, no document
 horizontal overflow, each key container inside the viewport and not wider than

@@ -419,6 +419,18 @@ pub struct BotUsage {
     /// Last-30-days recorded cost in micro-USD.
     #[serde(default)]
     pub last_30_days_cost_micro_usd: u64,
+    /// Total recorded Deployment hosted Model cost in milli-credits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub total_deployment_cost_micro_usd: Option<u64>,
+    /// Last-7-days recorded Deployment hosted Model cost in milli-credits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub last_7_days_deployment_cost_micro_usd: Option<u64>,
+    /// Last-30-days recorded Deployment hosted Model cost in milli-credits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub last_30_days_deployment_cost_micro_usd: Option<u64>,
     /// Total recorded cache savings in micro-USD.
     #[serde(default)]
     pub cache_savings_micro_usd: u64,

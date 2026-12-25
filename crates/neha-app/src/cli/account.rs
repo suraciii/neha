@@ -240,7 +240,8 @@ pub(super) enum AccountEmailCommand {
 
 #[derive(Subcommand)]
 pub(super) enum AccountCommand {
-    /// Show this Account's Deployment credit balance, cross-Space usage, and grant ledger.
+    /// Show this Account's Credits balance, cross-Space hosted usage, and grant ledger.
+    #[command(name = "credits", visible_alias = "billing")]
     Billing {
         /// Time window: today, 7d, month, 30d, or all.
         #[arg(long, default_value = "30d")]
@@ -1511,24 +1512,24 @@ async fn account_billing(period: &str, json_out: bool) -> Result<()> {
         return Ok(());
     }
     if let Some(credit) = &overview.credit {
-        println!("Account Deployment Credit");
+        println!("Account Credits");
         println!(
             "  Remaining: {}  |  Granted: {}  |  Spent: {}",
-            neha::usage::format_micro_usd(credit.remaining_micro_usd),
-            neha::usage::format_micro_usd(credit.granted_micro_usd),
-            neha::usage::format_micro_usd(credit.spent_micro_usd),
+            neha::usage::format_credits_remaining_with_unit(credit.remaining_micro_usd),
+            neha::usage::format_credits_with_unit(credit.granted_micro_usd),
+            neha::usage::format_credits_with_unit(credit.spent_micro_usd),
         );
         if credit.compute_spent_micro_usd > 0 || credit.model_spent_micro_usd > 0 {
             println!(
                 "    Models {} · Computers {}",
-                neha::usage::format_micro_usd(credit.model_spent_micro_usd),
-                neha::usage::format_micro_usd(credit.compute_spent_micro_usd),
+                neha::usage::format_credits_with_unit(credit.model_spent_micro_usd),
+                neha::usage::format_credits_with_unit(credit.compute_spent_micro_usd),
             );
         }
         if credit.suspended {
             println!("  Status:    suspended by Operator");
         } else if credit.global_paused {
-            println!("  Status:    Deployment hosted Models paused by Operator");
+            println!("  Status:    hosted Models paused by Operator");
         } else if credit.exhausted {
             println!("  Status:    exhausted");
         } else {
@@ -1538,16 +1539,16 @@ async fn account_billing(period: &str, json_out: bool) -> Result<()> {
             println!("  Support:   {url}");
         }
     } else {
-        println!("Account Deployment Credit: not enabled on this Deployment.");
+        println!("Account Credits: not enabled on this Deployment.");
     }
     println!(
         "\nUsage ({period}): total {} (Models {}, Computers {})",
-        neha::usage::format_micro_usd(overview.usage.total_cost_micro_usd),
-        neha::usage::format_micro_usd(overview.usage.model_cost_micro_usd),
-        neha::usage::format_micro_usd(overview.usage.compute_cost_micro_usd),
+        neha::usage::format_credits_with_unit(overview.usage.total_cost_micro_usd),
+        neha::usage::format_credits_with_unit(overview.usage.model_cost_micro_usd),
+        neha::usage::format_credits_with_unit(overview.usage.compute_cost_micro_usd),
     );
     if !overview.usage.by_space.is_empty() {
-        println!("\nBy Space:");
+        println!("\nBy Space (credits):");
         println!(
             "  {:<22} {:<16} {:<12} {:<12} {:<12}",
             "SPACE", "ADDRESS", "MODELS", "COMPUTERS", "TOTAL"
@@ -1560,25 +1561,19 @@ async fn account_billing(period: &str, json_out: bool) -> Result<()> {
                 "  {:<22} {:<16} {:<12} {:<12} {:<12}",
                 super::escape_text(&row.space_name),
                 super::escape_text(&row.space_address),
-                neha::usage::format_micro_usd(models),
-                neha::usage::format_micro_usd(row.compute_cost_micro_usd),
-                neha::usage::format_micro_usd(row.cost_micro_usd),
+                neha::usage::format_credits(models),
+                neha::usage::format_credits(row.compute_cost_micro_usd),
+                neha::usage::format_credits(row.cost_micro_usd),
             );
         }
     }
     if !overview.grants.is_empty() {
-        println!("\nLedger:");
+        println!("\nLedger (credits):");
         for grant in &overview.grants {
-            let sign = if grant.amount_micro_usd >= 0 {
-                "+"
-            } else {
-                "-"
-            };
-            let abs = grant.amount_micro_usd.unsigned_abs();
             println!(
                 "  {}  {:<12}  {}  {}",
                 instant(Some(grant.created_at)),
-                format!("{sign}{}", neha::usage::format_micro_usd(abs)),
+                neha::usage::format_signed_credits(grant.amount_micro_usd),
                 grant.kind,
                 super::escape_text(grant.note.as_deref().unwrap_or("-")),
             );

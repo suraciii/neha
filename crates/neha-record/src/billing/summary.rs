@@ -226,6 +226,8 @@ pub struct UsageModelAggregate {
     pub cost_micro_usd: u64,
     /// Total prompt cache savings, in micro-USD.
     pub cache_savings_micro_usd: u64,
+    /// Prompt cache savings on Deployment Providers (in milli-credits).
+    pub deployment_cache_savings_micro_usd: u64,
     /// Calls whose cost is unpriced.
     pub unpriced_calls: u64,
     /// Distinct non-null Run ids across the Model rows.
@@ -284,6 +286,8 @@ pub struct UsageOriginAggregate {
     pub usage: Usage,
     /// Total cost in micro-USD.
     pub cost_micro_usd: u64,
+    /// Cost charged to Deployment Providers (in milli-credits).
+    pub deployment_cost_micro_usd: u64,
     /// Calls whose cost is unpriced.
     pub unpriced_calls: u64,
 }
@@ -329,6 +333,8 @@ pub struct UsageBotGroupAggregate {
     pub usage: Usage,
     /// Total cost in micro-USD.
     pub cost_micro_usd: u64,
+    /// Cost charged to Deployment Providers (in milli-credits).
+    pub deployment_cost_micro_usd: u64,
     /// Calls whose cost is unpriced.
     pub unpriced_calls: u64,
     /// Distinct non-null Run ids in this group.
@@ -472,6 +478,7 @@ struct BotAccumulator {
     calls: u64,
     usage: Usage,
     cost_micro_usd: u64,
+    deployment_cost_micro_usd: u64,
     unpriced_calls: u64,
 }
 
@@ -487,6 +494,7 @@ struct ComputerAccumulator {
 struct UsageSummaryTotals {
     model_cost_micro_usd: u64,
     cache_savings_micro_usd: u64,
+    deployment_cache_savings_micro_usd: u64,
     usage: Usage,
     distinct_runs: u64,
     call_count: u64,
@@ -615,6 +623,7 @@ fn finish_usage_summary(
             calls: agg.calls,
             usage: agg.usage,
             cost_micro_usd: agg.cost_micro_usd,
+            deployment_cost_micro_usd: agg.deployment_cost_micro_usd,
             unpriced_calls: agg.unpriced_calls,
         })
         .collect();
@@ -664,7 +673,9 @@ fn finish_usage_summary(
         compute_sessions: totals.compute_sessions,
         compute_rate_micro_usd_per_hour: compute_policy.rate_micro_usd_per_hour,
         hosted_compute_paused: compute_policy.paused,
+        compute_billed_in_credits: None,
         cache_savings_micro_usd: totals.cache_savings_micro_usd,
+        deployment_cache_savings_micro_usd: totals.deployment_cache_savings_micro_usd,
         usage: totals.usage,
         run_count: totals.distinct_runs,
         call_count: totals.call_count,
@@ -709,6 +720,7 @@ pub fn aggregate_usage_summary(
 ) -> UsageSummaryResult {
     let mut total_cost_micro_usd = 0u64;
     let mut cache_savings_micro_usd = 0u64;
+    let mut deployment_cache_savings_micro_usd = 0u64;
     let mut usage = Usage::default();
     let mut distinct_runs: HashSet<Id> = HashSet::new();
     let mut call_count = 0u64;
@@ -724,6 +736,7 @@ pub fn aggregate_usage_summary(
         calls: u64,
         usage: Usage,
         cost_micro_usd: u64,
+        deployment_cost_micro_usd: u64,
         unpriced_calls: u64,
     }
 
@@ -764,6 +777,8 @@ pub fn aggregate_usage_summary(
             ProviderScope::Deployment => {
                 deployment_cost_micro_usd =
                     deployment_cost_micro_usd.saturating_add(row.cost_micro_usd);
+                deployment_cache_savings_micro_usd =
+                    deployment_cache_savings_micro_usd.saturating_add(row.cache_savings_micro_usd);
             }
         }
 
@@ -873,6 +888,7 @@ pub fn aggregate_usage_summary(
             calls: 0,
             usage: Usage::default(),
             cost_micro_usd: 0,
+            deployment_cost_micro_usd: 0,
             unpriced_calls: 0,
         });
         if let Some(run_id) = row.run_id {
@@ -881,6 +897,11 @@ pub fn aggregate_usage_summary(
         bot_entry.calls = bot_entry.calls.saturating_add(1);
         bot_entry.usage += row.usage;
         bot_entry.cost_micro_usd = bot_entry.cost_micro_usd.saturating_add(row.cost_micro_usd);
+        if row.provider_scope == ProviderScope::Deployment {
+            bot_entry.deployment_cost_micro_usd = bot_entry
+                .deployment_cost_micro_usd
+                .saturating_add(row.cost_micro_usd);
+        }
         if row.pricing_status == PricingStatus::Unpriced {
             bot_entry.unpriced_calls = bot_entry.unpriced_calls.saturating_add(1);
         }
@@ -892,6 +913,7 @@ pub fn aggregate_usage_summary(
                 calls: 0,
                 usage: Usage::default(),
                 cost_micro_usd: 0,
+                deployment_cost_micro_usd: 0,
                 unpriced_calls: 0,
             });
         origin_entry.calls = origin_entry.calls.saturating_add(1);
@@ -899,6 +921,11 @@ pub fn aggregate_usage_summary(
         origin_entry.cost_micro_usd = origin_entry
             .cost_micro_usd
             .saturating_add(row.cost_micro_usd);
+        if row.provider_scope == ProviderScope::Deployment {
+            origin_entry.deployment_cost_micro_usd = origin_entry
+                .deployment_cost_micro_usd
+                .saturating_add(row.cost_micro_usd);
+        }
         if row.pricing_status == PricingStatus::Unpriced {
             origin_entry.unpriced_calls = origin_entry.unpriced_calls.saturating_add(1);
         }
@@ -1004,6 +1031,7 @@ pub fn aggregate_usage_summary(
     let totals = UsageSummaryTotals {
         model_cost_micro_usd: total_cost_micro_usd,
         cache_savings_micro_usd,
+        deployment_cache_savings_micro_usd,
         usage,
         distinct_runs: distinct_runs.len() as u64,
         call_count,
@@ -1027,6 +1055,7 @@ pub fn aggregate_usage_summary(
                     calls: agg.calls,
                     usage: agg.usage,
                     cost_micro_usd: agg.cost_micro_usd,
+                    deployment_cost_micro_usd: agg.deployment_cost_micro_usd,
                     unpriced_calls: agg.unpriced_calls,
                 },
             )
@@ -1118,6 +1147,7 @@ pub fn aggregate_usage_summary_from_sql(
     let mut totals = UsageSummaryTotals {
         model_cost_micro_usd: 0,
         cache_savings_micro_usd: 0,
+        deployment_cache_savings_micro_usd: 0,
         usage: Usage::default(),
         distinct_runs: 0,
         call_count: 0,
@@ -1133,6 +1163,7 @@ pub fn aggregate_usage_summary_from_sql(
     if let Some(model) = model {
         totals.model_cost_micro_usd = model.cost_micro_usd;
         totals.cache_savings_micro_usd = model.cache_savings_micro_usd;
+        totals.deployment_cache_savings_micro_usd = model.deployment_cache_savings_micro_usd;
         totals.usage = model.usage;
         totals.distinct_runs = model.runs;
         totals.call_count = model.calls;
@@ -1167,6 +1198,7 @@ pub fn aggregate_usage_summary_from_sql(
                     calls: group.calls,
                     usage: group.usage,
                     cost_micro_usd: group.cost_micro_usd,
+                    deployment_cost_micro_usd: group.deployment_cost_micro_usd,
                     unpriced_calls: group.unpriced_calls,
                 },
             );
@@ -1247,6 +1279,7 @@ pub fn aggregate_usage_summary_from_sql(
                 calls: 0,
                 usage: Usage::default(),
                 cost_micro_usd: 0,
+                deployment_cost_micro_usd: 0,
                 unpriced_calls: 0,
             });
             bot_entry.runs = bot_entry.runs.saturating_add(group.runs);
@@ -1255,6 +1288,9 @@ pub fn aggregate_usage_summary_from_sql(
             bot_entry.cost_micro_usd = bot_entry
                 .cost_micro_usd
                 .saturating_add(group.cost_micro_usd);
+            bot_entry.deployment_cost_micro_usd = bot_entry
+                .deployment_cost_micro_usd
+                .saturating_add(group.deployment_cost_micro_usd);
             bot_entry.unpriced_calls = bot_entry
                 .unpriced_calls
                 .saturating_add(group.unpriced_calls);

@@ -12,7 +12,11 @@ import {
   followedComputerUpdateView,
   missingCapabilityExplanation,
 } from "@/shared/lib/computers";
-import { computeDrainingReason, formatHourlyRate } from "@/shared/lib/usage";
+import {
+  computeDrainingReason,
+  formatCreditsHourlyRate,
+  formatHourlyRate,
+} from "@/shared/lib/usage";
 import ActionMenu from "@/shared/ui/ActionMenu";
 import Badge from "@/shared/ui/Badge";
 import Banner from "@/shared/ui/Banner";
@@ -746,7 +750,9 @@ export default function ComputerDetailView(props: {
             <p class="row__meta computer-device__meta">
               {computeRate() > 0
                 ? t("settings.computers.compute.rate", {
-                    rate: formatHourlyRate(computeRate()),
+                    rate: sectionProps.computersCapability.compute_billed_in_credits
+                      ? formatCreditsHourlyRate(computeRate())
+                      : formatHourlyRate(computeRate()),
                   })
                 : t("settings.computers.compute.free")}
             </p>

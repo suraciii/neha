@@ -1,7 +1,7 @@
 import type { Model } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { modelThinks } from "@/shared/lib/models";
-import { formatModelRate } from "@/shared/lib/usage";
+import { formatDeploymentModelRate, formatModelRate } from "@/shared/lib/usage";
 import Icon, { type IconName } from "@/shared/ui/Icon";
 import Tooltip from "@/shared/ui/Tooltip";
 import "./ModelCaps.css";
@@ -45,7 +45,10 @@ function CapabilityMark(props: { icon: IconName; label: string; compact?: boolea
 // stays short and never reads as a warning. `compact` keeps only the capability
 // marks for a chooser row, leaving context and rate to the Model settings.
 export default function ModelCaps(props: { model: Model; class?: string; compact?: boolean }) {
-  const rate = () => formatModelRate(props.model.pricing);
+  const rate = () =>
+    props.model.scope === "deployment"
+      ? formatDeploymentModelRate(props.model.pricing)
+      : formatModelRate(props.model.pricing);
   return (
     <span class={["model-caps", props.class ?? ""].filter(Boolean).join(" ")}>
       {props.compact ? null : (

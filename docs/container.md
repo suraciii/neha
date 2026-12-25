@@ -134,7 +134,8 @@ Edit `.env`:
 | `NEHA_MAX_QUEUE_SIZE` | Optional cap on workers waiting for an active slot; defaults to twice `NEHA_MAX_ACTIVE_WORKERS` with a floor of 16. A wake that finds the queue full reports the Hosted Computer as busy |
 | `NEHA_WORKING_DIR_ARCHIVE_IDLE_DAYS` | Archive a Hosted Computer's working directory to S3 and release its volume after this many days without use; `0` (the default) disables it, and `0` through `3650` is accepted. Only a Cluster deployment with S3 storage and the Kubernetes Supervisor archives; the Docker and Compose Supervisor has no archive or restore route, and an enabled start without S3 storage or a Supervisor is refused |
 | `NEHA_WORKER_ORPHAN_DISCONNECT_SECONDS` | How long a Worker that cannot reach any Space waits before exiting for the Supervisor to replace it; the default is 1800 seconds |
-| `NEHA_HOSTED_COMPUTE_RATE_USD_PER_HOUR` | The default hourly rate for worker runtime when the Control Plane names no rate; `0` is Free. `neha operator compute price` sets the rate on the Control Plane |
+| `NEHA_HOSTED_COMPUTE_RATE_CREDITS_PER_HOUR` | The default Hosted Compute hourly rate in Credits per hour on multi-Space Deployments when the Control Plane names no rate; `0` is Free. `neha operator compute price` sets the rate on the Control Plane |
+| `NEHA_HOSTED_COMPUTE_RATE_USD_PER_HOUR` | The default hourly rate in USD per hour on single-Space Hosted Deployments (and fallback on multi-Space Deployments at `1,000 Credits ≈ $1`) when the Control Plane names no rate; `0` is Free |
 | `NEHA_WORKER_EGRESS` | `auto`, `restricted`, or `open`; [Worker egress](#worker-egress) explains the tradeoff |
 | `NEHA_LOG` | The JSON diagnostics level; `info` by default, `debug` for more detail |
 | `NEHA_LOG_FORMAT` | `json` by default; `text` for a person reading the container output |

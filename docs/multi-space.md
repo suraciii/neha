@@ -138,9 +138,9 @@ the Account menu inside the default Space. The Console's **Your Spaces** page
 Hosted Deployment that sends email or offers external sign-in; on a multi-Space
 Deployment it also joins a Space from an invitation link;
 **Account & security** (`/console/account`) holds the Account's sign-in
-settings; **Billing** (`/console/billing`) appears on multi-Space Deployments
-with hosted billing to show the Account's Deployment credit balance, grant
-history, and cross-Space spend; and **Administration** (`/console/admin`)
+settings; **Credits** (`/console/billing`) appears on multi-Space Deployments
+with hosted billing to show the Account's Credits balance, grant
+history, and cross-Space hosted usage; and **Administration** (`/console/admin`)
 appears only to an Operator. A Hosted Deployment that sends no email and offers no external
 sign-in offers link invitations only; its Console shows no received-invitation
 inbox or email-verification prompt, and omits **Invitations** when it also has
@@ -508,7 +508,7 @@ made in self-test mode, and the first Operator, start unverified; they can
 verify from their signed-in root session (or `neha account email verify`) before using
 password reset. An invitation redemption or Email OTP sign-up that required a code
 marks the new Account verified. When a mail transport is configured, automatic
-initial Deployment credits are granted only after email verification.
+initial Account Credits are granted only after email verification.
 
 An Operator proves delivery with `neha operator mail test <address>`. The
 command sends one test message and reports `{"sent": true}` with `--json`, or
@@ -568,11 +568,11 @@ and `default_space_quota` (`1` by default in multi-Space mode).
   username-backed Accounts even when they return no verified email. On a Cluster
   Deployment, set `NEHA_AUTH_REQUIRE_EMAIL=false` on Space pods as well so Space
   bootstrap matches the Control Plane.
-- On a multi-Space Deployment that grants automatic initial Deployment credits,
+- On a multi-Space Deployment that grants automatic initial Account Credits,
   set `initial_credit_invited_only = true` under `[auth]` (or
   `NEHA_INITIAL_CREDIT_INVITED_ONLY=true`) so only Operator and
-  Account-invited Accounts receive automatic initial credits while openly
-  registered Accounts start with zero free credit.
+  Account-invited Accounts receive automatic initial Credits while openly
+  registered Accounts start with zero free Credits.
 
 A reset request says `sent` even when delivery fails, so it never reveals
 whether an email belongs to an Account; an Operator reads the

@@ -214,6 +214,18 @@ describe("quotaFailureOf", () => {
     expect(quotaFailureOf("quota_exceeded", ownerLimit)).toBe("member_limit");
     expect(quotaFailureOf("quota_exceeded", memberLimit)).toBe("member_limit_other");
     expect(quotaFailureOf("quota_exceeded", deploymentCredit)).toBe("deployment_credit");
+    expect(
+      quotaFailureOf(
+        "quota_exceeded",
+        "I could not answer: your Account credits are exhausted (1,000 / 2,000 credits); check Credits in Console or switch to a Space or Personal Model",
+      ),
+    ).toBe("deployment_credit");
+    expect(
+      quotaFailureOf(
+        "quota_exceeded",
+        "I could not answer: Account credits for this request are exhausted; check Credits in Console or switch to a Space or Personal Model",
+      ),
+    ).toBe("deployment_credit");
     expect(quotaFailureOf("quota_exceeded", deploymentPaused)).toBe("deployment_paused");
     expect(quotaFailureOf("quota_exceeded", deploymentSuspended)).toBe("deployment_suspended");
     expect(
@@ -223,6 +235,18 @@ describe("quotaFailureOf", () => {
       ),
     ).toBe("deployment_unavailable");
     expect(quotaFailureOf(undefined, computeCredit)).toBe("compute_credit");
+    expect(
+      quotaFailureOf(
+        undefined,
+        "your Account credits are exhausted (1,000 / 2,000 credits); check Credits in Console or run the Bot on a Local Computer",
+      ),
+    ).toBe("compute_credit");
+    expect(
+      quotaFailureOf(
+        undefined,
+        "this Bot's Hosted Computer cannot run because its owner's Account credits are exhausted; ask the Computer's owner or run the Bot on a Local Computer",
+      ),
+    ).toBe("compute_credit");
     expect(quotaFailureOf(undefined, computePaused)).toBe("compute_paused");
     expect(quotaFailureOf(undefined, computeSuspended)).toBe("compute_suspended");
     expect(quotaFailureOf(undefined, computeOwnerLimit)).toBe("compute_owner_limit");

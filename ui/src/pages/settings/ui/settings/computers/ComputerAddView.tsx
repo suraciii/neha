@@ -3,7 +3,7 @@
 import { Show } from "solid-js";
 import type { Computer } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { formatHourlyRate } from "@/shared/lib/usage";
+import { formatCreditsHourlyRate, formatHourlyRate } from "@/shared/lib/usage";
 import { Field, Input } from "@/shared/ui/Field";
 import IconButton from "@/shared/ui/IconButton";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
@@ -126,9 +126,16 @@ export default function ComputerAddView(props: { ctx: ComputersViewContext }) {
           <Show when={!sectionProps.isLocalDeployment && computeSupported()}>
             <span class="field__hint">
               {computeRate() > 0
-                ? t("settings.computers.create.rate", {
-                    rate: formatHourlyRate(computeRate()),
-                  })
+                ? t(
+                    sectionProps.computersCapability.compute_billed_in_credits
+                      ? "settings.computers.create.rateCredits"
+                      : "settings.computers.create.rate",
+                    {
+                      rate: sectionProps.computersCapability.compute_billed_in_credits
+                        ? formatCreditsHourlyRate(computeRate())
+                        : formatHourlyRate(computeRate()),
+                    },
+                  )
                 : t("settings.computers.create.free")}
             </span>
           </Show>

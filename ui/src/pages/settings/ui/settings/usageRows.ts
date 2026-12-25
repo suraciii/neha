@@ -4,6 +4,7 @@ import { safeProviderName } from "@/shared/lib/models";
 import {
   formatComputeDuration,
   formatCostCoverage,
+  formatCredits,
   formatMicroUsd,
   modelProviderId,
   modelSourceLabels,
@@ -39,7 +40,10 @@ export function modelUsageRows(rows: readonly ModelRow[]): UsageLedgerRow[] {
       sub,
       calls: row.calls,
       unpriced: row.unpriced_calls > 0,
-      amount: formatCostCoverage(row.cost_micro_usd, row.unpriced_calls, row.calls),
+      amount:
+        row.provider_scope === "deployment"
+          ? formatCredits(row.cost_micro_usd)
+          : formatCostCoverage(row.cost_micro_usd, row.unpriced_calls, row.calls),
       facts:
         row.unpriced_calls > 0
           ? [
@@ -65,6 +69,7 @@ export function computerUsageRows(
   rows: readonly ComputerUsageRow[],
   options: {
     local: boolean;
+    credits?: boolean;
     ownerOf?: (row: ComputerUsageRow) => string | null;
   },
 ): UsageLedgerRow[] {
@@ -94,7 +99,11 @@ export function computerUsageRows(
       key: `computer:${row.computer_id ?? row.computer_name}:${index}`,
       name: names[index] ?? displayNames[index] ?? row.computer_name,
       sub: owner ?? undefined,
-      amount: options.local ? runtime : formatMicroUsd(row.cost_micro_usd),
+      amount: options.local
+        ? runtime
+        : options.credits
+          ? formatCredits(row.cost_micro_usd)
+          : formatMicroUsd(row.cost_micro_usd),
       facts,
     };
   });

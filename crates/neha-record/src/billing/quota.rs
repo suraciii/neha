@@ -6,7 +6,7 @@ use neha::billing::{DeploymentBudget, MemberBudget};
 use neha::id::Id;
 use neha::surface::{AccountCreditSummary, MemberQuotaMode, MemberQuotaStatus};
 use neha::time::Timestamp;
-use neha::usage::{ComputePolicy, ProviderScope, format_micro_usd};
+use neha::usage::{ComputePolicy, ProviderScope, format_credits, format_micro_usd};
 
 use super::{
     BillingNotifier, DelegatedModels, HostedComputePricing, QuotaRefusal, QuotaReservations,
@@ -78,15 +78,15 @@ impl ComputeRefusal {
                 spent_micro_usd,
                 for_owner: true,
             } => format!(
-                "your Account Deployment credit is exhausted ({} / {}); check Billing in Console or run the Bot on a Local Computer",
-                format_micro_usd(*spent_micro_usd),
-                format_micro_usd(*granted_micro_usd),
+                "your Account credits are exhausted ({} / {} credits); check Credits in Console or run the Bot on a Local Computer",
+                format_credits(*spent_micro_usd),
+                format_credits(*granted_micro_usd),
             ),
             Self::AccountCreditExhausted {
                 for_owner: false, ..
-            } => "this Bot's Hosted Computer cannot run because its owner's Deployment credit is exhausted; ask the Computer's owner or run on a Local Computer".to_owned(),
+            } => "this Bot's Hosted Computer cannot run because its owner's Account credits are exhausted; ask the Computer's owner or run on a Local Computer".to_owned(),
             Self::AccountSuspended { for_owner: true } => {
-                "your Account's Deployment Hosted Compute access is suspended by the Operator; contact your Deployment Operator or run the Bot on a Local Computer".to_owned()
+                "your Account's Hosted Compute access is suspended by the Operator; contact your Deployment Operator or run the Bot on a Local Computer".to_owned()
             }
             Self::AccountSuspended { for_owner: false } => {
                 "this Bot's Hosted Computer is suspended by the Deployment Operator; ask the Computer's owner or run on a Local Computer".to_owned()

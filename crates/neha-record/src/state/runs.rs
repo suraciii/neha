@@ -644,13 +644,19 @@ const TRANSPORT_KINDS: [&str; 7] = [
 ];
 
 /// The quota refusals the Space writes with no varying part.
-const FIXED_QUOTA_REFUSALS: [&str; 6] = [
+const FIXED_QUOTA_REFUSALS: [&str; 9] = [
     "this Space's Deployment hosted Model access is suspended by the Operator; \
      switch to a Space or Personal Model or contact your Operator",
     "your Account's Deployment hosted access is suspended by the Operator; \
      switch to a Space or Personal Model or contact your Operator",
     "Deployment hosted access for this request is suspended by the Operator; \
      switch to a Space or Personal Model",
+    "your Account's hosted access is suspended by the Operator; \
+     switch to a Space or Personal Model or contact your Operator",
+    "hosted access for this request is suspended by the Operator; \
+     switch to a Space or Personal Model",
+    "Account credits for this request are exhausted; \
+     check Credits in Console or switch to a Space or Personal Model",
     "Deployment hosted Model credit is exhausted; check Billing in Console or switch to a Space or Personal Model",
     "Deployment hosted Models are paused by the Operator; \
      switch to a Space or Personal Model or try again later",
@@ -709,6 +715,8 @@ fn quota_exceeded(text: &str) -> bool {
         "); ask your Deployment Operator for more credit or switch to a Space or Personal Model";
     const ACCOUNT_CONSOLE: &str =
         "); check Billing in Console or switch to a Space or Personal Model";
+    const ACCOUNT_CREDITS_CONSOLE: &str =
+        " credits); check Credits in Console or switch to a Space or Personal Model";
     const UNPRICED: &str = "\" has no configured price; ask a Space Admin to set its price or mark it Free ($0) in Settings -> Models";
     if let Some(rest) = text.strip_prefix("your monthly Space Model spending limit is reached (") {
         let rest = take_money(rest)
@@ -740,6 +748,12 @@ fn quota_exceeded(text: &str) -> bool {
             .and_then(take_money)
             == Some(OPERATOR);
     }
+    if let Some(rest) = text.strip_prefix("your Account credits are exhausted (") {
+        return take_credits(rest)
+            .and_then(|rest| rest.strip_prefix(" / "))
+            .and_then(take_credits)
+            == Some(ACCOUNT_CREDITS_CONSOLE);
+    }
     if let Some(rest) = text.strip_prefix("your Account Deployment credit is exhausted (") {
         return take_money(rest)
             .and_then(|rest| rest.strip_prefix(" / "))
@@ -747,6 +761,29 @@ fn quota_exceeded(text: &str) -> bool {
             == Some(ACCOUNT_CONSOLE);
     }
     false
+}
+
+/// Splits one formatted Credits count (`0`, `< 1`, `1,850`) from a quota sentence.
+fn take_credits(text: &str) -> Option<&str> {
+    if let Some(rest) = text.strip_prefix("< 1") {
+        return Some(rest);
+    }
+    let mut end = 0;
+    for (idx, ch) in text.char_indices() {
+        if ch.is_ascii_digit() || ch == ',' {
+            end = idx + ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    if end == 0 {
+        return None;
+    }
+    let token = &text[..end];
+    if token.starts_with(',') || token.ends_with(',') || token.contains(",,") {
+        return None;
+    }
+    Some(&text[end..])
 }
 
 /// Splits the leading ASCII digits of a sentence from the rest of it.
@@ -2107,5 +2144,46 @@ impl State {
                 run.bot == bot && keep(run) && self.resume_kind(run) == Some(ResumeKind::Denied)
             })
             .min_by_key(|run| run.seq)
+    }
+}
+
+#[cfg(test)]
+mod quota_classification_tests {
+    use super::legacy_error_code;
+
+    #[test]
+    fn recognizes_credits_and_legacy_usd_refusal_sentences() {
+        assert_eq!(
+            legacy_error_code(
+                "I could not answer: your Account credits are exhausted (1,000 / 2,000 credits); check Credits in Console or switch to a Space or Personal Model"
+            ),
+            Some("quota_exceeded")
+        );
+        assert_eq!(
+            legacy_error_code(
+                "I could not answer: Account credits for this request are exhausted; check Credits in Console or switch to a Space or Personal Model"
+            ),
+            Some("quota_exceeded")
+        );
+        assert_eq!(
+            legacy_error_code(
+                "I could not answer: your Account's hosted access is suspended by the Operator; switch to a Space or Personal Model or contact your Operator"
+            ),
+            Some("quota_exceeded")
+        );
+        // Legacy records written before the currency-free migration still classify.
+        assert_eq!(
+            legacy_error_code(
+                "I could not answer: your Account Deployment credit is exhausted ($1.00 / $2.00); check Billing in Console or switch to a Space or Personal Model"
+            ),
+            Some("quota_exceeded")
+        );
+        assert_eq!(
+            legacy_error_code(
+                "I could not answer: this Space's Deployment hosted Model credit is exhausted ($1.00 / $2.00); ask your Deployment Operator for more credit or switch to a Space or Personal Model"
+            ),
+            Some("quota_exceeded")
+        );
+        assert_eq!(legacy_error_code("unrelated network error"), None);
     }
 }

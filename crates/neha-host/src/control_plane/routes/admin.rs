@@ -193,6 +193,10 @@ pub(super) async fn admin_spaces(
 #[derive(Deserialize)]
 pub(super) struct CreditAdjustRequest {
     #[serde(default)]
+    amount_milli_credits: Option<u64>,
+    #[serde(default)]
+    amount_credits: Option<String>,
+    #[serde(default)]
     amount_micro_usd: Option<u64>,
     #[serde(default)]
     amount_usd: Option<String>,
@@ -202,6 +206,13 @@ pub(super) struct CreditAdjustRequest {
 
 impl CreditAdjustRequest {
     fn resolve_micro_usd(&self) -> Result<u64, HostApiError> {
+        if let Some(milli) = self.amount_milli_credits {
+            return Ok(milli);
+        }
+        if let Some(credits) = self.amount_credits.as_deref() {
+            return neha::usage::parse_credits_to_milli(credits)
+                .map_err(|error| HostApiError::invalid(error.to_string()));
+        }
         if let Some(micro) = self.amount_micro_usd {
             return Ok(micro);
         }
@@ -210,7 +221,7 @@ impl CreditAdjustRequest {
                 .map_err(|error| HostApiError::invalid(error.to_string()));
         }
         Err(HostApiError::invalid(
-            "provide amount_micro_usd or amount_usd",
+            "provide amount_credits or amount_milli_credits",
         ))
     }
 }
@@ -754,4 +765,31 @@ pub(super) async fn admin_deployment_usage(
         .admin_deployment_usage(&authed.account, period, space_filter, account_filter, kind)
         .await?;
     Ok(Json(json!(summary)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CreditAdjustRequest;
+
+    #[test]
+    fn credit_adjust_request_accepts_credits_and_legacy_usd_fields() {
+        let by_credits: CreditAdjustRequest =
+            serde_json::from_str(r#"{"amount_credits":"5000"}"#).unwrap();
+        assert_eq!(by_credits.resolve_micro_usd().ok(), Some(5_000_000));
+
+        let by_milli: CreditAdjustRequest =
+            serde_json::from_str(r#"{"amount_milli_credits":2500000}"#).unwrap();
+        assert_eq!(by_milli.resolve_micro_usd().ok(), Some(2_500_000));
+
+        let by_legacy_usd: CreditAdjustRequest =
+            serde_json::from_str(r#"{"amount_usd":"5.00"}"#).unwrap();
+        assert_eq!(by_legacy_usd.resolve_micro_usd().ok(), Some(5_000_000));
+
+        let by_legacy_micro: CreditAdjustRequest =
+            serde_json::from_str(r#"{"amount_micro_usd":1000000}"#).unwrap();
+        assert_eq!(by_legacy_micro.resolve_micro_usd().ok(), Some(1_000_000));
+
+        let empty: CreditAdjustRequest = serde_json::from_str(r#"{}"#).unwrap();
+        assert!(empty.resolve_micro_usd().is_err());
+    }
 }

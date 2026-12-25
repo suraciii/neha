@@ -158,6 +158,7 @@ export default function AdminSystemTab(props: AdminSystemTabProps) {
     >
       <Show when={props.singleSpace && props.system?.workers_enabled}>
         <HostedComputeCard
+          unit="usd"
           rateMicroUsdPerHour={
             props.billing.deploymentConfig()?.hosted_compute_rate_micro_usd_per_hour ?? 0
           }

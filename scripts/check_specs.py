@@ -149,6 +149,7 @@ AVOID_TERMS = (
     ("computer-local", "Computer MCP"),
     ("exception rule", "Approval exception"),
     ("tool permission", "Approval rule"),
+    ("deployment credit", "Credit"),
 )
 AVOID_PATTERNS = tuple(
     (

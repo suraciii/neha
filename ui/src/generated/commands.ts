@@ -1623,9 +1623,15 @@ always_on: boolean,
  */
 compute_supported?: boolean,
 /**
- * The effective Hosted Compute rate in micro-USD per hour; `0` is Free.
+ * The effective Hosted Compute rate in micro-USD per hour (or milli-credits
+ * per hour when `compute_billed_in_credits` is true); `0` is Free.
  */
 compute_rate_micro_usd_per_hour?: number,
+/**
+ * Whether Hosted Compute on this Space bills Account Credits (multi-Space Hosted)
+ * instead of USD against the Space Member monthly limit (single-Space Hosted).
+ */
+compute_billed_in_credits?: boolean,
 /**
  * Whether the Operator paused Hosted Computers deployment-wide.
  */
