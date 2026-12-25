@@ -1,14 +1,13 @@
 const assert = require("node:assert/strict");
 const { EventEmitter } = require("node:events");
 const fs = require("node:fs");
-const os = require("node:os");
 const path = require("node:path");
 const { test } = require("node:test");
-const vm = require("node:vm");
 
+const { redactUrl } = require("../src/logs");
 const selection = require("../src/selection");
+const { createTestShell, flush } = require("./support/shell-harness");
 
-const FAKE_CLI = path.join(__dirname, "support", "fake-neha.js");
 const SPACE = "https://acme.example.com";
 const ROOT = "https://example.com";
 const LOGIN = `${ROOT}/login?space=space-123`;
@@ -68,33 +67,14 @@ function fakeView(onLoad) {
   return view;
 }
 
-async function flush() {
-  await new Promise((resolve) => setImmediate(resolve));
-}
-
 async function bootShell(
   t,
-  {
-    savedModel = null,
-    onLoad = null,
-    probeStatus = 200,
-    onRequest = null,
-    onFetch = null,
-    exposeContext = false,
-  } = {},
+  { savedModel = null, onLoad = null, probeStatus = 200, onRequest = null, onFetch = null } = {},
 ) {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), "neha-root-view-"));
-  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
-  const modelFile = path.join(home, "desktop-space.json");
-  if (savedModel !== null) {
-    fs.writeFileSync(modelFile, JSON.stringify(savedModel));
-  }
   const views = [];
-  const ipc = new Map();
   const fetches = [];
   const requests = [];
   const logLines = [];
-  let menu = [];
   let windowTitle = "";
   let now = 20_000;
   let startup;
@@ -121,24 +101,15 @@ async function bootShell(
       });
     },
   };
-  const electron = {
-    app: {
-      isPackaged: false,
-      requestSingleInstanceLock: () => true,
-      getLocale: () => "en-US",
-      getPreferredSystemLanguages: () => ["en-US"],
-      on: () => {},
-      whenReady: () => ({
-        // biome-ignore lint/suspicious/noThenProperty: test fake mirrors Electron's thenable whenReady.
-        then: (callback) => {
-          startup = Promise.resolve().then(callback);
-          return startup;
-        },
-      }),
-      getPath: () => home,
-      setPath: () => {},
-      quit: () => {},
-      exit: () => {},
+  class Clock extends Date {
+    static now() {
+      return now;
+    }
+  }
+  const app = createTestShell(t, {
+    autoStart: false,
+    onReady: (callback) => {
+      startup = Promise.resolve().then(callback);
     },
     BrowserWindow: class {
       constructor() {
@@ -173,89 +144,50 @@ async function bootShell(
         views.push(this);
       }
     },
-    dialog: { showErrorBox: () => {} },
-    ipcMain: { handle: (name, handler) => ipc.set(name, handler) },
-    Menu: {
-      buildFromTemplate: (template) => template,
-      setApplicationMenu: (template) => (menu = template),
+    electron: {
+      session: { defaultSession },
     },
-    net: { fetch: async () => new Response("Not found", { status: 404 }) },
-    protocol: { registerSchemesAsPrivileged: () => {}, handle: () => {} },
-    session: { defaultSession },
-    shell: { openExternal: async () => {}, openPath: async () => {} },
-  };
-  const logs = {
-    configure: () => ({
-      info: (...args) => logLines.push(args.map(String).join(" ")),
-      scope: () => ({ error: () => {} }),
-    }),
-    redactText: String,
-    redactUrl: (value) => new URL(value).origin,
-    logFile: () => path.join(home, "neha-desktop.log"),
-    tail: () => "",
-  };
-  const probeModule = {
-    probe: async (origin) => ({
-      status: typeof probeStatus === "function" ? await probeStatus(origin) : probeStatus,
-    }),
-    request: async (origin, options = {}) => {
-      requests.push({ origin, path: options.path, method: options.method ?? "GET" });
-      if (onRequest) return onRequest(origin, options);
-      return { status: 404, body: "" };
-    },
-    send: async () => ({ status: 200 }),
-  };
-  class Clock extends Date {
-    static now() {
-      return now;
-    }
-  }
-  const source = fs.readFileSync(path.join(__dirname, "../src/main.js"), "utf8");
-  const context = vm.createContext({
-    require: (name) => {
-      if (name === "electron") return electron;
-      if (name === "./selection") return selection;
-      if (name === "./logs") return logs;
-      if (name === "./probe") return probeModule;
-      if (name.startsWith("./")) return require(`../src/${name.slice(2)}`);
-      return require(name);
-    },
-    __dirname: path.join(__dirname, "../src"),
-    process: {
-      // The shell reads pairing tables through the CLI; CI has no Rust build.
-      env: {
-        NEHA_DESKTOP_FLAVOR: "stable",
-        NEHA_DESKTOP_HOME: home,
-        NEHA_COMPUTER_HOME: path.join(home, "cli"),
-        NEHA_BIN: FAKE_CLI,
+    lib: {
+      Date: Clock,
+      logs: {
+        configure: () => ({
+          info: (...args) => logLines.push(args.map(String).join(" ")),
+          scope: () => ({ error: () => {} }),
+        }),
+        redactText: String,
+        redactUrl,
+        logFile: (electronApp) => path.join(electronApp.getPath("logs"), "neha-desktop.log"),
+        tail: () => "",
       },
-      platform: process.platform,
-      stdout: { write: () => {} },
-      stderr: { write: () => {} },
+      probe: async (origin) => ({
+        status: typeof probeStatus === "function" ? await probeStatus(origin) : probeStatus,
+      }),
+      sendSpaceRequest: async (origin, options = {}) => {
+        requests.push({ origin, path: options.path, method: options.method ?? "GET" });
+        if (onRequest) return onRequest(origin, options);
+        return { status: 404, body: "" };
+      },
+      send: async () => ({ status: 200 }),
     },
-    console: { error: () => {} },
-    URL,
-    Response,
-    AbortSignal,
-    TextDecoder,
-    Date: Clock,
-    setTimeout,
-    clearTimeout,
-    ...(exposeContext ? { __nehaTestBridge: {} } : {}),
   });
-  vm.runInContext(source, context);
+  app.process.env.NEHA_COMPUTER_HOME = path.join(app.home, "cli");
+  const modelFile = path.join(app.home, "desktop-space.json");
+  if (savedModel !== null) {
+    fs.writeFileSync(modelFile, JSON.stringify(savedModel));
+  }
+  app.shell.start();
   await startup;
   return {
-    home,
+    home: app.home,
     modelFile,
     views,
-    ipc,
+    ipc: app.ipc,
     fetches,
     requests,
     logLines,
     children,
     defaultSession,
-    menu: () => menu,
+    menu: app.menu,
     windowTitle: () => windowTitle,
     advanceNow: (ms) => {
       now += ms;
@@ -263,7 +195,7 @@ async function bootShell(
     readSaved: () => JSON.parse(fs.readFileSync(modelFile, "utf8")),
     readSavedIfAny: () =>
       fs.existsSync(modelFile) ? JSON.parse(fs.readFileSync(modelFile, "utf8")) : null,
-    ctx: exposeContext ? context.__nehaTestBridge.published.ctx : null,
+    ctx: app.ctx,
   };
 }
 
@@ -1794,7 +1726,6 @@ test("a stale Local SingleOrigin save heals from its bootstrap and never opens a
 test("a Local Space Console-looking path stays in its bridged view", async (t) => {
   const localOrigin = "http://neha-local.localhost:7337";
   const shell = await bootShell(t, {
-    exposeContext: true,
     savedModel: { version: 3, remotes: [], last: null },
   });
   shell.ctx.ensureLocalSpace = async () => `${localOrigin}/`;
@@ -1868,7 +1799,6 @@ test("a root handoff carrying the settings destination opens the Space with the 
 test("returning from a SingleOrigin Console keeps a Space already at the target page", async (t) => {
   const singleSpace = "https://neha.example.com";
   const shell = await bootShell(t, {
-    exposeContext: true,
     onRequest: async (origin, options) => {
       if (origin === singleSpace && options.path === "/api/space/bootstrap") {
         return {

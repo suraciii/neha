@@ -4,9 +4,7 @@ const assert = require("node:assert/strict");
 const { test } = require("node:test");
 const createSpaceStore = require("../src/space-store");
 const selection = require("../src/selection");
-const { loadMain } = require("./support/main-harness");
-
-const plain = (value) => JSON.parse(JSON.stringify(value));
+const { createTestShell } = require("./support/shell-harness");
 
 const ROOT = "https://neha.example.com";
 const SPACE = "https://design.neha.example.com";
@@ -71,13 +69,13 @@ function remoteStore(hostConfig = null, { sendSpaceRequest = null, realConfig = 
 }
 
 test("removeSpace refuses the Local Space and an unknown Space with codes", async (t) => {
-  const main = loadMain(t);
-  assert.deepEqual(plain(await main.context.removeSpace("local")), {
+  const main = createTestShell(t);
+  assert.deepEqual(await main.ctx.removeSpace("local"), {
     ok: false,
     code: "spaces.remove.local",
     message: "the Local Space cannot be removed from this app",
   });
-  assert.deepEqual(plain(await main.context.removeSpace("https://missing.example")), {
+  assert.deepEqual(await main.ctx.removeSpace("https://missing.example"), {
     ok: false,
     code: "spaces.remove.not_saved",
     message: "that Space is not saved here",
@@ -85,8 +83,8 @@ test("removeSpace refuses the Local Space and an unknown Space with codes", asyn
 });
 
 test("renameSpace refuses the Local Space with a code", (t) => {
-  const main = loadMain(t);
-  assert.deepEqual(plain(main.context.renameSpace("local", "Home")), {
+  const main = createTestShell(t);
+  assert.deepEqual(main.ctx.renameSpace("local", "Home"), {
     ok: false,
     code: "spaces.rename.local",
     message: "the Local Space has no name",
