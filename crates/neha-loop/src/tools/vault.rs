@@ -203,7 +203,7 @@ pub(super) fn vault_specs() -> Vec<ToolSpec> {
                     },
                     "ephemeral_only": {
                         "type": "boolean",
-                        "description": "Collect a one-off answer for this Run only (such as an OTP code). Never saved to the Vault and never reuses an existing entry."
+                        "description": "Collect a one-off answer for this Run only (such as an SMS/email OTP or single-step confirmation). Never saved to the Vault and never reuses an existing entry."
                     },
                     "template": {
                         "type": "string",
@@ -239,9 +239,13 @@ pub(super) fn vault_specs() -> Vec<ToolSpec> {
                                         },
                                         "format": {
                                             "type": "string",
-                                            "enum": ["uri", "email", "multiline", "one_time_code", "card_number"]
+                                            "enum": ["uri", "email", "multiline", "one_time_code", "card_number"],
+                                            "description": "Field format hint; use `one_time_code` for SMS or email verification codes (OTP)."
                                         },
-                                        "x-secret": {"type": "boolean"}
+                                        "x-secret": {
+                                            "type": "boolean",
+                                            "description": "Mark secret fields (including OTP codes) true so their values never enter this conversation."
+                                        }
                                     },
                                     "required": ["key", "title", "type"],
                                     "additionalProperties": false
@@ -257,7 +261,7 @@ pub(super) fn vault_specs() -> Vec<ToolSpec> {
                     },
                     "defaults": {
                         "type": "object",
-                        "description": "Prefilled values for non-secret fields, keyed by property name."
+                        "description": "Prefilled values for known non-secret fields (such as site URL or email), keyed by property name."
                     }
                 },
                 "required": ["label", "purpose"],

@@ -596,6 +596,275 @@ pub fn cap_mid_run_cut(
     (summarized > 0).then_some((cut, summarized))
 }
 
+/// The header introducing deterministic Page and File references extracted from
+/// compacted Record messages.
+pub(crate) const COMPACTED_REFERENCES_HEADER: &str =
+    "Key references in compacted history (from Record):";
+
+/// The most Messages scanned back from `up_to_seq` when extracting deterministic
+/// Page and File references for a compaction summary.
+const COMPACTED_REFERENCES_SCAN_MESSAGES: usize = 200;
+
+/// The most distinct Pages listed in one compacted references section.
+const MAX_COMPACTED_REFERENCE_PAGES: usize = 10;
+
+/// The most distinct Files listed in one compacted references section.
+const MAX_COMPACTED_REFERENCE_FILES: usize = 10;
+
+/// The longest Page title or File name emitted in a compacted reference line,
+/// in UTF-8 bytes.
+const MAX_COMPACTED_REFERENCE_TITLE_BYTES: usize = 120;
+
+/// Extracts the most recent distinct Page `(id, version)` pairs and File IDs
+/// referenced in compacted Record messages, returning each bounded list in
+/// chronological order.
+///
+/// Walking newest-first ensures an updated Page keeps its latest version and
+/// a long history keeps its most recent references rather than ancient ones.
+pub(crate) fn extract_compacted_reference_ids(
+    messages: &[MessageView],
+) -> (Vec<(Id, u32)>, Vec<Id>) {
+    use std::collections::HashSet;
+
+    let mut seen_pages = HashSet::new();
+    let mut pages = Vec::new();
+    let mut seen_files = HashSet::new();
+    let mut files = Vec::new();
+
+    for message in messages.iter().rev() {
+        if pages.len() < MAX_COMPACTED_REFERENCE_PAGES
+            && let Some(reference) = crate::run::action::page_reference(message)
+            && seen_pages.insert(reference.page)
+        {
+            pages.push((reference.page, reference.version));
+        }
+        if files.len() < MAX_COMPACTED_REFERENCE_FILES {
+            for file in message.file_ids().into_iter().rev() {
+                if seen_files.insert(file) {
+                    files.push(file);
+                    if files.len() == MAX_COMPACTED_REFERENCE_FILES {
+                        break;
+                    }
+                }
+            }
+        }
+        if pages.len() == MAX_COMPACTED_REFERENCE_PAGES
+            && files.len() == MAX_COMPACTED_REFERENCE_FILES
+        {
+            break;
+        }
+    }
+
+    pages.reverse();
+    files.reverse();
+    (pages, files)
+}
+
+/// Truncates `text` to at most `max_bytes` on a UTF-8 character boundary.
+fn truncate_utf8_bytes(text: &str, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        return text.to_owned();
+    }
+    let mut end = max_bytes;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].to_owned()
+}
+
+/// Formats deterministic Page and File pointers extracted from compacted Record
+/// messages, or `None` when neither Pages nor Files were referenced.
+pub(crate) fn format_compacted_references(
+    pages: &[(Id, u32, Option<String>)],
+    files: &[(Id, Option<String>)],
+) -> Option<String> {
+    if pages.is_empty() && files.is_empty() {
+        return None;
+    }
+    let mut out = String::from(COMPACTED_REFERENCES_HEADER);
+    for (page, version, title) in pages {
+        out.push_str(&format!("\n- page:{page} (v{version})"));
+        if let Some(title) = title.as_deref() {
+            let clean = truncate_utf8_bytes(
+                &neha_record::state::prompt_line(title.trim()),
+                MAX_COMPACTED_REFERENCE_TITLE_BYTES,
+            );
+            if !clean.is_empty() {
+                out.push_str(&format!(" \"{clean}\""));
+            }
+        }
+    }
+    for (file, name) in files {
+        out.push_str(&format!("\n- file:{file}"));
+        if let Some(name) = name.as_deref() {
+            let clean = truncate_utf8_bytes(
+                &neha_record::state::prompt_line(name.trim()),
+                MAX_COMPACTED_REFERENCE_TITLE_BYTES,
+            );
+            if !clean.is_empty() {
+                out.push_str(&format!(" \"{clean}\""));
+            }
+        }
+    }
+    Some(out)
+}
+
+/// Strips any existing or LLM-echoed deterministic compacted references section
+/// (`COMPACTED_REFERENCES_HEADER` followed by `- page:` / `- file:` bullets)
+/// so re-compaction replaces stale references instead of duplicating them.
+fn strip_compacted_references_section(summary: &str) -> String {
+    if !summary.contains(COMPACTED_REFERENCES_HEADER) {
+        return summary.to_owned();
+    }
+    let mut kept: Vec<&str> = Vec::new();
+    let mut in_section = false;
+    for line in summary.lines() {
+        let trimmed = line.trim();
+        if trimmed == COMPACTED_REFERENCES_HEADER {
+            in_section = true;
+            while kept.last().is_some_and(|prev| prev.trim().is_empty()) {
+                kept.pop();
+            }
+            continue;
+        }
+        if in_section {
+            if trimmed.starts_with("- page:") || trimmed.starts_with("- file:") {
+                continue;
+            }
+            if trimmed.is_empty() {
+                in_section = false;
+                continue;
+            }
+            in_section = false;
+        }
+        kept.push(line);
+    }
+    while kept.last().is_some_and(|prev| prev.trim().is_empty()) {
+        kept.pop();
+    }
+    kept.join("\n")
+}
+
+/// Appends a deterministic compacted references section onto a compaction
+/// summary, stripping any stale echoed section first so re-compaction stays
+/// idempotent and leaving summaries without references byte-identical.
+pub(crate) fn attach_compacted_references(summary: String, references: Option<&str>) -> String {
+    let cleaned = strip_compacted_references_section(&summary);
+    let Some(references) = references else {
+        return cleaned;
+    };
+    if cleaned.is_empty() {
+        return references.to_owned();
+    }
+    format!("{cleaned}\n\n{references}")
+}
+
+/// Returns whether `view` may be embedded into a compaction summary shared by
+/// every reader of `chat`.
+///
+/// Compactions are keyed by `(chat, thread, bot)` and shared across all Users
+/// in a Group or Board: embedding an `OwnerOnly`, `People`, or other-container
+/// Page would leak its ID, version, and title to other container members.
+fn page_visible_in_compaction(
+    state: &neha_record::state::State,
+    container_kind: neha_record::state::ContainerKind,
+    chat: Id,
+    view: &neha_record::state::PageView,
+    acting: Id,
+) -> bool {
+    if !state.can_read_page(&view.access, view.owner, view.chat, acting) {
+        return false;
+    }
+    match container_kind {
+        neha_record::state::ContainerKind::Chat => true,
+        neha_record::state::ContainerKind::Group => {
+            view.access == neha::record::PageAccess::Space
+                || (view.access == neha::record::PageAccess::Group && view.chat == chat)
+        }
+        neha_record::state::ContainerKind::Board => {
+            view.access == neha::record::PageAccess::Space
+                || (view.access == neha::record::PageAccess::Board && view.chat == chat)
+        }
+    }
+}
+
+/// Reads authoritative Page and File references from the Record up to
+/// `up_to_seq` and appends them deterministically to `summary` before
+/// `ChatCompacted` is written.
+///
+/// Storing the deterministic references inside the committed compaction
+/// summary guarantees live post-compaction context and crash-replay context
+/// stay byte-identical. When no Page or File exists in the compacted span,
+/// `summary` is returned unchanged.
+pub async fn append_compacted_references(
+    store: &neha_record::store::ProjectedStore,
+    state: neha_record::state::StateRef<'_>,
+    chat: Id,
+    thread: Option<Id>,
+    acting: Id,
+    up_to_seq: Seq,
+    summary: String,
+) -> String {
+    // Fail closed if state cannot be read or the container is unknown.
+    let Some(container_kind) = state
+        .read()
+        .ok()
+        .and_then(|state| neha_record::state::StateAccess::container_kind(&*state, chat))
+    else {
+        return summary;
+    };
+    let group = container_kind != neha_record::state::ContainerKind::Chat;
+    // Fail closed in threaded containers so sibling Threads never mix artifacts.
+    if group && thread.is_none() {
+        return summary;
+    }
+    let reader = store.reader();
+    let Ok(messages) = reader
+        .read_conversation_window(neha_record::store::read::HistoryWindowRequest {
+            chat,
+            thread: if group { thread } else { None },
+            around_seq: None,
+            after_seq: None,
+            before_seq: None,
+            max_seq: up_to_seq,
+            limit: COMPACTED_REFERENCES_SCAN_MESSAGES,
+        })
+        .await
+    else {
+        return summary;
+    };
+    let (page_refs, file_ids) = extract_compacted_reference_ids(&messages);
+    if page_refs.is_empty() && file_ids.is_empty() {
+        return attach_compacted_references(summary, None);
+    }
+    let mut pages = Vec::with_capacity(page_refs.len());
+    for (page, version) in page_refs {
+        let Ok(Some(view)) = reader.page_by_id(page).await else {
+            continue;
+        };
+        let readable = state.read().is_ok_and(|state| {
+            page_visible_in_compaction(&state, container_kind, chat, &view, acting)
+        });
+        if readable {
+            pages.push((page, version, Some(view.title)));
+        }
+    }
+    let mut files = Vec::with_capacity(file_ids.len());
+    if !file_ids.is_empty() {
+        let resolved = reader
+            .files_in_scope(chat, file_ids.clone())
+            .await
+            .unwrap_or_default();
+        for file in file_ids {
+            if let Some(view) = resolved.get(&file) {
+                files.push((file, Some(view.name.clone())));
+            }
+        }
+    }
+    let references = format_compacted_references(&pages, &files);
+    attach_compacted_references(summary, references.as_deref())
+}
+
 /// Returns the Message a compaction's summary enters the projection as.
 ///
 /// A summary is data, not an instruction: the header says what it is even when
@@ -1840,5 +2109,106 @@ mod tests {
 
         assert!(parse_notes("[]").is_empty());
         assert!(parse_notes("No new facts: []").is_empty());
+    }
+
+    #[test]
+    fn compacted_references_keep_newest_versions_cap_counts_and_omit_empty_spans() {
+        let chat = Id::new();
+        let page_updated = Id::new();
+        let mut messages = Vec::new();
+        // Add 12 distinct files and an updated Page across messages so both
+        // version deduplication and the 10-item cap are exercised.
+        let mut file_ids = Vec::new();
+        for index in 0..12 {
+            let mut msg = message(chat, None, (index + 1) as i64, Timestamp::UNIX_EPOCH);
+            let file_id = Id::new();
+            file_ids.push(file_id);
+            msg.files = vec![file_id];
+            if index == 1 {
+                msg.card = Some(
+                    serde_json::from_value(serde_json::json!({
+                        "kind": neha::record::PAGE_CARD_KIND,
+                        "input": { "page": page_updated, "version": 1 },
+                    }))
+                    .expect("page card"),
+                );
+            }
+            if index == 10 {
+                msg.card = Some(
+                    serde_json::from_value(serde_json::json!({
+                        "kind": neha::record::PAGE_CARD_KIND,
+                        "input": { "page": page_updated, "version": 3 },
+                    }))
+                    .expect("page card"),
+                );
+            }
+            messages.push(msg);
+        }
+
+        let (pages, files) = extract_compacted_reference_ids(&messages);
+        assert_eq!(
+            pages,
+            vec![(page_updated, 3)],
+            "updated Page keeps only its newest version"
+        );
+        assert_eq!(
+            files.len(),
+            MAX_COMPACTED_REFERENCE_FILES,
+            "files are bounded to the cap"
+        );
+        assert_eq!(
+            files,
+            file_ids[2..12],
+            "the 10 newest files are kept in chronological order"
+        );
+
+        let block = format_compacted_references(
+            &[(page_updated, 3, Some("Q4\nReport".to_owned()))],
+            &[(file_ids[11], Some("budget.xlsx".to_owned()))],
+        )
+        .expect("non-empty references");
+        assert!(block.starts_with(COMPACTED_REFERENCES_HEADER));
+        assert!(block.contains(&format!("- page:{page_updated} (v3) \"Q4\\nReport\"")));
+        assert!(block.contains(&format!("- file:{} \"budget.xlsx\"", file_ids[11])));
+
+        // Empty references leave the summary byte-identical (0 extra bytes).
+        assert_eq!(format_compacted_references(&[], &[]), None);
+        assert_eq!(
+            attach_compacted_references("Summary prose.".to_owned(), None),
+            "Summary prose."
+        );
+        // Attaching twice is idempotent.
+        let once = attach_compacted_references("Summary prose.".to_owned(), Some(&block));
+        let twice = attach_compacted_references(once.clone(), Some(&block));
+        assert_eq!(once, twice);
+
+        // Re-compaction strips an echoed older section (even mid-prose) when
+        // a Page upgrades from v1 -> v2 and a new File arrives.
+        let new_file = Id::new();
+        let echoed = format!(
+            "Updated handoff.\n\n\
+             {COMPACTED_REFERENCES_HEADER}\n\
+             - page:{page_updated} (v1) \"Old Title\"\n\
+             - file:{} \"old.csv\"\n\n\
+             Retrieval Hints: search budget",
+            file_ids[0]
+        );
+        let fresh_block = format_compacted_references(
+            &[(page_updated, 2, Some("New Title".to_owned()))],
+            &[(new_file, Some("new.csv".to_owned()))],
+        )
+        .expect("fresh references");
+        let recompacted = attach_compacted_references(echoed, Some(&fresh_block));
+        assert_eq!(
+            recompacted.matches(COMPACTED_REFERENCES_HEADER).count(),
+            1,
+            "re-compaction keeps exactly one references header: {recompacted}"
+        );
+        assert!(recompacted.contains("Updated handoff."));
+        assert!(recompacted.contains("Retrieval Hints: search budget"));
+        assert!(recompacted.contains(&format!("- page:{page_updated} (v2) \"New Title\"")));
+        assert!(recompacted.contains(&format!("- file:{new_file} \"new.csv\"")));
+        assert!(!recompacted.contains("(v1)"));
+        assert!(!recompacted.contains("old.csv"));
     }
 }

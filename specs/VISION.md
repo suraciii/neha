@@ -31,6 +31,7 @@ A Primary Bot sees across its owner's Boards, routes stray notes to the right on
 - **You own it.** The complete product runs on infrastructure the Operator controls, and every Provider is that Operator's choice.
 - **It lives where you choose.** A Bot's actions run on a Hosted Computer or on a Local Computer a User controls; on the Local one, its files, logins, and tools are the machine's own.
 - **Bots grow with Skills and tools.** Skills teach flexible workflows and how to drive specialist tools; Plugins add MCP tools and Skills while Neha's built-in Kernel stays fixed.
+- **Design with Bot intelligence.** Build code for hard boundaries and deterministic leverage where token work is slow or error-prone; leave orchestration, routing, and judgment to the Bot and Skills ([context engineering](../eng/context-engineering.md)).
 - **The CLI does everything the GUI does.** Neha is agent-native: whatever a User can do in the GUI, a User or an agent can do from the CLI.
 - **Made for everyone.** Neha serves non-technical people and technical power users in one product. The default experience works out of the box with zero jargon or setup, while deeper capability, configuration, and tools stay out of sight until wanted.
 - **Warm and gentle.** Neha feels calm, welcoming, and unhurried—never cold, pushy, or lecturing. It absorbs rough edges behind the scenes and returns careful, well-crafted work instead of noisy machinery.

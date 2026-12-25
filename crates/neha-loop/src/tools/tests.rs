@@ -3142,10 +3142,34 @@ fn the_vault_request_schema_advertises_its_shapes() {
         "a custom field names its key"
     );
     assert_eq!(properties["defaults"]["type"], "object");
+    assert!(
+        properties["defaults"]["description"]
+            .as_str()
+            .is_some_and(|d| d.contains("non-secret")),
+        "defaults schema documents non-secret pre-filling"
+    );
     assert_eq!(properties["ephemeral_only"]["type"], "boolean");
+    assert!(
+        properties["ephemeral_only"]["description"]
+            .as_str()
+            .is_some_and(|d| d.contains("OTP") && d.contains("Never saved")),
+        "ephemeral_only schema documents one-time codes"
+    );
     assert_eq!(
         field["properties"]["format"]["enum"],
         serde_json::json!(["uri", "email", "multiline", "one_time_code", "card_number"])
+    );
+    assert!(
+        field["properties"]["format"]["description"]
+            .as_str()
+            .is_some_and(|d| d.contains("one_time_code")),
+        "format schema documents one_time_code"
+    );
+    assert!(
+        field["properties"]["x-secret"]["description"]
+            .as_str()
+            .is_some_and(|d| d.contains("OTP")),
+        "x-secret schema documents marking OTP/secret fields"
     );
     assert_eq!(
         spec.parameters["required"],

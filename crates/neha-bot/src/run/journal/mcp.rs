@@ -40,8 +40,7 @@ const DESCRIPTION_SUMMARY_MAX_CHARS: usize = 80;
 pub const NEHA_GROUP: &str = "neha";
 
 /// The single summary line that stands for the built-in `neha` group.
-const NEHA_GROUP_SUMMARY: &str =
-    "Primary Bot tools for Space info, Bots, Computers, Groups, and Boards";
+pub const NEHA_GROUP_SUMMARY: &str = "Primary Bot tools for Space info, Bots, Computers, Groups, Boards, and Invitations (search by domain term or exact name)";
 
 /// The name of the built-in Automation tool group.
 pub const AUTOMATION_GROUP: &str = "automation";
@@ -1272,7 +1271,7 @@ impl McpCatalog {
         let mut groups: Vec<&str> = Vec::new();
         if self.groups.iter().any(|group| group.name == NEHA_GROUP) {
             groups.push(
-                "for the built-in `neha` group: \"computer\", \"bot\", \"group\", or \"board\"",
+                "for the built-in `neha` group: \"computer\", \"bot\", \"group\", \"board\", or \"invitation\"",
             );
         }
         if self.has_automation_group() {
@@ -1603,8 +1602,8 @@ mod tests {
     use super::{
         AUTOMATION_GROUP, AUTOMATION_GROUP_SUMMARY, CatalogTool, ComputerMcpSource,
         DESCRIPTION_SUMMARY_MAX_CHARS, DOCUMENT_GROUP, DOCUMENT_GROUP_SUMMARY, ExposedMcpTool,
-        LOAD_MAX_PER_CALL, McpCatalog, PROMPT_CATALOG_MAX_BYTES, PendingComputerMcp,
-        SEARCH_MAX_HITS, SKILL_GROUP, TEMPLATE_GROUP, description_summary,
+        LOAD_MAX_PER_CALL, McpCatalog, NEHA_GROUP, NEHA_GROUP_SUMMARY, PROMPT_CATALOG_MAX_BYTES,
+        PendingComputerMcp, SEARCH_MAX_HITS, SKILL_GROUP, TEMPLATE_GROUP, description_summary,
     };
 
     /// One exposed tool with an empty schema and a plain description.
@@ -2186,7 +2185,7 @@ mod tests {
     /// The exact one-line summary of the built-in group.
     fn neha_line() -> String {
         format!(
-            "- neha ({} tools): Primary Bot tools for Space info, Bots, Computers, Groups, and Boards",
+            "- {NEHA_GROUP} ({} tools): {NEHA_GROUP_SUMMARY}",
             neha_loop::tools::SPACE_MANAGEMENT_NAMES.len() + 1
         )
     }
@@ -2323,7 +2322,7 @@ mod tests {
         let hint = answer["hint"]
             .as_str()
             .expect("a truncated search says how to narrow it");
-        for term in ["computer", "bot", "group", "board", "`tools`"] {
+        for term in ["computer", "bot", "group", "board", "invitation", "`tools`"] {
             assert!(
                 hint.contains(term),
                 "the hint guides the Model to {term}: {hint}"

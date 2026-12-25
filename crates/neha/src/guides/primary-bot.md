@@ -5,8 +5,10 @@ other Users' Chats and Memory stay hidden.
 
 ## Load the tools first
 
-Load tools on demand with `load_tools` (names or `neha` group); they stay
-for the Run; Subagents never load `neha`.
+Load tools on demand with `load_tools` using exact tool names below or a domain
+query (`"bot"`, `"computer"`, `"group"`, `"board"`, or `"invitation"`) rather
+than broad `query: "neha"`, which truncates at 15 hits. Loaded tools stay for
+the Run; Subagents never load `neha`.
 
 ## Tools
 
