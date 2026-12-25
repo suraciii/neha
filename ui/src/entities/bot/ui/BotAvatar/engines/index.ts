@@ -8,7 +8,6 @@ import {
 } from "../engine";
 import { type BotColour, pictureColour } from "../palette";
 import { catCoatsEngine, catEarsEngine } from "./cats";
-import { diceEngine } from "./dice";
 import { grokbotEngine } from "./grokbot";
 import { gummyEngine } from "./gummy";
 import { pixelGuildEngine } from "./pixelGuild";
@@ -39,8 +38,6 @@ export {
   reshapePath as reshapeCatPath,
   staticCatPose,
 } from "./cats";
-export type { DiceArt, DiceArtOptions, DicePicture, DicePose } from "./dice";
-export { botValue, DICE_POSES, diceArt, diceEngine, dieValue } from "./dice";
 export type { GrokbotArt, GrokbotArtOptions, GrokbotPicture, GrokbotPoseArt } from "./grokbot";
 export {
   GROKBOT_ART_TABLE,
@@ -101,7 +98,6 @@ export {
 export const ENGINE_REGISTRY = {
   vermilion: vermilionEngine,
   gummy: gummyEngine,
-  dice: diceEngine,
   grokbot: grokbotEngine,
   cat_ears: catEarsEngine,
   cat_coats: catCoatsEngine,
@@ -112,31 +108,21 @@ export const ENGINE_REGISTRY = {
 
 const DEFAULT_ERASED_ENGINE: AnyAvatarEngine = eraseAvatarEngine(ENGINE_REGISTRY.gummy);
 
-/**
- * Active avatar engines offered in picture pickers. The official vermilion
- * brand die replaces the legacy `dice` series for new choices while persisted
- * legacy `dice` pictures remain readable through `ALL_AVATAR_ENGINES`.
- */
+/** Built-in avatar engines offered in picture pickers, official brand die first. */
 export const AVATAR_ENGINES: readonly AnyAvatarEngine[] = [
-  DEFAULT_ERASED_ENGINE,
   eraseAvatarEngine(ENGINE_REGISTRY.vermilion),
+  DEFAULT_ERASED_ENGINE,
   eraseAvatarEngine(ENGINE_REGISTRY.grokbot),
   eraseAvatarEngine(ENGINE_REGISTRY.cat_ears),
   eraseAvatarEngine(ENGINE_REGISTRY.cat_coats),
   eraseAvatarEngine(ENGINE_REGISTRY.pixel_guild),
 ];
 
-/** Complete built-in engine table including legacy `dice` for lossless rendering. */
-export const ALL_AVATAR_ENGINES: readonly AnyAvatarEngine[] = [
-  ...AVATAR_ENGINES,
-  eraseAvatarEngine(ENGINE_REGISTRY.dice),
-];
-
 const LAST_ENGINE_STORAGE_KEY = "neha.avatarEngine";
 
 function findEngine(
   id: string | undefined,
-  engines: readonly AnyAvatarEngine[] = ALL_AVATAR_ENGINES,
+  engines: readonly AnyAvatarEngine[] = AVATAR_ENGINES,
 ): AnyAvatarEngine | undefined {
   if (id === undefined) return undefined;
   return engines.find((engine) => engine.id === id);
@@ -150,7 +136,7 @@ export function defaultEngine(
 
 export function resolveEngine(
   id: string | undefined,
-  engines: readonly AnyAvatarEngine[] = ALL_AVATAR_ENGINES,
+  engines: readonly AnyAvatarEngine[] = AVATAR_ENGINES,
 ): AnyAvatarEngine {
   return findEngine(id, engines) ?? defaultEngine(engines);
 }
@@ -162,7 +148,7 @@ export function resolveEngine(
 export function resolvePicture(
   picture: BotPicture | null | undefined,
   name: string,
-  engines: readonly AnyAvatarEngine[] = ALL_AVATAR_ENGINES,
+  engines: readonly AnyAvatarEngine[] = AVATAR_ENGINES,
 ): { engine: AnyAvatarEngine; picture: BotPicture } {
   if (picture != null && typeof picture === "object") {
     const matched = findEngine(picture.engine, engines);
@@ -193,7 +179,7 @@ export function randomPicture(
 export function describePicture(
   picture: BotPicture | null | undefined,
   name: string,
-  engines: readonly AnyAvatarEngine[] = ALL_AVATAR_ENGINES,
+  engines: readonly AnyAvatarEngine[] = AVATAR_ENGINES,
 ): string {
   const resolved = resolvePicture(picture, name, engines);
   return resolved.engine.describe(resolved.picture);

@@ -513,16 +513,15 @@ fn bot_create_carries_an_engine_tagged_picture_and_rejects_unknown_engines() {
         computer: None,
         thinking: None,
         model: None,
-        picture: Some(BotPicture::Dice {
-            colour: BotPictureColour::Violet,
-            value: 20,
+        picture: Some(BotPicture::Gummy {
+            material: GummyMaterial::Galaxy,
         }),
 
         instructions: None,
     });
     let text = serde_json::to_string(&command).unwrap();
     assert!(
-        text.contains("\"picture\":{\"engine\":\"dice\",\"colour\":\"violet\",\"value\":20}"),
+        text.contains("\"picture\":{\"engine\":\"gummy\",\"material\":\"galaxy\"}"),
         "{text}"
     );
     assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), command);
@@ -539,34 +538,9 @@ fn bot_create_carries_an_engine_tagged_picture_and_rejects_unknown_engines() {
     );
     assert!(unknown_engine.is_err(), "an unknown engine is refused");
 
-    let missing_value: Result<BotPicture, _> =
-        serde_json::from_str("{\"engine\":\"dice\",\"colour\":\"violet\"}");
-    assert!(missing_value.is_err(), "a dice picture requires a value");
-
-    assert!(
-        BotPicture::Dice {
-            colour: BotPictureColour::Violet,
-            value: 1,
-        }
-        .validate()
-        .is_ok()
-    );
-    assert!(
-        BotPicture::Dice {
-            colour: BotPictureColour::Violet,
-            value: 0,
-        }
-        .validate()
-        .is_err()
-    );
-    assert!(
-        BotPicture::Dice {
-            colour: BotPictureColour::Violet,
-            value: 21,
-        }
-        .validate()
-        .is_err()
-    );
+    let retired_dice: Result<BotPicture, _> =
+        serde_json::from_str("{\"engine\":\"dice\",\"colour\":\"violet\",\"value\":20}");
+    assert!(retired_dice.is_err(), "retired dice engine is refused");
 
     let grokbot = BotPicture::Grokbot {
         shape: GrokbotShape::Cloud,

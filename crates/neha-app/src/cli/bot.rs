@@ -96,7 +96,7 @@ pub(super) enum BotCommand {
         /// How the Bot answers in Groups: `mentions` (only when addressed) or `all`.
         #[arg(long, value_name = "mentions|all", value_parser = parse_response_mode)]
         response_mode: Option<BotResponseMode>,
-        /// Avatar picture spec (e.g. `vermilion`, `gummy:amber`, `dice:blue:20`, `cat-coats:b1`, `cat-ears:a1:orange`, `grokbot:round:left:cyan`, `pixel-guild:c1:a`, or JSON).
+        /// Avatar picture spec (e.g. `vermilion`, `gummy:amber`, `cat-coats:b1`, `cat-ears:a1:orange`, `grokbot:round:left:cyan`, `pixel-guild:c1:a`, or JSON).
         #[arg(long, value_name = "SPEC", value_parser = parse_bot_picture)]
         picture: Option<BotPicture>,
     },
@@ -1013,7 +1013,6 @@ fn response_mode_label(mode: BotResponseMode) -> &'static str {
 /// Parses `--picture <SPEC>` from either JSON (`{"engine":...}`) or colon shorthand:
 /// - `vermilion`
 /// - `gummy:<material>`
-/// - `dice:<colour>:<1..=20>`
 /// - `grokbot:<shape>:<gaze>:<colour>`
 /// - `cat-ears:<cat>:<colour>` (or `cat_ears:...`)
 /// - `cat-coats:<cat>` (or `cat_coats:...`)
@@ -1040,16 +1039,6 @@ pub(super) fn parse_bot_picture(raw: &str) -> Result<BotPicture> {
             "engine": "gummy",
             "material": material.to_ascii_lowercase(),
         }),
-        ("dice", [_, colour, value]) => {
-            let value = value
-                .parse::<u8>()
-                .with_context(|| format!("invalid dice value {value:?}; use 1 through 20"))?;
-            serde_json::json!({
-                "engine": "dice",
-                "colour": colour.to_ascii_lowercase(),
-                "value": value,
-            })
-        }
         ("grokbot", [_, shape, gaze, colour]) => serde_json::json!({
             "engine": "grokbot",
             "shape": shape.to_ascii_lowercase(),
@@ -1071,7 +1060,7 @@ pub(super) fn parse_bot_picture(raw: &str) -> Result<BotPicture> {
             "variant": variant.to_ascii_lowercase(),
         }),
         _ => bail!(
-            "invalid --picture {raw:?}; use vermilion, gummy:<material>, dice:<colour>:<1-20>, \
+            "invalid --picture {raw:?}; use vermilion, gummy:<material>, \
              grokbot:<shape>:<gaze>:<colour>, cat-ears:<cat>:<colour>, cat-coats:<cat>, \
              pixel-guild:<companion>:<a|b>, or JSON"
         ),
@@ -1162,7 +1151,7 @@ mod tests {
     }
 
     #[test]
-    fn parse_bot_picture_accepts_vermilion_and_legacy_engines() {
+    fn parse_bot_picture_accepts_active_engines_and_rejects_retired_dice() {
         use super::{BotPicture, parse_bot_picture};
 
         assert_eq!(
@@ -1173,13 +1162,13 @@ mod tests {
             parse_bot_picture("{\"engine\":\"vermilion\"}").unwrap(),
             BotPicture::Vermilion
         );
-        assert!(parse_bot_picture("vermilion:extra").is_err());
         assert_eq!(
-            parse_bot_picture("dice:blue:20").unwrap(),
-            BotPicture::Dice {
-                colour: neha::surface::BotPictureColour::Blue,
-                value: 20,
+            parse_bot_picture("gummy:amber").unwrap(),
+            BotPicture::Gummy {
+                material: neha::surface::GummyMaterial::Amber,
             }
         );
+        assert!(parse_bot_picture("vermilion:extra").is_err());
+        assert!(parse_bot_picture("dice:blue:20").is_err());
     }
 }

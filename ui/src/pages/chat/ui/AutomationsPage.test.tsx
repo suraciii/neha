@@ -8,7 +8,7 @@ import AutomationsPage from "./AutomationsPage";
 const bot = {
   id: "b1",
   name: "Scout",
-  picture: { engine: "dice", colour: "blue", value: 7 },
+  picture: { engine: "gummy", material: "sea_salt" },
 } as unknown as Bot;
 
 const admin = { id: "u1", display_name: "Ada", is_admin: true, role: "owner" } as Account;

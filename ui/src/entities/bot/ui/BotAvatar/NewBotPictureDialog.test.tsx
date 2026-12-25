@@ -95,8 +95,8 @@ describe("NewBotPictureDialog", () => {
 
     const styles = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-avatar-series]"));
     expect(styles.map((style) => style.getAttribute("data-avatar-series"))).toEqual([
-      "gummy",
       "vermilion",
+      "gummy",
       "grokbot",
       "cat_ears",
       "cat_coats",
@@ -217,19 +217,20 @@ describe("NewBotPictureDialog", () => {
     expect(option("[data-picture-undo]").hasAttribute("disabled")).toBe(true);
   });
 
-  it("announces consecutive rolls even when the colour and message stay the same", async () => {
-    open({ engine: "dice", colour: "violet", value: 7 });
+  it("announces consecutive shuffles even when the colour and message stay the same", async () => {
+    open({ engine: "grokbot", shape: "blob", gaze: "up", colour: "violet" });
     await waitFor(() => expect(document.querySelector(".new-bot-picture")).toBeTruthy());
     const status = option<HTMLElement>('.new-bot-picture [role="status"]');
-    expect(status.textContent).toBe("Violet");
+    expect(status.textContent).toBe("Violet · Look up");
     press("[data-picture-random]");
-    expect(status.textContent).toBe("Violet · Pose updated");
+    expect(status.textContent).toBe("Violet · Look updated");
     const first = status.firstChild;
     press("[data-picture-random]");
-    expect(status.textContent).toBe("Violet · Pose updated");
+    expect(status.textContent).toBe("Violet · Look updated");
     expect(status.firstChild).not.toBe(first);
+    press('[data-trait="colour"]');
     press('[data-colour-swatch="green"]');
-    expect(status.textContent).toBe("Green");
+    expect(status.textContent).toContain("Green");
   });
 
   it("keeps each style's hand-picked colour across Done and reopening while unpicked colours follow the name", async () => {
@@ -293,7 +294,7 @@ describe("NewBotPictureDialog", () => {
     const draft: NewBotPictureDraft = {
       pictures: {
         cat_ears: { engine: "cat_ears", cat: "wink", colour: "blue" },
-        dice: { engine: "dice", colour: "green", value: 12 },
+        grokbot: { engine: "grokbot", shape: "cloud", gaze: "left", colour: "green" },
       },
       panels: { cat_ears: "colour" },
       pickedColours: ["cat_ears"],

@@ -190,9 +190,10 @@ async fn command_frames_confirm_work_and_replay_without_side_effects() {
             computer: None,
             thinking: None,
             model: None,
-            picture: Some(neha::surface::BotPicture::Dice {
+            picture: Some(neha::surface::BotPicture::Grokbot {
+                shape: neha::surface::GrokbotShape::Cloud,
+                gaze: neha::surface::GrokbotGaze::Left,
                 colour: neha::surface::BotPictureColour::Cyan,
-                value: 8,
             }),
 
             instructions: None,
@@ -204,9 +205,10 @@ async fn command_frames_confirm_work_and_replay_without_side_effects() {
         description: None,
         clear_description: false,
         bot,
-        picture: Some(neha::surface::BotPicture::Dice {
+        picture: Some(neha::surface::BotPicture::Grokbot {
+            shape: neha::surface::GrokbotShape::Cloud,
+            gaze: neha::surface::GrokbotGaze::Left,
             colour: neha::surface::BotPictureColour::Cyan,
-            value: 8,
         }),
         name: None,
         full_access: None,
@@ -432,9 +434,10 @@ async fn recorded_commands_replay_only_to_their_owner() {
         description: None,
         clear_description: false,
         bot,
-        picture: Some(neha::surface::BotPicture::Dice {
+        picture: Some(neha::surface::BotPicture::Grokbot {
+            shape: neha::surface::GrokbotShape::Cloud,
+            gaze: neha::surface::GrokbotGaze::Left,
             colour: neha::surface::BotPictureColour::Cyan,
-            value: 8,
         }),
         name: None,
         full_access: None,
@@ -465,9 +468,10 @@ async fn recorded_commands_replay_only_to_their_owner() {
     let CommandCall::BotUpdate(mut different) = call.clone() else {
         unreachable!("the recorded call is a Bot update");
     };
-    different.picture = Some(neha::surface::BotPicture::Dice {
+    different.picture = Some(neha::surface::BotPicture::Grokbot {
+        shape: neha::surface::GrokbotShape::Cloud,
+        gaze: neha::surface::GrokbotGaze::Up,
         colour: neha::surface::BotPictureColour::Cyan,
-        value: 9,
     });
     let different = CommandCall::BotUpdate(different);
     let owner_conflict = try_command(&mut socket, command_id, different.clone()).await;

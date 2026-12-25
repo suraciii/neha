@@ -13,8 +13,6 @@ export interface VermilionChatMotionSnapshot {
   emptyOnboarding: boolean;
   /** True when this is a Group conversation (Groups never animate). */
   isGroup: boolean;
-  /** True when the 1:1 Chat's Bot is the account's Primary Bot. */
-  botPrimary: boolean;
   /** Engine id of the 1:1 Chat Bot's persisted picture, or null when absent. */
   botPictureEngine: string | null;
   /** True when the Bot left the Space or the Chat cannot be used. */
@@ -61,12 +59,12 @@ export function resetVermilionEmptyChatsForTests(): void {
 }
 
 /**
- * Deterministic state machine for the vermilion Primary Bot's five one-shot
+ * Deterministic state machine for the vermilion brand die's five one-shot
  * chat motions (`empty`, `typing`, `work`, `ask`, `done`).
  *
  * Rules enforced from the 2026-12-21 vermilion handoff:
- * - Eligible ONLY for a 1:1 usable Chat whose Primary Bot keeps the official
- *   `vermilion` picture identity.
+ * - Eligible for any usable 1:1 Chat whose Bot uses the official `vermilion`
+ *   picture identity (matching the avatar picker description).
  * - Never animates in two places at once (central empty hero vs header).
  * - `empty` plays once per usable empty Conversation session.
  * - `typing` plays once when confirmed non-empty text appears (after IME
@@ -128,7 +126,6 @@ export class VermilionChatMotionMachine {
       !snapshot.isGroup &&
       !snapshot.unavailable &&
       !snapshot.retiring &&
-      snapshot.botPrimary &&
       snapshot.botPictureEngine === "vermilion";
 
     if (!eligible) {

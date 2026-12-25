@@ -18,7 +18,7 @@ function sampleState(overrides: Partial<CompanionState> = {}): CompanionState {
       {
         id: "b1",
         name: "Neha",
-        picture: { engine: "gummy", material: "raspberry" },
+        picture: { engine: "vermilion" },
         state: "idle",
         waiting: 0,
         primary: true,
@@ -88,6 +88,54 @@ describe("CompanionOrb", () => {
     // Right click asks the main process to show the native orb menu.
     fireEvent.contextMenu(btn);
     expect(actions).toContainEqual({ type: "openOrbMenu" });
+  });
+
+  it("defaults to the vermilion brand die when disconnected and disables scale breathing for vermilion", async () => {
+    const listeners: Array<(next: CompanionState) => void> = [];
+    const bridge: CompanionBridge = {
+      getState: vi.fn(async () => sampleState({ bots: [], activeBotId: null })),
+      onState: (cb) => {
+        listeners.push(cb);
+        return () => {};
+      },
+      act: vi.fn(async () => ({ ok: true })),
+      getPreferences: async () => null,
+      onPreferencesChanged: () => () => {},
+      platform: "darwin",
+    };
+    window.nehaCompanion = bridge;
+
+    const view = render(() => <CompanionOrb />);
+    await waitFor(() =>
+      expect(
+        view.container.querySelector("[data-avatar-engine]")?.getAttribute("data-avatar-engine"),
+      ).toBe("vermilion"),
+    );
+
+    // Vermilion working state stays calm without CSS scale breathing.
+    for (const listener of listeners) {
+      listener(
+        sampleState({
+          bots: [
+            {
+              id: "b1",
+              name: "Neha",
+              picture: { engine: "vermilion" },
+              state: "working",
+              waiting: 0,
+              primary: true,
+              chatId: "c1",
+            },
+          ],
+        }),
+      );
+    }
+    await waitFor(() =>
+      expect(
+        view.container.querySelector("[data-avatar-engine]")?.classList.contains("bav--working"),
+      ).toBe(true),
+    );
+    expect(view.getByRole("button").classList.contains("is-working")).toBe(false);
   });
 
   it("follows live OS theme changes while mounted and cleans up on unmount", () => {

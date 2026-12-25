@@ -241,19 +241,6 @@
     text-align: center;
   }
 
-  /* The dice engine. The SVG draws the rounded d20 inside its 256×256 viewBox;
-   * the XL preview allows the subtle roll hop to breathe past the box edge. */
-
-  .bav__die {
-    display: block;
-    width: 100%;
-    height: 100%;
-  }
-
-  .bav--xl .bav__die {
-    overflow: visible;
-  }
-
   /* The Grok Bot engine. Draws one of eight flat silhouettes with expressive
    * perspective-tilted eyes inside the 256×256 viewBox. */
 
@@ -269,7 +256,7 @@
 
   /* The Neha Cats engines (Series A silhouettes and Series B illustrated coats).
    * Rendered in the canonical 0 0 256 256 viewBox to match the optical scale of
-   * dice, grokbot, and gummy; overflow stays visible so ears and paws breathe
+   * grokbot and gummy; overflow stays visible so ears and paws breathe
    * naturally during motion without shrinking resting silhouettes. */
 
   .bav__cat {

@@ -41,6 +41,7 @@ describe("LoadErrorView", () => {
     const bridge = installBridge();
     const view = render(() => <LoadErrorView />);
 
+    expect(view.container.querySelector('header img[src="/icons/neha-mark.png"]')).toBeTruthy();
     expect(view.getByRole("heading", { level: 1 }).textContent).toBe(t("desktop.loadError.title"));
     expect(view.getByRole("alert").textContent).toBe(t("desktop.loadError.message"));
     const retry = view.getByRole<HTMLButtonElement>("button", {

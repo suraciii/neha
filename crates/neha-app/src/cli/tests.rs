@@ -5537,7 +5537,7 @@ fn commands_parse_and_hide_retired() {
             "--response-mode",
             "all",
             "--picture",
-            "dice:blue:20",
+            "gummy:amber",
         ],
         vec![
             "approval",

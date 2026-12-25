@@ -1,9 +1,8 @@
-//! Bot picture validation: d20 bounds and the built-in avatar catalogue.
+//! Bot picture validation and the built-in avatar catalogue.
 //!
 //! Wire shapes and engine tags are covered at their owning layer in
-//! `neha::surface::tests`; create/update persistence and the older-client
-//! gummy-to-dice projection are covered by `commands::bots` and
-//! `server::socket` unit tests.
+//! `neha::surface::tests`; create/update persistence is covered by
+//! `commands::bots` unit tests.
 
 use std::collections::BTreeSet;
 
@@ -39,7 +38,7 @@ fn assert_catalogue<T: serde::Serialize + Copy>(values: &[T], expected: &[&str])
 }
 
 #[test]
-fn every_bot_picture_engine_enumerates_its_catalogue_and_enforces_d20_bounds() {
+fn every_bot_picture_engine_enumerates_its_catalogue() {
     assert_catalogue(
         &GummyMaterial::ALL,
         &["raspberry", "sea_salt", "galaxy", "lime", "amber", "peach"],
@@ -104,15 +103,6 @@ fn every_bot_picture_engine_enumerates_its_catalogue_and_enforces_d20_bounds() {
     for material in GummyMaterial::ALL {
         pictures.push(BotPicture::Gummy { material });
     }
-    for colour in BotPictureColour::ALL {
-        pictures.push(BotPicture::Dice { colour, value: 20 });
-    }
-    for value in 1..20 {
-        pictures.push(BotPicture::Dice {
-            colour: BotPictureColour::Violet,
-            value,
-        });
-    }
     for shape in GrokbotShape::ALL {
         pictures.push(BotPicture::Grokbot {
             shape,
@@ -173,7 +163,6 @@ fn every_bot_picture_engine_enumerates_its_catalogue_and_enforces_d20_bounds() {
         BTreeSet::from([
             "vermilion".to_owned(),
             "gummy".to_owned(),
-            "dice".to_owned(),
             "grokbot".to_owned(),
             "cat_ears".to_owned(),
             "cat_coats".to_owned(),
@@ -181,27 +170,4 @@ fn every_bot_picture_engine_enumerates_its_catalogue_and_enforces_d20_bounds() {
         ]),
         "every built-in engine is enumerated"
     );
-
-    for value in 1..=20u8 {
-        assert!(
-            BotPicture::Dice {
-                colour: BotPictureColour::Violet,
-                value,
-            }
-            .validate()
-            .is_ok(),
-            "a d20 result of {value} is a face"
-        );
-    }
-    for value in [0, 21] {
-        assert!(
-            BotPicture::Dice {
-                colour: BotPictureColour::Violet,
-                value,
-            }
-            .validate()
-            .is_err(),
-            "a d20 result of {value} is not a face"
-        );
-    }
 }

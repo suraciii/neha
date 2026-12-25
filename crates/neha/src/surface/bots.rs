@@ -62,10 +62,6 @@ pub struct BotCreate {
     pub description: Option<String>,
 }
 
-/// The inclusive bounds of a d20 dice engine result.
-pub const DICE_MIN_VALUE: u8 = 1;
-pub const DICE_MAX_VALUE: u8 = 20;
-
 /// A Bot's picture: selects one built-in avatar engine and its parameters.
 ///
 /// Each variant names one avatar series on the wire under `"engine"`. Adding a
@@ -81,13 +77,6 @@ pub enum BotPicture {
     Gummy {
         /// Which gummy material.
         material: GummyMaterial,
-    },
-    /// Neha's d20 dice engine: a die colour and a 1 through 20 roll result.
-    Dice {
-        /// The die colour.
-        colour: BotPictureColour,
-        /// The d20 result, 1 through 20.
-        value: u8,
     },
     /// The Grok Bot silhouette engine: a body shape, a gaze direction, and a coat colour.
     Grokbot {
@@ -121,16 +110,9 @@ pub enum BotPicture {
 
 impl BotPicture {
     /// Checks engine-specific invariants that the wire types alone cannot
-    /// express (such as the d20 face range).
+    /// express.
     pub fn validate(&self) -> Result<(), &'static str> {
         match *self {
-            Self::Dice { value, .. } => {
-                if (DICE_MIN_VALUE..=DICE_MAX_VALUE).contains(&value) {
-                    Ok(())
-                } else {
-                    Err("a Bot picture's d20 result is 1 through 20")
-                }
-            }
             Self::Vermilion
             | Self::Gummy { .. }
             | Self::Grokbot { .. }

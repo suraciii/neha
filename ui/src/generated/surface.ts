@@ -490,15 +490,7 @@ export type BotPicture = { "engine": "vermilion" } | { "engine": "gummy",
 /**
  * Which gummy material.
  */
-material: GummyMaterial, } | { "engine": "dice",
-/**
- * The die colour.
- */
-colour: BotPictureColour,
-/**
- * The d20 result, 1 through 20.
- */
-value: number, } | { "engine": "grokbot",
+material: GummyMaterial, } | { "engine": "grokbot",
 /**
  * One of the eight flat silhouettes.
  */

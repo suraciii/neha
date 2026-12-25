@@ -8,7 +8,6 @@ import DialogShell from "@/shared/ui/DialogShell";
 import BotAvatar from "./BotAvatar";
 import type { AnyAvatarEngine, AvatarChangeMeta } from "./engine";
 import {
-  ALL_AVATAR_ENGINES,
   AVATAR_ENGINES,
   describePicture,
   resolvePicture,
@@ -44,11 +43,7 @@ export interface BotPictureEditorProps {
  */
 export function BotPictureEditor(props: BotPictureEditorProps) {
   const engines = () => props.engines ?? AVATAR_ENGINES;
-  // Resolve persisted legacy pictures (such as `dice`) through the complete
-  // registry when using default engines so opening the editor never rewrites
-  // an existing Bot's picture before the owner selects a replacement.
-  const lookupEngines = () => props.engines ?? ALL_AVATAR_ENGINES;
-  const resolved = createMemo(() => resolvePicture(props.picture, props.name, lookupEngines()));
+  const resolved = createMemo(() => resolvePicture(props.picture, props.name, engines()));
   const [localPreviewState, setLocalPreviewState] = createSignal<BotState>("idle");
   const [previewCue, setPreviewCue] = createSignal<VermilionChatCue | null>(null);
   let previewCueSeq = 0;
@@ -126,7 +121,7 @@ export function BotPictureEditor(props: BotPictureEditorProps) {
     return sameJson(current.picture, resolved().picture) ? current : null;
   };
   const summary = () =>
-    activeAnnouncement()?.text ?? describePicture(resolved().picture, props.name, lookupEngines());
+    activeAnnouncement()?.text ?? describePicture(resolved().picture, props.name, engines());
   // Re-keying the live region child on every explicit announcement or summary
   // change forces a genuine DOM node replacement so consecutive identical rolls
   // re-announce reliably to assistive tech without visual flicker.
@@ -146,7 +141,7 @@ export function BotPictureEditor(props: BotPictureEditorProps) {
             chatCue={resolved().engine.id === "vermilion" ? previewCue() : null}
             size="xl"
             pose="front"
-            engines={lookupEngines()}
+            engines={engines()}
           />
           <p class="bpe__summary" aria-hidden="true">
             {summary()}
@@ -219,10 +214,7 @@ export interface BotPictureDialogProps {
  * Bot's picture. Writes a single update only when the owner confirms Save.
  */
 export function BotPictureDialog(props: BotPictureDialogProps) {
-  const lookupEngines = () => props.engines ?? ALL_AVATAR_ENGINES;
-  const baseline = untrack(
-    () => resolvePicture(props.initial, props.name, lookupEngines()).picture,
-  );
+  const baseline = untrack(() => resolvePicture(props.initial, props.name, props.engines).picture);
   const [draft, setDraft] = createSignal<BotPicture>(baseline);
   const [saving, setSaving] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);

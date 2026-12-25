@@ -1107,14 +1107,15 @@ async fn a_shared_bot_update_reaches_readers_without_private_fields() {
     assert!(subscribe_events(&mut current, before).await.is_empty());
     assert!(subscribe_events(&mut owner_events, before).await.is_empty());
 
-    let update = |value, response_mode| {
+    let update = |gaze, response_mode| {
         CommandCall::BotUpdate(BotUpdate {
             description: None,
             clear_description: false,
             bot,
-            picture: Some(neha::surface::BotPicture::Dice {
+            picture: Some(neha::surface::BotPicture::Grokbot {
+                shape: neha::surface::GrokbotShape::Cloud,
+                gaze,
                 colour: neha::surface::BotPictureColour::Cyan,
-                value,
             }),
             name: None,
             full_access: None,
@@ -1136,36 +1137,44 @@ async fn a_shared_bot_update_reaches_readers_without_private_fields() {
             computer: None,
         })
     };
-    command(&mut owner, Id::new(), update(8, None)).await;
+    command(
+        &mut owner,
+        Id::new(),
+        update(neha::surface::GrokbotGaze::Left, None),
+    )
+    .await;
 
     let event = next_live_event(&mut current, EventKind::BotUpdated).await;
     assert_eq!(
         event.data,
-        json!({"bot": bot, "picture": {"engine": "dice", "colour": "cyan", "value": 8}})
+        json!({"bot": bot, "picture": {"engine": "grokbot", "shape": "cloud", "gaze": "left", "colour": "cyan"}})
     );
     let event = next_live_event(&mut owner_events, EventKind::BotUpdated).await;
     assert_eq!(
         event.data,
-        json!({"bot": bot, "picture": {"engine": "dice", "colour": "cyan", "value": 8}})
+        json!({"bot": bot, "picture": {"engine": "grokbot", "shape": "cloud", "gaze": "left", "colour": "cyan"}})
     );
 
     command(
         &mut owner,
         Id::new(),
-        update(9, Some(neha::surface::BotResponseMode::All)),
+        update(
+            neha::surface::GrokbotGaze::Up,
+            Some(neha::surface::BotResponseMode::All),
+        ),
     )
     .await;
     let event = next_live_event(&mut current, EventKind::BotUpdated).await;
     assert_eq!(
         event.data,
-        json!({"bot": bot, "picture": {"engine": "dice", "colour": "cyan", "value": 9}})
+        json!({"bot": bot, "picture": {"engine": "grokbot", "shape": "cloud", "gaze": "up", "colour": "cyan"}})
     );
     let event = next_live_event(&mut owner_events, EventKind::BotUpdated).await;
     assert_eq!(
         event.data,
         json!({
             "bot": bot,
-            "picture": {"engine": "dice", "colour": "cyan", "value": 9},
+            "picture": {"engine": "grokbot", "shape": "cloud", "gaze": "up", "colour": "cyan"},
             "response_mode": "all",
         })
     );
