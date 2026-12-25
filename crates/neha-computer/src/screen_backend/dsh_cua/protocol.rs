@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 /// The pinned DSH Computer Use helper version installed under
 /// `<computer_home>/dsh-cua/<version>/`.
-pub(crate) const VERSION: &str = "0.3.0-rc.3";
+pub(crate) const VERSION: &str = "0.4.0-alpha.1";
 
 /// The largest request frame this client sends to the helper.
 pub(crate) const MAX_REQUEST_BYTES: usize = 1024 * 1024;
@@ -197,7 +197,7 @@ pub(crate) struct ClientConfig {
 }
 
 impl ClientConfig {
-    /// The platform's pinned defaults, matching DSH rc.3's provider defaults.
+    /// The platform's pinned defaults, matching the pinned DSH provider defaults.
     #[must_use]
     pub const fn platform() -> Self {
         #[cfg(windows)]

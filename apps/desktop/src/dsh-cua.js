@@ -12,7 +12,7 @@ const { setTimeout: delay } = require("node:timers/promises");
 const { promisify } = require("node:util");
 const { tarPath } = require("./agent-desktop");
 
-const VERSION = "0.3.0-rc.3";
+const VERSION = "0.4.0-alpha.1";
 const MANIFEST = `manifest-v${VERSION}.json`;
 const PARENT = "dsh-cua";
 const MAX_ARCHIVE = 64 * 1024 * 1024;

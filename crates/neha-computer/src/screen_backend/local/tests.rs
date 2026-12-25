@@ -241,7 +241,7 @@ printf '%s' '{"version":"2.7","command":"status","ok":true,"data":{}}'
 }
 
 fn write_dsh_candidate(root: &Path, helper_script: &str, valid_receipt: bool) -> PathBuf {
-    let install = root.join("dsh-cua").join("0.3.0-rc.3");
+    let install = root.join("dsh-cua").join("0.4.0-alpha.1");
     let helper = install
         .join("DSH Computer Use.app")
         .join("Contents")

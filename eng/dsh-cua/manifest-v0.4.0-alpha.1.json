@@ -1,0 +1,93 @@
+{
+  "schemaVersion": 1,
+  "version": "0.4.0-alpha.1",
+  "upstream": {
+    "repository": "https://github.com/deepseek-ai/deepseek-harness",
+    "tag": "dsh-v0.4.0-alpha.1",
+    "commit": "e018ed8b99eca2bef24dcd5299146e4e9ab002c4",
+    "nativeCommit": "30555dc7f7cc1e0e88573621ef7839e155cd7deb",
+    "license": "MIT",
+    "iconLicense": "ISC"
+  },
+  "artifacts": {
+    "darwin-arm64": {
+      "package": "@deepseek-ai/dsh-cua-macos",
+      "archive": "dsh-cua-macos-0.4.0-alpha.1.tgz",
+      "url": "https://registry.npmjs.org/@deepseek-ai/dsh-cua-macos/-/dsh-cua-macos-0.4.0-alpha.1.tgz",
+      "integrity": "sha512-JRpzgLA1EEkEvrR42m8Vs4o/CH42BbMVgFZKFYpABSJAz7hFA09VP4CIkb7I4/MqxZ+moWssYqoDjaA5FwoBPQ==",
+      "sha256": "a46da71f45410fd4a6815b150f8f9d5cfb2106e91fb20d2b1367389113b78874",
+      "size": 2815739,
+      "kind": "macos-app",
+      "bundle": "22f8c81f3d9514944047471b4bd195c6f0495cff2f343f6a885db33627619613",
+      "source": "package/native/bin/darwin-arm64/22f8c81f3d9514944047471b4bd195c6f0495cff2f343f6a885db33627619613/DSH Computer Use.app",
+      "target": "DSH Computer Use.app",
+      "entry": "DSH Computer Use.app/Contents/MacOS/dsh-cua-native",
+      "files": [
+        {
+          "source": "package/cua-helper.json",
+          "target": "cua-helper.json"
+        },
+        {
+          "source": "package/native/bin/darwin-arm64/22f8c81f3d9514944047471b4bd195c6f0495cff2f343f6a885db33627619613/DSH Computer Use.app/Contents/Resources/LICENSE.cua-driver",
+          "target": "LICENSE.cua-driver"
+        },
+        {
+          "source": "package/native/bin/darwin-arm64/22f8c81f3d9514944047471b4bd195c6f0495cff2f343f6a885db33627619613/DSH Computer Use.app/Contents/Resources/LICENSE.computer-use-icon",
+          "target": "LICENSE.computer-use-icon"
+        },
+        {
+          "source": "package/native/bin/darwin-arm64/22f8c81f3d9514944047471b4bd195c6f0495cff2f343f6a885db33627619613/DSH Computer Use.app/Contents/Resources/LICENSE.frame-forwarding",
+          "target": "LICENSE.frame-forwarding"
+        }
+      ]
+    },
+    "darwin-x64": {
+      "package": "@deepseek-ai/dsh-cua-macos",
+      "archive": "dsh-cua-macos-0.4.0-alpha.1.tgz",
+      "url": "https://registry.npmjs.org/@deepseek-ai/dsh-cua-macos/-/dsh-cua-macos-0.4.0-alpha.1.tgz",
+      "integrity": "sha512-JRpzgLA1EEkEvrR42m8Vs4o/CH42BbMVgFZKFYpABSJAz7hFA09VP4CIkb7I4/MqxZ+moWssYqoDjaA5FwoBPQ==",
+      "sha256": "a46da71f45410fd4a6815b150f8f9d5cfb2106e91fb20d2b1367389113b78874",
+      "size": 2815739,
+      "kind": "macos-app",
+      "bundle": "bc7045b8b5e000c0bdab33f44d84b51ce75f18d69ddae3fc5a10dd48a36fcf6d",
+      "source": "package/native/bin/darwin-x64/bc7045b8b5e000c0bdab33f44d84b51ce75f18d69ddae3fc5a10dd48a36fcf6d/DSH Computer Use.app",
+      "target": "DSH Computer Use.app",
+      "entry": "DSH Computer Use.app/Contents/MacOS/dsh-cua-native",
+      "files": [
+        {
+          "source": "package/cua-helper.json",
+          "target": "cua-helper.json"
+        },
+        {
+          "source": "package/native/bin/darwin-x64/bc7045b8b5e000c0bdab33f44d84b51ce75f18d69ddae3fc5a10dd48a36fcf6d/DSH Computer Use.app/Contents/Resources/LICENSE.cua-driver",
+          "target": "LICENSE.cua-driver"
+        },
+        {
+          "source": "package/native/bin/darwin-x64/bc7045b8b5e000c0bdab33f44d84b51ce75f18d69ddae3fc5a10dd48a36fcf6d/DSH Computer Use.app/Contents/Resources/LICENSE.computer-use-icon",
+          "target": "LICENSE.computer-use-icon"
+        },
+        {
+          "source": "package/native/bin/darwin-x64/bc7045b8b5e000c0bdab33f44d84b51ce75f18d69ddae3fc5a10dd48a36fcf6d/DSH Computer Use.app/Contents/Resources/LICENSE.frame-forwarding",
+          "target": "LICENSE.frame-forwarding"
+        }
+      ]
+    },
+    "win32-x64": {
+      "package": "@deepseek-ai/dsh-cua-windows",
+      "archive": "dsh-cua-windows-0.4.0-alpha.1.tgz",
+      "url": "https://registry.npmjs.org/@deepseek-ai/dsh-cua-windows/-/dsh-cua-windows-0.4.0-alpha.1.tgz",
+      "integrity": "sha512-EHeyIzHuSg2x1929ksHJaAiexwjTTsO27RH5C3n4AmOE3bHl7K2BHFHtuB+fz1lATa0jmc80t2ZmpDRVl0LnPg==",
+      "sha256": "97f2b662d16b88fb6223f80a17f6b8026641b78f6bddfd4c6e698def1c865df9",
+      "size": 2157110,
+      "kind": "windows-directory",
+      "source": "package/native/bin/win-x64",
+      "entry": "dsh-cua-windows.exe",
+      "files": [
+        {
+          "source": "package/LICENSE",
+          "target": "LICENSE"
+        }
+      ]
+    }
+  }
+}

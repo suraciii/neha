@@ -564,7 +564,7 @@ test("enforces fail-closed macOS signing credential gating and verifies full ext
     "neha",
     "app-update.yml",
     "checksums-v1.4.0.txt",
-    "manifest-v0.3.0-rc.3.json",
+    "manifest-v0.4.0-alpha.1.json",
     "manifest-v1.json",
     "sitecustomize.py",
     "office-engine/manifest-v1.json",

@@ -284,10 +284,10 @@ def test_root_cargo_manifest_triggers_version_consumers() -> None:
 
 def test_pinned_helper_distributions_run_desktop_checks() -> None:
     for path in (
-        "eng/dsh-cua/checksums-v0.3.0-rc.3.txt",
+        "eng/dsh-cua/checksums-v0.4.0-alpha.1.txt",
         "eng/dsh-cua/install.ps1",
         "eng/dsh-cua/install.sh",
-        "eng/dsh-cua/manifest-v0.3.0-rc.3.json",
+        "eng/dsh-cua/manifest-v0.4.0-alpha.1.json",
         "eng/office-engine/manifest-v1.json",
         "eng/office-runtime/manifest-v1.json",
     ):

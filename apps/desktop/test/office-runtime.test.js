@@ -46,7 +46,7 @@ const { createOfficeRuntimeScheduler } = createComputer;
 const REPO = path.resolve(__dirname, "../../..");
 const MANIFEST_PATH = path.join(REPO, "eng", "office-runtime", MANIFEST);
 const SITECUSTOMIZE_PATH = path.join(REPO, "eng", "office-runtime", SITECUSTOMIZE);
-const DSH_CUA_MANIFEST = path.join(REPO, "eng", "dsh-cua", "manifest-v0.3.0-rc.3.json");
+const DSH_CUA_MANIFEST = path.join(REPO, "eng", "dsh-cua", "manifest-v0.4.0-alpha.1.json");
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 

@@ -28,7 +28,7 @@ const {
 
 const REPO = path.resolve(__dirname, "../../..");
 const MANIFEST_PATH = path.join(REPO, "eng", "office-engine", MANIFEST);
-const DSH_CUA_MANIFEST = path.join(REPO, "eng", "dsh-cua", "manifest-v0.3.0-rc.3.json");
+const DSH_CUA_MANIFEST = path.join(REPO, "eng", "dsh-cua", "manifest-v0.4.0-alpha.1.json");
 const ENGINE_VERSION = "0.2.4";
 const POSIX = process.platform !== "win32";
 
