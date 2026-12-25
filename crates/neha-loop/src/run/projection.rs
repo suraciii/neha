@@ -1017,6 +1017,12 @@ pub(super) fn project(
 /// observation still counts them, but the pixels are not sent, so the User is
 /// not billed image tokens for bytes this Model cannot read.
 ///
+/// Dropping a picture also states that it was dropped: the Model is told, once
+/// per Message, that it does not read images, using the one sentence the model
+/// adapters and the Bot's User-turn attachment already use. Without it a
+/// text-only Model reads a tool result that says "screenshot 2x2" and has no way
+/// to know an image was omitted rather than never made, so it would guess.
+///
 /// The pictures are dropped from a copy of the history *before* projecting, not
 /// from the finished projection: the anchor holds the fingerprints of the
 /// Messages a previous request sent, and a fingerprint includes a Message's
@@ -1036,7 +1042,19 @@ pub(super) fn project_for_model(
     }
     let mut text_only = messages.to_vec();
     for message in &mut text_only {
+        if message.pictures.is_empty() {
+            continue;
+        }
         message.pictures.clear();
+        let note = neha::model::NON_VISION_PICTURE_NOTE;
+        let content = message.content.take().unwrap_or_default();
+        message.content = Some(if content.is_empty() {
+            note.to_owned()
+        } else if content.contains(note) {
+            content
+        } else {
+            format!("{content}\n{note}")
+        });
     }
 
     project_for_request(&text_only, tools, anchor, context_window, max_output)
@@ -1657,10 +1675,16 @@ mod tests {
             "a Model that reads no images receives no pixels: {:?}",
             blind.messages
         );
+        let note = neha::model::NON_VISION_PICTURE_NOTE;
+        assert_eq!(
+            blind.messages[1].content.as_deref(),
+            Some(format!("look\n{note}").as_str()),
+            "the User turn states that its picture was omitted"
+        );
         assert_eq!(
             blind.messages[2].content.as_deref(),
-            Some("42"),
-            "the text beside the dropped picture still reaches it"
+            Some(format!("42\n{note}").as_str()),
+            "the text beside the dropped picture still reaches it, with the note"
         );
         assert_eq!(
             messages[2].pictures.len(),

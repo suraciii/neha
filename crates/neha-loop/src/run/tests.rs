@@ -1503,8 +1503,8 @@ async fn a_model_that_reads_no_images_gets_no_pixels_while_the_record_keeps_them
     assert_eq!(result.role, crate::model::Role::Tool);
     assert_eq!(
         result.content.as_deref(),
-        Some("42"),
-        "the result's text still reaches the Model"
+        Some("42\n[this Model does not read images]"),
+        "the result's text still reaches the Model, and it is told the picture was omitted"
     );
     assert!(
         result.pictures.is_empty(),

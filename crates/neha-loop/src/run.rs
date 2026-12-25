@@ -2157,16 +2157,15 @@ where
                 // resume asked for. It clears the guard for the next Model
                 // decision, not for this reply's remaining calls.
                 //
-                // A Model that reads no images still learns that the action
-                // looked at the screen - `observation` above counts the real
-                // picture - but the request carries no pixels for it to read:
-                // the record keeps them beside this same result, so a handoff
-                // and a vision Model still have the screenshot.
-                let model_pictures = if reads_images { pictures } else { Vec::new() };
+                // The loop's own history keeps the picture whichever Model it
+                // serves: a handoff, a later vision Model, and a replayed step
+                // all read it. A request for a Model that reads no images drops
+                // the pixels in the projection, which also tells that Model the
+                // picture was omitted (see `project_for_model`).
                 messages.push(Message::tool_result_with_pictures(
                     call.recorded.call,
                     tool_result_text(&result),
-                    model_pictures,
+                    pictures,
                 ));
                 if observation
                     && call.recorded.server.is_none()
