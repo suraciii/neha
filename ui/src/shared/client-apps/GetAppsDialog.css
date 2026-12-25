@@ -31,6 +31,12 @@
     font-size: var(--text-md);
   }
 
+  .get-apps__device-title--with-icon {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-2);
+  }
+
   .get-apps__text,
   .get-apps__note,
   .get-apps__releases {

@@ -81,6 +81,9 @@ interface ComputerTabProps {
   onReadGrantRemove: (path: string) => void | Promise<void>;
   // BotPanel.onOpenApprovals: opens Settings → Approvals from the policy row.
   onOpenApprovals?: () => void;
+  // BotPanel.onOpenComputers: opens Settings → Computers Add flow when no other
+  // Computer is paired yet.
+  onOpenComputers?: () => void;
 }
 
 // The execution policy words Settings uses, so the panel and Settings agree.
@@ -462,6 +465,11 @@ export default function ComputerTab(props: ComputerTabProps) {
               </div>
               <Show when={targets().length === 0}>
                 <span class="field__hint">{t("bot.computer.move.none")}</span>
+                <Show when={props.onOpenComputers}>
+                  <Button variant="link" size="sm" onClick={() => props.onOpenComputers?.()}>
+                    {t(hosted() ? "bot.computer.addOwn" : "bots.new.computer.addAnother")}
+                  </Button>
+                </Show>
               </Show>
             </Row>
             <Show when={props.computer()?.kind === "hosted" && !props.computer()?.space}>

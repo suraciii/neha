@@ -52,10 +52,13 @@ function shell(
       },
     },
   };
+  const openedOptions = [];
+  const shownOptions = [];
   const ctx = {
-    addRemoteSpace: async (url) => {
+    addRemoteSpace: async (url, _bootstrap, options) => {
       events.push("add");
       opened.push(url);
+      openedOptions.push(options ?? {});
       if (add) await add(url);
     },
     fetchHostConfig: async (origin) => {
@@ -72,9 +75,10 @@ function shell(
       events.push("window");
       windows.push(1);
     },
-    showSpace: async (key) => {
+    showSpace: async (key, _handoff, _fromRoot, options) => {
       events.push("show");
       shown.push(key);
+      shownOptions.push(options ?? {});
     },
     log: (...args) => {
       logs.push(args.map(String).join(" "));
@@ -88,7 +92,20 @@ function shell(
       selection,
     },
   });
-  return { link, opened, shown, roots, windows, probes, requests, dialogs, logs, events };
+  return {
+    link,
+    opened,
+    openedOptions,
+    shown,
+    shownOptions,
+    roots,
+    windows,
+    probes,
+    requests,
+    dialogs,
+    logs,
+    events,
+  };
 }
 
 test("a join link redeems its code and opens the Space it names", async () => {
@@ -243,6 +260,38 @@ test("an open link opens a saved Space without asking", async () => {
   assert.deepEqual(opened, []);
   assert.deepEqual(probes, [], "a saved Space is not probed");
   assert.deepEqual(dialogs, []);
+});
+
+test("an open link forwards only the allowlisted add-computer action and rejects unknown query params", async () => {
+  const saved = shell(noRequest, {
+    model: selection.withRemote(selection.emptyModel(), `${SPACE}/`),
+  });
+  saved.link.markDesktopLinkReady();
+  await saved.link.handleDesktopLink(`${openLink(SPACE)}&action=add-computer`);
+  await flush();
+  assert.deepEqual(saved.shown, [SPACE]);
+  assert.deepEqual(saved.shownOptions, [{ fragment: "add-computer" }]);
+
+  // Unknown actions, empty/duplicate actions, duplicate origins, or extra query keys are refused silently.
+  for (const bad of [
+    `${openLink(SPACE)}&action=`,
+    `${openLink(SPACE)}&action=settings`,
+    `${openLink(SPACE)}&action=add-computer&action=add-computer`,
+    `${openLink(SPACE)}&origin=${encodeURIComponent("https://other.example")}`,
+    `${openLink(SPACE)}&extra=1`,
+  ]) {
+    await saved.link.handleDesktopLink(bad);
+  }
+  await flush();
+  assert.equal(saved.shown.length, 1);
+
+  // An unsaved Space forwards the fragment through the 3rd options argument of addRemoteSpace.
+  const unsaved = shell(noRequest);
+  unsaved.link.markDesktopLinkReady();
+  await unsaved.link.handleDesktopLink(`${openLink(SPACE)}&action=add-computer`);
+  await flush();
+  assert.deepEqual(unsaved.opened, [SPACE]);
+  assert.deepEqual(unsaved.openedOptions, [{ fragment: "add-computer" }]);
 });
 
 test("an open link confirms once and hands the address to the one classifier", async () => {

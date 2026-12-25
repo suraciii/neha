@@ -18,11 +18,15 @@ import { installDesktopCompanion } from "@/app/model/desktopCompanion";
 import {
   atConnectRoute,
   bootApp,
+  clearPendingAddComputerRequest,
+  consumeAddComputerDeepLink,
   consumePhoneConnectDeepLink,
   deviceLoginReturnTo,
+  hasPendingAddComputerRequest,
   initialConnectPair,
   readConnectPair,
   readDeviceRoute,
+  rememberAddComputerRequest,
   syncEntryRoute,
 } from "@/app/model/entry";
 import { createAppNavigation } from "@/app/model/navigation";
@@ -43,6 +47,7 @@ import PaneResizer from "@/app/shell/PaneResizer";
 import { createPaneWidths } from "@/app/shell/paneWidths";
 import ReconnectNotice from "@/app/shell/ReconnectNotice";
 import Roster from "@/app/shell/Roster";
+import ThisComputerBanner from "@/app/shell/ThisComputerBanner";
 import {
   BoardConfirmDialog,
   BoardFormSheet,
@@ -293,6 +298,13 @@ export default function App() {
   // dialog; a signed-out page ignores the request.
   const [phoneConnectRequested, setPhoneConnectRequested] = createSignal(false);
   const [phoneConnectAutoOpen, setPhoneConnectAutoOpen] = createSignal(false);
+  // A `neha://open?origin=...&action=add-computer` handoff arrives either as
+  // `#add-computer` on initial load or as a shell event on an already-open
+  // page. Persist the request in sessionStorage so a sign-in reload still
+  // lands in Settings → Computers → Add once the workspace is ready.
+  const [addComputerRequested, setAddComputerRequested] = createSignal(
+    hasPendingAddComputerRequest(),
+  );
   const [pendingDeleteBot, setPendingDeleteBot] = createSignal<Bot | null>(null);
   // The root fallback loads the Console lazily on demand, keeping it out
   // of the Space entry bundle.
@@ -1131,6 +1143,16 @@ export default function App() {
             }}
           />
         </Show>
+        <ThisComputerBanner
+          workspaceReady={shellState.workspace === "ready"}
+          accountId={shellState.account?.id ?? null}
+          commands={commands}
+          spaceName={hostedSpace()?.name ?? deployment()?.space_name ?? null}
+          onConnected={() => {
+            void readComputers().catch(() => undefined);
+            window.dispatchEvent(new Event("neha-computers-changed"));
+          }}
+        />
       </>
     );
   }
@@ -1318,6 +1340,25 @@ export default function App() {
     },
   );
 
+  // An Add Computer deep link waits through sign-in until the workspace is
+  // ready, then opens Settings → Computers directly in the Add flow.
+  createEffect(
+    () =>
+      [
+        addComputerRequested(),
+        ready(),
+        offline(),
+        shellState.workspace,
+        shellState.account?.id ?? null,
+      ] as const,
+    ([requested, isReady, isOffline, workspace, account]) => {
+      if (!requested || !isReady || isOffline || workspace !== "ready" || account === null) return;
+      clearPendingAddComputerRequest();
+      setAddComputerRequested(false);
+      untrack(() => openComputerPairing());
+    },
+  );
+
   // The title reads the waiting Bots, so it starts after the runtime exists.
   route.start();
 
@@ -1369,6 +1410,7 @@ export default function App() {
 
   onSettled(() => {
     consumePhoneConnectDeepLink(() => setPhoneConnectRequested(true));
+    consumeAddComputerDeepLink(() => setAddComputerRequested(true));
     if (atConnectRoute()) setConnectPair(readConnectPair());
     setPendingDeviceCode(readDeviceRoute());
     syncEntry();
@@ -1382,8 +1424,15 @@ export default function App() {
   // is already showing the Space. A signed-out or non-Local page ignores it.
   onSettled(() => {
     const bridge = spacePageBridge();
-    if (!bridge?.onOpenPhoneConnect) return;
-    return bridge.onOpenPhoneConnect(() => setPhoneConnectRequested(true));
+    const stopPhone = bridge?.onOpenPhoneConnect?.(() => setPhoneConnectRequested(true));
+    const stopAddComputer = bridge?.onAddComputerRequest?.(() => {
+      rememberAddComputerRequest();
+      setAddComputerRequested(true);
+    });
+    return () => {
+      stopPhone?.();
+      stopAddComputer?.();
+    };
   });
 
   onSettled(() => () => {
@@ -2095,6 +2144,7 @@ export default function App() {
                                   onReadGrantAdd={(path) => grantReadFolder(path)}
                                   onReadGrantRemove={(path) => dropReadGrant(path)}
                                   onOpenApprovals={openApprovalsSettings}
+                                  onOpenComputers={openComputerPairing}
                                   onOpenAutomations={() => selectView("automations")}
                                   onFullAccess={(on) => setFullAccess(on)}
                                   onMove={(computer) => moveBotTo(computer)}

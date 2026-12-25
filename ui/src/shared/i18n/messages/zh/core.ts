@@ -361,6 +361,9 @@ const core: Record<CoreKey, string> = {
   "clientApps.desktop.title": "桌面应用",
   "clientApps.inapp.openSteps": "查看打开方式",
   "clientApps.ios.alreadyAdded": "该 Space 已添加到主屏幕。",
+  "clientApps.ios.desktopBody":
+    "在 iPhone 或 iPad 的 Safari 中打开此 Space，点击下方的「分享」按钮，再选择「添加到主屏幕」。",
+  "clientApps.ios.desktopTitle": "iPhone 与 iPad",
   "clientApps.ios.httpsNote": "添加到主屏幕后仍可全屏打开；开启推送通知需要 HTTPS 连接。",
   "clientApps.ios.notifications": "前往通知设置",
   "clientApps.ios.otherBody":
@@ -394,12 +397,17 @@ const core: Record<CoreKey, string> = {
   "clientApps.other.windows": "Windows",
   "clientApps.qr.android": "扫码下载 Android 应用",
   "clientApps.qr.deployment": "扫码打开此部署",
+  "clientApps.qr.openOnPhone": "扫码在手机上打开",
   "clientApps.releases": "全部下载与版本",
   "clientApps.title": "获取应用",
   "clientApps.mobile": "获取移动应用",
   "clientApps.mobile.localLoopback":
     "该 Space 只在这台电脑上运行。请先开启远程访问或局域网直连，再用手机扫码。",
   "clientApps.login.entry": "获取桌面端或 Android 应用",
+  "clientApps.login.platform.android": "获取 Android 应用",
+  "clientApps.login.platform.ios": "在 iPhone 或 iPad 上添加到主屏幕",
+  "clientApps.login.platform.macos": "获取 macOS 应用",
+  "clientApps.login.platform.windows": "获取 Windows 应用",
   "clientApps.invite.install": "尚未安装？下载桌面应用",
   "clientApps.windows.download": "下载 Windows 版",
   "clientApps.windows.text": "把这台电脑接入该 Space，并在系统托盘保持运行。",

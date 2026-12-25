@@ -107,6 +107,7 @@ const CHANNELS = __CHANNELS__;
  *   hostedRoot: () => Promise<unknown>,
  *   openYourSpaces: () => Promise<unknown>,
  *   onOpenPhoneConnect: (callback: () => void) => () => void,
+ *   onAddComputerRequest: (callback: () => void) => () => void,
  *   spaceOpenRemoteAccess: () => Promise<unknown>,
  *   onSpaceAttention: (callback: (payload: unknown) => void) => () => void,
  *   getPreferences: () => Promise<unknown>,
@@ -466,6 +467,13 @@ if (pageKind === "companion" && window.location.protocol === "neha:") {
       const listener = () => callback();
       ipcRenderer.on(CHANNELS.spaceOpenPhoneConnect, listener);
       return () => ipcRenderer.removeListener(CHANNELS.spaceOpenPhoneConnect, listener);
+    },
+    // An `neha://open?origin=...&action=add-computer` link asks this Space page
+    // to open Settings -> Computers -> Add.
+    onAddComputerRequest: (callback) => {
+      const listener = () => callback();
+      ipcRenderer.on(CHANNELS.spaceOpenAddComputer, listener);
+      return () => ipcRenderer.removeListener(CHANNELS.spaceOpenAddComputer, listener);
     },
     // The Local Space page opens the shell's Remote Access settings; the main
     // process refuses Hosted Spaces and subframes.

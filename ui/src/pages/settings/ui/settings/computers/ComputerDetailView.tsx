@@ -4,6 +4,7 @@
 // navigation; this view owns the page's drafts, menu, and focus handbacks.
 import { createSignal, For, onCleanup, Show } from "solid-js";
 import { type Computer, computerOffersScreen } from "@/shared/api";
+import { localSpacePage } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
 import {
   canEditComputerUpdatePolicy,
@@ -15,6 +16,7 @@ import { computeDrainingReason, formatHourlyRate } from "@/shared/lib/usage";
 import ActionMenu from "@/shared/ui/ActionMenu";
 import Badge from "@/shared/ui/Badge";
 import Banner from "@/shared/ui/Banner";
+import Button from "@/shared/ui/Button";
 import { Field, Input } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
@@ -62,6 +64,7 @@ export default function ComputerDetailView(props: {
   const { savingRename, setSavingRename } = ctx;
   const {
     pairedId,
+    connecting,
     setConnected,
     setPairedHere,
     setPairedId,
@@ -72,6 +75,8 @@ export default function ComputerDetailView(props: {
     connectFailed,
     thisComputerOnline,
     bridge,
+    pairingBridge,
+    reconnectThisComputer,
   } = pairing;
 
   // Transient detail state belongs to one Computer id: the page is keyed by
@@ -549,6 +554,16 @@ export default function ComputerDetailView(props: {
     !localSpaceOwn(shownComputer()) &&
     !updateBlocked() &&
     updateStatus() !== "updating";
+  // An offline Hosted pairing on this machine can restart its daemon directly
+  // from this page (or re-pair if the Space refused its credential).
+  const canReconnectThisComputer = () =>
+    isThisComputer(shownComputer()) &&
+    shownComputer().owner === sectionProps.account.id &&
+    !thisComputerOnline() &&
+    !localSpacePage() &&
+    pairingBridge() !== null &&
+    !updateBlocked() &&
+    updateStatus() !== "updating";
   const missingCapabilities = () => shownComputer().missing_capabilities ?? [];
   // Why an update state stops this Computer, in the reader's language.
   const updateReason = (): string | null => {
@@ -756,11 +771,39 @@ export default function ComputerDetailView(props: {
           <Show when={computer().kind === "ssh"}>
             <p class="row__meta computer-device__meta mono">{sshAddress(computer())}</p>
           </Show>
-          <Show when={isThisComputer(computer()) && connectFailed() && !thisComputerOnline()}>
+          <Show
+            when={
+              canReconnectThisComputer() ||
+              (isThisComputer(computer()) && connectFailed() && !thisComputerOnline())
+            }
+          >
             <div class="computer-device__connect">
-              <span class="field__error" role="alert">
-                {t("settings.computers.connect.failed")}
-              </span>
+              <Show when={canReconnectThisComputer()}>
+                <Button
+                  variant="soft"
+                  size="sm"
+                  disabled={sectionProps.busy || connecting()}
+                  onClick={() =>
+                    void reconnectThisComputer((id) => {
+                      if (!ctx.revealComputer(id)) ctx.setPendingDetail(id);
+                    })
+                  }
+                >
+                  {connecting()
+                    ? t("settings.computers.connect.working")
+                    : t("settings.computers.reconnect.action")}
+                </Button>
+              </Show>
+              <Show when={canReconnectThisComputer() && connecting()}>
+                <span class="field__hint" role="status">
+                  {t("settings.computers.connect.confirming")}
+                </span>
+              </Show>
+              <Show when={connectFailed() && !thisComputerOnline()}>
+                <span class="field__error" role="alert">
+                  {t("settings.computers.connect.failed")}
+                </span>
+              </Show>
             </div>
           </Show>
         </div>

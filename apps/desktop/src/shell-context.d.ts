@@ -392,6 +392,12 @@ export interface ShellContext {
     paired?: boolean;
     cancelled?: boolean;
   }>;
+  retryRemoteComputer: (key: string) => Promise<{
+    ok: boolean;
+    needsRePair?: boolean;
+    cancelled?: boolean;
+    message?: string;
+  }>;
   runLocalComputer: (controller: ComputerController, spaceUrl: string) => void;
   runPairing: (
     controller: ComputerController,
@@ -440,7 +446,11 @@ export interface ShellContext {
   writeTicketFile: (origin: string, ticket: string) => Promise<string>;
 
   // --- Shell configuration, saved list, and Space services (space-store.js) -
-  addRemoteSpace: (input: unknown, probedBootstrap?: unknown) => Promise<void>;
+  addRemoteSpace: (
+    input: unknown,
+    probedBootstrap?: unknown,
+    options?: { fragment?: string },
+  ) => Promise<void>;
   binaryPath: () => string;
   broadcastPreferencesChanged: () => void;
   cliComputerConfigFile: () => string | null;

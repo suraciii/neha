@@ -163,6 +163,18 @@
     justify-content: flex-start;
   }
 
+  .auth__platforms {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: var(--sp-1);
+    margin-top: var(--sp-4);
+    padding-top: var(--sp-3);
+    border-top: 1px solid var(--line);
+    color: var(--ink-3);
+  }
+
   .auth__details {
     display: grid;
     gap: var(--sp-3);

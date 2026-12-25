@@ -1822,19 +1822,6 @@
     display: none;
   }
 
-  .console__apps {
-    flex: 0 0 auto;
-    white-space: nowrap;
-  }
-
-  .console__apps-icon {
-    flex: none;
-  }
-
-  .console__apps-label {
-    white-space: nowrap;
-  }
-
   .console__nav {
     display: flex;
     flex-direction: column;
@@ -1941,16 +1928,6 @@
     }
 
     .console__back-label {
-      display: none;
-    }
-
-    .console__apps {
-      flex: 0 0 auto;
-      min-width: var(--h-ctl-md);
-      padding-inline: 0;
-    }
-
-    .console__apps-label {
       display: none;
     }
 

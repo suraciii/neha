@@ -1383,6 +1383,24 @@ fn hosted_computer_prompt(
     )
 }
 
+/// The one-sentence boundary note a main Run on any Hosted Computer reads so
+/// the Bot never confuses its isolated cloud workspace with the User's own
+/// laptop or desktop, and knows how to guide adding a Local Computer when the
+/// User asks to work on local files, repos, or desktop software.
+fn hosted_computer_scope_prompt(
+    computer: &ComputerView,
+    manages_space: bool,
+) -> Option<&'static str> {
+    if computer.kind != "hosted" {
+        return None;
+    }
+    Some(if manages_space {
+        "\n\nHosted Computer: you run in an isolated cloud workspace, not on the User's own machine. If they need local files or desktop apps and no Local Computer is available, explain this and call `present_action` (`kind: \"settings\", section: \"computers\", add: true`)."
+    } else {
+        "\n\nHosted Computer: you run in an isolated cloud workspace, not on the User's own machine. If they need local files or desktop apps, explain this and direct them to Settings → Computers (or their Primary Bot)."
+    })
+}
+
 /// The extra guidance a main Run reads while its Hosted Computer cannot work.
 ///
 /// `Available` returns the empty string, so a normal Run's prompt stays
@@ -1689,6 +1707,7 @@ pub(crate) fn prompt_for_with_previews_and_memories_and_locale_and_capabilities(
         ssh_home,
         local_computer,
         hosted_computer,
+        hosted_computer_scope,
         manages_space,
     ) = state
         .read()
@@ -1720,10 +1739,21 @@ pub(crate) fn prompt_for_with_previews_and_memories_and_locale_and_capabilities(
                     })
                     .and_then(|home| state.computers.get(&home))
                     .and_then(|computer| hosted_computer_prompt(computer, links)),
+                run_view
+                    .and_then(|run_view| {
+                        state
+                            .bots
+                            .get(&bot)
+                            .map(|bot| crate::computer_access::home_computer(run_view, bot))
+                    })
+                    .and_then(|home| state.computers.get(&home))
+                    .and_then(|computer| {
+                        hosted_computer_scope_prompt(computer, state.manages_space(bot, acting))
+                    }),
                 state.manages_space(bot, acting),
             )
         })
-        .unwrap_or((None, None, None, None, None, None, None, false));
+        .unwrap_or((None, None, None, None, None, None, None, None, false));
     // Boards use Thread tools without being described as Groups to the Model.
     let Some(container_kind) = kind else {
         return String::new();
@@ -1868,6 +1898,9 @@ pub(crate) fn prompt_for_with_previews_and_memories_and_locale_and_capabilities(
     }
     if let Some(hosted) = &hosted_computer {
         prompt.push_str(hosted);
+    }
+    if let Some(hosted_scope) = hosted_computer_scope {
+        prompt.push_str(hosted_scope);
     }
     // A Computer that cannot work yet must not stall the Chat. This follows
     // the static Hosted section and injects nothing while the Computer is
@@ -7442,6 +7475,30 @@ mod tests {
                 Some(&worker_links(true))
             )
             .is_none()
+        );
+    }
+
+    #[test]
+    fn hosted_computer_scope_prompt_guides_local_computer_without_leaking_present_action() {
+        let hosted = fixture(false, false);
+        let computer = &hosted.state.computers[&hosted.computer];
+        let primary = super::hosted_computer_scope_prompt(computer, true)
+            .expect("Primary Bot on Hosted Computer receives scope guidance");
+        assert!(primary.contains("isolated cloud workspace"));
+        assert!(primary.contains("present_action"));
+        assert!(primary.contains("add: true"));
+
+        let ordinary = super::hosted_computer_scope_prompt(computer, false)
+            .expect("ordinary Bot on Hosted Computer receives scope guidance");
+        assert!(ordinary.contains("isolated cloud workspace"));
+        assert!(ordinary.contains("Settings → Computers"));
+        assert!(!ordinary.contains("present_action"));
+
+        let mut local = fixture(false, false);
+        local.state.computers.get_mut(&local.computer).unwrap().kind = "local".to_owned();
+        assert!(
+            super::hosted_computer_scope_prompt(&local.state.computers[&local.computer], true)
+                .is_none()
         );
     }
 

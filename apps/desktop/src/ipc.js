@@ -1510,13 +1510,17 @@ function createIpc({ ctx, electron, lib }) {
       return ctx.connectLocalComputer(key);
     });
 
-    // Only the Local Space page retries its own Local Computer: that Space pairs
-    // this machine with the ticket its page session buys, not with a code. The
-    // shell reads the origin and the session cookie itself, so the renderer
-    // names neither and never sees the cookie.
+    // Retries this machine's Local Computer for the sender Space. For a Hosted
+    // Space, this restarts the existing paired daemon without minting a new
+    // Computer record; for the Local Space, it buys a ticket with the session
+    // cookie so retry needs no pairing code or command line.
     ipcMain.handle(CHANNELS.localComputerRetry, async (/** @type {IpcInvokeEvent} */ event) => {
-      if (ctx.keyOf(event.sender) !== selection.LOCAL_KEY) {
-        return { ok: false, message: "This page is not the Local Space." };
+      const key = ctx.keyOf(event.sender);
+      if (key === null) {
+        return { ok: false, message: "This page is not a Space." };
+      }
+      if (key !== selection.LOCAL_KEY) {
+        return ctx.retryRemoteComputer(key);
       }
       const origin = ctx.localOrigin;
       if (typeof origin !== "string" || origin === "") {

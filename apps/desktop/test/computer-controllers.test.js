@@ -1327,9 +1327,14 @@ test("the Local Space retry refuses a page without its signed-in session", async
   registerIpc(main);
   const retry = main.ipc.get("desktop:local-computer-retry");
 
-  const otherPage = await retry({ sender: acme.webContents });
-  assert.equal(otherPage.ok, false);
-  assert.match(otherPage.message, /not the Local Space/);
+  const unknownPage = await retry({ sender: {} });
+  assert.equal(unknownPage.ok, false);
+  assert.match(unknownPage.message, /not a Space/);
+
+  const unpairedHosted = await retry({ sender: acme.webContents });
+  assert.equal(unpairedHosted.ok, false);
+  assert.equal(unpairedHosted.needsRePair, true);
+  assert.match(unpairedHosted.message, /not paired/i);
 
   // The harness cookie store holds no `neha_host`: the page is not signed in.
   const signedOut = await retry({ sender: local.webContents });
@@ -1348,6 +1353,38 @@ test("the Local Space retry refuses a page without its signed-in session", async
   assert.equal(status.message, null);
   assert.equal(spawned.calls.length, 0);
   assert.equal(local.sent.length, 0);
+});
+
+test("a Hosted Space retry restarts an existing paired daemon and asks to re-pair when rejected", async (t) => {
+  const spawned = fakeSpawn();
+  closeAll(t, spawned);
+  const main = createControllerShell(t, { childProcess: { spawn: spawned.spawn } });
+  const acme = seedSpace(main, ACME);
+  pair(main.home, ACME, "c-acme", path.join(main.home, "workspace"));
+  registerIpc(main);
+  const retry = main.ipc.get("desktop:local-computer-retry");
+
+  const started = await retry({ sender: acme.webContents });
+  assert.equal(started.ok, true);
+  assert.equal(spawned.calls.length, 1);
+  assert.deepEqual(spawned.calls[0].args.slice(1, 3), ["computer", "run"]);
+  await publish(spawned.children[0], "computer.connected");
+  assert.equal(
+    acme.sent.some(
+      ([event, payload]) =>
+        event === "desktop:local-computer-state" && payload.phase === "connected",
+    ),
+    true,
+    "the restarted Hosted daemon's connected report reaches the page",
+  );
+
+  // A Space rejection stops automatic reconnect and tells the page to re-pair.
+  await publishConnectFailure(spawned.children[0], "credential");
+  const rejected = await retry({ sender: acme.webContents });
+  assert.equal(rejected.ok, false);
+  assert.equal(rejected.needsRePair, true);
+  assert.match(rejected.message, /refused/i);
+  assert.equal(spawned.calls.length, 1, "a rejected pairing must not respawn without re-pairing");
 });
 
 test("a failed Local Space retry sends the page a reason with no path or secret", async (t) => {

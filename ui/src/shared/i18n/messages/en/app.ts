@@ -400,6 +400,7 @@ const app = {
     "A Hosted Bot starts in its own directory inside the Computer's working directory; its Hosted Computer can reach the rest of that working directory.",
   "bot.computer.approvals": "Change in Settings → Approvals",
   "bot.computer.folder": "Folder",
+  "bot.computer.addOwn": "Add your own computer",
   "bot.computer.kind": "Kind",
   "bot.computer.openFolder": "Open folder",
   "bot.computer.openFolderFailed":
@@ -900,6 +901,7 @@ const app = {
   "bots.new.collapse": "Collapse",
   "bots.new.close": "Close New Bot",
   "bots.new.computer": "Computer",
+  "bots.new.computer.addAnother": "Add another computer…",
   "bots.new.computer.notPaired":
     "That Computer is no longer connected. Choose the Default Computer, or restore the connection first.",
   "bots.new.computer.offline": "An offline or unreachable Computer cannot take a new Bot yet.",
@@ -2992,9 +2994,17 @@ const app = {
   "settings.computers.compute.rate": "Hosted Compute: {rate}",
   "settings.computers.connect.action": "Connect this computer",
   "settings.computers.connect.confirming": "Connecting this computer…",
-  "settings.computers.connect.done": "This computer is connected",
+  "settings.computers.connect.done":
+    "This computer is connected. Your Primary Bot can use it right away and will ask before its first action.",
   "settings.computers.connect.failed": "This computer cannot be reached.",
   "settings.computers.connect.working": "Connecting…",
+  "settings.computers.reconnect.action": "Reconnect this computer",
+  "thisComputer.banner.action": "Add this computer",
+  "thisComputer.banner.dismiss": "Dismiss",
+  "thisComputer.banner.hint":
+    "Let your Bots work with local files and apps here. Nothing runs without your approval.",
+  "thisComputer.banner.title": "Add this computer to your Space",
+  "thisComputer.banner.titleSpace": "Add this computer to {space}",
   "settings.computers.create.action": "Create Hosted Computer",
   "settings.computers.create.done": "Hosted Computer created",
   "settings.computers.create.exclusiveHint": "Only one Bot can use this Computer.",

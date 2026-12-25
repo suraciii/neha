@@ -118,7 +118,7 @@ const grantedBot: Bot = {
 function renderTab(
   shown: Bot,
   computers: Computer[] = [home, laptop, hosted],
-  options: { onOpenApprovals?: () => void; bot?: () => Bot } = {},
+  options: { onOpenApprovals?: () => void; onOpenComputers?: () => void; bot?: () => Bot } = {},
 ) {
   const command = vi.fn(async () => ({}));
   const commands = { command } as unknown as Commands;
@@ -147,6 +147,7 @@ function renderTab(
       onGrantRemove={() => {}}
       onReadGrantRemove={() => {}}
       onOpenApprovals={options.onOpenApprovals}
+      onOpenComputers={options.onOpenComputers}
     />
   ));
   return { view, command };
@@ -576,5 +577,13 @@ describe("ComputerTab native Local Computer", () => {
     // An SSH Computer keeps its remote directory row.
     expect(sshView.view.container.textContent).toContain("/srv/app");
     expect(sshView.view.container.textContent).toContain(t("bot.computer.sshNote"));
+  });
+
+  it("offers an Add your own computer link when no other Computer is available", () => {
+    const onOpenComputers = vi.fn();
+    const { view } = renderTab({ ...bot, computer: hosted.id }, [hosted], { onOpenComputers });
+    const addLink = view.getByRole("button", { name: "Add your own computer" });
+    fireEvent.click(addLink);
+    expect(onOpenComputers).toHaveBeenCalledTimes(1);
   });
 });

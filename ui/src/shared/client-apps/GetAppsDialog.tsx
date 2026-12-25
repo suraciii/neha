@@ -13,6 +13,7 @@ import Badge from "@/shared/ui/Badge";
 import Button from "@/shared/ui/Button";
 import CopyableValue from "@/shared/ui/CopyableValue";
 import DialogShell from "@/shared/ui/DialogShell";
+import Icon, { type IconName } from "@/shared/ui/Icon";
 import LinkQr from "@/shared/ui/LinkQr";
 import "./GetAppsDialog.css";
 import type { AppDeploymentFacts } from "./connectability";
@@ -21,6 +22,7 @@ import {
   type AppGuide,
   androidDownloadLink,
   type DownloadLink,
+  type LoginPlatform,
   macDownloadLinks,
   releasesLink,
   resolveAppGuide,
@@ -38,6 +40,8 @@ export interface GetAppsDialogProps {
   env: ClientEnvironment;
   /** The Mac's CPU architecture, when the browser would say. */
   macArchitecture: "arm64" | "x64" | null;
+  /** Platform explicitly picked by the reader (e.g. from the login platform row). */
+  initialPlatform?: LoginPlatform;
   /** Close the dialog. */
   onClose: () => void;
   /** Open the notification settings beside an already installed Home Screen app. */
@@ -59,6 +63,7 @@ export default function GetAppsDialog(props: GetAppsDialogProps) {
       deployment: props.deployment,
       downloads: props.downloads,
       location: props.location,
+      initialPlatform: props.initialPlatform,
     }),
   );
   const downloads = () => guide().downloads;
@@ -94,8 +99,15 @@ export default function GetAppsDialog(props: GetAppsDialogProps) {
         <Show when={guide().branch === "ios-installed"}>
           <IosInstalledGuide onOpenNotifications={props.onOpenNotifications} />
         </Show>
+        <Show when={guide().branch === "ios-desktop"}>
+          <IosDesktopGuide guide={guide()} location={props.location} />
+        </Show>
         <Show when={guide().branch === "macos"}>
-          <DesktopGuide platform="macos" guide={guide()} macArchitecture={props.macArchitecture} />
+          <DesktopGuide
+            platform="macos"
+            guide={guide()}
+            macArchitecture={props.env.platform === "macos" ? props.macArchitecture : null}
+          />
         </Show>
         <Show when={guide().branch === "windows"}>
           <DesktopGuide platform="windows" guide={guide()} macArchitecture={null} />
@@ -106,6 +118,9 @@ export default function GetAppsDialog(props: GetAppsDialogProps) {
             location={props.location}
             onOpenConnect={props.onOpenConnect}
           />
+        </Show>
+        <Show when={guide().branch === "android-desktop"}>
+          <AndroidDesktopGuide guide={guide()} onOpenConnect={props.onOpenConnect} />
         </Show>
         <Show when={guide().branch === "linux"}>
           <LinuxGuide guide={guide()} />
@@ -200,6 +215,83 @@ function IosInstalledGuide(props: { onOpenNotifications?: () => void }) {
           {t("clientApps.ios.notifications")}
         </Button>
       </Show>
+    </section>
+  );
+}
+
+function reachablePhoneOrigin(
+  guide: AppGuide,
+  location: { origin: string; hostname: string },
+): string | null {
+  const target = guide.connectability.desktopTargetOrigin;
+  if (target !== null && !isLoopbackUrl(target)) return target;
+  return isLoopbackHostname(location.hostname) ? null : location.origin;
+}
+
+// Desktop reader explicitly inspecting iPhone / iPad instructions: show a
+// scannable QR and copyable origin for Safari on the phone, never instructions
+// telling a computer browser to tap Share at the bottom.
+function IosDesktopGuide(props: {
+  guide: AppGuide;
+  location: { origin: string; hostname: string };
+}) {
+  const origin = () => reachablePhoneOrigin(props.guide, props.location);
+  return (
+    <section class="get-apps__primary" aria-labelledby="get-apps-primary-title">
+      <h3
+        class="get-apps__primary-title get-apps__device-title--with-icon"
+        id="get-apps-primary-title"
+      >
+        <Icon name="smartphone" size="sm" />
+        <span>{t("clientApps.ios.desktopTitle")}</span>
+      </h3>
+      <Show
+        when={origin()}
+        fallback={<p class="get-apps__note">{t("clientApps.other.iosLoopbackHint")}</p>}
+      >
+        {(address) => (
+          <>
+            <p class="get-apps__text">{t("clientApps.ios.desktopBody")}</p>
+            <div class="get-apps__qr">
+              <LinkQr
+                value={address()}
+                label={t("clientApps.qr.openOnPhone")}
+                class="get-apps__qr-code"
+              />
+              <CopyableValue value={address()} class="get-apps__copy" />
+            </div>
+          </>
+        )}
+      </Show>
+    </section>
+  );
+}
+
+// Desktop reader explicitly inspecting Android: show the APK download, the
+// phone-scannable QR code, and the deployment pairing hint without mobile-only
+// browser PWA actions.
+function AndroidDesktopGuide(props: { guide: AppGuide; onOpenConnect?: () => void }) {
+  const apk = createMemo(() => androidDownloadLink(props.guide.downloads));
+  return (
+    <section class="get-apps__primary" aria-labelledby="get-apps-primary-title">
+      <h3
+        class="get-apps__primary-title get-apps__device-title--with-icon"
+        id="get-apps-primary-title"
+      >
+        <Icon name="platform-android" size="sm" />
+        <span>{t("clientApps.android.title")}</span>
+      </h3>
+      <Show when={apk()}>{(link) => <DownloadAnchor link={link()} variant="primary" />}</Show>
+      <Show when={props.guide.connectability.androidQrTarget}>
+        {(target) => (
+          <div class="get-apps__qr">
+            <LinkQr value={target()} label={t("clientApps.qr.android")} class="get-apps__qr-code" />
+            <p class="get-apps__note">{t("clientApps.qr.android")}</p>
+          </div>
+        )}
+      </Show>
+      <p class="get-apps__note">{t("clientApps.other.androidHint")}</p>
+      <PairingHint guide={props.guide} onOpenConnect={props.onOpenConnect} showQr />
     </section>
   );
 }
@@ -462,8 +554,12 @@ function PairingHint(props: {
 function LinuxGuide(props: { guide: AppGuide }) {
   return (
     <section class="get-apps__primary" aria-labelledby="get-apps-primary-title">
-      <h3 class="get-apps__primary-title" id="get-apps-primary-title">
-        {t("clientApps.linux.title")}
+      <h3
+        class="get-apps__primary-title get-apps__device-title--with-icon"
+        id="get-apps-primary-title"
+      >
+        <Icon name="terminal" size="sm" />
+        <span>{t("clientApps.linux.title")}</span>
       </h3>
       <p class="get-apps__text">{t("clientApps.linux.body")}</p>
       <Show when={props.guide.connectability.browserInstall === "already-installed"}>
@@ -582,10 +678,18 @@ function OtherDevices(props: {
   // only reach itself, so the iPhone block names an address a phone can open:
   // the external origin when the Deployment has one, this page's own origin
   // when it is not loopback, and no address at all otherwise.
-  const phoneOrigin = () => {
-    const target = props.guide.connectability.desktopTargetOrigin;
-    if (target !== null && !isLoopbackUrl(target)) return target;
-    return isLoopbackHostname(props.location.hostname) ? null : props.location.origin;
+  const phoneOrigin = () => reachablePhoneOrigin(props.guide, props.location);
+  const deviceIcon = (device: AppGuide["others"][number]): IconName => {
+    switch (device) {
+      case "android":
+        return "platform-android";
+      case "macos":
+        return "platform-apple";
+      case "windows":
+        return "platform-windows";
+      case "ios":
+        return "smartphone";
+    }
   };
   return (
     <section class="get-apps__devices" aria-labelledby="get-apps-other-title">
@@ -595,16 +699,19 @@ function OtherDevices(props: {
       <For each={props.guide.others}>
         {(device) => (
           <div class="get-apps__device">
-            <h4 class="get-apps__device-title">
-              {t(
-                device === "android"
-                  ? "clientApps.other.android"
-                  : device === "macos"
-                    ? "clientApps.other.macos"
-                    : device === "windows"
-                      ? "clientApps.other.windows"
-                      : "clientApps.other.ios",
-              )}
+            <h4 class="get-apps__device-title get-apps__device-title--with-icon">
+              <Icon name={deviceIcon(device)} size="sm" />
+              <span>
+                {t(
+                  device === "android"
+                    ? "clientApps.other.android"
+                    : device === "macos"
+                      ? "clientApps.other.macos"
+                      : device === "windows"
+                        ? "clientApps.other.windows"
+                        : "clientApps.other.ios",
+                )}
+              </span>
             </h4>
             <Show when={device === "android"}>
               <div class="get-apps__device-body">
@@ -677,6 +784,19 @@ function OtherDevices(props: {
 // One installer link. A file link never opens a second tab: Safari and Chromium
 // would leave an empty one behind while the download starts.
 function DownloadAnchor(props: { link: DownloadLink; variant: "primary" | "link" }) {
+  const icon = (): IconName => {
+    switch (props.link.label) {
+      case "apple-silicon":
+      case "intel":
+        return "platform-apple";
+      case "windows":
+        return "platform-windows";
+      case "android":
+        return "platform-android";
+      default:
+        return "download";
+    }
+  };
   const label = () => {
     switch (props.link.label) {
       case "apple-silicon":
@@ -692,7 +812,7 @@ function DownloadAnchor(props: { link: DownloadLink; variant: "primary" | "link"
     }
   };
   return (
-    <Button href={props.link.href} variant={props.variant} size="sm" icon="download">
+    <Button href={props.link.href} variant={props.variant} size="sm" icon={icon()}>
       {label()}
     </Button>
   );

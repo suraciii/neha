@@ -388,6 +388,9 @@ const core = {
   "clientApps.desktop.title": "Desktop app",
   "clientApps.inapp.openSteps": "See how to open",
   "clientApps.ios.alreadyAdded": "This Space is already on your Home Screen.",
+  "clientApps.ios.desktopBody":
+    "Open this Space in Safari on your iPhone or iPad, tap Share, then choose Add to Home Screen.",
+  "clientApps.ios.desktopTitle": "iPhone and iPad",
   "clientApps.ios.httpsNote":
     "It still opens full screen from the Home Screen; notifications need an HTTPS connection.",
   "clientApps.ios.notifications": "Go to notification settings",
@@ -425,12 +428,17 @@ const core = {
   "clientApps.other.windows": "Windows",
   "clientApps.qr.android": "Scan to download the Android app",
   "clientApps.qr.deployment": "Scan to open this deployment",
+  "clientApps.qr.openOnPhone": "Scan to open on your phone",
   "clientApps.releases": "All downloads and versions",
   "clientApps.title": "Get the app",
   "clientApps.mobile": "Get mobile app",
   "clientApps.mobile.localLoopback":
     "This Space runs on this computer only. Turn on remote access or LAN direct access first, then scan from the phone.",
   "clientApps.login.entry": "Get the desktop or Android app",
+  "clientApps.login.platform.android": "Get the Android app",
+  "clientApps.login.platform.ios": "Add to iPhone or iPad Home Screen",
+  "clientApps.login.platform.macos": "Get the macOS app",
+  "clientApps.login.platform.windows": "Get the Windows app",
   "clientApps.invite.install": "Not installed yet? Download the desktop app",
   "clientApps.windows.download": "Download the Windows version",
   "clientApps.windows.text":

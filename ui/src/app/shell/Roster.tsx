@@ -1259,6 +1259,14 @@ export default function Roster(props: RosterProps) {
                   props.onCreateBot(name, computer, picture, instructions, description)
                 }
                 onCreateFromTemplate={props.onCreateFromTemplate}
+                onOpenComputers={
+                  props.onOpenComputers
+                    ? () => {
+                        setNaming(null);
+                        props.onOpenComputers?.();
+                      }
+                    : undefined
+                }
                 onCancel={() => {
                   setNaming(null);
                   focusNewBotTrigger();

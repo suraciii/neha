@@ -507,4 +507,31 @@ describe("desktop and installed-PWA browser guidance", () => {
     expect(screen.getByText("Installing as an app needs an HTTPS connection.")).toBeTruthy();
     expect(screen.queryByText(/After installing, pair/)).toBeNull();
   });
+
+  it("renders desktop-friendly iOS and Android cards when initialPlatform is chosen from a computer", () => {
+    const first = renderDialog({
+      env: macEnv(),
+      initialPlatform: "ios",
+      downloads: { downloads: { source: "hosted", android_apk: APK }, disabled: false },
+    });
+    expect(screen.getByRole("img", { name: "Scan to open on your phone" })).toBeTruthy();
+    expect(screen.queryByText("Tap the Share button at the bottom of the browser.")).toBeNull();
+    first.unmount();
+
+    renderDialog({
+      env: macEnv(),
+      initialPlatform: "android",
+      downloads: {
+        downloads: {
+          source: "hosted",
+          android_apk: APK,
+          android_qr_url: "https://neha.example.com/downloads/android",
+        },
+        disabled: false,
+      },
+    });
+    expect(screen.getByRole("link", { name: "Download the Android app" })).toBeTruthy();
+    expect(screen.getByRole("img", { name: "Scan to download the Android app" })).toBeTruthy();
+    expect(screen.queryByText("In the browser menu, choose Add to Home Screen.")).toBeNull();
+  });
 });
