@@ -1360,33 +1360,33 @@ fn desktop_limit_ceilings_keep_unconfigured_defaults_and_apply_the_space_implici
 
     // Existing non-ceiling variables keep their permissive parse behavior.
     let compatible = worker_config_from(&[
-        ("NEHA_DESKTOPS_PER_USER", "not-a-number"),
-        ("NEHA_DESKTOPS_PER_SPACE", "0"),
+        ("NEHA_HOSTED_COMPUTERS_PER_USER", "not-a-number"),
+        ("NEHA_HOSTED_COMPUTERS_PER_SPACE", "0"),
     ])
     .unwrap();
     assert_eq!(compatible.desktop_limits(), (3, 0));
     assert_eq!(compatible.desktop_limit_ceilings(), (None, None));
 
     let space_only = worker_config_from(&[
-        ("NEHA_DESKTOPS_PER_SPACE", "4"),
-        ("NEHA_MAX_DESKTOPS_PER_SPACE", "4"),
+        ("NEHA_HOSTED_COMPUTERS_PER_SPACE", "4"),
+        ("NEHA_MAX_HOSTED_COMPUTERS_PER_SPACE", "4"),
     ])
     .unwrap();
     assert_eq!(space_only.desktop_limits(), (3, 4));
     assert_eq!(space_only.desktop_limit_ceilings(), (Some(4), Some(4)));
 
     let user_only = worker_config_from(&[
-        ("NEHA_DESKTOPS_PER_USER", "2"),
-        ("NEHA_MAX_DESKTOPS_PER_USER", "2"),
+        ("NEHA_HOSTED_COMPUTERS_PER_USER", "2"),
+        ("NEHA_MAX_HOSTED_COMPUTERS_PER_USER", "2"),
     ])
     .unwrap();
     assert_eq!(user_only.desktop_limit_ceilings(), (Some(2), None));
 
     let both = worker_config_from(&[
-        ("NEHA_DESKTOPS_PER_USER", "2"),
-        ("NEHA_DESKTOPS_PER_SPACE", "5"),
-        ("NEHA_MAX_DESKTOPS_PER_USER", "2"),
-        ("NEHA_MAX_DESKTOPS_PER_SPACE", "5"),
+        ("NEHA_HOSTED_COMPUTERS_PER_USER", "2"),
+        ("NEHA_HOSTED_COMPUTERS_PER_SPACE", "5"),
+        ("NEHA_MAX_HOSTED_COMPUTERS_PER_USER", "2"),
+        ("NEHA_MAX_HOSTED_COMPUTERS_PER_SPACE", "5"),
     ])
     .unwrap();
     assert_eq!(both.desktop_limit_ceilings(), (Some(2), Some(5)));
@@ -1395,25 +1395,31 @@ fn desktop_limit_ceilings_keep_unconfigured_defaults_and_apply_the_space_implici
 #[test]
 fn desktop_limit_ceilings_reject_invalid_or_conflicting_startup_values() {
     for (name, value) in [
-        ("NEHA_MAX_DESKTOPS_PER_USER", "0"),
-        ("NEHA_MAX_DESKTOPS_PER_USER", "-1"),
-        ("NEHA_MAX_DESKTOPS_PER_USER", "one"),
-        ("NEHA_MAX_DESKTOPS_PER_USER", ""),
-        ("NEHA_MAX_DESKTOPS_PER_SPACE", "0"),
-        ("NEHA_MAX_DESKTOPS_PER_SPACE", "1.5"),
-        ("NEHA_MAX_DESKTOPS_PER_SPACE", "4294967296"),
+        ("NEHA_MAX_HOSTED_COMPUTERS_PER_USER", "0"),
+        ("NEHA_MAX_HOSTED_COMPUTERS_PER_USER", "-1"),
+        ("NEHA_MAX_HOSTED_COMPUTERS_PER_USER", "one"),
+        ("NEHA_MAX_HOSTED_COMPUTERS_PER_USER", ""),
+        ("NEHA_MAX_HOSTED_COMPUTERS_PER_SPACE", "0"),
+        ("NEHA_MAX_HOSTED_COMPUTERS_PER_SPACE", "1.5"),
+        ("NEHA_MAX_HOSTED_COMPUTERS_PER_SPACE", "4294967296"),
     ] {
         let error = worker_config_from(&[(name, value)]).unwrap_err();
         assert!(error.contains(name), "{name}={value}: {error}");
     }
 
     let error = worker_config_from(&[
-        ("NEHA_MAX_DESKTOPS_PER_USER", "3"),
-        ("NEHA_MAX_DESKTOPS_PER_SPACE", "2"),
+        ("NEHA_MAX_HOSTED_COMPUTERS_PER_USER", "3"),
+        ("NEHA_MAX_HOSTED_COMPUTERS_PER_SPACE", "2"),
     ])
     .unwrap_err();
-    assert!(error.contains("NEHA_MAX_DESKTOPS_PER_USER"), "{error}");
-    assert!(error.contains("NEHA_MAX_DESKTOPS_PER_SPACE"), "{error}");
+    assert!(
+        error.contains("NEHA_MAX_HOSTED_COMPUTERS_PER_USER"),
+        "{error}"
+    );
+    assert!(
+        error.contains("NEHA_MAX_HOSTED_COMPUTERS_PER_SPACE"),
+        "{error}"
+    );
 }
 
 #[test]
@@ -1421,18 +1427,27 @@ fn desktop_limit_ceilings_reject_defaults_above_the_platform_limit() {
     for (values, expected_variables) in [
         (
             vec![
-                ("NEHA_MAX_DESKTOPS_PER_USER", "2"),
-                ("NEHA_MAX_DESKTOPS_PER_SPACE", "10"),
+                ("NEHA_MAX_HOSTED_COMPUTERS_PER_USER", "2"),
+                ("NEHA_MAX_HOSTED_COMPUTERS_PER_SPACE", "10"),
             ],
-            ["NEHA_DESKTOPS_PER_USER", "NEHA_MAX_DESKTOPS_PER_USER"],
+            [
+                "NEHA_HOSTED_COMPUTERS_PER_USER",
+                "NEHA_MAX_HOSTED_COMPUTERS_PER_USER",
+            ],
         ),
         (
-            vec![("NEHA_MAX_DESKTOPS_PER_SPACE", "5")],
-            ["NEHA_DESKTOPS_PER_SPACE", "NEHA_MAX_DESKTOPS_PER_SPACE"],
+            vec![("NEHA_MAX_HOSTED_COMPUTERS_PER_SPACE", "5")],
+            [
+                "NEHA_HOSTED_COMPUTERS_PER_SPACE",
+                "NEHA_MAX_HOSTED_COMPUTERS_PER_SPACE",
+            ],
         ),
         (
-            vec![("NEHA_MAX_DESKTOPS_PER_SPACE", "2")],
-            ["NEHA_DESKTOPS_PER_USER", "NEHA_MAX_DESKTOPS_PER_SPACE"],
+            vec![("NEHA_MAX_HOSTED_COMPUTERS_PER_SPACE", "2")],
+            [
+                "NEHA_HOSTED_COMPUTERS_PER_USER",
+                "NEHA_MAX_HOSTED_COMPUTERS_PER_SPACE",
+            ],
         ),
     ] {
         let error = worker_config_from(&values).unwrap_err();

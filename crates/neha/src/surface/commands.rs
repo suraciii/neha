@@ -1414,13 +1414,13 @@ pub enum CommandCall {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         allow_personal_providers: Option<bool>,
     },
-    /// Changes the Space's Desktop quotas. Only the Space Owner or an Admin
+    /// Changes the Space's Hosted Computer quotas. Only the Space Owner or an Admin
     /// may.
     SpaceQuotasUpdate {
-        /// How many Desktops one User may hold.
-        desktops_per_user: u32,
-        /// How many Desktops the whole Space may hold.
-        desktops_per_space: u32,
+        /// How many Hosted Computers one User may hold.
+        hosted_computers_per_user: u32,
+        /// How many Hosted Computers the whole Space may hold.
+        hosted_computers_per_space: u32,
     },
     /// Changes a User's role.
     UserSetRole {

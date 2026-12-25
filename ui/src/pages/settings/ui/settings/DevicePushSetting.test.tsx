@@ -179,7 +179,7 @@ describe("device push settings", () => {
   it("enables notifications and stores the browser subscription", async () => {
     const subscription = fakeSubscription();
     const { requestPermission } = browser({ subscription });
-    vi.spyOn(api, "pushStatus").mockResolvedValue({ key: "BOr", space_muted: false });
+    vi.spyOn(api, "pushStatus").mockResolvedValue({ key: "BOr", muted: false });
     const subscribe = vi.spyOn(api, "subscribePush").mockResolvedValue({ subscribed: true });
     const view = render(() => <DevicePushSetting />);
 
@@ -199,7 +199,7 @@ describe("device push settings", () => {
   it("subscribes the browser for the first time", async () => {
     const created = fakeSubscription();
     const { registration } = browser({ permission: "granted", created });
-    vi.spyOn(api, "pushStatus").mockResolvedValue({ key: "BOr", space_muted: false });
+    vi.spyOn(api, "pushStatus").mockResolvedValue({ key: "BOr", muted: false });
     const stored = vi.spyOn(api, "subscribePush").mockResolvedValue({ subscribed: true });
     const view = render(() => <DevicePushSetting />);
 
@@ -220,7 +220,7 @@ describe("device push settings", () => {
   it("re-posts an existing subscription when the section initialises", async () => {
     const subscription = fakeSubscription();
     browser({ permission: "granted", subscription });
-    vi.spyOn(api, "pushStatus").mockResolvedValue({ key: "BOr", space_muted: false });
+    vi.spyOn(api, "pushStatus").mockResolvedValue({ key: "BOr", muted: false });
     const subscribe = vi.spyOn(api, "subscribePush").mockResolvedValue({ subscribed: true });
     const view = render(() => <DevicePushSetting />);
 
@@ -235,7 +235,7 @@ describe("device push settings", () => {
     const subscription = fakeSubscription();
     const { requestPermission } = browser({ permission: "default", subscription });
     requestPermission.mockResolvedValue("default");
-    vi.spyOn(api, "pushStatus").mockResolvedValue({ key: "BOr", space_muted: false });
+    vi.spyOn(api, "pushStatus").mockResolvedValue({ key: "BOr", muted: false });
     const subscribe = vi.spyOn(api, "subscribePush").mockResolvedValue({ subscribed: true });
     const view = render(() => <DevicePushSetting />);
 
@@ -256,9 +256,7 @@ describe("device push settings", () => {
         throw new Error("the worker did not register");
       }),
     });
-    const status = vi
-      .spyOn(api, "pushStatus")
-      .mockResolvedValue({ key: "BOr", space_muted: false });
+    const status = vi.spyOn(api, "pushStatus").mockResolvedValue({ key: "BOr", muted: false });
     const view = render(() => <DevicePushSetting />);
 
     await waitFor(() =>
@@ -278,7 +276,7 @@ describe("device push settings", () => {
   it("keeps the device when the Space cannot forget it", async () => {
     const subscription = fakeSubscription();
     browser({ permission: "granted", subscription });
-    vi.spyOn(api, "pushStatus").mockResolvedValue({ key: "BOr", space_muted: false });
+    vi.spyOn(api, "pushStatus").mockResolvedValue({ key: "BOr", muted: false });
     vi.spyOn(api, "subscribePush").mockResolvedValue({ subscribed: true });
     vi.spyOn(api, "unsubscribePush").mockRejectedValue(new Error("offline"));
     const view = render(() => <DevicePushSetting />);
@@ -301,7 +299,7 @@ describe("device push settings", () => {
       new Error("the browser is busy"),
     );
     browser({ permission: "granted", subscription });
-    vi.spyOn(api, "pushStatus").mockResolvedValue({ key: "BOr", space_muted: false });
+    vi.spyOn(api, "pushStatus").mockResolvedValue({ key: "BOr", muted: false });
     vi.spyOn(api, "subscribePush").mockResolvedValue({ subscribed: true });
     const forget = vi.spyOn(api, "unsubscribePush").mockResolvedValue({ subscribed: false });
     const view = render(() => <DevicePushSetting />);
@@ -321,7 +319,7 @@ describe("device push settings", () => {
   it("names the Space mute over the device subscription", async () => {
     const subscription = fakeSubscription();
     browser({ permission: "granted", subscription });
-    vi.spyOn(api, "pushStatus").mockResolvedValue({ key: "BOr", space_muted: true });
+    vi.spyOn(api, "pushStatus").mockResolvedValue({ key: "BOr", muted: true });
     vi.spyOn(api, "subscribePush").mockResolvedValue({ subscribed: true });
     const view = render(() => <DevicePushSetting spaceMuted />);
 
@@ -334,7 +332,7 @@ describe("device push settings", () => {
   it("turns off notifications on this device", async () => {
     const subscription = fakeSubscription();
     browser({ permission: "granted", subscription });
-    vi.spyOn(api, "pushStatus").mockResolvedValue({ key: "BOr", space_muted: false });
+    vi.spyOn(api, "pushStatus").mockResolvedValue({ key: "BOr", muted: false });
     vi.spyOn(api, "subscribePush").mockResolvedValue({ subscribed: true });
     const unsubscribe = vi.spyOn(api, "unsubscribePush").mockResolvedValue({ subscribed: false });
     const view = render(() => <DevicePushSetting />);
@@ -350,7 +348,7 @@ describe("device push settings", () => {
 
   it("reports a blocked permission", async () => {
     browser({ permission: "denied" });
-    vi.spyOn(api, "pushStatus").mockResolvedValue({ key: "BOr", space_muted: false });
+    vi.spyOn(api, "pushStatus").mockResolvedValue({ key: "BOr", muted: false });
     const view = render(() => <DevicePushSetting />);
 
     await waitFor(() =>
@@ -381,9 +379,7 @@ describe("device push settings", () => {
     });
     const { requestPermission } = browser({ permission: "default", subscription });
     requestPermission.mockReturnValueOnce(permissionPromise);
-    const status = vi
-      .spyOn(api, "pushStatus")
-      .mockResolvedValue({ key: "BOr", space_muted: false });
+    const status = vi.spyOn(api, "pushStatus").mockResolvedValue({ key: "BOr", muted: false });
     const subscribe = vi.spyOn(api, "subscribePush").mockResolvedValue({ subscribed: true });
     const sync = createPushSyncCoordinator();
     const controller = createDevicePushSetting({ sync });

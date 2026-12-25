@@ -3,8 +3,8 @@ import type {
   DirectoryEntryView,
   DirectorySearchView,
   IndexEntryView,
-  InstalledPackage,
-  PackageBrowseView,
+  InstalledPlugin,
+  PluginBrowseView as PluginBrowseData,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import Badge from "@/shared/ui/Badge";
@@ -28,13 +28,13 @@ import { packageDescription, packageName } from "../model/text";
 import "./PluginBrowseView.css";
 
 export interface PluginBrowseViewProps {
-  data: PackageBrowseView | null;
+  data: PluginBrowseData | null;
   loading: boolean;
   busy: boolean;
   error: string | null;
   isAdmin: boolean;
   packagesLoaded: boolean;
-  installed: InstalledPackage[];
+  installed: InstalledPlugin[];
   hasAddedResults: boolean;
   onDetails: (entry: IndexEntryView) => Promise<void>;
   onInstall: (entry: IndexEntryView) => Promise<void>;
@@ -252,11 +252,11 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
           size="sm"
           class="browse__action"
           data-browse-action="install"
-          ariaLabel={`${t("package.install")} ${displayName(entry)}`}
+          ariaLabel={`${t("plugin.install")} ${displayName(entry)}`}
           disabled={props.busy}
           onClick={() => run(() => props.onInstall(entry))}
         >
-          {t("package.install")}
+          {t("plugin.install")}
         </Button>
       </Show>
     );

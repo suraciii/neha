@@ -115,7 +115,7 @@ async fn browse_and_install_index_run_against_a_real_space() {
     assert!(installed.starts_with("Will install:\n"), "{installed}");
     assert!(
         installed.contains(&format!(
-            "Package context7 {}",
+            "Plugin context7 {}",
             neha_space::builtin_plugins::VERSION
         )),
         "{installed}"
@@ -124,7 +124,7 @@ async fn browse_and_install_index_run_against_a_real_space() {
         installed.contains("  server: context7-mcp (https://mcp.context7.com/mcp)"),
         "{installed}"
     );
-    assert!(installed.contains("Installed package "), "{installed}");
+    assert!(installed.contains("Installed Plugin "), "{installed}");
 
     let listed = run(&home, &credential, &["plugin", "list"]);
     assert!(
@@ -142,7 +142,7 @@ async fn browse_and_install_index_run_against_a_real_space() {
         &credential,
         &["plugin", "install-index", "builtin://official", "context7"],
     );
-    assert!(reinstalled.contains("Installed package "), "{reinstalled}");
+    assert!(reinstalled.contains("Installed Plugin "), "{reinstalled}");
 
     // A package the index does not offer fails with the Space's own refusal.
     let missing = cli(
@@ -176,7 +176,7 @@ async fn preview_and_install_url_run_against_a_real_space() {
     // `preview-url` reports what the server says about itself and what the
     // synthesized plugin would bring; nothing is installed.
     let preview = run(&home, &credential, &["plugin", "preview-url", &mcp_url]);
-    assert!(preview.contains("Package drawio 1.3.0"), "{preview}");
+    assert!(preview.contains("Plugin drawio 1.3.0"), "{preview}");
     assert!(preview.contains("Create and edit diagrams."), "{preview}");
     assert!(
         preview.contains("  homepage: https://www.drawio.example/"),
@@ -209,7 +209,7 @@ async fn preview_and_install_url_run_against_a_real_space() {
         &credential,
         &["plugin", "preview-url", &mcp_url, "--name", "Diagrams"],
     );
-    assert!(named.contains("Package diagrams 1.3.0"), "{named}");
+    assert!(named.contains("Plugin diagrams 1.3.0"), "{named}");
     let refused = cli(
         &home,
         &credential,
@@ -235,8 +235,8 @@ async fn preview_and_install_url_run_against_a_real_space() {
         &["plugin", "install-url", &mcp_url, "--yes"],
     );
     assert!(installed.starts_with("Will install:\n"), "{installed}");
-    assert!(installed.contains("Package drawio 1.3.0"), "{installed}");
-    assert!(installed.contains("Installed package "), "{installed}");
+    assert!(installed.contains("Plugin drawio 1.3.0"), "{installed}");
+    assert!(installed.contains("Installed Plugin "), "{installed}");
     let listed = run(&home, &credential, &["plugin", "list"]);
     assert!(listed.contains("  drawio  1.3.0  "), "{listed}");
     let package = listed
@@ -244,7 +244,7 @@ async fn preview_and_install_url_run_against_a_real_space() {
         .next()
         .expect("the installed package id");
     let shown = run(&home, &credential, &["plugin", "show", package]);
-    assert!(shown.contains("Package drawio 1.3.0"), "{shown}");
+    assert!(shown.contains("Plugin drawio 1.3.0"), "{shown}");
     assert!(
         shown.contains(&format!("  server: drawio-mcp ({mcp_url})")),
         "{shown}"
@@ -257,7 +257,7 @@ async fn preview_and_install_url_run_against_a_real_space() {
         &credential,
         &["plugin", "install-url", &mcp_url, "--yes"],
     );
-    assert!(again.contains("Installed package "), "{again}");
+    assert!(again.contains("Installed Plugin "), "{again}");
     let relisted = run(&home, &credential, &["plugin", "list"]);
     assert!(relisted.starts_with(package), "{relisted}");
     assert_eq!(relisted.lines().count(), 1, "{relisted}");

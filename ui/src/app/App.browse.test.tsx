@@ -5,7 +5,7 @@ import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 
-import type { IndexEntryView, InstalledPackage, PackageView, Skill } from "@/shared/api";
+import type { IndexEntryView, InstalledPlugin, PluginView, Skill } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import {
   browseView,
@@ -126,7 +126,7 @@ function offerCoding(): void {
 }
 
 // The page the official index states for Coding: one Skill and no server.
-function codingPreview(overrides: Partial<PackageView> = {}): PackageView {
+function codingPreview(overrides: Partial<PluginView> = {}): PluginView {
   return indexPreview(codingEntry(), {
     source: "builtin://official",
     description: CODING_MANIFEST_DESCRIPTION,
@@ -139,7 +139,7 @@ function codingPreview(overrides: Partial<PackageView> = {}): PackageView {
 }
 
 // Offers Coding and answers its preview with the pure Skill page.
-function previewCoding(overrides: Partial<PackageView> = {}): PackageView {
+function previewCoding(overrides: Partial<PluginView> = {}): PluginView {
   offerCoding();
   const preview = codingPreview(overrides);
   space.indexPreviews["builtin://official coding"] = preview;
@@ -147,7 +147,7 @@ function previewCoding(overrides: Partial<PackageView> = {}): PackageView {
 }
 
 // The installed package and the Skill row it brought.
-function installedCoding(): { installed: InstalledPackage; skill: Skill } {
+function installedCoding(): { installed: InstalledPlugin; skill: Skill } {
   const installed = space.packages.find((known) => known.name === "coding");
   const skill = space.skills.find((known) => known.plugin === installed?.plugin);
   if (installed === undefined || skill === undefined) {

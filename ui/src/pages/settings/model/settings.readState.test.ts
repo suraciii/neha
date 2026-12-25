@@ -197,7 +197,7 @@ function answer(name: string): unknown {
       return [];
     case "computer_capabilities":
       return {
-        desktops: false,
+        hosted_computers: false,
         limit: 0,
         used: 0,
         space_limit: 0,

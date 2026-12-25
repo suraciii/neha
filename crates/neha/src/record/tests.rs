@@ -2947,6 +2947,37 @@ fn a_resumed_run_round_trips_with_its_reason_and_sentence() {
 }
 
 #[test]
+fn space_quotas_updated_decodes_canonical_and_legacy_desktop_field_names() {
+    use super::SpaceQuotasUpdated;
+    let canonical = EventKind::SpaceQuotasUpdated
+        .decode(&serde_json::json!({
+            "hosted_computers_per_user": 2,
+            "hosted_computers_per_space": 6,
+        }))
+        .unwrap();
+    assert_eq!(
+        canonical,
+        EventData::SpaceQuotasUpdated(SpaceQuotasUpdated {
+            hosted_computers_per_user: 2,
+            hosted_computers_per_space: 6,
+        })
+    );
+    let legacy = EventKind::SpaceQuotasUpdated
+        .decode(&serde_json::json!({
+            "desktops_per_user": 3,
+            "desktops_per_space": 8,
+        }))
+        .unwrap();
+    assert_eq!(
+        legacy,
+        EventData::SpaceQuotasUpdated(SpaceQuotasUpdated {
+            hosted_computers_per_user: 3,
+            hosted_computers_per_space: 8,
+        })
+    );
+}
+
+#[test]
 fn a_step_keeps_the_calls_it_did_not_run() {
     let run = Id::new();
     let skipped = SkippedCall {

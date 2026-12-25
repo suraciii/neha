@@ -10,12 +10,12 @@ import type {
   CommandResultMap,
   DirectorySearchView,
   IndexEntryView,
-  InstalledPackage,
+  InstalledPlugin,
   McpServer,
   McpUrlPreviewRequest,
   McpUrlPreviewView,
-  PackageBrowseView,
-  PackageView,
+  PluginBrowseView,
+  PluginView,
   Skill,
   SkillUpdateInput,
   UrlPreviewRequest,
@@ -68,18 +68,18 @@ export function createLibrary(deps: LibraryDeps) {
   const capabilities = createCapabilities(commands);
   const [capabilityRevision, setCapabilityRevision] = createSignal(0);
   const [servers, setServers] = createSignal<McpServer[]>([]);
-  const [packages, setPackages] = createSignal<InstalledPackage[]>([]);
+  const [packages, setPackages] = createSignal<InstalledPlugin[]>([]);
   const [packagesLoaded, setPackagesLoaded] = createSignal(false);
   const [skills, setSkills] = createSignal<Skill[]>([]);
-  const [packageDetail, setPackageDetail] = createSignal<PackageView | null>(null);
-  const [browseView, setBrowseView] = createSignal<PackageBrowseView | null>(null);
+  const [packageDetail, setPackageDetail] = createSignal<PluginView | null>(null);
+  const [browseView, setBrowseView] = createSignal<PluginBrowseView | null>(null);
   const [browsePreview, setBrowsePreview] = createSignal<{
     entry: IndexEntryView;
-    view: PackageView;
+    view: PluginView;
   } | null>(null);
   const [sourcePreview, setSourcePreview] = createSignal<{
     source: string;
-    view: PackageView;
+    view: PluginView;
   } | null>(null);
   const [urlPreview, setUrlPreview] = createSignal<{
     request: UrlPreviewRequest;
@@ -101,7 +101,7 @@ export function createLibrary(deps: LibraryDeps) {
   const [serverOAuthInfos, setServerOAuthInfos] = createSignal<Record<string, ServerOAuthInfo>>({});
 
   let packageDetailToken = 0;
-  let packageDetailList: InstalledPackage[] | null = null;
+  let packageDetailList: InstalledPlugin[] | null = null;
   let browsePreviewToken = 0;
   let sourcePreviewToken = 0;
   let urlPreviewToken = 0;
@@ -691,7 +691,7 @@ export function createLibrary(deps: LibraryDeps) {
     return false;
   }
 
-  async function readPackage(plugin: string): Promise<PackageView | null> {
+  async function readPackage(plugin: string): Promise<PluginView | null> {
     try {
       return await commands.command("plugin_detail", { plugin });
     } catch (reason) {
@@ -732,7 +732,7 @@ export function createLibrary(deps: LibraryDeps) {
   // An install already answered with the package's own page. Show that page
   // without another read, keeping the same "a listed package opened it" guard
   // that closes the page when its record leaves the list.
-  function showPackageDetail(view: PackageView): void {
+  function showPackageDetail(view: PluginView): void {
     packageDetailToken += 1;
     packageDetailList = packages();
     setLibraryError(null);
@@ -767,7 +767,7 @@ export function createLibrary(deps: LibraryDeps) {
     return token === browsePreviewToken && section() === "plugins" && tab() === "discover";
   }
 
-  async function previewEntry(entry: IndexEntryView): Promise<PackageView | null> {
+  async function previewEntry(entry: IndexEntryView): Promise<PluginView | null> {
     const base = browseBase(entry, browseView());
     if (base === null) return null;
     beginLibraryWork();
@@ -805,7 +805,7 @@ export function createLibrary(deps: LibraryDeps) {
       reason.code === "invalid_argument" &&
       reason.message.includes("changed since it was previewed")
     ) {
-      return t("package.install.changed");
+      return t("plugin.install.changed");
     }
     return messageFor(reason);
   }
@@ -842,8 +842,8 @@ export function createLibrary(deps: LibraryDeps) {
   // installed before the command is not proof that this install finished.
   async function installEntry(
     entry: IndexEntryView,
-    preview: PackageView,
-  ): Promise<PackageView | null> {
+    preview: PluginView,
+  ): Promise<PluginView | null> {
     if (!isAdmin() || libraryBusy()) return null;
     if (!loaded.packages || entry.installed) {
       setLibraryError(t("plugins.install.unconfirmed"));
@@ -908,7 +908,7 @@ export function createLibrary(deps: LibraryDeps) {
     }
   }
 
-  async function installBrowsePreview(): Promise<PackageView | null> {
+  async function installBrowsePreview(): Promise<PluginView | null> {
     const preview = browsePreview();
     if (preview === null || !isAdmin()) return null;
     if (packages().some((known) => known.name === preview.entry.name)) return null;
@@ -918,7 +918,7 @@ export function createLibrary(deps: LibraryDeps) {
 
   // Installing a same-name package updates it losslessly. The directory entry
   // supplies the index and name; a fresh preview pins the new digest and source.
-  async function updateEntry(entry: IndexEntryView): Promise<PackageView | null> {
+  async function updateEntry(entry: IndexEntryView): Promise<PluginView | null> {
     if (!isAdmin() || libraryBusy() || !loaded.packages) return null;
     if (!entry.installed || !entry.update_available) return null;
     const installed = packages().find((known) => known.name === entry.name);
@@ -1024,7 +1024,7 @@ export function createLibrary(deps: LibraryDeps) {
     setBrowseError(null);
   }
 
-  async function installSourcePreview(): Promise<PackageView | null> {
+  async function installSourcePreview(): Promise<PluginView | null> {
     const preview = sourcePreview();
     if (preview === null || !isAdmin() || libraryBusy()) return null;
     if (!loaded.packages) {
@@ -1142,7 +1142,7 @@ export function createLibrary(deps: LibraryDeps) {
   // Installs exactly the confirmation page's synthesized inputs and digest. A
   // URL whose metadata changed between preview and install answers another
   // digest and is refused by the Space.
-  async function installUrlPreview(): Promise<PackageView | null> {
+  async function installUrlPreview(): Promise<PluginView | null> {
     const preview = urlPreview();
     if (preview === null || !isAdmin() || libraryBusy()) return null;
     if (!loaded.packages) {

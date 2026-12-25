@@ -252,8 +252,8 @@ export default function SpaceComputersSection(props: {
         </p>
       </Show>
       <Show
-        when={props.capability.desktops}
-        fallback={<p class="panel__note">{t("settings.computers.desktop.unavailable")}</p>}
+        when={props.capability.hosted_computers}
+        fallback={<p class="panel__note">{t("settings.computers.hosted.unavailable")}</p>}
       >
         <fieldset
           class="settings-space-computers__group settings-space-computers__limits"
@@ -290,7 +290,7 @@ export default function SpaceComputersSection(props: {
                   <span class="settings-space-computers__value">
                     {quotaCount(props.capability.limit)}
                   </span>
-                  <Show when={props.capability.max_desktops_per_user}>
+                  <Show when={props.capability.max_hosted_computers_per_user}>
                     {(max) => (
                       <span class="detail-row__note">
                         {t("settings.computers.quotas.platformLimit", { count: max() })}
@@ -305,7 +305,7 @@ export default function SpaceComputersSection(props: {
                   <span class="settings-space-computers__value">
                     {quotaCount(props.capability.space_limit)}
                   </span>
-                  <Show when={props.capability.max_desktops_per_space}>
+                  <Show when={props.capability.max_hosted_computers_per_space}>
                     {(max) => (
                       <span class="detail-row__note">
                         {t("settings.computers.quotas.platformLimit", { count: max() })}
@@ -329,7 +329,7 @@ export default function SpaceComputersSection(props: {
                   ref={setQuotaInput}
                   type="number"
                   min={1}
-                  max={props.capability.max_desktops_per_user ?? MAX_QUOTA}
+                  max={props.capability.max_hosted_computers_per_user ?? MAX_QUOTA}
                   step="1"
                   name="desktop_quotas_per_user"
                   value={quotaUserDraft()}
@@ -338,7 +338,7 @@ export default function SpaceComputersSection(props: {
                   onInput={(event) => setQuotaUserDraft(event.currentTarget.value)}
                   onKeyDown={onQuotaInputKey}
                 />
-                <Show when={props.capability.max_desktops_per_user}>
+                <Show when={props.capability.max_hosted_computers_per_user}>
                   {(max) => (
                     <span class="field__hint">
                       {t("settings.computers.quotas.platformLimit", { count: max() })}
@@ -357,7 +357,7 @@ export default function SpaceComputersSection(props: {
                   id="desktop-quotas-per-space"
                   type="number"
                   min={1}
-                  max={props.capability.max_desktops_per_space ?? MAX_QUOTA}
+                  max={props.capability.max_hosted_computers_per_space ?? MAX_QUOTA}
                   step="1"
                   name="desktop_quotas_per_space"
                   value={quotaSpaceDraft()}
@@ -366,7 +366,7 @@ export default function SpaceComputersSection(props: {
                   onInput={(event) => setQuotaSpaceDraft(event.currentTarget.value)}
                   onKeyDown={onQuotaInputKey}
                 />
-                <Show when={props.capability.max_desktops_per_space}>
+                <Show when={props.capability.max_hosted_computers_per_space}>
                   {(max) => (
                     <span class="field__hint">
                       {t("settings.computers.quotas.platformLimit", { count: max() })}

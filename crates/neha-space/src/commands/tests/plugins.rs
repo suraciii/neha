@@ -961,7 +961,7 @@ fn a_skipped_report_is_bounded_and_one_line_per_part() {
 #[test]
 fn a_page_drops_images_that_would_outgrow_its_frame() {
     let page = |description: String, icon: Option<String>, preview: Option<String>| {
-        super::super::PackageView {
+        super::super::PluginView {
             plugin: None,
             enabled: None,
             name: "reports".to_owned(),

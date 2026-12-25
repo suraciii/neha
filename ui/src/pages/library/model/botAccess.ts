@@ -1,4 +1,4 @@
-import type { Bot, McpServer, PackageSetup, VaultEntry } from "@/shared/api";
+import type { Bot, McpServer, PluginSetup, VaultEntry } from "@/shared/api";
 import {
   botUsesWholePackage,
   type PackageContents,
@@ -31,7 +31,7 @@ export function packageSetupReady(
   entries: readonly VaultEntry[],
   owned: readonly Bot[],
   contents: PackageContents,
-  setup: PackageSetup,
+  setup: PluginSetup,
   accountId: string,
 ): boolean {
   const enabled = enabledBotsForPackage(owned, contents);

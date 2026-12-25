@@ -112,8 +112,12 @@ describe("built-in tool names", () => {
           expect(name, `${tool} localized in zh-CN`).not.toBe(english.get(tool));
         }
       }
-      // The retired `load_mcp_tools` alias shares `load_tools`'s display label.
+      // The retired aliases share their current tool's display label.
       expect(toolDisplayName("load_mcp_tools")).toBe(toolDisplayName("load_tools"));
+      expect(toolDisplayName("request_takeover")).toBe(toolDisplayName("request_control"));
+      expect(toolDisplayName("space_create_invite")).toBe(
+        toolDisplayName("space_create_invitation"),
+      );
     }
   });
 

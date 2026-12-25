@@ -13,13 +13,13 @@ import type {
   Group,
   GroupRole,
   IndexEntryView,
-  InstalledPackage,
+  InstalledPlugin,
   Message,
   Model,
   ModelView,
   NotificationScope,
-  PackageView,
   PageView,
+  PluginView,
   Provider,
   ProviderView,
   TaskView,
@@ -62,16 +62,16 @@ export interface FakeContext {
   taskState: (task: TaskView) => TaskView["state"];
   copyPage: (view: PageView) => PageView;
   sameNotificationScope: (left: NotificationScope, right: NotificationScope) => boolean;
-  packageView: (plugin: InstalledPackage) => PackageView;
+  packageView: (plugin: InstalledPlugin) => PluginView;
   browseEntry: (index: string, name: string) => IndexEntryView | undefined;
-  previewFor: (entry: IndexEntryView, index: string) => PackageView;
+  previewFor: (entry: IndexEntryView, index: string) => PluginView;
   nextSkillId: () => string;
   nextServerId: () => string;
   installPreview: (
     entry: IndexEntryView,
-    preview: PackageView,
+    preview: PluginView,
     source: string,
     origin: string,
-  ) => InstalledPackage;
+  ) => InstalledPlugin;
   signInStateOf: (id: string) => "pending" | "finished" | "failed";
 }

@@ -1,6 +1,6 @@
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it } from "vitest";
-import type { IndexEntryView, PackageBrowseView, PackageIndexView } from "@/shared/api";
+import type { IndexEntryView, PluginBrowseView, PluginIndexView } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import {
   browseFilterStart,
@@ -25,11 +25,11 @@ function entry(overrides: Partial<IndexEntryView> = {}): IndexEntryView {
   };
 }
 
-function index(url: string): PackageIndexView {
+function index(url: string): PluginIndexView {
   return { url, state: "ready", error: null, fetched_at: null, trusted: false };
 }
 
-const data: PackageBrowseView = {
+const data: PluginBrowseView = {
   indexes: [index("builtin://official"), index("https://index.example.com")],
   packages: [],
   truncated: false,

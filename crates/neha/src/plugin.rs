@@ -10,7 +10,7 @@ use ts_rs::TS;
 /// One MCP server a package brings, as a package view states it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "surface.ts")]
-pub struct PackageServerView {
+pub struct PluginServerView {
     /// The server the Space registered, when the package is installed.
     pub server: Option<Id>,
     /// The name the Space offers it under.
@@ -26,7 +26,7 @@ pub struct PackageServerView {
 /// One skill a package brings, as a package view states it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "surface.ts")]
-pub struct PackageSkillView {
+pub struct PluginSkillView {
     /// The skill the Space's library holds, when the package is installed.
     pub skill: Option<Id>,
     /// Its name.
@@ -38,7 +38,7 @@ pub struct PackageSkillView {
 /// How a pure-Skill package asks the User's Bot to set up its credential.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "surface.ts")]
-pub struct PackageSetup {
+pub struct PluginSetup {
     /// The Vault entry name the Bot creates or uses.
     pub credential: String,
     /// The sentence the Bot receives in its Chat to start the setup.
@@ -53,7 +53,7 @@ pub struct PackageSetup {
 /// content digest the install would pin.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "surface.ts")]
-pub struct PackageView {
+pub struct PluginView {
     /// The package the record holds, when it is installed.
     pub plugin: Option<Id>,
     /// Whether the Space offers it, when it is installed.
@@ -83,13 +83,13 @@ pub struct PackageView {
     /// The preview image as a data URL, when the package declares a usable one.
     pub preview: Option<String>,
     /// The MCP servers it brings.
-    pub servers: Vec<PackageServerView>,
+    pub servers: Vec<PluginServerView>,
     /// The skills it brings.
-    pub skills: Vec<PackageSkillView>,
+    pub skills: Vec<PluginSkillView>,
     /// How to set up the package's credential, when it declares it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
-    pub setup: Option<PackageSetup>,
+    pub setup: Option<PluginSetup>,
     /// What was reported and ignored while loading, one line each.
     pub skipped: Vec<String>,
 }
@@ -97,7 +97,7 @@ pub struct PackageView {
 /// One configured package index, as a browse page states it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "surface.ts")]
-pub struct PackageIndexView {
+pub struct PluginIndexView {
     /// The configured base URL, or the built-in official directory's URI.
     pub url: String,
     /// `"ready"` when the index was read, `"unavailable"` otherwise.
@@ -119,7 +119,7 @@ pub struct PackageIndexView {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "surface.ts")]
 pub struct IndexEntryView {
-    /// The position of the index in [`PackageBrowseView::indexes`].
+    /// The position of the index in [`PluginBrowseView::indexes`].
     pub index: usize,
     /// The package's name in the index.
     pub name: String,
@@ -151,9 +151,9 @@ pub struct IndexEntryView {
 /// indexes in their configured order.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "surface.ts")]
-pub struct PackageBrowseView {
+pub struct PluginBrowseView {
     /// One entry per available directory or configured index, built-in first.
-    pub indexes: Vec<PackageIndexView>,
+    pub indexes: Vec<PluginIndexView>,
     /// The packages of the directories that answered, in the same order.
     pub packages: Vec<IndexEntryView>,
     /// Whether some package the indexes offer is not in `packages`.
@@ -176,7 +176,7 @@ pub struct PackageBrowseView {
     pub allow_custom_mcp_urls: bool,
 }
 
-/// The default of [`PackageBrowseView::allow_custom_mcp_urls`] when a Space
+/// The default of [`PluginBrowseView::allow_custom_mcp_urls`] when a Space
 /// written before the policy field answers.
 const fn allow_custom_mcp_urls_default() -> bool {
     true
@@ -296,7 +296,7 @@ pub struct UrlToolView {
 #[ts(export_to = "surface.ts")]
 pub struct UrlPreviewView {
     /// The package the install would add, as a package page states one.
-    pub package: PackageView,
+    pub package: PluginView,
     /// The exact inputs that reproduce the previewed bytes; send this back.
     pub plugin: UrlPluginInput,
     /// The public tool summaries the probe read, bounded.

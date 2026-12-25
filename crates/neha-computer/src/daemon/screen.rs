@@ -82,7 +82,7 @@ pub(super) type Screens = Arc<Mutex<HashMap<String, ScreenSession>>>;
 /// One Xvnc, openbox, and Chromium set costs roughly 400-600 MiB, and a Worker
 /// container is 2 GiB: Bots taking turns on screens without a bound would end
 /// with the kernel killing one. Two keeps one or two Bots' screens warm without
-/// that risk; a deployment can tune it with `NEHA_SCREEN_MAX_DESKTOPS`.
+/// that risk; a deployment can tune it with `NEHA_SCREEN_MAX_SCREENS`.
 const MAX_DESKTOPS: usize = 2;
 
 /// What a start answers when no idle desktop can make room for it.
@@ -1301,7 +1301,7 @@ fn screen_idle_stop() -> Duration {
 fn max_desktops() -> usize {
     static VALUE: OnceLock<usize> = OnceLock::new();
     *VALUE.get_or_init(|| {
-        std::env::var("NEHA_SCREEN_MAX_DESKTOPS")
+        std::env::var("NEHA_SCREEN_MAX_SCREENS")
             .ok()
             .and_then(|value| desktop_limit(&value))
             .unwrap_or(MAX_DESKTOPS)
@@ -2372,7 +2372,7 @@ mod tests {
             ),
             Err(_) => assert_eq!(screen_idle_stop(), SCREEN_IDLE_STOP),
         }
-        match std::env::var("NEHA_SCREEN_MAX_DESKTOPS") {
+        match std::env::var("NEHA_SCREEN_MAX_SCREENS") {
             Ok(value) => assert_eq!(
                 max_desktops(),
                 desktop_limit(&value).unwrap_or(MAX_DESKTOPS)

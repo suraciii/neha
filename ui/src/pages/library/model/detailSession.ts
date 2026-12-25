@@ -1,6 +1,6 @@
 import type { Accessor } from "solid-js";
 import { createEffect, createSignal } from "solid-js";
-import type { Bot, McpServer, PackageView } from "@/shared/api";
+import type { Bot, McpServer, PluginView } from "@/shared/api";
 import { packageHasEnableable, packageReady } from "./botAccess";
 import { botUsesWholePackage, ownedBots, packageComponents } from "./selectors";
 
@@ -8,7 +8,7 @@ export interface DetailSessionDeps {
   accountId: Accessor<string>;
   bots: Accessor<Bot[]>;
   servers: Accessor<McpServer[]>;
-  packageView: Accessor<PackageView | null>;
+  packageView: Accessor<PluginView | null>;
   libraryBusy: Accessor<boolean>;
   /** Optional Bot chosen before opening Plugins (for example from Bot settings). */
   targetBotId?: Accessor<string | null>;
@@ -51,7 +51,7 @@ export function createDetailSession(deps: DetailSessionDeps) {
   }
 
   // Called after an install succeeded: the next ready moment may auto-enable.
-  function startInstalled(view: PackageView): void {
+  function startInstalled(view: PluginView): void {
     reset();
     setPendingAuto(view.plugin);
   }
@@ -70,7 +70,7 @@ export function createDetailSession(deps: DetailSessionDeps) {
     autoAttempted = false;
   }
 
-  async function attemptAutoEnable(bot: Bot, page: PackageView, token: number): Promise<void> {
+  async function attemptAutoEnable(bot: Bot, page: PluginView, token: number): Promise<void> {
     const { servers, skills } = packageComponents(page);
     const saved = await deps.setBot(bot.id, servers, skills, true);
     if (saved && token === generation) setAutomaticBot(bot.id);

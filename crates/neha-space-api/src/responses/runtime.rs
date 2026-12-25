@@ -12,25 +12,34 @@ use ts_rs::TS;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "commands.ts")]
 pub struct ComputerCapability {
-    /// Whether this Space runs worker-backed Desktops.
-    pub desktops: bool,
-    /// How many Desktops the caller may create.
+    /// Whether this Space runs worker-backed Hosted Computers.
+    #[serde(alias = "desktops")]
+    pub hosted_computers: bool,
+    /// How many Hosted Computers the caller may create.
     pub limit: u32,
     /// How many the caller has.
     pub used: u32,
-    /// How many Desktops the Space may create.
+    /// How many Hosted Computers the Space may create.
     pub space_limit: u32,
     /// How many the Space has.
     pub space_used: u32,
-    /// The deployment's maximum per-User Desktop quota, when configured.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// The deployment's maximum per-User Hosted Computer quota, when configured.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "max_desktops_per_user"
+    )]
     #[ts(optional)]
-    pub max_desktops_per_user: Option<u32>,
-    /// The deployment's maximum per-Space Desktop quota, when configured.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_hosted_computers_per_user: Option<u32>,
+    /// The deployment's maximum per-Space Hosted Computer quota, when configured.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "max_desktops_per_space"
+    )]
     #[ts(optional)]
-    pub max_desktops_per_space: Option<u32>,
-    /// Whether Desktops stay awake.
+    pub max_hosted_computers_per_space: Option<u32>,
+    /// Whether Hosted Computers stay awake.
     pub always_on: bool,
     /// Whether Compute applies to this Space.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -417,7 +426,7 @@ pub struct SkillSaveUndoResult {
 /// One package an Admin installed, and what it brought.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "commands.ts")]
-pub struct InstalledPackage {
+pub struct InstalledPlugin {
     /// The package.
     pub plugin: Id,
     /// Its name.
@@ -437,9 +446,9 @@ pub struct InstalledPackage {
     /// Whether the Space offers it.
     pub enabled: bool,
     /// What one server row of the package says.
-    pub servers: Vec<InstalledPackageServer>,
+    pub servers: Vec<InstalledPluginServer>,
     /// The skills it brought.
-    pub skills: Vec<InstalledPackageSkill>,
+    pub skills: Vec<InstalledPluginSkill>,
     /// The package's icon as a data URL, when its stored archive declares a
     /// readable one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -450,7 +459,7 @@ pub struct InstalledPackage {
 /// One server a package brought.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "commands.ts")]
-pub struct InstalledPackageServer {
+pub struct InstalledPluginServer {
     /// The server.
     pub server: Id,
     /// Its name.
@@ -472,7 +481,7 @@ pub struct InstalledPackageServer {
 /// One skill a package brought.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "commands.ts")]
-pub struct InstalledPackageSkill {
+pub struct InstalledPluginSkill {
     /// The Skill.
     pub skill: Id,
     /// Its name.

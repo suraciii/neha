@@ -70,7 +70,8 @@ pub enum UpdateSourceKind {
     /// An operator-managed releases directory, verified with its configured key.
     Operator,
     /// The Space's own executable, trusted explicitly by the Computer owner.
-    SelfBinary,
+    #[serde(alias = "self_binary")]
+    TrustedSpaceBuild,
 }
 
 /// The JSON envelope served by `GET /api/computer/update/manifest`.
@@ -85,7 +86,7 @@ pub struct UpdateManifestResponse {
     /// The signed release manifest.
     pub manifest: ReleaseManifest,
     /// The base64url Ed25519 signature over the manifest, absent only for
-    /// [`UpdateSourceKind::SelfBinary`].
+    /// [`UpdateSourceKind::TrustedSpaceBuild`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signature: Option<String>,
     /// Same-origin relative download paths keyed by `"{target}/{kind}"`.
@@ -756,6 +757,23 @@ mod tests {
         assert!(
             verify_official_manifest(&manifest, &signature).is_err(),
             "a test signature must never verify as an official release"
+        );
+    }
+
+    #[test]
+    fn trusted_space_build_serializes_canonically_and_decodes_legacy_self_binary() {
+        use super::UpdateSourceKind;
+        assert_eq!(
+            serde_json::to_string(&UpdateSourceKind::TrustedSpaceBuild).unwrap(),
+            "\"trusted_space_build\""
+        );
+        assert_eq!(
+            serde_json::from_str::<UpdateSourceKind>("\"trusted_space_build\"").unwrap(),
+            UpdateSourceKind::TrustedSpaceBuild
+        );
+        assert_eq!(
+            serde_json::from_str::<UpdateSourceKind>("\"self_binary\"").unwrap(),
+            UpdateSourceKind::TrustedSpaceBuild
         );
     }
 }

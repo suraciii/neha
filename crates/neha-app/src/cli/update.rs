@@ -153,7 +153,7 @@ fn source_kind(report: &CheckReport) -> &'static str {
     match report.source_kind {
         UpdateSourceKind::Official => "official release",
         UpdateSourceKind::Operator => "operator-managed release",
-        UpdateSourceKind::SelfBinary => "the Space's own build",
+        UpdateSourceKind::TrustedSpaceBuild => "the Space's own build",
     }
 }
 
@@ -287,7 +287,7 @@ mod tests {
             );
         }
         let text = check_text(
-            &report(UpdateSourceKind::SelfBinary, false),
+            &report(UpdateSourceKind::TrustedSpaceBuild, false),
             "http://127.0.0.1:7337",
         );
         assert!(text.contains("Source: the Space's own build"), "{text}");

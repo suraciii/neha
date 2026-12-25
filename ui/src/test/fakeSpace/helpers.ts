@@ -12,14 +12,14 @@ import type {
   Group,
   GroupRole,
   IndexEntryView,
-  InstalledPackage,
+  InstalledPlugin,
   McpServer,
   Message,
   Model,
   ModelView,
   NotificationScope,
-  PackageView,
   PageView,
+  PluginView,
   Provider,
   ProviderView,
   Skill,
@@ -48,7 +48,7 @@ export type Emit = (kind: EventKind, data: Record<string, unknown>, at?: string)
 // The page `plugin_detail` answers with for one installed package. The package
 // list carries the facts the list needs; the page adds what the package
 // declares and what the install reported.
-export function packageView(space: FakeSpace, plugin: InstalledPackage): PackageView {
+export function packageView(space: FakeSpace, plugin: InstalledPlugin): PluginView {
   const setup = space.packageSetups[plugin.name];
   return {
     plugin: plugin.plugin,
@@ -97,7 +97,7 @@ export function browseEntry(
 // The page `plugin_preview_index` answers with for one entry, unless a test
 // named its own page for it. Its source names the index the entry came from,
 // the address the install would record.
-export function previewFor(space: FakeSpace, entry: IndexEntryView, index: string): PackageView {
+export function previewFor(space: FakeSpace, entry: IndexEntryView, index: string): PluginView {
   return (
     space.indexPreviews[`${index} ${entry.name}`] ??
     indexPreview(entry, { source: `${index}/${entry.name}` })
@@ -111,7 +111,7 @@ export function nextSkillId(space: FakeSpace): string {
   return `k${index}`;
 }
 
-type DeclaredServer = PackageView["servers"][number] & {
+type DeclaredServer = PluginView["servers"][number] & {
   args?: string[];
   cwd?: string | null;
   data_cwd?: boolean;
@@ -164,10 +164,10 @@ export function sameServerIdentity(existing: McpServer, declared: DeclaredServer
 export function installPreview(
   space: FakeSpace,
   entry: IndexEntryView,
-  preview: PackageView,
+  preview: PluginView,
   source: string,
   origin: string,
-): InstalledPackage {
+): InstalledPlugin {
   const previous = space.packages.find((known) => known.name === entry.name);
   const sameSource = previous !== undefined && space.packageOrigins[previous.plugin] === origin;
   const plugin = previous?.plugin ?? `g${space.packages.length + 1}`;
@@ -254,7 +254,7 @@ export function installPreview(
     ...space.skills.filter((skill) => previous === undefined || skill.plugin !== previous.plugin),
     ...skillRows,
   ];
-  const installed: InstalledPackage = {
+  const installed: InstalledPlugin = {
     plugin,
     name: entry.name,
     version: preview.version ?? entry.version,

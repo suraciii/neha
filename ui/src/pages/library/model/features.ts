@@ -1,4 +1,4 @@
-import type { PackageView } from "@/shared/api";
+import type { PluginView } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
 import { displayPackageDescription } from "./text";
 
@@ -207,7 +207,7 @@ const BUILT_IN_SOURCE = "builtin://official";
 // What the package itself can state when no capability copy names it: its
 // own Skills and MCP servers, or its own description. Nothing is inferred
 // from a name alone.
-function packageContentsFeatures(view: PackageView): PackageFeature[] {
+function packageContentsFeatures(view: PluginView): PackageFeature[] {
   const features: PackageFeature[] = [];
   for (const skill of view.skills) {
     features.push({
@@ -232,7 +232,7 @@ function packageContentsFeatures(view: PackageView): PackageFeature[] {
 
 // The features one open package states. The package's install state never
 // takes part: a preview and the installed package show the same features.
-export function featuresForPackage(view: PackageView): PackageFeature[] {
+export function featuresForPackage(view: PluginView): PackageFeature[] {
   if (view.source === BUILT_IN_SOURCE) {
     const known = BUILT_IN_FEATURES[view.name.toLowerCase()];
     if (known !== undefined) {

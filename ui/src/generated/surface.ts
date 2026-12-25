@@ -1617,13 +1617,13 @@ automations_paused?: boolean | null,
  */
 allow_personal_providers?: boolean | null, } } | { "name": "space_quotas_update", "args": {
 /**
- * How many Desktops one User may hold.
+ * How many Hosted Computers one User may hold.
  */
-desktops_per_user: number,
+hosted_computers_per_user: number,
 /**
- * How many Desktops the whole Space may hold.
+ * How many Hosted Computers the whole Space may hold.
  */
-desktops_per_space: number, } } | { "name": "user_set_role", "args": {
+hosted_computers_per_space: number, } } | { "name": "user_set_role", "args": {
 /**
  * The User.
  */
@@ -2050,7 +2050,7 @@ export type GummyMaterial = "raspberry" | "sea_salt" | "galaxy" | "lime" | "ambe
  */
 export type IndexEntryView = {
 /**
- * The position of the index in [`PackageBrowseView::indexes`].
+ * The position of the index in [`PluginBrowseView::indexes`].
  */
 index: number,
 /**
@@ -2581,209 +2581,6 @@ vendor: string,
 model: string, } | { "kind": "discovered" } | { "kind": "fallback" } | { "kind": "legacy" };
 
 /**
- * The built-in directory and configured indexes, with the packages they offer.
- *
- * When enabled, the built-in directory comes first, followed by the configured
- * indexes in their configured order.
- */
-export type PackageBrowseView = {
-/**
- * One entry per available directory or configured index, built-in first.
- */
-indexes: Array<PackageIndexView>,
-/**
- * The packages of the directories that answered, in the same order.
- */
-packages: Array<IndexEntryView>,
-/**
- * Whether some package the indexes offer is not in `packages`.
- */
-truncated: boolean,
-/**
- * The public MCP directory the Deployment lets its Spaces search, when one
- * is enabled.
- *
- * `"integrations_sh"` or `"mcp_registry"`; absent means no public directory
- * search is offered, so clients make no request to one.
- */
-public_directory_kind?: string | null,
-/**
- * Whether this Deployment allows a Space Admin to add a custom MCP URL.
- *
- * Directory-sourced entries and configured indexes are unaffected. An
- * older Space omits the field; it predates the policy gate and allows the
- * custom URL path, so the client reads it as absent-or-true.
- */
-allow_custom_mcp_urls?: boolean, };
-
-/**
- * One configured package index, as a browse page states it.
- */
-export type PackageIndexView = {
-/**
- * The configured base URL, or the built-in official directory's URI.
- */
-url: string,
-/**
- * `"ready"` when the index was read, `"unavailable"` otherwise.
- */
-state: string,
-/**
- * Why the index is unavailable, when it is.
- */
-error: string | null,
-/**
- * When the index was fetched, when it was read.
- */
-fetched_at: string | null,
-/**
- * Whether the Operator marked this configured index as trusted.
- *
- * The built-in official directory is identified by its own URI and is
- * always trusted; it reports `false` here. A configured index reports
- * `true` when it is one of the Deployment's trusted indexes, whether or
- * not the index answered.
- */
-trusted: boolean, };
-
-/**
- * One MCP server a package brings, as a package view states it.
- */
-export type PackageServerView = {
-/**
- * The server the Space registered, when the package is installed.
- */
-server: string | null,
-/**
- * The name the Space offers it under.
- */
-name: string,
-/**
- * `streamable-http`, or `stdio` for a historical server row.
- */
-transport: string,
-/**
- * The address a `streamable-http` server is reached at.
- */
-url: string | null,
-/**
- * The executable a historical `stdio` server launched.
- */
-command: string | null, };
-
-/**
- * How a pure-Skill package asks the User's Bot to set up its credential.
- */
-export type PackageSetup = {
-/**
- * The Vault entry name the Bot creates or uses.
- */
-credential: string,
-/**
- * The sentence the Bot receives in its Chat to start the setup.
- */
-prompt: string, };
-
-/**
- * One skill a package brings, as a package view states it.
- */
-export type PackageSkillView = {
-/**
- * The skill the Space's library holds, when the package is installed.
- */
-skill: string | null,
-/**
- * Its name.
- */
-name: string,
-/**
- * What it does and when to use it.
- */
-description: string, };
-
-/**
- * One package as the client and the CLI show it.
- *
- * The same view states a package the Space installed and one it is about to
- * install: a preview carries no record identity, no enabled state, and no
- * digest of installed bytes, while a detail carries all three. Both carry the
- * content digest the install would pin.
- */
-export type PackageView = {
-/**
- * The package the record holds, when it is installed.
- */
-plugin: string | null,
-/**
- * Whether the Space offers it, when it is installed.
- */
-enabled: boolean | null,
-/**
- * Its name from `plugin.json`.
- */
-name: string,
-/**
- * Its version from `plugin.json`, when it names one the record holds.
- */
-version: string | null,
-/**
- * The `description` field, when the manifest carries one.
- */
-description: string | null,
-/**
- * The `author.name` field, when the manifest carries one.
- */
-author: string | null,
-/**
- * The `homepage` field, when the manifest carries one.
- */
-homepage: string | null,
-/**
- * The digest of the package's bytes.
- */
-digest: string,
-/**
- * The commit it was fetched at, when it came from a repository.
- */
-commit: string | null,
-/**
- * The source it came from, as the record would name it.
- */
-source: string,
-/**
- * The Neha versions it supports, when it declares them.
- */
-engines: string | null,
-/**
- * Whether this Space's Neha version is inside the declared range.
- */
-compatible: boolean,
-/**
- * The icon image as a data URL, when the package declares a usable one.
- */
-icon: string | null,
-/**
- * The preview image as a data URL, when the package declares a usable one.
- */
-preview: string | null,
-/**
- * The MCP servers it brings.
- */
-servers: Array<PackageServerView>,
-/**
- * The skills it brings.
- */
-skills: Array<PackageSkillView>,
-/**
- * How to set up the package's credential, when it declares it.
- */
-setup?: PackageSetup,
-/**
- * What was reported and ignored while loading, one line each.
- */
-skipped: Array<string>, };
-
-/**
  * One Bot's Library: the Pages it hosts and the Files it delivered.
  */
 export type PageLibraryView = {
@@ -2935,6 +2732,209 @@ export type PixelGuildCompanion = "die" | "cat" | "kingfisher" | "mage" | "botan
  * The two outfit variants of each Pixel Guild companion.
  */
 export type PixelGuildVariant = "a" | "b";
+
+/**
+ * The built-in directory and configured indexes, with the packages they offer.
+ *
+ * When enabled, the built-in directory comes first, followed by the configured
+ * indexes in their configured order.
+ */
+export type PluginBrowseView = {
+/**
+ * One entry per available directory or configured index, built-in first.
+ */
+indexes: Array<PluginIndexView>,
+/**
+ * The packages of the directories that answered, in the same order.
+ */
+packages: Array<IndexEntryView>,
+/**
+ * Whether some package the indexes offer is not in `packages`.
+ */
+truncated: boolean,
+/**
+ * The public MCP directory the Deployment lets its Spaces search, when one
+ * is enabled.
+ *
+ * `"integrations_sh"` or `"mcp_registry"`; absent means no public directory
+ * search is offered, so clients make no request to one.
+ */
+public_directory_kind?: string | null,
+/**
+ * Whether this Deployment allows a Space Admin to add a custom MCP URL.
+ *
+ * Directory-sourced entries and configured indexes are unaffected. An
+ * older Space omits the field; it predates the policy gate and allows the
+ * custom URL path, so the client reads it as absent-or-true.
+ */
+allow_custom_mcp_urls?: boolean, };
+
+/**
+ * One configured package index, as a browse page states it.
+ */
+export type PluginIndexView = {
+/**
+ * The configured base URL, or the built-in official directory's URI.
+ */
+url: string,
+/**
+ * `"ready"` when the index was read, `"unavailable"` otherwise.
+ */
+state: string,
+/**
+ * Why the index is unavailable, when it is.
+ */
+error: string | null,
+/**
+ * When the index was fetched, when it was read.
+ */
+fetched_at: string | null,
+/**
+ * Whether the Operator marked this configured index as trusted.
+ *
+ * The built-in official directory is identified by its own URI and is
+ * always trusted; it reports `false` here. A configured index reports
+ * `true` when it is one of the Deployment's trusted indexes, whether or
+ * not the index answered.
+ */
+trusted: boolean, };
+
+/**
+ * One MCP server a package brings, as a package view states it.
+ */
+export type PluginServerView = {
+/**
+ * The server the Space registered, when the package is installed.
+ */
+server: string | null,
+/**
+ * The name the Space offers it under.
+ */
+name: string,
+/**
+ * `streamable-http`, or `stdio` for a historical server row.
+ */
+transport: string,
+/**
+ * The address a `streamable-http` server is reached at.
+ */
+url: string | null,
+/**
+ * The executable a historical `stdio` server launched.
+ */
+command: string | null, };
+
+/**
+ * How a pure-Skill package asks the User's Bot to set up its credential.
+ */
+export type PluginSetup = {
+/**
+ * The Vault entry name the Bot creates or uses.
+ */
+credential: string,
+/**
+ * The sentence the Bot receives in its Chat to start the setup.
+ */
+prompt: string, };
+
+/**
+ * One skill a package brings, as a package view states it.
+ */
+export type PluginSkillView = {
+/**
+ * The skill the Space's library holds, when the package is installed.
+ */
+skill: string | null,
+/**
+ * Its name.
+ */
+name: string,
+/**
+ * What it does and when to use it.
+ */
+description: string, };
+
+/**
+ * One package as the client and the CLI show it.
+ *
+ * The same view states a package the Space installed and one it is about to
+ * install: a preview carries no record identity, no enabled state, and no
+ * digest of installed bytes, while a detail carries all three. Both carry the
+ * content digest the install would pin.
+ */
+export type PluginView = {
+/**
+ * The package the record holds, when it is installed.
+ */
+plugin: string | null,
+/**
+ * Whether the Space offers it, when it is installed.
+ */
+enabled: boolean | null,
+/**
+ * Its name from `plugin.json`.
+ */
+name: string,
+/**
+ * Its version from `plugin.json`, when it names one the record holds.
+ */
+version: string | null,
+/**
+ * The `description` field, when the manifest carries one.
+ */
+description: string | null,
+/**
+ * The `author.name` field, when the manifest carries one.
+ */
+author: string | null,
+/**
+ * The `homepage` field, when the manifest carries one.
+ */
+homepage: string | null,
+/**
+ * The digest of the package's bytes.
+ */
+digest: string,
+/**
+ * The commit it was fetched at, when it came from a repository.
+ */
+commit: string | null,
+/**
+ * The source it came from, as the record would name it.
+ */
+source: string,
+/**
+ * The Neha versions it supports, when it declares them.
+ */
+engines: string | null,
+/**
+ * Whether this Space's Neha version is inside the declared range.
+ */
+compatible: boolean,
+/**
+ * The icon image as a data URL, when the package declares a usable one.
+ */
+icon: string | null,
+/**
+ * The preview image as a data URL, when the package declares a usable one.
+ */
+preview: string | null,
+/**
+ * The MCP servers it brings.
+ */
+servers: Array<PluginServerView>,
+/**
+ * The skills it brings.
+ */
+skills: Array<PluginSkillView>,
+/**
+ * How to set up the package's credential, when it declares it.
+ */
+setup?: PluginSetup,
+/**
+ * What was reported and ignored while loading, one line each.
+ */
+skipped: Array<string>, };
 
 /**
  * One coding conversation, stitched across the turns that share a business
@@ -4735,7 +4735,7 @@ export type UrlPreviewView = {
 /**
  * The package the install would add, as a package page states one.
  */
-package: PackageView,
+package: PluginView,
 /**
  * The exact inputs that reproduce the previewed bytes; send this back.
  */

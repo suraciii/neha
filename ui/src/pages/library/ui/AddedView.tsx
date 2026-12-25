@@ -4,9 +4,9 @@ import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import { BotAvatar } from "@/entities/bot";
 import type {
   Bot,
-  InstalledPackage,
+  InstalledPlugin,
   McpServer,
-  PackageBrowseView,
+  PluginBrowseView,
   Skill,
   SkillUpdateInput,
 } from "@/shared/api";
@@ -44,10 +44,10 @@ export interface AddedViewProps {
   // A one-person Local Deployment never offers a Space credential scope.
   soloLocal?: boolean;
   bots: Bot[];
-  packages: InstalledPackage[];
+  packages: InstalledPlugin[];
   servers: McpServer[];
   skills: Skill[];
-  browse: PackageBrowseView | null;
+  browse: PluginBrowseView | null;
   busy: boolean;
   error: string | null;
   scope: "space" | "user";
@@ -264,7 +264,7 @@ export default function AddedView(props: AddedViewProps) {
     (skill.library === "space" ? props.isAdmin : bots().some((bot) => bot.id === skill.bot));
 
   const searchFilter = (): BrowseFilter => ({ query: query(), source: "all", category: "all" });
-  const matchesPackageSearch = (pkg: InstalledPackage) =>
+  const matchesPackageSearch = (pkg: InstalledPlugin) =>
     matchesAddedPackage(pkg, props.browse, searchFilter());
   const matchesItemSearch = (fields: (string | null | undefined)[]) =>
     matchesAdded(null, fields, props.browse, searchFilter());
@@ -276,7 +276,7 @@ export default function AddedView(props: AddedViewProps) {
     return users.some((bot) => bot.id === choice);
   }
 
-  const packageBots = (pkg: InstalledPackage) => botsUsingPackage(pkg, props.bots);
+  const packageBots = (pkg: InstalledPlugin) => botsUsingPackage(pkg, props.bots);
   const serverBots = (server: McpServer) =>
     botsUsingPackage({ servers: [{ server: server.server }], skills: [] }, props.bots);
   const skillUsers = (skill: Skill) =>
@@ -330,16 +330,16 @@ export default function AddedView(props: AddedViewProps) {
     queueMicrotask(() => trigger?.focus());
   }
 
-  function packageServers(pkg: InstalledPackage): McpServer[] {
+  function packageServers(pkg: InstalledPlugin): McpServer[] {
     const ids = new Set(packageServerIds(pkg));
     return props.servers.filter((server) => ids.has(server.server));
   }
 
-  function packageRow(pkg: InstalledPackage) {
+  function packageRow(pkg: InstalledPlugin) {
     const entry = () => browseEntryFor(pkg, props.browse);
     const connection = () => packageConnection(packageServers(pkg));
     const status = () => {
-      if (!pkg.enabled) return <StatePill state="idle" label={t("package.disabled")} />;
+      if (!pkg.enabled) return <StatePill state="idle" label={t("plugin.disabled")} />;
       if (connection() === "none") {
         return <StatePill state="idle" label={t("plugins.tab.added")} />;
       }
@@ -625,11 +625,11 @@ export default function AddedView(props: AddedViewProps) {
               <section
                 class="added__group"
                 data-group="packages"
-                aria-label={t("plugins.packages")}
+                aria-label={t("plugins.installed")}
               >
                 <div class="added__group-head">
                   <h2>
-                    {t("plugins.packages")}
+                    {t("plugins.installed")}
                     <Badge class="added__count" tone="subtle" count={shownPackages().length} />
                   </h2>
                 </div>

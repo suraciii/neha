@@ -49,7 +49,7 @@ type Props = ComponentProps<typeof ComputersSection>;
 type Command = "onRevoke" | "onReset" | "onDelete" | "onStop";
 
 const capability: DesktopCapability = {
-  desktops: true,
+  hosted_computers: true,
   limit: 3,
   used: 1,
   space_limit: 5,
@@ -365,7 +365,7 @@ const destructiveCases: Array<{
     command: "onDelete",
     via: "bottom",
     computers: [makeComputer()],
-    done: "settings.computers.desktop.delete.done",
+    done: "settings.computers.hosted.delete.done",
   },
   {
     name: "owner Hosted Computer Stop",
@@ -537,7 +537,7 @@ describe("ComputersSection confirmations", () => {
       ],
       computersCapability: {
         ...capability,
-        desktops: false,
+        hosted_computers: false,
         compute_supported: true,
         compute_rate_micro_usd_per_hour: 60_000,
       },
@@ -566,7 +566,7 @@ describe("ComputersSection confirmations", () => {
         makeComputer({ id: "space", name: "Space Computer", space: true }),
         makeComputer({ id: "c1", name: "Work" }),
       ],
-      computersCapability: { ...capability, desktops: false, compute_supported: false },
+      computersCapability: { ...capability, hosted_computers: false, compute_supported: false },
     });
     const rows = [...view.container.querySelectorAll<HTMLElement>(".computers-row")];
     expect(rows).toHaveLength(1);
@@ -614,7 +614,7 @@ describe("ComputersSection confirmations", () => {
         }),
         makeComputer({ id: "c1", name: "Work" }),
       ],
-      computersCapability: { ...capability, desktops: false, compute_supported: false },
+      computersCapability: { ...capability, hosted_computers: false, compute_supported: false },
     });
     const rows = [...view.container.querySelectorAll<HTMLElement>(".computers-row")];
     expect(rows).toHaveLength(2);
@@ -2623,7 +2623,7 @@ describe("Computer update state details", () => {
 describe("ComputersSection Hosted Compute rows", () => {
   const computeCapability: DesktopCapability = {
     ...capability,
-    desktops: false,
+    hosted_computers: false,
     compute_supported: true,
     compute_rate_micro_usd_per_hour: 60_000,
     compute_paused: false,

@@ -756,7 +756,7 @@ pub(super) enum SpaceCommand {
         #[arg(long, value_name = "NAME")]
         name: Option<String>,
         /// The address prefix; leave it out to let the deployment choose.
-        #[arg(long, value_name = "SLUG")]
+        #[arg(long, value_name = "ADDRESS")]
         address: Option<String>,
     },
 }
@@ -3138,7 +3138,7 @@ fn invitation_token(link_or_token: &str, deployment: &str) -> Result<String> {
         || !url.username().is_empty()
         || url.password().is_some()
     {
-        bail!("the invitation link is not a deployment join link");
+        bail!("the invitation link is not an Account invitation link");
     }
     let expected =
         reqwest::Url::parse(deployment).context("the saved deployment URL is not valid")?;
@@ -3535,6 +3535,15 @@ mod tests {
         );
         assert!(
             invitation_token("https://other.example/invite#token", "https://neha.example").is_err()
+        );
+        let wrong_path =
+            invitation_token("https://neha.example/other#token", "https://neha.example")
+                .unwrap_err();
+        assert!(
+            wrong_path
+                .to_string()
+                .contains("not an Account invitation link"),
+            "unexpected error: {wrong_path}"
         );
         assert!(invitation_token("  ", "https://neha.example").is_err());
     }

@@ -516,7 +516,7 @@ describe("the signed-in page's push lifecycle", () => {
       value: { ready: Promise.resolve(registration) },
     });
     vi.stubGlobal("Notification", { permission: "granted", requestPermission: vi.fn() });
-    vi.spyOn(api, "pushStatus").mockResolvedValue({ key: "BOr", space_muted: false });
+    vi.spyOn(api, "pushStatus").mockResolvedValue({ key: "BOr", muted: false });
     const subscribe = vi.spyOn(api, "subscribePush").mockResolvedValue({ subscribed: true });
 
     const view = renderApp();

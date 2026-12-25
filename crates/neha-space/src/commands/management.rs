@@ -11,7 +11,7 @@ use neha::surface::{
 };
 use neha_loop::tools::{
     AddComputerArguments, AddSshComputerArguments, BoardCanvasMode, BoardCanvasWriteArguments,
-    CreateBoardArguments, CreateInviteArguments, ReadBoardArguments, ReadContextArguments,
+    CreateBoardArguments, CreateInvitationArguments, ReadBoardArguments, ReadContextArguments,
     SPACE_ADD_SSH_COMPUTER, SpaceManagementCall, is_space_management_read,
 };
 use serde_json::{Value, json};
@@ -449,7 +449,7 @@ async fn serve(
                     .await?;
             (Ok(outcome.result), outcome.queued)
         }
-        SpaceManagementCall::CreateInvite(arguments) => {
+        SpaceManagementCall::CreateInvitation(arguments) => {
             let result =
                 serve_create_invite(plane, log, action, command, &fingerprint, arguments).await?;
             (Ok(result), Vec::new())
@@ -2008,7 +2008,7 @@ async fn serve_create_invite(
     action: Id,
     command: Id,
     fingerprint: &str,
-    arguments: CreateInviteArguments,
+    arguments: CreateInvitationArguments,
 ) -> Result<Value, ApiError> {
     if plane.deployment == DeploymentMode::Local || plane.solo_local() {
         return Err(ApiError::invalid_argument(

@@ -1,9 +1,9 @@
 import type {
   Bot,
   IndexEntryView,
-  InstalledPackage,
+  InstalledPlugin,
   McpServer,
-  PackageBrowseView,
+  PluginBrowseView,
 } from "@/shared/api";
 
 // The identifiers a package brings. Preview and installed views state the same
@@ -78,7 +78,7 @@ export function packageConnection(servers: readonly McpServer[]): PackageConnect
   return "idle";
 }
 
-export function browseBase(entry: IndexEntryView, browse: PackageBrowseView | null): string | null {
+export function browseBase(entry: IndexEntryView, browse: PluginBrowseView | null): string | null {
   return browse?.indexes[entry.index]?.url ?? null;
 }
 
@@ -86,7 +86,7 @@ export function browseBase(entry: IndexEntryView, browse: PackageBrowseView | nu
 // built-in index keeps its own name; every configured index is `index:<base>`.
 export function entrySourceIdentity(
   entry: IndexEntryView,
-  browse: PackageBrowseView | null,
+  browse: PluginBrowseView | null,
 ): string | null {
   const base = browseBase(entry, browse);
   if (base === null) return null;
@@ -98,8 +98,8 @@ export function entrySourceIdentity(
 // turn into an update later. A record written before source identities has no
 // identity to compare and keeps the name match it was written with.
 export function updateEntry(
-  pkg: InstalledPackage,
-  browse: PackageBrowseView | null,
+  pkg: InstalledPlugin,
+  browse: PluginBrowseView | null,
 ): IndexEntryView | null {
   const recorded =
     pkg.source_identity ?? (pkg.source === "builtin://official" ? "builtin://official" : null);

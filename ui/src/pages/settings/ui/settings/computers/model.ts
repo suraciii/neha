@@ -352,7 +352,7 @@ export function createComputersModel(inputs: ComputersModelInputs) {
   const removalLabel = (removal: Removal): string => {
     if (removal === "revoke") return removeFromLabel();
     if (removal === "ssh") return t("settings.computers.ssh.delete");
-    return t("settings.computers.desktop.delete");
+    return t("settings.computers.hosted.delete");
   };
 
   const removalConfirm = (removal: Removal, computer: Computer): string => {
@@ -362,7 +362,7 @@ export function createComputersModel(inputs: ComputersModelInputs) {
     if (removal === "ssh") {
       return t("settings.computers.ssh.delete.armed", { name: displayName(computer) });
     }
-    return t("settings.computers.desktop.delete.armed", { name: displayName(computer) });
+    return t("settings.computers.hosted.delete.armed", { name: displayName(computer) });
   };
 
   const removalHint = (removal: Removal, computer: Computer): string => {
@@ -374,7 +374,7 @@ export function createComputersModel(inputs: ComputersModelInputs) {
       return t("settings.computers.remove.hint");
     }
     if (removal === "ssh") return t("settings.computers.ssh.delete.hint");
-    return t("settings.computers.desktop.delete.hint");
+    return t("settings.computers.hosted.delete.hint");
   };
 
   const removalArmed = (removal: Removal, computer: Computer): boolean => {
@@ -390,23 +390,23 @@ export function createComputersModel(inputs: ComputersModelInputs) {
     const name = displayName(computer);
     const count = runningOn(computer.id);
     if (count === null || count === 0) {
-      return t("settings.computers.desktop.stop.confirm", { name });
+      return t("settings.computers.hosted.stop.confirm", { name });
     }
     return t(
       count === 1
-        ? "settings.computers.desktop.stop.confirmProcesses.one"
-        : "settings.computers.desktop.stop.confirmProcesses.other",
+        ? "settings.computers.hosted.stop.confirmProcesses.one"
+        : "settings.computers.hosted.stop.confirmProcesses.other",
       { name, count },
     );
   }
   function stopHintCopy(computer: Computer): string {
     const count = runningOn(computer.id);
-    if (count === null) return t("settings.computers.desktop.stop.hintUnknown");
-    if (count === 0) return t("settings.computers.desktop.stop.hint");
+    if (count === null) return t("settings.computers.hosted.stop.hintUnknown");
+    if (count === 0) return t("settings.computers.hosted.stop.hint");
     return t(
       count === 1
-        ? "settings.computers.desktop.stop.hintProcesses.one"
-        : "settings.computers.desktop.stop.hintProcesses.other",
+        ? "settings.computers.hosted.stop.hintProcesses.one"
+        : "settings.computers.hosted.stop.hintProcesses.other",
       { count },
     );
   }

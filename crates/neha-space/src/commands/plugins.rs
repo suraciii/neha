@@ -25,9 +25,9 @@ use super::authority::{require_still_administers, still_administers};
 use crate::error::ApiError;
 use crate::identity::Account;
 use crate::mcp::{HeaderClass, header_class};
-use crate::package_index::InstalledPackage;
+use crate::package_index::InstalledPlugin;
 use crate::plugins::{
-    InlineMcpPluginSpec, Package, PackageAsset, PackageServerView, PackageSkillView, PackageView,
+    InlineMcpPluginSpec, Package, PackageAsset, PluginServerView, PluginSkillView, PluginView,
     Source, builtin_digest, builtin_update_needed, decode_stored_archive,
     directory_source_identity, encode_stored_archive, extract_archive, extract_archive_subdir,
     fetch_archive, index_source_identity, neha_version, normalize_plugin_name, parse_source,
@@ -219,7 +219,7 @@ pub(super) fn bound_skipped(skipped: Vec<String>) -> Vec<String> {
 /// The images are the largest part of a page and the least essential: a page
 /// whose facts, contents, and skipped report already approach the frame shows
 /// them without its preview image, and then without its icon.
-pub(super) fn view_outcome(view: PackageView) -> Result<Outcome, ApiError> {
+pub(super) fn view_outcome(view: PluginView) -> Result<Outcome, ApiError> {
     let mut view = view;
     for drop in 0..3 {
         let result = serde_json::to_value(&view)
@@ -282,11 +282,11 @@ impl ReadPackage {
         &self,
         plugin: Option<Id>,
         enabled: Option<bool>,
-        servers: Vec<PackageServerView>,
-        skills: Vec<PackageSkillView>,
+        servers: Vec<PluginServerView>,
+        skills: Vec<PluginSkillView>,
         skipped: Vec<String>,
-    ) -> PackageView {
-        PackageView {
+    ) -> PluginView {
+        PluginView {
             plugin,
             enabled,
             name: self.package.manifest.name.clone(),
@@ -721,12 +721,12 @@ fn read_builtin_package(name: &str) -> Result<ReadPackage, ApiError> {
 }
 
 /// States the servers one plan keeps, as a package view lists them.
-fn declared_servers(servers: &[crate::plugins::PackageServer]) -> Vec<PackageServerView> {
+fn declared_servers(servers: &[crate::plugins::PackageServer]) -> Vec<PluginServerView> {
     servers
         .iter()
         .map(|server| {
             let crate::plugins::PackageTransport::Http { url, .. } = &server.transport;
-            PackageServerView {
+            PluginServerView {
                 server: None,
                 name: server.name.clone(),
                 transport: "streamable-http".to_owned(),
@@ -738,10 +738,10 @@ fn declared_servers(servers: &[crate::plugins::PackageServer]) -> Vec<PackageSer
 }
 
 /// States the skills one plan keeps, as a package view lists them.
-fn declared_skills(skills: &[crate::plugins::PackageSkill]) -> Vec<PackageSkillView> {
+fn declared_skills(skills: &[crate::plugins::PackageSkill]) -> Vec<PluginSkillView> {
     skills
         .iter()
-        .map(|skill| PackageSkillView {
+        .map(|skill| PluginSkillView {
             skill: None,
             name: skill.name.clone(),
             description: clip_bytes(&skill.description, MAX_VIEW_SKILL_DESCRIPTION_BYTES),
@@ -918,7 +918,7 @@ pub(super) async fn plugin_detail(
             .iter()
             .filter_map(|server| state.mcp(*server))
             .map(|server| {
-                let mut row = PackageServerView {
+                let mut row = PluginServerView {
                     server: Some(server.server),
                     name: server.name.clone(),
                     transport: "streamable-http".to_owned(),
@@ -936,7 +936,7 @@ pub(super) async fn plugin_detail(
             .skills
             .iter()
             .filter_map(|skill| state.skill(*skill))
-            .map(|skill| PackageSkillView {
+            .map(|skill| PluginSkillView {
                 skill: Some(skill.id),
                 name: skill.name.clone(),
                 description: clip_bytes(&skill.description, MAX_VIEW_SKILL_DESCRIPTION_BYTES),
@@ -1040,7 +1040,7 @@ fn preview_read(context: &CommandContext<'_>, read: ReadPackage) -> Result<Outco
 ///
 /// The plan is made against the state the preview reads; the install plans
 /// again against the state it writes to.
-fn planned_view(context: &CommandContext<'_>, read: ReadPackage) -> Result<PackageView, ApiError> {
+fn planned_view(context: &CommandContext<'_>, read: ReadPackage) -> Result<PluginView, ApiError> {
     let name = read.package.manifest.name.clone();
     let plan = {
         let state = context
@@ -3069,7 +3069,7 @@ pub(super) async fn plugin_browse(
 ) -> Result<Outcome, ApiError> {
     let deployment = context.deployment_plugins().await?;
     let plugins = &deployment.plugins;
-    let installed: Vec<InstalledPackage> = {
+    let installed: Vec<InstalledPlugin> = {
         let state = context
             .state
             .read()
@@ -3077,7 +3077,7 @@ pub(super) async fn plugin_browse(
         state
             .plugins
             .iter()
-            .map(|view| InstalledPackage {
+            .map(|view| InstalledPlugin {
                 name: view.name.clone(),
                 version: view.version.clone(),
                 digest: view.digest.clone(),

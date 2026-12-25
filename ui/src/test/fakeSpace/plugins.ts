@@ -3,15 +3,15 @@
 import type {
   CommandResultMap,
   DirectoryEntryView,
-  InstalledPackage,
+  InstalledPlugin,
   McpAppCallResult,
   McpAppResourceResult,
   McpServer,
   McpTool,
   McpUrlPreviewView,
-  PackageBrowseView,
-  PackageSetup,
-  PackageView,
+  PluginBrowseView,
+  PluginSetup,
+  PluginView,
   Skill,
   SkillDetail,
   SkillUpdateInput,
@@ -42,7 +42,7 @@ export function pluginsState() {
     // over the defaults. A test names the redirect URI or the effective client
     // when the defaults are not what it exercises.
     oauthInfo: {} as Record<string, Partial<CommandResultMap["mcp_oauth_info"]>>,
-    packages: [installedPackage] as InstalledPackage[],
+    packages: [installedPackage] as InstalledPlugin[],
     skills: [spaceSkill] as Skill[],
     // The slower capability reads. A test names exact answers when the default
     // connected tools or generated script contents are not what it exercises.
@@ -68,17 +68,17 @@ export function pluginsState() {
     // The packages the Space's indexes offer, like plugin_browse answers. A test
     // replaces the view to choose the categories, indexes, and entries a page
     // reads.
-    browse: defaultBrowse() as PackageBrowseView,
+    browse: defaultBrowse() as PluginBrowseView,
     // The page `plugin_preview_index` answers with for one entry, by
     // `${index} ${name}`. An entry a test does not name answers with its own
     // preview of the index's package.
-    indexPreviews: {} as Record<string, PackageView>,
+    indexPreviews: {} as Record<string, PluginView>,
     // The lines `plugin_detail` reports as skipped, by package name. A test sets
     // them when an install leaves content out, such as a same-name Space Skill.
     packageSkips: {} as Record<string, string[]>,
     // The setup a package declares, by package name, as `plugin_detail` reports
     // it. A test sets this when the package's page should show its setup slot.
-    packageSetups: {} as Record<string, PackageSetup>,
+    packageSetups: {} as Record<string, PluginSetup>,
     // The connection result an installed preview server starts with, by
     // `${index} ${package} ${server}`. Context7 is public by default; another
     // server starts at sign-in required unless a test says otherwise.
@@ -87,7 +87,7 @@ export function pluginsState() {
       { connected: boolean; reason?: "auth_required" | "unreachable" | "failed" }
     >,
     // The package a repository or URL preview reads, by source.
-    sourcePreviews: {} as Record<string, PackageView>,
+    sourcePreviews: {} as Record<string, PluginView>,
     // The page `plugin_preview_url` answers with, by MCP URL. A URL a test did
     // not register has no preview.
     urlPreviews: {} as Record<string, UrlPreviewView>,

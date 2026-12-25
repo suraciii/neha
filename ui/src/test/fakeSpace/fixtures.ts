@@ -15,15 +15,15 @@ import type {
   FileSummary,
   HostAccount,
   IndexEntryView,
-  InstalledPackage,
+  InstalledPlugin,
   McpServer,
   MemoryKind,
   Message,
   Model,
-  PackageBrowseView,
-  PackageIndexView,
-  PackageView,
   PageView,
+  PluginBrowseView,
+  PluginIndexView,
+  PluginView,
   RunListItem,
   RunTraceResult,
   Session,
@@ -37,7 +37,7 @@ import type {
 } from "@/shared/api";
 
 export type DesktopCapability = {
-  desktops: boolean;
+  hosted_computers: boolean;
   limit: number;
   used: number;
   space_limit: number;
@@ -483,7 +483,7 @@ export const stdioServer: McpServer = {
   credential: "space",
 };
 // The package the Admin installed, and the Space skill it brought.
-export const installedPackage: InstalledPackage = {
+export const installedPackage: InstalledPlugin = {
   plugin: "g1",
   name: "reports",
   version: "1.2.0",
@@ -513,7 +513,7 @@ export const unavailableIndex = "https://mirror.example.com";
 
 // One configured index, as `plugin_browse` states it. A test names the package
 // index it means, and the error an unavailable one reported.
-export function indexState(overrides: Partial<PackageIndexView> = {}): PackageIndexView {
+export function indexState(overrides: Partial<PluginIndexView> = {}): PluginIndexView {
   return {
     url: readyIndex,
     state: "ready",
@@ -545,10 +545,10 @@ export function indexEntry(overrides: Partial<IndexEntryView> = {}): IndexEntryV
 // One browse answer: the indexes the Space read, every package they offered,
 // and whether the answer left packages out.
 export function browseView(
-  indexes: PackageIndexView[],
+  indexes: PluginIndexView[],
   packages: IndexEntryView[],
   truncated = false,
-): PackageBrowseView {
+): PluginBrowseView {
   return {
     indexes,
     packages,
@@ -581,7 +581,7 @@ export function directoryEntry(overrides: Partial<DirectoryEntryView> = {}): Dir
 export function urlPluginPreview(
   overrides: Omit<Partial<UrlPreviewView>, "plugin" | "package"> & {
     plugin?: Partial<UrlPluginInput>;
-    package?: Partial<PackageView>;
+    package?: Partial<PluginView>;
   } = {},
 ): UrlPreviewView {
   const { plugin: pluginOverrides, package: packageOverrides, ...rest } = overrides;
@@ -639,8 +639,8 @@ export function urlPluginPreview(
 // replaces the fields that matter to it.
 export function indexPreview(
   entry: IndexEntryView,
-  overrides: Partial<PackageView> = {},
-): PackageView {
+  overrides: Partial<PluginView> = {},
+): PluginView {
   const publicServer = entry.name === "context7";
   return {
     plugin: null,
@@ -683,7 +683,7 @@ export function indexPreview(
 // The Browse tab's default answer: one index that answered with three packages
 // in two categories, and one the Space could not read. A test may replace
 // `space.browse` with its own view.
-export function defaultBrowse(): PackageBrowseView {
+export function defaultBrowse(): PluginBrowseView {
   return browseView(
     [
       indexState({

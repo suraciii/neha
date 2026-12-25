@@ -40,7 +40,7 @@ pub const UPDATE_PUBKEY_ENV: &str = "NEHA_COMPUTER_UPDATE_PUBKEY";
 /// The release base URL official artifacts download from.
 pub const UPDATE_UPSTREAM_ENV: &str = "NEHA_COMPUTER_UPDATE_UPSTREAM";
 /// Set to exactly `1` to let the Space distribute its own executable.
-pub const ALLOW_SELF_BINARY_ENV: &str = "NEHA_COMPUTER_ALLOW_SELF_BINARY";
+pub const ALLOW_TRUSTED_SPACE_BUILD_ENV: &str = "NEHA_COMPUTER_ALLOW_TRUSTED_SPACE_BUILD";
 /// Overrides where verified artifacts are cached on Pod-local disk.
 pub const CACHE_DIR_ENV: &str = "NEHA_COMPUTER_UPDATE_CACHE_DIR";
 
@@ -81,7 +81,7 @@ pub struct ComputerUpdatesConfig {
     /// The release base URL official archives download from.
     pub upstream: Url,
     /// Whether the Space may pack and distribute its own executable.
-    pub allow_self_binary: bool,
+    pub allow_trusted_space_build: bool,
     /// Overrides the cache directory under the Space home.
     pub cache_dir: Option<PathBuf>,
     /// The hard byte limit of the artifact cache.
@@ -101,8 +101,8 @@ pub struct ComputerUpdatesEnv {
     pub update_pubkey: Option<String>,
     /// `NEHA_COMPUTER_UPDATE_UPSTREAM`
     pub update_upstream: Option<String>,
-    /// `NEHA_COMPUTER_ALLOW_SELF_BINARY`
-    pub allow_self_binary: Option<String>,
+    /// `NEHA_COMPUTER_ALLOW_TRUSTED_SPACE_BUILD`
+    pub allow_trusted_space_build: Option<String>,
     /// `NEHA_COMPUTER_UPDATE_CACHE_DIR`
     pub cache_dir: Option<String>,
 }
@@ -121,7 +121,7 @@ impl ComputerUpdatesEnv {
             releases_dir: text(RELEASES_DIR_ENV),
             update_pubkey: text(UPDATE_PUBKEY_ENV),
             update_upstream: text(UPDATE_UPSTREAM_ENV),
-            allow_self_binary: std::env::var(ALLOW_SELF_BINARY_ENV).ok(),
+            allow_trusted_space_build: std::env::var(ALLOW_TRUSTED_SPACE_BUILD_ENV).ok(),
             cache_dir: text(CACHE_DIR_ENV),
         }
     }
@@ -170,7 +170,7 @@ impl ComputerUpdatesConfig {
             operator_key,
             official_key,
             upstream,
-            allow_self_binary: env.allow_self_binary.as_deref() == Some("1"),
+            allow_trusted_space_build: env.allow_trusted_space_build.as_deref() == Some("1"),
             cache_dir: env.cache_dir.as_deref().map(path),
             cache_limit: super::cache::DEFAULT_LIMIT_BYTES,
             manifest_ttl: DEFAULT_MANIFEST_TTL,
@@ -547,7 +547,7 @@ impl SignedRelease {
         let kind = match self.kind {
             UpdateSourceKind::Official => "official",
             UpdateSourceKind::Operator => "operator",
-            UpdateSourceKind::SelfBinary => "self_binary",
+            UpdateSourceKind::TrustedSpaceBuild => "trusted_space_build",
         };
         format!(
             "{kind}/{}/{}",
@@ -764,13 +764,13 @@ impl Official {
 
 /// Where the Space's own executable lives and which Computers may receive it.
 #[derive(Clone)]
-pub(crate) struct SelfBinary {
+pub(crate) struct TrustedSpaceBuild {
     target_triple: String,
     exe: PathBuf,
 }
 
 /// What packing the Space's executable produced before the cache verifies it.
-pub(crate) struct PackedSelfBinary {
+pub(crate) struct PackedTrustedSpaceBuild {
     pub(crate) target_triple: String,
     pub(crate) incoming: PathBuf,
     pub(crate) filename: String,
@@ -778,7 +778,7 @@ pub(crate) struct PackedSelfBinary {
     pub(crate) published_at: String,
 }
 
-impl SelfBinary {
+impl TrustedSpaceBuild {
     pub(crate) fn new(target_triple: String, exe: PathBuf) -> Self {
         Self { target_triple, exe }
     }
@@ -790,7 +790,10 @@ impl SelfBinary {
     /// header carries no name or time, so the same executable always packs to
     /// the same bytes and the cache key `(build id, executable mtime)` names
     /// exactly one archive.
-    pub(crate) fn pack(&self, cache: &ArtifactCache) -> Result<PackedSelfBinary, UpdateError> {
+    pub(crate) fn pack(
+        &self,
+        cache: &ArtifactCache,
+    ) -> Result<PackedTrustedSpaceBuild, UpdateError> {
         let unreadable = || {
             UpdateError::Source(
                 "the Space executable cannot be read, so its own build cannot be packed".to_owned(),
@@ -836,7 +839,7 @@ impl SelfBinary {
         pack().map_err(|error| {
             UpdateError::Source(format!("the Space executable could not be packed: {error}"))
         })?;
-        Ok(PackedSelfBinary {
+        Ok(PackedTrustedSpaceBuild {
             target_triple: self.target_triple.clone(),
             incoming,
             filename,
@@ -873,9 +876,9 @@ pub(crate) fn digest_file(path: &std::path::Path) -> std::io::Result<(String, u6
     Ok((digest, size))
 }
 
-/// Builds the self-binary release around the archive the pack wrote.
-pub(crate) fn self_binary_release(
-    packed: &PackedSelfBinary,
+/// Builds the trusted Space build release around the archive the pack wrote.
+pub(crate) fn trusted_space_build_release(
+    packed: &PackedTrustedSpaceBuild,
     artifact: &ReleaseArtifact,
 ) -> SignedRelease {
     let mut artifacts = std::collections::BTreeMap::new();
@@ -884,7 +887,7 @@ pub(crate) fn self_binary_release(
         artifact.clone(),
     );
     SignedRelease {
-        kind: UpdateSourceKind::SelfBinary,
+        kind: UpdateSourceKind::TrustedSpaceBuild,
         manifest: ReleaseManifest {
             version: build_info::APP_VERSION.to_owned(),
             build_id: packed.build_id.clone(),
@@ -980,7 +983,7 @@ mod tests {
             config.upstream.as_str(),
             DEFAULT_UPSTREAM_TEMPLATE.replace("{version}", neha::build_info::APP_VERSION)
         );
-        assert!(!config.allow_self_binary);
+        assert!(!config.allow_trusted_space_build);
         assert!(config.releases_dir.is_none());
         assert_eq!(config.official_key, official_verifying_key().ok());
 
@@ -988,7 +991,7 @@ mod tests {
             releases_dir: Some(" /srv/neha-releases ".to_owned()),
             update_pubkey: Some("not-a-key".to_owned()),
             update_upstream: Some("https://mirror.example.com/releases".to_owned()),
-            allow_self_binary: Some("1".to_owned()),
+            allow_trusted_space_build: Some("1".to_owned()),
             cache_dir: Some("/tmp/cache".to_owned()),
         };
         assert!(
@@ -1000,7 +1003,7 @@ mod tests {
             ..env.clone()
         };
         let config = ComputerUpdatesConfig::from_values(&env, local.clone()).unwrap();
-        assert!(config.allow_self_binary);
+        assert!(config.allow_trusted_space_build);
         assert_eq!(
             config.releases_dir.as_deref(),
             Some(std::path::Path::new("/srv/neha-releases"))
@@ -1052,13 +1055,13 @@ mod tests {
             "the production environment cannot enable the test-only loopback fixture"
         );
         let env = ComputerUpdatesEnv {
-            allow_self_binary: Some("true".to_owned()),
+            allow_trusted_space_build: Some("true".to_owned()),
             ..ComputerUpdatesEnv::default()
         };
         assert!(
             !ComputerUpdatesConfig::from_values(&env, local)
                 .unwrap()
-                .allow_self_binary
+                .allow_trusted_space_build
         );
     }
 

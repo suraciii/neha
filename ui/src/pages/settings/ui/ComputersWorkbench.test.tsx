@@ -19,7 +19,7 @@ import {
 type Props = ComponentProps<typeof ComputersWorkbench>;
 
 const capability = {
-  desktops: true,
+  hosted_computers: true,
   limit: 3,
   used: 1,
   space_limit: 5,

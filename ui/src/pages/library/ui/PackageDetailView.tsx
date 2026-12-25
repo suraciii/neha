@@ -1,6 +1,6 @@
 import { createEffect, createSignal, For, Match, onCleanup, Show, Switch, untrack } from "solid-js";
 import { BotAvatar } from "@/entities/bot";
-import type { Bot, McpServer, PackageView, UrlToolView, VaultEntry } from "@/shared/api";
+import type { Bot, McpServer, PluginView, UrlToolView, VaultEntry } from "@/shared/api";
 import { locale, t } from "@/shared/i18n";
 import { botDisplayName } from "@/shared/lib/computers";
 import Badge from "@/shared/ui/Badge";
@@ -30,7 +30,7 @@ import PluginConnection from "./PluginConnection";
 import SkillScriptView from "./SkillScriptView";
 
 export interface PackageDetailViewProps {
-  package: PackageView;
+  package: PluginView;
   servers: McpServer[];
   bots: Bot[];
   accountId: string;
@@ -162,7 +162,7 @@ function ToolDescription(props: { text: string }) {
 // follow only for an installed package, and machine facts plus Skill contents
 // stay folded under Technical details.
 export default function PackageDetailView(props: PackageDetailViewProps) {
-  const view = (): PackageView => props.package;
+  const view = (): PluginView => props.package;
   const enabled = (): boolean | null => view().enabled;
   const preview = () => props.onInstall !== undefined || enabled() === null;
   const homepageAddress = () => webAddress(view().homepage);
@@ -281,7 +281,7 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
             </span>
           }
         >
-          {(icon) => <img class="package-detail__icon" src={icon()} alt={t("package.iconAlt")} />}
+          {(icon) => <img class="package-detail__icon" src={icon()} alt={t("plugin.iconAlt")} />}
         </Show>
         <div class="package-detail__title">
           <h1 class="package-detail__name" data-package-name>
@@ -307,7 +307,7 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
             </Show>
             <Show when={!preview() && enabled() !== null}>
               <Badge tone={enabled() ? "success" : "neutral"}>
-                {enabled() ? t("package.enabled") : t("package.disabled")}
+                {enabled() ? t("plugin.enabled") : t("plugin.disabled")}
               </Badge>
             </Show>
             <Show when={!preview() && props.updateAvailable}>
@@ -323,7 +323,7 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
               disabled={props.installBusy}
               onClick={() => props.onInstall?.()}
             >
-              {props.installBusy ? t("package.installing") : t("package.install")}
+              {props.installBusy ? t("plugin.installing") : t("plugin.install")}
             </Button>
           </Show>
           <Show when={preview() && props.onInstall === undefined && !props.isAdmin}>
@@ -487,7 +487,7 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
 
       <Show when={view().preview}>
         {(image) => (
-          <img class="package-detail__preview" src={image()} alt={t("package.previewAlt")} />
+          <img class="package-detail__preview" src={image()} alt={t("plugin.previewAlt")} />
         )}
       </Show>
 
@@ -498,11 +498,11 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
           aria-label={t("plugins.preview.safety")}
         >
           <div class="fact">
-            <span class="fact__label">{t("package.source")}</span>
+            <span class="fact__label">{t("plugin.source")}</span>
             <span class="fact__value mono">{view().source}</span>
           </div>
           <div class="fact">
-            <span class="fact__label">{t("package.digest")}</span>
+            <span class="fact__label">{t("plugin.digest")}</span>
             <span class="fact__value mono">{view().digest}</span>
           </div>
         </section>
@@ -844,7 +844,7 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
                 onFocus={linkTip.onFocusIn}
                 onBlur={linkTip.onFocusOut}
               >
-                <span>{t("package.homepage")}</span>
+                <span>{t("plugin.homepage")}</span>
                 <span class="package-detail__homepage-link">
                   {homepageLabel(address())}
                   <Icon name="external" size="sm" />
@@ -869,19 +869,19 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
       >
         <div class="facts">
           <div class="fact">
-            <span class="fact__label">{t("package.source")}</span>
+            <span class="fact__label">{t("plugin.source")}</span>
             <span class="fact__value mono">{view().source}</span>
           </div>
           <Show when={view().version}>
             {(version) => (
               <div class="fact">
-                <span class="fact__label">{t("package.version")}</span>
+                <span class="fact__label">{t("plugin.version")}</span>
                 <span class="fact__value mono">{version()}</span>
               </div>
             )}
           </Show>
           <div class="fact">
-            <span class="fact__label">{t("package.identifier")}</span>
+            <span class="fact__label">{t("plugin.identifier")}</span>
             <span class="fact__value mono">{view().name}</span>
           </div>
           <Show when={view().commit}>
@@ -895,12 +895,12 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
           <Show when={view().engines}>
             {(range) => (
               <div class="fact">
-                <span class="fact__label">{t("package.requires")}</span>
+                <span class="fact__label">{t("plugin.requires")}</span>
                 <span class="fact__value">
                   <span class="mono">{range()}</span>{" "}
                   <StatePill
                     state={view().compatible ? "connected" : "attention"}
-                    label={t(view().compatible ? "package.compatible" : "package.incompatible")}
+                    label={t(view().compatible ? "plugin.compatible" : "plugin.incompatible")}
                   />
                 </span>
               </div>
@@ -908,7 +908,7 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
           </Show>
           <Show when={view().servers.length > 0}>
             <div class="fact">
-              <span class="fact__label">{t("package.servers")}</span>
+              <span class="fact__label">{t("plugin.servers")}</span>
               <ul class="package-detail__files">
                 <For each={view().servers}>
                   {(server) => (
@@ -925,7 +925,7 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
           </Show>
           <Show when={view().skills.length > 0}>
             <div class="fact">
-              <span class="fact__label">{t("package.skills")}</span>
+              <span class="fact__label">{t("plugin.skills")}</span>
               <ul class="package-detail__files">
                 <For each={view().skills}>
                   {(skill) => (
@@ -942,14 +942,14 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
           </Show>
           <Show when={view().skipped.length > 0}>
             <div class="fact">
-              <span class="fact__label">{t("package.skipped")}</span>
+              <span class="fact__label">{t("plugin.skipped")}</span>
               <ul class="package-detail__skipped">
                 <For each={view().skipped}>{(line) => <li class="mono">{line}</li>}</For>
               </ul>
             </div>
           </Show>
           <div class="fact">
-            <span class="fact__label">{t("package.digest")}</span>
+            <span class="fact__label">{t("plugin.digest")}</span>
             <span class="fact__value mono">{view().digest}</span>
           </div>
         </div>

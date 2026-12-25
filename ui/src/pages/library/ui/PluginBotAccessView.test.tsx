@@ -1,11 +1,11 @@
 import { fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Bot, PackageView } from "@/shared/api";
+import type { Bot, PluginView } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import PluginBotAccessView, { type PluginBotAccessViewProps } from "./PluginBotAccessView";
 
-const page: PackageView = {
+const page: PluginView = {
   plugin: "g1",
   enabled: true,
   name: "search",

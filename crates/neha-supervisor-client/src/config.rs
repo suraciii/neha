@@ -63,10 +63,10 @@ pub struct WorkerConfig {
     /// Desktop and then has nothing to do must not keep it billed for the full
     /// interactive idle window.
     pub watcher_idle: Duration,
-    desktops_per_user: u32,
-    desktops_per_space: u32,
-    max_desktops_per_user: Option<u32>,
-    max_desktops_per_space: Option<u32>,
+    hosted_computers_per_user: u32,
+    hosted_computers_per_space: u32,
+    max_hosted_computers_per_user: Option<u32>,
+    max_hosted_computers_per_space: Option<u32>,
     /// How often a billed Worker session settles and re-reads the policy.
     pub compute_settle: Duration,
     /// How long a draining Worker may keep serving in-flight requests.
@@ -92,10 +92,19 @@ impl std::fmt::Debug for WorkerConfig {
             .field("always_on", &self.always_on)
             .field("idle", &self.idle)
             .field("watcher_idle", &self.watcher_idle)
-            .field("desktops_per_user", &self.desktops_per_user)
-            .field("desktops_per_space", &self.desktops_per_space)
-            .field("max_desktops_per_user", &self.max_desktops_per_user)
-            .field("max_desktops_per_space", &self.max_desktops_per_space)
+            .field("hosted_computers_per_user", &self.hosted_computers_per_user)
+            .field(
+                "hosted_computers_per_space",
+                &self.hosted_computers_per_space,
+            )
+            .field(
+                "max_hosted_computers_per_user",
+                &self.max_hosted_computers_per_user,
+            )
+            .field(
+                "max_hosted_computers_per_space",
+                &self.max_hosted_computers_per_space,
+            )
             .field("compute_settle", &self.compute_settle)
             .field("compute_drain_grace", &self.compute_drain_grace)
             .field("reconcile_interval", &self.reconcile_interval)
@@ -305,16 +314,16 @@ impl WorkerConfig {
             .map(Duration::from_secs)
             .unwrap_or(Duration::from_secs(60))
             .min(idle);
-        let desktops_per_user = env_str(&mut lookup, "NEHA_DESKTOPS_PER_USER")
+        let hosted_computers_per_user = env_str(&mut lookup, "NEHA_HOSTED_COMPUTERS_PER_USER")
             .and_then(|value| value.parse::<u32>().ok())
             .unwrap_or(3);
-        let desktops_per_space = env_str(&mut lookup, "NEHA_DESKTOPS_PER_SPACE")
+        let hosted_computers_per_space = env_str(&mut lookup, "NEHA_HOSTED_COMPUTERS_PER_SPACE")
             .and_then(|value| value.parse::<u32>().ok())
             .unwrap_or(10);
-        let max_desktops_per_user =
-            desktop_limit_from_lookup(&mut lookup, "NEHA_MAX_DESKTOPS_PER_USER")?;
-        let max_desktops_per_space =
-            desktop_limit_from_lookup(&mut lookup, "NEHA_MAX_DESKTOPS_PER_SPACE")?;
+        let max_hosted_computers_per_user =
+            desktop_limit_from_lookup(&mut lookup, "NEHA_MAX_HOSTED_COMPUTERS_PER_USER")?;
+        let max_hosted_computers_per_space =
+            desktop_limit_from_lookup(&mut lookup, "NEHA_MAX_HOSTED_COMPUTERS_PER_SPACE")?;
         let image = env_str(&mut lookup, "NEHA_WORKER_IMAGE")
             .map(|value| value.trim().to_owned())
             .filter(|value| !value.is_empty());
@@ -330,10 +339,10 @@ impl WorkerConfig {
             always_on,
             idle,
             watcher_idle,
-            desktops_per_user,
-            desktops_per_space,
-            max_desktops_per_user,
-            max_desktops_per_space,
+            hosted_computers_per_user,
+            hosted_computers_per_space,
+            max_hosted_computers_per_user,
+            max_hosted_computers_per_space,
             compute_settle: DEFAULT_COMPUTE_SETTLE_INTERVAL,
             compute_drain_grace: COMPUTE_DRAIN_GRACE,
             reconcile_interval: RECONCILE_INTERVAL,
@@ -364,10 +373,10 @@ impl WorkerConfig {
             always_on,
             idle,
             watcher_idle: Duration::from_secs(60).min(idle),
-            desktops_per_user: 3,
-            desktops_per_space: 10,
-            max_desktops_per_user: None,
-            max_desktops_per_space: None,
+            hosted_computers_per_user: 3,
+            hosted_computers_per_space: 10,
+            max_hosted_computers_per_user: None,
+            max_hosted_computers_per_space: None,
             compute_settle: DEFAULT_COMPUTE_SETTLE_INTERVAL,
             compute_drain_grace: COMPUTE_DRAIN_GRACE,
             reconcile_interval: TEST_RECONCILE_INTERVAL,
@@ -464,8 +473,8 @@ impl WorkerConfig {
     /// Sets how many Desktops each User and the whole Space may hold.
     #[must_use]
     pub fn with_desktop_limits(mut self, per_user: u32, per_space: u32) -> Self {
-        self.desktops_per_user = per_user;
-        self.desktops_per_space = per_space;
+        self.hosted_computers_per_user = per_user;
+        self.hosted_computers_per_space = per_space;
         self
     }
 
@@ -477,8 +486,8 @@ impl WorkerConfig {
         per_user: Option<u32>,
         per_space: Option<u32>,
     ) -> Self {
-        self.max_desktops_per_user = per_user;
-        self.max_desktops_per_space = per_space;
+        self.max_hosted_computers_per_user = per_user;
+        self.max_hosted_computers_per_space = per_space;
         self
     }
     /// Sets how long a draining Worker may finish an in-flight Action.
@@ -491,7 +500,10 @@ impl WorkerConfig {
     /// Returns how many Desktops each User and the whole Space may hold.
     #[must_use]
     pub fn desktop_limits(&self) -> (u32, u32) {
-        (self.desktops_per_user, self.desktops_per_space)
+        (
+            self.hosted_computers_per_user,
+            self.hosted_computers_per_space,
+        )
     }
 
     /// Returns the deployment's optional per-User and per-Space ceilings.
@@ -501,45 +513,50 @@ impl WorkerConfig {
     #[must_use]
     pub fn desktop_limit_ceilings(&self) -> (Option<u32>, Option<u32>) {
         (
-            self.max_desktops_per_user.or(self.max_desktops_per_space),
-            self.max_desktops_per_space,
+            self.max_hosted_computers_per_user
+                .or(self.max_hosted_computers_per_space),
+            self.max_hosted_computers_per_space,
         )
     }
 
     pub(crate) fn validate_desktop_limits(&self) -> Result<(), String> {
-        if self.max_desktops_per_user == Some(0) {
-            return Err("NEHA_MAX_DESKTOPS_PER_USER must be a positive whole number".to_owned());
+        if self.max_hosted_computers_per_user == Some(0) {
+            return Err(
+                "NEHA_MAX_HOSTED_COMPUTERS_PER_USER must be a positive whole number".to_owned(),
+            );
         }
-        if self.max_desktops_per_space == Some(0) {
-            return Err("NEHA_MAX_DESKTOPS_PER_SPACE must be a positive whole number".to_owned());
+        if self.max_hosted_computers_per_space == Some(0) {
+            return Err(
+                "NEHA_MAX_HOSTED_COMPUTERS_PER_SPACE must be a positive whole number".to_owned(),
+            );
         }
         let (max_user, max_space) = self.desktop_limit_ceilings();
         if let (Some(max_user), Some(max_space)) = (max_user, max_space)
             && max_user > max_space
         {
             return Err(format!(
-                "NEHA_MAX_DESKTOPS_PER_USER ({max_user}) cannot exceed NEHA_MAX_DESKTOPS_PER_SPACE ({max_space})"
+                "NEHA_MAX_HOSTED_COMPUTERS_PER_USER ({max_user}) cannot exceed NEHA_MAX_HOSTED_COMPUTERS_PER_SPACE ({max_space})"
             ));
         }
         if let Some(max_user) = max_user
-            && self.desktops_per_user > max_user
+            && self.hosted_computers_per_user > max_user
         {
-            let ceiling_variable = if self.max_desktops_per_user.is_some() {
-                "NEHA_MAX_DESKTOPS_PER_USER"
+            let ceiling_variable = if self.max_hosted_computers_per_user.is_some() {
+                "NEHA_MAX_HOSTED_COMPUTERS_PER_USER"
             } else {
-                "NEHA_MAX_DESKTOPS_PER_SPACE"
+                "NEHA_MAX_HOSTED_COMPUTERS_PER_SPACE"
             };
             return Err(format!(
-                "NEHA_DESKTOPS_PER_USER ({}) cannot exceed {ceiling_variable} ({max_user})",
-                self.desktops_per_user
+                "NEHA_HOSTED_COMPUTERS_PER_USER ({}) cannot exceed {ceiling_variable} ({max_user})",
+                self.hosted_computers_per_user
             ));
         }
         if let Some(max_space) = max_space
-            && self.desktops_per_space > max_space
+            && self.hosted_computers_per_space > max_space
         {
             return Err(format!(
-                "NEHA_DESKTOPS_PER_SPACE ({}) cannot exceed NEHA_MAX_DESKTOPS_PER_SPACE ({max_space})",
-                self.desktops_per_space
+                "NEHA_HOSTED_COMPUTERS_PER_SPACE ({}) cannot exceed NEHA_MAX_HOSTED_COMPUTERS_PER_SPACE ({max_space})",
+                self.hosted_computers_per_space
             ));
         }
         Ok(())

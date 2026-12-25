@@ -1,11 +1,11 @@
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it } from "vitest";
-import type { InstalledPackage, McpServer, PackageBrowseView, Skill } from "@/shared/api";
+import type { InstalledPlugin, McpServer, PluginBrowseView, Skill } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { addedMatches, browseEntryFor, hasAddedResults } from "./addedFilter";
 import { type BrowseFilter, browseFilterStart } from "./browseFilter";
 
-function pkg(name: string): InstalledPackage {
+function pkg(name: string): InstalledPlugin {
   return {
     plugin: `g-${name}`,
     name,
@@ -45,7 +45,7 @@ function skill(name: string, description: string): Skill {
   };
 }
 
-const browse: PackageBrowseView = {
+const browse: PluginBrowseView = {
   indexes: [
     {
       url: "builtin://official",
@@ -122,7 +122,7 @@ describe("added filter", () => {
     expect(addedMatches([coding], [], [], null, filter).packages).toEqual([coding]);
     expect(hasAddedResults([coding], [], [], null, filter)).toBe(true);
     // The operator turned the built-in index off, so no entry names it either.
-    const withoutBuiltin: PackageBrowseView = { indexes: [], packages: [], truncated: false };
+    const withoutBuiltin: PluginBrowseView = { indexes: [], packages: [], truncated: false };
     expect(addedMatches([coding], [], [], withoutBuiltin, filter).packages).toEqual([coding]);
     // Another source keeps its own name, so the official label does not match it.
     expect(addedMatches([pkg("coding")], [], [], null, filter).packages).toEqual([]);
@@ -156,7 +156,7 @@ describe("added filter", () => {
     expect(hasAddedResults([coding], [], [], null, filter)).toBe(true);
 
     // The operator turned the built-in index off, so no entry names it either.
-    const withoutBuiltin: PackageBrowseView = { indexes: [], packages: [], truncated: false };
+    const withoutBuiltin: PluginBrowseView = { indexes: [], packages: [], truncated: false };
     expect(addedMatches([coding], [], [], withoutBuiltin, filter).packages).toEqual([coding]);
 
     // Another source keeps its own name and keywords; the official alias does not apply.

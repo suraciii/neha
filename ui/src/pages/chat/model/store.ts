@@ -12,7 +12,7 @@ import type {
   FileSummary,
   Group,
   GroupApproval,
-  InstalledPackage,
+  InstalledPlugin,
   McpServer,
   MemoryList,
   Message,
@@ -222,7 +222,7 @@ export interface ChatState {
   pageUsers: User[];
   pageSkills: Skill[];
   pageMcps: McpServer[];
-  pagePackages: InstalledPackage[];
+  pagePackages: InstalledPlugin[];
   pageComputeSupported: boolean;
   // The Automations tab's rows and the recent Firings it has read.
   standing: AutomationState;

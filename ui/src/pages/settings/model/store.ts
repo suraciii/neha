@@ -178,7 +178,7 @@ export function emptySettingsState(): SettingsState {
     rules: [],
     rulesStatus: "idle",
     computersCapability: {
-      desktops: false,
+      hosted_computers: false,
       limit: 0,
       used: 0,
       space_limit: 0,

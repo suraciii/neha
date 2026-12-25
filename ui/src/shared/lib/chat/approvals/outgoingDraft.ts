@@ -166,7 +166,7 @@ export function outgoingDraftCopyText(values: OutgoingDraftValues, language?: Lo
 }
 
 const KNOWN_SOURCE_KEYS: Record<string, MessageKey> = {
-  email: "package.name.email",
+  email: "plugin.name.email",
 };
 
 const KNOWN_SOURCE_NAMES: Record<string, string> = {

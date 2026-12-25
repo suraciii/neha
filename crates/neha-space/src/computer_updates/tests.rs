@@ -110,7 +110,7 @@ fn base_config(security: SecurityPolicy) -> ComputerUpdatesConfig {
         // A loopback port nothing listens on: a signed source that is
         // configured but unreachable, without any network access.
         upstream: Url::parse("http://127.0.0.1:9/releases/v9.9.9/").unwrap(),
-        allow_self_binary: false,
+        allow_trusted_space_build: false,
         cache_dir: None,
         cache_limit: DEFAULT_LIMIT_BYTES,
         manifest_ttl: DEFAULT_MANIFEST_TTL,
@@ -1160,7 +1160,7 @@ async fn the_space_build_is_distributed_only_when_allowed_and_only_to_its_own_ar
     let binary = b"#!/bin/sh\necho neha 9.9.9\n".to_vec();
     std::fs::write(&executable, &binary).unwrap();
     let mut allowed = base_config(SecurityPolicy::default());
-    allowed.allow_self_binary = true;
+    allowed.allow_trusted_space_build = true;
     let space = space_with(allowed, &["owner"], Some(executable.clone())).await;
     let (owner, _) = space.sessions["owner"].clone();
     let headers = [paired_local_computer(&space, owner).await];
@@ -1169,7 +1169,7 @@ async fn the_space_build_is_distributed_only_when_allowed_and_only_to_its_own_ar
     let response = until_ready(&space, MANIFEST_PATH, &headers).await;
     assert_eq!(response.status(), StatusCode::OK);
     let envelope: UpdateManifestResponse = serde_json::from_slice(&body(response).await).unwrap();
-    assert_eq!(envelope.source_kind, UpdateSourceKind::SelfBinary);
+    assert_eq!(envelope.source_kind, UpdateSourceKind::TrustedSpaceBuild);
     assert_eq!(
         envelope.signature, None,
         "the Space's own build carries no signature"
@@ -1193,7 +1193,10 @@ async fn the_space_build_is_distributed_only_when_allowed_and_only_to_its_own_ar
         "the pack filled the cache before publishing"
     );
     assert_eq!(resolved.sha256, expected.sha256);
-    assert_eq!(resolved.envelope.source_kind, UpdateSourceKind::SelfBinary);
+    assert_eq!(
+        resolved.envelope.source_kind,
+        UpdateSourceKind::TrustedSpaceBuild
+    );
     assert!(matches!(
         space
             .server
@@ -1242,7 +1245,7 @@ async fn the_space_build_is_distributed_only_when_allowed_and_only_to_its_own_ar
     let releases = releases_dir(broken_dir.path(), &key_pair(9), &manifest(TARGET));
     std::fs::write(releases.join("manifest.json.sig"), "garbage").unwrap();
     let mut fallback = base_config(SecurityPolicy::default());
-    fallback.allow_self_binary = true;
+    fallback.allow_trusted_space_build = true;
     fallback.releases_dir = Some(releases);
     fallback.operator_key = Some(key_pair(9).verifying_key());
     fallback.cache_dir = Some(space.root.join("fallback-cache"));
@@ -1252,7 +1255,7 @@ async fn the_space_build_is_distributed_only_when_allowed_and_only_to_its_own_ar
     let response = until_ready(&space, MANIFEST_PATH, &headers).await;
     assert_eq!(response.status(), StatusCode::OK);
     let envelope: UpdateManifestResponse = serde_json::from_slice(&body(response).await).unwrap();
-    assert_eq!(envelope.source_kind, UpdateSourceKind::SelfBinary);
+    assert_eq!(envelope.source_kind, UpdateSourceKind::TrustedSpaceBuild);
 }
 
 #[tokio::test]

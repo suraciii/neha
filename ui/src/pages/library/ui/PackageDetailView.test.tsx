@@ -8,8 +8,8 @@ import type {
   Bot,
   McpServer,
   McpToolsResult,
-  PackageSetup,
-  PackageView,
+  PluginSetup,
+  PluginView,
   SkillDetail,
   VaultEntry,
 } from "@/shared/api";
@@ -20,7 +20,7 @@ import PackageDetailView, { type PackageDetailViewProps } from "./PackageDetailV
 
 useView();
 
-const page: PackageView = {
+const page: PluginView = {
   plugin: "g1",
   enabled: true,
   name: "reports",
@@ -162,12 +162,12 @@ function renderPage(overrides: Partial<PackageDetailViewProps> = {}) {
   };
 }
 
-const emailSetup: PackageSetup = {
+const emailSetup: PluginSetup = {
   credential: "himalaya-password",
   prompt: "Connect my mailbox for the email plugin.",
 };
 
-const setupPackage: PackageView = {
+const setupPackage: PluginView = {
   ...page,
   plugin: "g-email",
   name: "email",
@@ -333,7 +333,7 @@ describe("PackageDetailView", () => {
   });
 
   it("shows built-in Email's features before and after installation identically", () => {
-    const email: PackageView = {
+    const email: PluginView = {
       ...page,
       plugin: null,
       enabled: null,

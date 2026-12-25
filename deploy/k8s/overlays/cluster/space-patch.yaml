@@ -83,13 +83,13 @@ spec:
             # Optional P1 Hosted Computer defaults and platform ceilings. The
             # defaults must not exceed the ceilings; unset ceilings preserve
             # the existing self-hosted behavior. The Space parses all four.
-            # - name: NEHA_DESKTOPS_PER_USER
+            # - name: NEHA_HOSTED_COMPUTERS_PER_USER
             #   value: "2"
-            # - name: NEHA_DESKTOPS_PER_SPACE
+            # - name: NEHA_HOSTED_COMPUTERS_PER_SPACE
             #   value: "5"
-            # - name: NEHA_MAX_DESKTOPS_PER_USER
+            # - name: NEHA_MAX_HOSTED_COMPUTERS_PER_USER
             #   value: "2"
-            # - name: NEHA_MAX_DESKTOPS_PER_SPACE
+            # - name: NEHA_MAX_HOSTED_COMPUTERS_PER_SPACE
             #   value: "5"
             # Optional per-Space File safety limit in bytes. Zero or unset
             # means unlimited; 10737418240 is 10 GiB. The same setting can be

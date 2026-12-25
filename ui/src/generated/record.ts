@@ -4390,13 +4390,13 @@ index?: number | null, };
  */
 export type SpaceQuotasUpdated = {
 /**
- * How many Desktops one User may hold.
+ * How many Hosted Computers one User may hold.
  */
-desktops_per_user: number,
+hosted_computers_per_user: number,
 /**
- * How many Desktops the whole Space may hold.
+ * How many Hosted Computers the whole Space may hold.
  */
-desktops_per_space: number, };
+hosted_computers_per_space: number, };
 
 /**
  * The data of `neha.space.review_model`.

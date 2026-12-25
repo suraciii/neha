@@ -5,7 +5,7 @@ import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 
-import { type InstalledPackage, type PackageSetup, ProtocolError, type Skill } from "@/shared/api";
+import { type InstalledPlugin, type PluginSetup, ProtocolError, type Skill } from "@/shared/api";
 import { space } from "@/test/fakeSpace";
 import { button, element, openPlugins, renderApp, useView, type View } from "@/test/view";
 
@@ -16,7 +16,7 @@ vi.mock("@/shared/api", async (importOriginal) => ({
 
 useView();
 
-const setup: PackageSetup = {
+const setup: PluginSetup = {
   credential: "himalaya-password",
   prompt: "Connect my mailbox for the email plugin.",
 };
@@ -32,7 +32,7 @@ function addEmailPlugin(): void {
     bot: null,
     plugin: "g-email",
   };
-  const pkg: InstalledPackage = {
+  const pkg: InstalledPlugin = {
     plugin: "g-email",
     name: "email",
     version: "1.0.0",

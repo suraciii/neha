@@ -1,6 +1,6 @@
 import { createEffect, createSignal, createUniqueId, For, Show } from "solid-js";
 import { BotAvatar } from "@/entities/bot";
-import type { Bot, PackageView } from "@/shared/api";
+import type { Bot, PluginView } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { botDisplayName } from "@/shared/lib/computers";
 import Banner from "@/shared/ui/Banner";
@@ -12,7 +12,7 @@ import { botUsesWholePackage } from "../model/selectors";
 import "./PluginBotAccessView.css";
 
 export interface PluginBotAccessViewProps {
-  package: PackageView;
+  package: PluginView;
   /** The reader's own Bots, in roster order. */
   bots: Bot[];
   /** Every Bot in the Space, for unique display names. */

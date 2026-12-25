@@ -336,7 +336,7 @@ async fn push_subscriptions_are_stored_and_the_legacy_mute_routes_are_gone() {
     assert_eq!(status.status(), reqwest::StatusCode::OK);
     let status: serde_json::Value = status.json().await.unwrap();
     assert!(status["key"].as_str().unwrap().len() > 80);
-    assert_eq!(status["space_muted"], false);
+    assert_eq!(status["muted"], false);
 
     let unauthorized = client
         .get(format!("{}/api/push", running.url()))

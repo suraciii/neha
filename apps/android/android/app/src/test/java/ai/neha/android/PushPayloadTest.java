@@ -149,10 +149,10 @@ public final class PushPayloadTest {
     @Test
     public void parsesVapidKeyAndBuildsRequestBodies() throws Exception {
         WebPushCrypto.KeyMaterial keys = WebPushCrypto.generateKeys();
-        String statusJson = "{\"key\":\"" + keys.p256dh() + "\",\"space_muted\":false}";
+        String statusJson = "{\"key\":\"" + keys.p256dh() + "\",\"muted\":false}";
         assertEquals(keys.p256dh(), PushPayload.parseVapidKey(statusJson));
         assertNull(PushPayload.parseVapidKey("{\"key\":\"not-a-p256-key\"}"));
-        assertNull(PushPayload.parseVapidKey("{\"space_muted\":false}"));
+        assertNull(PushPayload.parseVapidKey("{\"muted\":false}"));
 
         String subBody = PushPayload.buildSubscribeBody(
             "https://ntfy.sh/up1?a=1&b=\"2\"",

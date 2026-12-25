@@ -412,7 +412,10 @@ where
     {
         return Err("only the Space Owner or an Admin changes the Space's settings".to_owned());
     }
-    state.set_desktop_quotas(Some((data.desktops_per_user, data.desktops_per_space)));
+    state.set_desktop_quotas(Some((
+        data.hosted_computers_per_user,
+        data.hosted_computers_per_space,
+    )));
     Ok(())
 }
 

@@ -4352,7 +4352,7 @@ describe("ChatView", () => {
         }
         if (name === "computer_capabilities") {
           return {
-            desktops: true,
+            hosted_computers: true,
             limit: 3,
             used: 1,
             space_limit: 5,
@@ -4401,7 +4401,7 @@ describe("ChatView", () => {
         }
         if (name === "computer_capabilities") {
           return {
-            desktops: true,
+            hosted_computers: true,
             limit: 3,
             used: 1,
             space_limit: 5,
@@ -4456,7 +4456,7 @@ describe("ChatView", () => {
         }
         if (name === "computer_capabilities") {
           return {
-            desktops: true,
+            hosted_computers: true,
             limit: 3,
             used: 1,
             space_limit: 5,
@@ -4509,7 +4509,7 @@ describe("ChatView", () => {
         }
         if (name === "computer_capabilities") {
           return {
-            desktops: true,
+            hosted_computers: true,
             limit: 3,
             used: 1,
             space_limit: 5,
@@ -4588,7 +4588,7 @@ describe("ChatView", () => {
         }
         if (name === "computer_capabilities") {
           return {
-            desktops: true,
+            hosted_computers: true,
             limit: 3,
             used: 1,
             space_limit: 5,
@@ -4647,7 +4647,7 @@ describe("ChatView", () => {
         }
         if (name === "computer_capabilities") {
           return {
-            desktops: true,
+            hosted_computers: true,
             limit: 3,
             used: 1,
             space_limit: 5,
@@ -4890,7 +4890,7 @@ describe("ChatView", () => {
         }
         if (name === "computer_capabilities") {
           return {
-            desktops: true,
+            hosted_computers: true,
             limit: 3,
             used: 1,
             space_limit: 5,
@@ -4988,7 +4988,7 @@ describe("ChatView", () => {
         }
         if (name === "computer_capabilities") {
           return {
-            desktops: true,
+            hosted_computers: true,
             limit: 3,
             used: 1,
             space_limit: 5,
@@ -5045,7 +5045,7 @@ describe("ChatView", () => {
         }
         if (name === "computer_capabilities") {
           return {
-            desktops: true,
+            hosted_computers: true,
             limit: 3,
             used: 1,
             space_limit: 5,

@@ -9,7 +9,7 @@ import { createSpaceComputersSectionState } from "./sectionState";
 type Props = ComponentProps<typeof SpaceComputersSection>;
 
 const capability: DesktopCapability = {
-  desktops: true,
+  hosted_computers: true,
   limit: 3,
   used: 1,
   space_limit: 5,
@@ -130,8 +130,8 @@ describe("SpaceComputersSection quotas", () => {
         ...capability,
         limit: 4,
         space_limit: 8,
-        max_desktops_per_user: 2,
-        max_desktops_per_space: 5,
+        max_hosted_computers_per_user: 2,
+        max_hosted_computers_per_space: 5,
       },
     });
 
@@ -393,8 +393,8 @@ describe("SpaceComputersSection quotas", () => {
     const view = renderSection({
       capability: {
         ...capability,
-        max_desktops_per_user: 2,
-        max_desktops_per_space: 5,
+        max_hosted_computers_per_user: 2,
+        max_hosted_computers_per_space: 5,
       },
       onSetDesktopQuotas,
     });
@@ -426,14 +426,14 @@ describe("SpaceComputersSection quotas", () => {
 
   it("shows no Desktop management when the Space does not run Desktops", () => {
     const view = renderSection({
-      capability: { ...capability, desktops: false },
+      capability: { ...capability, hosted_computers: false },
       adminComputers: [makeAdminComputer()],
     });
 
     expect(view.queryByText("Hosted Computer limits")).toBeNull();
     expect(view.queryByText("Managed Computers")).toBeNull();
     expect(view.queryByRole("button", { name: "Stop Work" })).toBeNull();
-    expect(view.getByText(t("settings.computers.desktop.unavailable"))).toBeTruthy();
+    expect(view.getByText(t("settings.computers.hosted.unavailable"))).toBeTruthy();
   });
 });
 

@@ -1846,7 +1846,7 @@ fn the_renamed_tools_have_no_old_aliases() {
     assert_eq!(
         NAMES.len(),
         95,
-        "the built-in vocabulary plus space_list_members, space_create_invite, \
+        "the built-in vocabulary plus space_list_members, space_create_invitation, \
          present_action, present_card, library_search, task_plan, task_attach, \
          task_set_state, bot_template_inspect, space_update_computer, bot_template_stage, \
          skill_save, create_board, create_group, list_my_groups, create_task, \
@@ -1914,6 +1914,7 @@ fn the_renamed_tools_have_no_old_aliases() {
         "standing_work_remove",
         "standing_work_run",
         "request_takeover",
+        "space_create_invite",
         "list_vault",
         "forget_credential",
     ] {

@@ -162,7 +162,7 @@ function defaults(): Props {
       invitations: [],
       spaceSettingsLoaded: true,
       computersCapability: {
-        desktops: true,
+        hosted_computers: true,
         limit: 2,
         used: 1,
         space_limit: 3,
@@ -404,7 +404,7 @@ describe("SettingsDialog section boundaries", () => {
     const view = renderDialog("preferences", {
       state: {
         computersCapability: {
-          desktops: false,
+          hosted_computers: false,
           limit: 0,
           used: 0,
           space_limit: 0,
@@ -840,7 +840,7 @@ describe("SettingsDialog section boundaries", () => {
 
   it("shows the Space's platform-limit refusal after an over-ceiling save", async () => {
     const [error, setError] = createSignal<string | null>(null);
-    const refusal = "the per-User Desktop quota cannot exceed the platform limit of 2";
+    const refusal = "the per-User Hosted Computer quota cannot exceed the platform limit of 2";
     const onSetDesktopQuotas = vi.fn(async () => {
       setError(refusal);
       return false;
@@ -848,14 +848,14 @@ describe("SettingsDialog section boundaries", () => {
     const view = renderDialog("space-computers", {
       state: {
         computersCapability: {
-          desktops: true,
+          hosted_computers: true,
           limit: 3,
           used: 0,
           space_limit: 10,
           space_used: 0,
           always_on: false,
-          max_desktops_per_user: 2,
-          max_desktops_per_space: 5,
+          max_hosted_computers_per_user: 2,
+          max_hosted_computers_per_space: 5,
         },
         get error() {
           return error();
