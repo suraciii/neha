@@ -1,0 +1,172 @@
+// Pure policies, normalization, and formatting rules for the Android Space
+// chooser. Loaded as a classic defer script before chooser.js in WebView and
+// imported directly as CommonJS by Node tests without a VM harness.
+(() => {
+  const DEFAULT_SPACE_LIMIT = 20;
+
+  function isChineseLocale(navigatorLike) {
+    const locale = navigatorLike?.languages?.[0] || navigatorLike?.language || "en";
+    return String(locale).toLowerCase().startsWith("zh");
+  }
+
+  function labelFor(origin) {
+    try {
+      return new URL(origin).host || origin;
+    } catch {
+      return origin;
+    }
+  }
+
+  function errorMessage(reason, fallback) {
+    return typeof reason === "string" ? reason : reason?.message || fallback;
+  }
+
+  /** A native refusal of a connect code, with its own words for a declined confirmation. */
+  function connectRefusal(reason, fallback, pairCancelled) {
+    if (reason && reason.code === "DIRECT_PAIR_CANCELLED") {
+      return { text: pairCancelled, cancelled: true };
+    }
+    return { text: errorMessage(reason, fallback), cancelled: false };
+  }
+
+  function normalizeSpaceLimit(limit, fallback = DEFAULT_SPACE_LIMIT) {
+    return Number.isInteger(limit) && limit > 0 ? limit : fallback;
+  }
+
+  function normalizeState(state) {
+    if (!state || typeof state !== "object") return [];
+    const active = typeof state.active === "string" ? state.active : state.origin || null;
+    let spaces = Array.isArray(state.spaces) ? state.spaces.slice() : [];
+    // Older shells returned only { origin }. Keep that shape readable while the
+    // native and web halves are updated together.
+    if (!spaces.length && state.origin) {
+      spaces = [{ origin: state.origin, label: labelFor(state.origin), active: true }];
+    }
+    return spaces
+      .filter((space) => space && typeof space.origin === "string" && space.origin)
+      .map((space) => ({
+        origin: space.origin,
+        label: space.label || labelFor(space.origin),
+        active: space.origin === active,
+        direct: space.direct === true,
+      }));
+  }
+
+  function sameSavedState(spaces, active) {
+    return JSON.stringify({
+      active,
+      spaces: spaces.map((space) => [space.origin, space.label, space.active, space.direct]),
+    });
+  }
+
+  /**
+   * Whether a refused scan result is a plain Space origin the reader may fix by
+   * hand. Anything else - a direct connect code, a `pair=` link, an invitation
+   * fragment, embedded credentials, or a path - carries a one-time secret and
+   * must not be copied into a field, a draft, or a message.
+   */
+  function retypeableOrigin(value) {
+    if (typeof value !== "string") return false;
+    let url;
+    try {
+      url = new URL(value);
+    } catch {
+      return false;
+    }
+    if (url.protocol !== "https:" && url.protocol !== "http:") return false;
+    if (!url.host || url.username || url.password) return false;
+    if (url.search || url.hash) return false;
+    return url.pathname === "/" || url.pathname === "";
+  }
+
+  function hasPush(pushInfo) {
+    const distributors = Array.isArray(pushInfo?.distributors) ? pushInfo.distributors : [];
+    const spaces = Array.isArray(pushInfo?.spaces) ? pushInfo.spaces : [];
+    return distributors.length > 0 && spaces.length > 0;
+  }
+
+  function formattedSize(bytes, isChinese = false) {
+    if (!Number.isFinite(bytes) || bytes <= 0) return "";
+    const megabytes = bytes / (1024 * 1024);
+    return `${new Intl.NumberFormat(isChinese ? "zh-CN" : "en-US", {
+      maximumFractionDigits: 1,
+    }).format(megabytes)} MB`;
+  }
+
+  function hasAvailableUpdate(update) {
+    return Boolean(update?.availableVersion || update?.cached);
+  }
+
+  function describeUpdate(update, copy, options = {}) {
+    const busy = options.busy === true;
+    const overrideMessage = options.message || "";
+    const isChinese = options.isChinese === true;
+    let label = copy.check;
+    let disabled = busy;
+    if (update?.status === "checking") {
+      label = copy.checking;
+      disabled = true;
+    } else if (update?.status === "downloading" || update?.status === "verifying") {
+      label = copy.downloading;
+      disabled = true;
+    } else if (update?.status === "installing" || update?.status === "permission_required") {
+      label = copy.installing;
+      disabled = true;
+    } else if (update?.cached && update.availableVersion) {
+      label = copy.install(update.availableVersion);
+    } else if (update?.availableVersion) {
+      label = copy.available(update.availableVersion, formattedSize(update.size, isChinese));
+    }
+    // `checkUpdate` resolves even when the check failed or this build has no
+    // automatic updates, so only the reported status says what happened.
+    let statusText = overrideMessage;
+    if (!statusText && update?.status === "up_to_date") statusText = copy.upToDate;
+    else if (!statusText && update?.status === "error") statusText = copy.failed;
+    return { label, disabled, statusText };
+  }
+
+  function pushStatusLabel(space, copy) {
+    if (!space?.enabled) return copy.pushOff;
+    if (space.status === "active") return copy.pushOn;
+    if (space.status === "failed") return copy.pushFailed;
+    return copy.pushRegistering;
+  }
+
+  function stripChooserQuery(href) {
+    const url = new URL(href);
+    const notice = url.searchParams.get("notice");
+    if (!url.searchParams.has("choose") && !notice) {
+      return { notice: null, cleanUrl: null };
+    }
+    url.searchParams.delete("choose");
+    url.searchParams.delete("notice");
+    return {
+      notice,
+      cleanUrl: url.pathname + url.search + url.hash,
+    };
+  }
+
+  const api = {
+    DEFAULT_SPACE_LIMIT,
+    isChineseLocale,
+    labelFor,
+    errorMessage,
+    connectRefusal,
+    normalizeSpaceLimit,
+    normalizeState,
+    sameSavedState,
+    retypeableOrigin,
+    hasPush,
+    formattedSize,
+    hasAvailableUpdate,
+    describeUpdate,
+    pushStatusLabel,
+    stripChooserQuery,
+  };
+
+  if (typeof module === "object" && module !== null && typeof module.exports === "object") {
+    module.exports = api;
+  } else {
+    globalThis.NehaChooserModel = api;
+  }
+})();
