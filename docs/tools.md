@@ -4,13 +4,14 @@ This guide shows a Bot using the built-in tools to work in its own directory ins
 
 ## What the Bot has
 
-A Bot has four tools for files and processes, all starting in the Bot's own folder or a Run's chosen directory:
+A Bot has five tools for files and commands, all starting in the Bot's own folder or a Run's chosen directory:
 
 | Tool | What it does |
 | --- | --- |
 | `shell` | Runs a shell command in the Bot's directory (POSIX `sh` on Hosted, SSH, macOS, and Linux Computers; PowerShell on Windows Local Computers) and returns the exit code, stdout, and stderr. A command has a 30-second limit: split long tasks or start them in the background and poll. On a Hosted Computer the shell can reach the rest of the Computer's working directory. |
-| `read_file` | Reads a text or image file the Computer's rules allow. An image read returns metadata such as `image: photo.png (PNG, 1920x1080, 342100 bytes)` and, for a Model that reads images, a bounded JPEG. On a Hosted Computer that is any file in the Computer's working directory; on a Local Computer it is any file the machine's user can read, except Neha's own configuration directories. |
-| `write_file` | Writes a file the Computer's rules allow, under the same range. |
+| `read_file` | Reads a text or image file the Computer's rules allow. Text files return 1-based line-numbered content (`1: ...`) with optional `offset` (default `1`) and `limit` (`1`–`2000`, default `2000`) pagination, capped at 2,000 characters per line and 32 KiB per response, with a footer telling how to continue. An image read (with `offset` and `limit` omitted) returns metadata such as `image: photo.png (PNG, 1920x1080, 342100 bytes)` and, for a Model that reads images, a bounded JPEG. On a Hosted Computer that is any file in the Computer's working directory; on a Local Computer it is any file the machine's user can read, except Neha's own configuration directories. |
+| `write_file` | Creates, overwrites, or appends to a file the Computer's rules allow, under the same range. |
+| `edit_file` | Edits an existing UTF-8 text file in place by replacing exact literal text (`old_string` -> `new_string`), requiring a unique match unless `replace_all: true` is set, under the same range and approval rules as `write_file`. |
 | `list_files` | Lists a directory the Computer's rules allow, under the same range. |
 
 A Bot on a worker-backed Hosted Computer whose Model reads images also has screen tools; [Watch and control a Bot's Screen](screen.md) covers them.
@@ -80,7 +81,9 @@ Run 0193...: succeeded
   action 1 (step 1): write_file (succeeded)
     wrote 16 bytes to notes.txt
   action 2 (step 2): read_file (succeeded)
-    remember the milk
+    1: remember the milk
+
+    (End of file - total 1 lines)
 ```
 
 A shell command works the same way:
@@ -167,7 +170,7 @@ The runtime enforces these limits, and an action that breaks one returns an erro
 - On a Hosted Computer, the shell starts with an empty environment plus `PATH`, `HOME`, `TMPDIR`, and the Bot's `NEHA_BOT_TOKEN`, `NEHA_SPACE_URL`, and `NEHA_CHAT`; `HOME` is the Bot's own directory inside the sandbox whose root is the Computer's working directory. On a Local Computer, the shell inherits the machine user's normal terminal environment and `HOME` (stripping Neha daemon `NEHA_*` variables before injecting the run's variables) and sets `NEHA_WORKING_DIR` to the Bot's own directory so implicit `neha file get` / `neha page get` downloads still land in the Bot's working directory. Provider keys and other Space secrets are never placed in any shell environment.
 - On a process-local Hosted Computer, the shell runs in a `bubblewrap` sandbox: the machine's system directories are read-only, the Computer's working directory root is the only place where files persist, and the process list, `/dev`, `/proc`, and `/tmp` are the sandbox's own. On a worker-backed Hosted Computer, the container is the fence instead: the shell runs in the container with a read-only root filesystem, its own `/tmp` tmpfs, and no nested sandbox. Either way Bots on the same Hosted Computer can reach each other's directories in the working directory, and the shell cannot see the Space's record, secrets, File store, or another Computer's working directory.
 - On a Local Computer, the shell runs natively as the machine's user with the machine's real `PATH` and installed tools. The built-in file tools read and write any path that user can, at any depth and through symlinks or junctions, and refuse Neha's own configuration directories. That refusal protects the pairing and the Space database; it is not an operating-system sandbox.
-- A tool result keeps its first 8 KiB and last 24 KiB and names the omitted byte count, including output beyond the capture limit. A write is limited to 64 KiB. A text file read reads at most 8 MiB, then shows its first 8 KiB and last 24 KiB with the omitted count. PNG, JPEG, WebP, and GIF reads use the screenshot picture limits; a damaged image or one over the read limit returns a readable error instead of binary text.
+- A shell or listing result keeps its first 8 KiB and last 24 KiB and names the omitted byte count, including output beyond the capture limit. A `write_file` content argument or an `edit_file` `old_string`/`new_string` argument is limited to 64 KiB, and `edit_file` edits UTF-8 text files up to 8 MiB. A text `read_file` streams line-by-line and returns at most 2,000 lines, 2,000 characters per line, and 32 KiB per call with continuation offsets. PNG, JPEG, WebP, and GIF reads use the screenshot picture limits (up to 8 MiB) and reject `offset`/`limit`; a damaged image or one over the read limit returns a readable error instead of binary text.
 - A Model that does not read images receives the image metadata followed by `[this Model does not read images; use shell tools to inspect it]`, never the picture bytes.
 - A path outside the allowed range is refused with `the path escapes the workspace` and the rejected path.
 - A run has no fixed step cap. It continues until the Model answers, the User stops it, or a failure ends it.

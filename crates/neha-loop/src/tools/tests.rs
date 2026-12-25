@@ -917,7 +917,7 @@ fn skill_save_parses_into_its_space_call() {
 fn every_tool_has_a_strict_schema() {
     use super::{ShellTarget, specs_for};
 
-    assert_eq!(specs().len(), 36);
+    assert_eq!(specs().len(), 37);
     assert_eq!(super::automation_specs().len(), 6);
     assert_eq!(super::document_specs().len(), 3);
     assert_eq!(screen_specs().len(), 2);
@@ -955,7 +955,7 @@ fn every_tool_has_a_strict_schema() {
         ShellTarget::Mixed,
     ] {
         let declared = specs_for(target);
-        assert_eq!(declared.len(), 36);
+        assert_eq!(declared.len(), 37);
         for spec in declared
             .iter()
             .chain(screen_specs().iter())
@@ -1912,12 +1912,12 @@ fn task_plan_parses_whole_or_not_at_all_and_binds_its_call() {
 fn the_renamed_tools_have_no_old_aliases() {
     assert_eq!(
         NAMES.len(),
-        95,
-        "the built-in vocabulary plus space_list_members, space_create_invitation, \
+        96,
+        "the built-in vocabulary plus edit_file, space_list_members, space_create_invitation, \
          present_action, present_card, library_search, task_plan, task_attach, \
          task_set_state, bot_template_inspect, space_update_computer, bot_template_stage, \
          skill_save, create_board, create_group, list_my_groups, create_task, \
-         and the three on-demand document tools leaves 95 built-in slots after \
+         and the three on-demand document tools leaves 96 built-in slots after \
          delete_credential is retired"
     );
     for name in super::SELF_CONTAINER_NAMES {
@@ -3825,4 +3825,82 @@ fn skill_and_transfer_file_normalize_empty_optional_identifiers() {
             to_path: "b.txt".to_owned(),
         }))
     );
+}
+
+#[test]
+fn read_file_validates_offset_and_limit_bounds() {
+    assert_eq!(
+        action(READ_FILE, r#"{"path":"notes.txt"}"#).unwrap(),
+        Action::ReadFile {
+            path: "notes.txt".to_owned(),
+            offset: None,
+            limit: None,
+        }
+    );
+    assert_eq!(
+        action(READ_FILE, r#"{"path":"notes.txt","offset":1,"limit":2000}"#).unwrap(),
+        Action::ReadFile {
+            path: "notes.txt".to_owned(),
+            offset: Some(1),
+            limit: Some(2000),
+        }
+    );
+    for invalid in [
+        r#"{"path":"notes.txt","offset":0}"#,
+        r#"{"path":"notes.txt","offset":-5}"#,
+        r#"{"path":"notes.txt","limit":0}"#,
+        r#"{"path":"notes.txt","limit":-1}"#,
+        r#"{"path":"notes.txt","limit":2001}"#,
+    ] {
+        assert!(action(READ_FILE, invalid).is_err(), "{invalid}");
+    }
+}
+
+#[test]
+fn edit_file_parses_valid_calls_and_rejects_invalid_ones() {
+    assert!(is_computer(super::EDIT_FILE));
+    assert!(super::offers_computer_parameter(super::EDIT_FILE));
+    assert_eq!(
+        action(
+            super::EDIT_FILE,
+            r#"{"computer":"cmp_1","path":"a.rs","old_string":"foo","new_string":"bar"}"#,
+        )
+        .unwrap(),
+        Action::EditFile {
+            path: "a.rs".to_owned(),
+            old_string: "foo".to_owned(),
+            new_string: "bar".to_owned(),
+            replace_all: false,
+        }
+    );
+    assert_eq!(
+        action(
+            super::EDIT_FILE,
+            r#"{"path":"a.rs","old_string":"foo","new_string":"","replace_all":true}"#,
+        )
+        .unwrap(),
+        Action::EditFile {
+            path: "a.rs".to_owned(),
+            old_string: "foo".to_owned(),
+            new_string: String::new(),
+            replace_all: true,
+        }
+    );
+    for invalid in [
+        r#"{"path":"a.rs","old_string":"","new_string":"bar"}"#,
+        r#"{"path":"a.rs","old_string":"same","new_string":"same"}"#,
+        r#"{"path":"a.rs","old_string":"foo"}"#,
+    ] {
+        assert!(action(super::EDIT_FILE, invalid).is_err(), "{invalid}");
+    }
+
+    let mut tools = specs();
+    super::strip_file_edit_window_tools(&mut tools);
+    assert!(!tools.iter().any(|tool| tool.name == super::EDIT_FILE));
+    let read = tools.iter().find(|tool| tool.name == READ_FILE).unwrap();
+    let props = read.parameters["properties"].as_object().unwrap();
+    assert!(!props.contains_key("offset"));
+    assert!(!props.contains_key("limit"));
+    let write = tools.iter().find(|tool| tool.name == WRITE_FILE).unwrap();
+    assert!(!write.description.contains("edit_file"));
 }

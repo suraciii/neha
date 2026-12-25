@@ -162,6 +162,8 @@ async fn writes_reads_and_lists_a_file() {
     let read = runtime
         .execute(Action::ReadFile {
             path: "hello.txt".to_owned(),
+            offset: None,
+            limit: None,
         })
         .await;
     let listed = runtime
@@ -171,7 +173,10 @@ async fn writes_reads_and_lists_a_file() {
         .await;
 
     assert_eq!(written.status, ActionStatus::Succeeded);
-    assert_eq!(read.output.text, "hello neha");
+    assert_eq!(
+        read.output.text,
+        "1: hello neha\n\n(End of file - total 1 lines)"
+    );
     assert!(
         listed.output.text.contains("hello.txt"),
         "{}",
@@ -190,6 +195,8 @@ async fn read_file_turns_png_and_jpeg_into_bounded_pictures() {
         let result = runtime
             .execute(Action::ReadFile {
                 path: name.to_owned(),
+                offset: None,
+                limit: None,
             })
             .await;
 
@@ -215,9 +222,14 @@ async fn read_file_turns_png_and_jpeg_into_bounded_pictures() {
     let text = runtime
         .execute(Action::ReadFile {
             path: "note.txt".to_owned(),
+            offset: None,
+            limit: None,
         })
         .await;
-    assert_eq!(text.output.text, "plain text");
+    assert_eq!(
+        text.output.text,
+        "1: plain text\n\n(End of file - total 1 lines)"
+    );
     assert!(
         runtime.take_picture().is_none(),
         "a text read carries no picture"
@@ -235,6 +247,8 @@ async fn a_broken_or_oversized_image_is_a_readable_error_not_binary_text() {
     let broken = runtime
         .execute(Action::ReadFile {
             path: "broken.png".to_owned(),
+            offset: None,
+            limit: None,
         })
         .await;
     assert_eq!(broken.status, ActionStatus::Failed);
@@ -254,6 +268,8 @@ async fn a_broken_or_oversized_image_is_a_readable_error_not_binary_text() {
     let large = runtime
         .execute(Action::ReadFile {
             path: "large.png".to_owned(),
+            offset: None,
+            limit: None,
         })
         .await;
     assert_eq!(large.status, ActionStatus::Failed);
@@ -270,6 +286,8 @@ async fn refuses_paths_outside_the_workspace() {
         let result = runtime
             .execute(Action::ReadFile {
                 path: path.to_owned(),
+                offset: None,
+                limit: None,
             })
             .await;
         assert_eq!(result.status, ActionStatus::Failed, "{path}");
@@ -321,6 +339,8 @@ async fn refuses_a_symlink_outside_the_workspace() {
     let result = runtime
         .execute(Action::ReadFile {
             path: "escape/outside.txt".to_owned(),
+            offset: None,
+            limit: None,
         })
         .await;
 
@@ -661,21 +681,57 @@ async fn a_shell_output_over_the_cap_keeps_its_real_tail_and_count() {
 }
 
 #[tokio::test]
-async fn a_large_file_keeps_a_head_a_tail_and_the_true_omitted_count() {
+async fn a_large_file_streams_a_bounded_line_window_with_continuation() {
     let (_dir, runtime) = runtime();
     let path = runtime.workspace().join("large.txt");
-    let mut content = "a".repeat(9 * 1024 * 1024);
-    content.push_str("TAIL");
-    std::fs::write(&path, &content).unwrap();
+    // 1) Giant single-line file (> 8 MiB, no newline) is truncated at 2000 chars without loading whole.
+    let mut single_line = "a".repeat(9 * 1024 * 1024);
+    single_line.push_str("TAIL");
+    std::fs::write(&path, &single_line).unwrap();
     let result = runtime
         .execute(Action::ReadFile {
             path: "large.txt".to_owned(),
+            offset: None,
+            limit: None,
         })
         .await;
-
+    assert_eq!(result.status, ActionStatus::Succeeded, "{result:?}");
     assert!(result.output.truncated);
-    assert!(result.output.omitted_bytes > 8_000_000);
-    assert!(result.output.text.ends_with("TAIL"));
+    assert!(
+        result
+            .output
+            .text
+            .contains("(line truncated to 2000 chars)")
+    );
+    assert!(
+        result
+            .output
+            .text
+            .ends_with("(End of file - total 1 lines)")
+    );
+
+    // 2) Multi-line file exceeding the 32 KiB output budget stops at the byte cap and offers offset continuation.
+    let multi_path = runtime.workspace().join("many.txt");
+    let line = format!("{}\n", "x".repeat(200));
+    std::fs::write(&multi_path, line.repeat(500)).unwrap();
+    let page1 = runtime
+        .execute(Action::ReadFile {
+            path: "many.txt".to_owned(),
+            offset: None,
+            limit: None,
+        })
+        .await;
+    assert_eq!(page1.status, ActionStatus::Succeeded, "{page1:?}");
+    assert!(page1.output.truncated);
+    assert!(
+        page1
+            .output
+            .text
+            .contains("(Output capped. Showing lines 1-"),
+        "{}",
+        page1.output.text
+    );
+    assert!(page1.output.text.contains("Use offset="));
 }
 
 #[tokio::test]
@@ -825,10 +881,12 @@ async fn a_machine_tool_writes_and_reads_inside_the_bot_folder() {
     let read = runtime
         .execute(Action::ReadFile {
             path: absolute.to_string_lossy().into_owned(),
+            offset: None,
+            limit: None,
         })
         .await;
     assert_eq!(read.status, ActionStatus::Succeeded, "{read:?}");
-    assert_eq!(read.output.text, "hi");
+    assert_eq!(read.output.text, "1: hi\n\n(End of file - total 1 lines)");
     let written = runtime
         .execute(Action::WriteFile {
             path: absolute.to_string_lossy().into_owned(),
@@ -867,10 +925,15 @@ async fn a_machine_tool_reads_the_whole_machine() {
     let read = runtime
         .execute(Action::ReadFile {
             path: outside.to_string_lossy().into_owned(),
+            offset: None,
+            limit: None,
         })
         .await;
     assert_eq!(read.status, ActionStatus::Succeeded, "{read:?}");
-    assert_eq!(read.output.text, "readable");
+    assert_eq!(
+        read.output.text,
+        "1: readable\n\n(End of file - total 1 lines)"
+    );
 
     let missing = runtime
         .execute(Action::ReadFile {
@@ -879,6 +942,8 @@ async fn a_machine_tool_reads_the_whole_machine() {
                 .join("missing.txt")
                 .to_string_lossy()
                 .into_owned(),
+            offset: None,
+            limit: None,
         })
         .await;
     assert_eq!(missing.status, ActionStatus::Failed);
@@ -908,6 +973,8 @@ async fn a_machine_file_tool_refuses_a_hidden_root() {
     let read = runtime
         .execute(Action::ReadFile {
             path: credential.to_string_lossy().into_owned(),
+            offset: None,
+            limit: None,
         })
         .await;
     assert_eq!(read.status, ActionStatus::Failed, "{read:?}");
@@ -949,10 +1016,15 @@ async fn a_machine_file_tool_refuses_a_hidden_root() {
     let read = runtime
         .execute(Action::ReadFile {
             path: visible.to_string_lossy().into_owned(),
+            offset: None,
+            limit: None,
         })
         .await;
     assert_eq!(read.status, ActionStatus::Succeeded, "{read:?}");
-    assert_eq!(read.output.text, "readable");
+    assert_eq!(
+        read.output.text,
+        "1: readable\n\n(End of file - total 1 lines)"
+    );
 
     // A symlink in the Bot's folder is caught after the open: the check
     // follows the opened descriptor, not the path the caller typed.
@@ -960,6 +1032,8 @@ async fn a_machine_file_tool_refuses_a_hidden_root() {
     let read = runtime
         .execute(Action::ReadFile {
             path: "leak/computer.json".to_owned(),
+            offset: None,
+            limit: None,
         })
         .await;
     assert_eq!(read.status, ActionStatus::Failed, "{read:?}");
@@ -977,6 +1051,8 @@ async fn a_machine_file_tool_refuses_a_hidden_root() {
     let read = runtime
         .execute(Action::ReadFile {
             path: "leak/missing.db".to_owned(),
+            offset: None,
+            limit: None,
         })
         .await;
     assert_eq!(read.status, ActionStatus::Failed, "{read:?}");
@@ -1119,6 +1195,8 @@ async fn a_desktop_session_ticket_in_the_configuration_directory_is_hidden() {
     let read = runtime
         .execute(Action::ReadFile {
             path: ticket.to_string_lossy().into_owned(),
+            offset: None,
+            limit: None,
         })
         .await;
     assert_eq!(read.status, ActionStatus::Failed, "{read:?}");
@@ -1160,6 +1238,8 @@ async fn a_special_file_does_not_block_a_read_or_a_write() {
         Duration::from_secs(5),
         runtime.execute(Action::ReadFile {
             path: "pipe".to_owned(),
+            offset: None,
+            limit: None,
         }),
     )
     .await
@@ -1212,10 +1292,15 @@ async fn a_machine_read_follows_a_symlink_to_a_machine_file() {
     let result = runtime
         .execute(Action::ReadFile {
             path: "link.txt".to_owned(),
+            offset: None,
+            limit: None,
         })
         .await;
     assert_eq!(result.status, ActionStatus::Succeeded, "{result:?}");
-    assert_eq!(result.output.text, "readable through a link");
+    assert_eq!(
+        result.output.text,
+        "1: readable through a link\n\n(End of file - total 1 lines)"
+    );
 
     let bytes = runtime.read_bytes("link.txt").await.unwrap();
     assert_eq!(bytes, b"readable through a link");
@@ -1237,6 +1322,8 @@ async fn a_machine_read_through_a_symlink_still_refuses_a_hidden_root() {
     let result = runtime
         .execute(Action::ReadFile {
             path: "link.json".to_owned(),
+            offset: None,
+            limit: None,
         })
         .await;
     assert_eq!(result.status, ActionStatus::Failed, "{result:?}");
@@ -1339,6 +1426,8 @@ async fn a_machine_file_tool_refuses_a_single_hidden_file() {
     let read = runtime
         .execute(Action::ReadFile {
             path: secret.to_string_lossy().into_owned(),
+            offset: None,
+            limit: None,
         })
         .await;
     assert_eq!(read.status, ActionStatus::Failed, "{read:?}");
@@ -1365,10 +1454,15 @@ async fn a_machine_file_tool_refuses_a_single_hidden_file() {
     let read = runtime
         .execute(Action::ReadFile {
             path: visible.to_string_lossy().into_owned(),
+            offset: None,
+            limit: None,
         })
         .await;
     assert_eq!(read.status, ActionStatus::Succeeded, "{read:?}");
-    assert_eq!(read.output.text, "readable");
+    assert_eq!(
+        read.output.text,
+        "1: readable\n\n(End of file - total 1 lines)"
+    );
 }
 
 /// A denied path that does not exist yet is refused once it appears.
@@ -1392,6 +1486,8 @@ async fn a_denied_file_is_refused_even_when_it_appears_later() {
     let read = runtime
         .execute(Action::ReadFile {
             path: late.to_string_lossy().into_owned(),
+            offset: None,
+            limit: None,
         })
         .await;
     assert_eq!(read.status, ActionStatus::Failed, "{read:?}");
@@ -1442,10 +1538,15 @@ async fn a_denied_file_is_refused_even_when_it_appears_later() {
     let read = runtime
         .execute(Action::ReadFile {
             path: visible.to_string_lossy().into_owned(),
+            offset: None,
+            limit: None,
         })
         .await;
     assert_eq!(read.status, ActionStatus::Succeeded, "{read:?}");
-    assert_eq!(read.output.text, "readable");
+    assert_eq!(
+        read.output.text,
+        "1: readable\n\n(End of file - total 1 lines)"
+    );
 }
 
 /// A Workspace nested under NEHA_HOME opens and uses its Bot's folder, while
@@ -1485,15 +1586,19 @@ async fn a_workspace_under_neha_home_denies_everything_outside_its_bot_folder() 
     let read = runtime
         .execute(Action::ReadFile {
             path: "notes.txt".to_owned(),
+            offset: None,
+            limit: None,
         })
         .await;
     assert_eq!(read.status, ActionStatus::Succeeded, "{read:?}");
-    assert_eq!(read.output.text, "ok");
+    assert_eq!(read.output.text, "1: ok\n\n(End of file - total 1 lines)");
 
     // Everything else under NEHA_HOME is refused by reads and writes.
     let read = runtime
         .execute(Action::ReadFile {
             path: outside_file.to_string_lossy().into_owned(),
+            offset: None,
+            limit: None,
         })
         .await;
     assert_eq!(read.status, ActionStatus::Failed, "{read:?}");
@@ -1544,23 +1649,35 @@ async fn a_workspace_under_neha_home_denies_everything_outside_its_bot_folder() 
     let read = other
         .execute(Action::ReadFile {
             path: "local.txt".to_owned(),
+            offset: None,
+            limit: None,
         })
         .await;
     assert_eq!(read.status, ActionStatus::Succeeded, "{read:?}");
-    assert_eq!(read.output.text, "local");
+    assert_eq!(
+        read.output.text,
+        "1: local\n\n(End of file - total 1 lines)"
+    );
     let visible = directory.path().join("visible.txt");
     std::fs::write(&visible, "visible").unwrap();
     let read = other
         .execute(Action::ReadFile {
             path: visible.to_string_lossy().into_owned(),
+            offset: None,
+            limit: None,
         })
         .await;
     assert_eq!(read.status, ActionStatus::Succeeded, "{read:?}");
-    assert_eq!(read.output.text, "visible");
+    assert_eq!(
+        read.output.text,
+        "1: visible\n\n(End of file - total 1 lines)"
+    );
     // NEHA_HOME stays denied even when the Workspace is not under it.
     let read = other
         .execute(Action::ReadFile {
             path: outside_file.to_string_lossy().into_owned(),
+            offset: None,
+            limit: None,
         })
         .await;
     assert_eq!(read.status, ActionStatus::Failed, "{read:?}");
@@ -1600,6 +1717,8 @@ async fn a_workspace_that_is_the_denied_root_stays_denied() {
     let read = runtime
         .execute(Action::ReadFile {
             path: "credential.json".to_owned(),
+            offset: None,
+            limit: None,
         })
         .await;
     assert_eq!(read.status, ActionStatus::Failed, "{read:?}");
@@ -1624,6 +1743,8 @@ async fn a_file_created_later_inside_a_hidden_directory_stays_hidden() {
     let read = runtime
         .execute(Action::ReadFile {
             path: late.to_string_lossy().into_owned(),
+            offset: None,
+            limit: None,
         })
         .await;
     assert_eq!(read.status, ActionStatus::Failed, "{read:?}");
@@ -1643,10 +1764,15 @@ async fn a_file_created_later_inside_a_hidden_directory_stays_hidden() {
     let read = runtime
         .execute(Action::ReadFile {
             path: "note.txt".to_owned(),
+            offset: None,
+            limit: None,
         })
         .await;
     assert_eq!(read.status, ActionStatus::Succeeded, "{read:?}");
-    assert_eq!(read.output.text, "written");
+    assert_eq!(
+        read.output.text,
+        "1: written\n\n(End of file - total 1 lines)"
+    );
 }
 
 /// Dropping a running shell future (the worker is shut down mid-action)
@@ -2007,10 +2133,15 @@ async fn hosted_file_tools_stay_in_the_workspace() {
     let read = runtime
         .execute(Action::ReadFile {
             path: "notes/hello.txt".to_owned(),
+            offset: None,
+            limit: None,
         })
         .await;
     assert_eq!(read.status, ActionStatus::Succeeded, "{read:?}");
-    assert_eq!(read.output.text, "hello hosted");
+    assert_eq!(
+        read.output.text,
+        "1: hello hosted\n\n(End of file - total 1 lines)"
+    );
 
     // The managed rules still apply: no path escapes the workspace.
     let outside = directory.path().join("escape.txt");
@@ -2035,6 +2166,8 @@ async fn hosted_file_tools_stay_in_the_workspace() {
     let refused = runtime
         .execute(Action::ReadFile {
             path: "/etc/passwd".to_owned(),
+            offset: None,
+            limit: None,
         })
         .await;
     assert_eq!(refused.status, ActionStatus::Failed, "{refused:?}");
@@ -2683,10 +2816,15 @@ async fn a_local_file_tool_reads_and_writes_through_a_symlink_at_depth_twelve() 
     let read = runtime
         .execute(Action::ReadFile {
             path: "linked/via-link.txt".to_owned(),
+            offset: None,
+            limit: None,
         })
         .await;
     assert_eq!(read.status, ActionStatus::Succeeded, "{read:?}");
-    assert_eq!(read.output.text, "through the link");
+    assert_eq!(
+        read.output.text,
+        "1: through the link\n\n(End of file - total 1 lines)"
+    );
 
     let listed = runtime
         .execute(Action::ListFiles {
@@ -2732,6 +2870,8 @@ async fn a_local_file_tool_refuses_the_computers_configuration_under_full_access
         for action in [
             Action::ReadFile {
                 path: shown.clone(),
+                offset: None,
+                limit: None,
             },
             Action::WriteFile {
                 path: shown.clone(),
@@ -2823,10 +2963,15 @@ async fn a_local_file_tool_writes_outside_the_bot_folder_without_a_grant() {
     let read = runtime
         .execute(Action::ReadFile {
             path: outside.to_string_lossy().into_owned(),
+            offset: None,
+            limit: None,
         })
         .await;
     assert_eq!(read.status, ActionStatus::Succeeded, "{read:?}");
-    assert_eq!(read.output.text, "native");
+    assert_eq!(
+        read.output.text,
+        "1: native\n\n(End of file - total 1 lines)"
+    );
 }
 
 #[tokio::test]
@@ -2857,4 +3002,157 @@ fn a_symlinked_bot_folder_is_served_natively() {
     std::os::unix::fs::symlink(&actual, &link).unwrap();
     let runtime = LocalRuntime::machine(&link).unwrap();
     assert_eq!(runtime.workspace(), std::fs::canonicalize(&actual).unwrap());
+}
+
+#[tokio::test]
+async fn read_file_paginates_lines_and_rejects_offset_or_limit_on_images() {
+    let (_dir, runtime) = runtime();
+    std::fs::write(
+        runtime.workspace().join("lines.txt"),
+        "one\r\ntwo\r\nthree\r\nfour\r\n",
+    )
+    .unwrap();
+    let page = runtime
+        .execute(Action::ReadFile {
+            path: "lines.txt".to_owned(),
+            offset: Some(2),
+            limit: Some(2),
+        })
+        .await;
+    assert_eq!(page.status, ActionStatus::Succeeded, "{page:?}");
+    assert_eq!(
+        page.output.text,
+        "2: two\n3: three\n\n(Showing lines 2-3 of 4. Use offset=4 to continue.)"
+    );
+
+    let oob = runtime
+        .execute(Action::ReadFile {
+            path: "lines.txt".to_owned(),
+            offset: Some(5),
+            limit: None,
+        })
+        .await;
+    assert_eq!(oob.status, ActionStatus::Failed);
+    assert!(
+        oob.output.text.contains("offset 5 is out of range") && oob.output.text.contains("4 lines"),
+        "{}",
+        oob.output.text
+    );
+
+    write_test_image(&runtime.workspace().join("pic.png"), "PNG");
+    let bad_img = runtime
+        .execute(Action::ReadFile {
+            path: "pic.png".to_owned(),
+            offset: Some(1),
+            limit: None,
+        })
+        .await;
+    assert_eq!(bad_img.status, ActionStatus::Failed);
+    assert!(
+        bad_img.output.text.contains("offset or limit"),
+        "{}",
+        bad_img.output.text
+    );
+    assert!(runtime.take_picture().is_none());
+}
+
+#[tokio::test]
+async fn edit_file_replaces_uniquely_supports_replace_all_preserves_mode_and_enforces_fences() {
+    let (dir, runtime) = runtime();
+    let target = runtime.workspace().join("script.sh");
+    std::fs::write(&target, "alpha=1\nbeta=2\nalpha=1\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    // Ambiguous match fails without mutating the file.
+    let ambiguous = runtime
+        .execute(Action::EditFile {
+            path: "script.sh".to_owned(),
+            old_string: "alpha=1".to_owned(),
+            new_string: "alpha=9".to_owned(),
+            replace_all: false,
+        })
+        .await;
+    assert_eq!(ambiguous.status, ActionStatus::Failed);
+    assert!(ambiguous.output.text.contains("matched 2 times"));
+    assert_eq!(
+        std::fs::read_to_string(&target).unwrap(),
+        "alpha=1\nbeta=2\nalpha=1\n"
+    );
+
+    // Unique match succeeds and preserves Unix executable permissions.
+    let single = runtime
+        .execute(Action::EditFile {
+            path: "script.sh".to_owned(),
+            old_string: "beta=2\nalpha=1".to_owned(),
+            new_string: "beta=2\nalpha=9".to_owned(),
+            replace_all: false,
+        })
+        .await;
+    assert_eq!(single.status, ActionStatus::Succeeded, "{single:?}");
+    assert_eq!(single.output.text, "Updated script.sh");
+    assert_eq!(
+        std::fs::read_to_string(&target).unwrap(),
+        "alpha=1\nbeta=2\nalpha=9\n"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        assert_eq!(
+            std::fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+    }
+
+    // replace_all updates every occurrence.
+    let all = runtime
+        .execute(Action::EditFile {
+            path: "script.sh".to_owned(),
+            old_string: "alpha".to_owned(),
+            new_string: "gamma".to_owned(),
+            replace_all: true,
+        })
+        .await;
+    assert_eq!(all.status, ActionStatus::Succeeded, "{all:?}");
+    assert_eq!(
+        all.output.text,
+        "Updated script.sh (replaced 2 occurrences)"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&target).unwrap(),
+        "gamma=1\nbeta=2\ngamma=9\n"
+    );
+
+    // Binary file is refused.
+    std::fs::write(runtime.workspace().join("bin.dat"), b"\x00hello").unwrap();
+    let bin = runtime
+        .execute(Action::EditFile {
+            path: "bin.dat".to_owned(),
+            old_string: "hello".to_owned(),
+            new_string: "world".to_owned(),
+            replace_all: false,
+        })
+        .await;
+    assert_eq!(bin.status, ActionStatus::Failed);
+    assert!(bin.output.text.contains("binary"));
+
+    // Managed workspace escape and symlink are refused identically to write_file.
+    std::fs::write(dir.path().join("outside.txt"), "secret").unwrap();
+    let escaped = runtime
+        .execute(Action::EditFile {
+            path: "../outside.txt".to_owned(),
+            old_string: "secret".to_owned(),
+            new_string: "pwned".to_owned(),
+            replace_all: false,
+        })
+        .await;
+    assert_eq!(escaped.status, ActionStatus::Failed);
+    assert!(escaped.output.text.contains("escapes"));
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("outside.txt")).unwrap(),
+        "secret"
+    );
 }

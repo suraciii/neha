@@ -4634,6 +4634,8 @@ mod tests {
                 ensure_shared: false,
                 action: WireAction::ReadFile {
                     path: "photo.jpg".to_owned(),
+                    offset: None,
+                    limit: None,
                 },
                 working_dir: None,
                 access: AccessFrame::default(),
@@ -7053,6 +7055,8 @@ for line in sys.stdin:
                 workspace: Some(old_canonical.to_string_lossy().into_owned()),
                 action: crate::channel::WireAction::ReadFile {
                     path: "marker.txt".to_owned(),
+                    offset: None,
+                    limit: None,
                 },
                 working_dir: None,
                 working_dir_fallback: false,
@@ -7102,6 +7106,8 @@ for line in sys.stdin:
                 workspace: None,
                 action: crate::channel::WireAction::ReadFile {
                     path: "marker.txt".to_owned(),
+                    offset: None,
+                    limit: None,
                 },
                 working_dir: None,
                 working_dir_fallback: false,
@@ -7145,6 +7151,8 @@ for line in sys.stdin:
                 workspace: Some(stranger.to_string_lossy().into_owned()),
                 action: crate::channel::WireAction::ReadFile {
                     path: "marker.txt".to_owned(),
+                    offset: None,
+                    limit: None,
                 },
                 working_dir: None,
                 working_dir_fallback: false,
@@ -7551,6 +7559,8 @@ for line in sys.stdin:
                 workspace: Some(pinned_old),
                 action: crate::channel::WireAction::ReadFile {
                     path: "marker.txt".to_owned(),
+                    offset: None,
+                    limit: None,
                 },
                 working_dir: None,
                 working_dir_fallback: false,
@@ -7592,6 +7602,8 @@ for line in sys.stdin:
                 workspace: Some(stranger.to_string_lossy().into_owned()),
                 action: crate::channel::WireAction::ReadFile {
                     path: "marker.txt".to_owned(),
+                    offset: None,
+                    limit: None,
                 },
                 working_dir: None,
                 working_dir_fallback: false,
@@ -7991,6 +8003,8 @@ mod working_dir_tests {
             ensure_shared: false,
             action: WireAction::ReadFile {
                 path: "marker.txt".to_owned(),
+                offset: None,
+                limit: None,
             },
             working_dir,
             working_dir_fallback: fallback,

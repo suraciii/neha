@@ -2017,6 +2017,8 @@ async fn a_resumed_step_runs_the_approved_action_under_its_id() {
         [
             Action::ReadFile {
                 path: "a.txt".to_owned(),
+                offset: None,
+                limit: None,
             },
             Action::ListFiles {
                 path: ".".to_owned(),
@@ -2220,6 +2222,8 @@ async fn a_refused_call_stays_refused_after_a_resume() {
         *runtime.actions.lock().unwrap(),
         [Action::ReadFile {
             path: "a.txt".to_owned(),
+            offset: None,
+            limit: None,
         }]
     );
     assert_eq!(
@@ -6412,6 +6416,8 @@ async fn a_yield_before_an_action_leaves_it_unrun_and_unrecorded() {
         *runtime.actions.lock().unwrap(),
         [Action::ReadFile {
             path: "a.txt".to_owned(),
+            offset: None,
+            limit: None,
         }]
     );
     assert_eq!(recorder.started.len(), 1);

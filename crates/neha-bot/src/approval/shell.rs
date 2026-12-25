@@ -1619,6 +1619,7 @@ pub fn cautions(tool: &str) -> Vec<Caution> {
         neha_loop::tools::SHELL
         | neha_loop::tools::PROCESS_START
         | neha_loop::tools::WRITE_FILE
+        | neha_loop::tools::EDIT_FILE
         | neha_loop::tools::RUN_SKILL_SCRIPT => vec![Caution::NotUndoable],
         _ => Vec::new(),
     }

@@ -5189,13 +5189,18 @@ mod tests {
         build_id: Option<&str>,
         update_capability: Option<ComputerUpdateCapability>,
     ) -> HelloMetadata {
+        let capabilities = if app_version == Some(neha::build_info::APP_VERSION) {
+            neha::computer::ChannelCapabilities::advertised()
+        } else {
+            Vec::new()
+        };
         HelloMetadata {
             app_version: app_version.map(str::to_owned),
             build_id: build_id.map(str::to_owned),
             target_triple: None,
             update_capability,
             reported_channel_version: None,
-            capabilities: Vec::new(),
+            capabilities,
         }
     }
 
@@ -6322,6 +6327,7 @@ mod tests {
             neha::build_info::build_id(),
             Some(ComputerUpdateCapability::OneClick),
         );
+        partial_meta.capabilities.clear();
         partial_meta.reported_channel_version = Some(CHANNEL_VERSION);
         // Channel 30 has all UI-visible features but lacks `coding_conversation`
         // unless advertised explicitly.

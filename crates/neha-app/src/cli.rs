@@ -1119,7 +1119,7 @@ impl ApprovalCard {
                 .and_then(Value::as_str)
                 .and_then(|command| command.split_whitespace().next())
                 .map(|word| format!("shell commands starting with \"{}\"", escape_text(word))),
-            "read_file" | "write_file" | "list_files" => self
+            "read_file" | "write_file" | "edit_file" | "list_files" => self
                 .arguments
                 .get("path")
                 .and_then(Value::as_str)

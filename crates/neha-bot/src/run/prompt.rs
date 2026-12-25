@@ -890,7 +890,7 @@ fn ssh_computer_prompt(config: &neha::record::SshComputerConfig) -> String {
     );
     if config.read_only {
         text.push_str(
-            " It is read-only: `shell`, `write_file`, and `run_skill_script` are refused, so read it with `read_file` and `list_files`.",
+            " It is read-only: `shell`, `write_file`, `edit_file`, and `run_skill_script` are refused, so read it with `read_file` and `list_files`.",
         );
     }
 
@@ -1828,9 +1828,7 @@ pub(crate) fn prompt_for_with_previews_and_memories_and_locale_and_capabilities(
          the User only for a high-risk Approval, a decision you cannot infer, or a real \
          failure. For short tasks, answer directly; for longer or multi-stage work, track \
          milestones with `plan` (marking completed entries `done` as you go) and surface \
-         blockers early. When editing an existing file for the User, change only the requested \
-         parts in place by default and keep untouched content, numbers, and formatting intact \
-         unless the User asks to rewrite or reorganize it. Your own other Runs in other \
+         blockers early. Your own other Runs in other \
          conversations may work {concurrency_area} concurrently; use distinct file names \
          for deliverables."
     );
@@ -4133,18 +4131,22 @@ pub fn run_tools_and_skills_with_budget(
             (guides_for(scene), tracked_work)
         })
         .unwrap_or_default();
-    let (shell_target, ssh_only) = state
+    let (shell_target, ssh_only, file_edit_window) = state
         .read()
         .map(|state| {
             (
                 crate::computer_access::shell_target_for_run(&state, run, bot, links),
                 crate::computer_access::ssh_only_for_run(&state, run, bot),
+                crate::computer_access::file_edit_window_offered_for_run(&state, run, bot, links),
             )
         })
-        .unwrap_or_default();
+        .unwrap_or((neha_loop::tools::ShellTarget::Posix, false, true));
     // The Space-management tools are not offered statically: a Primary Bot
     // loads them on demand through `load_tools` (see `discover_tools`).
     let mut tools = neha_loop::tools::specs_for(shell_target);
+    if !file_edit_window {
+        neha_loop::tools::strip_file_edit_window_tools(&mut tools);
+    }
     match screens {
         super::ScreenOffer::Hosted {
             takeover,
@@ -11584,5 +11586,143 @@ mod tests {
             assistant_tail[2].content.as_deref(),
             Some(claimed_untitled.as_str())
         );
+    }
+
+    #[test]
+    fn older_local_daemon_omits_edit_file_and_read_file_window_parameters() {
+        struct CapabilityLinks {
+            computer: Id,
+            declared: Vec<String>,
+        }
+        impl BotLinksPort for CapabilityLinks {
+            fn online(&self, computer: Id) -> bool {
+                computer == self.computer
+            }
+            fn path_style(&self, _computer: Id) -> PathStyle {
+                PathStyle::Posix
+            }
+            fn hosted_workers(&self) -> bool {
+                false
+            }
+            fn channel_version(&self, computer: Id) -> Option<u32> {
+                (computer == self.computer).then_some(neha::computer::CHANNEL_VERSION)
+            }
+            fn has_capability(&self, computer: Id, capability: &str) -> bool {
+                computer == self.computer
+                    && neha::computer::ChannelCapabilities::from_negotiated(
+                        neha::computer::CHANNEL_VERSION,
+                        &self.declared,
+                    )
+                    .supports(capability)
+            }
+            fn access_capabilities(&self, _computer: Id) -> crate::ports::BotComputerAccess {
+                crate::ports::BotComputerAccess::default()
+            }
+            fn read_isolation(&self, _computer: Id) -> Option<neha::computer::ReadIsolationReport> {
+                None
+            }
+            fn lock_revocations(
+                &self,
+            ) -> futures_util::future::BoxFuture<'_, neha_record::locks::LockGuard<'_>>
+            {
+                panic!("not used in prompt tests")
+            }
+            fn notify_background_changed(&self, _computer: Id, _acting: Option<Id>) {}
+            fn stop_background_scope(
+                &self,
+                _computer: Id,
+                _bot: &str,
+                _owner_key: Option<&str>,
+                _session: Option<&str>,
+            ) {
+            }
+            fn offers_apps(
+                &self,
+                _state: &neha_record::state::State,
+                _computer: &ComputerView,
+                _acting: Id,
+            ) -> bool {
+                false
+            }
+            fn supports_local_control(&self, _computer: Id) -> bool {
+                false
+            }
+            fn computer_resetting(&self, _computer: Id) -> bool {
+                false
+            }
+            fn origin(&self, _computer: Id) -> Option<String> {
+                None
+            }
+            fn public_host(&self) -> Option<String> {
+                None
+            }
+            fn offers_screen(&self, _computer: Id, _kind: &str) -> bool {
+                false
+            }
+        }
+
+        let mut local = fixture(false, false);
+        local.state.computers.get_mut(&local.computer).unwrap().kind = "local".to_owned();
+        let state = neha_record::state::SharedState::from_state(local.state.hot().clone());
+
+        // Older v31 daemon without `file_edit_window` advertised.
+        let legacy_links = CapabilityLinks {
+            computer: local.computer,
+            declared: Vec::new(),
+        };
+        let (legacy_tools, _) = run_tools_and_skills(
+            &state,
+            local.bot,
+            local.owner,
+            false,
+            false,
+            crate::run::ScreenOffer::None,
+            Some(local.run),
+            Some(local.chat),
+            Some(&legacy_links),
+        );
+        assert!(
+            !legacy_tools
+                .iter()
+                .any(|tool| tool.name == neha_loop::tools::EDIT_FILE),
+            "older Local daemon must not be offered edit_file"
+        );
+        let legacy_read = legacy_tools
+            .iter()
+            .find(|tool| tool.name == neha_loop::tools::READ_FILE)
+            .unwrap();
+        let legacy_props = legacy_read.parameters["properties"].as_object().unwrap();
+        assert!(!legacy_props.contains_key("offset"));
+        assert!(!legacy_props.contains_key("limit"));
+
+        // Updated daemon advertising `file_edit_window`.
+        let modern_links = CapabilityLinks {
+            computer: local.computer,
+            declared: neha::computer::ChannelCapabilities::advertised(),
+        };
+        let (modern_tools, _) = run_tools_and_skills(
+            &state,
+            local.bot,
+            local.owner,
+            false,
+            false,
+            crate::run::ScreenOffer::None,
+            Some(local.run),
+            Some(local.chat),
+            Some(&modern_links),
+        );
+        assert!(
+            modern_tools
+                .iter()
+                .any(|tool| tool.name == neha_loop::tools::EDIT_FILE),
+            "updated Local daemon offers edit_file"
+        );
+        let modern_read = modern_tools
+            .iter()
+            .find(|tool| tool.name == neha_loop::tools::READ_FILE)
+            .unwrap();
+        let modern_props = modern_read.parameters["properties"].as_object().unwrap();
+        assert!(modern_props.contains_key("offset"));
+        assert!(modern_props.contains_key("limit"));
     }
 }

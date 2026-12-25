@@ -3896,6 +3896,7 @@ const app: Record<AppKey, string> = {
   "tool.summary.typeSecretInto": "向 {target} 输入密钥「{entry}」",
   "tool.wait": "等待画面",
   "tool.writeFile": "写入文件",
+  "tool.editFile": "编辑文件",
   "usage.title": "用量",
   "vault.action.edit": "修改",
   "vault.action.replace": "更换密文",

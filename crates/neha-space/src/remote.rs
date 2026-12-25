@@ -1268,6 +1268,33 @@ impl RemoteRuntime {
                         neha::computer::ComputerFeature::DocumentEngine,
                     ));
                 }
+                if matches!(&action, Action::EditFile { .. })
+                    && !link.has_capability(neha::computer::FILE_EDIT_WINDOW_CAPABILITY)
+                {
+                    let name = self
+                        .computer_name()
+                        .unwrap_or_else(|| "this Computer".to_owned());
+                    zeroize_action_secret(&mut action);
+                    return ActionResult::failed(format!(
+                        "{name} runs an older Neha Computer daemon that does not support edit_file; update Neha on {name} or use write_file instead."
+                    ));
+                }
+                if matches!(
+                    &action,
+                    Action::ReadFile {
+                        offset: Some(_),
+                        ..
+                    } | Action::ReadFile { limit: Some(_), .. }
+                ) && !link.has_capability(neha::computer::FILE_EDIT_WINDOW_CAPABILITY)
+                {
+                    let name = self
+                        .computer_name()
+                        .unwrap_or_else(|| "this Computer".to_owned());
+                    zeroize_action_secret(&mut action);
+                    return ActionResult::failed(format!(
+                        "{name} runs an older Neha Computer daemon that does not support read_file offset/limit; update Neha on {name} or call read_file without offset/limit."
+                    ));
+                }
                 // Take a one-shot grant only once the bind passed: a failed
                 // bind must not consume it, and a retry of the same action must
                 // not take it twice.

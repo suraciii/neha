@@ -251,6 +251,8 @@ async fn only_a_shell_or_skill_script_carries_vault_delivery() {
             runtime
                 .execute(Action::ReadFile {
                     path: "notes.txt".to_owned(),
+                    offset: None,
+                    limit: None,
                 })
                 .await
         }
@@ -604,6 +606,165 @@ async fn an_old_daemon_refuses_append_file_before_a_frame_is_sent() {
     );
 }
 
+#[tokio::test]
+async fn file_edit_window_is_gated_by_capability_on_the_wire() {
+    // An older v31 daemon that did not advertise `file_edit_window` must never
+    // receive `WireAction::EditFile` or `offset`/`limit` on `ReadFile`, while
+    // plain `ReadFile` (without offset/limit) continues to work identically.
+    let links = Arc::new(ComputerLinks::new());
+    let computer = Id::new();
+    let bot = Id::new();
+    let (frames, mut outgoing) = mpsc::channel(crate::computer_link::FRAME_QUEUE);
+    let old_link = links.connect_with_hello(
+        computer,
+        frames,
+        crate::computer_link::AccessCapabilities::SUPPORTED,
+        None,
+        None,
+        crate::computer_link::ScreenDeclaration::default(),
+        neha::computer::CHANNEL_VERSION,
+        None,
+        crate::computer_link::HelloMetadata::default(),
+    );
+    let runtime = RemoteRuntime::new(
+        Arc::clone(&old_link),
+        bot,
+        links.ids(),
+        Duration::from_millis(50),
+    );
+    let edit_refused = runtime
+        .execute(Action::EditFile {
+            path: "notes.txt".to_owned(),
+            old_string: "old".to_owned(),
+            new_string: "new".to_owned(),
+            replace_all: false,
+        })
+        .await;
+    assert_eq!(edit_refused.status, ActionStatus::Failed);
+    assert!(
+        edit_refused.output.text.contains("edit_file"),
+        "{}",
+        edit_refused.output.text
+    );
+    assert!(
+        outgoing.try_recv().is_err(),
+        "an older daemon never receives WireAction::EditFile"
+    );
+
+    let read_refused = runtime
+        .execute(Action::ReadFile {
+            path: "notes.txt".to_owned(),
+            offset: Some(10),
+            limit: Some(20),
+        })
+        .await;
+    assert_eq!(read_refused.status, ActionStatus::Failed);
+    assert!(
+        read_refused.output.text.contains("offset/limit"),
+        "{}",
+        read_refused.output.text
+    );
+    assert!(
+        outgoing.try_recv().is_err(),
+        "an older daemon never receives offset/limit on ReadFile"
+    );
+
+    // Plain ReadFile (offset: None, limit: None) still reaches the older daemon.
+    let plain_read = tokio::spawn({
+        let runtime = RemoteRuntime::new(
+            Arc::clone(&old_link),
+            bot,
+            links.ids(),
+            Duration::from_millis(200),
+        );
+        async move {
+            runtime
+                .execute(Action::ReadFile {
+                    path: "notes.txt".to_owned(),
+                    offset: None,
+                    limit: None,
+                })
+                .await
+        }
+    });
+    let HostFrame::Action { id, action, .. } = outgoing.recv().await.unwrap() else {
+        panic!("expected plain ReadFile action frame");
+    };
+    let wire_json = serde_json::to_value(&action).unwrap();
+    assert_eq!(
+        wire_json,
+        serde_json::json!({"kind": "read_file", "path": "notes.txt"})
+    );
+    old_link.deliver(
+        id,
+        Answer::ActionResult {
+            result: neha_computer::ActionResult::succeeded(ToolOutput::full("legacy text")),
+            picture: None,
+        },
+    );
+    let plain_result = plain_read.await.unwrap();
+    assert_eq!(plain_result.status, ActionStatus::Succeeded);
+    assert_eq!(plain_result.output.text, "legacy text");
+
+    // A daemon advertising `file_edit_window` receives both EditFile and windowed ReadFile.
+    let current_computer = Id::new();
+    let (frames2, mut outgoing2) = mpsc::channel(crate::computer_link::FRAME_QUEUE);
+    let new_link = links.connect_with_hello(
+        current_computer,
+        frames2,
+        crate::computer_link::AccessCapabilities::SUPPORTED,
+        None,
+        None,
+        crate::computer_link::ScreenDeclaration::default(),
+        neha::computer::CHANNEL_VERSION,
+        None,
+        crate::computer_link::HelloMetadata {
+            capabilities: neha::computer::ChannelCapabilities::advertised(),
+            ..crate::computer_link::HelloMetadata::default()
+        },
+    );
+    let editing = tokio::spawn({
+        let runtime = RemoteRuntime::new(
+            Arc::clone(&new_link),
+            bot,
+            links.ids(),
+            Duration::from_millis(200),
+        );
+        async move {
+            runtime
+                .execute(Action::EditFile {
+                    path: "notes.txt".to_owned(),
+                    old_string: "a".to_owned(),
+                    new_string: "b".to_owned(),
+                    replace_all: true,
+                })
+                .await
+        }
+    });
+    let HostFrame::Action { id, action, .. } = outgoing2.recv().await.unwrap() else {
+        panic!("expected EditFile action frame");
+    };
+    assert!(matches!(
+        action,
+        neha_computer::channel::WireAction::EditFile {
+            ref path,
+            ref old_string,
+            ref new_string,
+            replace_all: true,
+        } if path == "notes.txt" && old_string == "a" && new_string == "b"
+    ));
+    new_link.deliver(
+        id,
+        Answer::ActionResult {
+            result: neha_computer::ActionResult::succeeded(ToolOutput::full(
+                "Updated notes.txt (replaced 2 occurrences)",
+            )),
+            picture: None,
+        },
+    );
+    assert_eq!(editing.await.unwrap().status, ActionStatus::Succeeded);
+}
+
 /// One Local Computer record in a shared snapshot for remote-run tests.
 fn local_state(computer: Id, owner: Id, name: &str) -> neha_record::state::SharedState {
     let view: neha_record::state::ComputerView = serde_json::from_value(serde_json::json!({
@@ -840,6 +1001,8 @@ async fn a_read_file_action_can_carry_a_picture() {
             runtime
                 .execute(Action::ReadFile {
                     path: "notes.txt".to_owned(),
+                    offset: None,
+                    limit: None,
                 })
                 .await
         }
@@ -1084,6 +1247,8 @@ async fn a_failed_frame_answers_the_action_with_its_reason() {
         runtime
             .execute(Action::ReadFile {
                 path: "notes.txt".to_owned(),
+                offset: None,
+                limit: None,
             })
             .await
     });

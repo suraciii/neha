@@ -100,7 +100,7 @@ interface ApprovalCardProps {
 const COMMAND_TOOLS = new Set(["shell", "process_start", "run_skill_script"]);
 
 // The built-in tools whose action reaches a file.
-const FILE_TOOLS = new Set(["read_file", "write_file", "list_files"]);
+const FILE_TOOLS = new Set(["read_file", "write_file", "edit_file", "list_files"]);
 
 // The built-in tools that can be proven read-only for a first-use Local card:
 // reading a file or listing/reading with the shell. A shell command the Space

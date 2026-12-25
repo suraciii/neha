@@ -35,10 +35,12 @@ async fn the_managed_runtime_runs_powershell_and_keeps_files_in_the_folder() {
     let read = runtime
         .execute(Action::ReadFile {
             path: "note.txt".to_owned(),
+            offset: None,
+            limit: None,
         })
         .await;
     assert_eq!(read.status, ActionStatus::Succeeded, "{read:?}");
-    assert_eq!(read.output.text, "kept");
+    assert_eq!(read.output.text, "1: kept\n\n(End of file - total 1 lines)");
 }
 
 #[tokio::test]
@@ -1010,10 +1012,15 @@ async fn a_windows_local_file_tools_work_at_depth_twelve_and_through_a_junction(
     let read = runtime
         .execute(Action::ReadFile {
             path: "linked\\via-link.txt".to_owned(),
+            offset: None,
+            limit: None,
         })
         .await;
     assert_eq!(read.status, ActionStatus::Succeeded, "{read:?}");
-    assert_eq!(read.output.text, "through the link");
+    assert_eq!(
+        read.output.text,
+        "1: through the link\n\n(End of file - total 1 lines)"
+    );
 }
 
 #[tokio::test]
@@ -1045,6 +1052,8 @@ async fn a_windows_local_file_tools_refuse_the_computers_configuration_under_ful
         let read = runtime
             .execute(Action::ReadFile {
                 path: shown.clone(),
+                offset: None,
+                limit: None,
             })
             .await;
         assert_eq!(read.status, ActionStatus::Failed, "{read:?}");

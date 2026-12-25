@@ -521,7 +521,7 @@ fn action_path(action: &ActionView) -> Option<String> {
     if action.server.is_some()
         || !matches!(
             action.tool.as_str(),
-            tools::READ_FILE | tools::WRITE_FILE | tools::LIST_FILES
+            tools::READ_FILE | tools::WRITE_FILE | tools::EDIT_FILE | tools::LIST_FILES
         )
     {
         return None;

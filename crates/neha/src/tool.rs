@@ -30,6 +30,8 @@ pub const PROCESS_LIST: &str = "process_list";
 pub const READ_FILE: &str = "read_file";
 /// The write file tool.
 pub const WRITE_FILE: &str = "write_file";
+/// The edit file tool.
+pub const EDIT_FILE: &str = "edit_file";
 /// The list files tool.
 pub const LIST_FILES: &str = "list_files";
 /// The tool that loads a skill's body.
