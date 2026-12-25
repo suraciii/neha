@@ -91,9 +91,11 @@ ID Metadata Document (below), or need a preconfigured OAuth client instead.
 An official remote MCP server that supports neither dynamic registration nor a
 Client ID Metadata Document, such as GitHub's, still connects on a personal or
 self-hosted Space with a personal access token: through **Use access token** on
-the server's Plugin page, or `NEHA_MCP_TOKEN` with `neha mcp add`. A team
-Deployment can also use personal access tokens, or its Operator can preconfigure
-the OAuth client below.
+the server's Plugin page (which the web client highlights as the primary action
+when OAuth discovery reports that a preconfigured client is required, keeping
+**OAuth client settings** folded), or `NEHA_MCP_TOKEN` with `neha mcp add`. A
+team Deployment can also use personal access tokens, or its Operator can
+preconfigure the OAuth client below.
 
 An Admin configures the Space's client for one server:
 

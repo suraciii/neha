@@ -114,7 +114,7 @@ function CustomMcp(props: {
 
   function submit(event: SubmitEvent) {
     event.preventDefault();
-    if (props.busy || !ready()) return;
+    if (props.busy || !ready() || !props.allowCustomMcpUrls) return;
     const credential = token();
     if (personalPreview()?.auth_required && credential.trim() === "") {
       signIn();
@@ -132,7 +132,7 @@ function CustomMcp(props: {
   }
 
   function signIn() {
-    if (props.busy || !ready()) return;
+    if (props.busy || !ready() || !props.allowCustomMcpUrls) return;
     setToken("");
     void props
       .onSignIn({ name: name().trim(), url: url().trim(), scope: chosenScope() })
@@ -165,7 +165,7 @@ function CustomMcp(props: {
 
   return (
     <Show
-      when={props.allowCustomMcpUrls}
+      when={props.allowCustomMcpUrls || personalPreview() !== null}
       fallback={
         <p class="panel__note" data-mcp-url-disabled="">
           {t("plugins.manual.url.disabled")}
@@ -335,92 +335,120 @@ function CustomMcp(props: {
                     </Show>
                   </div>
 
-                  <Field label={t("integrations.name")}>
-                    <Input
-                      name="server_name"
-                      maxlength={RAW_MCP_NAME_MAX_LENGTH}
-                      required
-                      value={name()}
-                      onInput={(event) => setName(event.currentTarget.value)}
-                    />
-                  </Field>
-
                   <Show
-                    when={preview().auth_required}
+                    when={props.allowCustomMcpUrls}
                     fallback={
                       <>
-                        <Disclosure
-                          title={t("plugins.manual.personal.optionalAuth")}
-                          open={authExtraOpen()}
-                          onToggle={setAuthExtraOpen}
-                        >
-                          <div class="plugin-manual__optional-auth">
-                            <Field label={t("integrations.token")}>
-                              <PasswordInput
-                                name="server_token"
-                                autocomplete="off"
-                                value={token()}
-                                onInput={(event) => setToken(event.currentTarget.value)}
-                                showLabel={t("common.showSecret")}
-                                hideLabel={t("common.hideSecret")}
-                              />
-                            </Field>
-                            <Button
-                              variant="quiet"
-                              size="sm"
-                              disabled={props.busy || !ready()}
-                              onClick={signIn}
-                            >
-                              {t("integrations.signInWithServer")}
-                            </Button>
-                          </div>
-                        </Disclosure>
+                        <p class="panel__note" data-personal-mcp-admin-only="">
+                          {t("plugins.manual.personal.adminInstallRequired")}
+                        </p>
                         <div class="plugin-manual__actions">
                           <Button
                             variant="quiet"
                             disabled={props.busy}
                             onClick={resetPersonalPreview}
                           >
-                            {t("plugins.manual.personal.changeUrl")}
-                          </Button>
-                          <Button variant="primary" type="submit" disabled={props.busy || !ready()}>
-                            {t("integrations.add")}
+                            {t("common.back")}
                           </Button>
                         </div>
                       </>
                     }
                   >
-                    <Field label={t("integrations.token")}>
-                      <PasswordInput
-                        name="server_token"
-                        autocomplete="off"
-                        value={token()}
-                        onInput={(event) => setToken(event.currentTarget.value)}
-                        showLabel={t("common.showSecret")}
-                        hideLabel={t("common.hideSecret")}
+                    <Field label={t("integrations.name")}>
+                      <Input
+                        name="server_name"
+                        maxlength={RAW_MCP_NAME_MAX_LENGTH}
+                        required
+                        value={name()}
+                        onInput={(event) => setName(event.currentTarget.value)}
                       />
                     </Field>
-                    <div class="plugin-manual__actions">
-                      <Button variant="quiet" disabled={props.busy} onClick={resetPersonalPreview}>
-                        {t("plugins.manual.personal.changeUrl")}
-                      </Button>
-                      <Show
-                        when={token().trim() !== ""}
-                        fallback={
-                          <Button
-                            variant="primary"
-                            disabled={props.busy || !ready()}
-                            onClick={signIn}
+
+                    <Show
+                      when={preview().auth_required}
+                      fallback={
+                        <>
+                          <Disclosure
+                            title={t("plugins.manual.personal.optionalAuth")}
+                            open={authExtraOpen()}
+                            onToggle={setAuthExtraOpen}
                           >
-                            {t("integrations.signInWithServer")}
-                          </Button>
-                        }
-                      >
-                        <Button variant="primary" type="submit" disabled={props.busy || !ready()}>
-                          {t("integrations.connect")}
+                            <div class="plugin-manual__optional-auth">
+                              <Field label={t("integrations.token")}>
+                                <PasswordInput
+                                  name="server_token"
+                                  autocomplete="off"
+                                  value={token()}
+                                  onInput={(event) => setToken(event.currentTarget.value)}
+                                  showLabel={t("common.showSecret")}
+                                  hideLabel={t("common.hideSecret")}
+                                />
+                              </Field>
+                              <Button
+                                variant="quiet"
+                                size="sm"
+                                disabled={props.busy || !ready()}
+                                onClick={signIn}
+                              >
+                                {t("integrations.signInWithServer")}
+                              </Button>
+                            </div>
+                          </Disclosure>
+                          <div class="plugin-manual__actions">
+                            <Button
+                              variant="quiet"
+                              disabled={props.busy}
+                              onClick={resetPersonalPreview}
+                            >
+                              {t("plugins.manual.personal.changeUrl")}
+                            </Button>
+                            <Button
+                              variant="primary"
+                              type="submit"
+                              disabled={props.busy || !ready()}
+                            >
+                              {t("integrations.add")}
+                            </Button>
+                          </div>
+                        </>
+                      }
+                    >
+                      <Field label={t("integrations.token")}>
+                        <PasswordInput
+                          name="server_token"
+                          autocomplete="off"
+                          value={token()}
+                          onInput={(event) => setToken(event.currentTarget.value)}
+                          showLabel={t("common.showSecret")}
+                          hideLabel={t("common.hideSecret")}
+                        />
+                      </Field>
+                      <div class="plugin-manual__actions">
+                        <Button
+                          variant="quiet"
+                          disabled={props.busy}
+                          onClick={resetPersonalPreview}
+                        >
+                          {t("plugins.manual.personal.changeUrl")}
                         </Button>
-                      </Show>
-                    </div>
+                        <Show
+                          when={token().trim() !== ""}
+                          fallback={
+                            <Button
+                              variant="primary"
+                              disabled={props.busy || !ready()}
+                              onClick={signIn}
+                            >
+                              {t("integrations.signInWithServer")}
+                            </Button>
+                          }
+                        >
+                          <Button variant="primary" type="submit" disabled={props.busy || !ready()}>
+                            {t("integrations.connect")}
+                          </Button>
+                        </Show>
+                      </div>
+                    </Show>
                   </Show>
                 </form>
               )}

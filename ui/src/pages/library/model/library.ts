@@ -514,18 +514,23 @@ export function createLibrary(deps: LibraryDeps) {
   }
 
   // The client a server would sign in with is read only when an Admin opens
-  // its settings, then cached until a write makes it stale.
-  async function serverOAuthInfo(server: string, refresh = false): Promise<ServerOAuthInfo | null> {
+  // its settings (or silently probed for an unconnected auth_required server),
+  // then cached until a write makes it stale.
+  async function serverOAuthInfo(
+    server: string,
+    refresh = false,
+    silent = false,
+  ): Promise<ServerOAuthInfo | null> {
     const cached = serverOAuthInfos()[server];
     if (!refresh && cached !== undefined) return cached;
-    setLibraryError(null);
+    if (!silent) setLibraryError(null);
     try {
       const info = await commands.command("mcp_oauth_info", { server });
       setServerOAuthInfos((current) => ({ ...current, [server]: info }));
       return info;
     } catch (reason) {
       forgetServerOAuthInfo(server);
-      setLibraryError(messageFor(reason));
+      if (!silent) setLibraryError(messageFor(reason));
       return null;
     }
   }

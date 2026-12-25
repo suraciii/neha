@@ -744,13 +744,16 @@ export default function App() {
     selectGroup,
   } = chatRuntime;
 
-  // Starts a package's setup in the Primary Bot's Chat with its setup sentence
+  // Opens the chosen Bot's (or Primary Bot's) Chat with a starter prompt
   // waiting in the composer. Nothing is sent until the User presses Enter.
-  async function startBotPrompt(prompt: string): Promise<void> {
+  async function startBotPrompt(prompt: string, targetBot?: Bot): Promise<void> {
     const accountId = shellState.account?.id;
     if (accountId === undefined) return;
     const owned = chatState.bots.filter((bot) => bot.owner === accountId);
-    const bot = owned.find((known) => known.primary === true) ?? owned[0];
+    const bot =
+      (targetBot !== undefined ? owned.find((known) => known.id === targetBot.id) : undefined) ??
+      owned.find((known) => known.primary === true) ??
+      owned[0];
     if (bot === undefined) return;
     await openBotChat(bot, {
       leaveSettingsTo: (chat) => setDraft(setChatState, chat.id, prompt, true),
@@ -2170,6 +2173,7 @@ export default function App() {
                                 onRefreshVault={() => void refreshVault()}
                                 onOpenVaultSettings={() => openSettingsLink("vault")}
                                 onStartBotPrompt={(prompt) => void startBotPrompt(prompt)}
+                                onTryWithBot={(bot, prompt) => void startBotPrompt(prompt, bot)}
                                 targetBotId={pluginsTargetBot}
                               />
                             </Loading>

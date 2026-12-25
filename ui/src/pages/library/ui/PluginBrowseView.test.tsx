@@ -331,7 +331,7 @@ describe("PluginBrowseView", () => {
     expect(onDirectoryOpen).toHaveBeenCalledWith(verified);
   });
 
-  it("keeps directory results read-only for a Member", () => {
+  it("lets a Member preview public directory results and distinguishes custom-URL policy", () => {
     const verified = directoryEntry();
     const { view, onDirectoryOpen } = renderView({
       data: { ...browse([entry({ name: "notion" })]), public_directory_kind: "integrations_sh" },
@@ -339,12 +339,33 @@ describe("PluginBrowseView", () => {
       isAdmin: false,
     });
 
-    expect(view.container.querySelector("[data-directory-open]")).toBeNull();
+    const open = view.container.querySelector<HTMLButtonElement>(
+      `[data-directory-open="${verified.mcp_url}"]`,
+    );
+    expect(open).toBeTruthy();
     expect(view.container.querySelector("[data-directory-entry]")?.textContent).toContain(
       "Official domain verified",
     );
-    expect(view.container.textContent).toContain("An Admin adds directory plugins to this Space.");
-    expect(onDirectoryOpen).not.toHaveBeenCalled();
+    expect(view.container.textContent).toContain(
+      "Preview any server below to add it for yourself, or ask an Admin to install it for the whole Space.",
+    );
+    if (!open) throw new Error("expected Member directory open button");
+    flush(() => fireEvent.click(open));
+    expect(onDirectoryOpen).toHaveBeenCalledWith(verified);
+    cleanup();
+
+    const adminOnly = renderView({
+      data: {
+        ...browse([entry({ name: "notion" })]),
+        public_directory_kind: "integrations_sh",
+        allow_custom_mcp_urls: false,
+      },
+      directory: { query: "draw", entries: [verified], truncated: false },
+      isAdmin: false,
+    });
+    expect(adminOnly.view.container.textContent).toContain(
+      "Preview any server below; an Admin adds directory plugins to this Space.",
+    );
   });
 
   it("orders official built-ins for a Chinese reader without reordering remote packages", () => {

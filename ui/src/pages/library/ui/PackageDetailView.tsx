@@ -52,7 +52,11 @@ export interface PackageDetailViewProps {
   onConnect: (server: string, token: string, scope: "space" | "user") => Promise<void>;
   onSignIn: (server: string, scope: "space" | "user") => Promise<void>;
   onRetry: (server: string) => Promise<void>;
-  onOAuthInfo: (server: string, refresh?: boolean) => Promise<ServerOAuthInfo | null>;
+  onOAuthInfo: (
+    server: string,
+    refresh?: boolean,
+    silent?: boolean,
+  ) => Promise<ServerOAuthInfo | null>;
   onOAuthClientSet: (
     server: string,
     clientId: string,
@@ -89,6 +93,10 @@ export interface PackageDetailViewProps {
   onOpenVaultSettings?: () => void;
   /** Start the package's setup in a Chat with the Primary Bot. */
   onStartBotPrompt?: (prompt: string) => void;
+  /** Open one Bot's Chat with a starter draft to try this connected package. */
+  onTryWithBot?: (bot: Bot, prompt: string) => void;
+  /** Preferred owned Bot (for example the auto-enabled or originating Bot). */
+  preferredBotId?: string | null;
 }
 
 function webAddress(address: string | null | undefined): string | null {
@@ -202,6 +210,19 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
     return t("plugins.bots.some", { count: current.count });
   };
   const shownName = () => displayPackageName(view().name, view().source);
+  const tryBot = (): Bot | undefined => {
+    if (props.onTryWithBot === undefined) return undefined;
+    if (enabled() === false) return undefined;
+    if (setup() !== undefined && !setupReady()) return undefined;
+    const enabledOwned = access().enabled;
+    if (enabledOwned.length === 0) return undefined;
+    const preferred = props.preferredBotId;
+    return (
+      (preferred != null ? enabledOwned.find((bot) => bot.id === preferred) : undefined) ??
+      enabledOwned.find((bot) => bot.primary === true) ??
+      enabledOwned[0]
+    );
+  };
   const subtitle = () => {
     const page = view();
     const parts =
@@ -609,6 +630,28 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
                   onClick={() => void props.onUndoAutomatic?.()}
                 >
                   {t("plugins.add.undo")}
+                </Button>
+              </div>
+            )}
+          </Show>
+          <Show when={tryBot()}>
+            {(bot) => (
+              <div class="package-detail__try">
+                <Button
+                  variant="quiet"
+                  size="sm"
+                  data-try-with-bot=""
+                  disabled={props.busy}
+                  onClick={() =>
+                    props.onTryWithBot?.(
+                      bot(),
+                      t("plugins.tryWithBot.prompt", { name: shownName() }),
+                    )
+                  }
+                >
+                  {t("plugins.tryWithBot.action", {
+                    bot: botDisplayName(bot(), props.bots, []),
+                  })}
                 </Button>
               </div>
             )}

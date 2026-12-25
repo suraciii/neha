@@ -183,4 +183,34 @@ describe("ManualAdd credential scope", () => {
     flush(() => fireEvent.click(button(view, "Only me")));
     expect(view.container.querySelector('form[data-form="mcp-add"]')).toBeTruthy();
   });
+
+  it("shows a read-only preview with an Admin-required notice when custom URLs are disabled", () => {
+    const onClearPersonalPreview = vi.fn();
+    const view = renderManual({
+      isAdmin: false,
+      allowCustomMcpUrls: false,
+      onPreviewPersonalUrl: vi.fn(async () => true),
+      personalPreview: {
+        name: "drawio",
+        url: "https://mcp.drawio.example/mcp",
+        title: "Draw.io",
+        description: "Diagram tools",
+        version: null,
+        homepage: null,
+        auth_required: false,
+        resource_name: null,
+        resource_documentation: null,
+        tools: [{ name: "render_diagram", description: "Render a diagram" }],
+        tool_count: 1,
+      },
+      onClearPersonalPreview,
+    });
+    expect(view.container.querySelector("[data-personal-mcp-preview]")).toBeTruthy();
+    expect(view.container.querySelector("[data-personal-mcp-admin-only]")?.textContent).toContain(
+      "Ask a Space Admin to install this plugin for the Space.",
+    );
+    expect(view.container.querySelector('input[name="server_name"]')).toBeNull();
+    flush(() => fireEvent.click(button(view, "Back")));
+    expect(onClearPersonalPreview).toHaveBeenCalledTimes(1);
+  });
 });
