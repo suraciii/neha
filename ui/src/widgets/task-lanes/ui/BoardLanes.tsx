@@ -65,6 +65,9 @@ interface BoardTaskLanesProps {
   // Optional Thread reply count per Task so active Draft discussions surface
   // at the top of Backlog and carry their reply count.
   threadReplyCountOf?: (task: TaskView) => number;
+  // Optional live active-Run check for Draft Tasks so a freshly started
+  // alignment Run shows activity even before its first reply lands.
+  activeDraftRunOf?: (task: TaskView) => boolean;
   // One reliable, already-authorized attachment hint; never a guess.
   attachmentOf?: (task: TaskView) => BoardTaskAttachment | null;
   // The All Tasks overview names each card's source instead of its labels; a
@@ -520,7 +523,9 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
     sortBoardTasks(
       visible(),
       requestCount,
-      (task) => task.state === "draft" && (props.threadReplyCountOf?.(task) ?? 0) > 0,
+      (task) =>
+        task.state === "draft" &&
+        ((props.threadReplyCountOf?.(task) ?? 0) > 0 || props.activeDraftRunOf?.(task) === true),
     ),
   );
   const laneTasks = createMemo(() => {
@@ -698,6 +703,13 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
   function reasonFor(task: TaskView): TaskReason | null {
     switch (task.state) {
       case "draft": {
+        if (props.activeDraftRunOf?.(task) === true) {
+          return {
+            text: t("boards.task.draftWorking"),
+            tone: "draft",
+            icon: "message",
+          };
+        }
         const replies = props.threadReplyCountOf?.(task) ?? 0;
         return {
           text:

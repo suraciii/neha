@@ -256,6 +256,8 @@ type MessageTimelineProps = Pick<
   peopleEvents?: number;
   onOpenAction?: (target: ActionTarget) => Promise<string | null> | string | null;
   onOpenTaskRef?: (reference: TaskRefCardReference) => Promise<string | null> | string | null;
+  // Optional live Task lookup so embedded `task_ref` Cards update live on Task events.
+  liveTaskOf?: (taskId: string) => TaskView | null | undefined;
   /**
    * The verified coding-conversation action for one Message, when the host
    * found readable work related to it (its origin, or its Group topic).
@@ -2374,6 +2376,16 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                             <Match when={card().kind === TASK_CARD_KIND}>
                               <TaskRefCard
                                 card={card()}
+                                liveState={(ref) =>
+                                  props.liveTaskOf?.(ref.task)?.state ??
+                                  props.tasks?.find((known) => known.task === ref.task)?.state ??
+                                  null
+                                }
+                                liveTitle={(ref) =>
+                                  props.liveTaskOf?.(ref.task)?.title ??
+                                  props.tasks?.find((known) => known.task === ref.task)?.title ??
+                                  null
+                                }
                                 groupName={(groupId) =>
                                   props.groups?.find((known) => known.id === groupId)?.name ??
                                   props.boards?.find((known) => known.board === groupId)?.name ??
@@ -2479,7 +2491,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                         </Show>
                       </div>
                     </Show>
-                    <Show when={rootTask()}>
+                    <Show when={props.thread === undefined && rootTask()}>
                       {(task) => (
                         <TaskCard
                           task={task()}

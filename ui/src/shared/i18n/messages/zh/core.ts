@@ -1097,6 +1097,7 @@ const core: Record<CoreKey, string> = {
   "task.list.empty": "还没有任务。",
   "task.needs": "依赖",
   "task.noNeeds": "没有依赖",
+  "task.fromAttachment": "跟进附件内容",
   "task.noTags": "没有标签",
   "task.open": "打开任务：{title}",
   "task.owner": "负责人",

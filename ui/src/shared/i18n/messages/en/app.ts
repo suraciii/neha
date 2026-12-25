@@ -306,6 +306,7 @@ const app = {
   "boards.task.botUnavailable": "Bot unavailable",
   "boards.task.draft": "Draft — aligning",
   "boards.task.draftReplies": "Draft · {count} replies",
+  "boards.task.draftWorking": "Draft · aligning…",
   "boards.task.failed": "Run failed",
   "boards.task.ready": "Ready to claim",
   "boards.task.untitled": "Untitled Task",
@@ -1799,10 +1800,12 @@ const app = {
   "group.archive.confirm":
     "Archiving makes this Group read-only and stops active runs. Members can still read its history and restore it later.",
   "group.archive.title": "Archive {name}?",
+  "group.archived.activeEmpty": "No active Groups. Switch to Archived to view or restore them.",
   "group.archived.banner":
     "This Group is archived and read-only. Restore it to send messages or change Tasks.",
   "group.archived.label": "Archived",
   "group.archived.restore": "Restore Group",
+  "group.thread.backToBoard": "Back to Board",
   "group.aria": "Group {name}",
   "group.botDeleted": "{name} (deleted)",
   "group.composer.newThread": "Message…",

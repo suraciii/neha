@@ -888,6 +888,7 @@ export default function App() {
       navigation.invalidate();
       setTemplateShareRequest(null);
       clearGroupMembersRequest();
+      route.clearThreadRequest();
       clearBoardFocus();
       clearPendingPluginFocus();
       clearComputerAddRequest();
@@ -1407,6 +1408,7 @@ export default function App() {
     attentionGroups: () => attentionGroups(),
     taskEvents: route.taskEvents,
     threadRequest: route.threadRequest,
+    clearThreadRequest: route.clearThreadRequest,
     providerBusy,
     saveChatBotModel,
     previewProvider,

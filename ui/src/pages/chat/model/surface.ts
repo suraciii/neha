@@ -204,7 +204,9 @@ export interface ChatPageSurface {
     file: ChatRuntime["fileEvents"];
     task: Accessor<number>;
     threadRequest: Accessor<ChatThreadRequest | null>;
+    clearThreadRequest?: () => void;
   };
+  attentionGroups?: Accessor<AttentionGroups>;
 
   run: {
     status: Accessor<ChatStatus>;
@@ -314,6 +316,7 @@ export interface ChatPageDeps {
   attentionGroups?: Accessor<AttentionGroups>;
   taskEvents: Accessor<number>;
   threadRequest: Accessor<ChatThreadRequest | null>;
+  clearThreadRequest?: () => void;
   providerBusy: Accessor<boolean>;
   saveChatBotModel: (
     bot: string,
@@ -352,7 +355,9 @@ export function createChatPageSurface(deps: ChatPageDeps): ChatPageSurface {
       file: runtime.fileEvents,
       task: deps.taskEvents,
       threadRequest: deps.threadRequest,
+      clearThreadRequest: deps.clearThreadRequest,
     },
+    attentionGroups: deps.attentionGroups,
     run: {
       status: runtime.chatStatus,
       canStop: runtime.canStop,

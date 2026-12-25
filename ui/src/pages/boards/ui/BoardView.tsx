@@ -123,6 +123,7 @@ export default function BoardView(props: BoardViewProps) {
   const [tasksLoading, setTasksLoading] = createSignal(true);
   const [tasksError, setTasksError] = createSignal<string | null>(null);
   const [titles, setTitles] = createSignal<Record<string, string>>({});
+  const [replyCounts, setReplyCounts] = createSignal<Record<string, number>>({});
   const [files, setFiles] = createSignal<Record<string, FileSummary>>({});
   const [threadHints, setThreadHints] = createSignal<
     Record<string, { file?: string; page?: boolean }>
@@ -306,6 +307,13 @@ export default function BoardView(props: BoardViewProps) {
           summaries.map(
             (summary: ThreadSummary) =>
               [summary.thread.id, plainPreview(summary.thread.preview)] as const,
+          ),
+        ),
+      );
+      setReplyCounts(
+        Object.fromEntries(
+          summaries.map(
+            (summary: ThreadSummary) => [summary.thread.id, summary.thread.reply_count] as const,
           ),
         ),
       );
@@ -581,6 +589,7 @@ export default function BoardView(props: BoardViewProps) {
         setTitles({});
         setFiles({});
         setThreadHints({});
+        setReplyCounts({});
         requestQueue.leave();
         setRequestNotice(null);
         setInfoOpen(false);
@@ -1148,6 +1157,9 @@ export default function BoardView(props: BoardViewProps) {
                       filter={taskFilter()}
                       requestEntries={requestEntries()}
                       dependentsByTask={dependentsByTask()}
+                      threadReplyCountOf={(task) =>
+                        replyCounts()[task.thread] ?? replyCounts()[task.root_message] ?? 0
+                      }
                       attachmentOf={(task) => attachmentByTask()[task.task] ?? null}
                       account={props.account}
                       commands={props.commands}

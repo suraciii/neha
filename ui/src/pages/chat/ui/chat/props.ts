@@ -2,6 +2,7 @@ import type {
   Account,
   Approval,
   ApprovalAudienceView,
+  AttentionEntry,
   BoardView,
   Bot,
   BotTemplateStatusResult,
@@ -104,6 +105,8 @@ export interface ChatViewProps {
   // Moves when a Task or Board changes.
   taskEvents?: number;
   threadRequest?: { group: string; thread: string; request: number } | null;
+  onClearThreadRequest?: () => void;
+  attentionEntries?: readonly AttentionEntry[];
   bot: Bot | null;
   // The open Chat's carried identity and availability. A revoked Chat has no
   // usable Bot in `bot`, but keeps the name and picture it must render.

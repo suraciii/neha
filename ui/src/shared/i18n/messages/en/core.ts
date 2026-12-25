@@ -1212,6 +1212,7 @@ const core = {
   "companion.picker.hint": "Click a block · Scroll to resize · Drag to crop · Esc to close",
   "companion.picker.protected": "Protected input",
   "task.needs": "Needs",
+  "task.fromAttachment": "Follow up on attachment",
   "task.noNeeds": "No needs",
   "task.noTags": "No tags",
   "task.open": "Open Task: {title}",

@@ -2,6 +2,7 @@ import { createEffect, createMemo, createSignal, onCleanup, Show } from "solid-j
 import type { BoardView, Group, TaskView } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import {
+  canPostGroup,
   noTaskFilter,
   type TaskFilter,
   type TaskPermissions,
@@ -40,6 +41,7 @@ import "./AllTasksView.css";
 export default function AllTasksView(props: AllTasksViewProps) {
   const [tasks, setTasks] = createSignal<TaskView[]>([]);
   const [titles, setTitles] = createSignal<Record<string, string>>({});
+  const [replyCounts, setReplyCounts] = createSignal<Record<string, number>>({});
   const [complete, setComplete] = createSignal(false);
   const [loading, setLoading] = createSignal(true);
   const [error, setError] = createSignal<string | null>(null);
@@ -62,6 +64,9 @@ export default function AllTasksView(props: AllTasksViewProps) {
   const requestEntries = createMemo(() => taskRequestEntries(props.attention(), tasks()));
   const dependentsByTask = createMemo(() => dependentCounts(tasks()));
   const targets = createMemo(() => overviewTargetBoards(props.boards, props.account));
+  const writableGroups = createMemo(() =>
+    props.groups.filter((known) => known.archived !== true && canPostGroup(known, props.account)),
+  );
   const activeFilterCount = () => filter().tags.length + (filter().assignee === null ? 0 : 1);
   const filterActive = () => taskFilterActive(filter());
   const filterLabel = () => (filterActive() ? t("task.filter.active") : t("task.filter.entry"));
@@ -170,16 +175,31 @@ export default function AllTasksView(props: AllTasksViewProps) {
             const answer = await props.commands.command("group_threads_list", {
               group: container,
             });
-            return Array.isArray(answer) ? taskTitlesFromThreads(answer) : {};
+            if (!Array.isArray(answer)) {
+              return {
+                titles: {} as Record<string, string>,
+                replies: {} as Record<string, number>,
+              };
+            }
+            const replies: Record<string, number> = {};
+            for (const item of answer) {
+              replies[item.thread.id] = item.thread.reply_count;
+            }
+            return { titles: taskTitlesFromThreads(answer), replies };
           } catch {
-            return {} as Record<string, string>;
+            return { titles: {} as Record<string, string>, replies: {} as Record<string, number> };
           }
         }),
       );
       if (current !== generation) return;
       const merged: Record<string, string> = {};
-      for (const chunk of chunks) Object.assign(merged, chunk);
+      const mergedReplies: Record<string, number> = {};
+      for (const chunk of chunks) {
+        Object.assign(merged, chunk.titles);
+        Object.assign(mergedReplies, chunk.replies);
+      }
       setTitles(merged);
+      setReplyCounts(mergedReplies);
     } catch (reason) {
       if (current !== generation) return;
       setError(messageFor(reason) || t("all.loadFailed"));
@@ -257,7 +277,7 @@ export default function AllTasksView(props: AllTasksViewProps) {
               }
               onClick={() => setFiltersOpen((open) => !open)}
             />
-            <Show when={targets().length > 0}>
+            <Show when={targets().length > 0 || writableGroups().length > 0}>
               <IconButton
                 icon="plus"
                 variant="primary"
@@ -323,6 +343,17 @@ export default function AllTasksView(props: AllTasksViewProps) {
             filter={filter()}
             requestEntries={requestEntries()}
             dependentsByTask={dependentsByTask()}
+            threadReplyCountOf={(task) =>
+              replyCounts()[task.thread] ?? replyCounts()[task.root_message] ?? 0
+            }
+            activeDraftRunOf={(task) => {
+              const group = containers().groups.get(task.group);
+              return (
+                group?.active_runs.some(
+                  (run) => run.thread_id === task.thread || run.thread_id === task.root_message,
+                ) ?? false
+              );
+            }}
             sourceOf={sourceOf}
             emptyTitle={t("all.empty")}
             emptyDescription={t("all.empty.text")}
@@ -349,6 +380,7 @@ export default function AllTasksView(props: AllTasksViewProps) {
           mode="create"
           overview
           account={props.account}
+          groups={props.groups}
           boards={props.boards}
           tasks={tasks()}
           titles={titles()}

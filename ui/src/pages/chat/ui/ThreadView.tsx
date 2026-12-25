@@ -26,7 +26,7 @@ import IconButton from "@/shared/ui/IconButton";
 import { MenuItem, MenuPanel } from "@/shared/ui/Menu";
 import { BackgroundProcessPill, CodingSummaryBar } from "@/widgets/background-processes";
 import { appContextKey } from "../model/appContext";
-import { canPostGroup } from "../model/groupAuthority";
+import { canManageGroup, canPostGroup } from "../model/groupAuthority";
 import { mergeRefreshedMessages, prependEarlierMessages } from "../model/messages";
 import { SubagentPanel } from "./chat/ChatHeader";
 import CodingOverlays from "./chat/CodingOverlays";
@@ -56,6 +56,11 @@ type ThreadViewProps = ChatViewProps & {
   onTaskChanged: () => void;
   onClose: () => void;
   onOpenPage: (page: string) => void;
+  // True when opened from the Group's Board view so the Back label reflects it.
+  openedFromBoard?: boolean;
+  onRestoreGroup?: () => Promise<string | null>;
+  restoringGroup?: boolean;
+  restoreGroupError?: string | null;
   // A request to put the keyboard in the composer, raised by the arrow the
   // reader pressed or a notification. Opening a Thread to read never raises it.
   focusRequest?: number;
@@ -162,14 +167,24 @@ export default function ThreadView(props: ThreadViewProps) {
     }
   }
 
+  const stripLeadingMentions = (raw: string): string =>
+    raw
+      .replace(/^(?:\s*@[^\s@]+)+\s*/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+
   const title = () => {
     const explicit = boundTask()?.title?.trim();
     if (explicit) return explicit;
     const preview = summary()?.thread.preview?.trim();
-    if (preview) return preview;
+    if (preview) {
+      const cleaned = stripLeadingMentions(preview);
+      if (cleaned !== "") return cleaned;
+    }
     const root = messages().find((message) => message.id === props.thread);
     const rootLine = root ? root.text.split("\n")[0]?.trim() || viewCardSummary(root.card) : "";
-    return rootLine || t("group.threads.label");
+    const cleanedRoot = stripLeadingMentions(rootLine);
+    return cleanedRoot || rootLine || t("group.threads.label");
   };
   async function load(thread: string, conversation = props.group.id, commands = props.commands) {
     const current = ++generation;
@@ -790,7 +805,7 @@ export default function ThreadView(props: ThreadViewProps) {
         <Show when={props.mobile}>
           <IconButton
             icon="chevron-left"
-            label={t("chat.back")}
+            label={props.openedFromBoard ? t("group.thread.backToBoard") : t("chat.back")}
             class="page__back thread-view__back"
             onClick={props.onClose}
           />
@@ -854,7 +869,7 @@ export default function ThreadView(props: ThreadViewProps) {
         <Show when={!props.mobile}>
           <IconButton
             icon="x"
-            label={t("group.thread.close")}
+            label={props.openedFromBoard ? t("group.thread.backToBoard") : t("group.thread.close")}
             class="thread-view__close"
             onClick={props.onClose}
           />
@@ -863,18 +878,25 @@ export default function ThreadView(props: ThreadViewProps) {
       <Show when={boundTask()}>
         {(task) => (
           <div class="thread-view__task-bar" data-thread-task={task().task}>
-            <Badge
-              tone={
-                task().state === "failed" || task().state === "blocked"
-                  ? "danger"
-                  : task().state === "completed"
-                    ? "success"
-                    : undefined
-              }
-              class={`thread-view__task-state thread-view__task-state--${task().state}`}
-            >
-              {t(`task.state.${task().state}` as MessageKey)}
-            </Badge>
+            <div class="thread-view__task-status">
+              <Badge
+                tone={
+                  task().state === "failed" || task().state === "blocked"
+                    ? "danger"
+                    : task().state === "completed"
+                      ? "success"
+                      : undefined
+                }
+                class={`thread-view__task-state thread-view__task-state--${task().state}`}
+              >
+                {t(`task.state.${task().state}` as MessageKey)}
+              </Badge>
+              <Show when={task().state === "failed" || task().state === "blocked"}>
+                <span class="thread-view__task-note">
+                  {task().state === "failed" ? t("boards.task.failed") : t("boards.task.blocked")}
+                </span>
+              </Show>
+            </div>
             <div class="thread-view__task-actions">
               <Show when={boundTaskPermissions()?.canSetState === true && task().state === "draft"}>
                 <Button
@@ -934,8 +956,25 @@ export default function ThreadView(props: ThreadViewProps) {
         )}
       </Show>
       <Show when={props.group.archived === true}>
-        <Banner tone="info" role="status" class="banner--inchat">
-          {t("group.archived.banner")}
+        <Banner
+          tone={props.restoreGroupError ? "error" : "info"}
+          role={props.restoreGroupError ? "alert" : "status"}
+          class="banner--inchat"
+          action={
+            <Show when={canManageGroup(props.group, props.account) && props.onRestoreGroup}>
+              <Button
+                variant="quiet"
+                size="sm"
+                loading={props.restoringGroup === true}
+                disabled={props.restoringGroup === true}
+                onClick={() => void props.onRestoreGroup?.()}
+              >
+                {t("group.archived.restore")}
+              </Button>
+            </Show>
+          }
+        >
+          {props.restoreGroupError ?? t("group.archived.banner")}
         </Banner>
       </Show>
       <Show when={coding.hostDirectory().active.length > 0}>
