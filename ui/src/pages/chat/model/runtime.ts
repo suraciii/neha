@@ -979,6 +979,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     changeGroupMember,
     leaveGroup,
     deleteGroup,
+    archiveGroup,
   } = groups;
 
   // The values the Chat on screen shows now, kept for its view once the reader
@@ -1904,6 +1905,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     changeGroupSubscription,
     changeGroupMember,
     deleteGroup,
+    archiveGroup,
     decideApproval,
     decideQuestion,
     decideTakeover,
@@ -1954,6 +1956,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     panes: paneHandoff.panes,
     botsGeneration,
     refreshBots,
+    refreshGroups,
     refreshComputers,
     refreshConversation,
     refreshVault,

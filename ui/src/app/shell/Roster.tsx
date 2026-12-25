@@ -55,6 +55,7 @@ import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
 import { type MenuCloseReason, MenuItem, MenuPanel, MenuSeparator } from "@/shared/ui/Menu";
 import Popover, { type PopoverPoint } from "@/shared/ui/Popover";
+import SegmentedControl from "@/shared/ui/SegmentedControl";
 import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
 import type { ConsoleLinks } from "./consoleLinks";
 import { GroupRow, NewGroupSheet } from "./Groups";
@@ -211,9 +212,10 @@ interface RosterProps {
   ) => Promise<string | null>;
   // Opens the one Group's settings sheet: its name and description.
   onGroupSettings?: (group: Group) => void;
-  // Asks the shell to confirm leaving or deleting this Group. The action never
-  // switches the conversation on screen by itself.
+  // Asks the shell to confirm leaving, archiving, or deleting this Group.
   onGroupAction?: (group: Group, action: GroupAction) => void;
+  // Restores an archived Group directly from its row menu.
+  onGroupRestore?: (group: Group) => Promise<string | null>;
   // Opens the Chat a Bot names when this page has not read it yet.
   onStart: (bot: Bot) => void;
   // Reads the Computers the roster's forms describe, before they offer them.
@@ -392,6 +394,17 @@ export default function Roster(props: RosterProps) {
   // until it settles, like the notification toggle. It is tracked by Board so
   // closing and reopening the menu cannot start a second archive write.
   const [restoringBoard, setRestoringBoard] = createSignal<string | null>(null);
+  const [restoringGroup, setRestoringGroup] = createSignal<string | null>(null);
+  async function restoreGroupFromMenu(group: Group) {
+    if (restoringGroup() === group.id || !props.onGroupRestore) return;
+    setRestoringGroup(group.id);
+    setRowMenuError(null);
+    const refused = await props.onGroupRestore(group);
+    setRestoringGroup(null);
+    if (refused === null) closeRowMenu();
+    else setRowMenuError(refused);
+  }
+
   // The Board row menu's single panel keeps its data hooks in step when the
   // reader opens another Board's menu without closing the first.
   let boardMenuPanel: HTMLDivElement | undefined;
@@ -412,6 +425,25 @@ export default function Roster(props: RosterProps) {
   function noteResidentMenu(open: boolean) {
     setResidentMenuCount((count) => Math.max(0, count + (open ? 1 : -1)));
   }
+  // Which Group list the roster shows: active Groups by default, archived ones
+  // on request when any exist.
+  const [showArchivedGroups, setShowArchivedGroups] = createSignal(false);
+  const activeGroups = createMemo(() =>
+    (props.groups ?? []).filter((group) => group.archived !== true),
+  );
+  const archivedGroups = createMemo(() =>
+    (props.groups ?? []).filter((group) => group.archived === true),
+  );
+  const hasArchivedGroups = () => archivedGroups().length > 0;
+  const visibleGroups = createMemo(() =>
+    showArchivedGroups() && hasArchivedGroups() ? archivedGroups() : activeGroups(),
+  );
+  createEffect(
+    () => hasArchivedGroups(),
+    (archived) => {
+      if (!archived) setShowArchivedGroups(false);
+    },
+  );
   // Which Board list the roster shows: the active Boards by default, the
   // archived ones on request. The Board section renders it; the scroll effect
   // below also needs to know whether the active Board is listed.
@@ -1669,10 +1701,23 @@ export default function Roster(props: RosterProps) {
               }}
             </For>
             <Show when={(props.groups ?? []).length > 0}>
-              <Show when={props.bots.length > 0 && (props.groups ?? []).length > 0}>
-                <h2 class="roster__group-heading">{t("roster.groups")}</h2>
+              <Show when={props.bots.length > 0 || hasArchivedGroups()}>
+                <div class="roster__groups-head">
+                  <h2 class="roster__group-heading">{t("roster.groups")}</h2>
+                  <Show when={hasArchivedGroups() && !props.collapsed}>
+                    <SegmentedControl<"active" | "archived">
+                      label={t("roster.groups")}
+                      value={showArchivedGroups() ? "archived" : "active"}
+                      items={[
+                        { value: "active", label: t("boards.active") },
+                        { value: "archived", label: t("boards.archived") },
+                      ]}
+                      onChange={(next) => setShowArchivedGroups(next === "archived")}
+                    />
+                  </Show>
+                </div>
               </Show>
-              <For each={props.groups ?? []}>
+              <For each={visibleGroups()}>
                 {(group) => {
                   const entry = () => attentionByConversation().get(group.id);
                   const press = rowPressHandlers(
@@ -1740,6 +1785,24 @@ export default function Roster(props: RosterProps) {
                             onSelect={() => {
                               closeRowMenu();
                               props.onGroupSettings?.(group);
+                            }}
+                          />
+                          <MenuItem
+                            icon={group.archived === true ? "repeat" : "inbox"}
+                            label={
+                              group.archived === true
+                                ? t("group.archived.restore")
+                                : t("group.archive.action")
+                            }
+                            data-group-archive={group.id}
+                            ariaDisabled={restoringGroup() === group.id}
+                            onSelect={() => {
+                              if (group.archived === true) {
+                                void restoreGroupFromMenu(group);
+                              } else {
+                                closeRowMenu();
+                                props.onGroupAction?.(group, "archive");
+                              }
                             }}
                           />
                         </Show>

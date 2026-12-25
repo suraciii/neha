@@ -159,6 +159,9 @@ export function GroupRow(props: GroupRowProps) {
         <span class="roster__text">
           <span class="roster__top">
             <span class="roster__name">{props.group.name}</span>
+            <Show when={props.group.archived === true}>
+              <Badge class="roster__badge">{t("group.archived.label")}</Badge>
+            </Show>
             <Show when={!props.soloLocal && props.group.everyone}>
               <Badge class="roster__badge">{t("group.public")}</Badge>
             </Show>

@@ -6,6 +6,7 @@ import {
   type TaskFilter,
   type TaskPermissions,
   taskBotOwner,
+  taskDisplayTitle,
   taskFilterActive,
   taskMatchesFilter,
   taskPermissions,
@@ -19,6 +20,7 @@ import IconButton from "@/shared/ui/IconButton";
 import PageHeader from "@/shared/ui/PageHeader";
 import { LoadingState } from "@/shared/ui/Spinner";
 import TaskFormSheet from "@/widgets/task-form-sheet";
+import { BoardTaskFilter, BoardTaskLanes, focusTaskFilterAfterClear } from "@/widgets/task-lanes";
 import {
   type AllTasksSource,
   dependentCounts,
@@ -28,7 +30,6 @@ import {
   taskTitlesFromThreads,
 } from "../model/allTasks";
 import type { AllTasksViewProps } from "../model/taskDialog";
-import BoardTaskLanes, { BoardTaskFilter, focusTaskFilterAfterClear } from "./BoardLanes";
 import BoardScopeMenu from "./BoardScopeMenu";
 import "./AllTasksView.css";
 
@@ -200,8 +201,8 @@ export default function AllTasksView(props: AllTasksViewProps) {
   );
 
   function openTask(task: TaskView): void {
-    const preview = titles()[task.root_message] ?? titles()[task.thread];
-    const initialTitle = preview !== undefined && preview.trim() !== "" ? preview : undefined;
+    const resolved = taskDisplayTitle(task, titles(), "");
+    const initialTitle = resolved !== "" ? resolved : undefined;
     props.onOpenTask(task, {
       origin: "overview",
       ...(initialTitle === undefined ? {} : { initialTitle }),

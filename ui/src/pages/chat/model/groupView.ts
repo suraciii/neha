@@ -1,6 +1,6 @@
 import { createSignal } from "solid-js";
 
-export type GroupView = "stream" | "threads" | "canvas";
+export type GroupView = "stream" | "board" | "threads" | "canvas";
 
 // The views that own the conversation surface. Canvas is opened as a dialog
 // over whichever one is active, so it is retained in the request type without
@@ -19,6 +19,37 @@ export interface GroupMembersRequest {
   request: number;
 }
 
+const GROUP_VIEW_KEY_PREFIX = "neha.group.view.";
+
+function storageKey(accountId: string, groupId: string): string {
+  return `${GROUP_VIEW_KEY_PREFIX}${accountId}:${groupId}`;
+}
+
+export function readGroupViewPreference(accountId: string, groupId: string): "stream" | "board" {
+  try {
+    const stored = globalThis.localStorage?.getItem(storageKey(accountId, groupId));
+    return stored === "board" ? "board" : "stream";
+  } catch {
+    return "stream";
+  }
+}
+
+export function writeGroupViewPreference(
+  accountId: string,
+  groupId: string,
+  view: "stream" | "board",
+): void {
+  try {
+    if (view === "stream") {
+      globalThis.localStorage?.removeItem(storageKey(accountId, groupId));
+    } else {
+      globalThis.localStorage?.setItem(storageKey(accountId, groupId), view);
+    }
+  } catch {
+    // Private browsing or blocked storage keeps the in-memory view without failing.
+  }
+}
+
 // The pending request a surface outside the Chat made for a Group. It carries
 // the Group and view themselves, so opening the Canvas does not depend on the
 // preference reaching localStorage. An open Chat applies it in place; a Chat
@@ -34,9 +65,7 @@ export function clearGroupViewRequest(): void {
 }
 
 // Opens a Group view or its Canvas from another surface, such as a search
-// result. A Group always starts in its message stream; only an explicit
-// request opens the Thread directory or the Canvas dialog, so a prior visit
-// never hides the chat.
+// result.
 export function requestGroupView(group: string, view: GroupView): void {
   setRequest({ group, view });
 }

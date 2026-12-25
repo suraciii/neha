@@ -25,10 +25,10 @@ export function isSoloOwnerContainer(container: ContainerMembership, account: st
   );
 }
 
-// A solo Group is exactly the shared container rule: no public role and no
-// second human member.
+// A solo Group is an unarchived private Group owned by the account with no
+// public role and no second human member.
 export function isSoloOwnerGroup(group: Group, account: string): boolean {
-  return isSoloOwnerContainer(group, account);
+  return group.archived !== true && isSoloOwnerContainer(group, account);
 }
 
 // A standalone, non-archived Board may behave like a solo Group. A legacy

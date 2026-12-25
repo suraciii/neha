@@ -1541,6 +1541,7 @@ export default function App() {
           setNewBoardOpen(true);
         },
         onOpenBoardTask: openBoardTaskFromChat,
+        onOpenTaskRef: navigation.openTaskRef,
         onOpenRun: runDetails.open,
         onOpenPlan: runDetails.openPlan,
         onOpenPlugins: () => openPluginsTab("added"),
@@ -1748,6 +1749,7 @@ export default function App() {
                           onGroupAction={(group, action) =>
                             setPendingGroupAction({ group, action })
                           }
+                          onGroupRestore={(group) => chatRuntime.archiveGroup(group, false)}
                           onStart={(bot) => void openBotChat(bot)}
                           onNameBot={() => void refreshComputers()}
                           onSearch={() => openSearch()}
@@ -2433,6 +2435,9 @@ export default function App() {
                                   }
                                   return taskCard.closeThen(() => openActionTarget(target));
                                 }}
+                                onOpenTaskRef={(reference) =>
+                                  taskCard.closeThen(() => navigation.openTaskRef(reference))
+                                }
                                 onOpenSource={(target) => revealTaskSource(target)}
                                 onClose={() => taskCard.close()}
                                 onTaskChanged={() => {
@@ -2467,7 +2472,9 @@ export default function App() {
                               const refused =
                                 pending.action === "leave"
                                   ? await chatRuntime.leaveGroup(pending.group)
-                                  : await chatRuntime.deleteGroup(pending.group);
+                                  : pending.action === "archive"
+                                    ? await chatRuntime.archiveGroup(pending.group, true)
+                                    : await chatRuntime.deleteGroup(pending.group);
                               if (refused === null) refreshAttention();
                               return refused;
                             }}

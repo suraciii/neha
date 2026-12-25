@@ -649,4 +649,102 @@ describe("TaskFormSheet overview create", () => {
       board: "board-2",
     });
   });
+
+  it("allows clearing assignee and title on plain Group Draft edits and places start_run below Assignee", async () => {
+    const draftTask = taskOf("t-draft", group.id, {
+      state: "draft",
+      assignee: "bot-1",
+      title: "Old title",
+    });
+    const editCommand = vi.fn(async () => ({ task: "t-draft" }));
+    const onSaved = vi.fn();
+    const editView = render(() => (
+      <TaskFormSheet
+        mode="edit"
+        group={group}
+        account={account}
+        task={draftTask}
+        tasks={[draftTask]}
+        titles={{ "m-t-draft": "Body text" }}
+        bots={[botOf("bot-1", "Scout")]}
+        commands={{ command: editCommand } as unknown as Commands}
+        onClose={() => {}}
+        onSaved={onSaved}
+      />
+    ));
+
+    const assigneeSelect = document.querySelector<HTMLSelectElement>(
+      'select[name="task_assignee"]',
+    );
+    const titleInput = document.querySelector<HTMLInputElement>('input[name="task_title"]');
+    if (!assigneeSelect || !titleInput) throw new Error("missing edit inputs");
+    expect([...assigneeSelect.options].map((option) => option.value)).toEqual(["", "bot-1"]);
+    flush(() => fireEvent.change(assigneeSelect, { target: { value: "" } }));
+    flush(() => fireEvent.input(titleInput, { target: { value: "" } }));
+    const editForm = document.querySelector("form");
+    if (!editForm) throw new Error("no edit form");
+    fireEvent.submit(editForm);
+    await waitFor(() =>
+      expect(editCommand).toHaveBeenCalledWith("task_update", {
+        task: "t-draft",
+        clear_title: true,
+        clear_assignee: true,
+      }),
+    );
+    expect(onSaved).toHaveBeenCalledTimes(1);
+    editView.unmount();
+
+    const createCommand = vi.fn(async () => ({ task: "t-new", message: "m-new" }));
+    render(() => (
+      <TaskFormSheet
+        mode="create"
+        group={group}
+        account={account}
+        defaultState="draft"
+        tasks={[]}
+        bots={[botOf("bot-1", "Scout")]}
+        commands={{ command: createCommand } as unknown as Commands}
+        onClose={() => {}}
+        onSaved={() => {}}
+      />
+    ));
+
+    const createAssignee = document.querySelector<HTMLSelectElement>(
+      'select[name="task_assignee"]',
+    );
+    if (!createAssignee) throw new Error("no create assignee picker");
+    expect(document.querySelector('input[type="checkbox"]')).toBeNull();
+    flush(() => fireEvent.change(createAssignee, { target: { value: "bot-1" } }));
+    const startRunCheckbox = await waitFor(() => {
+      const box = document.querySelector<HTMLInputElement>('input[type="checkbox"]');
+      if (!box) throw new Error("start_run checkbox did not appear");
+      return box;
+    });
+    expect(
+      Boolean(
+        createAssignee.compareDocumentPosition(startRunCheckbox) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ),
+    ).toBe(true);
+    flush(() => fireEvent.click(startRunCheckbox));
+    const text = document.querySelector<HTMLTextAreaElement>('textarea[name="task_text"]');
+    const shortTitle = document.querySelector<HTMLInputElement>('input[name="task_title"]');
+    if (!text || !shortTitle) throw new Error("missing create inputs");
+    flush(() => fireEvent.input(text, { target: { value: "Design the flow" } }));
+    flush(() => fireEvent.input(shortTitle, { target: { value: "Flow spec" } }));
+    const createForm = document.querySelector("form");
+    if (!createForm) throw new Error("no create form");
+    fireEvent.submit(createForm);
+    await waitFor(() =>
+      expect(createCommand).toHaveBeenCalledWith("task_create", {
+        group: group.id,
+        text: "Design the flow",
+        title: "Flow spec",
+        state: "draft",
+        start_run: true,
+        assignee: "bot-1",
+        tags: [],
+        needs: [],
+      }),
+    );
+  });
 });

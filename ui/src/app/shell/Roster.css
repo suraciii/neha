@@ -1157,6 +1157,7 @@
   /* Boards sit beside Chats and Groups in the roster. The heading keeps a
      two-way filter so an archived Board is one press away without leaving the
      roster. */
+  .roster__groups-head,
   .roster__boards-head {
     display: flex;
     align-items: center;
@@ -1303,6 +1304,7 @@
 
     .roster--collapsed .roster__row-more,
     .roster--collapsed .roster__group-heading,
+    .roster--collapsed .roster__groups-head,
     .roster--collapsed .roster__boards-head {
       display: none;
     }

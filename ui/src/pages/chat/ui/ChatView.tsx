@@ -30,6 +30,16 @@ import {
   hostedWorkerState,
 } from "@/shared/lib/computers";
 import {
+  canManageGroup,
+  canPostBoard,
+  canPostGroup,
+  noTaskFilter,
+  type TaskFilter,
+  taskBotOwner,
+  taskFilterActive,
+  taskPermissions,
+} from "@/shared/lib/domain";
+import {
   failureLooksLikeOfflineComputer,
   failureLooksLikeQueueExhausted,
   messageFor,
@@ -53,12 +63,15 @@ import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
 import { CodingSummaryBar } from "@/widgets/background-processes";
 import PageViewer from "@/widgets/page-viewer";
 import TaskFormSheet, { type TaskFormResult } from "@/widgets/task-form-sheet";
+import { BoardTaskFilter, BoardTaskLanes, focusTaskFilterAfterClear } from "@/widgets/task-lanes";
 import { isRequestClosed } from "../model/credentials";
 import {
   clearGroupViewRequest,
   type GroupMainView,
   type GroupView,
   groupViewRequest,
+  readGroupViewPreference,
+  writeGroupViewPreference,
 } from "../model/groupView";
 import { createNotificationMuteToggle } from "../model/notifications";
 import { clearPageOpenRequest, PAGE_OPEN_REQUEST_TTL_MS, pageOpenRequest } from "../model/pageOpen";
@@ -105,7 +118,11 @@ type ChatOverlay =
   | { kind: "group-action"; action: GroupAction }
   | { kind: "canvas" };
 
-type TaskForm = { mode: "promote"; root: Message } | { mode: "edit"; task: TaskView };
+type TaskForm =
+  | { mode: "create" }
+  | { mode: "create-from-chat"; root: Message }
+  | { mode: "promote"; root: Message }
+  | { mode: "edit"; task: TaskView };
 
 function isReader(overlay: ChatOverlay | null): overlay is ChatReader {
   return overlay?.kind === "page";
@@ -135,7 +152,9 @@ function recordedOverlay(conversationId: string): ChatOverlay | null {
   }
   if (
     candidate.kind === "group-action" &&
-    (candidate.action === "leave" || candidate.action === "delete")
+    (candidate.action === "leave" ||
+      candidate.action === "delete" ||
+      candidate.action === "archive")
   ) {
     return { kind: "group-action", action: candidate.action };
   }
@@ -328,6 +347,13 @@ export default function ChatView(props: ChatViewProps) {
   const [tasks, setTasks] = createSignal<TaskView[]>([]);
   const [tasksError, setTasksError] = createSignal<string | null>(null);
   const [taskForm, setTaskForm] = createSignal<TaskForm | null>(null);
+  const [boardFilter, setBoardFilter] = createSignal<TaskFilter>(noTaskFilter());
+  const [boardFilterOpen, setBoardFilterOpen] = createSignal(false);
+  const [restoringGroup, setRestoringGroup] = createSignal(false);
+  const [restoreGroupError, setRestoreGroupError] = createSignal<string | null>(null);
+  let boardFilterTrigger: HTMLButtonElement | undefined;
+  let boardFilterPanel: HTMLDivElement | undefined;
+  let appliedSavedGroupViewFor: string | null = null;
   const [quotaStatus, setQuotaStatus] = createSignal<QuotaStatusResult | null>(null);
   const [computerCapability, setComputerCapability] = createSignal<ComputerCapability | null>(null);
   const [dismissedQuotaKey, setDismissedQuotaKey] = createSignal<string | null>(null);
@@ -579,7 +605,19 @@ export default function ChatView(props: ChatViewProps) {
     try {
       const answer = await props.commands.command("task_list", { group });
       if (current !== taskGeneration) return;
-      setTasks(Array.isArray(answer) ? answer : []);
+      const loaded = Array.isArray(answer) ? answer : [];
+      setTasks(loaded);
+      if (
+        loaded.length > 0 &&
+        appliedSavedGroupViewFor !== group &&
+        untrack(groupView) === "stream" &&
+        readGroupViewPreference(props.account.id, group) === "board"
+      ) {
+        appliedSavedGroupViewFor = group;
+        setGroupView("board");
+      } else if (appliedSavedGroupViewFor !== group) {
+        appliedSavedGroupViewFor = group;
+      }
     } catch (reason) {
       if (current !== taskGeneration) return;
       setTasksError(messageFor(reason));
@@ -610,8 +648,14 @@ export default function ChatView(props: ChatViewProps) {
           setGroupView("stream");
           if (group !== undefined) untrack(openCanvas);
         } else {
-          setGroupView(requested === "threads" ? "threads" : "stream");
+          setGroupView(
+            requested === "threads" ? "threads" : requested === "board" ? "board" : "stream",
+          );
         }
+        appliedSavedGroupViewFor = matching ? (group ?? null) : null;
+        setBoardFilter(noTaskFilter());
+        setBoardFilterOpen(false);
+        setRestoreGroupError(null);
         setThreadWide(false);
         setThreadFocusRequest(0);
         // The Threads belong to the Group that left: a later answer about it
@@ -676,7 +720,13 @@ export default function ChatView(props: ChatViewProps) {
         return;
       }
       if (asked.thread !== null) closeThread();
-      setGroupView(asked.asked.view === "threads" ? "threads" : "stream");
+      setGroupView(
+        asked.asked.view === "threads"
+          ? "threads"
+          : asked.asked.view === "board"
+            ? "board"
+            : "stream",
+      );
     },
   );
   // A search result or another surface asks for one Page of this conversation
@@ -1267,11 +1317,12 @@ export default function ChatView(props: ChatViewProps) {
   // Setup replaces only an unused composer. An unconfirmed first send can
   // leave both the draft and the stream empty while Check status is needed.
   const hideComposer = () =>
-    firstRunWelcome() &&
-    props.draft === "" &&
-    composer.attachments().length === 0 &&
-    composer.quote() == null &&
-    composer.unconfirmed() === null;
+    props.group?.archived === true ||
+    (firstRunWelcome() &&
+      props.draft === "" &&
+      composer.attachments().length === 0 &&
+      composer.quote() == null &&
+      composer.unconfirmed() === null);
   // A single Chat shows a known upload failure beside the draft it will retry,
   // so the top Banner stays for errors the composer does not own. A lost
   // receipt has its own notice beside the composer, but that notice must not
@@ -1473,11 +1524,40 @@ export default function ChatView(props: ChatViewProps) {
       openCanvas();
       return;
     }
-    const next: GroupMainView = view === "threads" ? "threads" : "stream";
+    const next: GroupMainView =
+      view === "threads" ? "threads" : view === "board" ? "board" : "stream";
+    if (next === "stream" || next === "board") {
+      writeGroupViewPreference(props.account.id, props.group.id, next);
+    }
     if (next === groupView()) return;
     setGroupView(next);
     if (threadId() !== null) closeThread();
   }
+
+  async function restoreArchivedGroup(): Promise<string | null> {
+    if (restoringGroup() || !props.onRestoreGroup) return null;
+    setRestoringGroup(true);
+    setRestoreGroupError(null);
+    const refused = await props.onRestoreGroup();
+    setRestoringGroup(false);
+    if (refused !== null) setRestoreGroupError(refused);
+    return refused;
+  }
+
+  const threadReplyCountOf = (task: TaskView): number =>
+    summaries().find(
+      (item) => item.thread.id === task.thread || item.thread.id === task.root_message,
+    )?.thread.reply_count ?? 0;
+
+  const hasTrackTargetsFromChat = () =>
+    !props.group &&
+    ((props.groups ?? []).some(
+      (known) => known.archived !== true && canPostGroup(known, props.account),
+    ) ||
+      (props.boards ?? []).some(
+        (known) =>
+          known.standalone !== false && !known.archived && canPostBoard(known, props.account),
+      ));
 
   function openGroupAction(action: GroupAction) {
     openOverlay({ kind: "group-action", action });
@@ -1648,8 +1728,12 @@ export default function ChatView(props: ChatViewProps) {
           else composer.replyTo(message);
         }}
         onOpenThread={openThread}
-        onPromoteTask={(root) => setTaskForm({ mode: "promote", root })}
+        onPromoteTask={(root) =>
+          setTaskForm(props.group ? { mode: "promote", root } : { mode: "create-from-chat", root })
+        }
+        canTrackFromChat={hasTrackTargetsFromChat()}
         onEditTask={(task) => setTaskForm({ mode: "edit", task })}
+        hideReply={props.group?.archived === true}
         onTaskChanged={() => {
           if (props.group) {
             void loadTasks(props.group.id);
@@ -1713,6 +1797,16 @@ export default function ChatView(props: ChatViewProps) {
     setTaskForm(null);
     if (result.board) {
       props.onOpenBoardTask?.(result.board, result.task);
+      return;
+    }
+    if (result.group && !props.group) {
+      void props.onOpenTaskRef?.({
+        task: result.task,
+        group: result.group,
+        thread: result.message,
+        title: "",
+        state: "draft",
+      });
       return;
     }
     if (props.group) {
@@ -2016,8 +2110,10 @@ export default function ChatView(props: ChatViewProps) {
           groupNotifications={groupNotifications}
           groupView={groupView()}
           onGroupView={chooseGroupView}
+          taskCount={tasks().length}
           canvasOpen={canvasOpen()}
           onCanvasToggle={openCanvas}
+          onRestoreGroup={props.onRestoreGroup ? restoreArchivedGroup : undefined}
           onJumpToWait={() => timeline.jumpToWait()}
           canJumpToWait={() => timeline.hasWaitTarget()}
           audioPlayback={audioPlayback}
@@ -2052,6 +2148,27 @@ export default function ChatView(props: ChatViewProps) {
           )}
         </Show>
 
+        <Show when={props.group?.archived === true}>
+          <Banner
+            tone="info"
+            role="status"
+            class="banner--inchat"
+            action={
+              <Show when={canManageGroup(props.group, props.account) && props.onRestoreGroup}>
+                <Button
+                  size="sm"
+                  variant="quiet"
+                  disabled={restoringGroup()}
+                  onClick={() => void restoreArchivedGroup()}
+                >
+                  {t("group.archived.restore")}
+                </Button>
+              </Show>
+            }
+          >
+            {restoreGroupError() ?? t("group.archived.banner")}
+          </Banner>
+        </Show>
         <Show
           when={
             !showReconnectBanner() &&
@@ -2131,14 +2248,102 @@ export default function ChatView(props: ChatViewProps) {
         <Show
           when={props.group && groupView() === "threads" ? props.group : null}
           fallback={
-            <Show when={props.group} fallback={<div class="chat__view">{streamContent()}</div>}>
-              <section
-                class="chat__view"
-                id={props.retiring ? undefined : "group-stream-panel"}
-                aria-label={t("group.view.region")}
-              >
-                {streamContent()}
-              </section>
+            <Show
+              when={props.group && groupView() === "board" ? props.group : null}
+              fallback={
+                <Show when={props.group} fallback={<div class="chat__view">{streamContent()}</div>}>
+                  <section
+                    class="chat__view"
+                    id={props.retiring ? undefined : "group-stream-panel"}
+                    aria-label={t("group.view.region")}
+                  >
+                    {streamContent()}
+                  </section>
+                </Show>
+              }
+            >
+              {(group) => (
+                <section
+                  class="chat__view chat__group-board"
+                  id={props.retiring ? undefined : "group-board-panel"}
+                  aria-label={t("group.view.boardRegion")}
+                >
+                  <div class="chat__group-board-bar">
+                    <Button
+                      ref={(element) => {
+                        boardFilterTrigger = element;
+                      }}
+                      variant={
+                        boardFilterOpen() || taskFilterActive(boardFilter()) ? "primary" : "quiet"
+                      }
+                      size="sm"
+                      icon="filter"
+                      ariaExpanded={boardFilterOpen()}
+                      onClick={() => setBoardFilterOpen((open) => !open)}
+                    >
+                      {taskFilterActive(boardFilter())
+                        ? t("task.filter.active")
+                        : t("task.filter.entry")}
+                    </Button>
+                    <Show when={canPostGroup(group(), props.account)}>
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        icon="plus"
+                        onClick={() => setTaskForm({ mode: "create" })}
+                      >
+                        {t("task.create")}
+                      </Button>
+                    </Show>
+                  </div>
+                  <BoardTaskFilter
+                    tasks={tasks()}
+                    bots={props.bots ?? []}
+                    deletedBots={group().deleted_bots}
+                    filter={boardFilter()}
+                    open={boardFilterOpen()}
+                    onOpenChange={setBoardFilterOpen}
+                    onFilterChange={setBoardFilter}
+                    onFilterCleared={() =>
+                      focusTaskFilterAfterClear(boardFilterPanel, boardFilterTrigger)
+                    }
+                    panelRef={(element) => {
+                      boardFilterPanel = element;
+                    }}
+                  />
+                  <div class="chat__group-board-lanes">
+                    <BoardTaskLanes
+                      tasks={tasks()}
+                      titles={taskTitles()}
+                      bots={props.bots ?? []}
+                      deletedBots={group().deleted_bots}
+                      filter={boardFilter()}
+                      threadReplyCountOf={threadReplyCountOf}
+                      onFilterChange={setBoardFilter}
+                      onFilterCleared={() =>
+                        focusTaskFilterAfterClear(boardFilterPanel, boardFilterTrigger)
+                      }
+                      onOpen={(task) => openThread(task.thread)}
+                      account={props.account}
+                      commands={props.commands}
+                      permissionsOf={(task) =>
+                        taskPermissions({
+                          kind: "group",
+                          group: group(),
+                          task,
+                          account: props.account,
+                          botOwner: taskBotOwner(task, props.bots ?? []),
+                        })
+                      }
+                      onEdit={(task) => setTaskForm({ mode: "edit", task })}
+                      onTaskChanged={() => {
+                        void loadTasks(group().id);
+                        void loadThreads(group().id);
+                      }}
+                    />
+                  </div>
+                </section>
+              )}
             </Show>
           }
         >
@@ -2166,9 +2371,9 @@ export default function ChatView(props: ChatViewProps) {
           )}
         </Show>
 
-        {/* The composer stays with Stream; the Canvas is a modal document and
-            never replaces this conversation column. */}
-        <Show when={groupView() !== "threads" && !hideComposer()}>
+        {/* The composer stays with Stream; Board and Threads own their own
+            surfaces, and the Canvas is a modal document. */}
+        <Show when={groupView() === "stream" && !hideComposer()}>
           <Show
             when={unavailable()}
             fallback={
@@ -2309,21 +2514,33 @@ export default function ChatView(props: ChatViewProps) {
         )}
       </Show>
 
-      <Show when={props.group && taskForm()}>
+      <Show when={taskForm()}>
         {(form) => {
+          const current = () => form();
+          const sheetMode = () => {
+            const value = current().mode;
+            return value === "create-from-chat" ? "create" : value;
+          };
           const task = () => {
-            const current = form();
-            return current.mode === "edit" ? current.task : undefined;
+            const value = current();
+            return value.mode === "edit" ? value.task : undefined;
           };
           const rootMessage = () => {
-            const current = form();
-            return current.mode === "promote" ? current.root : undefined;
+            const value = current();
+            return value.mode === "promote" || value.mode === "create-from-chat"
+              ? value.root
+              : undefined;
           };
+          const fromChat = () => current().mode === "create-from-chat";
           return (
             <TaskFormSheet
-              mode={form().mode}
-              group={props.group!}
+              mode={sheetMode()}
+              group={fromChat() ? undefined : (props.group ?? undefined)}
+              overview={fromChat()}
+              inPlace={current().mode === "promote" && props.group != null}
+              defaultState={current().mode === "edit" ? undefined : "draft"}
               account={props.account}
+              groups={fromChat() ? props.groups : undefined}
               boards={props.boards}
               onCreateBoard={props.onCreateBoard}
               task={task()}

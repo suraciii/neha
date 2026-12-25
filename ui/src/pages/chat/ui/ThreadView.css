@@ -26,4 +26,31 @@
     display: inline-flex;
     align-items: center;
   }
+
+  .thread-view__task-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--gap-cluster);
+    padding: var(--sp-2) var(--sp-4);
+    border-bottom: 1px solid var(--line-soft);
+    background: var(--bg);
+  }
+
+  .thread-view__task-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--gap-cluster);
+  }
+
+  .thread-view__task-state--failed,
+  .thread-view__task-state--blocked {
+    color: var(--danger);
+  }
+
+  .thread-view__task-state--completed {
+    color: var(--success);
+  }
 }

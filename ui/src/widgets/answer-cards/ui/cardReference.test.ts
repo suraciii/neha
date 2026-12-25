@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Card } from "@/shared/api";
 import { actionCardReference } from "./actionCardReference";
 import { invitationCardReference } from "./invitationCardReference";
+import { taskRefCardReference } from "./taskRefCardReference";
 
 const invitationId = "0190a5b0-0000-7000-8000-000000000010";
 const createdBy = "0190a5b0-0000-7000-8000-000000000011";
@@ -279,6 +280,44 @@ describe("actionCardReference", () => {
     ).toBeNull();
     expect(
       actionCardReference({ kind: "action", input: { target, label: "Open" }, result: 1 }),
+    ).toBeNull();
+  });
+});
+
+describe("taskRefCardReference", () => {
+  const validInput = {
+    task: "t1",
+    group: "g1",
+    thread: "m1",
+    title: "Design onboarding",
+    state: "draft",
+  };
+
+  it("parses valid task_ref Cards", () => {
+    expect(taskRefCardReference({ kind: "task_ref", input: validInput })).toEqual(validInput);
+    const maxTitle = "😀".repeat(120);
+    expect(
+      taskRefCardReference({ kind: "task_ref", input: { ...validInput, title: maxTitle } }),
+    ).toMatchObject({ title: maxTitle });
+  });
+
+  it("rejects unknown fields, non-bare Cards, control chars, over-long, or bare @mention titles", () => {
+    expect(
+      taskRefCardReference({ kind: "task_ref", input: { ...validInput, token: "secret" } }),
+    ).toBeNull();
+    expect(taskRefCardReference({ kind: "task_ref", input: validInput, file: "f1" })).toBeNull();
+    expect(taskRefCardReference({ kind: "task_ref", input: validInput, result: {} })).toBeNull();
+    expect(
+      taskRefCardReference({ kind: "task_ref", input: { ...validInput, title: "Line1\nLine2" } }),
+    ).toBeNull();
+    expect(
+      taskRefCardReference({ kind: "task_ref", input: { ...validInput, title: "😀".repeat(121) } }),
+    ).toBeNull();
+    expect(
+      taskRefCardReference({ kind: "task_ref", input: { ...validInput, title: "@neha-dev" } }),
+    ).toBeNull();
+    expect(
+      taskRefCardReference({ kind: "task_ref", input: { ...validInput, state: "unknown" } }),
     ).toBeNull();
   });
 });

@@ -53,7 +53,10 @@ export interface BoardTaskState {
   boardFileDeletes: { board: string; file: string }[];
   taskCreates: {
     group: string;
+    title?: string | null;
     text: string;
+    state?: "draft" | "ready" | null;
+    start_run?: boolean | null;
     assignee?: string | null;
     tags: string[];
     needs: string[];
@@ -61,16 +64,25 @@ export interface BoardTaskState {
   taskPromotes: {
     message: string;
     board?: string | null;
+    title?: string | null;
+    state?: "draft" | "ready" | null;
     assignee?: string | null;
     tags: string[];
     needs: string[];
   }[];
   taskUpdates: {
     task: string;
+    title?: string | null;
+    clear_title?: boolean;
     clear_assignee?: boolean;
     assignee?: string | null;
     tags?: string[] | null;
     needs?: string[] | null;
+  }[];
+  taskSetStates: {
+    task: string;
+    state: "draft" | "ready";
+    title?: string | null;
   }[];
   taskCancels: string[];
   taskReopens: string[];
@@ -91,6 +103,7 @@ export function resetBoardTask(state: BoardTaskState): void {
   state.taskCreates = [];
   state.taskPromotes = [];
   state.taskUpdates = [];
+  state.taskSetStates = [];
   state.taskCancels = [];
   state.taskReopens = [];
 }
@@ -139,9 +152,17 @@ export function boardState() {
     }[],
     taskUpdates: [] as {
       task: string;
+      title?: string | null;
+      clear_title?: boolean;
+      clear_assignee?: boolean;
       assignee?: string | null;
       tags?: string[] | null;
       needs?: string[] | null;
+    }[],
+    taskSetStates: [] as {
+      task: string;
+      state: "draft" | "ready";
+      title?: string | null;
     }[],
     taskCancels: [] as string[],
     taskReopens: [] as string[],
@@ -178,6 +199,7 @@ type BoardTaskName =
   | "task_create"
   | "task_promote"
   | "task_update"
+  | "task_set_state"
   | "task_list"
   | "task_show"
   | "task_cancel"
@@ -232,6 +254,8 @@ export function boardTaskCommand(
   // Grant, name, and claimant writes stay open on an archived Board; only a
   // Task's own writes follow the read-only rule.
   const requireTaskWritable = (task: TaskView): void => {
+    const group = state.groups.find((known) => known.id === task.group);
+    if (group?.archived === true) throw refuse("conflict", "the Group is archived");
     const board = helpers.boardFor(task.group);
     if (board?.archived === true) throw refuse("conflict", "the Board is archived");
   };
@@ -519,7 +543,10 @@ export function boardTaskCommand(
     case "task_create": {
       const asked = args as {
         group: string;
+        title?: string | null;
         text: string;
+        state?: "draft" | "ready" | null;
+        start_run?: boolean | null;
         assignee?: string | null;
         tags: string[];
         needs: string[];
@@ -549,20 +576,26 @@ export function boardTaskCommand(
       }
       state.taskCreates.push(asked);
       const root = addTaskMessage({ id: asked.group }, asked.text);
+      const initialState =
+        asked.state === "draft"
+          ? "draft"
+          : asked.needs.every((need) =>
+                state.tasks.some((known) => known.task === need && known.state === "completed"),
+              )
+            ? "ready"
+            : "waiting";
+      const cleanTitle = asked.title?.trim() || undefined;
       const task: TaskView = {
         task: nextTaskId(),
         group: asked.group,
         root_message: root.id,
         thread: root.id,
+        ...(cleanTitle ? { title: cleanTitle } : {}),
         owner: account.id,
         assignee: asked.assignee ?? null,
         tags: [...asked.tags],
         needs: [...asked.needs],
-        state: asked.needs.every((need) =>
-          state.tasks.some((known) => known.task === need && known.state === "completed"),
-        )
-          ? "ready"
-          : "waiting",
+        state: initialState,
         active_run: null,
         claimed_by: null,
         created: root.at,
@@ -573,13 +606,14 @@ export function boardTaskCommand(
         task: task.task,
         group: task.group,
         root_message: task.root_message,
+        ...(cleanTitle ? { title: cleanTitle } : {}),
         owner: task.owner,
         ...(task.assignee ? { assignee: task.assignee } : {}),
         tags: task.tags,
         needs: task.needs,
         state: task.state,
       });
-      if (task.assignee) {
+      if (task.assignee && (task.state !== "draft" || asked.start_run === true)) {
         addTaskMessage({ id: asked.group }, "Assigned to the Bot.", root.id);
       }
       return {
@@ -592,6 +626,8 @@ export function boardTaskCommand(
       const asked = args as {
         message: string;
         board?: string | null;
+        title?: string | null;
+        state?: "draft" | "ready" | null;
         assignee?: string | null;
         tags: string[];
         needs: string[];
@@ -624,6 +660,15 @@ export function boardTaskCommand(
         }
       }
       state.taskPromotes.push(asked);
+      const initialState =
+        asked.state === "draft"
+          ? "draft"
+          : asked.needs.every((need) =>
+                state.tasks.some((known) => known.task === need && known.state === "completed"),
+              )
+            ? "ready"
+            : "waiting";
+      const cleanTitle = asked.title?.trim() || undefined;
       if (targetBoard) {
         const boardRoot = addTaskMessage({ id: targetBoard.board }, root.text);
         const task: TaskView = {
@@ -631,15 +676,12 @@ export function boardTaskCommand(
           group: targetBoard.board,
           root_message: boardRoot.id,
           thread: boardRoot.id,
+          ...(cleanTitle ? { title: cleanTitle } : {}),
           owner: account.id,
           assignee: asked.assignee ?? null,
           tags: [...asked.tags],
           needs: [...asked.needs],
-          state: asked.needs.every((need) =>
-            state.tasks.some((known) => known.task === need && known.state === "completed"),
-          )
-            ? "ready"
-            : "waiting",
+          state: initialState,
           active_run: null,
           claimed_by: null,
           created: boardRoot.at,
@@ -650,13 +692,14 @@ export function boardTaskCommand(
           task: task.task,
           group: task.group,
           root_message: task.root_message,
+          ...(cleanTitle ? { title: cleanTitle } : {}),
           owner: task.owner,
           ...(task.assignee ? { assignee: task.assignee } : {}),
           tags: task.tags,
           needs: task.needs,
           state: task.state,
         });
-        if (task.assignee) {
+        if (task.assignee && task.state !== "draft") {
           addTaskMessage({ id: targetBoard.board }, "Assigned to the Bot.", boardRoot.id);
         }
         return {
@@ -675,15 +718,12 @@ export function boardTaskCommand(
         group: group.id,
         root_message: root.id,
         thread: root.thread_id ?? root.id,
+        ...(cleanTitle ? { title: cleanTitle } : {}),
         owner: account.id,
         assignee: asked.assignee ?? null,
         tags: [...asked.tags],
         needs: [...asked.needs],
-        state: asked.needs.every((need) =>
-          state.tasks.some((known) => known.task === need && known.state === "completed"),
-        )
-          ? "ready"
-          : "waiting",
+        state: initialState,
         active_run: null,
         claimed_by: null,
         created: root.at,
@@ -694,13 +734,14 @@ export function boardTaskCommand(
         task: task.task,
         group: task.group,
         root_message: task.root_message,
+        ...(cleanTitle ? { title: cleanTitle } : {}),
         owner: task.owner,
         ...(task.assignee ? { assignee: task.assignee } : {}),
         tags: task.tags,
         needs: task.needs,
         state: task.state,
       });
-      if (task.assignee) {
+      if (task.assignee && task.state !== "draft") {
         addTaskMessage(group, "Assigned to the Bot.", root.id);
       }
       return {
@@ -712,6 +753,8 @@ export function boardTaskCommand(
     case "task_update": {
       const asked = args as {
         task: string;
+        title?: string | null;
+        clear_title?: boolean;
         clear_assignee?: boolean;
         assignee?: string | null;
         tags?: string[] | null;
@@ -750,6 +793,8 @@ export function boardTaskCommand(
       state.taskUpdates.push(asked);
       const next: TaskView = {
         ...known,
+        ...(asked.clear_title ? { title: undefined } : {}),
+        ...(asked.title !== undefined && asked.title !== null ? { title: asked.title.trim() } : {}),
         ...(asked.clear_assignee ? { assignee: null } : {}),
         ...(asked.assignee ? { assignee: asked.assignee } : {}),
         ...(asked.tags !== undefined && asked.tags !== null ? { tags: [...asked.tags] } : {}),
@@ -760,6 +805,8 @@ export function boardTaskCommand(
       state.tasks = state.tasks.map((task) => (task.task === next.task ? next : task));
       emit("neha.task.updated", {
         task: next.task,
+        ...(asked.clear_title ? { clear_title: true } : {}),
+        ...(asked.title !== undefined && asked.title !== null ? { title: next.title } : {}),
         ...(asked.clear_assignee ? { clear_assignee: true } : {}),
         ...(asked.assignee ? { assignee: asked.assignee } : {}),
         ...(asked.tags !== undefined && asked.tags !== null ? { tags: next.tags } : {}),
@@ -775,6 +822,48 @@ export function boardTaskCommand(
       if (asked.assignee)
         addTaskMessage({ id: known.group }, "Assigned to the Bot.", next.root_message);
       return { task: next.task } satisfies CommandResultMap["task_update"];
+    }
+    case "task_set_state": {
+      const asked = args as {
+        task: string;
+        state: "draft" | "ready";
+        title?: string | null;
+      };
+      const known = state.tasks.find((task) => task.task === asked.task);
+      if (!known) throw refuse("not_found", "no such Task");
+      requireTaskManager(known);
+      requireTaskWritable(known);
+      if (known.state === "canceled") {
+        throw refuse("invalid_argument", "a canceled Task cannot change state");
+      }
+      const nextState: TaskView["state"] =
+        asked.state === "draft"
+          ? "draft"
+          : known.needs.every((need) =>
+                state.tasks.some((item) => item.task === need && item.state === "completed"),
+              )
+            ? "ready"
+            : "waiting";
+      state.taskSetStates.push(asked);
+      const nextTitle = asked.title?.trim() || undefined;
+      const next: TaskView = {
+        ...known,
+        ...(nextTitle ? { title: nextTitle } : {}),
+        state: nextState,
+        active_run: null,
+        claimed_by: null,
+        changed_seq: String(state.seq + 1),
+      };
+      state.tasks = state.tasks.map((task) => (task.task === next.task ? next : task));
+      if (nextTitle) {
+        emit("neha.task.updated", { task: next.task, title: nextTitle });
+      }
+      emit("neha.task.state_changed", {
+        task: next.task,
+        state: next.state,
+        by: account.id,
+      });
+      return { task: next.task, state: next.state } satisfies CommandResultMap["task_set_state"];
     }
     case "task_list": {
       const asked = (args ?? {}) as { group?: string | null; board?: string | null };

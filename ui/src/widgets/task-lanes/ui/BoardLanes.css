@@ -453,6 +453,11 @@
     margin-top: 3px;
   }
 
+  .board-lanes__why--draft {
+    color: var(--ink-3);
+    font-weight: 500;
+  }
+
   .board-lanes__why--blocked {
     color: var(--ink);
     font-weight: 500;

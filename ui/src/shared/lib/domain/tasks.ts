@@ -101,17 +101,21 @@ export function taskExecutor(task: Pick<TaskView, "claimed_by" | "assignee">): s
   return task.claimed_by ?? task.assignee;
 }
 
-// The priority a card reads at inside its lane. To start puts claimable work
-// before work still waiting on prerequisites; Needs attention puts the
-// reader's own requests first, then a failed run, then the remaining blocked
-// work; In progress and Completed keep the caller's order. The lane itself is
-// decided by boardTaskLane, so one rank never crosses lanes.
-export function boardTaskPriority(task: Pick<TaskView, "state">, requests = 0): number {
+// The priority a card reads at inside its lane. In Backlog (`todo`), active
+// Draft discussions sit first so ongoing alignment stays visible, followed by
+// Ready work, parked Drafts, and Waiting prerequisites. Needs attention puts
+// the reader's own requests first, then a failed run, then the remaining
+// blocked work; In progress and Completed keep the caller's order.
+export function boardTaskPriority(
+  task: Pick<TaskView, "state">,
+  requests = 0,
+  activeDraft = false,
+): number {
   switch (task.state) {
     case "ready":
       return 0;
     case "draft":
-      return 1;
+      return activeDraft ? -1 : 1;
     case "waiting":
       return 2;
     case "failed":
@@ -128,21 +132,31 @@ export function boardTaskPriority(task: Pick<TaskView, "state">, requests = 0): 
 export function sortBoardTasks(
   tasks: readonly TaskView[],
   requestsOf: (task: TaskView) => number = () => 0,
+  activeDraftOf: (task: TaskView) => boolean = () => false,
 ): TaskView[] {
   return tasks
     .map((task, index) => ({
       task,
       index,
-      priority: boardTaskPriority(task, requestsOf(task)),
+      priority: boardTaskPriority(task, requestsOf(task), activeDraftOf(task)),
     }))
     .sort((left, right) => left.priority - right.priority || left.index - right.index)
     .map((entry) => entry.task);
 }
 
-export function taskTitle(task: TaskView, titles: Record<string, string> = {}): string {
+export function taskDisplayTitle(
+  task: Pick<TaskView, "title" | "root_message" | "thread">,
+  titles: Record<string, string> = {},
+  fallback = "",
+): string {
   const explicit = task.title?.trim();
   if (explicit) return explicit;
-  return titles[task.root_message] ?? titles[task.thread] ?? task.task;
+  const preview = titles[task.root_message]?.trim() || titles[task.thread]?.trim();
+  return preview || fallback;
+}
+
+export function taskTitle(task: TaskView, titles: Record<string, string> = {}): string {
+  return taskDisplayTitle(task, titles, task.task);
 }
 
 export function taskTags(input: string): string[] {

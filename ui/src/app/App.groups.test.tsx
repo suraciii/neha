@@ -456,7 +456,12 @@ describe("App Groups", () => {
     );
     expect(view.baseElement.querySelector("[data-bot-menu-panel]")).toBeNull();
     const ownerPanel = element<HTMLElement>(view, '[data-group-menu-panel="g1"]');
-    expect(labels(ownerPanel)).toEqual(["Group settings", "Mute notifications", "Delete Group"]);
+    expect(labels(ownerPanel)).toEqual([
+      "Group settings",
+      "Archive Group",
+      "Mute notifications",
+      "Delete Group",
+    ]);
     expect(
       ownerPanel.querySelector('[data-group-delete="g1"]')?.previousElementSibling?.tagName,
     ).toBe("HR");

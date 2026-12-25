@@ -14,11 +14,13 @@ import type {
   Account,
   Approval,
   ApprovalAudienceView,
+  BoardView,
   Bot,
   BotTombstone,
   Commands,
   Computer,
   FileSummary,
+  Group,
   Message,
   OutgoingDraftValues,
   QuestionDecision,
@@ -68,7 +70,10 @@ import {
   INVITATION_CARD_KIND,
   InvitationCard,
   QuestionCard,
+  TASK_CARD_KIND,
   TakeoverCard,
+  TaskRefCard,
+  type TaskRefCardReference,
 } from "@/widgets/answer-cards";
 import MessageFiles from "@/widgets/message-files";
 import { PageCard, pageCardReference } from "@/widgets/page-viewer";
@@ -171,6 +176,9 @@ export interface TaskThreadProps {
   onOpenComputers?: () => void;
   onOpenApprovalsSettings?: () => void;
   onOpenAction?: (target: ActionTarget) => Promise<string | null> | string | null;
+  onOpenTaskRef?: (reference: TaskRefCardReference) => Promise<string | null> | string | null;
+  groups?: Group[];
+  boards?: BoardView[];
   onOpenPage: (page: string, trigger?: HTMLElement) => void;
   onOpenTask: (task: TaskView) => void;
   // A ViewCard's prompt action fills the Task's own reply draft.
@@ -571,6 +579,8 @@ export default function TaskThread(props: TaskThreadProps) {
   );
 
   function taskLabel(task: TaskView): string {
+    const explicit = task.title?.trim();
+    if (explicit) return explicit;
     const preview = props.titles[task.root_message] ?? props.titles[task.thread];
     return preview !== undefined && preview.trim() !== "" ? preview : t("boards.task.untitled");
   }
@@ -1454,6 +1464,17 @@ export default function TaskThread(props: TaskThreadProps) {
                         <Show when={message.card}>
                           {(card) => (
                             <Switch fallback={<CardPlaceholder kind={card().kind} />}>
+                              <Match when={card().kind === TASK_CARD_KIND}>
+                                <TaskRefCard
+                                  card={card()}
+                                  groupName={(groupId) =>
+                                    props.groups?.find((known) => known.id === groupId)?.name ??
+                                    props.boards?.find((known) => known.board === groupId)?.name ??
+                                    null
+                                  }
+                                  onOpen={props.onOpenTaskRef}
+                                />
+                              </Match>
                               <Match when={card().kind === INVITATION_CARD_KIND}>
                                 <InvitationCard
                                   card={card()}

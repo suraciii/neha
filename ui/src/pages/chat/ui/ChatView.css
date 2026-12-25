@@ -4742,6 +4742,32 @@
     flex: none;
     padding: 0 var(--sp-4) var(--sp-1);
   }
+  .chat__group-switch {
+    flex: none;
+  }
+
+  .chat__group-board {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+
+  .chat__group-board-bar {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--gap-cluster);
+    padding: var(--sp-2) var(--sp-4);
+    border-bottom: 1px solid var(--line-soft);
+  }
+
+  .chat__group-board-lanes {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: auto;
+    padding: var(--sp-4);
+  }
 
   @media (forced-colors: active) {
     .mention,

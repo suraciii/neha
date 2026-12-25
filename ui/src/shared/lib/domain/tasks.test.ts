@@ -120,6 +120,19 @@ describe("the order cards read in inside their lanes", () => {
     );
   });
 
+  it("surfaces active Draft discussions ahead of Ready and parked Drafts in Backlog", () => {
+    const parked = task("t1", "draft");
+    const waiting = task("t2", "waiting");
+    const ready = task("t3", "ready");
+    const aligning = task("t4", "draft");
+    const ordered = sortBoardTasks(
+      [parked, waiting, ready, aligning],
+      () => 0,
+      (row) => row.task === "t4",
+    );
+    expect(ordered.map((row) => row.task)).toEqual(["t4", "t3", "t1", "t2"]);
+  });
+
   it("keeps the caller's order when priorities tie", () => {
     const rows = [
       task("t1", "blocked"),

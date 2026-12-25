@@ -16,6 +16,8 @@ import {
   assignableBoardBots,
   assignableBots,
   canPostBoard,
+  canPostGroup,
+  taskDisplayTitle,
   taskResultId,
   taskTags,
 } from "@/shared/lib/domain";
@@ -27,26 +29,35 @@ import Checkbox from "@/shared/ui/Checkbox";
 import DialogShell from "@/shared/ui/DialogShell";
 import EmptyState from "@/shared/ui/EmptyState";
 import { Field, Input, Select, Textarea } from "@/shared/ui/Field";
+import SegmentedControl from "@/shared/ui/SegmentedControl";
 import "./TaskFormSheet.css";
 
 export interface TaskFormResult {
   task: string;
   message: string;
   board?: string;
+  group?: string;
 }
 
 interface TaskFormSheetProps {
   mode: "create" | "promote" | "edit";
   // The Group or standalone Board the Task belongs to.
-  // All Tasks creates on a Board chosen in the form, so it passes no Group.
+  // All Tasks / 1:1 Chat creates on a container chosen in the form, so it
+  // passes no Group.
   group?: Group | BoardView;
-  // Create from the All Tasks overview: choose an active, standalone Board
-  // the User may post to. The form starts with no target and never submits
-  // another Board's fields after a switch.
+  // Create from the All Tasks overview or a 1:1 Chat: choose an active Group
+  // or standalone Board the User may post to.
   overview?: boolean;
+  // When true in `promote` mode on a Group, attach the Task in place on this
+  // Group's Thread by default instead of copying into a separate Board.
+  inPlace?: boolean;
+  // Optional initial backlog state (`draft` or `ready`) for create/promote.
+  defaultState?: "draft" | "ready";
   account?: Account;
-  // Visible Boards so promotion targets an active standalone Board the User may post to.
+  // Visible Boards so promotion/overview can target a standalone Board.
   boards?: BoardView[];
+  // Visible active Groups so overview / 1:1 Chat creation can target a Group.
+  groups?: Group[];
   // Opens the New Board form for this Task form. The form itself stays
   // mounted while the Board form covers it, so the answer names the Board it
   // created (`null` when the reader cancelled) and the form selects it.
@@ -70,6 +81,11 @@ export default function TaskFormSheet(props: TaskFormSheetProps) {
   const [text, setText] = createSignal(() =>
     props.mode === "create" ? (props.rootMessage?.text ?? "") : "",
   );
+  const [shortTitle, setShortTitle] = createSignal(() => props.task?.title ?? "");
+  const [initialState, setInitialState] = createSignal<"draft" | "ready">(
+    () => props.defaultState ?? "ready",
+  );
+  const [startRun, setStartRun] = createSignal(false);
   const [assignee, setAssignee] = createSignal(() => props.task?.assignee ?? "");
   const [tags, setTags] = createSignal(() => props.task?.tags.join(", ") ?? "");
   const [needs, setNeeds] = createSignal<string[]>(() => props.task?.needs ?? []);
@@ -80,8 +96,18 @@ export default function TaskFormSheet(props: TaskFormSheetProps) {
         !known.archived &&
         (props.account ? canPostBoard(known, props.account) : true),
     );
+  const writableGroups = () =>
+    (props.groups ?? []).filter(
+      (known) =>
+        known.archived !== true && (props.account ? canPostGroup(known, props.account) : true),
+    );
+  const inPlacePromote = () =>
+    props.mode === "promote" &&
+    props.inPlace === true &&
+    props.group !== undefined &&
+    !("board" in props.group);
   const [selectedBoardId, setSelectedBoardId] = createSignal(() =>
-    props.mode === "promote" ? (writableBoards()[0]?.board ?? "") : "",
+    props.mode === "promote" && !inPlacePromote() ? (writableBoards()[0]?.board ?? "") : "",
   );
   const [promoteTasks, setPromoteTasks] = createSignal<TaskView[]>([]);
   const [promoteTitles, setPromoteTitles] = createSignal<Record<string, string>>({});
@@ -104,9 +130,9 @@ export default function TaskFormSheet(props: TaskFormSheetProps) {
   });
 
   const overviewCreate = () => props.mode === "create" && props.overview === true;
-  // Promotion and an overview create pick a Board target; a Board or Group
-  // create stays locked to the container that opened the form.
-  const chooseBoard = () => props.mode === "promote" || overviewCreate();
+  // Legacy promote without `inPlace` and overview create pick a target container.
+  const chooseBoard = () => (props.mode === "promote" && !inPlacePromote()) || overviewCreate();
+  const hasGroupTargets = () => overviewCreate() && writableGroups().length > 0;
   const standalone = () => {
     const group = props.group;
     return group !== undefined && "board" in group ? group : null;
@@ -115,32 +141,61 @@ export default function TaskFormSheet(props: TaskFormSheetProps) {
     chooseBoard()
       ? (writableBoards().find((known) => known.board === selectedBoardId()) ?? null)
       : standalone();
+  const selectedOverviewGroup = () =>
+    overviewCreate()
+      ? (writableGroups().find((known) => known.id === selectedBoardId()) ?? null)
+      : null;
+  const hasChosenTarget = () =>
+    !chooseBoard() || selectedBoard() !== null || selectedOverviewGroup() !== null;
+  const hasAnyTarget = () =>
+    !chooseBoard() ||
+    writableBoards().length > 0 ||
+    (overviewCreate() && writableGroups().length > 0);
   const scope = () => {
     const board = selectedBoard();
     if (board !== null) return board.board;
+    const overviewGroup = selectedOverviewGroup();
+    if (overviewGroup !== null) return overviewGroup.id;
     const group = props.group;
     return group !== undefined && "id" in group ? group.id : "";
   };
-  // A Task in a plain Group runs only through its assignee: no Board's
-  // claimants will ever pick it up, so the form offers no Unassigned choice
-  // and an edit never clears the Bot. A Board target keeps Unassigned.
+  // A ready Task in a plain Group runs only through its assignee: no Board's
+  // claimants will ever pick it up. A parked Draft Task (created or edited) or
+  // a Board target may stay unassigned.
   const needsAssignee = () => {
+    if (
+      (props.mode !== "edit" && initialState() === "draft") ||
+      (props.mode === "edit" && props.task?.state === "draft")
+    ) {
+      return false;
+    }
+    if (overviewCreate()) {
+      const targetGroup = selectedOverviewGroup();
+      return targetGroup !== null && !targetGroup.board_id;
+    }
     if (chooseBoard()) return false;
     const group = props.group;
     return group !== undefined && !("board" in group) && !group.board_id;
   };
   // The form reads no Computers, so same-named Bots are told apart by ID tail.
   const botLabel = (bot: Bot) => botDisplayName(bot, props.bots, []);
-  const bots = () =>
-    chooseBoard()
-      ? assignableBoardBots(selectedBoard(), props.bots)
-      : props.group === undefined
-        ? []
-        : standalone() === null
-          ? assignableBots(props.group as Group, props.bots)
-          : assignableBoardBots(standalone(), props.bots);
+  const bots = () => {
+    const overviewGroup = selectedOverviewGroup();
+    if (overviewGroup !== null) return assignableBots(overviewGroup, props.bots);
+    if (chooseBoard()) return assignableBoardBots(selectedBoard(), props.bots);
+    if (props.group === undefined) return [];
+    return standalone() === null
+      ? assignableBots(props.group as Group, props.bots)
+      : assignableBoardBots(standalone(), props.bots);
+  };
   createEffect(
-    () => (chooseBoard() ? writableBoards().map((known) => known.board) : null),
+    () =>
+      chooseBoard()
+        ? [
+            ...(overviewCreate() ? writableGroups().map((known) => known.id) : []),
+            ...writableBoards().map((known) => known.board),
+          ]
+        : null,
     (ids) => {
       if (ids === null) return;
       const [first] = ids;
@@ -185,8 +240,11 @@ export default function TaskFormSheet(props: TaskFormSheetProps) {
       }
       setPromoteTasks(untrack(() => props.tasks.filter((task) => task.group === boardId)));
       setPromoteTitles({});
+      const isGroupTarget = overviewCreate() && writableGroups().some((g) => g.id === boardId);
       void Promise.all([
-        commands.command("task_list", { board: boardId }).catch(() => null),
+        commands
+          .command("task_list", isGroupTarget ? { group: boardId } : { board: boardId })
+          .catch(() => null),
         commands.command("group_threads_list", { group: boardId }).catch(() => null),
       ]).then(([list, threads]) => {
         if (current !== promoteGeneration) return;
@@ -208,8 +266,7 @@ export default function TaskFormSheet(props: TaskFormSheetProps) {
     promoteGeneration += 1;
   });
   function titleOf(task: TaskView, titles: Record<string, string> | undefined): string {
-    const preview = titles?.[task.root_message] ?? titles?.[task.thread];
-    return preview !== undefined && preview.trim() !== "" ? preview : t("boards.task.untitled");
+    return taskDisplayTitle(task, titles, t("boards.task.untitled"));
   }
   const rootText = () =>
     props.task ? titleOf(props.task, props.titles) : (props.rootMessage?.text ?? "");
@@ -258,18 +315,21 @@ export default function TaskFormSheet(props: TaskFormSheetProps) {
     const chosenTags = taskTags(tags());
     const chosenNeeds = needs();
     const chosenAssignee = assignee() === "" ? null : assignee();
+    const chosenTitle = shortTitle().trim();
+    const chosenState = initialState();
     if (props.mode === "create" && text().trim() === "") {
       setTitleError(t("task.create.nameRequired"));
       textInput?.focus();
       return;
     }
-    if (props.mode === "create" && needsAssignee() && chosenAssignee === null) {
+    if (props.mode !== "edit" && needsAssignee() && chosenAssignee === null) {
       setAssigneeError(t("task.create.assigneeRequired"));
       assigneeSelect?.focus();
       return;
     }
     const targetBoard = selectedBoard();
-    if (chooseBoard() && targetBoard === null) return;
+    const targetGroup = selectedOverviewGroup();
+    if (chooseBoard() && targetBoard === null && targetGroup === null) return;
     setTitleError(null);
     setAssigneeError(null);
     setBusy(true);
@@ -278,28 +338,39 @@ export default function TaskFormSheet(props: TaskFormSheetProps) {
       let taskId: string | null = null;
       let messageId = props.task?.root_message ?? props.rootMessage?.id ?? "";
       let savedBoard: string | undefined;
+      let savedGroup: string | undefined;
       if (props.mode === "create") {
-        const result = await props.commands.command("task_create", {
+        const args: CommandArgs<"task_create"> = {
           group: scope(),
           text: text().trim(),
           assignee: chosenAssignee,
           tags: chosenTags,
           needs: chosenNeeds,
-        });
+          ...(chosenTitle !== "" ? { title: chosenTitle } : {}),
+          ...(chosenState === "draft" ? { state: "draft" as const } : {}),
+          ...(chosenState === "draft" && startRun() && chosenAssignee !== null
+            ? { start_run: true }
+            : {}),
+        };
+        const result = await props.commands.command("task_create", args);
         taskId = taskResultId(result, "task");
         messageId = taskResultId(result, "message") ?? messageId;
         if (overviewCreate() && targetBoard) savedBoard = targetBoard.board;
-      } else if (props.mode === "promote" && props.rootMessage && targetBoard) {
-        const result = await props.commands.command("task_promote", {
+        if (overviewCreate() && targetGroup) savedGroup = targetGroup.id;
+      } else if (props.mode === "promote" && props.rootMessage) {
+        const args: CommandArgs<"task_promote"> = {
           message: props.rootMessage.id,
-          board: targetBoard.board,
+          ...(targetBoard ? { board: targetBoard.board } : {}),
+          ...(chosenTitle !== "" ? { title: chosenTitle } : {}),
+          ...(chosenState === "draft" ? { state: "draft" as const } : {}),
           assignee: chosenAssignee,
           tags: chosenTags,
           needs: chosenNeeds,
-        });
+        };
+        const result = await props.commands.command("task_promote", args);
         taskId = taskResultId(result, "task");
         messageId = taskResultId(result, "message") ?? props.rootMessage.id;
-        savedBoard = targetBoard.board;
+        if (targetBoard) savedBoard = targetBoard.board;
       } else if (props.mode === "edit" && props.task) {
         taskId = props.task.task;
         messageId = props.task.root_message;
@@ -307,6 +378,11 @@ export default function TaskFormSheet(props: TaskFormSheetProps) {
       if (taskId === null) throw new Error("the Space did not name the Task");
       if (props.mode === "edit" && props.task) {
         const patch: CommandArgs<"task_update"> = { task: taskId };
+        const previousTitle = props.task.title?.trim() ?? "";
+        if (chosenTitle !== previousTitle) {
+          if (chosenTitle === "") patch.clear_title = true;
+          else patch.title = chosenTitle;
+        }
         if (props.task.tags.join("\u0000") !== chosenTags.join("\u0000")) {
           patch.tags = chosenTags;
         }
@@ -326,6 +402,7 @@ export default function TaskFormSheet(props: TaskFormSheetProps) {
         task: taskId,
         message: messageId,
         ...(savedBoard ? { board: savedBoard } : {}),
+        ...(savedGroup ? { group: savedGroup } : {}),
       });
     } catch (reason) {
       setError(messageFor(reason));
@@ -358,8 +435,8 @@ export default function TaskFormSheet(props: TaskFormSheetProps) {
             label: confirmLabel(),
             disabled:
               busy() ||
-              (chooseBoard() && selectedBoard() === null) ||
-              (props.mode === "create" && needsAssignee() && bots().length === 0),
+              (chooseBoard() && !hasChosenTarget()) ||
+              (props.mode !== "edit" && needsAssignee() && bots().length === 0),
           },
         }}
       >
@@ -388,17 +465,50 @@ export default function TaskFormSheet(props: TaskFormSheetProps) {
         <Show when={props.mode !== "create"}>
           <p class="field__hint">{t("task.create.rootHint")}</p>
         </Show>
+        <Field label={t("task.create.shortTitle")}>
+          <Input
+            name="task_title"
+            type="text"
+            maxlength={120}
+            value={shortTitle()}
+            placeholder={t("task.create.shortTitleHint")}
+            onInput={(event) => setShortTitle(event.currentTarget.value)}
+          />
+        </Field>
+        <Show when={props.mode !== "edit"}>
+          <Field label={t("task.create.startMode")}>
+            <SegmentedControl<"draft" | "ready">
+              label={t("task.create.startMode")}
+              value={initialState()}
+              items={[
+                { value: "draft", label: t("task.create.startDraft") },
+                { value: "ready", label: t("task.create.startReady") },
+              ]}
+              onChange={(next) => setInitialState(next)}
+            />
+          </Field>
+        </Show>
         <Show
-          when={!chooseBoard() || writableBoards().length > 0}
+          when={hasAnyTarget()}
           fallback={
             <EmptyState
               class="task-form__empty"
               size="sm"
               align="start"
               live
-              title={overviewCreate() ? t("task.create.noBoard") : t("task.promote.empty")}
+              title={
+                overviewCreate()
+                  ? hasGroupTargets() || props.groups !== undefined
+                    ? t("task.create.noTarget")
+                    : t("task.create.noBoard")
+                  : t("task.promote.empty")
+              }
               description={
-                overviewCreate() ? t("task.create.noBoardHint") : t("task.promote.emptyHint")
+                overviewCreate()
+                  ? hasGroupTargets() || props.groups !== undefined
+                    ? t("task.create.noTargetHint")
+                    : t("task.create.noBoardHint")
+                  : t("task.promote.emptyHint")
               }
               action={
                 <Show when={props.onCreateBoard}>
@@ -411,7 +521,15 @@ export default function TaskFormSheet(props: TaskFormSheetProps) {
           }
         >
           <Show when={chooseBoard()}>
-            <Field label={overviewCreate() ? t("task.create.board") : t("task.promote.board")}>
+            <Field
+              label={
+                overviewCreate()
+                  ? hasGroupTargets()
+                    ? t("task.create.target")
+                    : t("task.create.board")
+                  : t("task.promote.board")
+              }
+            >
               <Select
                 ref={(element) => {
                   boardSelect = element;
@@ -423,8 +541,15 @@ export default function TaskFormSheet(props: TaskFormSheetProps) {
               >
                 <Show when={overviewCreate()}>
                   <option value="" disabled>
-                    {t("task.create.chooseBoard")}
+                    {hasGroupTargets()
+                      ? t("task.create.chooseTarget")
+                      : t("task.create.chooseBoard")}
                   </option>
+                </Show>
+                <Show when={overviewCreate()}>
+                  <For each={writableGroups()}>
+                    {(target) => <option value={target.id}>{target.name}</option>}
+                  </For>
                 </Show>
                 <For each={writableBoards()}>
                   {(board) => <option value={board.board}>{board.name}</option>}
@@ -469,6 +594,15 @@ export default function TaskFormSheet(props: TaskFormSheetProps) {
               <For each={bots()}>{(bot) => <option value={bot.id}>{botLabel(bot)}</option>}</For>
             </Select>
           </Field>
+          <Show when={props.mode === "create" && initialState() === "draft" && assignee() !== ""}>
+            <Checkbox
+              class="task-form__choice"
+              checked={startRun()}
+              onChange={(checked) => setStartRun(checked)}
+            >
+              {t("task.create.startRun")}
+            </Checkbox>
+          </Show>
           <Field label={t("task.tags")}>
             <Input
               ref={(element) => {
