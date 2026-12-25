@@ -252,6 +252,25 @@ export function createCodingState(deps: CodingStateDeps) {
     advanceClose();
   }
 
+  // A layer can also leave without reporting its close: a pending switch
+  // selection landing while a revocation unwinds, or the return control
+  // pressed in the frame before its own popstate arrives. Advance the queue
+  // as soon as the layer it was waiting on is gone, so no later request joins
+  // a dead queue.
+  createEffect(
+    () => {
+      const layer = closingLayer();
+      if (layer === null) return null;
+      switcher();
+      reader();
+      directoryState();
+      return layerPresent(layer) ? null : layer;
+    },
+    (gone) => {
+      if (gone !== null) untrack(() => layerClosed(gone));
+    },
+  );
+
   function openReader(
     entry: CodingEntry,
     focusTurnId: string,
