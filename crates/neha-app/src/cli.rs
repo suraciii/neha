@@ -1011,6 +1011,8 @@ struct ApprovalCard {
     approval: Id,
     /// The tool that asked.
     tool: String,
+    /// The MCP server the action's tool belongs to, when the action is an MCP call.
+    server: Option<Id>,
     /// The short text the Space wrote.
     summary: String,
     /// The reason the Space gave.
@@ -1040,12 +1042,25 @@ struct ApprovalCard {
     decided_outgoing_draft: Option<neha::record::OutgoingDraftValues>,
 }
 
+/// Human-readable caution text shared by interactive approval cards and
+/// `neha approval show`.
+fn caution_text(caution: neha::record::Caution) -> &'static str {
+    match caution {
+        neha::record::Caution::NotUndoable => "This action cannot be undone.",
+        neha::record::Caution::ChangesSecurity => {
+            "This action changes sign-in or security settings."
+        }
+        neha::record::Caution::SharesData => "This action shares data outside this chat.",
+    }
+}
+
 impl ApprovalCard {
     /// Reads one card from the Space's approval view.
     fn from_view(approval: &neha_space::commands::responses::ApprovalCardFull) -> Self {
         Self {
             approval: approval.approval,
             tool: approval.tool.clone(),
+            server: approval.server,
             summary: approval.summary.clone(),
             reason: approval.reason,
             review_reason: approval
@@ -1084,16 +1099,7 @@ impl ApprovalCard {
     /// a caution from the tool, because a tool alone cannot say what an action
     /// changes or shares.
     fn caution_texts(&self) -> Vec<&'static str> {
-        self.cautions
-            .iter()
-            .map(|caution| match caution {
-                neha::record::Caution::NotUndoable => "This action cannot be undone.",
-                neha::record::Caution::ChangesSecurity => {
-                    "This action changes sign-in or security settings."
-                }
-                neha::record::Caution::SharesData => "This action shares data outside this chat.",
-            })
-            .collect()
+        self.cautions.iter().copied().map(caution_text).collect()
     }
 
     /// Returns what an Always allow would cover, when the prompt offers it.
@@ -1245,6 +1251,22 @@ impl ApprovalCard {
     fn render(&self) -> String {
         let summary = if self.summary.is_empty() {
             String::new()
+        } else if self.server.is_some() {
+            // MCP approvals carry a structured `<server>: <tool>` header on line 1
+            // followed by scrubbed `key: value` parameter lines. Indent parameter
+            // lines deeper than the card's two-space metadata fields so a parameter
+            // key like `reason` can never visually mimic a card field.
+            self.summary
+                .split('\n')
+                .enumerate()
+                .map(|(index, line)| {
+                    if index == 0 {
+                        format!("\n  {}", escape_text(line))
+                    } else {
+                        format!("\n    {}", escape_text(line))
+                    }
+                })
+                .collect()
         } else {
             format!("\n  {}", escape_text(&self.summary))
         };

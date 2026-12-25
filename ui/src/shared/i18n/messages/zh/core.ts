@@ -678,6 +678,7 @@ const core: Record<CoreKey, string> = {
   "error.invitationAlreadyPending": "这个账号已经有一份待处理的 Space 邀请。",
   "error.invitationLimitReached": "这个 Space 的待处理定向邀请已达上限。请撤销一份或等待其过期。",
   "error.invitationNotPending": "这份邀请已不可用。请向对方索取新的邀请。",
+  "error.mcpDomainNotAllowed": "当前部署不允许连接该 MCP 服务器域名。",
   "error.membershipCleanupPending": "上一次成员清理尚未完成。请稍后再试。",
   "error.nameTaken": "这个 Space 内已有同名成员。请换一个显示名后重试。",
   "error.password": "密码过短。请使用至少 8 个字符。",

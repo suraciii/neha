@@ -1306,6 +1306,23 @@ fn allowed_mcp_domains_reads_file_and_env_overrides_file() {
     })
     .unwrap();
     assert_eq!(env_wins.allowed_mcp_domains, ["*.env.example.com"]);
+
+    // Explicit empty NEHA_ALLOWED_MCP_DOMAINS overrides file-configured domains to unrestricted.
+    let env_clears = crate::config::deployment_plugin_seed_with_lookup(root.path(), |key| {
+        (key == "NEHA_ALLOWED_MCP_DOMAINS").then(|| std::ffi::OsString::from(""))
+    })
+    .unwrap();
+    assert!(env_clears.allowed_mcp_domains.is_empty());
+
+    // Malformed comma-only / empty segments are rejected instead of silently ignored.
+    let malformed = crate::config::deployment_plugin_seed_with_lookup(root.path(), |key| {
+        (key == "NEHA_ALLOWED_MCP_DOMAINS").then(|| std::ffi::OsString::from(",,,"))
+    })
+    .unwrap_err();
+    assert!(
+        malformed.to_string().contains("empty entries"),
+        "{malformed}"
+    );
 }
 
 #[test]

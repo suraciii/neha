@@ -182,9 +182,7 @@ pub fn computer_mcp_exposed_tools(
 /// Whether a Computer-local MCP tool declaration fits what a Model call can
 /// carry.
 fn computer_tool_declaration_fits(tool: &neha::computer::McpToolInfo) -> bool {
-    !tool.name.is_empty()
-        && tool.name.len() <= 256
-        && !tool.name.contains('\0')
+    crate::run::redaction::valid_mcp_tool_name(&tool.name)
         && tool.description.len() <= MAX_MCP_DESCRIPTION_BYTES
         && tool.input_schema.is_object()
         && tool.input_schema.get("type").and_then(Value::as_str) == Some("object")

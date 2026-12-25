@@ -450,6 +450,11 @@ fn mcp_preview_lines(view: &McpUrlPreviewView) -> Vec<String> {
             ));
         }
     }
+    if view.tool_count > view.tools.len() {
+        let remaining = view.tool_count - view.tools.len();
+        let noun = if remaining == 1 { "tool" } else { "tools" };
+        lines.push(format!("  and {remaining} more {noun}"));
+    }
     lines
 }
 
@@ -1124,6 +1129,44 @@ mod tests {
         assert!(lines.contains(&"sign-in: not required".to_owned()));
         assert!(lines.contains(&"tools: 1".to_owned()));
         assert!(lines.contains(&"  - search: Search docs".to_owned()));
+        assert!(!lines.iter().any(|line| line.contains("more tools")));
+
+        let truncated_lines = mcp_preview_lines(&McpUrlPreviewView {
+            url: "https://mcp.example.com/mcp".to_owned(),
+            name: "docs".to_owned(),
+            title: None,
+            description: None,
+            version: None,
+            homepage: None,
+            auth_required: false,
+            tools: vec![UrlToolView {
+                name: "search".to_owned(),
+                description: "Search docs".to_owned(),
+            }],
+            tool_count: 50,
+            resource_name: None,
+            resource_documentation: None,
+        });
+        assert!(truncated_lines.contains(&"tools: 50".to_owned()));
+        assert!(truncated_lines.contains(&"  and 49 more tools".to_owned()));
+
+        let one_more_lines = mcp_preview_lines(&McpUrlPreviewView {
+            url: "https://mcp.example.com/mcp".to_owned(),
+            name: "docs".to_owned(),
+            title: None,
+            description: None,
+            version: None,
+            homepage: None,
+            auth_required: false,
+            tools: vec![UrlToolView {
+                name: "search".to_owned(),
+                description: "Search docs".to_owned(),
+            }],
+            tool_count: 2,
+            resource_name: None,
+            resource_documentation: None,
+        });
+        assert!(one_more_lines.contains(&"  and 1 more tool".to_owned()));
 
         let protected_lines = mcp_preview_lines(&McpUrlPreviewView {
             url: "https://private.example.com/mcp".to_owned(),

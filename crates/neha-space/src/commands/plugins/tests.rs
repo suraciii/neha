@@ -12,8 +12,9 @@ use super::super::fixtures::{TestSpace, account};
 use super::{
     InstallPlan, MAX_REPORT_SKIPPED_LINE_BYTES, MAX_REPORT_SKIPPED_LINES, PreparedInstall,
     PublishedPackage, ReadPackage, StoredSkillFiles, bound_skipped, canonical_mcp_url,
-    component_events, install_read, is_non_destructive_builtin_sync, plan_install, prepare_install,
-    rule_removals, stale_builtin_packages, validate,
+    check_package_allowed_mcp_domains, component_events, install_read,
+    is_non_destructive_builtin_sync, plan_install, prepare_install, rule_removals,
+    stale_builtin_packages, validate,
 };
 use crate::plugins::{PackageServer, PackageSkill, PackageTransport};
 
@@ -800,4 +801,63 @@ proptest! {
             prop_assert!(!actual_removed_rules.contains(kept_rule));
         }
     }
+}
+
+#[test]
+fn check_package_allowed_mcp_domains_exempts_only_aligned_unchanged_servers() {
+    let allowed = vec!["allowed.example.com".to_owned()];
+    let old = vec![mcp_view(
+        "legacy",
+        Some("https://blocked.example.com/mcp"),
+        None,
+    )];
+    let unchanged = PackageServer {
+        key: "legacy".to_owned(),
+        name: "legacy".to_owned(),
+        transport: PackageTransport::Http {
+            url: "https://blocked.example.com:443/mcp".to_owned(),
+            headers: BTreeMap::new(),
+        },
+        auth_required: false,
+    };
+    let changed_url = PackageServer {
+        key: "legacy".to_owned(),
+        name: "legacy".to_owned(),
+        transport: PackageTransport::Http {
+            url: "https://other-blocked.example.com/mcp".to_owned(),
+            headers: BTreeMap::new(),
+        },
+        auth_required: false,
+    };
+    let newly_added = PackageServer {
+        key: "extra".to_owned(),
+        name: "extra".to_owned(),
+        transport: PackageTransport::Http {
+            url: "https://blocked.example.com/extra".to_owned(),
+            headers: BTreeMap::new(),
+        },
+        auth_required: false,
+    };
+
+    // Same-source in-place update with unchanged canonical URL stays exempt.
+    assert!(
+        check_package_allowed_mcp_domains(&allowed, std::slice::from_ref(&unchanged), &old, true)
+            .is_ok()
+    );
+
+    // Cross-source replacement (align_components = false) creates a new server and is refused.
+    let cross_source =
+        check_package_allowed_mcp_domains(&allowed, std::slice::from_ref(&unchanged), &old, false)
+            .expect_err("cross-source replacement must be checked against allowed_mcp_domains");
+    assert_eq!(cross_source.code(), ErrorCode::Forbidden);
+
+    // URL change on an existing server is refused.
+    let changed = check_package_allowed_mcp_domains(&allowed, &[changed_url], &old, true)
+        .expect_err("URL change to disallowed domain must be refused");
+    assert_eq!(changed.code(), ErrorCode::Forbidden);
+
+    // Adding a second disallowed server alongside an existing unchanged one is refused.
+    let added = check_package_allowed_mcp_domains(&allowed, &[unchanged, newly_added], &old, true)
+        .expect_err("newly added disallowed server must be refused");
+    assert_eq!(added.code(), ErrorCode::Forbidden);
 }

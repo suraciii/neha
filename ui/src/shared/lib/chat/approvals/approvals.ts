@@ -1086,11 +1086,22 @@ export function rawApprovalDetail(
   if (!external && body === `${approval.tool} on this Computer`) {
     return t("tool.summary.computer", { tool: toolLabel });
   }
-  const prefixes = [`${approval.tool}:`, `${toolLabel}:`, `${toolLabel}：`];
-  for (const prefix of prefixes) {
-    if (prefix.length > 1 && body.startsWith(prefix)) {
-      body = body.slice(prefix.length).trim();
-      break;
+  if (!external) {
+    const prefixes = [`${approval.tool}:`, `${toolLabel}:`, `${toolLabel}：`];
+    for (const prefix of prefixes) {
+      if (prefix.length > 1 && body.startsWith(prefix)) {
+        body = body.slice(prefix.length).trim();
+        break;
+      }
+    }
+  } else {
+    const newline = body.indexOf("\n");
+    if (newline > 0) {
+      const firstLine = body.slice(0, newline).trim();
+      const escapedTool = escapeControls(approval.tool);
+      if (firstLine.endsWith(`: ${escapedTool}`)) {
+        body = body.slice(newline + 1).trim();
+      }
     }
   }
   return localizeRawDetailClauses(approval.tool, body, external);
@@ -1356,9 +1367,15 @@ function mcpServerNameOf(approval: ApprovalPresentationFacts): string {
     return escapeControls(scope.server.server);
   }
   const summary = (approval.summary ?? "").trim();
-  const colon = summary.indexOf(":");
-  if (colon > 0) {
-    const prefix = summary.slice(0, colon).trim();
+  const firstLine = summary.split("\n", 1)[0]?.trim() ?? "";
+  // Computer MCP headers are formatted as `computer:<server>: <tool>` with no
+  // space immediately after `computer:`, whereas a Space MCP server literally
+  // named `computer` formats as `computer: <tool>`.
+  const isComputerPrefix = firstLine.startsWith("computer:") && !firstLine.startsWith("computer: ");
+  const searchFrom = isComputerPrefix ? "computer:".length : 0;
+  const colon = firstLine.indexOf(":", searchFrom);
+  if (colon > searchFrom) {
+    const prefix = firstLine.slice(0, colon).trim();
     if (prefix !== "" && prefix !== approval.tool) return escapeControls(prefix);
   }
   return escapeControls(approval.server ?? "");
@@ -1586,14 +1603,23 @@ export function isHighRiskApproval(
 
 /**
  * Whether an Approval Card expands raw command and path details by default.
- * Delegates to the single authoritative `isHighRiskApproval` predicate so
- * routine cards fold cleanly while high-risk and opaque cards stay open.
+ * High-risk and opaque cards always start open; MCP cards carrying a multi-line
+ * parameter summary also open by default so reviewers see what arguments will
+ * be sent without an extra click.
  */
 export function shouldShowDetailsByDefault(
   approval: ApprovalPresentationFacts,
   intent: string | null = approvalIntent(approval),
 ): boolean {
-  return isHighRiskApproval(approval, intent);
+  if (isHighRiskApproval(approval, intent)) return true;
+  if (
+    approval.server !== undefined &&
+    approval.server !== null &&
+    (approval.summary ?? "").trim().includes("\n")
+  ) {
+    return true;
+  }
+  return false;
 }
 
 // The browser preference for showing a low-risk card's real command. It is

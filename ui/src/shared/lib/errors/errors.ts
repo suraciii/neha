@@ -103,6 +103,19 @@ export function providerWriteError(reason: unknown): unknown {
   return code === "invalid_argument" ? t("settings.providers.connect.invalid") : t("error.generic");
 }
 
+const MCP_DOMAIN_NOT_ALLOWED_REASON =
+  "this Deployment does not allow connecting to that MCP server domain";
+
+function forbiddenMessage(reason: { message?: unknown }): string {
+  if (
+    typeof reason.message === "string" &&
+    reason.message.trim() === MCP_DOMAIN_NOT_ALLOWED_REASON
+  ) {
+    return t("error.mcpDomainNotAllowed");
+  }
+  return t("error.permission");
+}
+
 /** Names one failure in the User's words. */
 export function messageFor(reason: unknown): string {
   if (
@@ -120,7 +133,7 @@ export function messageFor(reason: unknown): string {
     const refusal = refusalMessage(reason.code);
     if (refusal !== null) return refusal;
     if (reason.code === "unauthorized") return t("error.session");
-    if (reason.code === "forbidden") return t("error.permission");
+    if (reason.code === "forbidden") return forbiddenMessage(reason);
     if (reason.code === "not_found") return t("error.record");
     if (reason.code === "invalid_argument") return t("error.invalid");
     if (reason.code === "quota") return t("error.quota");
@@ -140,7 +153,7 @@ export function messageFor(reason: unknown): string {
     const refusal = refusalMessage(reason.code);
     if (refusal !== null) return refusal;
     if (reason.code === "unauthorized") return t("error.session");
-    if (reason.code === "forbidden") return t("error.permission");
+    if (reason.code === "forbidden") return forbiddenMessage(reason);
     if (reason.code === "not_found") return t("error.record");
     if (reason.code === "rate_limited") return t("error.rate");
     if (reason.code === "quota") return t("error.quota");

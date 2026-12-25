@@ -1053,6 +1053,11 @@ fn write_full_details(out: &mut impl Write, approval: &ApprovalCardFull) -> Resu
     // know the answer may create a different lasting rule than expected.
     let ambiguous = approval.ambiguous.unwrap_or(false);
     writeln!(out, "  ambiguous {ambiguous}")?;
+    if let Some(cautions) = approval.cautions.as_deref() {
+        for &caution in cautions {
+            writeln!(out, "  caution {}", super::caution_text(caution))?;
+        }
+    }
     if let Some(arguments) = approval.arguments.as_ref() {
         // The whole action, escaped and never clipped, so the User can check
         // exactly what the approval will run.

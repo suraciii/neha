@@ -1121,8 +1121,7 @@ const MAX_COMPUTER_MCP_DETAIL_BYTES: usize = 512;
 /// One server's malformed declaration must not make every model request
 /// invalid: the tool is left out, and the rest keeps working.
 pub(crate) fn mcp_declaration_fits(tool: &crate::mcp::McpTool) -> bool {
-    !tool.name.is_empty()
-        && tool.name.len() <= 256
+    neha_bot::run::redaction::valid_mcp_tool_name(&tool.name)
         && tool.description.len() <= MAX_MCP_DESCRIPTION_BYTES
         && tool.input_schema.is_object()
         // A provider requires object-shaped function arguments; a schema of

@@ -123,3 +123,18 @@ describe("invitation refusals", () => {
     );
   });
 });
+
+describe("MCP domain allowlist refusals", () => {
+  it("names a Deployment domain allowlist refusal instead of generic permission copy", () => {
+    const reason = "this Deployment does not allow connecting to that MCP server domain";
+    expect(messageFor(new ProtocolError("forbidden", reason))).toBe(
+      "This Deployment does not allow connecting to that MCP server domain.",
+    );
+    expect(messageFor(new ApiError(403, "forbidden", reason))).toBe(
+      "This Deployment does not allow connecting to that MCP server domain.",
+    );
+    expect(messageFor(new ProtocolError("forbidden", "only the Admin installs a package"))).toBe(
+      "This Space does not allow that change.",
+    );
+  });
+});
