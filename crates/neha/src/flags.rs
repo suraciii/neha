@@ -1,10 +1,11 @@
 //! Strongly typed feature flag registry and pure evaluation rules.
 //!
-//! All product feature toggles are registered as variants of [`FeatureFlag`].
-//! Calling code never passes raw flag strings; promoting a feature from
-//! [`FlagStage::Wip`] to [`FlagStage::Labs`] changes only its registry
-//! metadata, and retiring a flag deletes its variant so the Rust compiler and
-//! generated TypeScript types locate every remaining branch.
+//! All Deployment- and Space-scoped feature toggles are registered as variants
+//! of [`FeatureFlag`]. Rust call sites never pass raw flag strings; promoting a
+//! feature from [`FlagStage::Wip`] to [`FlagStage::Labs`] changes only its
+//! registry metadata, and retiring a flag deletes its variant so the Rust
+//! compiler locates every remaining Rust branch (client string gates and
+//! `LAB_COPY` are removed by searching the flag key).
 
 use std::collections::BTreeMap;
 
@@ -75,7 +76,7 @@ pub struct FlagMeta {
     pub owner: &'static str,
     /// Release year-month when the flag was introduced (`YYYY.MM`).
     pub introduced_in: &'static str,
-    /// Target review/cleanup year-month (`YYYY.MM`, required for `Wip`).
+    /// Target review/cleanup year-month (`YYYY.MM`, required for `Wip` and `Labs`).
     pub review_by: Option<&'static str>,
 }
 
@@ -481,6 +482,16 @@ mod tests {
                 "invalid flag key `{}`",
                 meta.key
             );
+            if let Some(first_segment) = meta.key.split('_').next() {
+                assert!(
+                    !matches!(
+                        first_segment,
+                        "wip" | "exp" | "experimental" | "lab" | "labs"
+                    ),
+                    "flag `{}` must not start with stage token `{first_segment}`; name keys after the capability so promotion keeps the key intact",
+                    meta.key
+                );
+            }
             assert!(
                 seen_keys.insert(meta.key),
                 "duplicate flag key `{}`",
@@ -519,11 +530,17 @@ mod tests {
                         "Labs flag `{}` must default to false",
                         meta.key
                     );
-                    if let Some(review_by) = meta.review_by {
-                        let review = parse_year_month(review_by)
-                            .unwrap_or_else(|| panic!("invalid review_by on `{}`", meta.key));
-                        assert!(review >= introduced);
-                    }
+                    let review_by = meta.review_by.unwrap_or_else(|| {
+                        panic!("Labs flag `{}` must declare a review_by YYYY.MM", meta.key)
+                    });
+                    let review = parse_year_month(review_by)
+                        .unwrap_or_else(|| panic!("invalid review_by on `{}`", meta.key));
+                    assert!(
+                        review >= introduced,
+                        "Labs flag `{}` review_by ({review_by}) precedes introduced_in ({})",
+                        meta.key,
+                        meta.introduced_in
+                    );
                 }
                 FlagStage::Ops => {
                     if let Some(review_by) = meta.review_by {
