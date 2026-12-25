@@ -4297,6 +4297,27 @@ async fn a_bot_shell_prints_an_accurate_thread_notice_and_pages_before_a_cursor(
         r#"{"version":1,"kind":"host","url":"http://127.0.0.1:9","token":"human-secret","account":{"id":"01a2a83d-abdb-73b7-9ae7-bd9c927aa36e","display_name":"Ada"},"space_id":"01a2a83d-ab20-73bf-b4fe-9aa8bdbec0ca","spaces":[{"id":"01a2a83d-ab20-73bf-b4fe-9aa8bdbec0ca","address":"default","name":"pluto","url":"http://127.0.0.1:9"}]}"#,
     )
     .unwrap();
+    let offline_dir = directory.path().join("downloads");
+    let offline_export = directory.path().join("space-export.tar.gz");
+    let offline_dir_str = offline_dir.to_string_lossy().into_owned();
+    let offline_export_str = offline_export.to_string_lossy().into_owned();
+
+    // Bot shell help exposes only the scoped Bot commands, never host/admin ones.
+    for help_args in [&[][..], &["--help"][..], &["chat", "send", "--help"][..]] {
+        let help = cli_with_env(&home, &credential, help_args, &environment);
+        assert!(
+            help.status.success(),
+            "Bot shell `{}` must succeed: {}",
+            help_args.join(" "),
+            String::from_utf8_lossy(&help.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&help.stdout);
+        assert!(!stdout.contains("deployment"), "{stdout}");
+        assert!(!stdout.contains("operator"), "{stdout}");
+        assert!(!stdout.contains("--no-wait"), "{stdout}");
+        assert!(!stdout.contains("--target"), "{stdout}");
+    }
+
     for args in [
         &["group", "list"][..],
         &["group", "create", "dev"][..],
@@ -4305,6 +4326,30 @@ async fn a_bot_shell_prints_an_accurate_thread_notice_and_pages_before_a_cursor(
         &["space", "list"][..],
         &["whoami"][..],
         &["login", "--url", "https://example.test", "--device-code"][..],
+        // Host-local and offline-ops commands that do not load HostCredential
+        // must also be refused before touching disk or host settings.
+        &["deployment", "doctor"][..],
+        &["deployment", "--help"][..],
+        &["--target", "default", "--help"][..],
+        &["--target=default", "deployment", "--help"][..],
+        &["--target", "default", "bridge", "--help"][..],
+        &["library", "pin", "--help"][..],
+        &["chat", "read", "--help"][..],
+        &["db", "verify"][..],
+        &["downloads", "sync", "--dir", offline_dir_str.as_str()][..],
+        &["computer", "mcp", "list"][..],
+        &["computer", "pairings"][..],
+        &["update", "--check"][..],
+        &["serve", "--port", "0"][..],
+        &[
+            "space",
+            "export",
+            "--offline",
+            "--to",
+            offline_export_str.as_str(),
+        ][..],
+        &["--target", "default", "task", "list"][..],
+        &["task", "list", "--target", "default"][..],
     ] {
         let refused = cli_with_env(&home, &credential, args, &environment);
         assert!(
@@ -4319,6 +4364,60 @@ async fn a_bot_shell_prints_an_accurate_thread_notice_and_pages_before_a_cursor(
             args.join(" ")
         );
     }
+
+    // Inherited NEHA_TARGET in the environment does not break allowed Bot commands.
+    let env_with_target = [
+        ("NEHA_BOT_TOKEN", "run-token"),
+        ("NEHA_SPACE_URL", url.as_str()),
+        ("NEHA_CHAT", chat.as_str()),
+        ("NEHA_TARGET", "default"),
+    ];
+    let with_env_target = cli_with_env(
+        &home,
+        &credential,
+        &["thread", "read", BOT_SHELL_COUNT_THREAD],
+        &env_with_target,
+    );
+    assert!(
+        with_env_target.status.success(),
+        "inherited NEHA_TARGET must not fail Bot shell commands: {}",
+        String::from_utf8_lossy(&with_env_target.stderr)
+    );
+
+    // Whitespace-only NEHA_BOT_TOKEN still locks the CLI in Bot shell mode.
+    let whitespace_env = [("NEHA_BOT_TOKEN", "   ")];
+    let whitespace_refused = cli_with_env(&home, &credential, &["whoami"], &whitespace_env);
+    assert!(!whitespace_refused.status.success());
+    assert!(
+        String::from_utf8_lossy(&whitespace_refused.stderr).contains("NEHA_BOT_TOKEN"),
+        "{}",
+        String::from_utf8_lossy(&whitespace_refused.stderr)
+    );
+
+    // Bot shell `chat send` rejects human-only flags instead of silently ignoring them.
+    let draft = directory.path().join("note.txt");
+    std::fs::write(&draft, "hello").unwrap();
+    let ignored_flag = cli_with_env(
+        &home,
+        &credential,
+        &[
+            "chat",
+            "send",
+            "--file",
+            draft.to_str().unwrap(),
+            "--no-wait",
+        ],
+        &environment,
+    );
+    assert!(
+        !ignored_flag.status.success(),
+        "Bot shell must reject --no-wait"
+    );
+    assert!(
+        String::from_utf8_lossy(&ignored_flag.stderr).contains("--no-wait"),
+        "{}",
+        String::from_utf8_lossy(&ignored_flag.stderr)
+    );
 
     // A byte-capped answer holds fewer Messages; raising --tail cannot get
     // past the bound, so the notice must not suggest it.

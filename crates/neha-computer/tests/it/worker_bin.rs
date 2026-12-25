@@ -515,6 +515,21 @@ async fn the_worker_binary_runs_a_bots_three_file_and_page_commands() {
         Some("Bearer run-token")
     );
 
+    // `--out -` streams the File bytes to stdout without creating a `-` file.
+    let output = run_bot_command(
+        &workspace,
+        &stub.url,
+        chat,
+        &["file", "get", &file.to_string(), "--out", "-"],
+    )
+    .await;
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "the file's bytes");
+    assert!(
+        !workspace.join("-").exists(),
+        "`file get --out -` must write to stdout, not create a literal `-` file"
+    );
+
     // `--out=` writes the Space's bytes to the local path, and the result is
     // still only the full CLI's `Wrote ... (N bytes).` line.
     let renamed = workspace.join("renamed.md");
@@ -711,6 +726,24 @@ async fn the_worker_binary_runs_a_bots_three_file_and_page_commands() {
         std::fs::read_to_string(&saved_page).unwrap(),
         "<h1>Design Review</h1>"
     );
+
+    // `--out -` writes the Page bytes to stdout without creating a `-` file,
+    // and `page download` is accepted as an alias matching `neha-app`.
+    for verb in ["get", "download"] {
+        let output = run_bot_command(
+            &workspace,
+            &stub.url,
+            chat,
+            &["page", verb, &page_id.to_string(), "--out", "-"],
+        )
+        .await;
+        assert!(output.status.success(), "{}", stderr(&output));
+        assert_eq!(stdout(&output), "<h1>Design Review</h1>");
+        assert!(
+            !workspace.join("-").exists(),
+            "`--out -` must write to stdout, not create a literal `-` file"
+        );
+    }
 }
 
 #[tokio::test]

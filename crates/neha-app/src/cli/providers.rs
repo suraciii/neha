@@ -28,7 +28,7 @@ use crate::client::{self, Credential};
 
 #[derive(Subcommand)]
 pub(super) enum ProviderCommand {
-    /// Connect a Provider.
+    /// Add a custom Provider.
     Add {
         /// A friendly name shown in the Provider list.
         #[arg(long)]

@@ -5,10 +5,10 @@
 //! through the `/api/bot/*` endpoints. The multicall `neha-worker` binary
 //! exposes exactly the commands the system prompt names — `guide [<name>]` for
 //! the read-only built-in guides, `library list`, `file get`, `file put`,
-//! `chat send --file`, `page get`, `page save --file`, and the read-only pulls
-//! `board read`, `task list`, `task get`, and `thread read` (with `--before-seq`
-//! paging) — so a Worker image can leave the whole Space, database, and HTTP
-//! server stack out.
+//! `audio transcribe`, `chat send --file`, `chat export`, `page get`,
+//! `page save --file`, and the read-only pulls `board read`, `task list`,
+//! `task get`, and `thread read` (with `--before-seq` paging) — so a Worker
+//! image can leave the whole Space, database, and HTTP server stack out.
 //!
 //! The contracts are the same as `neha-app`'s Bot session: the same endpoints,
 //! the same bounds, and the same refusal messages. `specs/client/cli.md` owns
@@ -25,6 +25,93 @@ use serde_json::Value;
 
 use super::SPACE_UNREACHABLE;
 use super::config::BotBridge;
+
+/// One command family allowed inside a Bot's Run-scoped shell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BotCliFamily {
+    /// Top-level command name (e.g. `"chat"`, `"guide"`).
+    pub name: &'static str,
+    /// Allowed subcommands under this family; empty means the family takes no subcommand (`guide`).
+    pub subcommands: &'static [&'static str],
+    /// Accepted subcommand aliases under this family (e.g. `"download"` for `page get`).
+    pub aliases: &'static [&'static str],
+}
+
+/// Authoritative catalog of every command family permitted inside a Bot shell.
+///
+/// Both `neha-worker` and `neha-app` enforce and document this exact list so
+/// Hosted Workers and Local Computers expose one identical Bot CLI contract.
+pub const BOT_CLI_FAMILIES: &[BotCliFamily] = &[
+    BotCliFamily {
+        name: "guide",
+        subcommands: &[],
+        aliases: &[],
+    },
+    BotCliFamily {
+        name: "library",
+        subcommands: &["list"],
+        aliases: &[],
+    },
+    BotCliFamily {
+        name: "file",
+        subcommands: &["get", "put"],
+        aliases: &[],
+    },
+    BotCliFamily {
+        name: "audio",
+        subcommands: &["transcribe"],
+        aliases: &[],
+    },
+    BotCliFamily {
+        name: "chat",
+        subcommands: &["send", "export"],
+        aliases: &[],
+    },
+    BotCliFamily {
+        name: "page",
+        subcommands: &["get", "save"],
+        aliases: &["download"],
+    },
+    BotCliFamily {
+        name: "board",
+        subcommands: &["read"],
+        aliases: &[],
+    },
+    BotCliFamily {
+        name: "task",
+        subcommands: &["list", "get"],
+        aliases: &[],
+    },
+    BotCliFamily {
+        name: "thread",
+        subcommands: &["read"],
+        aliases: &[],
+    },
+];
+
+/// Authoritative one-line syntax summary for the 13 Bot shell commands.
+///
+/// Shared by `neha-worker --help` and `NEHA_BOT_TOKEN=... neha --help`.
+pub const BOT_CLI_SYNTAX_LINES: &[&str] = &[
+    "neha guide [<name-or-reference>]",
+    "neha library list [--json]",
+    "neha file get <id> [--out <path>]",
+    "neha file put [--json] <path>",
+    "neha audio transcribe <file> [--timestamps] [--language <code>] [--model <name>] [--json]",
+    "neha chat send --file <path> [--chat <id>] [text]",
+    "neha chat export [--out <path>]",
+    "neha page get <id> [--out <path>]",
+    "neha page save --file <path> --title <title> [--page <id>]",
+    "neha board read [--json] [--no-canvas]",
+    "neha task list [--json]",
+    "neha task get <id> [--tail <n>] [--json]",
+    "neha thread read <id> [--tail <n>] [--before-seq <seq>] [--json]",
+];
+
+/// Returns the Bot CLI family metadata for `name`, if it is allowed in a Bot shell.
+pub fn find_bot_cli_family(name: &str) -> Option<&'static BotCliFamily> {
+    BOT_CLI_FAMILIES.iter().find(|family| family.name == name)
+}
 
 /// The token a run's shell uses to reach its Space.
 const BOT_TOKEN_ENV: &str = "NEHA_BOT_TOKEN";
@@ -299,6 +386,10 @@ impl BotSession {
             .await
             .context("the Space's answer was cut short")?
             .to_vec();
+        if out == Some(Path::new("-")) {
+            write_to_stdout(&bytes)?;
+            return Ok(());
+        }
         let workspace = match out {
             Some(_) => None,
             None => Some(default_download_dir()?),
@@ -330,6 +421,10 @@ impl BotSession {
             .await
             .context("the Space's answer was cut short")?
             .to_vec();
+        if out == Some(Path::new("-")) {
+            write_to_stdout(&bytes)?;
+            return Ok(());
+        }
         let workspace = match out {
             Some(_) => None,
             None => Some(default_download_dir()?),
@@ -971,6 +1066,15 @@ fn default_download_dir_from(
                 .filter(|path| path.is_dir())
         })
         .context("a Bot's shell has no NEHA_WORKING_DIR or HOME folder")
+}
+
+/// Writes bytes directly to standard output and flushes the stream.
+fn write_to_stdout(bytes: &[u8]) -> Result<()> {
+    use std::io::Write as _;
+    let mut stdout = std::io::stdout();
+    stdout.write_all(bytes)?;
+    stdout.flush()?;
+    Ok(())
 }
 
 /// Writes one downloaded File to the destination a `file get` named.

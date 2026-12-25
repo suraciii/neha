@@ -115,6 +115,7 @@ pub(super) enum ComputerCommand {
         direct: bool,
     },
     /// Run this container as a Hosted Computer worker.
+    #[command(hide = true)]
     Worker,
     /// Check the Local session's screen in a disposable process.
     #[command(hide = true)]
@@ -168,7 +169,7 @@ pub(super) enum ComputerCommand {
         #[arg(long)]
         space: String,
     },
-    /// Add the machine that printed a pairing code to this Space.
+    /// Approve a pairing code for a Local Computer.
     Add {
         /// The pairing code the machine printed.
         code: String,
