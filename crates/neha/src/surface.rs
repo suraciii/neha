@@ -66,8 +66,8 @@ pub use runs::{
     TraceText,
 };
 pub use usage::{
-    BotUsageRow, DailyUsagePoint, MemberQuotaMode, MemberQuotaStatus, MemberUsageRow,
-    ModelUsageRow, OriginUsageRow, QuotaStatusResult, SpaceCreditSummary, SpaceQuotaDefaultSet,
+    AccountCreditSummary, BotUsageRow, DailyUsagePoint, MemberQuotaMode, MemberQuotaStatus,
+    MemberUsageRow, ModelUsageRow, OriginUsageRow, QuotaStatusResult, SpaceQuotaDefaultSet,
     SpaceQuotaGetResult, SpaceQuotaMemberSet, UnpricedModelHint, UsagePeriod, UsageQueryScope,
     UsageSummaryRequest, UsageSummaryResult,
 };

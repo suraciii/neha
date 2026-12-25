@@ -111,9 +111,9 @@ pub(crate) trait StoreTx: Send + Sync {
 /// semantics are identical on both SQL backends.
 macro_rules! common_record_backend_methods {
     () => {
-    fn all_members_month_space_spend( &self, month_key: String, ) -> BoxFuture<'_, Result<HashMap<Id, u64>, StoreError>> {
+    fn all_members_month_space_spend( &self, month_key: String, include_compute: bool, ) -> BoxFuture<'_, Result<HashMap<Id, u64>, StoreError>> {
         Box::pin(async move {
-            self.read_op(move |mut exec| Box::pin(async move { billing::all_members_month_space_spend(&mut exec, &month_key).await }))
+            self.read_op(move |mut exec| Box::pin(async move { billing::all_members_month_space_spend(&mut exec, &month_key, include_compute).await }))
                 .await
                 .map_err(StoreError::from)
         })
@@ -672,9 +672,9 @@ macro_rules! common_record_backend_methods {
         })
     }
 
-    fn member_month_space_spend( &self, user: Id, month_key: String, ) -> BoxFuture<'_, Result<u64, StoreError>> {
+    fn member_month_space_spend( &self, user: Id, month_key: String, include_compute: bool, ) -> BoxFuture<'_, Result<u64, StoreError>> {
         Box::pin(async move {
-            self.read_op(move |mut exec| Box::pin(async move { billing::member_month_space_spend(&mut exec, user, &month_key).await }))
+            self.read_op(move |mut exec| Box::pin(async move { billing::member_month_space_spend(&mut exec, user, &month_key, include_compute).await }))
                 .await
                 .map_err(StoreError::from)
         })
@@ -1010,9 +1010,9 @@ macro_rules! common_record_backend_methods {
         })
     }
 
-    fn unsynced_deployment_spend_micro_usd(&self) -> BoxFuture<'_, Result<u64, StoreError>> {
+    fn unsynced_deployment_spend_micro_usd(&self, user: Option<Id>) -> BoxFuture<'_, Result<u64, StoreError>> {
         Box::pin(async move {
-            self.read_op(move |mut exec| Box::pin(async move { billing::unsynced_deployment_spend_micro_usd(&mut exec).await }))
+            self.read_op(move |mut exec| Box::pin(async move { billing::unsynced_deployment_spend_micro_usd(&mut exec, user).await }))
                 .await
                 .map_err(StoreError::from)
         })

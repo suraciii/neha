@@ -3475,7 +3475,7 @@ async fn unsynced_deployment_spend_tracks_only_unsynced_deployment_rows<F: Contr
     assert_eq!(
         fixture
             .store
-            .unsynced_deployment_spend_micro_usd()
+            .unsynced_deployment_spend_micro_usd(None)
             .await
             .unwrap(),
         0
@@ -3522,10 +3522,26 @@ async fn unsynced_deployment_spend_tracks_only_unsynced_deployment_rows<F: Contr
     assert_eq!(
         fixture
             .store
-            .unsynced_deployment_spend_micro_usd()
+            .unsynced_deployment_spend_micro_usd(None)
             .await
             .unwrap(),
         200_000
+    );
+    assert_eq!(
+        fixture
+            .store
+            .unsynced_deployment_spend_micro_usd(Some(user))
+            .await
+            .unwrap(),
+        200_000
+    );
+    assert_eq!(
+        fixture
+            .store
+            .unsynced_deployment_spend_micro_usd(Some(Id::new()))
+            .await
+            .unwrap(),
+        0
     );
 
     fixture
@@ -3536,7 +3552,7 @@ async fn unsynced_deployment_spend_tracks_only_unsynced_deployment_rows<F: Contr
     assert_eq!(
         fixture
             .store
-            .unsynced_deployment_spend_micro_usd()
+            .unsynced_deployment_spend_micro_usd(None)
             .await
             .unwrap(),
         80_000
@@ -3550,7 +3566,7 @@ async fn unsynced_deployment_spend_tracks_only_unsynced_deployment_rows<F: Contr
     assert_eq!(
         fixture
             .store
-            .unsynced_deployment_spend_micro_usd()
+            .unsynced_deployment_spend_micro_usd(None)
             .await
             .unwrap(),
         0
@@ -3746,26 +3762,42 @@ async fn compute_ledger_merges_monthly_and_unsynced_spend<F: ContractFixture>() 
         neha_record::billing::compute_totals_by_member(&since_rows)
     );
 
-    // Model + Compute share the month and the Deployment reconciliation sum.
+    // Space-shared Model spend (excluding Deployment-scoped rows) + Compute (when include_compute is true).
     assert_eq!(
         fixture
             .store
-            .member_month_space_spend(user, "2026-12")
+            .member_month_space_spend(user, "2026-12", true)
             .await
             .unwrap(),
-        380
+        180
+    );
+    assert_eq!(
+        fixture
+            .store
+            .member_month_space_spend(user, "2026-12", false)
+            .await
+            .unwrap(),
+        100
     );
     let by_member = fixture
         .store
-        .all_members_month_space_spend("2026-12")
+        .all_members_month_space_spend("2026-12", true)
         .await
         .unwrap();
-    assert_eq!(by_member.get(&user), Some(&380));
+    assert_eq!(by_member.get(&user), Some(&180));
     assert_eq!(by_member.get(&other_user), Some(&40));
     assert_eq!(
         fixture
             .store
-            .unsynced_deployment_spend_micro_usd()
+            .unsynced_deployment_spend_micro_usd(None)
+            .await
+            .unwrap(),
+        250
+    );
+    assert_eq!(
+        fixture
+            .store
+            .unsynced_deployment_spend_micro_usd(Some(user))
             .await
             .unwrap(),
         250
@@ -3788,7 +3820,7 @@ async fn compute_ledger_merges_monthly_and_unsynced_spend<F: ContractFixture>() 
     assert_eq!(
         fixture
             .store
-            .unsynced_deployment_spend_micro_usd()
+            .unsynced_deployment_spend_micro_usd(None)
             .await
             .unwrap(),
         200
@@ -3904,20 +3936,21 @@ async fn billing_ledger_aggregates_and_quota_configuration<F: ContractFixture>()
     assert_eq!(since.len(), 1);
     assert_eq!(since[0].id, third.id);
 
+    // Space Member monthly limit tracks Space-scoped Providers only (never Deployment or Personal).
     assert_eq!(
         fixture
             .store
-            .member_month_space_spend(user, "2026-12")
+            .member_month_space_spend(user, "2026-12", true)
             .await
             .unwrap(),
-        350
+        100
     );
     let by_member = fixture
         .store
-        .all_members_month_space_spend("2026-12")
+        .all_members_month_space_spend("2026-12", true)
         .await
         .unwrap();
-    assert_eq!(by_member.get(&user), Some(&350));
+    assert_eq!(by_member.get(&user), Some(&100));
     assert_eq!(
         by_member.get(&other_user),
         None,
@@ -12644,6 +12677,7 @@ async fn usage_summary_sql_aggregates_match_row_aggregation<F: ContractFixture>(
         acting_user: None,
         since_micros: None,
         exclude_personal: true,
+        exclude_deployment: false,
         bot,
         include_model: true,
         include_compute: true,
@@ -12776,6 +12810,7 @@ async fn usage_summary_sql_aggregates_match_row_aggregation<F: ContractFixture>(
         acting_user: Some(caller),
         since_micros: None,
         exclude_personal: false,
+        exclude_deployment: false,
         bot: None,
         include_model: true,
         include_compute: true,
@@ -12846,6 +12881,7 @@ async fn usage_summary_sql_aggregates_match_row_aggregation<F: ContractFixture>(
             acting_user: Some(caller),
             since_micros: None,
             exclude_personal: false,
+            exclude_deployment: false,
             bot: None,
             include_model: false,
             include_compute: true,

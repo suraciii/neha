@@ -191,9 +191,8 @@ impl DrainCode {
 
         match refusal {
             ComputeRefusal::Paused => Self::ComputePaused,
-            ComputeRefusal::SpaceCreditExhausted { .. } | ComputeRefusal::SpaceSuspended => {
-                Self::CreditSuspended
-            }
+            ComputeRefusal::AccountCreditExhausted { .. }
+            | ComputeRefusal::AccountSuspended { .. } => Self::CreditSuspended,
             ComputeRefusal::OwnerLimitExceeded { .. } => Self::QuotaExceeded,
             ComputeRefusal::StoreUnavailable => Self::Unavailable,
         }

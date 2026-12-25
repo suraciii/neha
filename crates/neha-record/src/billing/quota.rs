@@ -4,13 +4,13 @@ use std::sync::Arc;
 
 use neha::billing::{DeploymentBudget, MemberBudget};
 use neha::id::Id;
-use neha::surface::{MemberQuotaMode, MemberQuotaStatus, SpaceCreditSummary};
+use neha::surface::{AccountCreditSummary, MemberQuotaMode, MemberQuotaStatus};
 use neha::time::Timestamp;
 use neha::usage::{ComputePolicy, ProviderScope, format_micro_usd};
 
 use super::{
     BillingNotifier, DelegatedModels, HostedComputePricing, QuotaRefusal, QuotaReservations,
-    ReservationGuard, StoredMemberQuota, StoredQuotaPolicy, has_space_unsynced,
+    ReservationGuard, StoredMemberQuota, StoredQuotaPolicy, SubjectResolver, has_space_unsynced,
     reconcile_all_unsynced_deployment_usage,
 };
 use crate::store::RecordBackend;
@@ -31,22 +31,28 @@ pub enum ComputeRefusal {
         /// Whether the caller is the Computer owner (only then are the amounts shown).
         for_owner: bool,
     },
-    /// The Space's Deployment credit balance is exhausted.
-    SpaceCreditExhausted {
+    /// The Computer owner's Account Deployment credit balance is exhausted.
+    AccountCreditExhausted {
         /// Total granted credit.
         granted_micro_usd: u64,
         /// Total spent credit including local unsynced debits.
         spent_micro_usd: u64,
+        /// Whether the caller is the Computer owner (only then are amounts shown).
+        for_owner: bool,
     },
-    /// The Operator suspended this Space's Deployment hosted access.
-    SpaceSuspended,
+    /// The Operator suspended the Computer owner's Deployment hosted access.
+    AccountSuspended {
+        /// Whether the caller is the Computer owner.
+        for_owner: bool,
+    },
     /// The Space or Control Plane store could not be read (fail-closed).
     StoreUnavailable,
 }
 
 impl ComputeRefusal {
-    /// User-facing actionable message. The owner-limit wording never discloses
-    /// another Member's amounts to a caller who does not own the Computer.
+    /// User-facing actionable message. The owner-limit and owner-credit wording
+    /// never discloses another Member's amounts to a caller who does not own
+    /// the Computer.
     #[must_use]
     pub fn message(&self) -> String {
         match self {
@@ -67,16 +73,23 @@ impl ComputeRefusal {
             Self::OwnerLimitExceeded {
                 for_owner: false, ..
             } => "this Bot's Hosted Computer has reached its owner's monthly Space spending limit; ask the Computer's owner or a Space Admin".to_owned(),
-            Self::SpaceCreditExhausted {
+            Self::AccountCreditExhausted {
                 granted_micro_usd,
                 spent_micro_usd,
+                for_owner: true,
             } => format!(
-                "this Space's Deployment Hosted Compute credit is exhausted ({} / {}); ask your Deployment Operator for more credit or run the Bot on a Local Computer",
+                "your Account Deployment credit is exhausted ({} / {}); check Billing in Console or run the Bot on a Local Computer",
                 format_micro_usd(*spent_micro_usd),
                 format_micro_usd(*granted_micro_usd),
             ),
-            Self::SpaceSuspended => {
-                "this Space's Deployment Hosted Compute access is suspended by the Operator; ask your Deployment Operator or run the Bot on a Local Computer".to_owned()
+            Self::AccountCreditExhausted {
+                for_owner: false, ..
+            } => "this Bot's Hosted Computer cannot run because its owner's Deployment credit is exhausted; ask the Computer's owner or run on a Local Computer".to_owned(),
+            Self::AccountSuspended { for_owner: true } => {
+                "your Account's Deployment Hosted Compute access is suspended by the Operator; contact your Deployment Operator or run the Bot on a Local Computer".to_owned()
+            }
+            Self::AccountSuspended { for_owner: false } => {
+                "this Bot's Hosted Computer is suspended by the Deployment Operator; ask the Computer's owner or run on a Local Computer".to_owned()
             }
             Self::StoreUnavailable => {
                 "cannot verify Hosted Compute spending quota right now; please try again".to_owned()
@@ -104,6 +117,16 @@ impl ComputeRefusal {
                 resets_at,
                 for_owner: false,
             },
+            Self::AccountCreditExhausted {
+                granted_micro_usd,
+                spent_micro_usd,
+                ..
+            } => Self::AccountCreditExhausted {
+                granted_micro_usd,
+                spent_micro_usd,
+                for_owner: false,
+            },
+            Self::AccountSuspended { .. } => Self::AccountSuspended { for_owner: false },
             other => other,
         }
     }
@@ -148,14 +171,14 @@ pub fn resolve_member_quota_status(
     }
 }
 
-/// Builds a `SpaceCreditSummary` from raw granted/spent/flag values.
+/// Builds an `AccountCreditSummary` from raw granted/spent/flag values.
 #[must_use]
 pub fn build_credit_summary(
     granted_micro_usd: u64,
     spent_micro_usd: u64,
     suspended: bool,
     global_paused: bool,
-) -> SpaceCreditSummary {
+) -> AccountCreditSummary {
     build_credit_summary_with_compute(
         granted_micro_usd,
         spent_micro_usd,
@@ -165,7 +188,7 @@ pub fn build_credit_summary(
     )
 }
 
-/// Builds a `SpaceCreditSummary` and splits the consumed credit into Models
+/// Builds an `AccountCreditSummary` and splits the consumed credit into Models
 /// and Hosted Compute.
 #[must_use]
 pub fn build_credit_summary_with_compute(
@@ -174,12 +197,12 @@ pub fn build_credit_summary_with_compute(
     compute_spent_micro_usd: u64,
     suspended: bool,
     global_paused: bool,
-) -> SpaceCreditSummary {
+) -> AccountCreditSummary {
     let remaining_micro_usd = granted_micro_usd.saturating_sub(spent_micro_usd);
     let exhausted = global_paused || suspended || remaining_micro_usd == 0;
     let low_credit =
         !exhausted && remaining_below_one_fifth(granted_micro_usd, remaining_micro_usd);
-    SpaceCreditSummary {
+    AccountCreditSummary {
         granted_micro_usd,
         spent_micro_usd,
         compute_spent_micro_usd: compute_spent_micro_usd.min(spent_micro_usd),
@@ -210,6 +233,8 @@ pub struct QuotaCheckContext<'a> {
     pub store: &'a dyn RecordBackend,
     /// Control Plane Deployment Models seam, when hosted.
     pub delegated_models: Option<&'a Arc<dyn DelegatedModels>>,
+    /// Resolves a local User id to its Control Plane delegated subject.
+    pub subject_resolver: Option<&'a dyn SubjectResolver>,
     /// Space identifier for Control Plane Deployment credit lookups.
     pub space_id: Option<Id>,
     /// Per-Space in-flight reservation tracker, when enforced.
@@ -265,7 +290,6 @@ async fn evaluate_quota(
     if ctx.scope == ProviderScope::Personal {
         return Ok(None);
     }
-    let mut deployment_budget = None;
     if ctx.scope == ProviderScope::Deployment {
         let free_call = allow_free && reserve_micro_usd == Some(0) && ctx.model_priced;
         let Some((delegated, space_id)) = ctx.delegated_models.zip(ctx.space_id) else {
@@ -290,13 +314,14 @@ async fn evaluate_quota(
                 ctx.store,
                 delegated,
                 space_id,
+                ctx.subject_resolver,
                 ctx.worker_runtime,
             )
             .await;
         }
         let unsynced = ctx
             .store
-            .unsynced_deployment_spend_micro_usd()
+            .unsynced_deployment_spend_micro_usd(Some(ctx.acting_user))
             .await
             .map_err(|error| {
                 tracing::warn!(
@@ -308,22 +333,27 @@ async fn evaluate_quota(
                 );
                 QuotaRefusal::StoreUnavailable
             })?;
-        let credit = match delegated.space_credit(space_id).await {
+        let subject = match ctx.subject_resolver {
+            Some(resolver) => resolver.subject_for_user(ctx.acting_user).await,
+            None => None,
+        };
+        let credit = match delegated.account_credit(space_id, subject).await {
             Ok(Some(credit)) => credit,
             Ok(None) if free_call => return Ok(None),
             Ok(None) => {
-                return Err(QuotaRefusal::SpaceCreditExhausted {
+                return Err(QuotaRefusal::AccountCreditExhausted {
                     granted_micro_usd: 0,
                     spent_micro_usd: unsynced,
+                    for_owner: true,
                 });
             }
             Err(error) => {
                 tracing::warn!(
                     target: "neha::billing",
-                    event = "billing.space_credit_check_failed",
+                    event = "billing.account_credit_check_failed",
                     %space_id,
                     error = %error,
-                    "failing closed because Control Plane Deployment credit could not be read"
+                    "failing closed because Control Plane Account Deployment credit could not be read"
                 );
                 return Err(QuotaRefusal::StoreUnavailable);
             }
@@ -332,7 +362,7 @@ async fn evaluate_quota(
             return Err(QuotaRefusal::DeploymentPaused);
         }
         if credit.suspended {
-            return Err(QuotaRefusal::SpaceCreditSuspended);
+            return Err(QuotaRefusal::AccountCreditSuspended { for_owner: true });
         }
         if free_call {
             return Ok(None);
@@ -340,29 +370,29 @@ async fn evaluate_quota(
         let effective_spent = credit.spent_micro_usd.saturating_add(unsynced);
         let effective_remaining = credit.remaining_micro_usd.saturating_sub(unsynced);
         if effective_remaining == 0 {
-            return Err(QuotaRefusal::SpaceCreditExhausted {
+            return Err(QuotaRefusal::AccountCreditExhausted {
                 granted_micro_usd: credit.granted_micro_usd,
                 spent_micro_usd: effective_spent,
+                for_owner: true,
             });
         }
-        // A skippable call stops once less than a fifth of the Deployment
-        // credit remains, keeping the tail of the budget for the Runs a Member
-        // is waiting on. The order is deliberate and differs from the Member
-        // branch below: an exhausted Deployment credit is answered by its own
-        // refusal above, because a zero balance is a fact the Deployment
-        // Operator has to act on and a silent skip would hide it. The Member
-        // branch folds `exhausted` into the skip because a Member's month
-        // simply running out is the ordinary end of a quota, not an incident.
         if ctx.skip_when_low_budget
             && remaining_below_one_fifth(credit.granted_micro_usd, effective_remaining)
         {
             return Err(QuotaRefusal::LowBudgetSkipped);
         }
-        deployment_budget = Some(DeploymentBudget {
+        let deployment_budget = Some(DeploymentBudget {
+            user_id: ctx.acting_user,
             granted_micro_usd: credit.granted_micro_usd,
             effective_spent_micro_usd: effective_spent,
             effective_remaining_micro_usd: effective_remaining,
         });
+        // Deployment Models draw exclusively from the Acting User's Account
+        // credit and never consume the Space's per-Member limit on Space keys.
+        if let Some(tracker) = ctx.reservations {
+            return tracker.check_or_reserve(deployment_budget, None, reserve_micro_usd);
+        }
+        return Ok(None);
     }
     let policy = ctx.store.quota_policy().await.map_err(|error| {
         tracing::warn!(
@@ -389,9 +419,10 @@ async fn evaluate_quota(
         .into_iter()
         .find(|row| row.user_id == ctx.acting_user);
     let month = ctx.now.utc_month_key();
+    let include_compute = ctx.delegated_models.is_none();
     let spent = ctx
         .store
-        .member_month_space_spend(ctx.acting_user, month.clone())
+        .member_month_space_spend(ctx.acting_user, month.clone(), include_compute)
         .await
         .map_err(|error| {
             tracing::warn!(
@@ -431,7 +462,7 @@ async fn evaluate_quota(
         resets_at: status.resets_at,
     });
     if let Some(tracker) = ctx.reservations {
-        return tracker.check_or_reserve(deployment_budget, member_budget, reserve_micro_usd);
+        return tracker.check_or_reserve(None, member_budget, reserve_micro_usd);
     }
     Ok(None)
 }
@@ -442,6 +473,8 @@ pub struct ComputeCheckContext<'a> {
     pub store: &'a dyn RecordBackend,
     /// Control Plane Deployment seam, when this Space runs under one.
     pub delegated_models: Option<&'a Arc<dyn DelegatedModels>>,
+    /// Resolves a local User id to its Control Plane delegated subject.
+    pub subject_resolver: Option<&'a dyn SubjectResolver>,
     /// Space identifier for Control Plane policy and credit lookups.
     pub space_id: Option<Id>,
     /// Owner of the Hosted Computer (whose monthly limit and credit are used).
@@ -505,32 +538,114 @@ pub async fn check_compute_allowed(ctx: ComputeCheckContext<'_>) -> Result<(), C
     if policy.paused {
         return Err(ComputeRefusal::Paused);
     }
-    // A suspended Space refuses Hosted Compute even when its rate is Free: the
-    // Operator's suspension governs what the Space may run, not only what it
-    // pays. An absent credit summary means the Space was never suspended. A
-    // Free policy still reads it here because no paid admission runs later.
-    if policy.rate_micro_usd_per_hour == 0 {
-        if let Some(delegated) = ctx.delegated_models {
-            let Some(space_id) = ctx.space_id else {
-                return Err(ComputeRefusal::StoreUnavailable);
-            };
-            match delegated.space_credit(space_id).await {
+    let for_owner = ctx.acting_user == ctx.owner;
+    // Multi-Space Hosted Deployments fund Hosted Compute exclusively from the
+    // Computer owner's Account Deployment credit (never the Space Member limit).
+    if let Some(delegated) = ctx.delegated_models {
+        let Some(space_id) = ctx.space_id else {
+            return Err(ComputeRefusal::StoreUnavailable);
+        };
+        let owner_subject = match ctx.subject_resolver {
+            Some(resolver) => resolver.subject_for_user(ctx.owner).await,
+            None => None,
+        };
+        // A suspended Account refuses Hosted Compute even when its rate is
+        // Free: Operator suspension governs what the Account may run.
+        if policy.rate_micro_usd_per_hour == 0 {
+            match delegated.account_credit(space_id, owner_subject).await {
                 Ok(Some(summary)) if summary.suspended => {
-                    return Err(ComputeRefusal::SpaceSuspended);
+                    return Err(ComputeRefusal::AccountSuspended { for_owner });
                 }
-                Ok(_) => {}
+                Ok(_) => return Ok(()),
                 Err(error) => {
                     tracing::warn!(
                         target: "neha::billing",
-                        event = "billing.space_credit_check_failed",
+                        event = "billing.account_credit_check_failed",
                         %space_id,
                         error = %error,
-                        "failing closed because Control Plane Deployment credit could not be read"
+                        "failing closed because Control Plane Account Deployment credit could not be read"
                     );
                     return Err(ComputeRefusal::StoreUnavailable);
                 }
             }
         }
+        // Match `evaluate_quota`'s fail-closed order: replay deferred debits,
+        // read the owner's local unsynced spend, and read Account credit last.
+        let pending = ctx
+            .store
+            .unsynced_deployment_pending()
+            .await
+            .map_err(|error| {
+                tracing::warn!(
+                    target: "neha::billing",
+                    event = "billing.unsynced_pending_read_failed",
+                    %space_id,
+                    error = %error,
+                    "failing closed because local pending Deployment debits could not be read"
+                );
+                ComputeRefusal::StoreUnavailable
+            })?;
+        if pending || has_space_unsynced(space_id) {
+            reconcile_all_unsynced_deployment_usage(
+                ctx.store,
+                delegated,
+                space_id,
+                ctx.subject_resolver,
+                ctx.worker_runtime,
+            )
+            .await;
+        }
+        let unsynced = ctx
+            .store
+            .unsynced_deployment_spend_micro_usd(Some(ctx.owner))
+            .await
+            .map_err(|error| {
+                tracing::warn!(
+                    target: "neha::billing",
+                    event = "billing.unsynced_spend_read_failed",
+                    %space_id,
+                    error = %error,
+                    "failing closed because local unsynced Deployment spend could not be read"
+                );
+                ComputeRefusal::StoreUnavailable
+            })?;
+        let credit = match delegated.account_credit(space_id, owner_subject).await {
+            Ok(value) => value,
+            Err(error) => {
+                tracing::warn!(
+                    target: "neha::billing",
+                    event = "billing.account_credit_check_failed",
+                    %space_id,
+                    error = %error,
+                    "failing closed because Control Plane Account Deployment credit could not be read"
+                );
+                return Err(ComputeRefusal::StoreUnavailable);
+            }
+        };
+        if credit.as_ref().is_some_and(|summary| summary.suspended) {
+            return Err(ComputeRefusal::AccountSuspended { for_owner });
+        }
+        let Some(credit) = credit else {
+            return Err(ComputeRefusal::AccountCreditExhausted {
+                granted_micro_usd: 0,
+                spent_micro_usd: unsynced,
+                for_owner,
+            });
+        };
+        let effective_spent = credit.spent_micro_usd.saturating_add(unsynced);
+        let effective_remaining = credit.remaining_micro_usd.saturating_sub(unsynced);
+        if effective_remaining == 0 {
+            return Err(ComputeRefusal::AccountCreditExhausted {
+                granted_micro_usd: credit.granted_micro_usd,
+                spent_micro_usd: effective_spent,
+                for_owner,
+            });
+        }
+        return Ok(());
+    }
+    // Single-Space Hosted Deployments have no Deployment credit balance, so a
+    // priced Hosted Computer is bounded by the owner's monthly Space limit.
+    if policy.rate_micro_usd_per_hour == 0 {
         return Ok(());
     }
     let member_policy = ctx.store.quota_policy().await.map_err(|error| {
@@ -560,7 +675,7 @@ pub async fn check_compute_allowed(ctx: ComputeCheckContext<'_>) -> Result<(), C
     let month = ctx.now.utc_month_key();
     let spent = ctx
         .store
-        .member_month_space_spend(ctx.owner, month.clone())
+        .member_month_space_spend(ctx.owner, month.clone(), true)
         .await
         .map_err(|error| {
             tracing::warn!(
@@ -577,81 +692,7 @@ pub async fn check_compute_allowed(ctx: ComputeCheckContext<'_>) -> Result<(), C
             spent_micro_usd: status.spent_micro_usd,
             limit_micro_usd: status.limit_micro_usd.unwrap_or(0),
             resets_at: status.resets_at,
-            for_owner: ctx.acting_user == ctx.owner,
-        });
-    }
-    let Some(delegated) = ctx.delegated_models else {
-        return Ok(());
-    };
-    let Some(space_id) = ctx.space_id else {
-        return Err(ComputeRefusal::StoreUnavailable);
-    };
-    // Match `evaluate_quota`'s fail-closed order: replay deferred debits, read
-    // the local unsynced spend, and read the Control Plane credit last. An
-    // early credit snapshot would let a concurrent replay that exhausts the
-    // balance still admit the Computer.
-    let pending = ctx
-        .store
-        .unsynced_deployment_pending()
-        .await
-        .map_err(|error| {
-            tracing::warn!(
-                target: "neha::billing",
-                event = "billing.unsynced_pending_read_failed",
-                %space_id,
-                error = %error,
-                "failing closed because local pending Deployment debits could not be read"
-            );
-            ComputeRefusal::StoreUnavailable
-        })?;
-    if pending || has_space_unsynced(space_id) {
-        reconcile_all_unsynced_deployment_usage(ctx.store, delegated, space_id, ctx.worker_runtime)
-            .await;
-    }
-    let unsynced = ctx
-        .store
-        .unsynced_deployment_spend_micro_usd()
-        .await
-        .map_err(|error| {
-            tracing::warn!(
-                target: "neha::billing",
-                event = "billing.unsynced_spend_read_failed",
-                %space_id,
-                error = %error,
-                "failing closed because local unsynced Deployment spend could not be read"
-            );
-            ComputeRefusal::StoreUnavailable
-        })?;
-    let credit = match delegated.space_credit(space_id).await {
-        Ok(value) => value,
-        Err(error) => {
-            tracing::warn!(
-                target: "neha::billing",
-                event = "billing.space_credit_check_failed",
-                %space_id,
-                error = %error,
-                "failing closed because Control Plane Deployment credit could not be read"
-            );
-            return Err(ComputeRefusal::StoreUnavailable);
-        }
-    };
-    if credit.as_ref().is_some_and(|summary| summary.suspended) {
-        return Err(ComputeRefusal::SpaceSuspended);
-    }
-    let Some(credit) = credit else {
-        // A Deployment that governs Hosted Compute prices has an
-        // authoritative zero balance until credit is granted.
-        return Err(ComputeRefusal::SpaceCreditExhausted {
-            granted_micro_usd: 0,
-            spent_micro_usd: unsynced,
-        });
-    };
-    let effective_spent = credit.spent_micro_usd.saturating_add(unsynced);
-    let effective_remaining = credit.remaining_micro_usd.saturating_sub(unsynced);
-    if effective_remaining == 0 {
-        return Err(ComputeRefusal::SpaceCreditExhausted {
-            granted_micro_usd: credit.granted_micro_usd,
-            spent_micro_usd: effective_spent,
+            for_owner,
         });
     }
     Ok(())

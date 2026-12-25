@@ -75,6 +75,7 @@ import type {
 import { createJoinFlow, type JoinRefs } from "../model/joinFlow";
 import { createOperatorInvitations } from "../model/operatorInvitations";
 import { createSpaceActions, type SpaceActionRefs } from "../model/spaceActions";
+import AccountBillingView from "./AccountBillingView";
 import AdminView from "./AdminView";
 import "./ConsoleApp.css";
 import HostAccountPage from "./HostAccountPage";
@@ -308,6 +309,7 @@ export default function ConsoleApp() {
       default_section: single ? "account" : "spaces",
       spaces: { visible: true, can_create: !single },
       invitations: { received: false, can_join_by_link: !single, pending_count: 0 },
+      billing: { visible: !single },
       account: {
         credentials: true,
         email: value.require_email,
@@ -371,6 +373,9 @@ export default function ConsoleApp() {
         label: t("console.nav.invitations"),
         badge: invitations.pending_count,
       });
+    }
+    if (value.billing?.visible) {
+      items.push({ section: "billing", label: t("console.nav.billing") });
     }
     items.push({ section: "account", label: t("console.nav.account") });
     if (value.administration) {
@@ -746,6 +751,9 @@ export default function ConsoleApp() {
     const current = address.canonical === null ? address : readConsoleAddress();
     setSection(current.section);
     if (current.adminTab !== null) selectAdminTab(current.adminTab);
+    if (current.section === "billing" && account() !== null && capabilities()?.billing?.visible) {
+      void adminBilling.loadAccountBilling();
+    }
     settleAdminSection(current.section, current.adminTab);
   }
 
@@ -808,6 +816,7 @@ export default function ConsoleApp() {
     const address = readConsoleAddress();
     if (address.section === null) return consoleHref(defaultSection(value));
     if (address.section === "admin") return null;
+    if (address.section === "billing" && value.account === null) return null;
     const capabilities = capabilitiesOf(value);
     if (capabilities === null) return null;
     const available =
@@ -817,7 +826,9 @@ export default function ConsoleApp() {
           ? capabilities.invitations.received ||
             capabilities.invitations.can_join_by_link ||
             capabilities.invitations.pending_count > 0
-          : address.section === "account";
+          : address.section === "billing"
+            ? capabilities.billing?.visible === true
+            : address.section === "account";
     return available ? null : consoleHref(defaultSection(value));
   }
 
@@ -1546,6 +1557,18 @@ export default function ConsoleApp() {
                     returnTo={loginReturnTarget()}
                     invitationToken={loginJoin() ? spaceInviteToken() : undefined}
                     onAuthed={afterLogin}
+                  />
+                </Show>
+
+                <Show
+                  when={section() === "billing" && account() && capabilities()?.billing?.visible}
+                >
+                  <AccountBillingView
+                    overview={adminBilling.accountBilling()}
+                    loading={adminBilling.loadingAccountBilling()}
+                    period={adminBilling.accountBillingPeriod()}
+                    domain={known().domain}
+                    onPeriod={(period) => void adminBilling.loadAccountBilling(period)}
                   />
                 </Show>
 

@@ -10,16 +10,16 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub use neha_host::{
-    AcceptInvitationResponse, AdminAccountView, AdminAccountsResponse, AdminCatalogResponse,
-    AdminCreditAdjustmentResponse, AdminCreditsOverview, AdminModelUpdatedResponse,
-    AdminModelsResponse, AdminPreviewModelsResponse, AdminProviderCreatedResponse,
-    AdminProviderTestResponse, AdminProviderUpdatedResponse, AdminProvidersResponse,
-    AdminSpaceCreditDetail, AdminSpaceView, AdminSpacesResponse, AdminUsageSummary,
-    AdminWebSearchKeyRequest, AdminWebSearchTestResponse, AdminWebSearchUpdate, AdmissionSettings,
-    AuthenticatorSetup, BillingConfigResponse, ConnectPairResponse, ConnectPairState,
-    CreatedInvitation, CreatedSpaceResponse, DeploymentConfig, DeviceApprovalResponse, HostAccount,
-    HostInvitation, HostMe, HostSpace, InvitationsResponse, MailTestResponse, SessionView,
-    SpaceInvitationInfo, SpaceView, SpacesResponse, UrlResponse,
+    AcceptInvitationResponse, AccountBillingOverview, AdminAccountCreditDetail, AdminAccountView,
+    AdminAccountsResponse, AdminCatalogResponse, AdminCreditAdjustmentResponse,
+    AdminCreditsOverview, AdminModelUpdatedResponse, AdminModelsResponse,
+    AdminPreviewModelsResponse, AdminProviderCreatedResponse, AdminProviderTestResponse,
+    AdminProviderUpdatedResponse, AdminProvidersResponse, AdminSpaceView, AdminSpacesResponse,
+    AdminUsageSummary, AdminWebSearchKeyRequest, AdminWebSearchTestResponse, AdminWebSearchUpdate,
+    AdmissionSettings, AuthenticatorSetup, BillingConfigResponse, ConnectPairResponse,
+    ConnectPairState, CreatedInvitation, CreatedSpaceResponse, DeploymentConfig,
+    DeviceApprovalResponse, HostAccount, HostInvitation, HostMe, HostSpace, InvitationsResponse,
+    MailTestResponse, SessionView, SpaceInvitationInfo, SpaceView, SpacesResponse, UrlResponse,
 };
 pub use neha_host_api::{
     AdminMcpOAuthClientInput, AdminMcpOAuthClientView, AdminPluginIndex, AdminPluginSettings,
@@ -2036,15 +2036,14 @@ pub async fn admin_reset_oauth_clients(
         .context("the deployment did not answer with JSON")
 }
 
-/// Returns one Space's credit balance and grant ledger (Operator only).
-pub async fn admin_credit_detail(
+/// Returns the signed-in Account's self-service Deployment billing overview.
+pub async fn account_billing(
     credential: &HostCredential,
-    space_id: &str,
-) -> Result<AdminSpaceCreditDetail> {
-    let space_id = path_segment(space_id)?;
+    period: &str,
+) -> Result<AccountBillingOverview> {
     let response = client()
         .get(format!(
-            "{}/api/host/admin/credits/{space_id}",
+            "{}/api/host/billing?period={period}",
             credential.url
         ))
         .bearer_auth(&credential.token)
@@ -2059,18 +2058,41 @@ pub async fn admin_credit_detail(
         .context("the deployment did not answer with JSON")
 }
 
-/// Grants Deployment credit to one Space (Operator only).
+/// Returns one Account's credit balance and grant ledger (Operator only).
+pub async fn admin_credit_detail(
+    credential: &HostCredential,
+    account_id: &str,
+) -> Result<AdminAccountCreditDetail> {
+    let account_id = path_segment(account_id)?;
+    let response = client()
+        .get(format!(
+            "{}/api/host/admin/credits/{account_id}",
+            credential.url
+        ))
+        .bearer_auth(&credential.token)
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    accepted(response)
+        .await?
+        .json()
+        .await
+        .context("the deployment did not answer with JSON")
+}
+
+/// Grants Deployment credit to one Account (Operator only).
 pub async fn admin_grant_credit(
     credential: &HostCredential,
-    space_id: &str,
+    account_id: &str,
     amount_usd: &str,
     note: Option<&str>,
 ) -> Result<AdminCreditAdjustmentResponse> {
-    let space_id = path_segment(space_id)?;
+    let account_id = path_segment(account_id)?;
     let origin = origin(&credential.url)?;
     let response = client()
         .post(format!(
-            "{}/api/host/admin/credits/{space_id}/grant",
+            "{}/api/host/admin/credits/{account_id}/grant",
             credential.url
         ))
         .header(ORIGIN, origin)
@@ -2087,18 +2109,18 @@ pub async fn admin_grant_credit(
         .context("the deployment did not answer with JSON")
 }
 
-/// Revokes remaining Deployment credit from one Space (Operator only).
+/// Revokes remaining Deployment credit from one Account (Operator only).
 pub async fn admin_revoke_credit(
     credential: &HostCredential,
-    space_id: &str,
+    account_id: &str,
     amount_usd: &str,
     note: Option<&str>,
 ) -> Result<AdminCreditAdjustmentResponse> {
-    let space_id = path_segment(space_id)?;
+    let account_id = path_segment(account_id)?;
     let origin = origin(&credential.url)?;
     let response = client()
         .post(format!(
-            "{}/api/host/admin/credits/{space_id}/revoke",
+            "{}/api/host/admin/credits/{account_id}/revoke",
             credential.url
         ))
         .header(ORIGIN, origin)
@@ -2115,17 +2137,17 @@ pub async fn admin_revoke_credit(
         .context("the deployment did not answer with JSON")
 }
 
-/// Suspends or resumes one Space's Deployment hosted Model access (Operator only).
+/// Suspends or resumes one Account's Deployment hosted access (Operator only).
 pub async fn admin_set_credit_suspended(
     credential: &HostCredential,
-    space_id: &str,
+    account_id: &str,
     suspended: bool,
 ) -> Result<AdminCreditAdjustmentResponse> {
-    let space_id = path_segment(space_id)?;
+    let account_id = path_segment(account_id)?;
     let origin = origin(&credential.url)?;
     let response = client()
         .patch(format!(
-            "{}/api/host/admin/credits/{space_id}",
+            "{}/api/host/admin/credits/{account_id}",
             credential.url
         ))
         .header(ORIGIN, origin)
@@ -2142,14 +2164,15 @@ pub async fn admin_set_credit_suspended(
         .context("the deployment did not answer with JSON")
 }
 
-/// Reads Deployment hosted Model usage analytics (Operator only).
+/// Reads Deployment hosted usage analytics (Operator only).
 pub async fn admin_usage(
     credential: &HostCredential,
     period: &str,
     space_id: Option<&str>,
+    account_id: Option<&str>,
     kind: &str,
 ) -> Result<AdminUsageSummary> {
-    let url = admin_usage_url(&credential.url, period, space_id, kind);
+    let url = admin_usage_url(&credential.url, period, space_id, account_id, kind);
     let response = client()
         .get(url)
         .bearer_auth(&credential.token)
@@ -2166,11 +2189,21 @@ pub async fn admin_usage(
 
 /// Names the usage family in the request, so the Deployment can filter the
 /// report it answers rather than leaving the CLI to discard figures.
-fn admin_usage_url(deployment: &str, period: &str, space_id: Option<&str>, kind: &str) -> String {
+fn admin_usage_url(
+    deployment: &str,
+    period: &str,
+    space_id: Option<&str>,
+    account_id: Option<&str>,
+    kind: &str,
+) -> String {
     let mut url = format!("{deployment}/api/host/admin/usage?period={period}&kind={kind}");
     if let Some(space_id) = space_id {
         url.push_str("&space_id=");
         url.push_str(space_id);
+    }
+    if let Some(account_id) = account_id {
+        url.push_str("&account_id=");
+        url.push_str(account_id);
     }
     url
 }
@@ -2512,7 +2545,7 @@ mod tests {
     #[test]
     fn admin_usage_asks_the_deployment_for_one_usage_family() {
         assert_eq!(
-            admin_usage_url("https://neha.example", "month", None, "compute"),
+            admin_usage_url("https://neha.example", "month", None, None, "compute"),
             "https://neha.example/api/host/admin/usage?period=month&kind=compute"
         );
         assert_eq!(
@@ -2520,9 +2553,10 @@ mod tests {
                 "https://neha.example",
                 "7d",
                 Some("01890a5d-ac96-774b-bcce-b302099a805d"),
+                Some("01890a5d-ac96-774b-bcce-b302099a805e"),
                 "all"
             ),
-            "https://neha.example/api/host/admin/usage?period=7d&kind=all&space_id=01890a5d-ac96-774b-bcce-b302099a805d"
+            "https://neha.example/api/host/admin/usage?period=7d&kind=all&space_id=01890a5d-ac96-774b-bcce-b302099a805d&account_id=01890a5d-ac96-774b-bcce-b302099a805e"
         );
     }
 
@@ -2884,7 +2918,7 @@ mod tests {
                     recorder.lock().unwrap().push(body);
                     axum::Json(json!({
                         "credit": {
-                            "space_id": "01890a5d-ac96-774b-bcce-b302099a805c",
+                            "account_id": "01890a5d-ac96-774b-bcce-b302099a805c",
                             "granted_micro_usd": 10_000_000,
                             "spent_micro_usd": 3_000_000,
                             "compute_spent_micro_usd": 2_000_000,

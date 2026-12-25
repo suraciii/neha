@@ -76,11 +76,11 @@ One Control Plane and one or more Spaces, run either locally on a User's machine
 _Avoid_: installation, instance, site
 
 **Control Plane**:
-The authority that owns a Deployment's Accounts, credentials, Sessions, invitations, admission policy, Space directory, Deployment Providers, Space credit balances, and Deployment usage ledger. Each Space owns its business data and delegates identity, Membership changes, and Deployment Model execution and debits to the Control Plane.
+The authority that owns a Deployment's Accounts, credentials, Sessions, invitations, admission policy, Space directory, Deployment Providers, Account credit balances, and Deployment usage ledger. Each Space owns its business data and delegates identity, Membership changes, and Deployment Model execution and debits to the Control Plane.
 _Avoid_: host server, identity service, deployment root
 
 **Console**:
-The Control Plane's browser surface for every Account on a Hosted Deployment: its Spaces, received Space invitations, Account and security settings, and—for an Operator—Deployment administration.
+The Control Plane's browser surface for every Account on a Hosted Deployment: its Spaces, received Space invitations, Account and security settings, Account billing and Deployment credit when hosted billing is active, and—for an Operator—Deployment administration.
 _Avoid_: admin console, host app, host pages, deployment root, root view, account portal, space client (use Space view)
 
 **Account**:
@@ -152,7 +152,7 @@ A User who belongs to a Space without administering it: uses the Space, reads it
 _Avoid_: regular user, participant, non-admin
 
 **Operator**:
-The party that runs a Deployment: supplies its infrastructure and origin, configures its admission policy, disables or resumes Accounts and Spaces, manages Accounts and Space lifecycle, and administers Deployment Providers, published Models, and Space credit balances. A single-Space Deployment's Space Owner is its Operator, and ownership transfer transfers Operator; a multi-Space Deployment's Operator is separate from Space ownership. Only an Operator may reset another User's Authenticator, never their own.
+The party that runs a Deployment: supplies its infrastructure and origin, configures its admission policy, disables or resumes Accounts and Spaces, manages Accounts and Space lifecycle, and administers Deployment Providers, published Models, and Account credit balances. A single-Space Deployment's Space Owner is its Operator, and ownership transfer transfers Operator; a multi-Space Deployment's Operator is separate from Space ownership. Only an Operator may reset another User's Authenticator, never their own.
 _Avoid_: sysadmin, system administrator, deployment owner
 
 **Space quota**:
@@ -352,7 +352,7 @@ A Card with which a Bot asks the Acting User for a Vault entry. The User may fil
 _Avoid_: secret prompt, credential card
 
 **Provider**:
-A source of Models reachable by a Deployment, a Space, or a User: a known vendor reached with an API key, or an OpenAI-compatible server reached with its address. A Provider has one scope: Personal (owned by one User inside a Space), Space (owned by a Space and administered by its Admins), or Deployment (owned by the Operator on the Control Plane and metered to Spaces through a credit balance).
+A source of Models reachable by a Deployment, a Space, or a User: a known vendor reached with an API key, or an OpenAI-compatible server reached with its address. A Provider has one scope: Personal (owned by one User inside a Space), Space (owned by a Space and administered by its Admins), or Deployment (owned by the Operator on the Control Plane and metered to Accounts through Deployment credit).
 _Avoid_: vendor, backend, adapter, service
 
 **Model**:
@@ -376,11 +376,11 @@ The price of one hour of Hosted Compute for a Deployment, stored as integer micr
 _Avoid_: compute price, tariff, per-hour cost
 
 **Deployment credit**:
-The dollar balance a Space spends on Deployment Models and Hosted Compute. The Control Plane holds it, the Operator funds it, and a Space spends it on both.
+The dollar balance an Account spends on Deployment Models, Deployment hosted web search, and Hosted Compute across every Space the Account uses on a multi-Space Deployment. The Control Plane holds it, the Operator funds it, and each call or Compute session debits the paying User's Account.
 _Avoid_: wallet, balance (unqualified), credit line
 
 **Space Member quota**:
-A Space Member's monthly spending limit, covering Space Providers, Deployment Models, and the Hosted Compute their Computers consume. Personal Models never count against it.
+A Space Member's monthly spending limit, covering Space Providers—and Hosted Compute on single-Space Hosted Deployments that carry no Deployment credit. Personal Models and Account-funded Deployment resources never count against it.
 _Avoid_: user limit, seat budget, plan quota
 
 **MCP server**:

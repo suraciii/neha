@@ -55,7 +55,7 @@ export function workspaceState() {
       string,
       { mode: "default" | "unlimited" | "custom"; limit?: number | null }
     >,
-    deploymentCredit: null as import("@/shared/api").SpaceCreditSummary | null,
+    deploymentCredit: null as import("@/shared/api").AccountCreditSummary | null,
     // The clients signed in as the account, and the one the caller reads through.
     // The session commands answer from the list, and only that id reads current.
     sessions: defaultSessions() as Session[],

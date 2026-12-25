@@ -24,7 +24,7 @@ use neha::usage::{ComputePolicy, calculate_compute_cost_micro_usd};
 use crate::seam::{ComputeUsageDebit, DelegatedModels, HostedComputePricing};
 use neha_record::billing::{
     ComputeBillingScope, ComputeCheckContext, ComputeRefusal, ComputeUsageRecordRow,
-    check_compute_allowed, reconcile_unsynced_compute_usage,
+    SubjectResolver, check_compute_allowed, reconcile_unsynced_compute_usage,
 };
 use neha_record::state::SharedState;
 #[cfg(test)]
@@ -125,6 +125,7 @@ pub struct ComputeMeter {
     state: SharedState,
     space_id: Option<Id>,
     delegated: Option<Arc<dyn DelegatedModels>>,
+    subjects: Option<Arc<dyn SubjectResolver>>,
     /// The Control Plane seam that owns this deployment's Hosted Compute rate
     /// and pause state. A Hosting process answers for a single-Space and a
     /// multi-Space deployment from the same configuration row.
@@ -258,6 +259,7 @@ impl ComputeMeter {
             state,
             space_id,
             delegated,
+            subjects: None,
             pricing,
             worker_runtime: OnceLock::new(),
             fixed_policy,
@@ -274,6 +276,19 @@ impl ComputeMeter {
             unsynced_dirty: AtomicBool::new(true),
             settlement: tokio::sync::Mutex::new(()),
         })
+    }
+
+    /// Attaches a `SubjectResolver` so Hosted Compute admission checks and
+    /// debits target the Computer Owner's Control Plane Account.
+    #[must_use]
+    pub fn with_subject_resolver(
+        mut self: Arc<Self>,
+        subjects: Arc<dyn SubjectResolver>,
+    ) -> Arc<Self> {
+        if let Some(inner) = Arc::get_mut(&mut self) {
+            inner.subjects = Some(subjects);
+        }
+        self
     }
 
     /// Attaches this Space's Worker manager so admission-time debit replays
@@ -392,6 +407,7 @@ impl ComputeMeter {
             store: self.store.as_ref(),
             delegated_models: self.delegated.as_ref(),
             space_id: self.space_id,
+            subject_resolver: self.subjects.as_deref(),
             pricing: self.pricing.as_deref(),
             worker_runtime: worker
                 .as_deref()
@@ -744,7 +760,13 @@ impl ComputeMeter {
         let (Some(delegated), Some(space_id)) = (&self.delegated, self.space_id) else {
             return;
         };
-        reconcile_unsynced_compute_usage(self.store.as_ref(), delegated, space_id).await;
+        reconcile_unsynced_compute_usage(
+            self.store.as_ref(),
+            delegated,
+            space_id,
+            self.subjects.as_deref(),
+        )
+        .await;
         // The replay marks each row synced; re-read to learn whether every one
         // landed, or the read itself failed, instead of assuming this attempt
         // succeeded.
@@ -954,9 +976,14 @@ impl ComputeMeter {
         let (Some(delegated), Some(space_id)) = (&self.delegated, self.space_id) else {
             return;
         };
+        let subject = match &self.subjects {
+            Some(resolver) => resolver.subject_for_user(row.owner_user_id).await,
+            None => None,
+        };
         let debit = ComputeUsageDebit {
             idempotency_key: row.idempotency_key.clone(),
             space_id,
+            subject,
             computer_id: row.computer_id,
             session_id: row.session_id.clone(),
             slice_index: row.slice_index,
@@ -1245,7 +1272,7 @@ impl ComputeMeter {
 mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    use neha::surface::SpaceCreditSummary;
+    use neha::surface::AccountCreditSummary;
 
     use super::*;
     use crate::home::Home;
@@ -1308,7 +1335,11 @@ mod tests {
     }
 
     impl DelegatedModels for StubDelegated {
-        fn catalog(&self, _space_id: Id) -> BoxFuture<'_, Result<DeploymentModelCatalog, String>> {
+        fn catalog(
+            &self,
+            _space_id: Id,
+            _subject: Option<String>,
+        ) -> BoxFuture<'_, Result<DeploymentModelCatalog, String>> {
             Box::pin(async { Ok(DeploymentModelCatalog::default()) })
         }
 
@@ -1320,10 +1351,11 @@ mod tests {
             Box::pin(async { Ok(None) })
         }
 
-        fn space_credit(
+        fn account_credit(
             &self,
             _space_id: Id,
-        ) -> BoxFuture<'_, Result<Option<SpaceCreditSummary>, String>> {
+            _subject: Option<String>,
+        ) -> BoxFuture<'_, Result<Option<AccountCreditSummary>, String>> {
             let exhausted = self.exhausted.load(Ordering::SeqCst);
             let suspended = self.suspended.load(Ordering::SeqCst);
             Box::pin(async move {
@@ -1373,7 +1405,7 @@ mod tests {
         fn record_compute_debit(
             &self,
             debit: ComputeUsageDebit,
-        ) -> BoxFuture<'_, Result<SpaceCreditSummary, String>> {
+        ) -> BoxFuture<'_, Result<AccountCreditSummary, String>> {
             let ok = self.debit_ok.load(Ordering::SeqCst);
             self.debits
                 .lock()
@@ -1643,16 +1675,19 @@ mod tests {
 
     #[tokio::test]
     async fn admission_uses_merged_member_spend_and_owner_privacy() {
-        let (_dir, store, state, delegated, _clock) = fixture().await;
-        let space_id = delegated.space_id;
-        let meter: Arc<dyn DelegatedModels> = delegated.clone();
+        let (_dir, store, state, _delegated, _clock) = fixture().await;
+        // Single-Space Hosted Deployment (no multi-Space Account credit):
+        // Hosted Compute counts toward the Computer owner's Space monthly limit.
         let meter = ComputeMeter::new(
             store.backend(),
             state,
-            Some(space_id),
-            Some(meter),
             None,
-            ComputePolicy::free(),
+            None,
+            None,
+            ComputePolicy {
+                rate_micro_usd_per_hour: 60_000,
+                paused: false,
+            },
         );
         let owner = Id::new();
         let other = Id::new();
@@ -1843,7 +1878,7 @@ mod tests {
         assert_eq!(refusals[0].0, computer);
         assert!(matches!(
             refusals[0].1,
-            ComputeRefusal::SpaceCreditExhausted { .. }
+            ComputeRefusal::AccountCreditExhausted { .. }
         ));
         assert!(refusals[0].1.message().contains("credit is exhausted"));
     }
@@ -1939,7 +1974,10 @@ mod tests {
         let refusals = meter.settle_due().await;
         assert_eq!(refusals.len(), 1);
         assert_eq!(refusals[0].0, computer);
-        assert!(matches!(refusals[0].1, ComputeRefusal::SpaceSuspended));
+        assert!(matches!(
+            refusals[0].1,
+            ComputeRefusal::AccountSuspended { .. }
+        ));
     }
 
     #[tokio::test]

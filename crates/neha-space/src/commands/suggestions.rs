@@ -969,7 +969,8 @@ async fn build_context(
         match from_state {
             Some(reads) => reads,
             None => {
-                let deployment = super::load_deployment_catalog(context.delegated_models()).await;
+                let deployment =
+                    super::load_deployment_catalog(context.delegated_models(), None).await;
                 let state = context
                     .state
                     .read()

@@ -44,18 +44,18 @@ use account::{
 };
 
 use admin::{
-    admin_accounts, admin_add_deployment_provider, admin_add_oauth_client, admin_billing_catalog,
-    admin_clear_web_search_key, admin_delete_deployment_provider, admin_delete_oauth_client,
-    admin_deployment_usage, admin_get_admission, admin_get_billing_config,
-    admin_get_plugin_settings, admin_get_web_search, admin_grant_space_credit,
-    admin_list_deployment_models, admin_list_deployment_providers, admin_list_oauth_clients,
-    admin_list_space_credits, admin_preview_deployment_provider_models, admin_reset_oauth_clients,
-    admin_reset_plugin_settings, admin_revoke_space_credit, admin_set_space_credit_suspended,
-    admin_set_web_search_key, admin_space_credit_detail, admin_spaces, admin_system,
-    admin_test_deployment_provider, admin_test_mail, admin_test_web_search, admin_update_admission,
-    admin_update_billing_config, admin_update_deployment_model, admin_update_deployment_provider,
-    admin_update_oauth_client, admin_update_plugin_settings, admin_update_web_search,
-    reset_authenticator, update_account,
+    account_billing, admin_account_credit_detail, admin_accounts, admin_add_deployment_provider,
+    admin_add_oauth_client, admin_billing_catalog, admin_clear_web_search_key,
+    admin_delete_deployment_provider, admin_delete_oauth_client, admin_deployment_usage,
+    admin_get_admission, admin_get_billing_config, admin_get_plugin_settings, admin_get_web_search,
+    admin_grant_account_credit, admin_list_account_credits, admin_list_deployment_models,
+    admin_list_deployment_providers, admin_list_oauth_clients,
+    admin_preview_deployment_provider_models, admin_reset_oauth_clients,
+    admin_reset_plugin_settings, admin_revoke_account_credit, admin_set_account_credit_suspended,
+    admin_set_web_search_key, admin_spaces, admin_system, admin_test_deployment_provider,
+    admin_test_mail, admin_test_web_search, admin_update_admission, admin_update_billing_config,
+    admin_update_deployment_model, admin_update_deployment_provider, admin_update_oauth_client,
+    admin_update_plugin_settings, admin_update_web_search, reset_authenticator, update_account,
 };
 
 use auth::{
@@ -180,6 +180,7 @@ pub fn router(hosting: Arc<ControlPlane>) -> Router {
         )
         .route("/api/host/sessions/{id}", delete(revoke_session))
         .route("/api/host/me", get(me))
+        .route("/api/host/billing", get(account_billing))
         .route(
             "/api/host/invitations",
             get(list_invitations).post(create_invitation),
@@ -272,18 +273,18 @@ pub fn router(hosting: Arc<ControlPlane>) -> Router {
             "/api/host/admin/billing/config",
             get(admin_get_billing_config).patch(admin_update_billing_config),
         )
-        .route("/api/host/admin/credits", get(admin_list_space_credits))
+        .route("/api/host/admin/credits", get(admin_list_account_credits))
         .route(
             "/api/host/admin/credits/{id}",
-            get(admin_space_credit_detail).patch(admin_set_space_credit_suspended),
+            get(admin_account_credit_detail).patch(admin_set_account_credit_suspended),
         )
         .route(
             "/api/host/admin/credits/{id}/grant",
-            post(admin_grant_space_credit),
+            post(admin_grant_account_credit),
         )
         .route(
             "/api/host/admin/credits/{id}/revoke",
-            post(admin_revoke_space_credit),
+            post(admin_revoke_account_credit),
         )
         .route("/api/host/admin/usage", get(admin_deployment_usage))
         .route(

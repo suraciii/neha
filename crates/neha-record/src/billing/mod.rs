@@ -25,7 +25,7 @@ mod summary;
 pub use meter::RunUsageMeter;
 pub use ports::{
     BillingNotifier, BoxFuture, DelegatedModels, DeploymentModelCatalog, DeploymentModelRuntime,
-    DeploymentWebSearchRuntime, HostedComputePricing,
+    DeploymentWebSearchRuntime, HostedComputePricing, SubjectResolver,
 };
 pub use quota::{
     ComputeCheckContext, ComputeRefusal, QuotaCheckContext, build_credit_summary,

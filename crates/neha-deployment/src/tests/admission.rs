@@ -410,17 +410,11 @@ async fn email_otp_handles_anti_enumeration_totp_passwordless_signup_and_initial
         .unwrap();
     assert_eq!(me["has_password"], json!(false));
 
-    // Check that the auto-created Space received $5.00 initial credit because email was verified via OTP.
-    let spaces = fixture
-        .get("/api/host/spaces", DOMAIN, Some(&fast_cookie))
-        .await
-        .json::<Value>()
-        .await
-        .unwrap();
-    let space_id = spaces["spaces"][0]["id"].as_str().unwrap();
+    // Check that the Account received $5.00 initial credit because email was verified via OTP.
+    let account_id = me["id"].as_str().unwrap();
     let credit = fixture
         .get(
-            &format!("/api/host/admin/credits/{space_id}"),
+            &format!("/api/host/admin/credits/{account_id}"),
             DOMAIN,
             Some(&root_cookie),
         )
@@ -428,7 +422,7 @@ async fn email_otp_handles_anti_enumeration_totp_passwordless_signup_and_initial
         .json::<Value>()
         .await
         .unwrap();
-    assert_eq!(credit["space"]["granted_micro_usd"], json!(5_000_000));
+    assert_eq!(credit["account"]["granted_micro_usd"], json!(5_000_000));
 
     // Passwordless account refuses password login until it sets its first password.
     for pw in ["", "anything at all"] {
@@ -564,7 +558,7 @@ async fn initial_credit_waits_for_email_verification_when_mailer_is_configured()
         .await;
     assert_eq!(missing_code.status(), StatusCode::BAD_REQUEST);
 
-    // An existing unverified Account (e.g., Operator created by setup) gets $0 initial credit on Space creation
+    // An existing unverified Account (e.g., Operator created by setup) gets $0 initial credit
     // until it verifies its email address.
     let owner_me = fixture
         .get("/api/host/me", DOMAIN, Some(&root_cookie))
@@ -573,12 +567,12 @@ async fn initial_credit_waits_for_email_verification_when_mailer_is_configured()
         .await
         .unwrap();
     assert_eq!(owner_me["email_verified"], json!(false));
+    let owner_id = owner_me["id"].as_str().unwrap().to_owned();
 
-    let space = fixture.create_space(&root_cookie, "Owner Space").await;
-    let space_id = space["id"].as_str().unwrap().to_owned();
+    let _space = fixture.create_space(&root_cookie, "Owner Space").await;
     let before = fixture
         .get(
-            &format!("/api/host/admin/credits/{space_id}"),
+            &format!("/api/host/admin/credits/{owner_id}"),
             DOMAIN,
             Some(&root_cookie),
         )
@@ -586,9 +580,9 @@ async fn initial_credit_waits_for_email_verification_when_mailer_is_configured()
         .json::<Value>()
         .await
         .unwrap();
-    assert_eq!(before["space"]["granted_micro_usd"], json!(0));
+    assert_eq!(before["account"]["granted_micro_usd"], json!(0));
 
-    // Verifying email grants the one-time $5.00 initial credit to the owned Space.
+    // Verifying email grants the one-time $5.00 initial credit to the Account.
     assert_eq!(
         fixture
             .post(
@@ -619,7 +613,7 @@ async fn initial_credit_waits_for_email_verification_when_mailer_is_configured()
 
     let after = fixture
         .get(
-            &format!("/api/host/admin/credits/{space_id}"),
+            &format!("/api/host/admin/credits/{owner_id}"),
             DOMAIN,
             Some(&root_cookie),
         )
@@ -627,7 +621,7 @@ async fn initial_credit_waits_for_email_verification_when_mailer_is_configured()
         .json::<Value>()
         .await
         .unwrap();
-    assert_eq!(after["space"]["granted_micro_usd"], json!(5_000_000));
+    assert_eq!(after["account"]["granted_micro_usd"], json!(5_000_000));
 
     mail_task.abort();
 }

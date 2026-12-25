@@ -250,6 +250,7 @@ import type {
   TemplateSecretSeverity,
 } from "@/generated/template";
 import type {
+  AccountCreditSummary,
   BotUsageRow,
   ComputerUsageRow,
   DailyUsagePoint,
@@ -262,7 +263,6 @@ import type {
   PricingStatus,
   ProviderScope,
   QuotaStatusResult,
-  SpaceCreditSummary,
   SpaceQuotaDefaultSet,
   SpaceQuotaGetResult,
   SpaceQuotaMemberSet,
@@ -280,6 +280,7 @@ import type {
 export { PROTOCOL_VERSION } from "@/generated/surface";
 
 export type {
+  AccountCreditSummary,
   ActionDetail,
   ActionStatus,
   AppContextEntry,
@@ -442,7 +443,6 @@ export type {
   SearchResult,
   SearchResults,
   ServerFrame,
-  SpaceCreditSummary,
   SpaceQuotaDefaultSet,
   SpaceQuotaGetResult,
   SpaceQuotaMemberSet,
@@ -628,7 +628,7 @@ export function isSoloLocal(
 
 // The Console's own pages on a Hosted (Standalone or Cluster) Deployment: Your
 // Spaces, received invitations, Account & security, and—for an Operator—Admin.
-export type ConsoleSectionName = "spaces" | "invitations" | "account" | "admin";
+export type ConsoleSectionName = "spaces" | "invitations" | "billing" | "account" | "admin";
 
 const SPACE_ADDRESS = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 

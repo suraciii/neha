@@ -1814,9 +1814,9 @@ describe("ActivityCard failure codes", () => {
     expect(link?.getAttribute("target")).toBe("_blank");
   });
 
-  it("tells a Member to contact the Space Owner and hides the Operator support link", () => {
+  it("guides a Member to Console Billing and offers the Operator support link", () => {
     const raw =
-      "I could not answer: this Space's Deployment hosted Model credit is exhausted ($1.00 / $2.00); ask your Deployment Operator for more credit or switch to a Space or Personal Model";
+      "I could not answer: your Account Deployment credit is exhausted ($1.00 / $2.00); check Billing in Console or switch to a Space or Personal Model";
     const { view } = renderCard(activity({ error: raw, errorCode: "quota_exceeded" }), {
       failed: true,
       expanded: true,
@@ -1827,8 +1827,10 @@ describe("ActivityCard failure codes", () => {
     expect(reason).toBe(
       t("chat.activity.reason", { reason: t("chat.failure.quota.deployment_credit_member") }),
     );
-    expect(reason).toContain("Space Owner");
-    expect(view.container.querySelector(".activity a")).toBeNull();
+    expect(reason).toContain("Account Deployment credit");
+    const link = view.container.querySelector<HTMLAnchorElement>(".activity a");
+    expect(link?.textContent).toBe("Request more credit");
+    expect(link?.getAttribute("href")).toBe("https://example.com/credits");
   });
 
   it("reassures a Hosted Computer owner that its working-directory files are kept", () => {

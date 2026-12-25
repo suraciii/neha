@@ -2,6 +2,53 @@
 import type { Role } from "./identity";
 
 /**
+ * One Account's Deployment hosted credit balance summary.
+ */
+export type AccountCreditSummary = {
+/**
+ * Total granted Deployment credit in micro-USD.
+ */
+granted_micro_usd: number,
+/**
+ * Total consumed Deployment spend in micro-USD.
+ */
+spent_micro_usd: number,
+/**
+ * Consumed Deployment spend attributable to Hosted Compute in micro-USD.
+ */
+compute_spent_micro_usd: number,
+/**
+ * Consumed Deployment spend attributable to Models in micro-USD.
+ */
+model_spent_micro_usd: number,
+/**
+ * Remaining Deployment credit in micro-USD (`granted.saturating_sub(spent)`).
+ */
+remaining_micro_usd: number,
+/**
+ * True when the Operator suspended this Account's hosted access.
+ */
+suspended: boolean,
+/**
+ * True when the Operator globally paused hosted Models.
+ */
+global_paused: boolean,
+/**
+ * True when granted > 0 and remaining is below 20% of granted.
+ */
+low_credit: boolean,
+/**
+ * True when remaining is zero, suspended, or globally paused.
+ */
+exhausted: boolean,
+/**
+ * The optional HTTPS or `mailto:` destination where a User asks the
+ * Operator for more Deployment credit or tops up. Absent keeps every
+ * client's existing wording without an action.
+ */
+billing_support_url?: string, };
+
+/**
  * Usage aggregated by Bot.
  */
 export type BotUsageRow = {
@@ -378,9 +425,9 @@ export type QuotaStatusResult = {
  */
 member: MemberQuotaStatus,
 /**
- * The Space's Deployment hosted credit balance, when Deployment hosting is active.
+ * The caller's Account Deployment hosted credit balance, when Deployment hosting is active.
  */
-deployment_credit?: SpaceCreditSummary,
+deployment_credit?: AccountCreditSummary,
 /**
  * Whether the Space allows Members to configure Personal Providers.
  */
@@ -389,53 +436,6 @@ allow_personal_providers: boolean,
  * Whether the Operator paused Hosted Compute deployment-wide.
  */
 hosted_compute_paused: boolean, };
-
-/**
- * One Space's Deployment hosted credit balance summary.
- */
-export type SpaceCreditSummary = {
-/**
- * Total granted Deployment credit in micro-USD.
- */
-granted_micro_usd: number,
-/**
- * Total consumed Deployment spend in micro-USD.
- */
-spent_micro_usd: number,
-/**
- * Consumed Deployment spend attributable to Hosted Compute in micro-USD.
- */
-compute_spent_micro_usd: number,
-/**
- * Consumed Deployment spend attributable to Models in micro-USD.
- */
-model_spent_micro_usd: number,
-/**
- * Remaining Deployment credit in micro-USD (`granted.saturating_sub(spent)`).
- */
-remaining_micro_usd: number,
-/**
- * True when the Operator suspended this Space's hosted access.
- */
-suspended: boolean,
-/**
- * True when the Operator globally paused hosted Models.
- */
-global_paused: boolean,
-/**
- * True when granted > 0 and remaining is below 20% of granted.
- */
-low_credit: boolean,
-/**
- * True when remaining is zero, suspended, or globally paused.
- */
-exhausted: boolean,
-/**
- * The optional HTTPS or `mailto:` destination where a Space Owner or an
- * Admin asks the Operator for more Deployment credit. Absent keeps every
- * client's existing wording without an action.
- */
-billing_support_url?: string, };
 
 /**
  * The parameters of `space_quota_default_set`.
@@ -471,9 +471,9 @@ members: Array<MemberUsageRow>,
  */
 unpriced_space_models?: Array<UnpricedModelHint>,
 /**
- * Space Deployment credit balance, when active.
+ * Legacy optional credit slot; omitted for Space-scoped quota reads now that Deployment credit belongs to each Account.
  */
-deployment_credit?: SpaceCreditSummary, };
+deployment_credit?: AccountCreditSummary, };
 
 /**
  * The parameters of `space_quota_member_set`.
@@ -714,6 +714,6 @@ unpriced_space_models?: Array<UnpricedModelHint>,
  */
 my_quota?: MemberQuotaStatus,
 /**
- * Space Deployment credit balance, when active.
+ * The caller's Account Deployment credit balance (populated for `me` scope when active).
  */
-deployment_credit?: SpaceCreditSummary, };
+deployment_credit?: AccountCreditSummary, };

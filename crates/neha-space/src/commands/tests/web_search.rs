@@ -552,7 +552,11 @@ struct HostedSearch {
 }
 
 impl DelegatedModels for HostedSearch {
-    fn catalog(&self, _space_id: Id) -> BoxFuture<'_, Result<DeploymentModelCatalog, String>> {
+    fn catalog(
+        &self,
+        _space_id: Id,
+        _subject: Option<String>,
+    ) -> BoxFuture<'_, Result<DeploymentModelCatalog, String>> {
         let view = self.view.clone();
         Box::pin(async move {
             Ok(DeploymentModelCatalog {
@@ -573,16 +577,18 @@ impl DelegatedModels for HostedSearch {
     fn resolve_web_search_runtime(
         &self,
         _space_id: Id,
+        _subject: Option<String>,
     ) -> BoxFuture<'_, Result<Option<neha_record::billing::DeploymentWebSearchRuntime>, String>>
     {
         let runtime = self.runtime.clone();
         Box::pin(async move { Ok(runtime) })
     }
 
-    fn space_credit(
+    fn account_credit(
         &self,
         _space_id: Id,
-    ) -> BoxFuture<'_, Result<Option<neha::surface::SpaceCreditSummary>, String>> {
+        _subject: Option<String>,
+    ) -> BoxFuture<'_, Result<Option<neha::surface::AccountCreditSummary>, String>> {
         Box::pin(async { Ok(None) })
     }
 
@@ -625,6 +631,7 @@ async fn automatic_skips_a_cooling_hosted_supply_while_explicit_searxng_stays_se
         &scope,
         &space.plane.secrets,
         Some((Id::new(), &hosted)),
+        None,
         actor,
         false,
         WebSearchScope::Default,
@@ -646,6 +653,7 @@ async fn automatic_skips_a_cooling_hosted_supply_while_explicit_searxng_stays_se
         &scope,
         &space.plane.secrets,
         Some((Id::new(), &hosted)),
+        None,
         actor,
         false,
         WebSearchScope::Default,
@@ -657,6 +665,7 @@ async fn automatic_skips_a_cooling_hosted_supply_while_explicit_searxng_stays_se
         &scope,
         &space.plane.secrets,
         Some((Id::new(), &hosted)),
+        None,
         actor,
         false,
         WebSearchScope::Default,
@@ -679,6 +688,7 @@ async fn automatic_skips_a_cooling_hosted_supply_while_explicit_searxng_stays_se
         &scope,
         &space.plane.secrets,
         Some((Id::new(), &hosted)),
+        None,
         actor,
         false,
         WebSearchScope::Space,
@@ -702,6 +712,7 @@ async fn automatic_skips_a_cooling_hosted_supply_while_explicit_searxng_stays_se
         &scope,
         &space.plane.secrets,
         Some((Id::new(), &hosted)),
+        None,
         actor,
         false,
         WebSearchScope::Space,
@@ -976,6 +987,7 @@ async fn inherited_deployment_backend_keeps_local_deepseek_reuse() {
         &clean_scope,
         &space.plane.secrets,
         delegated,
+        None,
         actor,
         false,
         scope,
@@ -1009,6 +1021,7 @@ async fn inherited_deployment_backend_keeps_local_deepseek_reuse() {
         &local_scope,
         &space.plane.secrets,
         delegated,
+        None,
         actor,
         false,
         scope,
@@ -1051,6 +1064,7 @@ async fn inherited_automatic_deployment_reuses_a_hosted_deepseek_backend() {
         &search_scope,
         &space.plane.secrets,
         Some((Id::new(), &hosted)),
+        None,
         actor,
         false,
         scope,
@@ -1103,6 +1117,7 @@ async fn space_default_automatic_config_still_reuses_a_solo_personal_deepseek_pr
         &search_scope,
         &space.plane.secrets,
         Some((Id::new(), &hosted)),
+        None,
         actor,
         true,
         scope,

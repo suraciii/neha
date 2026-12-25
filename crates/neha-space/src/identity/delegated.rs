@@ -222,3 +222,9 @@ impl Identity {
             .map_err(crate::identity::database)
     }
 }
+
+impl neha_record::billing::SubjectResolver for Identity {
+    fn subject_for_user(&self, user_id: Id) -> crate::seam::BoxFuture<'_, Option<String>> {
+        Box::pin(async move { self.delegated_subject(user_id).await.ok().flatten() })
+    }
+}

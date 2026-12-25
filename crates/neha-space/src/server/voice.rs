@@ -1046,8 +1046,10 @@ async fn candidates_for(
     account: Id,
     audience: Audience,
 ) -> Result<(Vec<Candidate>, Vec<Candidate>), ApiError> {
+    let subject = crate::model::deployment::subject_for(&server.plane.identity, account).await;
     let catalog =
-        crate::model::deployment::load_deployment_catalog(server.plane.delegated_models()).await;
+        crate::model::deployment::load_deployment_catalog(server.plane.delegated_models(), subject)
+            .await;
     let state = server
         .plane
         .state
@@ -1490,7 +1492,9 @@ pub(super) fn usage_meter(
             target.pricing.clone(),
         ),
     };
-    meter = meter.with_reservations(Arc::clone(&server.plane.quota_reservations));
+    meter = meter
+        .with_reservations(Arc::clone(&server.plane.quota_reservations))
+        .with_subject_resolver(server.plane.identity.subject_resolver());
     if let Some(worker) = server.plane.worker_runtime.as_ref() {
         meter = meter.with_billing_notifier(crate::workers::billing_notifier_weak(worker));
     }

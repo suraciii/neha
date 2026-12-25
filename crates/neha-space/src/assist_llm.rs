@@ -500,7 +500,8 @@ impl Assist {
                 target.model.name.clone(),
                 target.model.pricing.clone(),
             )
-            .with_reservations(Arc::clone(&plane.quota_reservations));
+            .with_reservations(Arc::clone(&plane.quota_reservations))
+            .with_subject_resolver(plane.identity.subject_resolver());
             if kind.skips_when_low_budget() {
                 meter = meter.skipping_when_low_budget();
             }
@@ -590,7 +591,7 @@ mod tests {
     use axum::response::Response;
     use axum::routing::post;
     use neha::id::Id;
-    use neha::surface::SpaceCreditSummary;
+    use neha::surface::AccountCreditSummary;
     use neha::usage::{PricingStatus, ProviderScope, UsageCallKind};
     use neha_record::state::{ModelView, ProviderView};
     use serde_json::{Value, json};
@@ -1441,7 +1442,11 @@ mod tests {
     }
 
     impl DelegatedModels for SlowDelegatedModels {
-        fn catalog(&self, _space_id: Id) -> BoxFuture<'_, Result<DeploymentModelCatalog, String>> {
+        fn catalog(
+            &self,
+            _space_id: Id,
+            _subject: Option<String>,
+        ) -> BoxFuture<'_, Result<DeploymentModelCatalog, String>> {
             let provider = self.provider.clone();
             let model = self.model.clone();
             let default_model_id = Some(model.id);
@@ -1472,10 +1477,11 @@ mod tests {
             Box::pin(async move { Ok(runtime) })
         }
 
-        fn space_credit(
+        fn account_credit(
             &self,
             _space_id: Id,
-        ) -> BoxFuture<'_, Result<Option<SpaceCreditSummary>, String>> {
+            _subject: Option<String>,
+        ) -> BoxFuture<'_, Result<Option<AccountCreditSummary>, String>> {
             Box::pin(async {
                 Ok(Some(neha_record::billing::build_credit_summary(
                     1_000_000, 0, false, false,

@@ -2,12 +2,12 @@ import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-li
 import { createSignal, flush, onCleanup } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  type AccountCreditSummary,
   api,
   type CatalogVendor,
   type Model,
   type ModelOverrides,
   type Provider,
-  type SpaceCreditSummary,
 } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { closeShortcutLayer, forgetShortcutLayers, shortcutFor } from "@/shared/lib/interaction";
@@ -439,7 +439,7 @@ describe("the default Model card", () => {
   });
 
   it("fills the credit meter by the spent share and marks an exhausted grant", () => {
-    const credit = (overrides: Partial<SpaceCreditSummary> = {}): SpaceCreditSummary => ({
+    const credit = (overrides: Partial<AccountCreditSummary> = {}): AccountCreditSummary => ({
       granted_micro_usd: 100_000_000,
       spent_micro_usd: 25_000_000,
       compute_spent_micro_usd: 0,
@@ -456,7 +456,7 @@ describe("the default Model card", () => {
     if (!meter) throw new Error("no deployment credit meter");
     // The bar grows with spend: a quarter spent is a quarter filled.
     expect(meter.getAttribute("role")).toBe("progressbar");
-    expect(meter.getAttribute("aria-label")).toBe("Deployment credit balance");
+    expect(meter.getAttribute("aria-label")).toBe("Account Deployment credit");
     expect(meter.getAttribute("aria-valuemin")).toBe("0");
     expect(meter.getAttribute("aria-valuemax")).toBe("100000000");
     expect(meter.getAttribute("aria-valuenow")).toBe("25000000");
@@ -505,7 +505,7 @@ describe("the default Model card", () => {
   });
 
   it("offers the configured Operator credit link only while the balance needs attention", () => {
-    const credit: SpaceCreditSummary = {
+    const credit: AccountCreditSummary = {
       granted_micro_usd: 100_000_000,
       spent_micro_usd: 25_000_000,
       compute_spent_micro_usd: 0,
@@ -537,6 +537,8 @@ describe("the default Model card", () => {
     expect(link?.getAttribute("rel")).toBe("noopener noreferrer");
     cleanup();
 
+    // Account credit belongs to the signed-in Member, so non-admin Members see
+    // the support link when their own credit is low.
     const member = renderSection({
       admin: false,
       deploymentCredit: {
@@ -547,7 +549,9 @@ describe("the default Model card", () => {
         low_credit: true,
       },
     });
-    expect(member.container.querySelector(".model-credit a")).toBeNull();
+    expect(member.container.querySelector(".model-credit a")?.textContent).toBe(
+      "Request more credit",
+    );
     cleanup();
 
     const unconfigured = renderSection({

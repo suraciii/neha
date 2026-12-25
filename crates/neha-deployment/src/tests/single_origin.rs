@@ -3903,7 +3903,7 @@ async fn a_single_space_operator_prices_hosted_compute_but_cannot_edit_directory
         fixture
             ._running
             .hosting
-            .space_credit(space_id)
+            .account_credit(space_id, None)
             .await
             .unwrap()
             .is_none(),

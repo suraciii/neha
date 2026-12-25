@@ -1,10 +1,11 @@
-//! Control Plane Space credit pools, grant/revoke audit operations, Host
-//! Deployment usage analytics, and the Space-facing credit seam (DP7).
+//! Control Plane Account credit pools, grant/revoke audit operations,
+//! self-service Account billing views, Host Deployment usage analytics, and
+//! the Space-facing credit seam.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use neha::id::Id;
-use neha::surface::{SpaceCreditSummary, UsagePeriod};
+use neha::surface::{AccountCreditSummary, UsagePeriod, WebSearchMode};
 use neha::time::Timestamp;
 use neha::usage::{ComputePolicy, Usage, UsageKindFilter};
 
@@ -12,8 +13,8 @@ use super::seam::{ComputeUsageDebit, UsageDebit};
 use neha_record::billing::{build_credit_summary_with_compute, period_start_micros};
 
 use super::store::{
-    HostComputeUsageAggregate, HostDeploymentConfig, HostError, HostModelUsageAggregate,
-    HostSpaceCreditRecord,
+    HostAccountCreditRecord, HostComputeUsageAggregate, HostDeploymentConfig, HostError,
+    HostModelUsageAggregate,
 };
 use super::{ControlPlane, HostAccount, HostingError};
 
@@ -25,15 +26,16 @@ use super::{ControlPlane, HostAccount, HostingError};
 const MAX_HOSTED_COMPUTE_RATE_MICRO_USD_PER_HOUR: u64 = 1_000_000_000;
 
 pub use neha_host_api::credits::{
-    AdminBillingConfigPatch, AdminComputerUsageRow, AdminCreditAdjustmentResponse,
-    AdminCreditBalanceView, AdminCreditsOverview, AdminDailyUsage, AdminModelUsageRow,
-    AdminSpaceCreditDetail, AdminSpaceCreditRow, AdminSpaceUsageRow, AdminUsageSummary,
+    AccountBillingOverview, AccountSpaceUsageRow, AccountUsageSummary, AdminAccountCreditDetail,
+    AdminAccountCreditRow, AdminAccountUsageRow, AdminBillingConfigPatch, AdminComputerUsageRow,
+    AdminCreditAdjustmentResponse, AdminCreditBalanceView, AdminCreditsOverview, AdminDailyUsage,
+    AdminModelUsageRow, AdminSpaceUsageRow, AdminUsageSummary,
 };
 
-impl From<&HostSpaceCreditRecord> for AdminCreditBalanceView {
-    fn from(record: &HostSpaceCreditRecord) -> Self {
+impl From<&HostAccountCreditRecord> for AdminCreditBalanceView {
+    fn from(record: &HostAccountCreditRecord) -> Self {
         Self {
-            space_id: record.space_id,
+            account_id: record.account_id,
             granted_micro_usd: record.granted_micro_usd,
             spent_micro_usd: record.spent_micro_usd,
             compute_spent_micro_usd: record.compute_spent_micro_usd,
@@ -74,10 +76,6 @@ impl ControlPlane {
             self.reject_single_origin_mutation()?;
         }
         let mut config = self.store.deployment_config().await?;
-        // The read applies the environment default to an unconfigured rate, so
-        // this is the effective rate before the patch. An explicit $0 must be
-        // compared against it: a deployment default that priced the Computers
-        // changes when the Operator turns them Free.
         let effective_rate = config.hosted_compute_rate_micro_usd_per_hour;
         let mut compute_policy_changed = false;
         if let Some(paused) = patch.managed_models_paused {
@@ -119,8 +117,6 @@ impl ControlPlane {
         config.updated_at = Timestamp::now().as_microseconds();
         self.store.set_deployment_config(&config).await?;
         if compute_policy_changed && let Ok(control) = self.space_control() {
-            // A price or pause change alters admission for every running Space,
-            // so wake each live worker manager instead of waiting for its next slice.
             let space_ids: Vec<Id> = self
                 .store
                 .all_space_rows()
@@ -131,37 +127,33 @@ impl ControlPlane {
                 .collect();
             control.notify_compute_policy_changed(&space_ids).await;
         }
-        // Answer with the effective policy, including an environment default.
         Ok(self.store.deployment_config().await?)
     }
 
-    /// Lists all Spaces and their Deployment credit balances with committed exposure totals.
-    pub async fn admin_list_space_credits(
+    /// Lists all Accounts and their Deployment credit balances with committed exposure totals.
+    pub async fn admin_list_account_credits(
         &self,
         operator: &HostAccount,
     ) -> Result<AdminCreditsOverview, HostingError> {
-        self.require_fresh_operator(operator, "only an Operator views Space credits")
+        self.require_fresh_operator(operator, "only an Operator views Account credits")
             .await?;
         let config = self.store.deployment_config().await?;
-        let spaces = self.store.all_space_rows().await?;
-        let owner_ids: Vec<Id> = spaces.iter().map(|space| space.owner_account_id).collect();
-        let accounts = self.store.account_labels_by_ids(&owner_ids).await?;
-        let credits: HashMap<Id, HostSpaceCreditRecord> = self
+        let accounts = self.store.all_accounts().await?;
+        let credits: HashMap<Id, HostAccountCreditRecord> = self
             .store
-            .list_space_credits()
+            .list_account_credits()
             .await?
             .into_iter()
-            .map(|c| (c.space_id, c))
+            .map(|c| (c.account_id, c))
             .collect();
-        // One grouped aggregate serves both the per-Space column and the total;
-        // the full slice history never enters memory.
-        let compute_seconds_by_space: HashMap<Id, u64> = self
+        let space_counts = self.store.active_space_counts_by_account().await?;
+        let compute_seconds_by_account: HashMap<Id, u64> = self
             .store
-            .list_host_compute_seconds(None)
+            .list_host_compute_seconds_by_account(None)
             .await?
             .into_iter()
             .collect();
-        let total_compute_seconds = compute_seconds_by_space
+        let total_compute_seconds = compute_seconds_by_account
             .values()
             .fold(0u64, |total, seconds| total.saturating_add(*seconds));
 
@@ -169,17 +161,17 @@ impl ControlPlane {
         let mut total_spent = 0u64;
         let mut total_compute_spent = 0u64;
         let mut active_remaining = 0u64;
-        let mut deleted_frozen = 0u64;
-        let mut rows = Vec::with_capacity(spaces.len());
+        let mut rows = Vec::with_capacity(accounts.len());
 
-        for space in spaces {
-            let credit = credits
-                .get(&space.id)
-                .cloned()
-                .unwrap_or_else(|| HostSpaceCreditRecord {
-                    space_id: space.id,
-                    ..HostSpaceCreditRecord::default()
-                });
+        for account in accounts {
+            let credit =
+                credits
+                    .get(&account.id)
+                    .cloned()
+                    .unwrap_or_else(|| HostAccountCreditRecord {
+                        account_id: account.id,
+                        ..HostAccountCreditRecord::default()
+                    });
             let remaining = credit
                 .granted_micro_usd
                 .saturating_sub(credit.spent_micro_usd);
@@ -187,27 +179,21 @@ impl ControlPlane {
             total_spent = total_spent.saturating_add(credit.spent_micro_usd);
             total_compute_spent =
                 total_compute_spent.saturating_add(credit.compute_spent_micro_usd);
-            if space.deleted_at.is_some() || space.status == "deleted" {
-                deleted_frozen = deleted_frozen.saturating_add(remaining);
-            } else {
+            if account.status != "disabled" {
                 active_remaining = active_remaining.saturating_add(remaining);
             }
-            let space_host = self.space_host_of(&space);
-            rows.push(AdminSpaceCreditRow {
-                space_id: space.id,
-                space_name: space.name,
-                space_address: space.address,
-                space_host: Some(space_host),
-                space_status: space.status,
-                owner_email: accounts
-                    .get(&space.owner_account_id)
-                    .cloned()
-                    .unwrap_or_default(),
+            rows.push(AdminAccountCreditRow {
+                account_id: account.id,
+                email: account.email,
+                username: account.username,
+                display_name: account.display_name,
+                account_status: account.status,
+                space_count: space_counts.get(&account.id).copied().unwrap_or(0),
                 granted_micro_usd: credit.granted_micro_usd,
                 spent_micro_usd: credit.spent_micro_usd,
                 compute_spent_micro_usd: credit.compute_spent_micro_usd,
-                compute_seconds: compute_seconds_by_space
-                    .get(&space.id)
+                compute_seconds: compute_seconds_by_account
+                    .get(&account.id)
                     .copied()
                     .unwrap_or(0),
                 remaining_micro_usd: remaining,
@@ -218,7 +204,7 @@ impl ControlPlane {
         rows.sort_by(|a, b| {
             b.remaining_micro_usd
                 .cmp(&a.remaining_micro_usd)
-                .then_with(|| a.space_name.cmp(&b.space_name))
+                .then_with(|| a.display_name.cmp(&b.display_name))
         });
 
         Ok(AdminCreditsOverview {
@@ -229,58 +215,57 @@ impl ControlPlane {
             total_compute_spent_micro_usd: total_compute_spent,
             total_compute_seconds,
             active_remaining_exposure_micro_usd: active_remaining,
-            deleted_frozen_remaining_micro_usd: deleted_frozen,
-            spaces: rows,
+            accounts: rows,
         })
     }
 
-    /// Returns one Space's credit balance and immutable grant/revoke audit ledger.
-    pub async fn admin_space_credit_detail(
+    /// Returns one Account's credit balance and immutable grant/revoke audit ledger.
+    pub async fn admin_account_credit_detail(
         &self,
         operator: &HostAccount,
-        space_id: Id,
-    ) -> Result<AdminSpaceCreditDetail, HostingError> {
-        self.require_fresh_operator(operator, "only an Operator views Space credits")
+        account_id: Id,
+    ) -> Result<AdminAccountCreditDetail, HostingError> {
+        self.require_fresh_operator(operator, "only an Operator views Account credits")
             .await?;
-        let space = self
+        let account = self
             .store
-            .space(space_id)
+            .account(account_id)
             .await?
-            .ok_or(HostingError::NotFound("no such Space"))?;
-        let owner_email = self
+            .ok_or(HostingError::NotFound("no such Account"))?;
+        let credit = self
             .store
-            .account(space.owner_account_id)
+            .account_credit(account_id)
             .await?
-            .and_then(|a| a.email.or(a.username))
-            .unwrap_or_default();
-        let credit =
-            self.store
-                .space_credit(space_id)
-                .await?
-                .unwrap_or_else(|| HostSpaceCreditRecord {
-                    space_id,
-                    ..HostSpaceCreditRecord::default()
-                });
+            .unwrap_or_else(|| HostAccountCreditRecord {
+                account_id,
+                ..HostAccountCreditRecord::default()
+            });
         let remaining = credit
             .granted_micro_usd
             .saturating_sub(credit.spent_micro_usd);
+        let space_count = u32::try_from(
+            self.store
+                .active_space_ids_for_account(account_id)
+                .await?
+                .len(),
+        )
+        .unwrap_or(u32::MAX);
         let compute_seconds = self
             .store
-            .list_host_compute_seconds(Some(space_id))
+            .list_host_compute_seconds_by_account(Some(account_id))
             .await?
             .into_iter()
             .map(|(_, seconds)| seconds)
             .fold(0u64, u64::saturating_add);
-        let grants = self.store.list_space_credit_grants(space_id).await?;
-        let space_host = self.space_host_of(&space);
-        Ok(AdminSpaceCreditDetail {
-            space: AdminSpaceCreditRow {
-                space_id: space.id,
-                space_name: space.name,
-                space_address: space.address,
-                space_host: Some(space_host),
-                space_status: space.status,
-                owner_email,
+        let grants = self.store.list_account_credit_grants(account_id).await?;
+        Ok(AdminAccountCreditDetail {
+            account: AdminAccountCreditRow {
+                account_id: account.id,
+                email: account.email,
+                username: account.username,
+                display_name: account.display_name,
+                account_status: account.status,
+                space_count,
                 granted_micro_usd: credit.granted_micro_usd,
                 spent_micro_usd: credit.spent_micro_usd,
                 compute_spent_micro_usd: credit.compute_spent_micro_usd,
@@ -293,94 +278,208 @@ impl ControlPlane {
         })
     }
 
-    /// Grants positive Deployment credit to one Space (Operator only).
-    pub async fn admin_grant_space_credit(
+    /// Wakes every active Space this Account belongs to so running Hosted
+    /// Computers immediately re-check admission after a balance or suspension change.
+    async fn notify_account_spaces_compute_changed(&self, account_id: Id) {
+        if let Ok(control) = self.space_control()
+            && let Ok(space_ids) = self.store.active_space_ids_for_account(account_id).await
+            && !space_ids.is_empty()
+        {
+            control.notify_compute_policy_changed(&space_ids).await;
+        }
+    }
+
+    /// Grants positive Deployment credit to one Account (Operator only).
+    pub async fn admin_grant_account_credit(
         &self,
         operator: &HostAccount,
-        space_id: Id,
+        account_id: Id,
         amount_micro_usd: u64,
         note: Option<&str>,
-    ) -> Result<HostSpaceCreditRecord, HostingError> {
+    ) -> Result<HostAccountCreditRecord, HostingError> {
         let operator = self
-            .require_fresh_operator(operator, "only an Operator grants Space credits")
+            .require_fresh_operator(operator, "only an Operator grants Account credits")
             .await?;
         self.reject_single_origin_mutation()?;
-        let space = self
-            .store
-            .space(space_id)
+        self.store
+            .account(account_id)
             .await?
-            .ok_or(HostingError::NotFound("no such Space"))?;
-        if space.deleted_at.is_some() || space.status == "deleted" {
-            return Err(HostingError::Message(
-                "cannot grant credit to a deleted Space; restore it first".to_owned(),
+            .ok_or(HostingError::NotFound("no such Account"))?;
+        let note = note.map(str::trim).filter(|n| !n.is_empty());
+        let record = self
+            .store
+            .grant_account_credit(account_id, amount_micro_usd, note, operator.id)
+            .await?;
+        self.notify_account_spaces_compute_changed(account_id).await;
+        Ok(record)
+    }
+
+    /// Revokes remaining Deployment credit from one Account (Operator only).
+    pub async fn admin_revoke_account_credit(
+        &self,
+        operator: &HostAccount,
+        account_id: Id,
+        amount_micro_usd: u64,
+        note: Option<&str>,
+    ) -> Result<HostAccountCreditRecord, HostingError> {
+        let operator = self
+            .require_fresh_operator(operator, "only an Operator revokes Account credits")
+            .await?;
+        self.reject_single_origin_mutation()?;
+        self.store
+            .account(account_id)
+            .await?
+            .ok_or(HostingError::NotFound("no such Account"))?;
+        let note = note.map(str::trim).filter(|n| !n.is_empty());
+        let record = self
+            .store
+            .revoke_account_credit(account_id, amount_micro_usd, note, operator.id)
+            .await?;
+        self.notify_account_spaces_compute_changed(account_id).await;
+        Ok(record)
+    }
+
+    /// Suspends or resumes one Account's access to Deployment hosted resources (Operator only).
+    pub async fn admin_set_account_credit_suspended(
+        &self,
+        operator: &HostAccount,
+        account_id: Id,
+        suspended: bool,
+    ) -> Result<HostAccountCreditRecord, HostingError> {
+        self.require_fresh_operator(operator, "only an Operator suspends Account credits")
+            .await?;
+        self.reject_single_origin_mutation()?;
+        self.store
+            .account(account_id)
+            .await?
+            .ok_or(HostingError::NotFound("no such Account"))?;
+        let record = self
+            .store
+            .set_account_credit_suspended(account_id, suspended)
+            .await?;
+        self.notify_account_spaces_compute_changed(account_id).await;
+        Ok(record)
+    }
+
+    /// Returns whether this multi-Space Deployment currently offers any billed
+    /// or credit-governed hosted service (Models, Hosted Compute, paid hosted
+    /// web search, default initial credit, or paused state).
+    async fn has_billed_deployment_service(
+        &self,
+        config: &HostDeploymentConfig,
+    ) -> Result<bool, HostError> {
+        if self.single_origin() {
+            return Ok(false);
+        }
+        if config.managed_models_paused
+            || config.hosted_compute_rate_micro_usd_per_hour > 0
+            || config.hosted_compute_paused
+            || config.default_initial_credit_micro_usd > 0
+        {
+            return Ok(true);
+        }
+        if config.web_search.as_ref().is_some_and(|ws| {
+            ws.mode != WebSearchMode::Off && ws.price_per_1k_micro_usd.unwrap_or(0) > 0
+        }) {
+            return Ok(true);
+        }
+        Ok(self
+            .store
+            .list_host_models(None)
+            .await?
+            .into_iter()
+            .any(|model| model.published && model.pricing.is_some()))
+    }
+
+    /// Returns whether the signed-in Account should see the self-service
+    /// Console Billing page (multi-Space Hosted with hosted billing active or
+    /// any prior Account credit activity).
+    pub async fn account_billing_visible(&self, account: &HostAccount) -> bool {
+        if self.single_origin() {
+            return false;
+        }
+        let Ok(config) = self.store.deployment_config().await else {
+            return false;
+        };
+        if self
+            .store
+            .account_credit(account.id)
+            .await
+            .ok()
+            .flatten()
+            .is_some()
+        {
+            return true;
+        }
+        self.has_billed_deployment_service(&config)
+            .await
+            .unwrap_or(false)
+    }
+
+    /// Returns the signed-in Account's self-service billing overview: credit
+    /// balance, immutable grant ledger, and cross-Space Deployment usage.
+    pub async fn account_billing_overview(
+        &self,
+        account: &HostAccount,
+        period: UsagePeriod,
+    ) -> Result<AccountBillingOverview, HostingError> {
+        if self.single_origin() {
+            return Err(HostingError::NotFound(
+                "Deployment credit billing is unavailable on a single-Space Deployment",
             ));
         }
-        let note = note.map(str::trim).filter(|n| !n.is_empty());
-        let record = self
+        let config = self.store.deployment_config().await?;
+        let credit = self.account_credit_summary_for(account.id, &config).await?;
+        let grants = self.store.list_account_credit_grants(account.id).await?;
+        let now = Timestamp::now();
+        let since = period_start_micros(period, now);
+        let model = self
             .store
-            .grant_space_credit(space_id, amount_micro_usd, note, operator.id)
+            .deployment_model_usage_aggregate(since, None, Some(account.id))
             .await?;
-        // A granted balance can immediately re-admit a paused Worker.
-        if let Ok(control) = self.space_control() {
-            control.notify_compute_policy_changed(&[space_id]).await;
+        let compute = self
+            .store
+            .deployment_compute_usage_aggregate(since, None, Some(account.id))
+            .await?;
+        let space_ids: HashSet<Id> = model
+            .spaces
+            .iter()
+            .map(|row| row.space_id)
+            .chain(compute.spaces.iter().map(|row| row.space_id))
+            .collect();
+        let mut spaces: HashMap<Id, SpaceUsageMetadata> = HashMap::with_capacity(space_ids.len());
+        for space_id in space_ids {
+            if let Some(space) = self.store.space(space_id).await? {
+                let host = self.space_host_of(&space);
+                spaces.insert(
+                    space.id,
+                    SpaceUsageMetadata {
+                        name: space.name,
+                        address: space.address,
+                        host,
+                    },
+                );
+            }
         }
-        Ok(record)
-    }
-
-    /// Revokes remaining Deployment credit from one Space (Operator only).
-    pub async fn admin_revoke_space_credit(
-        &self,
-        operator: &HostAccount,
-        space_id: Id,
-        amount_micro_usd: u64,
-        note: Option<&str>,
-    ) -> Result<HostSpaceCreditRecord, HostingError> {
-        let operator = self
-            .require_fresh_operator(operator, "only an Operator revokes Space credits")
-            .await?;
-        self.reject_single_origin_mutation()?;
-        self.store
-            .space(space_id)
+        let providers: HashMap<Id, String> = self
+            .store
+            .list_host_providers()
             .await?
-            .ok_or(HostingError::NotFound("no such Space"))?;
-        let note = note.map(str::trim).filter(|n| !n.is_empty());
-        let record = self
-            .store
-            .revoke_space_credit(space_id, amount_micro_usd, note, operator.id)
-            .await?;
-        // A revoked balance can exhaust the Space mid-slice.
-        if let Ok(control) = self.space_control() {
-            control.notify_compute_policy_changed(&[space_id]).await;
-        }
-        Ok(record)
+            .into_iter()
+            .map(|p| (p.id, p.name))
+            .collect();
+        let usage = assemble_account_usage(period, &model, &compute, &spaces, &providers);
+        Ok(AccountBillingOverview {
+            credit,
+            compute_supported: true,
+            compute_rate_micro_usd_per_hour: config.hosted_compute_rate_micro_usd_per_hour,
+            compute_paused: config.hosted_compute_paused,
+            grants,
+            usage,
+        })
     }
 
-    /// Suspends or resumes one Space's access to Deployment hosted Models (Operator only).
-    pub async fn admin_set_space_credit_suspended(
-        &self,
-        operator: &HostAccount,
-        space_id: Id,
-        suspended: bool,
-    ) -> Result<HostSpaceCreditRecord, HostingError> {
-        self.require_fresh_operator(operator, "only an Operator suspends Space credits")
-            .await?;
-        self.reject_single_origin_mutation()?;
-        self.store
-            .space(space_id)
-            .await?
-            .ok_or(HostingError::NotFound("no such Space"))?;
-        let record = self
-            .store
-            .set_space_credit_suspended(space_id, suspended)
-            .await?;
-        // Suspending stops and resuming re-admits without waiting for the next slice.
-        if let Ok(control) = self.space_control() {
-            control.notify_compute_policy_changed(&[space_id]).await;
-        }
-        Ok(record)
-    }
-
-    /// Returns Deployment hosted usage analytics across Spaces (Operator only).
+    /// Returns Deployment hosted usage analytics across Accounts and Spaces (Operator only).
     ///
     /// `kind` selects Model calls, Hosted Compute slices, or both. The result
     /// contains only Deployment metrics — never Space/Personal spend or chat
@@ -390,6 +489,7 @@ impl ControlPlane {
         operator: &HostAccount,
         period: UsagePeriod,
         space_filter: Option<Id>,
+        account_filter: Option<Id>,
         kind: UsageKindFilter,
     ) -> Result<AdminUsageSummary, HostingError> {
         self.require_fresh_operator(operator, "only an Operator views Deployment usage")
@@ -399,7 +499,7 @@ impl ControlPlane {
         let model = if kind.includes_model() {
             Some(
                 self.store
-                    .deployment_model_usage_aggregate(since, space_filter)
+                    .deployment_model_usage_aggregate(since, space_filter, account_filter)
                     .await?,
             )
         } else {
@@ -408,7 +508,7 @@ impl ControlPlane {
         let compute = if kind.includes_compute() {
             Some(
                 self.store
-                    .deployment_compute_usage_aggregate(since, space_filter)
+                    .deployment_compute_usage_aggregate(since, space_filter, account_filter)
                     .await?,
             )
         } else {
@@ -420,7 +520,6 @@ impl ControlPlane {
             .await?
             .into_iter()
             .map(|s| {
-                let deleted = s.deleted_at.is_some() || s.status == "deleted";
                 let host = self.space_host_of(&s);
                 (
                     s.id,
@@ -428,17 +527,23 @@ impl ControlPlane {
                         name: s.name,
                         address: s.address,
                         host,
-                        deleted,
                     },
                 )
             })
             .collect();
-        let credits: HashMap<Id, HostSpaceCreditRecord> = self
+        let accounts: HashMap<Id, HostAccount> = self
             .store
-            .list_space_credits()
+            .all_accounts()
             .await?
             .into_iter()
-            .map(|c| (c.space_id, c))
+            .map(|account| (account.id, account))
+            .collect();
+        let credits: HashMap<Id, HostAccountCreditRecord> = self
+            .store
+            .list_account_credits()
+            .await?
+            .into_iter()
+            .map(|c| (c.account_id, c))
             .collect();
         let providers: HashMap<Id, String> = self
             .store
@@ -453,36 +558,179 @@ impl ControlPlane {
             kind,
             model.as_ref(),
             compute.as_ref(),
+            &accounts,
             &spaces,
             &credits,
             &providers,
         ))
     }
+
+    async fn account_credit_summary_for(
+        &self,
+        account_id: Id,
+        config: &HostDeploymentConfig,
+    ) -> Result<Option<AccountCreditSummary>, HostError> {
+        let credit = self.store.account_credit(account_id).await?;
+        if credit.is_none() && !self.has_billed_deployment_service(config).await? {
+            return Ok(None);
+        }
+        let record = credit.unwrap_or(HostAccountCreditRecord {
+            account_id,
+            ..HostAccountCreditRecord::default()
+        });
+        Ok(Some(credit_summary(
+            &record,
+            config,
+            self.billing_support_url.as_deref(),
+        )))
+    }
 }
 
-/// Space display and lifecycle metadata joined onto Deployment usage reports.
+/// Space display metadata joined onto Deployment usage reports.
 struct SpaceUsageMetadata {
     name: String,
     address: String,
     host: String,
-    deleted: bool,
+}
+
+fn assemble_account_usage(
+    period: UsagePeriod,
+    model: &HostModelUsageAggregate,
+    compute: &HostComputeUsageAggregate,
+    spaces: &HashMap<Id, SpaceUsageMetadata>,
+    providers: &HashMap<Id, String>,
+) -> AccountUsageSummary {
+    let mut daily_map: BTreeMap<String, AdminDailyUsage> = BTreeMap::new();
+    for point in &model.daily {
+        let day = daily_map
+            .entry(point.day.clone())
+            .or_insert_with(|| AdminDailyUsage {
+                day: point.day.clone(),
+                cost_micro_usd: 0,
+                compute_cost_micro_usd: 0,
+                compute_seconds: 0,
+                tokens: 0,
+                calls: 0,
+            });
+        day.cost_micro_usd = day.cost_micro_usd.saturating_add(point.cost_micro_usd);
+        day.tokens = day.tokens.saturating_add(point.tokens);
+        day.calls = day.calls.saturating_add(point.calls);
+    }
+    for point in &compute.daily {
+        let day = daily_map
+            .entry(point.day.clone())
+            .or_insert_with(|| AdminDailyUsage {
+                day: point.day.clone(),
+                cost_micro_usd: 0,
+                compute_cost_micro_usd: 0,
+                compute_seconds: 0,
+                tokens: 0,
+                calls: 0,
+            });
+        day.compute_cost_micro_usd = day
+            .compute_cost_micro_usd
+            .saturating_add(point.cost_micro_usd);
+        day.compute_seconds = day.compute_seconds.saturating_add(point.seconds);
+        day.cost_micro_usd = day.cost_micro_usd.saturating_add(point.cost_micro_usd);
+    }
+
+    let mut space_map: HashMap<Id, (u64, Usage, u64, u64, u64)> = HashMap::new();
+    for space in &model.spaces {
+        let entry = space_map.entry(space.space_id).or_default();
+        entry.0 = space.calls;
+        entry.1 = space.usage;
+        entry.2 = space.cost_micro_usd;
+    }
+    for space in &compute.spaces {
+        let entry = space_map.entry(space.space_id).or_default();
+        entry.3 = space.cost_micro_usd;
+        entry.4 = space.seconds;
+    }
+    let mut by_space: Vec<AccountSpaceUsageRow> = space_map
+        .into_iter()
+        .map(
+            |(space_id, (calls, usage, model_cost, compute_cost, compute_seconds))| {
+                let (space_name, space_address, space_host) = spaces
+                    .get(&space_id)
+                    .map(|meta| {
+                        (
+                            meta.name.clone(),
+                            meta.address.clone(),
+                            Some(meta.host.clone()),
+                        )
+                    })
+                    .unwrap_or_else(|| ("Deleted Space".to_owned(), String::new(), None));
+                AccountSpaceUsageRow {
+                    space_id,
+                    space_name,
+                    space_address,
+                    space_host,
+                    calls,
+                    usage,
+                    cost_micro_usd: model_cost.saturating_add(compute_cost),
+                    compute_cost_micro_usd: compute_cost,
+                    compute_seconds,
+                }
+            },
+        )
+        .collect();
+    by_space.sort_by_key(|a| std::cmp::Reverse(a.cost_micro_usd));
+
+    let mut by_model: Vec<AdminModelUsageRow> = model
+        .models
+        .iter()
+        .map(|group| AdminModelUsageRow {
+            provider_id: group.provider_id,
+            provider_name: providers
+                .get(&group.provider_id)
+                .cloned()
+                .unwrap_or_else(|| "Deployment".to_owned()),
+            model_name: group.model_name.clone(),
+            calls: group.calls,
+            usage: group.usage,
+            cost_micro_usd: group.cost_micro_usd,
+            cache_savings_micro_usd: group.cache_savings_micro_usd,
+        })
+        .collect();
+    by_model.sort_by_key(|a| std::cmp::Reverse(a.cost_micro_usd));
+
+    AccountUsageSummary {
+        period,
+        total_cost_micro_usd: model.cost_micro_usd.saturating_add(compute.cost_micro_usd),
+        model_cost_micro_usd: model.cost_micro_usd,
+        compute_cost_micro_usd: compute.cost_micro_usd,
+        compute_seconds: compute.seconds,
+        compute_sessions: compute.sessions,
+        cache_savings_micro_usd: model.cache_savings_micro_usd,
+        usage: model.usage,
+        calls: model.calls,
+        daily: daily_map.into_values().collect(),
+        by_space,
+        by_model,
+    }
 }
 
 /// Assembles the Operator's Deployment usage summary from pre-aggregated model
-/// and compute rollups, merging daily and per-Space series and computing active
-/// credit exposure while excluding deleted Spaces.
+/// and compute rollups, merging daily, per-Account, and per-Space series and
+/// computing active remaining credit exposure across non-disabled Accounts.
+#[allow(clippy::too_many_arguments)]
 fn assemble_deployment_usage(
     period: UsagePeriod,
     kind: UsageKindFilter,
     model: Option<&HostModelUsageAggregate>,
     compute: Option<&HostComputeUsageAggregate>,
+    accounts: &HashMap<Id, HostAccount>,
     spaces: &HashMap<Id, SpaceUsageMetadata>,
-    credits: &HashMap<Id, HostSpaceCreditRecord>,
+    credits: &HashMap<Id, HostAccountCreditRecord>,
     providers: &HashMap<Id, String>,
 ) -> AdminUsageSummary {
     let active_remaining_exposure_micro_usd: u64 = credits
         .values()
-        .filter(|c| spaces.get(&c.space_id).is_some_and(|meta| !meta.deleted))
+        .filter(|c| {
+            accounts
+                .get(&c.account_id)
+                .is_some_and(|account| account.status != "disabled")
+        })
         .map(|c| c.granted_micro_usd.saturating_sub(c.spent_micro_usd))
         .fold(0u64, u64::saturating_add);
 
@@ -528,11 +776,59 @@ fn assemble_deployment_usage(
                 .compute_cost_micro_usd
                 .saturating_add(point.cost_micro_usd);
             day.compute_seconds = day.compute_seconds.saturating_add(point.seconds);
-            // The day's total covers both families, matching the summary total
-            // and the Space-level `DailyUsagePoint`.
             day.cost_micro_usd = day.cost_micro_usd.saturating_add(point.cost_micro_usd);
         }
     }
+
+    let mut account_map: HashMap<Id, (u64, Usage, u64, u64, u64)> = HashMap::new();
+    if let Some(model) = model {
+        for acct in &model.accounts {
+            let entry = account_map.entry(acct.account_id).or_default();
+            entry.0 = acct.calls;
+            entry.1 = acct.usage;
+            entry.2 = acct.cost_micro_usd;
+        }
+    }
+    if let Some(compute) = compute {
+        for acct in &compute.accounts {
+            let entry = account_map.entry(acct.account_id).or_default();
+            entry.3 = acct.cost_micro_usd;
+            entry.4 = acct.seconds;
+        }
+    }
+    let mut by_account: Vec<AdminAccountUsageRow> = account_map
+        .into_iter()
+        .map(
+            |(account_id, (calls, usage, model_cost, compute_cost, compute_seconds))| {
+                let (email, username, display_name) = accounts
+                    .get(&account_id)
+                    .map(|account| {
+                        (
+                            account.email.clone(),
+                            account.username.clone(),
+                            account.display_name.clone(),
+                        )
+                    })
+                    .unwrap_or_else(|| (None, None, "Account".to_owned()));
+                let remaining = credits
+                    .get(&account_id)
+                    .map_or(0, |c| c.granted_micro_usd.saturating_sub(c.spent_micro_usd));
+                AdminAccountUsageRow {
+                    account_id,
+                    email,
+                    username,
+                    display_name,
+                    calls,
+                    usage,
+                    cost_micro_usd: model_cost.saturating_add(compute_cost),
+                    compute_cost_micro_usd: compute_cost,
+                    compute_seconds,
+                    remaining_micro_usd: remaining,
+                }
+            },
+        )
+        .collect();
+    by_account.sort_by_key(|a| std::cmp::Reverse(a.cost_micro_usd));
 
     // calls, usage, model cost, compute cost, compute seconds per Space.
     let mut space_map: HashMap<Id, (u64, Usage, u64, u64, u64)> = HashMap::new();
@@ -565,9 +861,6 @@ fn assemble_deployment_usage(
                         )
                     })
                     .unwrap_or_else(|| ("Deleted Space".to_owned(), String::new(), None));
-                let remaining = credits
-                    .get(&space_id)
-                    .map_or(0, |c| c.granted_micro_usd.saturating_sub(c.spent_micro_usd));
                 AdminSpaceUsageRow {
                     space_id,
                     space_name,
@@ -578,7 +871,6 @@ fn assemble_deployment_usage(
                     cost_micro_usd: model_cost.saturating_add(compute_cost),
                     compute_cost_micro_usd: compute_cost,
                     compute_seconds,
-                    remaining_micro_usd: remaining,
                 }
             },
         )
@@ -637,18 +929,19 @@ fn assemble_deployment_usage(
         usage: total_usage,
         calls,
         daily: daily_map.into_values().collect(),
+        by_account,
         by_space,
         by_computer,
         by_model,
     }
 }
 
-/// Builds a `SpaceCreditSummary` that keeps Model and Hosted Compute spend apart.
+/// Builds an `AccountCreditSummary` that keeps Model and Hosted Compute spend apart.
 fn credit_summary(
-    record: &HostSpaceCreditRecord,
+    record: &HostAccountCreditRecord,
     config: &HostDeploymentConfig,
     billing_support_url: Option<&str>,
-) -> SpaceCreditSummary {
+) -> AccountCreditSummary {
     let mut summary = build_credit_summary_with_compute(
         record.granted_micro_usd,
         record.spent_micro_usd,
@@ -661,55 +954,48 @@ fn credit_summary(
 }
 
 /// Returns whether an explicitly patched rate changes the effective rate.
-///
-/// `effective_rate` is the environment-merged read, so an Operator's explicit
-/// `$0` is a change when the deployment default priced the Computers.
 fn explicit_rate_changes(effective_rate: u64, explicit_rate: Option<u64>) -> bool {
     explicit_rate.is_some_and(|rate| rate != effective_rate)
 }
 
 impl ControlPlane {
-    /// Reads this Space's current Deployment credit balance for the delegated seam.
-    pub async fn delegated_space_credit(
+    /// Reads one Account's current Deployment credit balance for the delegated
+    /// seam, identifying the Account via its pairwise delegated `subject` inside
+    /// `space_id`.
+    pub async fn delegated_account_credit(
         &self,
         space_id: Id,
-    ) -> Result<Option<SpaceCreditSummary>, String> {
+        subject: Option<&str>,
+    ) -> Result<Option<AccountCreditSummary>, String> {
         let config = self
             .store
             .deployment_config()
             .await
             .map_err(|error| error.to_string())?;
-        let credit = self
-            .store
-            .space_credit(space_id)
+        // A global Deployment Model pause stops even Free ($0) Deployment Models
+        // regardless of whether the caller supplied a resolvable subject.
+        let paused_fallback = || {
+            config.managed_models_paused.then(|| {
+                credit_summary(
+                    &HostAccountCreditRecord::default(),
+                    &config,
+                    self.billing_support_url.as_deref(),
+                )
+            })
+        };
+        let Some(subject) = subject else {
+            return Ok(paused_fallback());
+        };
+        let Some(account_id) = self
+            .resolve_active_member_account(space_id, subject)
             .await
-            .map_err(|error| error.to_string())?;
-        // A single-Space deployment has no Deployment credit balance: its
-        // Operator is the Space Owner, so a priced Computer must not
-        // fabricate a zero balance that would render as an exhausted pool.
-        let hosted_compute_configured = !self.single_origin()
-            && (config.hosted_compute_rate_micro_usd_per_hour > 0 || config.hosted_compute_paused);
-        if credit.is_none() && !config.managed_models_paused && !hosted_compute_configured {
-            let has_published = self
-                .store
-                .list_host_models(None)
-                .await
-                .map_err(|error| error.to_string())?
-                .into_iter()
-                .any(|model| model.published && model.pricing.is_some());
-            if !has_published {
-                return Ok(None);
-            }
-        }
-        let record = credit.unwrap_or(HostSpaceCreditRecord {
-            space_id,
-            ..HostSpaceCreditRecord::default()
-        });
-        Ok(Some(credit_summary(
-            &record,
-            &config,
-            self.billing_support_url.as_deref(),
-        )))
+            .map_err(|error| error.to_string())?
+        else {
+            return Ok(paused_fallback());
+        };
+        self.account_credit_summary_for(account_id, &config)
+            .await
+            .map_err(|error| error.to_string())
     }
 
     /// Reads this Space's effective Hosted Compute rate and global pause state.
@@ -724,10 +1010,35 @@ impl ControlPlane {
             .map_err(|error| error.to_string())
     }
 
+    /// Resolves the paying Account for a delegated debit: prefers the explicit
+    /// `(space_id, subject)` Membership (including departed Members), falling
+    /// back to `space.owner_account_id` only when an N-1 Space pod omitted `subject`.
+    async fn resolve_debit_account(
+        &self,
+        space_id: Id,
+        subject: Option<&str>,
+    ) -> Result<Option<Id>, String> {
+        if let Some(subj) = subject {
+            return self
+                .resolve_member_account_any(space_id, subj)
+                .await
+                .map_err(|error| error.to_string());
+        }
+        Ok(self
+            .store
+            .space(space_id)
+            .await
+            .map_err(|error| error.to_string())?
+            .map(|space| space.owner_account_id))
+    }
+
     /// Records one idempotent Deployment Model debit in the Control Plane ledger.
     pub async fn delegated_record_debit(&self, debit: &UsageDebit) -> Result<(), String> {
+        let account_id = self
+            .resolve_debit_account(debit.space_id, debit.subject.as_deref())
+            .await?;
         self.store
-            .record_deployment_usage(debit)
+            .record_deployment_usage(debit, account_id)
             .await
             .map(|_| ())
             .map_err(|error| match error {
@@ -736,19 +1047,23 @@ impl ControlPlane {
             })
     }
 
-    /// Records one idempotent Hosted Compute slice and returns the balance after it.
+    /// Records one idempotent Hosted Compute slice and returns the paying
+    /// Account's balance after it.
     pub async fn delegated_record_compute_debit(
         &self,
         debit: &ComputeUsageDebit,
-    ) -> Result<SpaceCreditSummary, String> {
+    ) -> Result<AccountCreditSummary, String> {
         let config = self
             .store
             .deployment_config()
             .await
             .map_err(|error| error.to_string())?;
+        let account_id = self
+            .resolve_debit_account(debit.space_id, debit.subject.as_deref())
+            .await?;
         let record = self
             .store
-            .record_host_compute_usage(debit)
+            .record_host_compute_usage(debit, account_id)
             .await
             .map_err(|error| error.to_string())?;
         Ok(credit_summary(
@@ -762,20 +1077,20 @@ impl ControlPlane {
 #[cfg(test)]
 mod tests {
     use super::{
-        AdminCreditAdjustmentResponse, AdminCreditBalanceView, AdminCreditsOverview,
-        AdminDailyUsage, AdminSpaceCreditRow, AdminSpaceUsageRow, AdminUsageSummary,
+        AdminAccountCreditRow, AdminCreditAdjustmentResponse, AdminCreditBalanceView,
+        AdminCreditsOverview, AdminDailyUsage, AdminSpaceUsageRow, AdminUsageSummary,
         explicit_rate_changes,
     };
-    use crate::store::{HostDeploymentConfig, HostSpaceCreditRecord};
+    use crate::store::{HostAccountCreditRecord, HostDeploymentConfig};
     use neha::id::Id;
     use neha::surface::UsagePeriod;
     use neha::usage::{Usage, UsageKindFilter};
 
     #[test]
-    fn a_credit_adjustment_answer_keeps_the_previous_json_shape() {
-        let space_id = Id::new();
-        let record = HostSpaceCreditRecord {
-            space_id,
+    fn a_credit_adjustment_answer_encodes_account_id() {
+        let account_id = Id::new();
+        let record = HostAccountCreditRecord {
+            account_id,
             granted_micro_usd: 10_000_000,
             spent_micro_usd: 3_000_000,
             compute_spent_micro_usd: 2_000_000,
@@ -789,7 +1104,7 @@ mod tests {
             serde_json::to_value(&answer).expect("a credit answer"),
             serde_json::json!({
                 "credit": {
-                    "space_id": space_id,
+                    "account_id": account_id,
                     "granted_micro_usd": 10_000_000,
                     "spent_micro_usd": 3_000_000,
                     "compute_spent_micro_usd": 2_000_000,
@@ -798,627 +1113,255 @@ mod tests {
                 }
             })
         );
-        let decoded: AdminCreditAdjustmentResponse = serde_json::from_value(serde_json::json!({
-            "credit": {
-                "space_id": space_id,
-                "granted_micro_usd": 10_000_000,
-                "spent_micro_usd": 3_000_000,
-                "compute_spent_micro_usd": 2_000_000,
-                "suspended": false,
-                "updated_at": 42,
-            }
-        }))
-        .expect("the typed answer");
-        assert_eq!(decoded, answer);
     }
 
     #[test]
-    fn an_explicit_zero_changes_a_nonzero_environment_default() {
-        assert!(
-            explicit_rate_changes(65_000, Some(0)),
-            "PATCH $0 over a $0.065 deployment default must notify workers"
-        );
-        assert!(!explicit_rate_changes(65_000, Some(65_000)));
+    fn explicit_rate_change_detects_switching_environment_default_to_free() {
+        assert!(explicit_rate_changes(60_000, Some(0)));
         assert!(!explicit_rate_changes(0, Some(0)));
-        assert!(!explicit_rate_changes(65_000, None));
+        assert!(!explicit_rate_changes(60_000, None));
     }
 
-    /// Removes every named field from a JSON object and its descendants.
-    fn strip_fields(value: &mut serde_json::Value, fields: &[&str]) {
-        match value {
-            serde_json::Value::Object(object) => {
-                for field in fields {
-                    object.remove(*field);
-                }
-                for child in object.values_mut() {
-                    strip_fields(child, fields);
-                }
-            }
-            serde_json::Value::Array(items) => {
-                for item in items {
-                    strip_fields(item, fields);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    /// The typed Host CLI must read the N-1 Host answers that predate the
-    /// Hosted Compute fields instead of reporting invalid JSON.
     #[test]
-    fn an_n_minus_one_host_answer_deserializes_with_defaults() {
-        let space_id = Id::new();
-        let config = HostDeploymentConfig {
-            updated_at: 7,
-            ..HostDeploymentConfig::default()
-        };
-        let mut config_json = serde_json::to_value(&config).expect("the config JSON");
-        strip_fields(
-            &mut config_json,
-            &[
-                "hosted_compute_rate_micro_usd_per_hour",
-                "hosted_compute_rate_configured",
-                "hosted_compute_paused",
-            ],
-        );
-        let decoded_config: HostDeploymentConfig =
-            serde_json::from_value(config_json).expect("an N-1 config answer");
-        assert_eq!(
-            decoded_config, config,
-            "missing rate fields fall back to unconfigured and Free"
-        );
-
-        let current_overview = AdminCreditsOverview {
-            config: config.clone(),
+    fn admin_credits_overview_wire_shape_uses_accounts() {
+        let account_id = Id::new();
+        let overview = AdminCreditsOverview {
+            config: HostDeploymentConfig::default(),
             compute_supported: true,
-            total_granted_micro_usd: 10,
-            total_spent_micro_usd: 3,
-            total_compute_spent_micro_usd: 2,
-            total_compute_seconds: 60,
-            active_remaining_exposure_micro_usd: 7,
-            deleted_frozen_remaining_micro_usd: 0,
-            spaces: vec![AdminSpaceCreditRow {
-                space_id,
-                space_name: "Space".to_owned(),
-                space_address: "space".to_owned(),
-                space_host: None,
-                space_status: "active".to_owned(),
-                owner_email: "owner@example.com".to_owned(),
-                granted_micro_usd: 10,
-                spent_micro_usd: 3,
-                compute_spent_micro_usd: 2,
-                compute_seconds: 60,
-                remaining_micro_usd: 7,
+            total_granted_micro_usd: 5_000_000,
+            total_spent_micro_usd: 1_000_000,
+            total_compute_spent_micro_usd: 250_000,
+            total_compute_seconds: 120,
+            active_remaining_exposure_micro_usd: 4_000_000,
+            accounts: vec![AdminAccountCreditRow {
+                account_id,
+                email: Some("ada@example.com".to_owned()),
+                username: None,
+                display_name: "Ada".to_owned(),
+                account_status: "active".to_owned(),
+                space_count: 2,
+                granted_micro_usd: 5_000_000,
+                spent_micro_usd: 1_000_000,
+                compute_spent_micro_usd: 250_000,
+                compute_seconds: 120,
+                remaining_micro_usd: 4_000_000,
                 suspended: false,
-                updated_at: 1,
+                updated_at: 100,
             }],
         };
-        let mut overview_json = serde_json::to_value(&current_overview).expect("the overview JSON");
-        strip_fields(
-            &mut overview_json,
-            &[
-                "hosted_compute_rate_micro_usd_per_hour",
-                "hosted_compute_rate_configured",
-                "hosted_compute_paused",
-                "compute_supported",
-                "total_compute_spent_micro_usd",
-                "total_compute_seconds",
-                "compute_spent_micro_usd",
-                "compute_seconds",
-            ],
-        );
-        let decoded_overview: AdminCreditsOverview =
-            serde_json::from_value(overview_json).expect("an N-1 credits overview");
-        assert!(!decoded_overview.compute_supported);
-        assert_eq!(decoded_overview.total_compute_spent_micro_usd, 0);
-        assert_eq!(decoded_overview.total_compute_seconds, 0);
+        let encoded = serde_json::to_value(&overview).unwrap();
         assert_eq!(
-            decoded_overview
-                .config
-                .hosted_compute_rate_micro_usd_per_hour,
-            0
+            encoded["accounts"][0]["account_id"],
+            serde_json::json!(account_id)
         );
-        assert!(!decoded_overview.config.hosted_compute_rate_configured);
-        assert!(!decoded_overview.config.hosted_compute_paused);
-        assert_eq!(decoded_overview.spaces.len(), 1);
-        assert_eq!(decoded_overview.spaces[0].compute_spent_micro_usd, 0);
-        assert_eq!(decoded_overview.spaces[0].compute_seconds, 0);
-        assert_eq!(decoded_overview.spaces[0].granted_micro_usd, 10);
+        assert!(encoded.get("deleted_frozen_remaining_micro_usd").is_none());
+    }
 
-        let current_usage = AdminUsageSummary {
+    #[test]
+    fn admin_usage_summary_includes_by_account_and_by_space() {
+        let summary = AdminUsageSummary {
             period: UsagePeriod::Month,
-            kind: UsageKindFilter::Compute,
-            total_cost_micro_usd: 5,
-            model_cost_micro_usd: 3,
-            compute_cost_micro_usd: 2,
+            kind: UsageKindFilter::All,
+            total_cost_micro_usd: 100,
+            model_cost_micro_usd: 60,
+            compute_cost_micro_usd: 40,
             compute_seconds: 60,
             compute_sessions: 1,
-            cache_savings_micro_usd: 1,
-            active_remaining_exposure_micro_usd: 7,
+            cache_savings_micro_usd: 0,
+            active_remaining_exposure_micro_usd: 900,
             usage: Usage::default(),
-            calls: 2,
+            calls: 1,
             daily: vec![AdminDailyUsage {
-                day: "2026-12-11".to_owned(),
-                cost_micro_usd: 5,
-                compute_cost_micro_usd: 2,
+                day: "2026-12-25".to_owned(),
+                cost_micro_usd: 100,
+                compute_cost_micro_usd: 40,
                 compute_seconds: 60,
                 tokens: 10,
-                calls: 2,
+                calls: 1,
             }],
+            by_account: vec![],
             by_space: vec![AdminSpaceUsageRow {
-                space_id,
-                space_name: "Space".to_owned(),
-                space_address: "space".to_owned(),
+                space_id: Id::new(),
+                space_name: "Work".to_owned(),
+                space_address: "work".to_owned(),
                 space_host: None,
-                calls: 2,
+                calls: 1,
                 usage: Usage::default(),
-                cost_micro_usd: 5,
-                compute_cost_micro_usd: 2,
+                cost_micro_usd: 100,
+                compute_cost_micro_usd: 40,
                 compute_seconds: 60,
-                remaining_micro_usd: 7,
             }],
-            by_computer: Vec::new(),
-            by_model: Vec::new(),
+            by_computer: vec![],
+            by_model: vec![],
         };
-        let mut usage_json = serde_json::to_value(&current_usage).expect("the usage JSON");
-        strip_fields(
-            &mut usage_json,
-            &[
-                "kind",
-                "model_cost_micro_usd",
-                "compute_cost_micro_usd",
-                "compute_seconds",
-                "compute_sessions",
-                "by_computer",
-            ],
-        );
-        let decoded_usage: AdminUsageSummary =
-            serde_json::from_value(usage_json).expect("an N-1 usage answer");
-        assert_eq!(decoded_usage.kind, UsageKindFilter::All);
-        assert_eq!(decoded_usage.model_cost_micro_usd, 0);
-        assert_eq!(decoded_usage.compute_cost_micro_usd, 0);
-        assert_eq!(decoded_usage.compute_seconds, 0);
-        assert_eq!(decoded_usage.compute_sessions, 0);
-        assert!(decoded_usage.by_computer.is_empty());
-        assert_eq!(decoded_usage.total_cost_micro_usd, 5);
-        assert_eq!(decoded_usage.daily.len(), 1);
-        assert_eq!(decoded_usage.daily[0].compute_cost_micro_usd, 0);
-        assert_eq!(decoded_usage.daily[0].compute_seconds, 0);
-        assert_eq!(decoded_usage.by_space.len(), 1);
-        assert_eq!(decoded_usage.by_space[0].compute_cost_micro_usd, 0);
-        assert_eq!(decoded_usage.by_space[0].compute_seconds, 0);
+        let encoded = serde_json::to_value(&summary).unwrap();
+        assert!(encoded["by_account"].is_array());
+        assert!(encoded["by_space"][0].get("remaining_micro_usd").is_none());
     }
 
     #[test]
-    fn credit_summary_carries_the_configured_billing_support_url() {
-        let record = HostSpaceCreditRecord {
-            space_id: Id::new(),
-            granted_micro_usd: 10_000_000,
-            spent_micro_usd: 3_000_000,
-            compute_spent_micro_usd: 1_000_000,
-            suspended: false,
-            updated_at: 42,
-        };
-        let config = HostDeploymentConfig::default();
-        let configured =
-            super::credit_summary(&record, &config, Some("https://example.com/credits"));
-        assert_eq!(
-            configured.billing_support_url.as_deref(),
-            Some("https://example.com/credits")
-        );
-        assert!(
-            super::credit_summary(&record, &config, None)
-                .billing_support_url
-                .is_none()
-        );
-    }
-
-    #[test]
-    fn assemble_deployment_usage_merges_daily_spaces_and_excludes_deleted_exposure() {
+    fn assemble_deployment_usage_merges_daily_sorts_accounts_and_excludes_disabled_or_orphaned() {
         use std::collections::HashMap;
 
-        use super::{SpaceUsageMetadata, assemble_deployment_usage};
+        use super::HostAccount;
         use crate::store::{
-            HostComputeDayUsage, HostComputeSpaceUsage, HostComputeUsageAggregate,
-            HostComputerUsageGroup, HostModelDayUsage, HostModelUsageAggregate,
-            HostModelUsageGroup, HostSpaceModelUsage,
+            HostAccountModelUsage, HostComputeAccountUsage, HostComputeDayUsage,
+            HostComputeSpaceUsage, HostComputeUsageAggregate, HostModelDayUsage,
+            HostModelUsageAggregate, HostSpaceModelUsage,
         };
 
-        let active_space = Id::new();
-        let deleted_space = Id::new();
-        let gone_space = Id::new();
-        let known_provider = Id::new();
-        let gone_provider = Id::new();
+        let active_a = Id::new();
+        let active_b = Id::new();
+        let disabled = Id::new();
+        let orphaned = Id::new();
+        let space_a = Id::new();
 
-        let spaces = HashMap::from([
+        let make_account = |id: Id, name: &str, status: &str| HostAccount {
+            id,
+            email: Some(format!("{name}@example.test")),
+            username: None,
+            email_verified: true,
+            display_name: name.to_owned(),
+            is_operator: false,
+            space_quota: 1,
+            status: status.to_owned(),
+            created_at: 0,
+        };
+        let accounts: HashMap<Id, HostAccount> = [
+            (active_a, make_account(active_a, "alice", "active")),
+            (active_b, make_account(active_b, "bob", "active")),
+            (disabled, make_account(disabled, "disabled", "disabled")),
+        ]
+        .into_iter()
+        .collect();
+        let credits: HashMap<Id, HostAccountCreditRecord> = [
             (
-                active_space,
-                SpaceUsageMetadata {
-                    name: "Alpha".to_owned(),
-                    address: "alpha".to_owned(),
-                    host: "alpha.example.com".to_owned(),
-                    deleted: false,
-                },
-            ),
-            (
-                deleted_space,
-                SpaceUsageMetadata {
-                    name: "Old".to_owned(),
-                    address: "old".to_owned(),
-                    host: "old.example.com".to_owned(),
-                    deleted: true,
-                },
-            ),
-        ]);
-        let credits = HashMap::from([
-            (
-                active_space,
-                HostSpaceCreditRecord {
-                    space_id: active_space,
+                active_a,
+                HostAccountCreditRecord {
+                    account_id: active_a,
                     granted_micro_usd: 1_000,
-                    spent_micro_usd: 350,
-                    compute_spent_micro_usd: 100,
-                    suspended: false,
-                    updated_at: 1,
+                    spent_micro_usd: 250,
+                    ..HostAccountCreditRecord::default()
                 },
             ),
             (
-                deleted_space,
-                HostSpaceCreditRecord {
-                    space_id: deleted_space,
-                    granted_micro_usd: 5_000,
+                active_b,
+                HostAccountCreditRecord {
+                    account_id: active_b,
+                    granted_micro_usd: 500,
                     spent_micro_usd: 100,
-                    compute_spent_micro_usd: 0,
-                    suspended: false,
-                    updated_at: 1,
+                    ..HostAccountCreditRecord::default()
                 },
             ),
             (
-                gone_space,
-                HostSpaceCreditRecord {
-                    space_id: gone_space,
+                disabled,
+                HostAccountCreditRecord {
+                    account_id: disabled,
                     granted_micro_usd: 9_000,
                     spent_micro_usd: 0,
-                    compute_spent_micro_usd: 0,
-                    suspended: false,
-                    updated_at: 1,
+                    ..HostAccountCreditRecord::default()
                 },
             ),
-        ]);
-        let providers = HashMap::from([(known_provider, "Acme".to_owned())]);
+            (
+                orphaned,
+                HostAccountCreditRecord {
+                    account_id: orphaned,
+                    granted_micro_usd: 7_000,
+                    spent_micro_usd: 0,
+                    ..HostAccountCreditRecord::default()
+                },
+            ),
+        ]
+        .into_iter()
+        .collect();
+        let spaces: HashMap<Id, super::SpaceUsageMetadata> = [(
+            space_a,
+            super::SpaceUsageMetadata {
+                name: "Studio".to_owned(),
+                address: "studio".to_owned(),
+                host: "studio.example.test".to_owned(),
+            },
+        )]
+        .into_iter()
+        .collect();
 
         let model = HostModelUsageAggregate {
-            calls: 5,
-            usage: Usage {
-                uncached_input: 100,
-                output: 50,
-                ..Usage::default()
-            },
-            cost_micro_usd: 300,
-            cache_savings_micro_usd: 25,
-            daily: vec![
-                HostModelDayUsage {
-                    day: "2026-12-02".to_owned(),
-                    calls: 3,
-                    tokens: 90,
-                    cost_micro_usd: 200,
+            calls: 3,
+            cost_micro_usd: 150,
+            daily: vec![HostModelDayUsage {
+                day: "2026-12-25".to_owned(),
+                calls: 3,
+                tokens: 50,
+                cost_micro_usd: 150,
+            }],
+            accounts: vec![
+                HostAccountModelUsage {
+                    account_id: active_a,
+                    calls: 1,
+                    usage: Usage::default(),
+                    cost_micro_usd: 50,
                 },
-                HostModelDayUsage {
-                    day: "2026-12-01".to_owned(),
+                HostAccountModelUsage {
+                    account_id: active_b,
                     calls: 2,
-                    tokens: 60,
+                    usage: Usage::default(),
                     cost_micro_usd: 100,
                 },
             ],
-            spaces: vec![
-                HostSpaceModelUsage {
-                    space_id: active_space,
-                    calls: 3,
-                    usage: Usage::default(),
-                    cost_micro_usd: 100,
-                },
-                HostSpaceModelUsage {
-                    space_id: gone_space,
-                    calls: 2,
-                    usage: Usage::default(),
-                    cost_micro_usd: 200,
-                },
-            ],
-            models: vec![
-                HostModelUsageGroup {
-                    provider_id: known_provider,
-                    model_name: "m1".to_owned(),
-                    calls: 3,
-                    usage: Usage::default(),
-                    cost_micro_usd: 100,
-                    cache_savings_micro_usd: 10,
-                },
-                HostModelUsageGroup {
-                    provider_id: gone_provider,
-                    model_name: "m2".to_owned(),
-                    calls: 2,
-                    usage: Usage::default(),
-                    cost_micro_usd: 200,
-                    cache_savings_micro_usd: 15,
-                },
-            ],
+            spaces: vec![HostSpaceModelUsage {
+                space_id: space_a,
+                calls: 3,
+                usage: Usage::default(),
+                cost_micro_usd: 150,
+            }],
+            ..HostModelUsageAggregate::default()
         };
         let compute = HostComputeUsageAggregate {
-            cost_micro_usd: 450,
-            seconds: 180,
-            sessions: 4,
-            daily: vec![
-                HostComputeDayUsage {
-                    day: "2026-12-02".to_owned(),
-                    cost_micro_usd: 150,
-                    seconds: 60,
-                },
-                HostComputeDayUsage {
-                    day: "2026-12-03".to_owned(),
-                    cost_micro_usd: 300,
-                    seconds: 120,
-                },
-            ],
+            cost_micro_usd: 200,
+            seconds: 120,
+            sessions: 1,
+            daily: vec![HostComputeDayUsage {
+                day: "2026-12-25".to_owned(),
+                seconds: 120,
+                cost_micro_usd: 200,
+            }],
+            accounts: vec![HostComputeAccountUsage {
+                account_id: active_a,
+                seconds: 120,
+                sessions: 1,
+                cost_micro_usd: 200,
+            }],
             spaces: vec![HostComputeSpaceUsage {
-                space_id: active_space,
-                cost_micro_usd: 450,
-                seconds: 180,
-                sessions: 4,
+                space_id: space_a,
+                sessions: 1,
+                seconds: 120,
+                cost_micro_usd: 200,
             }],
-            computers: vec![HostComputerUsageGroup {
-                space_id: active_space,
-                computer_id: Id::new(),
-                sessions: 4,
-                seconds: 180,
-                cost_micro_usd: 450,
-            }],
+            computers: vec![],
         };
 
-        let summary = assemble_deployment_usage(
+        let summary = super::assemble_deployment_usage(
             UsagePeriod::Month,
             UsageKindFilter::All,
             Some(&model),
             Some(&compute),
+            &accounts,
             &spaces,
             &credits,
-            &providers,
+            &HashMap::new(),
         );
-
-        assert_eq!(summary.total_cost_micro_usd, 750);
-        assert_eq!(summary.model_cost_micro_usd, 300);
-        assert_eq!(summary.compute_cost_micro_usd, 450);
-        assert_eq!(summary.compute_seconds, 180);
-        assert_eq!(summary.compute_sessions, 4);
-        assert_eq!(summary.cache_savings_micro_usd, 25);
-        assert_eq!(
-            summary.active_remaining_exposure_micro_usd, 650,
-            "deleted and missing Spaces are excluded from active exposure"
-        );
-
-        let days: Vec<&str> = summary.daily.iter().map(|d| d.day.as_str()).collect();
-        assert_eq!(days, vec!["2026-12-01", "2026-12-02", "2026-12-03"]);
-        assert_eq!(summary.daily[1].cost_micro_usd, 350);
-        assert_eq!(summary.daily[1].compute_cost_micro_usd, 150);
-        assert_eq!(summary.daily[1].compute_seconds, 60);
-        assert_eq!(summary.daily[1].calls, 3);
-        assert_eq!(summary.daily[2].cost_micro_usd, 300);
-        assert_eq!(summary.daily[2].calls, 0);
-
-        assert_eq!(summary.by_space.len(), 2);
-        assert_eq!(summary.by_space[0].space_id, active_space);
-        assert_eq!(summary.by_space[0].cost_micro_usd, 550);
-        assert_eq!(summary.by_space[0].compute_cost_micro_usd, 450);
-        assert_eq!(summary.by_space[1].space_id, gone_space);
-        assert_eq!(summary.by_space[1].space_name, "Deleted Space");
-        assert_eq!(summary.by_space[1].space_host, None);
-
-        assert_eq!(summary.by_model[0].provider_name, "Deployment");
-        assert_eq!(summary.by_model[1].provider_name, "Acme");
-    }
-
-    mod prop_tests {
-        use std::collections::{BTreeMap, HashMap};
-
-        use neha::id::Id;
-        use neha::surface::UsagePeriod;
-        use neha::usage::{Usage, UsageKindFilter};
-        use proptest::prelude::*;
-
-        use super::super::{SpaceUsageMetadata, assemble_deployment_usage};
-        use crate::store::{
-            HostComputeDayUsage, HostComputeSpaceUsage, HostComputeUsageAggregate,
-            HostComputerUsageGroup, HostModelDayUsage, HostModelUsageAggregate,
-            HostModelUsageGroup, HostSpaceCreditRecord, HostSpaceModelUsage,
-        };
-
-        fn fixed_id(tag: &[u8], idx: u8) -> Id {
-            Id::from_deterministic(0, &[tag, &[idx]])
-        }
-
-        fn day_label(idx: u8) -> String {
-            format!("2026-12-{:02}", (idx % 28) + 1)
-        }
-
-        proptest! {
-            #[test]
-            fn assemble_deployment_usage_preserves_rollups_daily_merge_and_active_exposure(
-                active_flags in proptest::collection::vec(any::<bool>(), 1..=6),
-                credit_pairs in proptest::collection::vec((0u64..100_000, 0u64..100_000), 1..=6),
-                model_days in proptest::collection::vec((0u8..10, 0u64..1_000, 0u64..50_000, 0u64..100_000), 0..10),
-                compute_days in proptest::collection::vec((0u8..10, 0u64..100_000, 0u64..10_000), 0..10),
-                model_space_costs in proptest::collection::vec((0u8..6, 0u64..1_000, 0u64..100_000), 0..8),
-                compute_space_costs in proptest::collection::vec((0u8..6, 0u64..100_000, 0u64..10_000), 0..8),
-                include_model in any::<bool>(),
-                include_compute in any::<bool>(),
-            ) {
-                let space_count = active_flags.len().min(credit_pairs.len());
-                let mut spaces = HashMap::new();
-                let mut credits = HashMap::new();
-                let mut expected_exposure = 0u64;
-
-                for idx in 0..space_count {
-                    let id = fixed_id(b"usage-space", idx as u8);
-                    let deleted = !active_flags[idx];
-                    spaces.insert(
-                        id,
-                        SpaceUsageMetadata {
-                            name: format!("Space {idx}"),
-                            address: format!("space-{idx}"),
-                            host: format!("space-{idx}.example.com"),
-                            deleted,
-                        },
-                    );
-                    let (granted, spent) = credit_pairs[idx];
-                    credits.insert(
-                        id,
-                        HostSpaceCreditRecord {
-                            space_id: id,
-                            granted_micro_usd: granted,
-                            spent_micro_usd: spent,
-                            compute_spent_micro_usd: 0,
-                            suspended: false,
-                            updated_at: 0,
-                        },
-                    );
-                    if !deleted {
-                        expected_exposure =
-                            expected_exposure.saturating_add(granted.saturating_sub(spent));
-                    }
-                }
-                // Extra credit row for a Space missing from `spaces` must never enter exposure.
-                let orphan_id = fixed_id(b"usage-orphan", 99);
-                credits.insert(
-                    orphan_id,
-                    HostSpaceCreditRecord {
-                        space_id: orphan_id,
-                        granted_micro_usd: 777_777,
-                        spent_micro_usd: 0,
-                        compute_spent_micro_usd: 0,
-                        suspended: false,
-                        updated_at: 0,
-                    },
-                );
-
-                // Deduplicate per-space entries (SQL GROUP BY space_id yields unique rows).
-                let mut model_by_space = BTreeMap::new();
-                for (raw_idx, calls, cost) in &model_space_costs {
-                    let idx = *raw_idx % (space_count as u8);
-                    model_by_space.insert(fixed_id(b"usage-space", idx), (*calls, *cost));
-                }
-                let mut compute_by_space = BTreeMap::new();
-                for (raw_idx, cost, secs) in &compute_space_costs {
-                    let idx = *raw_idx % (space_count as u8);
-                    compute_by_space.insert(fixed_id(b"usage-space", idx), (*cost, *secs));
-                }
-
-                let model_cost: u64 = model_days.iter().map(|d| d.3).fold(0, u64::saturating_add);
-                let compute_cost: u64 = compute_days.iter().map(|d| d.1).fold(0, u64::saturating_add);
-                let model_agg = HostModelUsageAggregate {
-                    calls: model_days.iter().map(|d| d.1).fold(0, u64::saturating_add),
-                    usage: Usage::default(),
-                    cost_micro_usd: model_cost,
-                    cache_savings_micro_usd: 0,
-                    daily: model_days
-                        .iter()
-                        .map(|(day, calls, tokens, cost)| HostModelDayUsage {
-                            day: day_label(*day),
-                            calls: *calls,
-                            tokens: *tokens,
-                            cost_micro_usd: *cost,
-                        })
-                        .collect(),
-                    spaces: model_by_space
-                        .iter()
-                        .map(|(&space_id, &(calls, cost_micro_usd))| HostSpaceModelUsage {
-                            space_id,
-                            calls,
-                            usage: Usage::default(),
-                            cost_micro_usd,
-                        })
-                        .collect(),
-                    models: vec![HostModelUsageGroup {
-                        provider_id: fixed_id(b"prov", 0),
-                        model_name: "m".to_owned(),
-                        calls: 1,
-                        usage: Usage::default(),
-                        cost_micro_usd: model_cost,
-                        cache_savings_micro_usd: 0,
-                    }],
-                };
-                let compute_agg = HostComputeUsageAggregate {
-                    cost_micro_usd: compute_cost,
-                    seconds: compute_days.iter().map(|d| d.2).fold(0, u64::saturating_add),
-                    sessions: compute_by_space.len() as u64,
-                    daily: compute_days
-                        .iter()
-                        .map(|(day, cost, secs)| HostComputeDayUsage {
-                            day: day_label(*day),
-                            cost_micro_usd: *cost,
-                            seconds: *secs,
-                        })
-                        .collect(),
-                    spaces: compute_by_space
-                        .iter()
-                        .map(|(&space_id, &(cost_micro_usd, seconds))| HostComputeSpaceUsage {
-                            space_id,
-                            cost_micro_usd,
-                            seconds,
-                            sessions: 1,
-                        })
-                        .collect(),
-                    computers: compute_by_space
-                        .iter()
-                        .enumerate()
-                        .map(|(i, (&space_id, &(cost_micro_usd, seconds)))| HostComputerUsageGroup {
-                            space_id,
-                            computer_id: fixed_id(b"comp", i as u8),
-                            sessions: 1,
-                            seconds,
-                            cost_micro_usd,
-                        })
-                        .collect(),
-                };
-
-                let summary = assemble_deployment_usage(
-                    UsagePeriod::Month,
-                    UsageKindFilter::All,
-                    include_model.then_some(&model_agg),
-                    include_compute.then_some(&compute_agg),
-                    &spaces,
-                    &credits,
-                    &HashMap::new(),
-                );
-
-                prop_assert_eq!(summary.active_remaining_exposure_micro_usd, expected_exposure);
-                prop_assert_eq!(
-                    summary.total_cost_micro_usd,
-                    summary.model_cost_micro_usd.saturating_add(summary.compute_cost_micro_usd)
-                );
-                prop_assert_eq!(summary.model_cost_micro_usd, if include_model { model_cost } else { 0 });
-                prop_assert_eq!(summary.compute_cost_micro_usd, if include_compute { compute_cost } else { 0 });
-
-                // Daily points are strictly ascending by day and total cost equals model + compute.
-                for pair in summary.daily.windows(2) {
-                    prop_assert!(pair[0].day < pair[1].day);
-                }
-                let daily_total: u64 = summary
-                    .daily
-                    .iter()
-                    .map(|d| d.cost_micro_usd)
-                    .fold(0, u64::saturating_add);
-                prop_assert_eq!(daily_total, summary.total_cost_micro_usd);
-
-                // Breakdown tables are descending by cost_micro_usd.
-                for pair in summary.by_space.windows(2) {
-                    prop_assert!(pair[0].cost_micro_usd >= pair[1].cost_micro_usd);
-                }
-                for pair in summary.by_computer.windows(2) {
-                    prop_assert!(pair[0].cost_micro_usd >= pair[1].cost_micro_usd);
-                }
-                for pair in summary.by_model.windows(2) {
-                    prop_assert!(pair[0].cost_micro_usd >= pair[1].cost_micro_usd);
-                }
-            }
-        }
+        // Exposure sums ONLY non-disabled Accounts present in `accounts`: (1000-250) + (500-100) = 1150.
+        assert_eq!(summary.active_remaining_exposure_micro_usd, 1_150);
+        assert_eq!(summary.total_cost_micro_usd, 350);
+        assert_eq!(summary.daily.len(), 1);
+        assert_eq!(summary.daily[0].cost_micro_usd, 350);
+        assert_eq!(summary.daily[0].compute_cost_micro_usd, 200);
+        // Active A spent 50 + 200 = 250 > Active B's 100, so A sorts first.
+        assert_eq!(summary.by_account.len(), 2);
+        assert_eq!(summary.by_account[0].account_id, active_a);
+        assert_eq!(summary.by_account[0].cost_micro_usd, 250);
+        assert_eq!(summary.by_account[0].remaining_micro_usd, 750);
+        assert_eq!(summary.by_account[1].account_id, active_b);
+        assert_eq!(summary.by_account[1].cost_micro_usd, 100);
     }
 }

@@ -333,7 +333,7 @@ async fn space_settings_publishes_authoritative_solo_local() {
     let space = TestSpace::open().await;
     seed_members(&space, 1, true).await;
 
-    let solo = super::super::accounts::space_settings(&space.context())
+    let solo = super::super::accounts::space_settings(&space.context(), None)
         .await
         .unwrap();
     assert_eq!(solo.result["hosted"], json!(false));
@@ -344,7 +344,7 @@ async fn space_settings_publishes_authoritative_solo_local() {
             deployment,
             ..space.context()
         };
-        let hosted = super::super::accounts::space_settings(&context)
+        let hosted = super::super::accounts::space_settings(&context, None)
             .await
             .unwrap();
         assert_eq!(hosted.result["hosted"], json!(true));
@@ -352,7 +352,7 @@ async fn space_settings_publishes_authoritative_solo_local() {
     }
 
     seed_members(&space, 1, false).await;
-    let shared_local = super::super::accounts::space_settings(&space.context())
+    let shared_local = super::super::accounts::space_settings(&space.context(), None)
         .await
         .unwrap();
     assert_eq!(shared_local.result["hosted"], json!(false));

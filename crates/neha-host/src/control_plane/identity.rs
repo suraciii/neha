@@ -206,21 +206,13 @@ impl ControlPlane {
         Ok(verified)
     }
 
-    /// Grants the one-time initial Deployment credit to the first active owned
-    /// Space of a verified multi-Space Account if not yet granted.
-    async fn grant_initial_credit_if_eligible(&self, account: &HostAccount) {
+    /// Grants the one-time initial Deployment credit directly to a verified
+    /// multi-Space Account if not yet granted (no Space required).
+    pub async fn grant_initial_credit_if_eligible(&self, account: &HostAccount) {
         if !self.config.multi_space || (self.verification_required() && !account.email_verified) {
             return;
         }
-        let Ok(spaces) = self.store.spaces_for_owner(account.id).await else {
-            return;
-        };
-        if let Some(first_owned) = spaces.into_iter().find(|space| space.status == "active") {
-            let _ = self
-                .store
-                .grant_initial_credit_once(account.id, first_owned.id)
-                .await;
-        }
+        let _ = self.store.grant_initial_credit_once(account.id).await;
     }
 
     /// Returns the resolved admission settings for this Deployment.
@@ -469,6 +461,7 @@ impl ControlPlane {
                 other => other.into(),
             })?;
         self.settle_login_success(&budget).await?;
+        self.grant_initial_credit_if_eligible(&account).await;
         let space_url = self
             .space_control()?
             .complete_open_onboarding(&account, &session)
@@ -574,6 +567,7 @@ impl ControlPlane {
                 }
                 other => other.into(),
             })?;
+        self.grant_initial_credit_if_eligible(&account).await;
         let space_url = self
             .space_control()?
             .complete_open_onboarding(&account, &session)
@@ -849,6 +843,7 @@ impl ControlPlane {
                 None,
             )
             .await?;
+        self.grant_initial_credit_if_eligible(&account).await;
         Ok((account, session_token))
     }
 

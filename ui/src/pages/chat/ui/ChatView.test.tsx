@@ -4668,7 +4668,7 @@ describe("ChatView", () => {
     });
     await waitFor(() =>
       expect(screen.container.querySelector(".chat__quota-banner")?.textContent).toContain(
-        "Space Deployment credit is used up",
+        "Your Account Deployment credit is used up",
       ),
     );
     const banner = screen.container.querySelector(".chat__quota-banner")?.textContent ?? "";
@@ -4676,7 +4676,7 @@ describe("ChatView", () => {
       "The Hosted Computer stopped; files in its working directory are kept",
     );
     expect(banner).not.toContain("Space Admin");
-    expect(banner).toContain("Ask your Deployment Operator for more credit");
+    expect(banner).toContain("Check Billing in Console");
     expect(screen.container.querySelector(".chat__quota-banner a")).toBeNull();
   });
 
@@ -4720,7 +4720,7 @@ describe("ChatView", () => {
     });
     await waitFor(() =>
       expect(screen.container.querySelector(".chat__quota-banner")?.textContent).toContain(
-        "Space Deployment credit is used up",
+        "Your Account Deployment credit is used up",
       ),
     );
     const banner = screen.container.querySelector(".chat__quota-banner");
@@ -4774,7 +4774,7 @@ describe("ChatView", () => {
     });
     await waitFor(() =>
       expect(screen.container.querySelector(".chat__quota-banner")?.textContent).toContain(
-        "Space Deployment credit is used up",
+        "Your Account Deployment credit is used up",
       ),
     );
     expect(screen.container.querySelector(".chat__quota-banner")?.textContent).not.toContain(
@@ -4782,7 +4782,7 @@ describe("ChatView", () => {
     );
   });
 
-  it("tells a Member to contact the Space Owner and hides the Operator link", async () => {
+  it("guides a Member to Billing in Console and shows the Operator credit link", async () => {
     const commands = {
       command: vi.fn(async (name: string) => {
         if (name === "quota_status") {
@@ -4823,28 +4823,30 @@ describe("ChatView", () => {
     });
     await waitFor(() =>
       expect(screen.container.querySelector(".chat__quota-banner")?.textContent).toContain(
-        "Deployment credit for this Space is used up",
+        "Your Account Deployment credit is used up",
       ),
     );
     const banner = screen.container.querySelector(".chat__quota-banner");
-    expect(banner?.textContent).toContain("Contact the Space Owner");
+    expect(banner?.textContent).not.toContain("Contact the Space Owner");
     expect(banner?.textContent).not.toContain("Space Admin");
-    expect(banner?.querySelector(".banner__action a")).toBeNull();
+    expect(banner?.querySelector<HTMLAnchorElement>(".banner__action a")?.textContent).toBe(
+      "Request more credit",
+    );
   });
 
   it("explains a quota failure in a Bot Message with the reader's role", async () => {
     const raw =
-      "I could not answer: this Space's Deployment hosted Model credit is exhausted ($1.00 / $2.00); ask your Deployment Operator for more credit or switch to a Space or Personal Model";
+      "I could not answer: your Account Deployment credit is exhausted ($1.00 / $2.00); check Billing in Console or switch to a Space or Personal Model";
     const memberView = view({
       account: { ...account, is_admin: false, role: "member" },
       messages: [docMessage("m1", "1", [], { text: raw })],
     });
     await waitFor(() =>
       expect(memberView.container.textContent).toContain(
-        "Deployment credit for this Space is used up. Contact the Space Owner.",
+        t("chat.failure.quota.deployment_credit_member"),
       ),
     );
-    expect(memberView.container.textContent).not.toContain("ask your Deployment Operator");
+    expect(memberView.container.textContent).not.toContain("Contact the Space Owner");
     cleanup();
 
     const ownerView = view({

@@ -2,7 +2,7 @@
 
 ## Why
 
-A solo User wants to paste an API key and start chatting immediately. Teams need shared Space keys with per-Member limits, and Hosted Operators need managed Models and Hosted Computers funded by one clear Space credit balance.
+A solo User wants to paste an API key and start chatting immediately. Teams need shared Space keys with per-Member limits, while Hosted Operators fund managed Models and Hosted Computers through one Account credit balance.
 
 Separating who supplies a resource from who consumes it keeps Personal keys private, Space spend bounded, and Operator keys strictly on the Control Plane.
 
@@ -10,7 +10,7 @@ Separating who supplies a resource from who consumes it keeps Personal keys priv
 
 - **Three Provider scopes match who pays**: `Personal` Providers stay private to one User, while `Space` Providers share an Admin-supplied key across the Space. `Deployment` Providers supply Operator-managed Models from the Control Plane without exposing keys to Spaces.
 - **One paste to connect**: A built-in Catalog supplies defaults for major vendors so connecting takes one key, while custom OpenAI-compatible and Anthropic endpoints support live model discovery and explicit overrides.
-- **One shared budget across Managed Models and Compute**: Deployment Models and Hosted Compute draw from one Deployment credit balance. Together with Space Providers, they share one Space Member limit.
+- **One Account balance across Managed Models and Compute**: On multi-Space Deployments, managed Models, web search, and Hosted Compute draw from the paying User's Account credit across Spaces. Space Member limits bound Space Providers—and Hosted Compute on single-Space Hosted Deployments.
 - **Free is an explicit price**: Publishing a zero rate as Free lets Local and Hosted Deployments share one Computer and Model architecture without special-casing free tiers.
 
 ## Principles

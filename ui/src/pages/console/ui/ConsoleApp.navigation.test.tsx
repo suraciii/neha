@@ -100,7 +100,84 @@ describe("Console navigation", () => {
     expect(shown.getByRole("link", { name: "Your Spaces" })).toBeTruthy();
     expect(shown.getByRole("link", { name: "Account & security" })).toBeTruthy();
     expect(shown.baseElement.textContent).toContain("2");
+    expect(shown.baseElement.querySelector('nav a[href="/console/billing"]')).toBeNull();
     expect(shown.baseElement.querySelector('nav a[href^="/console/admin"]')).toBeNull();
+  });
+
+  it("shows the Billing section and loads /console/billing when Deployment billing is active", async () => {
+    window.history.replaceState(null, "", "/console/spaces");
+    const fetchSpy = mockHostApi({
+      account,
+      auth: {
+        consoleCapabilities: consoleCapabilitiesOf({
+          billing: { visible: true },
+        }),
+      },
+    });
+    const view = render(() => <ConsoleApp />);
+
+    await waitFor(() => expect(view.getByRole("link", { name: "Billing" })).toBeTruthy());
+    flush(() => fireEvent.click(view.getByRole("link", { name: "Billing" })));
+    await waitFor(() => expect(window.location.pathname).toBe("/console/billing"));
+    await waitFor(() => expect(view.getByRole("heading", { name: "Billing" })).toBeTruthy());
+    expect(fetchSpy.mock.calls.some(([url]) => String(url).startsWith("/api/host/billing"))).toBe(
+      true,
+    );
+  });
+
+  it("preserves a signed-out /console/billing deep link through sign-in", async () => {
+    window.history.replaceState(null, "", "/console/billing");
+    let signedIn = false;
+    mockHostApi({
+      account: null,
+      auth: {
+        loginAccount: account,
+      },
+      routes: [
+        ({ path }) => {
+          if (path === "/api/host/login") {
+            signedIn = true;
+            return undefined;
+          }
+          if (path === "/api/host/config") {
+            return new Response(
+              JSON.stringify({
+                initialized: true,
+                ux_mode: "multi",
+                address_mode: "subdomain",
+                deployment_mode: "cluster",
+                require_email: true,
+                domain: "example.test",
+                root_origin: "http://localhost:3000",
+                email_delivery: false,
+                initial_credit_enabled: false,
+                password_login: true,
+                default_space_id: null,
+                external_providers: [],
+                account: signedIn ? account : null,
+                console: consoleCapabilitiesOf({
+                  billing: { visible: signedIn },
+                }),
+              }),
+              { status: 200, headers: { "content-type": "application/json" } },
+            );
+          }
+          return undefined;
+        },
+      ],
+    });
+    const view = render(() => <ConsoleApp />);
+
+    await waitFor(() =>
+      expect(
+        inputBySelector(view.baseElement, 'input[autocomplete="current-password"]'),
+      ).toBeTruthy(),
+    );
+    expect(window.location.pathname).toBe("/console/billing");
+
+    await submitLogin(view.baseElement, account.email);
+    await waitFor(() => expect(view.getByRole("heading", { name: "Billing" })).toBeTruthy());
+    expect(window.location.pathname).toBe("/console/billing");
   });
 
   it("denies Administration to an Account without the capability", async () => {

@@ -14,10 +14,11 @@ use super::rows::{
     model_from_row, positive_micro_usd, provider_from_row,
 };
 use super::{
-    HostComputeDayUsage, HostComputeSpaceUsage, HostComputeUsageAggregate, HostComputerUsageGroup,
-    HostDefaultModelUpdate, HostDeploymentConfig, HostDeploymentConfigExt as _, HostError,
-    HostModelDayUsage, HostModelRecord, HostModelUsageAggregate, HostModelUsageGroup,
-    HostProviderRecord, HostSpaceCreditGrant, HostSpaceCreditRecord, HostSpaceModelUsage,
+    HostAccountCreditGrant, HostAccountCreditRecord, HostAccountModelUsage,
+    HostComputeAccountUsage, HostComputeDayUsage, HostComputeSpaceUsage, HostComputeUsageAggregate,
+    HostComputerUsageGroup, HostDefaultModelUpdate, HostDeploymentConfig,
+    HostDeploymentConfigExt as _, HostError, HostModelDayUsage, HostModelRecord,
+    HostModelUsageAggregate, HostModelUsageGroup, HostProviderRecord, HostSpaceModelUsage,
     HostStore,
 };
 #[cfg(any(test, feature = "test-support"))]
@@ -43,12 +44,16 @@ fn push_deployment_usage_filter(
     q: &mut neha_sql::db::Sql<'_>,
     since_micros: Option<i64>,
     space_id: Option<Id>,
+    account_id: Option<Id>,
 ) {
     if let Some(since) = since_micros {
         q.push(" AND created_at >= ").bind(since);
     }
     if let Some(space_id) = space_id {
         q.push(" AND space_id = ").bind(space_id);
+    }
+    if let Some(account_id) = account_id {
+        q.push(" AND account_id = ").bind(account_id);
     }
 }
 
@@ -501,19 +506,19 @@ impl HostStore {
         Ok(updated > 0)
     }
 
-    pub async fn space_credit(
+    pub async fn account_credit(
         &self,
-        space_id: Id,
-    ) -> Result<Option<HostSpaceCreditRecord>, HostError> {
+        account_id: Id,
+    ) -> Result<Option<HostAccountCreditRecord>, HostError> {
         let mut read = self.begin_read().await?;
         let mut exec = read.exec();
         let mut q = exec.sql();
         q.push(
-            "SELECT space_id, granted_micro_usd, spent_micro_usd, \
+            "SELECT account_id, granted_micro_usd, spent_micro_usd, \
                     compute_spent_micro_usd, suspended, updated_at \
-             FROM host_space_credits WHERE space_id = ",
+             FROM host_account_credits WHERE account_id = ",
         )
-        .bind(space_id);
+        .bind(account_id);
         let row = exec.fetch_optional(q).await?;
         row.as_ref()
             .map(credit_from_row)
@@ -521,14 +526,14 @@ impl HostStore {
             .map_err(Into::into)
     }
 
-    pub async fn list_space_credits(&self) -> Result<Vec<HostSpaceCreditRecord>, HostError> {
+    pub async fn list_account_credits(&self) -> Result<Vec<HostAccountCreditRecord>, HostError> {
         let mut read = self.begin_read().await?;
         let mut exec = read.exec();
         let mut q = exec.sql();
         q.push(
-            "SELECT space_id, granted_micro_usd, spent_micro_usd, \
+            "SELECT account_id, granted_micro_usd, spent_micro_usd, \
                     compute_spent_micro_usd, suspended, updated_at \
-             FROM host_space_credits ORDER BY updated_at DESC",
+             FROM host_account_credits ORDER BY updated_at DESC",
         );
         let rows = exec.fetch_all(q).await?;
         rows.iter()
@@ -537,18 +542,18 @@ impl HostStore {
             .map_err(Into::into)
     }
 
-    pub async fn list_space_credit_grants(
+    pub async fn list_account_credit_grants(
         &self,
-        space_id: Id,
-    ) -> Result<Vec<HostSpaceCreditGrant>, HostError> {
+        account_id: Id,
+    ) -> Result<Vec<HostAccountCreditGrant>, HostError> {
         let mut read = self.begin_read().await?;
         let mut exec = read.exec();
         let mut q = exec.sql();
         q.push(
-            "SELECT id, space_id, kind, amount_micro_usd, note, created_by, created_at \
-             FROM host_space_credit_grants WHERE space_id = ",
+            "SELECT id, account_id, kind, amount_micro_usd, note, created_by, created_at \
+             FROM host_account_credit_grants WHERE account_id = ",
         )
-        .bind(space_id)
+        .bind(account_id)
         .push(" ORDER BY created_at DESC, id DESC");
         let rows = exec.fetch_all(q).await?;
         rows.iter()
@@ -557,48 +562,48 @@ impl HostStore {
             .map_err(Into::into)
     }
 
-    pub async fn grant_space_credit(
+    pub async fn grant_account_credit(
         &self,
-        space_id: Id,
+        account_id: Id,
         amount_micro_usd: u64,
         note: Option<&str>,
         created_by: Id,
-    ) -> Result<HostSpaceCreditRecord, HostError> {
+    ) -> Result<HostAccountCreditRecord, HostError> {
         let amount_i64 = positive_micro_usd(amount_micro_usd, "grant")?;
         let now = Timestamp::now().as_microseconds();
         let mut tx = self.begin_write().await?;
         let mut exec = tx.exec();
-        let space_str = space_id.to_string();
+        let account_str = account_id.to_string();
 
         let mut q = exec.sql();
-        q.push("SELECT granted_micro_usd FROM host_space_credits WHERE space_id = ")
-            .bind(&space_str)
+        q.push("SELECT granted_micro_usd FROM host_account_credits WHERE account_id = ")
+            .bind(&account_str)
             .for_update();
         let current_granted = exec.fetch_opt_i64(q).await?;
         ensure_grant_capacity(current_granted, amount_i64)?;
 
         let mut q = exec.sql();
         q.push(
-            "INSERT INTO host_space_credits \
-             (space_id, granted_micro_usd, spent_micro_usd, suspended, updated_at) \
+            "INSERT INTO host_account_credits \
+             (account_id, granted_micro_usd, spent_micro_usd, suspended, updated_at) \
              VALUES (",
         )
-        .bind(&space_str)
+        .bind(&account_str)
         .push(", ")
         .bind(amount_i64)
         .push(", 0, 0, ")
         .bind(now)
         .push(
-            ") ON CONFLICT (space_id) DO UPDATE SET \
-                granted_micro_usd = host_space_credits.granted_micro_usd + EXCLUDED.granted_micro_usd, \
+            ") ON CONFLICT (account_id) DO UPDATE SET \
+                granted_micro_usd = host_account_credits.granted_micro_usd + EXCLUDED.granted_micro_usd, \
                 updated_at = EXCLUDED.updated_at",
         );
         exec.execute(q).await?;
 
         let mut q = exec.sql();
-        q.insert("host_space_credit_grants")
+        q.insert("host_account_credit_grants")
             .col("id", Id::new())
-            .col("space_id", &space_str)
+            .col("account_id", &account_str)
             .col("kind", "grant")
             .col("amount_micro_usd", amount_i64)
             .col("note", note)
@@ -609,37 +614,37 @@ impl HostStore {
 
         let mut q = exec.sql();
         q.push(
-            "SELECT space_id, granted_micro_usd, spent_micro_usd, \
+            "SELECT account_id, granted_micro_usd, spent_micro_usd, \
                     compute_spent_micro_usd, suspended, updated_at \
-             FROM host_space_credits WHERE space_id = ",
+             FROM host_account_credits WHERE account_id = ",
         )
-        .bind(&space_str);
+        .bind(&account_str);
         let row = exec.fetch_one(q).await?;
         let record = credit_from_row(&row)?;
         tx.commit().await?;
         Ok(record)
     }
 
-    pub async fn revoke_space_credit(
+    pub async fn revoke_account_credit(
         &self,
-        space_id: Id,
+        account_id: Id,
         amount_micro_usd: u64,
         note: Option<&str>,
         created_by: Id,
-    ) -> Result<HostSpaceCreditRecord, HostError> {
+    ) -> Result<HostAccountCreditRecord, HostError> {
         let amount_i64 = positive_micro_usd(amount_micro_usd, "revoke")?;
         let now = Timestamp::now().as_microseconds();
         let mut tx = self.begin_write().await?;
         let mut exec = tx.exec();
-        let space_str = space_id.to_string();
+        let account_str = account_id.to_string();
 
         let mut q = exec.sql();
         q.push(
-            "SELECT space_id, granted_micro_usd, spent_micro_usd, \
+            "SELECT account_id, granted_micro_usd, spent_micro_usd, \
                     compute_spent_micro_usd, suspended, updated_at \
-             FROM host_space_credits WHERE space_id = ",
+             FROM host_account_credits WHERE account_id = ",
         )
-        .bind(&space_str)
+        .bind(&account_str)
         .for_update();
         let current = exec.fetch_optional(q).await?;
         let Some(current) = current else {
@@ -655,18 +660,18 @@ impl HostStore {
         let new_granted = current.granted_micro_usd - amount_micro_usd;
 
         let mut q = exec.sql();
-        q.push("UPDATE host_space_credits SET granted_micro_usd = ")
+        q.push("UPDATE host_account_credits SET granted_micro_usd = ")
             .bind(i64::try_from(new_granted).unwrap_or(i64::MAX))
             .push(", updated_at = ")
             .bind(now)
-            .push(" WHERE space_id = ")
-            .bind(&space_str);
+            .push(" WHERE account_id = ")
+            .bind(&account_str);
         exec.execute(q).await?;
 
         let mut q = exec.sql();
-        q.insert("host_space_credit_grants")
+        q.insert("host_account_credit_grants")
             .col("id", Id::new())
-            .col("space_id", &space_str)
+            .col("account_id", &account_str)
             .col("kind", "revoke")
             .col("amount_micro_usd", -amount_i64)
             .col("note", note)
@@ -675,8 +680,8 @@ impl HostStore {
             .finish();
         exec.execute(q).await?;
 
-        let record = HostSpaceCreditRecord {
-            space_id,
+        let record = HostAccountCreditRecord {
+            account_id,
             granted_micro_usd: new_granted,
             spent_micro_usd: current.spent_micro_usd,
             compute_spent_micro_usd: current.compute_spent_micro_usd,
@@ -687,29 +692,29 @@ impl HostStore {
         Ok(record)
     }
 
-    pub async fn set_space_credit_suspended(
+    pub async fn set_account_credit_suspended(
         &self,
-        space_id: Id,
+        account_id: Id,
         suspended: bool,
-    ) -> Result<HostSpaceCreditRecord, HostError> {
+    ) -> Result<HostAccountCreditRecord, HostError> {
         let now = Timestamp::now().as_microseconds();
-        let space_str = space_id.to_string();
+        let account_str = account_id.to_string();
         let mut tx = self.begin_write().await?;
         let mut exec = tx.exec();
 
         let mut q = exec.sql();
         q.push(
-            "INSERT INTO host_space_credits \
-             (space_id, granted_micro_usd, spent_micro_usd, suspended, updated_at) \
+            "INSERT INTO host_account_credits \
+             (account_id, granted_micro_usd, spent_micro_usd, suspended, updated_at) \
              VALUES (",
         )
-        .bind(&space_str)
+        .bind(&account_str)
         .push(", 0, 0, ")
         .bind_flag(suspended)
         .push(", ")
         .bind(now)
         .push(
-            ") ON CONFLICT (space_id) DO UPDATE SET \
+            ") ON CONFLICT (account_id) DO UPDATE SET \
                 suspended = EXCLUDED.suspended, \
                 updated_at = EXCLUDED.updated_at",
         );
@@ -717,25 +722,21 @@ impl HostStore {
 
         let mut q = exec.sql();
         q.push(
-            "SELECT space_id, granted_micro_usd, spent_micro_usd, \
+            "SELECT account_id, granted_micro_usd, spent_micro_usd, \
                     compute_spent_micro_usd, suspended, updated_at \
-             FROM host_space_credits WHERE space_id = ",
+             FROM host_account_credits WHERE account_id = ",
         )
-        .bind(&space_str);
+        .bind(&account_str);
         let row = exec.fetch_one(q).await?;
         let record = credit_from_row(&row)?;
         tx.commit().await?;
         Ok(record)
     }
 
-    /// Grants the Deployment's configured default initial credit at most once per
-    /// Account (on that Account's first created Space). Deleting and recreating Spaces
-    /// never triggers a second grant.
-    pub async fn grant_initial_credit_once(
-        &self,
-        account_id: Id,
-        space_id: Id,
-    ) -> Result<bool, HostError> {
+    /// Grants the Deployment's configured default initial credit at most once
+    /// per Account. Does not require the Account to own any Space, and deleting
+    /// or recreating Spaces never triggers a second grant.
+    pub async fn grant_initial_credit_once(&self, account_id: Id) -> Result<bool, HostError> {
         let now = Timestamp::now().as_microseconds();
         let mut tx = self.begin_write().await?;
         let mut exec = tx.exec();
@@ -751,12 +752,11 @@ impl HostStore {
             return Ok(false);
         }
         let account_str = account_id.to_string();
-        let space_str = space_id.to_string();
 
         let mut q = exec.sql();
         q.insert("host_account_initial_credits")
             .col("account_id", &account_str)
-            .col("first_space_id", &space_str)
+            .col("first_space_id", "")
             .col("granted_micro_usd", amount)
             .col("granted_at", now)
             .finish()
@@ -769,26 +769,26 @@ impl HostStore {
 
         let mut q = exec.sql();
         q.push(
-            "INSERT INTO host_space_credits \
-             (space_id, granted_micro_usd, spent_micro_usd, suspended, updated_at) \
+            "INSERT INTO host_account_credits \
+             (account_id, granted_micro_usd, spent_micro_usd, suspended, updated_at) \
              VALUES (",
         )
-        .bind(&space_str)
+        .bind(&account_str)
         .push(", ")
         .bind(amount)
         .push(", 0, 0, ")
         .bind(now)
         .push(
-            ") ON CONFLICT (space_id) DO UPDATE SET \
-                granted_micro_usd = host_space_credits.granted_micro_usd + EXCLUDED.granted_micro_usd, \
+            ") ON CONFLICT (account_id) DO UPDATE SET \
+                granted_micro_usd = host_account_credits.granted_micro_usd + EXCLUDED.granted_micro_usd, \
                 updated_at = EXCLUDED.updated_at",
         );
         exec.execute(q).await?;
 
         let mut q = exec.sql();
-        q.insert("host_space_credit_grants")
+        q.insert("host_account_credit_grants")
             .col("id", Id::new())
-            .col("space_id", &space_str)
+            .col("account_id", &account_str)
             .col("kind", "initial")
             .col("amount_micro_usd", amount)
             .col("note", "Initial welcome credit")
@@ -804,6 +804,7 @@ impl HostStore {
     pub async fn record_deployment_usage(
         &self,
         debit: &DeploymentUsageDebit,
+        account_id: Option<Id>,
     ) -> Result<bool, HostError> {
         let mut tx = self.begin_write().await?;
         let mut exec = tx.exec();
@@ -813,6 +814,7 @@ impl HostStore {
             .col("id", Id::new())
             .col("idempotency_key", &debit.idempotency_key)
             .col("space_id", debit.space_id)
+            .col("account_id", account_id)
             .col("provider_id", debit.provider_id)
             .col("model_id", debit.model_id)
             .col("model_name", &debit.model_name)
@@ -860,25 +862,28 @@ impl HostStore {
         }
 
         // A Free (`$0`) hosted search never needs a credit row: inserting an
-        // empty one would turn the Space's absent balance into a false
+        // empty one would turn the Account's absent balance into a false
         // "exhausted $0/$0" summary. A paid debit still debits only when it
         // inserted, matching `record_host_compute_usage`.
-        if inserted > 0 && debit.cost_micro_usd > 0 {
+        if inserted > 0
+            && debit.cost_micro_usd > 0
+            && let Some(account_id) = account_id
+        {
             let cost = i64::try_from(debit.cost_micro_usd).unwrap_or(i64::MAX);
             let mut q = exec.sql();
             q.push(
-                "INSERT INTO host_space_credits \
-                 (space_id, granted_micro_usd, spent_micro_usd, suspended, updated_at) \
+                "INSERT INTO host_account_credits \
+                 (account_id, granted_micro_usd, spent_micro_usd, suspended, updated_at) \
                  VALUES (",
             )
-            .bind(debit.space_id)
+            .bind(account_id)
             .push(", 0, ")
             .bind(cost)
             .push(", 0, ")
             .bind(debit.created_at)
             .push(
-                ") ON CONFLICT (space_id) DO UPDATE SET \
-                    spent_micro_usd = host_space_credits.spent_micro_usd + EXCLUDED.spent_micro_usd, \
+                ") ON CONFLICT (account_id) DO UPDATE SET \
+                    spent_micro_usd = host_account_credits.spent_micro_usd + EXCLUDED.spent_micro_usd, \
                     updated_at = EXCLUDED.updated_at",
             );
             exec.execute(q).await?;
@@ -898,7 +903,7 @@ impl HostStore {
         let mut q = exec.sql();
         q.non_persistent();
         q.push(
-            "SELECT id, idempotency_key, space_id, provider_id, model_id, model_name, \
+            "SELECT id, idempotency_key, space_id, account_id, provider_id, model_id, model_name, \
                     uncached_input, cache_read, cache_write, output, reasoning, web_search_requests, \
                     cost_micro_usd, cache_savings_micro_usd, created_at, month_key, day_key \
              FROM host_deployment_usage WHERE 1=1",
@@ -917,12 +922,14 @@ impl HostStore {
             .map_err(Into::into)
     }
 
-    /// Aggregates Deployment Model usage in SQL along every Operator report
-    /// dimension, so the Control Plane never loads the ledger rows.
+    /// Aggregates Deployment Model usage in SQL along every report dimension
+    /// (daily, by Account, by Space, by Model), so the Control Plane never
+    /// loads the ledger rows.
     pub async fn deployment_model_usage_aggregate(
         &self,
         since_micros: Option<i64>,
         space_id: Option<Id>,
+        account_id: Option<Id>,
     ) -> Result<HostModelUsageAggregate, HostError> {
         let mut read = self.begin_repeatable_read().await?;
         let mut exec = read.exec();
@@ -942,7 +949,7 @@ impl HostStore {
                         AS cache_savings_micro_usd \
              FROM host_deployment_usage WHERE 1=1",
         );
-        push_deployment_usage_filter(&mut q, since_micros, space_id);
+        push_deployment_usage_filter(&mut q, since_micros, space_id, account_id);
         let totals = exec.fetch_one(q).await?;
         let calls = non_negative_u64(totals.get_i64("calls")?);
         let usage = usage_from_sums(&totals)?;
@@ -958,7 +965,7 @@ impl HostStore {
                     CAST(COALESCE(SUM(cost_micro_usd), 0) AS BIGINT) AS cost_micro_usd \
              FROM host_deployment_usage WHERE 1=1",
         );
-        push_deployment_usage_filter(&mut q, since_micros, space_id);
+        push_deployment_usage_filter(&mut q, since_micros, space_id, account_id);
         q.push(" GROUP BY day_key ORDER BY day_key ASC");
         let daily = exec
             .fetch_all(q)
@@ -977,6 +984,35 @@ impl HostStore {
         let mut q = exec.sql();
         q.non_persistent();
         q.push(
+            "SELECT account_id, COUNT(*) AS calls, \
+                    CAST(COALESCE(SUM(uncached_input), 0) AS BIGINT) AS uncached_input, \
+                    CAST(COALESCE(SUM(cache_read), 0) AS BIGINT) AS cache_read, \
+                    CAST(COALESCE(SUM(cache_write), 0) AS BIGINT) AS cache_write, \
+                    CAST(COALESCE(SUM(output), 0) AS BIGINT) AS output, \
+                    CAST(COALESCE(SUM(reasoning), 0) AS BIGINT) AS reasoning, \
+                    CAST(COALESCE(SUM(web_search_requests), 0) AS BIGINT) AS web_search_requests, \
+                    CAST(COALESCE(SUM(cost_micro_usd), 0) AS BIGINT) AS cost_micro_usd \
+             FROM host_deployment_usage WHERE account_id IS NOT NULL",
+        );
+        push_deployment_usage_filter(&mut q, since_micros, space_id, account_id);
+        q.push(" GROUP BY account_id ORDER BY account_id ASC");
+        let accounts = exec
+            .fetch_all(q)
+            .await?
+            .iter()
+            .map(|row| -> Result<HostAccountModelUsage, sqlx::Error> {
+                Ok(HostAccountModelUsage {
+                    account_id: row.get_id("account_id")?,
+                    calls: non_negative_u64(row.get_i64("calls")?),
+                    usage: usage_from_sums(row)?,
+                    cost_micro_usd: non_negative_u64(row.get_i64("cost_micro_usd")?),
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let mut q = exec.sql();
+        q.non_persistent();
+        q.push(
             "SELECT space_id, COUNT(*) AS calls, \
                     CAST(COALESCE(SUM(uncached_input), 0) AS BIGINT) AS uncached_input, \
                     CAST(COALESCE(SUM(cache_read), 0) AS BIGINT) AS cache_read, \
@@ -987,7 +1023,7 @@ impl HostStore {
                     CAST(COALESCE(SUM(cost_micro_usd), 0) AS BIGINT) AS cost_micro_usd \
              FROM host_deployment_usage WHERE 1=1",
         );
-        push_deployment_usage_filter(&mut q, since_micros, space_id);
+        push_deployment_usage_filter(&mut q, since_micros, space_id, account_id);
         q.push(" GROUP BY space_id ORDER BY space_id ASC");
         let spaces = exec
             .fetch_all(q)
@@ -1018,7 +1054,7 @@ impl HostStore {
                         AS cache_savings_micro_usd \
              FROM host_deployment_usage WHERE 1=1",
         );
-        push_deployment_usage_filter(&mut q, since_micros, space_id);
+        push_deployment_usage_filter(&mut q, since_micros, space_id, account_id);
         q.push(" GROUP BY provider_id, model_name ORDER BY provider_id ASC, model_name ASC");
         let models = exec
             .fetch_all(q)
@@ -1046,20 +1082,22 @@ impl HostStore {
             cost_micro_usd,
             cache_savings_micro_usd,
             daily,
+            accounts,
             spaces,
             models,
         })
     }
 
-    /// Records one Hosted Compute slice idempotently and debits the Space
-    /// balance in the same transaction.
+    /// Records one Hosted Compute slice idempotently and debits the paying
+    /// Account's balance in the same transaction.
     ///
     /// A replayed idempotency key inserts nothing, so the balance is debited
     /// exactly once; the returned record is the current one either way.
     pub async fn record_host_compute_usage(
         &self,
         debit: &ComputeUsageDebit,
-    ) -> Result<HostSpaceCreditRecord, HostError> {
+        account_id: Option<Id>,
+    ) -> Result<HostAccountCreditRecord, HostError> {
         let mut tx = self.begin_write().await?;
         let mut exec = tx.exec();
 
@@ -1068,6 +1106,7 @@ impl HostStore {
             .col("id", Id::new())
             .col("idempotency_key", &debit.idempotency_key)
             .col("space_id", debit.space_id)
+            .col("account_id", account_id)
             .col("computer_id", debit.computer_id)
             .col("session_id", &debit.session_id)
             .col(
@@ -1093,20 +1132,24 @@ impl HostStore {
             .push(" ON CONFLICT (idempotency_key) DO NOTHING");
         let inserted = exec.execute(q).await?;
 
-        let space_str = debit.space_id.to_string();
+        let Some(account_id) = account_id else {
+            tx.commit().await?;
+            return Ok(HostAccountCreditRecord::default());
+        };
+        let account_str = account_id.to_string();
         // A Free (`$0/hr`) slice never needs a credit row: inserting an empty
-        // one would turn the Space's absent balance into a false "exhausted
+        // one would turn the Account's absent balance into a false "exhausted
         // $0/$0" summary. A paid slice still debits only when it inserted.
         if inserted > 0 && debit.cost_micro_usd > 0 {
             let cost = i64::try_from(debit.cost_micro_usd).unwrap_or(i64::MAX);
             let mut q = exec.sql();
             q.push(
-                "INSERT INTO host_space_credits \
-                 (space_id, granted_micro_usd, spent_micro_usd, \
+                "INSERT INTO host_account_credits \
+                 (account_id, granted_micro_usd, spent_micro_usd, \
                   compute_spent_micro_usd, suspended, updated_at) \
                  VALUES (",
             )
-            .bind(&space_str)
+            .bind(&account_str)
             .push(", 0, ")
             .bind(cost)
             .push(", ")
@@ -1114,11 +1157,11 @@ impl HostStore {
             .push(", 0, ")
             .bind(debit.created_at)
             .push(
-                ") ON CONFLICT (space_id) DO UPDATE SET \
+                ") ON CONFLICT (account_id) DO UPDATE SET \
                     spent_micro_usd = \
-                        host_space_credits.spent_micro_usd + EXCLUDED.spent_micro_usd, \
+                        host_account_credits.spent_micro_usd + EXCLUDED.spent_micro_usd, \
                     compute_spent_micro_usd = \
-                        host_space_credits.compute_spent_micro_usd \
+                        host_account_credits.compute_spent_micro_usd \
                         + EXCLUDED.compute_spent_micro_usd, \
                     updated_at = EXCLUDED.updated_at",
             );
@@ -1127,17 +1170,17 @@ impl HostStore {
 
         let mut q = exec.sql();
         q.push(
-            "SELECT space_id, granted_micro_usd, spent_micro_usd, \
+            "SELECT account_id, granted_micro_usd, spent_micro_usd, \
                     compute_spent_micro_usd, suspended, updated_at \
-             FROM host_space_credits WHERE space_id = ",
+             FROM host_account_credits WHERE account_id = ",
         )
-        .bind(&space_str);
+        .bind(&account_str);
         let row = exec.fetch_optional(q).await?;
         let record = match row {
             Some(row) => credit_from_row(&row)?,
-            None => HostSpaceCreditRecord {
-                space_id: debit.space_id,
-                ..HostSpaceCreditRecord::default()
+            None => HostAccountCreditRecord {
+                account_id,
+                ..HostAccountCreditRecord::default()
             },
         };
         tx.commit().await?;
@@ -1155,7 +1198,7 @@ impl HostStore {
         let mut q = exec.sql();
         q.non_persistent();
         q.push(
-            "SELECT id, idempotency_key, space_id, computer_id, session_id, slice_index, \
+            "SELECT id, idempotency_key, space_id, account_id, computer_id, session_id, slice_index, \
                     duration_seconds, rate_micro_usd_per_hour, cost_micro_usd, created_at, \
                     month_key, day_key \
              FROM host_deployment_compute_usage WHERE 1=1",
@@ -1174,13 +1217,13 @@ impl HostStore {
             .map_err(Into::into)
     }
 
-    /// Aggregates Hosted Compute usage in SQL along every Operator report
-    /// dimension, including each Space's distinct session count and each
-    /// Computer's latest billing snapshot.
+    /// Aggregates Hosted Compute usage in SQL along every report dimension
+    /// (daily, by Account, by Space, by Computer).
     pub async fn deployment_compute_usage_aggregate(
         &self,
         since_micros: Option<i64>,
         space_id: Option<Id>,
+        account_id: Option<Id>,
     ) -> Result<HostComputeUsageAggregate, HostError> {
         let mut read = self.begin_repeatable_read().await?;
         let mut exec = read.exec();
@@ -1192,7 +1235,7 @@ impl HostStore {
                     CAST(COALESCE(SUM(duration_seconds), 0) AS BIGINT) AS seconds \
              FROM host_deployment_compute_usage WHERE 1=1",
         );
-        push_deployment_usage_filter(&mut q, since_micros, space_id);
+        push_deployment_usage_filter(&mut q, since_micros, space_id, account_id);
         let totals = exec.fetch_one(q).await?;
         let cost_micro_usd = non_negative_u64(totals.get_i64("cost_micro_usd")?);
         let seconds = non_negative_u64(totals.get_i64("seconds")?);
@@ -1205,7 +1248,7 @@ impl HostStore {
                     CAST(COALESCE(SUM(duration_seconds), 0) AS BIGINT) AS seconds \
              FROM host_deployment_compute_usage WHERE 1=1",
         );
-        push_deployment_usage_filter(&mut q, since_micros, space_id);
+        push_deployment_usage_filter(&mut q, since_micros, space_id, account_id);
         q.push(" GROUP BY day_key ORDER BY day_key ASC");
         let daily = exec
             .fetch_all(q)
@@ -1223,13 +1266,38 @@ impl HostStore {
         let mut q = exec.sql();
         q.non_persistent();
         q.push(
+            "SELECT account_id, \
+                    CAST(COALESCE(SUM(cost_micro_usd), 0) AS BIGINT) AS cost_micro_usd, \
+                    CAST(COALESCE(SUM(duration_seconds), 0) AS BIGINT) AS seconds, \
+                    CAST(COUNT(DISTINCT session_id) AS BIGINT) AS sessions \
+             FROM host_deployment_compute_usage WHERE account_id IS NOT NULL",
+        );
+        push_deployment_usage_filter(&mut q, since_micros, space_id, account_id);
+        q.push(" GROUP BY account_id ORDER BY account_id ASC");
+        let accounts = exec
+            .fetch_all(q)
+            .await?
+            .iter()
+            .map(|row| -> Result<HostComputeAccountUsage, sqlx::Error> {
+                Ok(HostComputeAccountUsage {
+                    account_id: row.get_id("account_id")?,
+                    cost_micro_usd: non_negative_u64(row.get_i64("cost_micro_usd")?),
+                    seconds: non_negative_u64(row.get_i64("seconds")?),
+                    sessions: non_negative_u64(row.get_i64("sessions")?),
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let mut q = exec.sql();
+        q.non_persistent();
+        q.push(
             "SELECT space_id, \
                     CAST(COALESCE(SUM(cost_micro_usd), 0) AS BIGINT) AS cost_micro_usd, \
                     CAST(COALESCE(SUM(duration_seconds), 0) AS BIGINT) AS seconds, \
                     CAST(COUNT(DISTINCT session_id) AS BIGINT) AS sessions \
              FROM host_deployment_compute_usage WHERE 1=1",
         );
-        push_deployment_usage_filter(&mut q, since_micros, space_id);
+        push_deployment_usage_filter(&mut q, since_micros, space_id, account_id);
         q.push(" GROUP BY space_id ORDER BY space_id ASC");
         let spaces = exec
             .fetch_all(q)
@@ -1266,7 +1334,7 @@ impl HostStore {
                            ) AS rn \
                     FROM host_deployment_compute_usage WHERE 1=1",
         );
-        push_deployment_usage_filter(&mut q, since_micros, space_id);
+        push_deployment_usage_filter(&mut q, since_micros, space_id, account_id);
         q.push(
             " \
                 ) ranked \
@@ -1295,34 +1363,35 @@ impl HostStore {
             seconds,
             sessions,
             daily,
+            accounts,
             spaces,
             computers,
         })
     }
 
-    /// Sums billed Hosted Compute seconds per Space without loading the ledger rows.
-    pub async fn list_host_compute_seconds(
+    /// Sums billed Hosted Compute seconds per Account without loading the ledger rows.
+    pub async fn list_host_compute_seconds_by_account(
         &self,
-        space_id: Option<Id>,
+        account_id: Option<Id>,
     ) -> Result<Vec<(Id, u64)>, HostError> {
         let mut read = self.begin_read().await?;
         let mut exec = read.exec();
         let mut q = exec.sql();
         q.non_persistent();
         q.push(
-            "SELECT space_id, CAST(COALESCE(SUM(duration_seconds), 0) AS BIGINT) AS seconds \
-             FROM host_deployment_compute_usage WHERE 1=1",
+            "SELECT account_id, CAST(COALESCE(SUM(duration_seconds), 0) AS BIGINT) AS seconds \
+             FROM host_deployment_compute_usage WHERE account_id IS NOT NULL",
         );
-        if let Some(space_id) = space_id {
-            q.push(" AND space_id = ").bind(space_id);
+        if let Some(account_id) = account_id {
+            q.push(" AND account_id = ").bind(account_id);
         }
-        q.push(" GROUP BY space_id");
+        q.push(" GROUP BY account_id");
         let rows = exec.fetch_all(q).await?;
         rows.iter()
             .map(|row| {
-                let space_id = row.get_id("space_id")?;
+                let account_id = row.get_id("account_id")?;
                 let seconds = row.get_i64("seconds")?;
-                Ok((space_id, u64::try_from(seconds.max(0)).unwrap_or(0)))
+                Ok((account_id, u64::try_from(seconds.max(0)).unwrap_or(0)))
             })
             .collect::<Result<Vec<_>, sqlx::Error>>()
             .map_err(Into::into)
@@ -1422,9 +1491,11 @@ mod tests {
         assert_eq!(store.sealed_web_search_api_key().await.unwrap(), None);
 
         let space = Id::new();
+        let account = Id::new();
         let debit = DeploymentUsageDebit {
             idempotency_key: "web-search-usage".to_owned(),
             space_id: space,
+            subject: None,
             provider_id: Id::from_deterministic(0, &[b"deployment-web-search"]),
             model_id: None,
             model_name: "DeepSeek Search".to_owned(),
@@ -1438,21 +1509,32 @@ mod tests {
             month_key: "2026-12".to_owned(),
             day_key: "2026-12-23".to_owned(),
         };
-        assert!(store.record_deployment_usage(&debit).await.unwrap());
-        assert!(!store.record_deployment_usage(&debit).await.unwrap());
+        assert!(
+            store
+                .record_deployment_usage(&debit, Some(account))
+                .await
+                .unwrap()
+        );
+        assert!(
+            !store
+                .record_deployment_usage(&debit, Some(account))
+                .await
+                .unwrap()
+        );
         let rows = store
             .list_deployment_usage(None, Some(space))
             .await
             .unwrap();
         assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].account_id, Some(account));
         assert_eq!(rows[0].usage.web_search_requests, 3);
         let aggregate = store
-            .deployment_model_usage_aggregate(None, Some(space))
+            .deployment_model_usage_aggregate(None, Some(space), Some(account))
             .await
             .unwrap();
         assert_eq!(aggregate.usage.web_search_requests, 3);
         assert!(
-            store.space_credit(space).await.unwrap().is_none(),
+            store.account_credit(account).await.unwrap().is_none(),
             "a first $0 hosted search must not fabricate an exhausted $0/$0 credit row"
         );
 
@@ -1462,9 +1544,14 @@ mod tests {
             created_at: 4,
             ..debit
         };
-        assert!(store.record_deployment_usage(&paid).await.unwrap());
+        assert!(
+            store
+                .record_deployment_usage(&paid, Some(account))
+                .await
+                .unwrap()
+        );
         let credit = store
-            .space_credit(space)
+            .account_credit(account)
             .await
             .unwrap()
             .expect("a paid hosted search writes its debit");

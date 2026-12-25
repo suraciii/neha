@@ -1,6 +1,6 @@
 //! Canonical SQLite Control Plane schema and authoritative Host table catalog.
 //!
-//! All 25 Control Plane business tables and 17 indexes use identical names and
+//! All 27 Control Plane business tables and 20 indexes use identical names and
 //! column contracts across SQLite and PostgreSQL.
 
 use std::path::Path;
@@ -11,12 +11,12 @@ use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, S
 
 use super::{DATABASE_FILE, HostError, SCHEMA_VERSION};
 
-/// The 25 shared Control Plane tables present in both SQLite and PostgreSQL.
+/// The 27 shared Control Plane tables present in both SQLite and PostgreSQL.
 ///
 /// Used as the single authoritative catalog by offline SQLite-to-PostgreSQL
 /// migration (`migrate.rs`) and dual-backend schema parity/contract tests.
 #[cfg(any(feature = "postgres", test))]
-pub const HOST_SHARED_TABLES: [&str; 25] = [
+pub const HOST_SHARED_TABLES: [&str; 27] = [
     "host_accounts",
     "host_sessions",
     "host_spaces",
@@ -37,6 +37,8 @@ pub const HOST_SHARED_TABLES: [&str; 25] = [
     "host_space_credits",
     "host_account_initial_credits",
     "host_space_credit_grants",
+    "host_account_credits",
+    "host_account_credit_grants",
     "host_deployment_usage",
     "host_deployment_compute_usage",
     "host_account_identities",
@@ -45,7 +47,7 @@ pub const HOST_SHARED_TABLES: [&str; 25] = [
 ];
 
 /// Canonical SQLite schema baseline matching PostgreSQL `HOST_SCHEMA`.
-const SQLITE_HOST_SCHEMA: [&str; 43] = [
+const SQLITE_HOST_SCHEMA: [&str; 48] = [
     "CREATE TABLE IF NOT EXISTS host_accounts (\
         id TEXT PRIMARY KEY, email TEXT UNIQUE, username TEXT, \
         display_name TEXT NOT NULL, password_hash TEXT NOT NULL, \
@@ -168,9 +170,21 @@ const SQLITE_HOST_SCHEMA: [&str; 43] = [
         created_at INTEGER NOT NULL)",
     "CREATE INDEX IF NOT EXISTS host_space_credit_grants_space \
      ON host_space_credit_grants(space_id, created_at DESC)",
+    "CREATE TABLE IF NOT EXISTS host_account_credits (\
+        account_id TEXT PRIMARY KEY, granted_micro_usd INTEGER NOT NULL DEFAULT 0, \
+        spent_micro_usd INTEGER NOT NULL DEFAULT 0, \
+        compute_spent_micro_usd INTEGER NOT NULL DEFAULT 0, \
+        suspended INTEGER NOT NULL DEFAULT 0, \
+        updated_at INTEGER NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS host_account_credit_grants (\
+        id TEXT PRIMARY KEY, account_id TEXT NOT NULL, kind TEXT NOT NULL, \
+        amount_micro_usd INTEGER NOT NULL, note TEXT, created_by TEXT, \
+        created_at INTEGER NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS host_account_credit_grants_account \
+     ON host_account_credit_grants(account_id, created_at DESC)",
     "CREATE TABLE IF NOT EXISTS host_deployment_usage (\
         id TEXT PRIMARY KEY, idempotency_key TEXT NOT NULL UNIQUE, \
-        space_id TEXT NOT NULL, provider_id TEXT NOT NULL, model_id TEXT, \
+        space_id TEXT NOT NULL, account_id TEXT, provider_id TEXT NOT NULL, model_id TEXT, \
         model_name TEXT NOT NULL, uncached_input INTEGER NOT NULL, \
          cache_read INTEGER NOT NULL, cache_write INTEGER NOT NULL, \
          output INTEGER NOT NULL, reasoning INTEGER NOT NULL, \
@@ -179,16 +193,20 @@ const SQLITE_HOST_SCHEMA: [&str; 43] = [
         created_at INTEGER NOT NULL, month_key TEXT NOT NULL, day_key TEXT NOT NULL)",
     "CREATE INDEX IF NOT EXISTS host_deployment_usage_space_created \
      ON host_deployment_usage(space_id, created_at DESC)",
+    "CREATE INDEX IF NOT EXISTS host_deployment_usage_account_created \
+     ON host_deployment_usage(account_id, created_at DESC)",
     "CREATE INDEX IF NOT EXISTS host_deployment_usage_created \
      ON host_deployment_usage(created_at DESC)",
     "CREATE TABLE IF NOT EXISTS host_deployment_compute_usage (\
         id TEXT PRIMARY KEY, idempotency_key TEXT NOT NULL UNIQUE, \
-        space_id TEXT NOT NULL, computer_id TEXT NOT NULL, session_id TEXT NOT NULL, \
+        space_id TEXT NOT NULL, account_id TEXT, computer_id TEXT NOT NULL, session_id TEXT NOT NULL, \
         slice_index INTEGER NOT NULL, duration_seconds INTEGER NOT NULL, \
         rate_micro_usd_per_hour INTEGER NOT NULL, cost_micro_usd INTEGER NOT NULL, \
         created_at INTEGER NOT NULL, month_key TEXT NOT NULL, day_key TEXT NOT NULL)",
     "CREATE INDEX IF NOT EXISTS host_deployment_compute_usage_space_created \
      ON host_deployment_compute_usage(space_id, created_at DESC)",
+    "CREATE INDEX IF NOT EXISTS host_deployment_compute_usage_account_created \
+     ON host_deployment_compute_usage(account_id, created_at DESC)",
     "CREATE INDEX IF NOT EXISTS host_deployment_compute_usage_created \
      ON host_deployment_compute_usage(created_at DESC)",
     "CREATE TABLE IF NOT EXISTS host_account_identities (\
@@ -309,12 +327,16 @@ async fn initialize_sqlite(pool: &SqlitePool) -> Result<(), HostError> {
         )));
     }
     // Existing databases keep their tables under `CREATE TABLE IF NOT EXISTS`,
-    // so additive columns from Host schemas 17, 18, and 19 must be installed first.
+    // so additive columns from Host schemas 17, 18, 19, and 20 must be installed first.
     ensure_space_invitation_columns(&mut tx).await?;
     ensure_web_search_columns(&mut tx).await?;
     ensure_space_custom_host_column(&mut tx).await?;
+    ensure_account_credit_usage_columns(&mut tx).await?;
     for statement in SQLITE_HOST_SCHEMA {
         sqlx::query(statement).execute(&mut *tx).await?;
+    }
+    if version > 0 && version < 20 {
+        backfill_account_credits_from_spaces_sqlite(&mut tx).await?;
     }
     if version != SCHEMA_VERSION {
         sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -432,6 +454,89 @@ async fn ensure_space_custom_host_column(tx: &mut sqlx::SqliteConnection) -> Res
     sqlx::query("ALTER TABLE host_spaces ADD COLUMN custom_host TEXT")
         .execute(&mut *tx)
         .await?;
+    Ok(())
+}
+
+/// Adds the nullable `account_id` column introduced by Host schema 20 on
+/// `host_deployment_usage` and `host_deployment_compute_usage` before indexes run.
+async fn ensure_account_credit_usage_columns(
+    tx: &mut sqlx::SqliteConnection,
+) -> Result<(), HostError> {
+    for table in ["host_deployment_usage", "host_deployment_compute_usage"] {
+        let exists: Option<String> =
+            sqlx::query_scalar("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?")
+                .bind(table)
+                .fetch_optional(&mut *tx)
+                .await?;
+        if exists.is_none() {
+            continue;
+        }
+        let present: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT name FROM pragma_table_info('{table}')"
+        )))
+        .fetch_all(&mut *tx)
+        .await?;
+        if present.iter().any(|name| name == "account_id") {
+            continue;
+        }
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "ALTER TABLE {table} ADD COLUMN account_id TEXT"
+        )))
+        .execute(&mut *tx)
+        .await?;
+    }
+    Ok(())
+}
+
+/// One-time idempotent migration from Space-scoped credits (schema <= 19) to
+/// Account-scoped credits (schema 20): aggregates non-deleted Space balances
+/// into each Space Owner's Account, copies their grant audit rows, and fills
+/// missing `account_id` values on historical usage rows.
+async fn backfill_account_credits_from_spaces_sqlite(
+    tx: &mut sqlx::SqliteConnection,
+) -> Result<(), HostError> {
+    sqlx::query(
+        "INSERT INTO host_account_credits \
+         (account_id, granted_micro_usd, spent_micro_usd, compute_spent_micro_usd, suspended, updated_at) \
+         SELECT s.owner_account_id, \
+                SUM(c.granted_micro_usd), \
+                SUM(c.spent_micro_usd), \
+                SUM(c.compute_spent_micro_usd), \
+                MIN(c.suspended), \
+                MAX(c.updated_at) \
+         FROM host_space_credits c \
+         JOIN host_spaces s ON s.id = c.space_id \
+         WHERE s.deleted_at IS NULL AND s.status != 'deleted' \
+         GROUP BY s.owner_account_id \
+         ON CONFLICT (account_id) DO NOTHING",
+    )
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO host_account_credit_grants \
+         (id, account_id, kind, amount_micro_usd, note, created_by, created_at) \
+         SELECT g.id, s.owner_account_id, g.kind, g.amount_micro_usd, g.note, g.created_by, g.created_at \
+         FROM host_space_credit_grants g \
+         JOIN host_spaces s ON s.id = g.space_id \
+         WHERE s.deleted_at IS NULL AND s.status != 'deleted' \
+         ON CONFLICT (id) DO NOTHING",
+    )
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "UPDATE host_deployment_usage \
+         SET account_id = (SELECT s.owner_account_id FROM host_spaces s WHERE s.id = host_deployment_usage.space_id) \
+         WHERE account_id IS NULL",
+    )
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "UPDATE host_deployment_compute_usage \
+         SET account_id = (SELECT s.owner_account_id FROM host_spaces s WHERE s.id = host_deployment_compute_usage.space_id) \
+         WHERE account_id IS NULL",
+    )
+    .execute(&mut *tx)
+    .await?;
     Ok(())
 }
 
@@ -640,8 +745,16 @@ mod tests {
             .await
             .expect("the previous baseline");
         // The v17 build wrote every current table except the schema 18
-        // web-search columns.
+        // web-search columns and schema 20 account-bound credit tables/columns.
         for statement in super::SQLITE_HOST_SCHEMA {
+            if statement.starts_with("CREATE TABLE IF NOT EXISTS host_account_credits")
+                || statement.starts_with("CREATE TABLE IF NOT EXISTS host_account_credit_grants")
+                || statement.contains("host_account_credit_grants_")
+                || statement.contains("host_deployment_usage_account_created")
+                || statement.contains("host_deployment_compute_usage_account_created")
+            {
+                continue;
+            }
             if statement.starts_with("CREATE TABLE IF NOT EXISTS host_deployment_config") {
                 sqlx::query(
                     "CREATE TABLE IF NOT EXISTS host_deployment_config (\
@@ -797,8 +910,17 @@ mod tests {
             .await
             .expect("the previous baseline");
         // The v16 build wrote every current table except the schema 17
-        // landing columns and schema 18 web-search columns.
+        // landing columns, schema 18 web-search columns, and schema 20
+        // account-bound credit tables/columns.
         for statement in super::SQLITE_HOST_SCHEMA {
+            if statement.starts_with("CREATE TABLE IF NOT EXISTS host_account_credits")
+                || statement.starts_with("CREATE TABLE IF NOT EXISTS host_account_credit_grants")
+                || statement.contains("host_account_credit_grants_")
+                || statement.contains("host_deployment_usage_account_created")
+                || statement.contains("host_deployment_compute_usage_account_created")
+            {
+                continue;
+            }
             if statement.starts_with("CREATE TABLE IF NOT EXISTS space_invitations") {
                 sqlx::query(
                     "CREATE TABLE IF NOT EXISTS space_invitations (\
@@ -1264,5 +1386,177 @@ mod tests {
             .set_space_custom_host(second_id, Some("team.corp.example"))
             .await;
         assert!(matches!(conflict, Err(HostError::CustomHostTaken)));
+    }
+
+    #[tokio::test]
+    async fn sqlite_v19_upgrades_in_place_to_backfill_account_credits_and_usage() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let seeded = HostStore::open(directory.path()).await.expect("seed store");
+        let owner = seeded
+            .create_local_account("owner", "Owner", "hash", true, 5)
+            .await
+            .expect("owner");
+        let other = seeded
+            .create_local_account("other", "Other", "hash", true, 5)
+            .await
+            .expect("other");
+        let space_a = neha::id::Id::new();
+        let space_b = neha::id::Id::new();
+        let space_c = neha::id::Id::new();
+        let pools = vec!["default".to_owned()];
+        seeded
+            .reserve_space_in_least_loaded_pool(space_a, "a", "A", owner.id, 5, None, &pools)
+            .await
+            .expect("space a");
+        seeded
+            .reserve_space_in_least_loaded_pool(space_b, "b", "B", owner.id, 5, None, &pools)
+            .await
+            .expect("space b");
+        seeded
+            .reserve_space_in_least_loaded_pool(space_c, "c", "C", other.id, 5, None, &pools)
+            .await
+            .expect("space c");
+        drop(seeded);
+
+        let db_path = directory.path().join("host").join(DATABASE_FILE);
+        let mut conn =
+            SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&db_path))
+                .await
+                .expect("raw sqlite");
+        sqlx::query("DROP TABLE IF EXISTS host_account_credit_grants")
+            .execute(&mut conn)
+            .await
+            .expect("drop account grants");
+        sqlx::query("DROP TABLE IF EXISTS host_account_credits")
+            .execute(&mut conn)
+            .await
+            .expect("drop account credits");
+        sqlx::query("DROP INDEX IF EXISTS host_deployment_usage_account_created")
+            .execute(&mut conn)
+            .await
+            .expect("drop usage account index");
+        sqlx::query("DROP INDEX IF EXISTS host_deployment_compute_usage_account_created")
+            .execute(&mut conn)
+            .await
+            .expect("drop compute usage account index");
+        sqlx::query("ALTER TABLE host_deployment_usage DROP COLUMN account_id")
+            .execute(&mut conn)
+            .await
+            .expect("drop usage account_id");
+        sqlx::query("ALTER TABLE host_deployment_compute_usage DROP COLUMN account_id")
+            .execute(&mut conn)
+            .await
+            .expect("drop compute usage account_id");
+
+        // Seed v19 Space-bound credits (two spaces for owner, one suspended for other)
+        sqlx::query(
+            "INSERT INTO host_space_credits \
+             (space_id, granted_micro_usd, spent_micro_usd, compute_spent_micro_usd, suspended, updated_at) \
+             VALUES (?, 5000000, 1200000, 0, 0, 100), (?, 3000000, 800000, 0, 1, 200), (?, 2000000, 500000, 1000, 1, 150)",
+        )
+        .bind(space_a.to_string())
+        .bind(space_b.to_string())
+        .bind(space_c.to_string())
+        .execute(&mut conn)
+        .await
+        .expect("seed v19 space credits");
+        let grant_1 = neha::id::Id::new();
+        let grant_2 = neha::id::Id::new();
+        let usage_1 = neha::id::Id::new();
+        let provider_1 = neha::id::Id::new();
+        let compute_1 = neha::id::Id::new();
+        let computer_1 = neha::id::Id::new();
+        sqlx::query(
+            "INSERT INTO host_space_credit_grants \
+             (id, space_id, kind, amount_micro_usd, note, created_by, created_at) \
+             VALUES (?, ?, 'initial', 5000000, 'init', ?, 100), (?, ?, 'grant', 3000000, 'topup', ?, 200)",
+        )
+        .bind(grant_1.to_string())
+        .bind(space_a.to_string())
+        .bind(owner.id.to_string())
+        .bind(grant_2.to_string())
+        .bind(space_b.to_string())
+        .bind(owner.id.to_string())
+        .execute(&mut conn)
+        .await
+        .expect("seed v19 space grants");
+        sqlx::query(
+            "INSERT INTO host_deployment_usage \
+             (id, idempotency_key, space_id, provider_id, model_name, uncached_input, \
+              cache_read, cache_write, output, reasoning, cost_micro_usd, \
+              cache_savings_micro_usd, created_at, month_key, day_key, web_search_requests) \
+             VALUES (?, 'k1', ?, ?, 'm1', 10, 0, 0, 5, 0, 1200000, 0, 100, '2026-12', '2026-12-25', 0)",
+        )
+        .bind(usage_1.to_string())
+        .bind(space_a.to_string())
+        .bind(provider_1.to_string())
+        .execute(&mut conn)
+        .await
+        .expect("seed v19 usage");
+        sqlx::query(
+            "INSERT INTO host_deployment_compute_usage \
+             (id, idempotency_key, space_id, computer_id, session_id, slice_index, \
+              duration_seconds, rate_micro_usd_per_hour, cost_micro_usd, created_at, \
+              month_key, day_key) \
+             VALUES (?, 'ck1', ?, ?, 'sess-1', 0, 60, 60000, 1000, 100, '2026-12', '2026-12-25')",
+        )
+        .bind(compute_1.to_string())
+        .bind(space_c.to_string())
+        .bind(computer_1.to_string())
+        .execute(&mut conn)
+        .await
+        .expect("seed v19 compute usage");
+        sqlx::query("PRAGMA user_version = 19")
+            .execute(&mut conn)
+            .await
+            .expect("set v19");
+        conn.close().await.expect("close raw sqlite");
+
+        for _ in 0..2 {
+            let upgraded = HostStore::open(directory.path())
+                .await
+                .expect("upgrade v19 -> v20");
+            assert_eq!(upgraded.schema_version(), SCHEMA_VERSION);
+
+            let owner_credit = upgraded
+                .account_credit(owner.id)
+                .await
+                .expect("owner credit")
+                .expect("owner credit exists");
+            assert_eq!(owner_credit.granted_micro_usd, 8_000_000);
+            assert_eq!(owner_credit.spent_micro_usd, 2_000_000);
+            // Only one of owner's two spaces was suspended, so Account stays active.
+            assert!(!owner_credit.suspended);
+
+            let other_credit = upgraded
+                .account_credit(other.id)
+                .await
+                .expect("other credit")
+                .expect("other credit exists");
+            assert_eq!(other_credit.granted_micro_usd, 2_000_000);
+            assert_eq!(other_credit.spent_micro_usd, 500_000);
+            // All of other's spaces were suspended, so Account stays suspended.
+            assert!(other_credit.suspended);
+
+            let owner_grants = upgraded
+                .list_account_credit_grants(owner.id)
+                .await
+                .expect("owner grants");
+            assert_eq!(owner_grants.len(), 2);
+
+            let usage_rows = upgraded
+                .list_deployment_usage(None, Some(space_a))
+                .await
+                .expect("owner usage");
+            assert_eq!(usage_rows.len(), 1);
+            assert_eq!(usage_rows[0].account_id, Some(owner.id));
+
+            let compute_rows = upgraded
+                .list_host_compute_usage(None, Some(space_c))
+                .await
+                .expect("other compute usage");
+            assert_eq!(compute_rows.len(), 1);
+            assert_eq!(compute_rows[0].account_id, Some(other.id));
+        }
     }
 }

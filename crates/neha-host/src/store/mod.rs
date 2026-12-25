@@ -355,8 +355,8 @@ pub enum HostError {
 }
 
 pub use neha_host_api::store::{
-    DEFAULT_COMPUTE_POOL, HostAccount, HostDeploymentConfig, HostIdentity, HostInvitation,
-    HostSpace, HostSpaceCreditGrant, HostSpaceInvitation, HostSpaceInvitationSummary,
+    DEFAULT_COMPUTE_POOL, HostAccount, HostAccountCreditGrant, HostDeploymentConfig, HostIdentity,
+    HostInvitation, HostSpace, HostSpaceInvitation, HostSpaceInvitationSummary,
     SpaceInvitationKind, SpaceInvitationStatus, valid_compute_pool,
 };
 pub(crate) use plugin_settings::{HostMcpOAuthClientRecord, HostPluginIndex, HostPluginSettings};
@@ -513,10 +513,10 @@ pub struct HostModelRecord {
     pub updated_at: i64,
 }
 
-/// One Space's Deployment hosted credit pool balance.
+/// One Account's Deployment hosted credit pool balance.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
-pub struct HostSpaceCreditRecord {
-    pub space_id: Id,
+pub struct HostAccountCreditRecord {
+    pub account_id: Id,
     pub granted_micro_usd: u64,
     pub spent_micro_usd: u64,
     /// Consumed Deployment spend attributable to Hosted Compute in micro-USD.
@@ -531,6 +531,7 @@ pub struct HostDeploymentUsageRow {
     pub id: Id,
     pub idempotency_key: String,
     pub space_id: Id,
+    pub account_id: Option<Id>,
     pub provider_id: Id,
     pub model_id: Option<Id>,
     pub model_name: String,
@@ -549,6 +550,7 @@ pub struct HostComputeUsageRow {
     pub id: Id,
     pub idempotency_key: String,
     pub space_id: Id,
+    pub account_id: Option<Id>,
     pub computer_id: Id,
     pub session_id: String,
     pub slice_index: u64,
@@ -571,8 +573,18 @@ pub struct HostModelUsageAggregate {
     pub cost_micro_usd: u64,
     pub cache_savings_micro_usd: u64,
     pub daily: Vec<HostModelDayUsage>,
+    pub accounts: Vec<HostAccountModelUsage>,
     pub spaces: Vec<HostSpaceModelUsage>,
     pub models: Vec<HostModelUsageGroup>,
+}
+
+/// One Account's aggregated Deployment Model usage.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HostAccountModelUsage {
+    pub account_id: Id,
+    pub calls: u64,
+    pub usage: neha::usage::Usage,
+    pub cost_micro_usd: u64,
 }
 
 /// One day's aggregated Deployment Model usage.
@@ -613,8 +625,18 @@ pub struct HostComputeUsageAggregate {
     /// Sum over every Space's `COUNT(DISTINCT session_id)`.
     pub sessions: u64,
     pub daily: Vec<HostComputeDayUsage>,
+    pub accounts: Vec<HostComputeAccountUsage>,
     pub spaces: Vec<HostComputeSpaceUsage>,
     pub computers: Vec<HostComputerUsageGroup>,
+}
+
+/// One Account's aggregated Hosted Compute usage.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HostComputeAccountUsage {
+    pub account_id: Id,
+    pub cost_micro_usd: u64,
+    pub seconds: u64,
+    pub sessions: u64,
 }
 
 /// One day's aggregated Hosted Compute usage.

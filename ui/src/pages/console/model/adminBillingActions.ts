@@ -12,6 +12,9 @@ import { messageFor } from "@/shared/lib/errors";
 import type { UsageKind } from "@/shared/lib/usage";
 import { call } from "./hostApi";
 import type {
+  AccountBillingOverview,
+  AdminAccountCreditDetail,
+  AdminAccountCreditRow,
   AdminAddProviderInput,
   AdminCatalogResponse,
   AdminCatalogVendor,
@@ -25,8 +28,6 @@ import type {
   AdminProviderCreatedResponse,
   AdminProvidersResponse,
   AdminProviderView,
-  AdminSpaceCreditDetail,
-  AdminSpaceCreditRow,
   AdminUpdateModelInput,
   AdminUsageSummary,
   AdminWebSearchKeyInput,
@@ -57,10 +58,13 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
   const [adminProviders, setAdminProviders] = createSignal<AdminProviderView[]>([]);
   const [adminModels, setAdminModels] = createSignal<AdminModelView[]>([]);
   const [creditsOverview, setCreditsOverview] = createSignal<AdminCreditsOverview | null>(null);
-  const [creditDetails, setCreditDetails] = createSignal<Record<string, AdminSpaceCreditDetail>>(
+  const [creditDetails, setCreditDetails] = createSignal<Record<string, AdminAccountCreditDetail>>(
     {},
   );
-  const [expandedCreditSpace, setExpandedCreditSpace] = createSignal<string | null>(null);
+  const [expandedCreditAccount, setExpandedCreditAccount] = createSignal<string | null>(null);
+  const [accountBilling, setAccountBilling] = createSignal<AccountBillingOverview | null>(null);
+  const [loadingAccountBilling, setLoadingAccountBilling] = createSignal(false);
+  const [accountBillingPeriod, setAccountBillingPeriod] = createSignal<UsagePeriod>("days30");
   const [loadingModels, setLoadingModels] = createSignal(false);
   const [previewingProvider, setPreviewingProvider] = createSignal(false);
   const [loadingCredits, setLoadingCredits] = createSignal(false);
@@ -77,6 +81,7 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
   let billingConfigGeneration = 0;
   let creditsGeneration = 0;
   let creditDetailGeneration = 0;
+  let accountBillingGeneration = 0;
   let webSearchGeneration = 0;
   const [armedGlobalPause, setArmedGlobalPause] = createSignal(false);
   const [armedComputePause, setArmedComputePause] = createSignal(false);
@@ -131,15 +136,32 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
     }
   }
 
-  async function loadCreditDetail(spaceId: string) {
+  async function loadAccountBilling(period: UsagePeriod = accountBillingPeriod()): Promise<void> {
+    setAccountBillingPeriod(period);
+    setLoadingAccountBilling(true);
+    const generation = ++accountBillingGeneration;
+    try {
+      const overview = await call<AccountBillingOverview>(
+        "GET",
+        `/api/host/billing?period=${USAGE_PERIOD_QUERY[period]}`,
+      );
+      if (generation === accountBillingGeneration) setAccountBilling(overview);
+    } catch (reason) {
+      if (generation === accountBillingGeneration) deps.setError(messageFor(reason));
+    } finally {
+      if (generation === accountBillingGeneration) setLoadingAccountBilling(false);
+    }
+  }
+
+  async function loadCreditDetail(accountId: string) {
     const generation = ++creditDetailGeneration;
     try {
-      const detail = await call<AdminSpaceCreditDetail>(
+      const detail = await call<AdminAccountCreditDetail>(
         "GET",
-        `/api/host/admin/credits/${encodeURIComponent(spaceId)}`,
+        `/api/host/admin/credits/${encodeURIComponent(accountId)}`,
       );
       if (generation !== creditDetailGeneration) return;
-      setCreditDetails((current) => ({ ...current, [spaceId]: detail }));
+      setCreditDetails((current) => ({ ...current, [accountId]: detail }));
     } catch (reason) {
       if (generation === creditDetailGeneration) deps.setError(messageFor(reason));
     }
@@ -234,13 +256,13 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
     }
   }
 
-  async function toggleLedger(spaceId: string) {
-    if (expandedCreditSpace() === spaceId) {
-      setExpandedCreditSpace(null);
+  async function toggleLedger(accountId: string) {
+    if (expandedCreditAccount() === accountId) {
+      setExpandedCreditAccount(null);
       return;
     }
-    setExpandedCreditSpace(spaceId);
-    await loadCreditDetail(spaceId);
+    setExpandedCreditAccount(accountId);
+    await loadCreditDetail(accountId);
   }
 
   async function toggleGlobalPause(): Promise<void> {
@@ -375,7 +397,7 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
   }
 
   async function adjustCredit(
-    spaceId: string,
+    accountId: string,
     kind: "grant" | "revoke",
     amountMicroUsd: number,
     note: string,
@@ -383,13 +405,13 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
     if (deps.busy()) return false;
     let done = false;
     await deps.withBusy(async () => {
-      await call("POST", `/api/host/admin/credits/${encodeURIComponent(spaceId)}/${kind}`, {
+      await call("POST", `/api/host/admin/credits/${encodeURIComponent(accountId)}/${kind}`, {
         amount_micro_usd: amountMicroUsd,
         ...(note.trim() === "" ? {} : { note: note.trim() }),
       });
       await loadAdminCredits();
-      if (expandedCreditSpace() === spaceId) {
-        await loadCreditDetail(spaceId);
+      if (expandedCreditAccount() === accountId) {
+        await loadCreditDetail(accountId);
       }
       deps.setNotice(
         t(kind === "grant" ? "console.admin.credits.grant" : "console.admin.credits.revoke"),
@@ -399,15 +421,15 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
     return done;
   }
 
-  async function toggleSuspendCredit(row: AdminSpaceCreditRow): Promise<void> {
-    if (deps.busy() || row.space_status === "deleted") return;
-    if (armedSuspendCredit() !== row.space_id) {
-      setArmedSuspendCredit(row.space_id);
+  async function toggleSuspendCredit(row: AdminAccountCreditRow): Promise<void> {
+    if (deps.busy()) return;
+    if (armedSuspendCredit() !== row.account_id) {
+      setArmedSuspendCredit(row.account_id);
       return;
     }
     const nextSuspended = !row.suspended;
     await deps.withBusy(async () => {
-      await call("PATCH", `/api/host/admin/credits/${encodeURIComponent(row.space_id)}`, {
+      await call("PATCH", `/api/host/admin/credits/${encodeURIComponent(row.account_id)}`, {
         suspended: nextSuspended,
       });
       setArmedSuspendCredit(null);
@@ -432,7 +454,10 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
     setAdminModels([]);
     setCreditsOverview(null);
     setCreditDetails({});
-    setExpandedCreditSpace(null);
+    setExpandedCreditAccount(null);
+    setAccountBilling(null);
+    setLoadingAccountBilling(false);
+    setAccountBillingPeriod("days30");
     // The next Operator on this tab sees the default period and family rather
     // than the previous session's last read.
     usageGeneration += 1;
@@ -440,6 +465,7 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
     billingConfigGeneration += 1;
     creditsGeneration += 1;
     creditDetailGeneration += 1;
+    accountBillingGeneration += 1;
     webSearchGeneration += 1;
     setAdminUsage(null);
     setWebSearch(null);
@@ -459,7 +485,10 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
     adminModels,
     creditsOverview,
     creditDetails,
-    expandedCreditSpace,
+    expandedCreditAccount,
+    accountBilling,
+    loadingAccountBilling,
+    accountBillingPeriod,
     loadingModels,
     previewingProvider,
     loadingCredits,
@@ -478,6 +507,7 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
     loadBillingConfig,
     loadAdminModels,
     loadAdminCredits,
+    loadAccountBilling,
     loadAdminWebSearch,
     loadAdminUsage,
     toggleLedger,

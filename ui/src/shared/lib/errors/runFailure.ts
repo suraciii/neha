@@ -217,11 +217,22 @@ function quotaFailureKindInText(text: string): QuotaFailureKind | null {
   ) {
     return "compute_owner_limit";
   }
-  if (text.startsWith("this Space's Deployment Hosted Compute credit is exhausted (")) {
+  if (
+    text.startsWith("this Space's Deployment Hosted Compute credit is exhausted (") ||
+    (text.startsWith("your Account Deployment credit is exhausted (") &&
+      text.endsWith("; check Billing in Console or run the Bot on a Local Computer")) ||
+    text.startsWith(
+      "this Bot's Hosted Computer cannot run because its owner's Deployment credit is exhausted",
+    )
+  ) {
     return "compute_credit";
   }
   if (
-    text.startsWith("this Space's Deployment Hosted Compute access is suspended by the Operator")
+    text.startsWith("this Space's Deployment Hosted Compute access is suspended by the Operator") ||
+    text.startsWith(
+      "your Account's Deployment Hosted Compute access is suspended by the Operator",
+    ) ||
+    text.startsWith("this Bot's Hosted Computer is suspended by the Deployment Operator")
   ) {
     return "compute_suspended";
   }
@@ -239,7 +250,11 @@ function quotaFailureKindInText(text: string): QuotaFailureKind | null {
   }
   if (
     text ===
-    "this Space's Deployment hosted Model access is suspended by the Operator; switch to a Space or Personal Model or contact your Operator"
+      "this Space's Deployment hosted Model access is suspended by the Operator; switch to a Space or Personal Model or contact your Operator" ||
+    text ===
+      "your Account's Deployment hosted access is suspended by the Operator; switch to a Space or Personal Model or contact your Operator" ||
+    text ===
+      "Deployment hosted access for this request is suspended by the Operator; switch to a Space or Personal Model"
   ) {
     return "deployment_suspended";
   }
@@ -250,8 +265,9 @@ function quotaFailureKindInText(text: string): QuotaFailureKind | null {
     "; ask a Space Admin to adjust your limit or switch a private Bot to a Personal Model";
   const memberAdmin =
     "; ask a Space Admin to adjust the limit or switch a private Bot to a Personal Model";
-  const operator =
+  const legacyOperator =
     "); ask your Deployment Operator for more credit or switch to a Space or Personal Model";
+  const accountOperator = "); check Billing in Console or switch to a Space or Personal Model";
   const ownerLimit = "your monthly Space Model spending limit is reached (";
   if (text.startsWith(ownerLimit)) {
     const spent = takeMoney(text.slice(ownerLimit.length));
@@ -270,12 +286,25 @@ function quotaFailureKindInText(text: string): QuotaFailureKind | null {
       ? "member_limit_other"
       : null;
   }
+  if (
+    text ===
+    "Deployment hosted Model credit is exhausted; check Billing in Console or switch to a Space or Personal Model"
+  ) {
+    return "deployment_credit";
+  }
+  const accountCreditLead = "your Account Deployment credit is exhausted (";
+  if (text.startsWith(accountCreditLead)) {
+    const spent = takeMoney(text.slice(accountCreditLead.length));
+    if (spent === null || !spent.startsWith(" / ")) return null;
+    const total = takeMoney(spent.slice(3));
+    return total === accountOperator ? "deployment_credit" : null;
+  }
   const creditLead = "this Space's Deployment hosted Model credit is exhausted (";
   if (text.startsWith(creditLead)) {
     const spent = takeMoney(text.slice(creditLead.length));
     if (spent === null || !spent.startsWith(" / ")) return null;
     const total = takeMoney(spent.slice(3));
-    return total === operator ? "deployment_credit" : null;
+    return total === legacyOperator ? "deployment_credit" : null;
   }
   return null;
 }
@@ -376,15 +405,17 @@ export function quotaFailureKey(kind: QuotaFailureKind, viewerIsAdmin: boolean):
 }
 
 /** Whether this failure offers the optional Operator support link. */
-export function quotaFailureOffersSupport(kind: QuotaFailureKind, viewerIsAdmin: boolean): boolean {
+export function quotaFailureOffersSupport(
+  kind: QuotaFailureKind,
+  _viewerIsAdmin: boolean,
+): boolean {
   return (
-    viewerIsAdmin &&
-    (kind === "deployment_credit" ||
-      kind === "deployment_paused" ||
-      kind === "deployment_suspended" ||
-      kind === "compute_credit" ||
-      kind === "compute_paused" ||
-      kind === "compute_suspended")
+    kind === "deployment_credit" ||
+    kind === "deployment_paused" ||
+    kind === "deployment_suspended" ||
+    kind === "compute_credit" ||
+    kind === "compute_paused" ||
+    kind === "compute_suspended"
   );
 }
 

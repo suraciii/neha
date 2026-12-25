@@ -50,6 +50,8 @@ export interface UsageWorkbenchProps {
   onRefreshMyUsage: (period?: UsagePeriod, kind?: UsageKind) => Promise<void>;
   /** Opens the existing Personal Models section when the Member may use it. */
   onOpenPersonalModels?: () => void;
+  /** Console `/console/billing` address on a Hosted Deployment, when available. */
+  billingUrl?: string | null;
   modelPrice?: UsageModelPrice;
   /** The Models subpage has its own compact reading of the same period. */
   modelOnly?: boolean;
@@ -173,6 +175,7 @@ export default function UsageWorkbench(props: UsageWorkbenchProps) {
             status={props.myUsageStatus}
             admin={props.administers}
             isLocalDeployment={props.isLocalDeployment}
+            billingUrl={props.billingUrl}
             onOpenPersonalModels={props.onOpenPersonalModels}
             computeSupported={props.computeSupported}
             onPeriod={async (period) => {

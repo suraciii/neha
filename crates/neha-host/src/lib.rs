@@ -26,9 +26,10 @@ pub use auth::state as auth_state;
 pub use auth::{authenticator, passkey};
 pub use control_plane::address;
 pub use control_plane::credits::{
-    AdminBillingConfigPatch, AdminComputerUsageRow, AdminCreditAdjustmentResponse,
-    AdminCreditBalanceView, AdminCreditsOverview, AdminDailyUsage, AdminModelUsageRow,
-    AdminSpaceCreditDetail, AdminSpaceCreditRow, AdminSpaceUsageRow, AdminUsageSummary,
+    AccountBillingOverview, AccountSpaceUsageRow, AccountUsageSummary, AdminAccountCreditDetail,
+    AdminAccountCreditRow, AdminAccountUsageRow, AdminBillingConfigPatch, AdminComputerUsageRow,
+    AdminCreditAdjustmentResponse, AdminCreditBalanceView, AdminCreditsOverview, AdminDailyUsage,
+    AdminModelUsageRow, AdminSpaceUsageRow, AdminUsageSummary,
 };
 pub use control_plane::providers::{
     AdminAddProviderRequest, AdminCatalogVendor, AdminModelDeclaration, AdminModelView,
@@ -58,9 +59,9 @@ pub use control_plane::security::HostLogin;
 pub use neha_host_api::store::{default_compute_pool, valid_compute_pool};
 pub use store::{
     DATABASE_FILE as HOST_DATABASE_FILE, DEFAULT_SPACE_INVITATION_MAX_USES, DeviceApproval,
-    DeviceLoginPreview, DeviceLoginStart, DeviceLoginState, HostAccount, HostDeploymentConfig,
-    HostError, HostInvitation, HostModelRecord, HostProviderRecord, HostSession, HostSpace,
-    HostSpaceCreditGrant, HostSpaceCreditRecord, HostSpaceInvitation, HostSpaceInvitationSummary,
+    DeviceLoginPreview, DeviceLoginStart, DeviceLoginState, HostAccount, HostAccountCreditGrant,
+    HostAccountCreditRecord, HostDeploymentConfig, HostError, HostInvitation, HostModelRecord,
+    HostProviderRecord, HostSession, HostSpace, HostSpaceInvitation, HostSpaceInvitationSummary,
     HostSpaceMember, HostStore, MAX_SPACE_INVITATION_MAX_USES, SessionRevocation,
     SpaceInvitationStatus, SpaceLeave, invalidate_restored_host_credentials,
 };
@@ -71,7 +72,7 @@ pub use types::{
 };
 
 /// The Control Plane Host schema version this build writes.
-pub const HOST_SCHEMA_VERSION: i64 = 19;
+pub const HOST_SCHEMA_VERSION: i64 = 20;
 
 /// The Control Plane Host schema version that introduced compute pools.
 ///

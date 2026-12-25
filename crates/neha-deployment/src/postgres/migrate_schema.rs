@@ -30,6 +30,7 @@ use super::schema::{
     OLDEST_MIGRATABLE_HOST_VERSION, OLDEST_SUPPORTED_HOST_VERSION, ensure_host_cluster_schema,
     ensure_host_schema, grant_gateway_host_role, host_v15_schema_present, host_v16_schema_present,
     host_v17_schema_present, host_v18_schema_present, host_v19_schema_present,
+    host_v20_schema_present,
 };
 
 /// The rollout phase to run.
@@ -302,7 +303,13 @@ async fn host_baseline_tables_present(
     connection: &mut PgConnection,
 ) -> Result<bool, PostgresError> {
     for table in neha_host::store::schema::HOST_SHARED_TABLES {
-        if matches!(table, "host_plugin_settings" | "host_mcp_oauth_clients") {
+        if matches!(
+            table,
+            "host_plugin_settings"
+                | "host_mcp_oauth_clients"
+                | "host_account_credits"
+                | "host_account_credit_grants"
+        ) {
             continue;
         }
         if !table_exists(connection, table).await? {
@@ -746,9 +753,10 @@ async fn verify_contract_objects_present(
         || !host_v17_schema_present(connection).await?
         || !host_v18_schema_present(connection).await?
         || !host_v19_schema_present(connection).await?
+        || !host_v20_schema_present(connection).await?
     {
         return Err(PostgresError::Config(
-            "contract requires Space rollout objects (schema 63/64/65/66/67/68/69/70/71/72/73 objects and valid clean indexes) and Host schema 15/16/17/18/19 objects; run migrate-schema --expand first"
+            "contract requires Space rollout objects (schema 63/64/65/66/67/68/69/70/71/72/73 objects and valid clean indexes) and Host schema 15/16/17/18/19/20 objects; run migrate-schema --expand first"
                 .to_owned(),
         ));
     }
@@ -3716,6 +3724,12 @@ mod tests {
             "ALTER TABLE host_deployment_usage DROP COLUMN IF EXISTS web_search_requests",
             "DROP INDEX IF EXISTS host_spaces_custom_host",
             "ALTER TABLE host_spaces DROP COLUMN IF EXISTS custom_host",
+            "DROP TABLE IF EXISTS host_account_credit_grants",
+            "DROP TABLE IF EXISTS host_account_credits",
+            "DROP INDEX IF EXISTS host_deployment_usage_account_created",
+            "DROP INDEX IF EXISTS host_deployment_compute_usage_account_created",
+            "ALTER TABLE host_deployment_usage DROP COLUMN IF EXISTS account_id",
+            "ALTER TABLE host_deployment_compute_usage DROP COLUMN IF EXISTS account_id",
         ] {
             sqlx::query(sqlx::AssertSqlSafe(ddl))
                 .execute(&mut *conn)

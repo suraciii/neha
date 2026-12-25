@@ -9,6 +9,7 @@ use neha::time::Timestamp;
 
 use super::{
     BillingNotifier, ComputeBillingScope, ComputeUsageDebit, DelegatedModels, DeploymentUsageDebit,
+    SubjectResolver,
 };
 use crate::store::RecordBackend;
 
@@ -48,10 +49,11 @@ pub async fn reconcile_all_unsynced_deployment_usage(
     store: &dyn RecordBackend,
     delegated: &Arc<dyn DelegatedModels>,
     space_id: Id,
+    subjects: Option<&dyn SubjectResolver>,
     worker_runtime: Option<&dyn BillingNotifier>,
 ) {
-    reconcile_unsynced_deployment_usage(store, delegated, space_id, worker_runtime).await;
-    reconcile_unsynced_compute_usage(store, delegated, space_id).await;
+    reconcile_unsynced_deployment_usage(store, delegated, space_id, subjects, worker_runtime).await;
+    reconcile_unsynced_compute_usage(store, delegated, space_id, subjects).await;
 }
 
 /// Replays any Deployment usage ledger rows whose Control Plane debit had to be deferred.
@@ -59,6 +61,7 @@ pub async fn reconcile_unsynced_deployment_usage(
     store: &dyn RecordBackend,
     delegated: &Arc<dyn DelegatedModels>,
     space_id: Id,
+    subjects: Option<&dyn SubjectResolver>,
     worker_runtime: Option<&dyn BillingNotifier>,
 ) {
     let rows = match store.unsynced_deployment_usage().await {
@@ -79,7 +82,7 @@ pub async fn reconcile_unsynced_deployment_usage(
         return;
     }
     let catalog_models: HashMap<(Id, String), Id> = delegated
-        .catalog(space_id)
+        .catalog(space_id, None)
         .await
         .ok()
         .map(|catalog| {
@@ -90,14 +93,26 @@ pub async fn reconcile_unsynced_deployment_usage(
                 .collect()
         })
         .unwrap_or_default();
+    let mut subject_cache: HashMap<Id, Option<String>> = HashMap::new();
     let mut all_synced = true;
     for row in rows {
+        let subject = if let Some(cached) = subject_cache.get(&row.acting_user_id) {
+            cached.clone()
+        } else {
+            let resolved = match subjects {
+                Some(resolver) => resolver.subject_for_user(row.acting_user_id).await,
+                None => None,
+            };
+            subject_cache.insert(row.acting_user_id, resolved.clone());
+            resolved
+        };
         let model_id = catalog_models
             .get(&(row.provider_id, row.model_name.clone()))
             .copied();
         let debit = DeploymentUsageDebit {
             idempotency_key: format!("{space_id}:{}", row.idempotency_key),
             space_id,
+            subject,
             provider_id: row.provider_id,
             model_id,
             model_name: row.model_name,
@@ -112,10 +127,10 @@ pub async fn reconcile_unsynced_deployment_usage(
             if store.mark_deployment_usage_synced(row.id).await.is_err() {
                 all_synced = false;
             }
-            // The replay may be the debit that exhausts the Space credit, so
-            // the running Hosted Computers must re-check immediately.
+            // The replay may be the debit that exhausts this User's Account
+            // credit, so their running Hosted Computers must re-check at once.
             if let Some(worker) = worker_runtime {
-                worker.notify_billing_change();
+                worker.notify_owner_billing_change(row.acting_user_id);
             }
         } else {
             all_synced = false;
@@ -131,6 +146,7 @@ pub async fn reconcile_unsynced_compute_usage(
     store: &dyn RecordBackend,
     delegated: &Arc<dyn DelegatedModels>,
     space_id: Id,
+    subjects: Option<&dyn SubjectResolver>,
 ) {
     let rows = match store.unsynced_compute_usage().await {
         Ok(rows) => rows,
@@ -145,13 +161,25 @@ pub async fn reconcile_unsynced_compute_usage(
             return;
         }
     };
+    let mut subject_cache: HashMap<Id, Option<String>> = HashMap::new();
     for row in rows {
         if row.billing_scope != ComputeBillingScope::Deployment {
             continue;
         }
+        let subject = if let Some(cached) = subject_cache.get(&row.owner_user_id) {
+            cached.clone()
+        } else {
+            let resolved = match subjects {
+                Some(resolver) => resolver.subject_for_user(row.owner_user_id).await,
+                None => None,
+            };
+            subject_cache.insert(row.owner_user_id, resolved.clone());
+            resolved
+        };
         let debit = ComputeUsageDebit {
             idempotency_key: row.idempotency_key,
             space_id,
+            subject,
             computer_id: row.computer_id,
             session_id: row.session_id,
             slice_index: row.slice_index,

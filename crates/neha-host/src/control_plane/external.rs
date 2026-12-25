@@ -842,6 +842,7 @@ impl ControlPlane {
                 )
                 .await
                 .map_err(|error| admission_refusal(&error))?;
+            self.grant_initial_credit_if_eligible(&account).await;
             return Ok(self.signed_in(account, token, pending, headers));
         }
         if let Some(space_invite) = pending.space_invite.as_deref() {
@@ -861,6 +862,7 @@ impl ControlPlane {
                 )
                 .await
                 .map_err(|error| admission_refusal(&error))?;
+            self.grant_initial_credit_if_eligible(&account).await;
             // The Membership is committed, but entering the Space is a separate
             // handoff: a Space subdomain opens the Account there, and a name
             // collision sends the User back to the invitation page that can
@@ -901,6 +903,7 @@ impl ControlPlane {
             )
             .await
             .map_err(|error| admission_refusal(&error))?;
+        self.grant_initial_credit_if_eligible(&account).await;
         let space_url = match self.space_control() {
             Ok(control) => control.complete_open_onboarding(&account, &session).await,
             Err(_) => None,

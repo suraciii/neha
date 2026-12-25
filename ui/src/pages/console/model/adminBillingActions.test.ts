@@ -180,7 +180,7 @@ describe("admin Deployment usage", () => {
       }
       if (path === "/api/host/admin/catalog") return answer({ vendors: [{ id: "openai" }] });
       if (path === "/api/host/admin/credits") {
-        return answer({ config: overviewConfig, spaces: [] });
+        return answer({ config: overviewConfig, accounts: [] });
       }
       throw new Error(`unexpected request ${path}`);
     });
@@ -201,7 +201,8 @@ describe("admin Deployment usage", () => {
     expect(billing.adminModels()).toEqual([]);
     expect(billing.creditsOverview()).toBeNull();
     expect(billing.creditDetails()).toEqual({});
-    expect(billing.expandedCreditSpace()).toBeNull();
+    expect(billing.expandedCreditAccount()).toBeNull();
+    expect(billing.accountBilling()).toBeNull();
     expect(billing.loadingModels()).toBe(false);
     expect(billing.loadingCredits()).toBe(false);
 
@@ -214,6 +215,62 @@ describe("admin Deployment usage", () => {
     await pending;
     flush();
     expect(billing.adminProviders().map((provider) => provider.id)).toEqual(["hp-b"]);
+  });
+
+  it("loads self-service Account billing for the chosen period and clears it on reset", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      answer({
+        credit: {
+          granted_micro_usd: 5_000_000,
+          spent_micro_usd: 1_200_000,
+          compute_spent_micro_usd: 200_000,
+          model_spent_micro_usd: 1_000_000,
+          remaining_micro_usd: 3_800_000,
+          suspended: false,
+          global_paused: false,
+          low_credit: false,
+          exhausted: false,
+        },
+        compute_supported: true,
+        compute_rate_micro_usd_per_hour: 60_000,
+        compute_paused: false,
+        usage: {
+          period: "days7",
+          total_cost_micro_usd: 1_200_000,
+          model_cost_micro_usd: 1_000_000,
+          compute_cost_micro_usd: 200_000,
+          compute_seconds: 12_000,
+          compute_sessions: 2,
+          cache_savings_micro_usd: 0,
+          usage: {
+            uncached_input: 0,
+            cache_read: 0,
+            cache_write: 0,
+            output: 0,
+            reasoning: 0,
+            web_search_requests: 0,
+          },
+          calls: 6,
+          daily: [],
+          by_model: [],
+          by_space: [],
+        },
+        grants: [],
+      }),
+    );
+    const billing = controller();
+    await billing.loadAccountBilling("days7");
+    expect(fetchSpy).toHaveBeenCalledWith(
+      "/api/host/billing?period=7d",
+      expect.objectContaining({ method: "GET", credentials: "include" }),
+    );
+    expect(billing.accountBillingPeriod()).toBe("days7");
+    expect(billing.accountBilling()?.credit?.remaining_micro_usd).toBe(3_800_000);
+
+    billing.resetAdminBilling();
+    flush();
+    expect(billing.accountBilling()).toBeNull();
+    expect(billing.accountBillingPeriod()).toBe("days30");
   });
 });
 

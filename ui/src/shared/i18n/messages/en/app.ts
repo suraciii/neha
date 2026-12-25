@@ -849,7 +849,7 @@ const app = {
   "bot.automation.skip.bot_unavailable": "Skipped because the creator can no longer use the Bot",
   "bot.automation.skip.paused": "Skipped because this Automation is paused",
   "bot.automation.skip.quota_exceeded":
-    "Skipped because the monthly quota or Space credit limit was reached",
+    "Skipped because the monthly quota or Account credit limit was reached",
   "bot.automation.skip.stale": "Skipped because the scheduled time was more than 24 hours ago",
   "bot.automation.skip.throttled": "Skipped because the Space's run limit was reached",
   "bot.automation.spacePaused": "An admin has paused all Automations in this Space.",
@@ -1017,17 +1017,17 @@ const app = {
   "chat.failure.quota.member_limit_other_member":
     "The monthly Space spending limit was reached. Ask a Space Admin to adjust it, or switch models.",
   "chat.failure.quota.deployment_credit_admin":
-    "Space Deployment credit is used up. Ask your Deployment Operator for more credit, or switch models.",
+    "Your Account Deployment credit is used up. Check Billing in Console or switch models.",
   "chat.failure.quota.deployment_credit_member":
-    "Deployment credit for this Space is used up. Contact the Space Owner.",
+    "Your Account Deployment credit is used up. Check Billing in Console or switch models.",
   "chat.failure.quota.deployment_paused_admin":
     "Deployment Models are paused by the deployment Operator.",
   "chat.failure.quota.deployment_paused_member":
-    "Deployment Models for this Space are paused. Contact the Space Owner.",
+    "Deployment Models are paused by the deployment Operator.",
   "chat.failure.quota.deployment_suspended_admin":
-    "Deployment Models for this Space are suspended by the deployment Operator. Switch models or contact your Operator.",
+    "Your Account's Deployment Model access is suspended by the deployment Operator. Switch models or contact your Operator.",
   "chat.failure.quota.deployment_suspended_member":
-    "Deployment Models for this Space are suspended. Contact the Space Owner.",
+    "Your Account's Deployment Model access is suspended by the deployment Operator. Switch models or contact your Operator.",
   "chat.failure.quota.deployment_unavailable":
     "The Space spending quota cannot be verified right now. Try again shortly.",
   "chat.failure.quota.compute_member_limit":
@@ -1039,17 +1039,17 @@ const app = {
   "chat.failure.quota.compute_owner_limit_member":
     "This Bot's Hosted Computer has reached its owner's monthly Space spending limit. Files in its working directory are kept; ask the Computer's owner or a Space Admin to raise the limit.",
   "chat.failure.quota.compute_credit_admin":
-    "Deployment Hosted Compute credit is used up, so the Hosted Computer stopped. Files in its working directory are kept; ask your Deployment Operator for more credit, then send a message to resume.",
+    "Your Account Deployment credit is used up, so the Hosted Computer stopped. Files in its working directory are kept; add credit in Console Billing, then send a message to resume.",
   "chat.failure.quota.compute_credit_member":
-    "Deployment Hosted Compute credit for this Space is used up, so the Hosted Computer stopped. Files in its working directory are kept; contact the Space Owner.",
+    "Deployment credit for this Hosted Computer's owner is used up, so the Hosted Computer stopped. Files in its working directory are kept; check Billing in Console or ask the Computer's owner.",
   "chat.failure.quota.compute_paused_admin":
     "Hosted Compute is paused by the deployment Operator. The Hosted Computer cannot wake; files in its working directory are kept.",
   "chat.failure.quota.compute_paused_member":
-    "Hosted Compute for this Space is paused. The Hosted Computer cannot wake; files in its working directory are kept. Contact the Space Owner.",
+    "Hosted Compute is paused by the deployment Operator. The Hosted Computer cannot wake; files in its working directory are kept.",
   "chat.failure.quota.compute_suspended_admin":
-    "Deployment Hosted Compute access for this Space is suspended by the deployment Operator. The Hosted Computer cannot wake; files in its working directory are kept.",
+    "Your Account's Hosted Compute access is suspended by the deployment Operator. The Hosted Computer cannot wake; files in its working directory are kept.",
   "chat.failure.quota.compute_suspended_member":
-    "Hosted Compute for this Space is suspended. The Hosted Computer cannot wake; files in its working directory are kept. Contact the Space Owner.",
+    "Hosted Compute access for this Computer's owner is suspended by the deployment Operator. The Hosted Computer cannot wake; files in its working directory are kept.",
   "chat.failure.quota.compute_unavailable":
     "The Hosted Compute spending quota cannot be verified right now. Try again shortly.",
   "chat.failure.rate_limited":
@@ -1490,18 +1490,17 @@ const app = {
   "chat.queue.waiting.many": "Waiting behind {count} requests",
   "chat.queue.waiting.one": "Waiting behind 1 request",
   "chat.quotaBanner.creditExhaustedAdmin":
-    "Space Deployment credit is used up. Ask your Deployment Operator for more credit, or switch models.",
+    "Your Account Deployment credit is used up. Check Billing in Console or switch models.",
   "chat.quotaBanner.creditExhaustedMember":
-    "Deployment credit for this Space is used up. Contact the Space Owner.",
+    "Your Account Deployment credit is used up. Check Billing in Console or switch models.",
   "chat.quotaBanner.creditSuspendedAdmin":
-    "Deployment hosted access is suspended by the deployment Operator.",
+    "Your Account's Deployment hosted access is suspended by the deployment Operator.",
   "chat.quotaBanner.creditSuspendedMember":
-    "Deployment hosted access for this Space is suspended. Contact the Space Owner.",
+    "Your Account's Deployment hosted access is suspended by the deployment Operator.",
   "chat.quotaBanner.creditLow":
-    "Space Deployment credit is low: {remaining} remaining of {granted}. Deployment Models and billed Hosted Computers stop at zero.",
+    "Your Account Deployment credit is low: {remaining} remaining of {granted}. Deployment Models and billed Hosted Computers stop at zero.",
   "chat.quotaBanner.creditPausedAdmin": "Deployment Models are paused by the deployment Operator.",
-  "chat.quotaBanner.creditPausedMember":
-    "Deployment Models for this Space are paused. Contact the Space Owner.",
+  "chat.quotaBanner.creditPausedMember": "Deployment Models are paused by the deployment Operator.",
   "chat.quotaBanner.computeOwnerLimit":
     "This Hosted Computer is stopping because its owner's monthly Space spending limit is used up. Files in its working directory are kept; after the limit is raised or resets, send a message to resume.",
   "chat.quotaBanner.computeUnavailable":
@@ -2990,7 +2989,7 @@ const app = {
   "settings.computers.create.free": "Hosted Compute is free for this Space.",
   "settings.computers.create.name": "Name",
   "settings.computers.create.rate":
-    "Billed against this Space's Deployment credit at {rate} while it runs.",
+    "Billed against your Account's Deployment credit at {rate} while it runs.",
   "settings.computers.create.sharing": "Sharing",
   "settings.computers.create.sharedHint": "Any of your Bots can use this Computer.",
   "settings.computers.hosted.delete": "Delete",
@@ -3473,10 +3472,10 @@ const app = {
   "settings.models.default.thinking": "Default reasoning: {level}.",
   "settings.models.default.title": "Default Model",
   "settings.models.deployment.hint":
-    "Managed by your deployment Operator and billed against this Space's Deployment credit balance.",
+    "Managed by your deployment Operator and billed against your Account's Deployment credit balance.",
   "settings.models.deployment.paused":
     "Deployment Models are currently paused by the deployment Operator.",
-  "settings.models.deployment.suspended": "Deployment Model access is suspended for this Space.",
+  "settings.models.deployment.suspended": "Deployment Model access is suspended for your Account.",
   "settings.models.deployment.title": "Deployment Models",
   "settings.models.disable.named": "Disable {name}",
   "settings.models.disable.state": "Disabled",
@@ -3740,7 +3739,8 @@ const app = {
   "settings.spaceUsage.credit.detail": "{spent} spent of {granted} granted",
   "settings.spaceUsage.credit.remaining": "{remaining} remaining",
   "settings.spaceUsage.credit.split": "Models {models} · Computers {computers}",
-  "settings.spaceUsage.credit.title": "Deployment credit balance",
+  "settings.spaceUsage.credit.title": "Account Deployment credit",
+  "settings.spaceUsage.credit.manage": "View Billing in Console",
   "settings.spaceUsage.defaultLimit.clear": "Set unlimited",
   "settings.spaceUsage.defaultLimit.clearHint":
     "Remove the default monthly limit for Members without a custom cap.",

@@ -9,9 +9,10 @@ use neha::usage::{ModelPricing, PricingStatus, ProviderScope, Usage, UsageCallKi
 
 use super::{
     BillingNotifier, BoxMeterFuture, CallEstimate, DelegatedModels, DeploymentUsageDebit,
-    QuotaCheckContext, QuotaReservations, ReservationGuard, UsageMeter, UsageRecordRow,
-    calculate_call_billing, check_and_reserve_quota, estimate_call_reservation_micro_usd,
-    has_space_unsynced, mark_space_unsynced, reconcile_unsynced_deployment_usage,
+    QuotaCheckContext, QuotaReservations, ReservationGuard, SubjectResolver, UsageMeter,
+    UsageRecordRow, calculate_call_billing, check_and_reserve_quota,
+    estimate_call_reservation_micro_usd, has_space_unsynced, mark_space_unsynced,
+    reconcile_unsynced_deployment_usage,
 };
 use crate::store::RecordBackend;
 
@@ -21,6 +22,7 @@ pub struct RunUsageMeter {
     store: Arc<dyn RecordBackend>,
     clock: Arc<dyn crate::clock::Clock>,
     delegated_models: Option<Arc<dyn DelegatedModels>>,
+    subject_resolver: Option<Arc<dyn SubjectResolver>>,
     space_id: Option<Id>,
     reservations: Option<Arc<QuotaReservations>>,
     worker_runtime: Option<Weak<dyn BillingNotifier>>,
@@ -38,6 +40,10 @@ pub struct RunUsageMeter {
     /// Whether this meter's calls may be skipped quietly instead of refused
     /// once the remaining budget falls below a fifth of its limit.
     skip_when_low_budget: bool,
+    /// Whether refusals from this meter are visible to other Space Members
+    /// (for example in a shared Group, Board Task, Automation, or Group web
+    /// search), so exact Account or Member amounts must be masked.
+    shared_audience: bool,
     sequence: Arc<AtomicU64>,
 }
 
@@ -66,6 +72,7 @@ impl RunUsageMeter {
             store,
             clock,
             delegated_models,
+            subject_resolver: None,
             space_id,
             reservations: None,
             worker_runtime: None,
@@ -81,6 +88,7 @@ impl RunUsageMeter {
             model_name,
             pricing,
             skip_when_low_budget: false,
+            shared_audience: call_kind == UsageCallKind::Group,
             sequence: Arc::new(AtomicU64::new(0)),
         }
     }
@@ -115,6 +123,7 @@ impl RunUsageMeter {
             store,
             clock,
             delegated_models,
+            subject_resolver: None,
             space_id,
             reservations: None,
             worker_runtime: None,
@@ -130,6 +139,7 @@ impl RunUsageMeter {
             model_name,
             pricing,
             skip_when_low_budget: false,
+            shared_audience: false,
             sequence: Arc::new(AtomicU64::new(0)),
         }
     }
@@ -150,6 +160,22 @@ impl RunUsageMeter {
     #[must_use]
     pub fn skipping_when_low_budget(mut self) -> Self {
         self.skip_when_low_budget = true;
+        self
+    }
+
+    /// Marks whether refusals emitted by this meter may be read by other Space
+    /// Members, masking exact Member/Account amounts when true.
+    #[must_use]
+    pub fn with_shared_audience(mut self, shared_audience: bool) -> Self {
+        self.shared_audience = shared_audience;
+        self
+    }
+
+    /// Attaches the Space's delegated subject resolver so Deployment Model
+    /// admission and debits address the Acting User's Account on the Control Plane.
+    #[must_use]
+    pub fn with_subject_resolver(mut self, resolver: Arc<dyn SubjectResolver>) -> Self {
+        self.subject_resolver = Some(resolver);
         self
     }
 
@@ -181,6 +207,7 @@ impl RunUsageMeter {
             store: Arc::clone(&self.store),
             clock: Arc::clone(&self.clock),
             delegated_models: self.delegated_models.clone(),
+            subject_resolver: self.subject_resolver.clone(),
             space_id: self.space_id,
             reservations: self.reservations.clone(),
             worker_runtime: self.worker_runtime.clone(),
@@ -196,6 +223,7 @@ impl RunUsageMeter {
             model_name,
             pricing,
             skip_when_low_budget: self.skip_when_low_budget,
+            shared_audience: self.shared_audience,
             sequence: Arc::clone(&self.sequence),
         })
     }
@@ -207,6 +235,7 @@ impl RunUsageMeter {
             store: Arc::clone(&self.store),
             clock: Arc::clone(&self.clock),
             delegated_models: self.delegated_models.clone(),
+            subject_resolver: self.subject_resolver.clone(),
             space_id: self.space_id,
             reservations: self.reservations.clone(),
             worker_runtime: self.worker_runtime.clone(),
@@ -222,6 +251,7 @@ impl RunUsageMeter {
             model_name: self.model_name.clone(),
             pricing: self.pricing.clone(),
             skip_when_low_budget: self.skip_when_low_budget,
+            shared_audience: self.shared_audience,
             sequence: Arc::clone(&self.sequence),
         })
     }
@@ -250,6 +280,7 @@ impl RunUsageMeter {
             store,
             clock,
             delegated_models,
+            subject_resolver: None,
             space_id,
             reservations: None,
             worker_runtime: None,
@@ -265,6 +296,7 @@ impl RunUsageMeter {
             model_name,
             pricing,
             skip_when_low_budget: false,
+            shared_audience: false,
             sequence: Arc::new(AtomicU64::new(0)),
         }
     }
@@ -294,6 +326,7 @@ impl RunUsageMeter {
             store,
             clock,
             delegated_models,
+            subject_resolver: None,
             space_id,
             reservations: None,
             worker_runtime: None,
@@ -309,6 +342,7 @@ impl RunUsageMeter {
             model_name,
             pricing,
             skip_when_low_budget: false,
+            shared_audience: false,
             sequence: Arc::new(AtomicU64::new(0)),
         }
     }
@@ -488,10 +522,15 @@ impl RunUsageMeter {
             && let (Some(delegated), Some(space_id)) =
                 (self.delegated_models.as_ref(), self.space_id)
         {
+            let subject = match self.subject_resolver.as_deref() {
+                Some(resolver) => resolver.subject_for_user(self.acting_user_id).await,
+                None => None,
+            };
             let host_key = format!("{space_id}:{idempotency_key}");
             let debit = DeploymentUsageDebit {
                 idempotency_key: host_key,
                 space_id,
+                subject,
                 provider_id: self.provider_id,
                 model_id: Some(self.model_id),
                 model_name: self.model_name.clone(),
@@ -523,25 +562,22 @@ impl RunUsageMeter {
                             self.store.as_ref(),
                             delegated,
                             space_id,
+                            self.subject_resolver.as_deref(),
                             worker.as_deref(),
                         )
                         .await;
                     }
-                    // A Model debit can exhaust the shared Deployment credit
-                    // or the owner's monthly limit; wake the worker manager so
-                    // running Hosted Computers re-check without waiting for
-                    // their next 60-second slice.
+                    // A Deployment Model debit can exhaust the Acting User's
+                    // Account credit; wake that User's running Hosted Computers
+                    // without waiting for their next 60-second slice.
                     if let Some(worker) = worker {
-                        worker.notify_billing_change();
+                        worker.notify_owner_billing_change(self.acting_user_id);
                     }
                 }
                 Err(error) => {
                     mark_space_unsynced(space_id);
-                    // The local row still counts against the owner's monthly
-                    // limit and the shared credit, so every running Hosted
-                    // Computer re-checks rather than waiting for its next slice.
                     if persisted && let Some(worker) = self.worker_runtime() {
-                        worker.notify_billing_change();
+                        worker.notify_owner_billing_change(self.acting_user_id);
                     }
                     tracing::warn!(
                         target: "neha::billing",
@@ -573,6 +609,7 @@ impl UsageMeter for RunUsageMeter {
             let context = QuotaCheckContext {
                 store: self.store.as_ref(),
                 delegated_models: self.delegated_models.as_ref(),
+                subject_resolver: self.subject_resolver.as_deref(),
                 space_id: self.space_id,
                 reservations: self.reservations.as_ref(),
                 worker_runtime: worker.as_deref(),
@@ -586,9 +623,10 @@ impl UsageMeter for RunUsageMeter {
             check_and_reserve_quota(context, reserve)
                 .await
                 .map_err(|refusal| {
-                    // A Group conversation is read by every Member, so the acting
-                    // Member's exact monthly amounts must stay out of its refusal.
-                    if self.call_kind == UsageCallKind::Group {
+                    // Any Run or tool call inside a shared Group/Board is read
+                    // by other Members, so the acting Member's exact Account
+                    // credit and Space limit amounts must stay out of its refusal.
+                    if self.shared_audience || self.call_kind == UsageCallKind::Group {
                         refusal.privacy_safe().message()
                     } else {
                         refusal.message()

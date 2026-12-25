@@ -1454,6 +1454,7 @@ impl crate::server::DelegatedModels for UnreadableCatalog {
     fn catalog(
         &self,
         _space_id: Id,
+        _subject: Option<String>,
     ) -> crate::server::BoxFuture<'_, Result<DeploymentModelCatalog, String>> {
         Box::pin(async { Err("the hosting directory is unavailable".to_owned()) })
     }
@@ -1467,10 +1468,11 @@ impl crate::server::DelegatedModels for UnreadableCatalog {
         Box::pin(async { Ok(None) })
     }
 
-    fn space_credit(
+    fn account_credit(
         &self,
         _space_id: Id,
-    ) -> crate::server::BoxFuture<'_, Result<Option<neha::surface::SpaceCreditSummary>, String>>
+        _subject: Option<String>,
+    ) -> crate::server::BoxFuture<'_, Result<Option<neha::surface::AccountCreditSummary>, String>>
     {
         Box::pin(async { Ok(None) })
     }
@@ -1487,7 +1489,7 @@ impl crate::server::DelegatedModels for UnreadableCatalog {
 async fn an_unreadable_deployment_catalog_refuses_a_write_that_may_move_the_default() {
     let deployment: std::sync::Arc<dyn crate::server::DelegatedModels> =
         std::sync::Arc::new(UnreadableCatalog);
-    let error = try_load_deployment_catalog(Some((Id::new(), &deployment)))
+    let error = try_load_deployment_catalog(Some((Id::new(), &deployment)), None)
         .await
         .expect_err("the read failure surfaces");
     assert_eq!(error.code(), ErrorCode::Unavailable);
@@ -2510,6 +2512,7 @@ impl crate::server::DelegatedModels for FixedDeploymentCatalog {
     fn catalog(
         &self,
         _space_id: Id,
+        _subject: Option<String>,
     ) -> crate::server::BoxFuture<'_, Result<DeploymentModelCatalog, String>> {
         let catalog = self.0.clone();
         Box::pin(async move { Ok(catalog) })
@@ -2524,10 +2527,11 @@ impl crate::server::DelegatedModels for FixedDeploymentCatalog {
         Box::pin(async { Ok(None) })
     }
 
-    fn space_credit(
+    fn account_credit(
         &self,
         _space_id: Id,
-    ) -> crate::server::BoxFuture<'_, Result<Option<neha::surface::SpaceCreditSummary>, String>>
+        _subject: Option<String>,
+    ) -> crate::server::BoxFuture<'_, Result<Option<neha::surface::AccountCreditSummary>, String>>
     {
         Box::pin(async { Ok(None) })
     }

@@ -402,6 +402,7 @@ async fn hosted_config_and_identifier_login_keep_email_accounts() {
                     "can_join_by_link": true,
                     "pending_count": 0,
                 },
+                "billing": {"visible": false},
                 "account": {
                     "credentials": true,
                     "email": true,

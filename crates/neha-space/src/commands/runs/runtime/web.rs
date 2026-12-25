@@ -55,6 +55,7 @@ impl RedactingRuntime<'_> {
         &self,
         plane: &crate::commands::plane::CommandPlane,
         resolved: &ResolvedClientSearch,
+        shared_audience: bool,
     ) -> Arc<RunUsageMeter> {
         let bot_name = self
             .state
@@ -87,7 +88,9 @@ impl RedactingRuntime<'_> {
             resolved.provider_name.clone(),
             pricing,
         )
-        .with_reservations(Arc::clone(&plane.quota_reservations));
+        .with_reservations(Arc::clone(&plane.quota_reservations))
+        .with_subject_resolver(plane.identity.subject_resolver())
+        .with_shared_audience(shared_audience);
         if let Some(worker) = plane.worker_runtime.as_ref() {
             meter = meter.with_billing_notifier(crate::workers::billing_notifier_weak(worker));
         }
@@ -102,9 +105,10 @@ impl RedactingRuntime<'_> {
         let Some(secrets) = self.secrets else {
             return ActionResult::failed("the Space cannot open its sealed search key".to_owned());
         };
+        let subject = crate::model::deployment::subject_for(&plane.identity, self.acting).await;
         let deployment = match plane.delegated_models() {
             Some((space_id, delegated)) => delegated
-                .catalog(space_id)
+                .catalog(space_id, subject.clone())
                 .await
                 .ok()
                 .map(|catalog| catalog.web_search),
@@ -131,6 +135,7 @@ impl RedactingRuntime<'_> {
             &search_scope,
             secrets,
             plane.delegated_models(),
+            subject,
             self.acting,
             solo,
             scope,
@@ -152,7 +157,7 @@ impl RedactingRuntime<'_> {
                 resolved.provider_name
             ));
         }
-        let meter = self.web_search_meter(plane, &resolved).await;
+        let meter = self.web_search_meter(plane, &resolved, !solo).await;
         let guard = match meter
             .begin_attempt(CallEstimate {
                 web_search_requests: 1,
@@ -212,9 +217,10 @@ impl RedactingRuntime<'_> {
             Ok(target) => target,
             Err(error) => return ActionResult::failed(error),
         };
+        let subject = crate::model::deployment::subject_for(&plane.identity, self.acting).await;
         let deployment = match plane.delegated_models() {
             Some((space_id, delegated)) => delegated
-                .catalog(space_id)
+                .catalog(space_id, subject)
                 .await
                 .ok()
                 .map(|catalog| catalog.web_search),

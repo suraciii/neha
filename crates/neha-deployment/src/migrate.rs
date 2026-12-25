@@ -41,13 +41,17 @@ use neha_space::migration::{
 /// `host_deployment_compute_usage`, and one written before external sign-in
 /// exists has no `host_account_identities`. One written before the Deployment
 /// plugin directory exists has neither `host_plugin_settings` nor
-/// `host_mcp_oauth_clients`. The target starts each empty instead of refusing
-/// the migration.
-const OPTIONAL_HOST_SOURCE_TABLES: [&str; 4] = [
+/// `host_mcp_oauth_clients`. One written before Host schema v20 has neither
+/// `host_account_credits` nor `host_account_credit_grants` (backfilled on
+/// PostgreSQL from `host_space_credits` after table copy). The target starts
+/// each absent source table empty instead of refusing the migration.
+const OPTIONAL_HOST_SOURCE_TABLES: [&str; 6] = [
     "host_deployment_compute_usage",
     "host_account_identities",
     "host_plugin_settings",
     "host_mcp_oauth_clients",
+    "host_account_credits",
+    "host_account_credit_grants",
 ];
 
 /// Migrates a stopped SQLite Home or deployment into PostgreSQL.
@@ -316,6 +320,11 @@ async fn migrate_locked_with_pools(
                 &mut report,
             )
             .await?;
+            if !host.columns.contains_key("host_account_credits") {
+                crate::postgres::backfill_account_credits_from_spaces_pg(&mut owner_connection)
+                    .await
+                    .map_err(|error| MigrationError::Invalid(error.to_string()))?;
+            }
         }
         drop(owner_connection);
         for space in &source.spaces {
@@ -643,7 +652,7 @@ impl SourceHost {
 /// absent from the source, PostgreSQL supplies `NULL` or the mutable column's
 /// default and backfills lazily on demand; when present, migration copies them
 /// faithfully.
-const OPTIONAL_HOST_SOURCE_COLUMNS: [(&str, &str); 15] = [
+const OPTIONAL_HOST_SOURCE_COLUMNS: [(&str, &str); 17] = [
     ("host_spaces", "directory_synced_seq"),
     ("host_spaces", "compute_pool"),
     ("host_spaces", "custom_host"),
@@ -657,6 +666,8 @@ const OPTIONAL_HOST_SOURCE_COLUMNS: [(&str, &str); 15] = [
     ("host_deployment_config", "web_search_json"),
     ("host_deployment_config", "sealed_web_search_api_key"),
     ("host_deployment_usage", "web_search_requests"),
+    ("host_deployment_usage", "account_id"),
+    ("host_deployment_compute_usage", "account_id"),
     ("host_space_credits", "compute_spent_micro_usd"),
     ("space_invitations", "recipient_identifier"),
     ("space_invitations", "declined_at"),
@@ -716,7 +727,8 @@ async fn verify_target_versions(
         && crate::postgres::host_v16_schema_present(connection).await?
         && crate::postgres::host_v17_schema_present(connection).await?
         && crate::postgres::host_v18_schema_present(connection).await?
-        && crate::postgres::host_v19_schema_present(connection).await?;
+        && crate::postgres::host_v19_schema_present(connection).await?
+        && crate::postgres::host_v20_schema_present(connection).await?;
     let host_supported = host_schema_ready
         && ((host_version == HOST_SCHEMA_VERSION && host_minimum == Some(HOST_SCHEMA_VERSION))
             || (host_version == HOST_SCHEMA_VERSION - 1
@@ -1539,7 +1551,7 @@ mod tests {
             .await
             .unwrap();
         if let Some(credit) = credit {
-            host.grant_space_credit(space, credit, Some("seed"), owner.id)
+            host.grant_account_credit(owner.id, credit, Some("seed"), owner.id)
                 .await
                 .unwrap();
         }
@@ -2568,9 +2580,9 @@ mod tests {
 
         let (granted, spent, compute_spent): (i64, i64, i64) = sqlx::query_as(
             "SELECT granted_micro_usd, spent_micro_usd, compute_spent_micro_usd \
-             FROM host_space_credits WHERE space_id = $1",
+             FROM host_account_credits WHERE account_id = $1",
         )
-        .bind(seed.space.to_string())
+        .bind(seed.owner.to_string())
         .fetch_one(&target.admin)
         .await
         .unwrap();

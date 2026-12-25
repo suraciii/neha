@@ -177,6 +177,78 @@ impl HostStore {
         .transpose()
     }
 
+    /// Indexed O(1) Member Account lookup by `(space_id, subject)`, including
+    /// departed Members so deferred billing debits still settle to the right Account.
+    pub async fn account_by_space_subject_any(
+        &self,
+        space_id: Id,
+        subject: &str,
+    ) -> Result<Option<Id>, HostError> {
+        let mut read = self.begin_read().await?;
+        let mut exec = read.exec();
+        let mut q = exec.sql();
+        q.push("SELECT account_id FROM space_members WHERE space_id = ")
+            .bind(space_id)
+            .push(" AND subject = ")
+            .bind(subject)
+            .push(" LIMIT 1");
+        let row = exec.fetch_opt_str(q).await?;
+        row.map(|id| {
+            id.parse()
+                .map_err(|_| HostError::Invalid("bad account id".to_owned()))
+        })
+        .transpose()
+    }
+
+    /// Lists active, non-deleted Space ids where `account_id` currently holds a
+    /// Membership (or owns the Space), so Account credit changes can wake that
+    /// Account's running Hosted Computers across Spaces.
+    pub async fn active_space_ids_for_account(&self, account_id: Id) -> Result<Vec<Id>, HostError> {
+        let mut read = self.begin_read().await?;
+        let mut exec = read.exec();
+        let mut q = exec.sql();
+        q.push(
+            "SELECT DISTINCT s.id \
+             FROM host_spaces s \
+             LEFT JOIN space_members m \
+               ON m.space_id = s.id AND m.account_id = ",
+        )
+        .bind(account_id)
+        .push(" AND m.left_at IS NULL WHERE s.status = 'active' AND s.deleted_at IS NULL AND (s.owner_account_id = ")
+        .bind(account_id)
+        .push(" OR m.account_id IS NOT NULL)");
+        let rows = exec.fetch_all(q).await?;
+        rows.into_iter()
+            .map(|row| row.get_id("id").map_err(HostError::from))
+            .collect()
+    }
+
+    /// Counts active, non-deleted Spaces owned by or joined by each Account.
+    pub async fn active_space_counts_by_account(&self) -> Result<HashMap<Id, u32>, HostError> {
+        let mut read = self.begin_read().await?;
+        let mut exec = read.exec();
+        let mut q = exec.sql();
+        q.push(
+            "SELECT account_id, COUNT(DISTINCT space_id) AS cnt FROM ( \
+                 SELECT owner_account_id AS account_id, id AS space_id \
+                 FROM host_spaces WHERE deleted_at IS NULL AND status != 'deleted' \
+                 UNION \
+                 SELECT m.account_id, m.space_id \
+                 FROM space_members m \
+                 JOIN host_spaces s ON s.id = m.space_id \
+                 WHERE m.left_at IS NULL AND s.deleted_at IS NULL AND s.status != 'deleted' \
+             ) memberships GROUP BY account_id",
+        );
+        let rows = exec.fetch_all(q).await?;
+        let mut counts = HashMap::with_capacity(rows.len());
+        for row in rows {
+            let account_id = row.get_id("account_id")?;
+            let count = u32::try_from(row.get_i64("cnt")?.max(0)).unwrap_or(u32::MAX);
+            counts.insert(account_id, count);
+        }
+        Ok(counts)
+    }
+
     /// Indexed batch lookup of `(subject -> account_id)` for one Space,
     /// including departed Members for directory reconciliation.
     pub async fn accounts_by_space_subjects(

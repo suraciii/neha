@@ -11,8 +11,8 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use neha::surface::{
-    BotCreate, ModelDeclaration, ModelOverrides, ProviderAdd, ProviderEdit, ProviderProtocol,
-    SpaceCreditSummary, SpaceQuotaDefaultSet,
+    AccountCreditSummary, BotCreate, ModelDeclaration, ModelOverrides, ProviderAdd, ProviderEdit,
+    ProviderProtocol, SpaceQuotaDefaultSet,
 };
 use neha::usage::{ModelPricing, PricingStatus, ProviderScope, UsageCallKind};
 use neha_net::proxy::ProxyConfig;
@@ -577,10 +577,26 @@ async fn audio_reservation_blocks_a_second_member_while_a_low_hint_call_is_in_fl
         "display_name": "Whisper"
     }))
     .unwrap();
+    let tts_model_id = Id::new();
+    let tts_model: ModelView = serde_json::from_value(json!({
+        "id": tts_model_id,
+        "provider": catalog_provider_id,
+        "name": "tts-1",
+        "context_limit": 16000,
+        "max_output": 2000,
+        "reads_images": false,
+        "thinks": false,
+        "tools": false,
+        "scope": "deployment",
+        "pricing": {"input": 0, "output": 0, "tts_per_million_chars": 15_000_000},
+        "is_default": false,
+        "display_name": "TTS"
+    }))
+    .unwrap();
     let stub = Arc::new(FakeDelegated {
         catalog: DeploymentModelCatalog {
             providers: vec![provider],
-            models: vec![model],
+            models: vec![model, tts_model],
             default_model_id: None,
             funded: true,
             ever_funded: true,
@@ -650,6 +666,21 @@ async fn audio_reservation_blocks_a_second_member_while_a_low_hint_call_is_in_fl
         .await
         .expect("the first request reaches the Provider");
 
+    // Same Account calling another Deployment voice endpoint (independent lock)
+    // is refused by the full-hour audio reservation ($0.36 > $0.01 remaining),
+    // proving the 1s client hint never weakens the Account's reservation.
+    let (owner_speech_status, owner_speech_code, _) =
+        speech_refusal(&running, &token, json!({"text": "hello"})).await;
+    assert_eq!(owner_speech_status, reqwest::StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(owner_speech_code, "quota");
+    assert_eq!(
+        stt.request_count(),
+        1,
+        "the same Account's concurrent call is refused before it reaches the Provider"
+    );
+
+    // Another Member in the same Space has an independent Account credit pool
+    // and is NOT blocked by the first Member's in-flight reservation.
     let second = post_voice(
         &running,
         Some(&member_token),
@@ -658,14 +689,8 @@ async fn audio_reservation_blocks_a_second_member_while_a_low_hint_call_is_in_fl
         b"second-audio".to_vec(),
     )
     .await;
-    assert_eq!(second.status(), reqwest::StatusCode::TOO_MANY_REQUESTS);
-    let error: Value = second.json().await.unwrap();
-    assert_eq!(error["code"], json!("quota"), "{error}");
-    assert_eq!(
-        stt.request_count(),
-        1,
-        "the second call is refused before it reaches the Provider"
-    );
+    assert_eq!(second.status(), reqwest::StatusCode::OK);
+    assert_eq!(stt.request_count(), 2);
 
     // The Provider reports 6 seconds; the 1s hint never overrides it.
     stt.set_reply(SttReply::Json(json!({
@@ -1501,9 +1526,9 @@ fn credit_summary(
     spent_micro_usd: u64,
     suspended: bool,
     global_paused: bool,
-) -> SpaceCreditSummary {
+) -> AccountCreditSummary {
     let remaining = granted_micro_usd.saturating_sub(spent_micro_usd);
-    SpaceCreditSummary {
+    AccountCreditSummary {
         granted_micro_usd,
         spent_micro_usd,
         compute_spent_micro_usd: 0,
@@ -1520,12 +1545,16 @@ fn credit_summary(
 struct FakeDelegated {
     catalog: DeploymentModelCatalog,
     runtime: DeploymentModelRuntime,
-    credit: std::sync::Mutex<Option<SpaceCreditSummary>>,
+    credit: std::sync::Mutex<Option<AccountCreditSummary>>,
     debits: std::sync::Mutex<Vec<DeploymentUsageDebit>>,
 }
 
 impl DelegatedModels for FakeDelegated {
-    fn catalog(&self, _space_id: Id) -> BoxFuture<'_, Result<DeploymentModelCatalog, String>> {
+    fn catalog(
+        &self,
+        _space_id: Id,
+        _subject: Option<String>,
+    ) -> BoxFuture<'_, Result<DeploymentModelCatalog, String>> {
         let catalog = self.catalog.clone();
         Box::pin(async move { Ok(catalog) })
     }
@@ -1535,14 +1564,27 @@ impl DelegatedModels for FakeDelegated {
         _space_id: Id,
         model_id: Id,
     ) -> BoxFuture<'_, Result<Option<DeploymentModelRuntime>, String>> {
-        let runtime = (model_id == self.runtime.model.id).then(|| self.runtime.clone());
+        let runtime = if model_id == self.runtime.model.id {
+            Some(self.runtime.clone())
+        } else {
+            self.catalog
+                .models
+                .iter()
+                .find(|model| model.id == model_id)
+                .map(|model| DeploymentModelRuntime {
+                    provider: self.runtime.provider.clone(),
+                    model: model.clone(),
+                    api_key: self.runtime.api_key.clone(),
+                })
+        };
         Box::pin(async move { Ok(runtime) })
     }
 
-    fn space_credit(
+    fn account_credit(
         &self,
         _space_id: Id,
-    ) -> BoxFuture<'_, Result<Option<SpaceCreditSummary>, String>> {
+        _subject: Option<String>,
+    ) -> BoxFuture<'_, Result<Option<AccountCreditSummary>, String>> {
         let credit = self.credit.lock().unwrap().clone();
         Box::pin(async move { Ok(credit) })
     }
@@ -1610,10 +1652,26 @@ async fn deployment_model_transcribes_calls_its_runtime_and_enforces_credit() {
         "display_name": "GPT-4o Transcribe"
     }))
     .unwrap();
+    let tts_model_id = Id::new();
+    let tts_model: ModelView = serde_json::from_value(json!({
+        "id": tts_model_id,
+        "provider": catalog_provider_id,
+        "name": "tts-1",
+        "context_limit": 16000,
+        "max_output": 2000,
+        "reads_images": false,
+        "thinks": false,
+        "tools": false,
+        "scope": "deployment",
+        "pricing": {"input": 0, "output": 0, "tts_per_million_chars": 15_000_000},
+        "is_default": false,
+        "display_name": "TTS"
+    }))
+    .unwrap();
     let stub = Arc::new(FakeDelegated {
         catalog: DeploymentModelCatalog {
             providers: vec![provider],
-            models: vec![model],
+            models: vec![model, tts_model],
             default_model_id: None,
             funded: true,
             ever_funded: true,
@@ -3007,7 +3065,7 @@ fn deployment_tts_model(provider: Id, id: Id) -> ModelView {
 /// `tts-1`, served from `tts` under a fixed `credit`.
 async fn delegated_tts_space(
     tts_base_url: &str,
-    credit: SpaceCreditSummary,
+    credit: AccountCreditSummary,
 ) -> (
     tempfile::TempDir,
     Running,
@@ -3144,8 +3202,9 @@ async fn deployment_model_synthesizes_through_its_runtime_and_enforces_credit() 
     assert_eq!(ledger_rows(&running, owner).await.len(), 1);
     assert_eq!(stub.debits.lock().unwrap().len(), 1);
 
-    // Credit for exactly one call: the in-flight reservation covers it, so a
-    // Member's call while the Provider has not answered is refused...
+    // Credit for one call: while Owner's call is in flight, a second Member's
+    // independent Account credit is not blocked, whereas Owner's concurrent
+    // speech request is refused until the in-flight call settles.
     *stub.credit.lock().unwrap() = Some(credit_summary(195, 0, false, false));
     let (_member, member_token) = add_joined_member(&running, "Member").await;
     tts.set_reply(TtsReply::Chunks(TtsChunks {
@@ -3169,19 +3228,20 @@ async fn deployment_model_synthesizes_through_its_runtime_and_enforces_credit() 
     tokio::time::timeout(Duration::from_secs(5), arrived.notified())
         .await
         .expect("the first request reaches the Provider");
-    let (status, code, _) =
-        speech_refusal(&running, &member_token, json!({"text": "Hosted words."})).await;
-    assert_eq!(status, reqwest::StatusCode::TOO_MANY_REQUESTS);
-    assert_eq!(
-        code, "quota",
-        "the reservation is held until the Provider answers"
-    );
-    assert_eq!(tts.request_count(), 2);
+    let (owner_busy_status, owner_busy_code, _) =
+        speech_refusal(&running, &token, json!({"text": "Hosted words."})).await;
+    assert_eq!(owner_busy_status, reqwest::StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(owner_busy_code, "rate_limited");
+    let (member_status, _, member_bytes) =
+        speech(&running, &member_token, json!({"text": "Hosted words."})).await;
+    assert_eq!(member_status, reqwest::StatusCode::OK);
+    assert_eq!(member_bytes.as_ref(), b"hosted".as_slice());
+    assert_eq!(tts.request_count(), 3);
     release.notify_one();
     assert_eq!(first.await.unwrap(), Bytes::from_static(b"hosted"));
 
     // ...and once the call finished the same credit admits the next one,
-    // which proves the reservation was released.
+    // which proves the reservation and lock were released.
     tts.set_reply(TtsReply::Chunks(TtsChunks {
         chunks: vec![b"hosted".to_vec(), b"-rest".to_vec()],
         hold_at: 1,
@@ -3222,7 +3282,7 @@ async fn deployment_model_synthesizes_through_its_runtime_and_enforces_credit() 
     assert_eq!(bytes.as_ref(), b"after".as_slice());
     let rows = ledger_rows(&running, owner).await;
     assert_eq!(rows.len(), 4, "the disconnected call kept its row");
-    assert_eq!(stub.debits.lock().unwrap().len(), 4);
+    assert_eq!(stub.debits.lock().unwrap().len(), 5);
 
     socket.close(None).await.unwrap();
     running.shutdown().await;

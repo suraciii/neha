@@ -644,9 +644,14 @@ const TRANSPORT_KINDS: [&str; 7] = [
 ];
 
 /// The quota refusals the Space writes with no varying part.
-const FIXED_QUOTA_REFUSALS: [&str; 3] = [
+const FIXED_QUOTA_REFUSALS: [&str; 6] = [
     "this Space's Deployment hosted Model access is suspended by the Operator; \
      switch to a Space or Personal Model or contact your Operator",
+    "your Account's Deployment hosted access is suspended by the Operator; \
+     switch to a Space or Personal Model or contact your Operator",
+    "Deployment hosted access for this request is suspended by the Operator; \
+     switch to a Space or Personal Model",
+    "Deployment hosted Model credit is exhausted; check Billing in Console or switch to a Space or Personal Model",
     "Deployment hosted Models are paused by the Operator; \
      switch to a Space or Personal Model or try again later",
     "cannot verify Space spending quota right now; please try again",
@@ -702,6 +707,8 @@ fn quota_exceeded(text: &str) -> bool {
         "; ask a Space Admin to adjust the limit or switch a private Bot to a Personal Model";
     const OPERATOR: &str =
         "); ask your Deployment Operator for more credit or switch to a Space or Personal Model";
+    const ACCOUNT_CONSOLE: &str =
+        "); check Billing in Console or switch to a Space or Personal Model";
     const UNPRICED: &str = "\" has no configured price; ask a Space Admin to set its price or mark it Free ($0) in Settings -> Models";
     if let Some(rest) = text.strip_prefix("your monthly Space Model spending limit is reached (") {
         let rest = take_money(rest)
@@ -732,6 +739,12 @@ fn quota_exceeded(text: &str) -> bool {
             .and_then(|rest| rest.strip_prefix(" / "))
             .and_then(take_money)
             == Some(OPERATOR);
+    }
+    if let Some(rest) = text.strip_prefix("your Account Deployment credit is exhausted (") {
+        return take_money(rest)
+            .and_then(|rest| rest.strip_prefix(" / "))
+            .and_then(take_money)
+            == Some(ACCOUNT_CONSOLE);
     }
     false
 }

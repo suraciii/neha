@@ -84,8 +84,7 @@ pub fn estimate_call_reservation_micro_usd(
 
 #[derive(Debug, Default)]
 struct ReservationState {
-    deployment_reserved: u64,
-    deployment_active: usize,
+    deployment: HashMap<Id, (u64, usize)>,
     members: HashMap<Id, (u64, usize)>,
 }
 
@@ -110,7 +109,7 @@ pub struct QuotaReservations {
 #[derive(Debug)]
 pub struct ReservationGuard {
     tracker: Arc<QuotaReservations>,
-    deployment_amount: Option<u64>,
+    deployment: Option<(Id, u64)>,
     member: Option<(Id, u64)>,
 }
 
@@ -121,9 +120,14 @@ impl Drop for ReservationGuard {
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(amount) = self.deployment_amount.take() {
-            state.deployment_reserved = state.deployment_reserved.saturating_sub(amount);
-            state.deployment_active = state.deployment_active.saturating_sub(1);
+        if let Some((user_id, amount)) = self.deployment.take()
+            && let Some(entry) = state.deployment.get_mut(&user_id)
+        {
+            entry.0 = entry.0.saturating_sub(amount);
+            entry.1 = entry.1.saturating_sub(1);
+            if entry.1 == 0 {
+                state.deployment.remove(&user_id);
+            }
         }
         if let Some((user_id, amount)) = self.member.take()
             && let Some(entry) = state.members.get_mut(&user_id)
@@ -140,6 +144,8 @@ impl Drop for ReservationGuard {
 /// Snapshot of Deployment credit remaining budget passed to `QuotaReservations`.
 #[derive(Clone, Copy)]
 pub struct DeploymentBudget {
+    /// Acting User whose Account Deployment credit is checked.
+    pub user_id: Id,
     /// Total granted Deployment credit.
     pub granted_micro_usd: u64,
     /// Credit spent including deferred local debits.
@@ -178,20 +184,22 @@ impl QuotaReservations {
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(dep) = deployment
-            && state.deployment_active > 0
-            && dep
-                .effective_remaining_micro_usd
-                .saturating_sub(state.deployment_reserved)
-                == 0
-        {
-            return Err(QuotaRefusal::SpaceCreditExhausted {
-                granted_micro_usd: dep.granted_micro_usd,
-                spent_micro_usd: dep
-                    .effective_spent_micro_usd
-                    .saturating_add(state.deployment_reserved)
-                    .min(dep.granted_micro_usd),
-            });
+        if let Some(dep) = deployment {
+            let (reserved, active) = state
+                .deployment
+                .get(&dep.user_id)
+                .copied()
+                .unwrap_or((0, 0));
+            if active > 0 && dep.effective_remaining_micro_usd.saturating_sub(reserved) == 0 {
+                return Err(QuotaRefusal::AccountCreditExhausted {
+                    granted_micro_usd: dep.granted_micro_usd,
+                    spent_micro_usd: dep
+                        .effective_spent_micro_usd
+                        .saturating_add(reserved)
+                        .min(dep.granted_micro_usd),
+                    for_owner: true,
+                });
+            }
         }
         if let Some(mem) = member {
             let (reserved, active) = state.members.get(&mem.user_id).copied().unwrap_or((0, 0));
@@ -213,10 +221,11 @@ impl QuotaReservations {
         if deployment.is_none() && member.is_none() {
             return Ok(None);
         }
-        let deployment_amount = if deployment.is_some() {
-            state.deployment_reserved = state.deployment_reserved.saturating_add(amount);
-            state.deployment_active = state.deployment_active.saturating_add(1);
-            Some(amount)
+        let deployment_entry = if let Some(dep) = deployment {
+            let entry = state.deployment.entry(dep.user_id).or_default();
+            entry.0 = entry.0.saturating_add(amount);
+            entry.1 = entry.1.saturating_add(1);
+            Some((dep.user_id, amount))
         } else {
             None
         };
@@ -230,20 +239,20 @@ impl QuotaReservations {
         };
         Ok(Some(ReservationGuard {
             tracker: Arc::clone(self),
-            deployment_amount,
+            deployment: deployment_entry,
             member: member_entry,
         }))
     }
 
-    /// Returns `(deployment_reserved, deployment_active)` for diagnostics and tests.
+    /// Returns `(deployment_reserved, deployment_active)` for one User for diagnostics and tests.
     #[doc(hidden)]
     #[must_use]
-    pub fn deployment_snapshot(&self) -> (u64, usize) {
+    pub fn deployment_snapshot(&self, user_id: Id) -> (u64, usize) {
         let state = self
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        (state.deployment_reserved, state.deployment_active)
+        state.deployment.get(&user_id).copied().unwrap_or((0, 0))
     }
 
     /// Returns `(member_reserved, member_active)` for diagnostics and tests.
@@ -279,15 +288,20 @@ pub enum QuotaRefusal {
         /// API name of the unpriced Space Model.
         model_name: String,
     },
-    /// The Space's Deployment hosted credit balance is exhausted.
-    SpaceCreditExhausted {
+    /// The Acting User's Account Deployment credit balance is exhausted.
+    AccountCreditExhausted {
         /// Total granted credit.
         granted_micro_usd: u64,
         /// Total spent credit.
         spent_micro_usd: u64,
+        /// Whether the caller is the Account owner (only then are exact amounts shown).
+        for_owner: bool,
     },
-    /// The Operator suspended this Space's Deployment hosted access.
-    SpaceCreditSuspended,
+    /// The Operator suspended the Acting User's Deployment hosted access.
+    AccountCreditSuspended {
+        /// Whether the caller is the Account owner.
+        for_owner: bool,
+    },
     /// The Operator globally paused Deployment hosted Models.
     DeploymentPaused,
     /// An optional background assist call yielded because the finite budget
@@ -330,16 +344,23 @@ impl QuotaRefusal {
             Self::UnpricedModelBlocked { model_name } => format!(
                 "this Space enforces monthly spending limits, and Model \"{model_name}\" has no configured price; ask a Space Admin to set its price or mark it Free ($0) in Settings -> Models"
             ),
-            Self::SpaceCreditExhausted {
+            Self::AccountCreditExhausted {
                 granted_micro_usd,
                 spent_micro_usd,
+                for_owner: true,
             } => format!(
-                "this Space's Deployment hosted Model credit is exhausted ({} / {}); ask your Deployment Operator for more credit or switch to a Space or Personal Model",
+                "your Account Deployment credit is exhausted ({} / {}); check Billing in Console or switch to a Space or Personal Model",
                 crate::usage::format_micro_usd(*spent_micro_usd),
                 crate::usage::format_micro_usd(*granted_micro_usd),
             ),
-            Self::SpaceCreditSuspended => {
-                "this Space's Deployment hosted Model access is suspended by the Operator; switch to a Space or Personal Model or contact your Operator".to_owned()
+            Self::AccountCreditExhausted {
+                for_owner: false, ..
+            } => "Deployment hosted Model credit is exhausted; check Billing in Console or switch to a Space or Personal Model".to_owned(),
+            Self::AccountCreditSuspended { for_owner: true } => {
+                "your Account's Deployment hosted access is suspended by the Operator; switch to a Space or Personal Model or contact your Operator".to_owned()
+            }
+            Self::AccountCreditSuspended { for_owner: false } => {
+                "Deployment hosted access for this request is suspended by the Operator; switch to a Space or Personal Model".to_owned()
             }
             Self::DeploymentPaused => {
                 "Deployment hosted Models are paused by the Operator; switch to a Space or Personal Model or try again later".to_owned()
@@ -375,6 +396,18 @@ impl QuotaRefusal {
                 resets_at,
                 for_owner: false,
             },
+            Self::AccountCreditExhausted {
+                granted_micro_usd,
+                spent_micro_usd,
+                ..
+            } => Self::AccountCreditExhausted {
+                granted_micro_usd,
+                spent_micro_usd,
+                for_owner: false,
+            },
+            Self::AccountCreditSuspended { .. } => {
+                Self::AccountCreditSuspended { for_owner: false }
+            }
             other => other,
         }
     }
@@ -547,22 +580,37 @@ mod tests {
     #[test]
     fn deployment_reservation_refuses_when_reserved_covers_remaining_credit() {
         let reservations = Arc::new(QuotaReservations::default());
-        let budget = super::DeploymentBudget {
+        let alice = Id::new();
+        let bob = Id::new();
+        let alice_budget = super::DeploymentBudget {
+            user_id: alice,
+            granted_micro_usd: 150_000,
+            effective_spent_micro_usd: 0,
+            effective_remaining_micro_usd: 150_000,
+        };
+        let bob_budget = super::DeploymentBudget {
+            user_id: bob,
             granted_micro_usd: 150_000,
             effective_spent_micro_usd: 0,
             effective_remaining_micro_usd: 150_000,
         };
         let guard = reservations
-            .check_or_reserve(Some(budget), None, Some(200_000))
+            .check_or_reserve(Some(alice_budget), None, Some(200_000))
             .expect("first deployment call is admitted")
             .expect("guard acquired");
-        assert_eq!(reservations.deployment_snapshot(), (200_000, 1));
+        assert_eq!(reservations.deployment_snapshot(alice), (200_000, 1));
         assert!(matches!(
-            reservations.check_or_reserve(Some(budget), None, Some(200_000)),
-            Err(QuotaRefusal::SpaceCreditExhausted { .. })
+            reservations.check_or_reserve(Some(alice_budget), None, Some(200_000)),
+            Err(QuotaRefusal::AccountCreditExhausted { .. })
         ));
+        // Another Account's Deployment credit reservation is completely independent.
+        let bob_guard = reservations
+            .check_or_reserve(Some(bob_budget), None, Some(200_000))
+            .expect("another user's deployment call is admitted independently")
+            .expect("bob guard acquired");
+        drop(bob_guard);
         drop(guard);
-        assert_eq!(reservations.deployment_snapshot(), (0, 0));
+        assert_eq!(reservations.deployment_snapshot(alice), (0, 0));
     }
 
     #[test]

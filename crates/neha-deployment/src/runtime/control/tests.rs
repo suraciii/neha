@@ -1118,7 +1118,7 @@ async fn postgres_compute_policy_changed_wakes_remote_skips_cold_and_drops_cold_
     fixture
         .hosting
         .cp
-        .admin_set_space_credit_suspended(&operator, remote_space, true)
+        .admin_set_account_credit_suspended(&operator, operator.id, true)
         .await
         .unwrap();
     assert_eq!(fixture.hosting.control_retries.lock().await.len(), 1);
@@ -1136,7 +1136,7 @@ async fn postgres_compute_policy_changed_wakes_remote_skips_cold_and_drops_cold_
     fixture
         .hosting
         .cp
-        .admin_set_space_credit_suspended(&operator, remote_space, false)
+        .admin_set_account_credit_suspended(&operator, operator.id, false)
         .await
         .unwrap();
     assert_eq!(fixture.hosting.control_retries.lock().await.len(), 1);

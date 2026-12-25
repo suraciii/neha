@@ -30,19 +30,21 @@ fn notify_member_limit_changed(context: &CommandContext<'_>) {
     }
 }
 
-async fn load_space_credit(
+async fn load_account_credit(
     context: &CommandContext<'_>,
-) -> Option<neha::surface::SpaceCreditSummary> {
+    user_id: Id,
+) -> Option<neha::surface::AccountCreditSummary> {
     let (space_id, delegated) = context.delegated_models()?;
-    match delegated.space_credit(space_id).await {
+    let subject = crate::model::deployment::subject_for(context.identity, user_id).await;
+    match delegated.account_credit(space_id, subject).await {
         Ok(credit) => credit,
         Err(error) => {
             tracing::warn!(
                 target: "neha::billing",
-                event = "billing.space_credit_read_failed",
+                event = "billing.account_credit_read_failed",
                 %space_id,
                 error = %error,
-                "cannot read Space Deployment credit summary"
+                "cannot read Account Deployment credit summary"
             );
             None
         }
@@ -80,9 +82,22 @@ pub(super) async fn usage_summary(
     }
     let now = context.expiry.clock().now();
     let since = period_start_micros(arguments.period, now);
-    let (user_filter, exclude_personal) = match arguments.scope {
-        UsageQueryScope::Me => (Some(account.id), false),
-        UsageQueryScope::Space => (None, true),
+    let multi_space = context.delegated_models().is_some();
+    let include_space_compute = !multi_space;
+    let (user_filter, exclude_personal, exclude_deployment, include_compute) = match arguments.scope
+    {
+        UsageQueryScope::Me => (
+            Some(account.id),
+            false,
+            false,
+            arguments.kind.includes_compute(),
+        ),
+        UsageQueryScope::Space => (
+            None,
+            true,
+            multi_space,
+            arguments.kind.includes_compute() && include_space_compute,
+        ),
     };
     let aggregates = context
         .store
@@ -90,9 +105,10 @@ pub(super) async fn usage_summary(
             acting_user: user_filter,
             since_micros: since,
             exclude_personal,
+            exclude_deployment,
             bot: arguments.bot,
             include_model: arguments.kind.includes_model(),
-            include_compute: arguments.kind.includes_compute(),
+            include_compute,
             include_member_breakdown: arguments.scope == UsageQueryScope::Space,
         })
         .await
@@ -107,13 +123,13 @@ pub(super) async fn usage_summary(
     let month_spend_by_member = if arguments.scope == UsageQueryScope::Space {
         context
             .store
-            .all_members_month_space_spend(&month_key)
+            .all_members_month_space_spend(&month_key, include_space_compute)
             .await
             .map_err(store_error)?
     } else {
         let spent = context
             .store
-            .member_month_space_spend(account.id, &month_key)
+            .member_month_space_spend(account.id, &month_key, include_space_compute)
             .await
             .map_err(store_error)?;
         HashMap::from([(account.id, spent)])
@@ -128,7 +144,11 @@ pub(super) async fn usage_summary(
         my_override,
         my_spent,
     ));
-    let deployment_credit = load_space_credit(context).await;
+    let deployment_credit = if arguments.scope == UsageQueryScope::Me {
+        load_account_credit(context, account.id).await
+    } else {
+        None
+    };
 
     // Match provider_list visibility without a catalog lookup for local-only
     // bills. If the catalog is unavailable, keep the snapshots but omit ids.
@@ -137,7 +157,8 @@ pub(super) async fn usage_summary(
         .as_ref()
         .is_some_and(|model| model.deployment_calls > 0)
     {
-        super::providers::load_deployment_catalog(context.delegated_models()).await
+        let subject = crate::model::deployment::subject_for(context.identity, account.id).await;
+        super::providers::load_deployment_catalog(context.delegated_models(), subject).await
     } else {
         None
     };
@@ -182,9 +203,10 @@ pub(super) async fn quota_status(
     let month_key = now.utc_month_key();
     let policy = context.store.quota_policy().await.map_err(store_error)?;
     let overrides = context.store.member_quotas().await.map_err(store_error)?;
+    let include_compute = context.delegated_models().is_none();
     let spent = context
         .store
-        .member_month_space_spend(account.id, &month_key)
+        .member_month_space_spend(account.id, &month_key, include_compute)
         .await
         .map_err(store_error)?;
     let my_quota = resolve_member_quota_status(
@@ -193,7 +215,7 @@ pub(super) async fn quota_status(
         overrides.iter().find(|row| row.user_id == account.id),
         spent,
     );
-    let deployment_credit = load_space_credit(context).await;
+    let deployment_credit = load_account_credit(context, account.id).await;
     let allow_personal_providers = context
         .state
         .read()
@@ -224,18 +246,23 @@ async fn build_space_quota_result(
 ) -> Result<SpaceQuotaGetResult, ApiError> {
     let now = context.expiry.clock().now();
     let month_key = now.utc_month_key();
+    let include_compute = context.delegated_models().is_none();
     let month_spend = context
         .store
-        .all_members_month_space_spend(&month_key)
+        .all_members_month_space_spend(&month_key, include_compute)
         .await
         .map_err(store_error)?;
-    let compute_by_member = context
-        .store
-        .compute_totals_by_member(Some(now.utc_month_start().as_microseconds()))
-        .await
-        .map_err(store_error)?;
+    let compute_by_member = if include_compute {
+        context
+            .store
+            .compute_totals_by_member(Some(now.utc_month_start().as_microseconds()))
+            .await
+            .map_err(store_error)?
+    } else {
+        HashMap::new()
+    };
     let period_map = model_period_spend_by_member(&month_spend, &compute_by_member);
-    let deployment_credit = load_space_credit(context).await;
+    let deployment_credit = None;
     let (mut members, unpriced) = {
         let state = context
             .state

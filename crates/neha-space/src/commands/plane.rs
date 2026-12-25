@@ -592,6 +592,7 @@ impl CommandPlane {
             approvals: &self.config.approvals,
             secrets: &self.secrets,
             store: self.store.as_ref(),
+            identity: &self.identity,
             deployment: self.delegated_models(),
         }
     }

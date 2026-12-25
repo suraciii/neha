@@ -150,6 +150,7 @@ function renderSection(
     status?: SettingsReadStatus;
     computeSupported?: boolean;
     admin?: boolean;
+    billingUrl?: string;
     isLocalDeployment?: boolean;
     onOpenPersonalModels?: () => void;
     modelPrice?: UsageModelPrice;
@@ -167,6 +168,7 @@ function renderSection(
       status={options.status ?? "ready"}
       computeSupported={options.computeSupported ?? true}
       admin={options.admin ?? true}
+      billingUrl={options.billingUrl}
       isLocalDeployment={options.isLocalDeployment}
       onOpenPersonalModels={options.onOpenPersonalModels}
       modelPrice={options.modelPrice}
@@ -569,18 +571,26 @@ describe("UsageSection scope and compute", () => {
       billing_support_url: "https://example.com/credits",
     };
     const low = renderSection({
+      billingUrl: "https://neha.example/console/billing",
       summary: summary({ deployment_credit: credit }),
     });
-    const link = low.container.querySelector<HTMLAnchorElement>(".usage-credit a");
-    expect(link?.textContent).toBe("Request more credit");
-    expect(link?.getAttribute("href")).toBe("https://example.com/credits");
+    const links = [...low.container.querySelectorAll<HTMLAnchorElement>(".usage-credit a")];
+    const consoleLink = links.find(
+      (a) => a.getAttribute("href") === "https://neha.example/console/billing",
+    );
+    const supportLink = links.find((a) => a.getAttribute("href") === "https://example.com/credits");
+    expect(consoleLink?.textContent).toBe("View Billing in Console");
+    expect(supportLink?.textContent).toBe("Request more credit");
     cleanup();
 
+    // Non-admin Members own their Account credit and also see the support link.
     const member = renderSection({
       admin: false,
       summary: summary({ deployment_credit: credit }),
     });
-    expect(member.container.querySelector(".usage-credit a")).toBeNull();
+    expect(member.container.querySelector(".usage-credit a")?.textContent).toBe(
+      "Request more credit",
+    );
     cleanup();
 
     const healthy = renderSection({
