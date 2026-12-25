@@ -391,23 +391,6 @@ function createDesktopShell(options = {}) {
     lifecycle,
   );
 
-  // Legacy Tier 2 VM lifecycle tests evaluate this file in a VM and reach the
-  // shell's surface by name. Production exposes nothing beyond this module.
-  const testBridge = /** @type {any} */ (globalThis).__nehaTestBridge;
-  if (testBridge) {
-    testBridge.published = {
-      ctx,
-      extras: {
-        ...electron,
-        ctx,
-        electron,
-        electronModule,
-        lib,
-        selection: lib.selection,
-      },
-    };
-  }
-
   return {
     ctx,
     electron,
@@ -419,10 +402,8 @@ function createDesktopShell(options = {}) {
   };
 }
 
-if (typeof module !== "undefined") {
-  module.exports = { createDesktopShell };
-}
+module.exports = { createDesktopShell };
 
-if (typeof module === "undefined" || require.main === module) {
+if (require.main === module) {
   createDesktopShell().start();
 }

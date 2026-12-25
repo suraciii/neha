@@ -21,19 +21,16 @@ const PERMANENT_PRELOAD_VM_FILES = ["test/preload-channels.test.js", "test/prelo
 //   which calls `require("electron")` internally without a DI seam.
 const PERMANENT_MODULE_LOAD_FILES = ["test/updater-nsis.test.js"];
 
-// Shrinking Tier 2 legacy allowlists (remaining files kept temporarily to stay
-// conflict-free with in-flight changes before final harness removal).
-const LEGACY_TEST_BRIDGE_FILES = [
-  "src/main.js",
-  "test/root-view.test.js",
-  "test/support/main-harness.js",
-];
+// Zero legacy allowlists: every desktop shell test now runs directly against
+// `createDesktopShell` / `createTestShell` without VM harnesses, test bridges,
+// or global monkey-patching.
+const LEGACY_TEST_BRIDGE_FILES = [];
 
-const LEGACY_VM_FILES = ["test/root-view.test.js", "test/support/main-harness.js"];
+const LEGACY_VM_FILES = [];
 
-const LEGACY_LOAD_MAIN_FILES = ["test/space-store.test.js", "test/support/main-harness.js"];
+const LEGACY_LOAD_MAIN_FILES = [];
 
-const LEGACY_MONKEYPATCH_FILES = ["test/support/main-harness.js"];
+const LEGACY_MONKEYPATCH_FILES = [];
 
 const REGEX_BEFORE_KEYWORDS = new Set([
   "await",
@@ -413,10 +410,16 @@ test("stripComments handles comments, regex literals, nested templates, and all 
 test("desktop test architecture ratchets reject new legacy harness patterns and stale allowlist entries", () => {
   const entries = scanDesktopFiles();
 
+  assert.equal(
+    fs.existsSync(path.join(DESKTOP_ROOT, "test/support/main-harness.js")),
+    false,
+    "legacy VM harness test/support/main-harness.js must stay deleted",
+  );
+
   assert.deepEqual(
     matchingFiles(entries, /\b__nehaTestBridge\b/),
     [...LEGACY_TEST_BRIDGE_FILES].sort(),
-    "__nehaTestBridge must not spread beyond LEGACY_TEST_BRIDGE_FILES; remove entries as files migrate",
+    "__nehaTestBridge must not be reintroduced",
   );
 
   assert.deepEqual(
@@ -425,13 +428,13 @@ test("desktop test architecture ratchets reject new legacy harness patterns and 
       /\bvm\.(?:runInContext|createContext|runInNewContext|runInThisContext|compileFunction)\b|\bnew\s+vm\.Script\b|\brequire\s*\(\s*["'](?:node:)?vm["']\s*\)/,
     ),
     [...new Set([...PERMANENT_PRELOAD_VM_FILES, ...LEGACY_VM_FILES])].sort(),
-    "vm.* evaluation and node:vm imports must stay confined to preload sandbox tests and shrinking LEGACY_VM_FILES",
+    "vm.* evaluation and node:vm imports must stay confined to preload sandbox tests",
   );
 
   assert.deepEqual(
     matchingFiles(entries, /\b(?:loadMain|exposeMain)\b/),
     [...LEGACY_LOAD_MAIN_FILES].sort(),
-    "loadMain/exposeMain must not be added to new tests; shrink LEGACY_LOAD_MAIN_FILES as files migrate",
+    "loadMain/exposeMain must not be reintroduced",
   );
 
   assert.deepEqual(
@@ -439,8 +442,8 @@ test("desktop test architecture ratchets reject new legacy harness patterns and 
       entries,
       /\brequire\s*\(\s*["'][^"']*main-harness(?:\.js)?["']\s*\)|support\/main-harness/,
     ),
-    LEGACY_LOAD_MAIN_FILES.filter((file) => file !== "test/support/main-harness.js").sort(),
-    "support/main-harness imports must stay confined to shrinking LEGACY_LOAD_MAIN_FILES",
+    [...LEGACY_LOAD_MAIN_FILES].sort(),
+    "support/main-harness imports must not be reintroduced",
   );
 
   assert.deepEqual(
@@ -455,6 +458,6 @@ test("desktop test architecture ratchets reject new legacy harness patterns and 
       /\brequire\.cache\b|\bprocess\.kill\s*=(?!=)|\.spawnSync\s*=(?!=)|\bglobalThis\.fetch\s*=(?!=)/,
     ),
     [...LEGACY_MONKEYPATCH_FILES].sort(),
-    "require.cache and global process.kill / spawnSync / fetch monkey-patching must stay confined to LEGACY_MONKEYPATCH_FILES",
+    "require.cache and global process.kill / spawnSync / fetch monkey-patching must not be reintroduced",
   );
 });
