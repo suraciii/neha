@@ -2043,7 +2043,7 @@ async fn blob_response(
 }
 
 /// Matches If-None-Match with RFC 9110's weak comparison for GET.
-fn if_none_match(headers: &HeaderMap, etag: &HeaderValue) -> bool {
+pub fn if_none_match(headers: &HeaderMap, etag: &HeaderValue) -> bool {
     let Ok(expected) = etag.to_str() else {
         return false;
     };

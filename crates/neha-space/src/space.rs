@@ -1005,6 +1005,10 @@ impl Running {
         let scheduling_server = Arc::clone(&server);
         tasks.spawn(async move { scheduling_server.schedule_ready_tasks().await });
         tasks.spawn(async move {
+            use axum::serve::ListenerExt as _;
+            let listener = listener.tap_io(|stream| {
+                let _ = stream.set_nodelay(true);
+            });
             let _ = axum::serve(
                 listener,
                 router.into_make_service_with_connect_info::<SocketAddr>(),

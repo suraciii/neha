@@ -106,7 +106,7 @@
   }
 
   function activateBootStyle() {
-    var link = document.querySelector('link[href="/boot.css"]');
+    var link = document.querySelector('link[data-neha-boot-style], link[href="/boot.css"]');
     if (!link) return;
     var activate = () => {
       link.media = "all";

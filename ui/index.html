@@ -31,7 +31,7 @@
     <!-- The tiny static-shell stylesheet is render-blocking so its first paint
          already carries the chosen theme. The app's larger stylesheet still
          waits at the module entry. -->
-    <link rel="stylesheet" href="/boot.css" />
+    <link rel="stylesheet" href="/boot.css" data-neha-boot-style />
     <!-- Kept async: the loader is already in the body, and this script supplies
          its timeout and error handling without holding the parser. -->
     <script src="/boot.js" async></script>

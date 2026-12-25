@@ -625,17 +625,18 @@ async fn static_file(
         // cache must never hand one visitor's answer to another even before
         // the first Space exists.
         "private, no-cache"
-    } else if !serve_host_shell {
-        neha_space::server::client_cache_control(&root, &target)
-    } else if target
-        .strip_prefix(&root)
-        .is_ok_and(|relative| relative.starts_with("assets"))
-    {
-        "public, max-age=31536000, immutable"
     } else {
-        "no-cache"
+        neha_space::server::client_cache_control(&root, &target)
     };
-    let mut response = ([(CONTENT_TYPE, content_type)], bytes).into_response();
+    let etag = neha_space::server::content_etag(&bytes);
+    let mut response = if neha_space::server::etag_matches(&headers, &etag) {
+        StatusCode::NOT_MODIFIED.into_response()
+    } else {
+        ([(CONTENT_TYPE, content_type)], bytes).into_response()
+    };
+    response
+        .headers_mut()
+        .insert(axum::http::header::ETAG, etag);
     response
         .headers_mut()
         .insert("cache-control", HeaderValue::from_static(cache));

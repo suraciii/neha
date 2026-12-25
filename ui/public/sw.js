@@ -2,11 +2,13 @@
  *
  * The Space is the only source of the record, so this worker caches the
  * client shell and nothing behind /api. A navigation goes to the network
- * first and falls back to the last complete shell; a content-named asset is
- * served from the cache first, and a stable name revalidates.
+ * first and falls back to the last complete shell; content-named assets,
+ * fonts, and icons are served from the cache first (bump `SHELL` when a
+ * stable font or icon file changes), while dynamic shell files such as
+ * `/manifest.webmanifest` revalidate against the Space.
  */
 
-const SHELL = "neha-shell-v12";
+const SHELL = "neha-shell-v13";
 // Network-first navigations fall back to a complete cached shell when a Space
 // does not answer promptly (for example on a stalled link or captive portal),
 // while healthy networks always open the Space's current build immediately.
@@ -120,8 +122,12 @@ async function publishShell(response) {
     throw new Error("the shell has no entry script");
   }
   const cache = await caches.open(SHELL);
+  const missing = [];
+  for (const asset of assets) {
+    if (!(await cache.match(asset))) missing.push(asset);
+  }
   const fetched = await Promise.all(
-    assets.map(async (asset) => {
+    missing.map(async (asset) => {
       const assetResponse = await fetch(asset);
       if (!assetResponse.ok) throw new Error(`cannot cache ${asset}`);
       const type = (assetResponse.headers.get("content-type") || "").toLowerCase();
@@ -131,13 +137,20 @@ async function publishShell(response) {
       if (asset.endsWith(".css") && !type.includes("text/css")) {
         throw new Error(`${asset} is not CSS`);
       }
+      if (asset.endsWith(".svg") && !type.includes("svg")) {
+        throw new Error(`${asset} is not SVG`);
+      }
       return [asset, assetResponse];
     }),
   );
   for (const [asset, assetResponse] of fetched) {
     await cache.put(asset, assetResponse);
   }
-  await cache.put("/", response.clone());
+  const existing = await cache.match("/");
+  const existingHtml = existing ? await existing.clone().text() : null;
+  if (existingHtml !== html) {
+    await cache.put("/", response.clone());
+  }
 }
 
 async function cacheFirst(request) {
@@ -158,8 +171,8 @@ async function cacheFirst(request) {
 async function networkFirst(request) {
   const cache = await caches.open(SHELL);
   try {
-    // Revalidate: the server's font and icon max-age would otherwise keep an
-    // old stable name for a week.
+    // Revalidate dynamic shell files such as `/manifest.webmanifest` directly
+    // against the Space so a Space rename takes effect immediately.
     const response = await fetch(request, { cache: "no-cache" });
     if (response.ok) await cache.put(request, response.clone());
     return response.ok ? response : ((await cache.match(request)) ?? response);
@@ -194,11 +207,7 @@ self.addEventListener("install", (event) => {
       }
       await publishShell(page);
       await precache(cache, [
-        "/boot.css",
-        "/boot.js",
         "/manifest.webmanifest",
-        "/sprite.svg",
-        "/theme-boot.js",
         "/fonts/GeistMono-latin.woff2",
         "/fonts/NehaSansSC-Regular-core.woff2",
         "/fonts/NehaSansSC-Medium-core.woff2",
@@ -376,10 +385,14 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // A content-named asset never changes; a stable name revalidates.
-  event.respondWith(
-    url.pathname.startsWith("/assets/") ? cacheFirst(request) : networkFirst(request),
-  );
+  // Content-named assets, fonts, and icons serve from cache first; dynamic
+  // shell files such as `/manifest.webmanifest` revalidate against the Space.
+  const cacheableStatic =
+    url.pathname.startsWith("/assets/") ||
+    url.pathname.startsWith("/fonts/") ||
+    url.pathname.startsWith("/icons/") ||
+    url.pathname === "/favicon.ico";
+  event.respondWith(cacheableStatic ? cacheFirst(request) : networkFirst(request));
 });
 
 self.addEventListener("push", (event) => {

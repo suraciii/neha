@@ -59,6 +59,8 @@ pub use client::Authed;
 pub(crate) use client::bearer;
 #[doc(hidden)]
 pub use client::cache_control as client_cache_control;
+#[doc(hidden)]
+pub use client::content_etag;
 use client::{browser_request, browser_session, client_file, cookie_token};
 #[cfg(test)]
 use computer_socket::hello_access;
@@ -72,6 +74,8 @@ pub use directory::{
     SpaceDirectoryInvitation, SpaceDirectoryInvitationCreated, SpaceDirectoryInvitationUrl,
     SpaceDirectoryMember,
 };
+#[doc(hidden)]
+pub use files::if_none_match as etag_matches;
 use files::{
     bot_board_read, bot_file_download, bot_file_upload, bot_library, bot_message, bot_page_create,
     bot_page_download, bot_page_save, bot_task_get, bot_task_list, bot_thread_read, file_download,

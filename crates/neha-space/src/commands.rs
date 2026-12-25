@@ -568,6 +568,234 @@ impl From<BotError> for ApiError {
     }
 }
 
+/// Whether a WebSocket command is strictly read-only and safe to execute
+/// concurrently with other read-only commands on the same connection.
+///
+/// Exhaustive over [`CommandCall`] so every newly added command must be
+/// classified explicitly. Mutating commands, commands with per-connection
+/// ordering guarantees (such as `PresenceReport`), commands that write
+/// side-channel state (`DigestAck`, `BotTemplatePreview`, `BotTemplateExport`), and commands with
+/// dedicated concurrency caps (`ComputerMcpTest`) return `false`.
+pub(crate) fn is_read_only(command: &CommandCall) -> bool {
+    match command {
+        CommandCall::NotificationList
+        | CommandCall::PreferenceList
+        | CommandCall::AutomationList { .. }
+        | CommandCall::AutomationHistory { .. }
+        | CommandCall::CatalogList
+        | CommandCall::CatalogShow { .. }
+        | CommandCall::CatalogSearch(_)
+        | CommandCall::CatalogStatus
+        | CommandCall::ProviderList
+        | CommandCall::ModelList
+        | CommandCall::ProviderPreview(_)
+        | CommandCall::ProviderTest(_)
+        | CommandCall::UsageSummary(_)
+        | CommandCall::QuotaStatus
+        | CommandCall::SpaceQuotaGet
+        | CommandCall::ComputerList
+        | CommandCall::BackgroundProcessList(_)
+        | CommandCall::BackgroundProcessInspect(_)
+        | CommandCall::ComputerCapabilities
+        | CommandCall::ComputerAdminInventory
+        | CommandCall::ComputerSshProbe(_)
+        | CommandCall::BotList
+        | CommandCall::BotShow { .. }
+        | CommandCall::BotTemplateStatus { .. }
+        | CommandCall::ChatList
+        | CommandCall::ConversationList
+        | CommandCall::GroupList
+        | CommandCall::GroupShow { .. }
+        | CommandCall::GroupThreadsList { .. }
+        | CommandCall::TaskList { .. }
+        | CommandCall::TaskShow { .. }
+        | CommandCall::BoardLibrary { .. }
+        | CommandCall::BoardList { .. }
+        | CommandCall::BoardShow { .. }
+        | CommandCall::FileList { .. }
+        | CommandCall::PageShow { .. }
+        | CommandCall::PageLibrary { .. }
+        | CommandCall::ChatRead { .. }
+        | CommandCall::ConversationRead { .. }
+        | CommandCall::Search { .. }
+        | CommandCall::RunShow { .. }
+        | CommandCall::RunList { .. }
+        | CommandCall::RunTrace { .. }
+        | CommandCall::RunItemDetail { .. }
+        | CommandCall::SubagentList { .. }
+        | CommandCall::SubagentShow { .. }
+        | CommandCall::AttentionList
+        | CommandCall::ChatSuggestions { .. }
+        | CommandCall::DigestSnapshot { .. }
+        | CommandCall::ApprovalList { .. }
+        | CommandCall::QuestionList { .. }
+        | CommandCall::RuleList { .. }
+        | CommandCall::SkillList { .. }
+        | CommandCall::SkillDetail { .. }
+        | CommandCall::SkillDraftShow(_)
+        | CommandCall::McpPreviewUrl(_)
+        | CommandCall::McpList
+        | CommandCall::McpTools { .. }
+        | CommandCall::McpOAuthInfo { .. }
+        | CommandCall::PluginDetail { .. }
+        | CommandCall::PluginPreview { .. }
+        | CommandCall::PluginBrowse { .. }
+        | CommandCall::PluginPreviewIndex { .. }
+        | CommandCall::PluginPreviewUrl(_)
+        | CommandCall::PublicDirectorySearch { .. }
+        | CommandCall::PluginList
+        | CommandCall::MemoryList { .. }
+        | CommandCall::VaultList { .. }
+        | CommandCall::UserList
+        | CommandCall::SpaceSettings
+        | CommandCall::SpaceInfo
+        | CommandCall::FeatureFlags
+        | CommandCall::WebSearchGet
+        | CommandCall::WebSearchTest { .. } => true,
+
+        CommandCall::NotificationMute { .. }
+        | CommandCall::PreferenceSet { .. }
+        | CommandCall::PreferenceApprovalModeSet { .. }
+        | CommandCall::ApprovalExceptionAdd { .. }
+        | CommandCall::ApprovalExceptionRemove { .. }
+        | CommandCall::ApprovalExceptionToggle { .. }
+        | CommandCall::SpaceReviewModelSet { .. }
+        | CommandCall::PresenceReport { .. }
+        | CommandCall::AutomationCreate(_)
+        | CommandCall::AutomationUpdate(_)
+        | CommandCall::AutomationRemove { .. }
+        | CommandCall::AutomationRun { .. }
+        | CommandCall::ProviderAdd(_)
+        | CommandCall::ProviderConnect(_)
+        | CommandCall::ProviderRefresh { .. }
+        | CommandCall::ProviderEdit(_)
+        | CommandCall::ProviderRemove { .. }
+        | CommandCall::CatalogRefresh
+        | CommandCall::ModelDefault { .. }
+        | CommandCall::ModelSet(_)
+        | CommandCall::ModelSetEnabled(_)
+        | CommandCall::ModelReset { .. }
+        | CommandCall::SpaceQuotaDefaultSet(_)
+        | CommandCall::SpaceQuotaMemberSet(_)
+        | CommandCall::ComputerAdd { .. }
+        | CommandCall::BackgroundProcessStop(_)
+        | CommandCall::ComputerCreate(_)
+        | CommandCall::ComputerUpdate(_)
+        | CommandCall::ComputerSetUpdatePolicy { .. }
+        | CommandCall::ComputerApplyUpdate { .. }
+        | CommandCall::ComputerExecutionPolicySet { .. }
+        | CommandCall::ComputerPermissionRequest { .. }
+        | CommandCall::ComputerMcpConfigGet { .. }
+        | CommandCall::ComputerMcpConfigSet { .. }
+        | CommandCall::ComputerMcpTest { .. }
+        | CommandCall::ComputerRename { .. }
+        | CommandCall::ComputerReset { .. }
+        | CommandCall::ComputerRevoke { .. }
+        | CommandCall::ComputerGrantAdd { .. }
+        | CommandCall::ComputerGrantRemove { .. }
+        | CommandCall::ComputerWake { .. }
+        | CommandCall::ComputerStop { .. }
+        | CommandCall::ComputerAdminStop { .. }
+        | CommandCall::ComputerDelete { .. }
+        | CommandCall::ComputerSshCreate(_)
+        | CommandCall::ComputerSshUpdate(_)
+        | CommandCall::BotCreate(_)
+        | CommandCall::BotUpdate(_)
+        | CommandCall::BotSharing { .. }
+        | CommandCall::BotDelete { .. }
+        | CommandCall::BotMove { .. }
+        | CommandCall::BotTemplatePreview { .. }
+        | CommandCall::BotTemplateExport { .. }
+        | CommandCall::BotTemplateImport(_)
+        | CommandCall::BotTemplatePublish { .. }
+        | CommandCall::BotTemplateRevoke { .. }
+        | CommandCall::GroupCreate(_)
+        | CommandCall::GroupUpdate(_)
+        | CommandCall::GroupGrantSet { .. }
+        | CommandCall::GroupGrantRevoke { .. }
+        | CommandCall::GroupBotSubscribe { .. }
+        | CommandCall::GroupMemberAdd { .. }
+        | CommandCall::GroupMemberRemove { .. }
+        | CommandCall::GroupLeave { .. }
+        | CommandCall::GroupArchive { .. }
+        | CommandCall::GroupDelete { .. }
+        | CommandCall::TaskCreate { .. }
+        | CommandCall::TaskPromote { .. }
+        | CommandCall::TaskUpdate { .. }
+        | CommandCall::TaskSetState { .. }
+        | CommandCall::TaskCancel { .. }
+        | CommandCall::TaskReopen { .. }
+        | CommandCall::BoardCreate { .. }
+        | CommandCall::BoardGrantSet { .. }
+        | CommandCall::BoardGrantRevoke { .. }
+        | CommandCall::BoardArchive { .. }
+        | CommandCall::BoardCanvasSave { .. }
+        | CommandCall::BoardFileDelete { .. }
+        | CommandCall::BoardUpdate { .. }
+        | CommandCall::BoardDelete { .. }
+        | CommandCall::GroupCanvasSave { .. }
+        | CommandCall::ChatOpen { .. }
+        | CommandCall::LibraryPinSet { .. }
+        | CommandCall::PageSharing { .. }
+        | CommandCall::PageRename { .. }
+        | CommandCall::PageDelete { .. }
+        | CommandCall::PagePublicLinkEnable { .. }
+        | CommandCall::PagePublicLinkRevoke { .. }
+        | CommandCall::MessageSend(_)
+        | CommandCall::RunStop { .. }
+        | CommandCall::SubagentStop { .. }
+        | CommandCall::DigestAck { .. }
+        | CommandCall::ApprovalDecide { .. }
+        | CommandCall::QuestionDecide { .. }
+        | CommandCall::ControlDecide { .. }
+        | CommandCall::ControlRelease { .. }
+        | CommandCall::RuleAdd { .. }
+        | CommandCall::RuleRemove { .. }
+        | CommandCall::SkillAdd(_)
+        | CommandCall::SkillUpdate(_)
+        | CommandCall::SkillRemove { .. }
+        | CommandCall::BotSkillEnable { .. }
+        | CommandCall::BotSkillDisable { .. }
+        | CommandCall::SkillDraftConfirm(_)
+        | CommandCall::SkillDraftDismiss(_)
+        | CommandCall::SkillSaveUndo(_)
+        | CommandCall::McpAdd(_)
+        | CommandCall::McpAppCall(_)
+        | CommandCall::McpAppResource(_)
+        | CommandCall::McpRemove { .. }
+        | CommandCall::McpConnect { .. }
+        | CommandCall::McpSignInStart(_)
+        | CommandCall::McpSignInStatus { .. }
+        | CommandCall::McpSignInFinish { .. }
+        | CommandCall::McpOAuthClientSet { .. }
+        | CommandCall::McpOAuthClientClear { .. }
+        | CommandCall::BotMcpEnable { .. }
+        | CommandCall::BotMcpDisable { .. }
+        | CommandCall::PluginInstallPinned { .. }
+        | CommandCall::PluginInstallIndex { .. }
+        | CommandCall::PluginInstallUrl(_)
+        | CommandCall::PluginRemove { .. }
+        | CommandCall::PluginEnable { .. }
+        | CommandCall::PluginDisable { .. }
+        | CommandCall::MemorySave { .. }
+        | CommandCall::MemoryRemove { .. }
+        | CommandCall::VaultSet(_)
+        | CommandCall::VaultRemove { .. }
+        | CommandCall::VaultSubmit { .. }
+        | CommandCall::VaultSubmitScoped(_)
+        | CommandCall::VaultDecline { .. }
+        | CommandCall::VaultUpdate(_)
+        | CommandCall::VaultReplace { .. }
+        | CommandCall::LabsSet(_)
+        | CommandCall::SpaceUpdate { .. }
+        | CommandCall::SpaceQuotasUpdate { .. }
+        | CommandCall::UserSetRole { .. }
+        | CommandCall::SpaceWebSearchSet { .. }
+        | CommandCall::PersonalWebSearchSet { .. }
+        | CommandCall::UserTransfer { .. } => false,
+    }
+}
+
 /// Runs one command for an account.
 pub async fn execute(
     context: &CommandContext<'_>,

@@ -553,3 +553,92 @@ async fn recorded_commands_replay_only_to_their_owner() {
     socket.close(None).await.unwrap();
     running.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn slow_read_only_command_does_not_block_subsequent_commands() {
+    use tokio::sync::Notify;
+
+    let entered = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let entered_route = Arc::clone(&entered);
+    let release_route = Arc::clone(&release);
+    let slow_app = axum::Router::new().fallback(move || {
+        let entered = Arc::clone(&entered_route);
+        let release = Arc::clone(&release_route);
+        async move {
+            entered.notify_one();
+            release.notified().await;
+            axum::Json(json!({ "data": [{ "id": "fake-model" }] }))
+        }
+    });
+    let slow_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let slow_addr = slow_listener.local_addr().unwrap();
+    let slow_task = tokio::spawn(async move {
+        let _ = axum::serve(slow_listener, slow_app).await;
+    });
+
+    let (_dir, running, invite) = running().await;
+    let mut socket = admin_socket(&running, &invite).await;
+
+    let slow_id = Id::new();
+    let fast_id = Id::new();
+    let slow_frame = serde_json::to_string(&ClientFrame::Command {
+        id: slow_id,
+        command: CommandCall::ProviderTest(neha::surface::ProviderTest {
+            protocol: Some(ProviderProtocol::ChatCompletions),
+            base_url: Some(format!("http://{slow_addr}/v1")),
+            api_key: "test-key".to_owned(),
+            provider: None,
+            vendor: None,
+            model: None,
+        }),
+    })
+    .unwrap();
+    socket.send(Message::Text(slow_frame.into())).await.unwrap();
+
+    // Wait until the slow external probe is actually in flight on the server.
+    entered.notified().await;
+
+    // A subsequent read-only command on the same WebSocket must complete
+    // while `ProviderTest` is still blocked on the external HTTP request.
+    let fast_frame = serde_json::to_string(&ClientFrame::Command {
+        id: fast_id,
+        command: CommandCall::SpaceSettings,
+    })
+    .unwrap();
+    socket.send(Message::Text(fast_frame.into())).await.unwrap();
+
+    let mut fast_confirmed = false;
+    while !fast_confirmed {
+        let frame = next_frame(&mut socket, Some(Duration::from_secs(5))).await;
+        match frame {
+            ServerFrame::Confirmed { id, .. } if id == fast_id => {
+                fast_confirmed = true;
+            }
+            ServerFrame::Confirmed { id, .. } | ServerFrame::Error { id: Some(id), .. }
+                if id == slow_id =>
+            {
+                panic!("slow ProviderTest should still be paused before release");
+            }
+            _ => {}
+        }
+    }
+
+    release.notify_one();
+    let mut slow_done = false;
+    while !slow_done {
+        let frame = next_frame(&mut socket, Some(Duration::from_secs(5))).await;
+        match frame {
+            ServerFrame::Confirmed { id, .. } | ServerFrame::Error { id: Some(id), .. }
+                if id == slow_id =>
+            {
+                slow_done = true;
+            }
+            _ => {}
+        }
+    }
+
+    socket.close(None).await.unwrap();
+    slow_task.abort();
+    running.shutdown().await;
+}
