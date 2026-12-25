@@ -15,6 +15,7 @@ import type {
   VaultRequest,
 } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
+import type { ProcessSessionItem } from "@/shared/lib/computers";
 import ThreadView from "./ThreadView";
 
 const account = { id: "u1", display_name: "Ada", is_admin: true, role: "owner" } as Account;
@@ -108,6 +109,7 @@ function threadView(
     onRead?: (args?: Record<string, unknown>) => Promise<unknown>;
     onPromoteTask?: (root: Message) => void;
     tasks?: TaskView[];
+    locateMessage?: () => { thread: string; message: string; seq: number } | null;
   } = {},
 ) {
   const command = vi.fn(async (name: string, args?: Record<string, unknown>) => {
@@ -227,6 +229,7 @@ function threadView(
       onClose={() => {}}
       onOpenPage={() => {}}
       focusRequest={options.focusRequest}
+      locateMessage={options.locateMessage?.()}
       wide={options.wide}
       onToggleWide={options.onToggleWide}
       mobile={options.mobile}
@@ -1146,5 +1149,80 @@ describe("ThreadView Task bar and archived Group", () => {
     expect(document.querySelector('[data-message-menu-action="copy"]')).toBeTruthy();
     expect(document.querySelector('[data-message-menu-action="copyMarkdown"]')).toBeTruthy();
     expect(document.querySelector('[data-message-menu-action="reply"]')).toBeNull();
+  });
+});
+
+describe("ThreadView coding conversations", () => {
+  it("shows the Thread summary bar, More menu entry, exact reply anchor, and locates a requested Thread reply", async () => {
+    const reply: Message = {
+      ...root,
+      id: "r1",
+      thread_id: "t1",
+      author: { kind: "user", id: "u1" },
+      text: "Check the failing parser",
+      seq: "r1",
+      at: "2026-01-01T09:05:00.000Z",
+    };
+    const runningCoding: ProcessSessionItem = {
+      session_id: "s-thread-1",
+      computer: "p1",
+      bot: "b1",
+      chat: "g1",
+      thread: "t1",
+      origin_message: "r1",
+      status: "running",
+      pty: true,
+      can_inspect: true,
+      can_stop: true,
+      agent_tool: "dsh",
+      agent_session_id: "as-t1",
+      label: "Fix parser",
+      started_at: "2026-01-01T09:05:10.000Z",
+      conversation_available: true,
+    };
+    const [locateMessage, setLocateMessage] = createSignal<{
+      thread: string;
+      message: string;
+      seq: number;
+    } | null>(null);
+    const view = threadView({
+      background: [],
+      messages: [root, reply],
+      processes: [runningCoding],
+      locateMessage,
+    });
+    await waitFor(() =>
+      expect(view.getByRole("button", { name: /Coding chat.*Fix parser/ })).toBeTruthy(),
+    );
+    // Exact reply hit only: r1 has the button, t1 root does not.
+    const r1Article = view.container.querySelector<HTMLElement>('article[data-message="r1"]');
+    const t1Article = view.container.querySelector<HTMLElement>('article[data-message="t1"]');
+    if (!r1Article || !t1Article) throw new Error("expected thread articles");
+    expect(r1Article.querySelector('button[aria-label*="coding chat"]')).toBeTruthy();
+    expect(t1Article.querySelector('button[aria-label*="coding chat"]')).toBeNull();
+
+    // Thread More menu exposes Coding chat directory.
+    const more = view.getByRole("button", { name: "More actions" });
+    flush(() => fireEvent.click(more));
+    const menuItem = await waitFor(() => {
+      const found = document.querySelector<HTMLButtonElement>('[data-thread-action="coding"]');
+      if (!found) throw new Error("expected [data-thread-action='coding']");
+      return found;
+    });
+    flush(() => fireEvent.click(menuItem));
+    const dialog = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>('[role="dialog"]');
+      if (!found) throw new Error("expected directory dialog");
+      return found;
+    });
+    const closeBtn = dialog.querySelector<HTMLButtonElement>('button[aria-label="Close"]');
+    if (!closeBtn) throw new Error("expected directory close button");
+    fireEvent.click(closeBtn);
+    await waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeNull());
+
+    // locateMessage scrolls and focuses the targeted Thread reply.
+    setLocateMessage({ thread: "t1", message: "r1", seq: 1 });
+    await waitFor(() => expect(view.getByText("Back at the original message")).toBeTruthy());
+    expect(document.activeElement).toBe(r1Article);
   });
 });

@@ -525,6 +525,9 @@ pub fn captured_snapshot(
     if !launch_available {
         return None;
     }
+    if !stopped && turn.status == CodingTurnStatus::Running {
+        return None;
+    }
     let mut turn = scrub_turn(turn, scrubber);
     turn.live_status = None;
     if stopped {
@@ -2209,6 +2212,23 @@ mod tests {
             stored.error, None,
             "a person's stop is not a failure reason"
         );
+    }
+
+    #[test]
+    fn an_unstopped_running_capture_is_never_persisted_for_an_exited_row() {
+        let scrubber = Scrubbed::empty();
+        let mut turn = captured_turn();
+        turn.status = CodingTurnStatus::Running;
+        assert_eq!(
+            captured_snapshot(&turn, Some(&scrubber), true, false),
+            None,
+            "an exited row must not store an in-flight running status"
+        );
+        // Manual stop converts an in-flight running capture to Stopped.
+        let stopped = captured_snapshot(&turn, Some(&scrubber), true, true)
+            .expect("manual stop normalizes running capture to Stopped");
+        let stored: CodingConversationTurn = serde_json::from_str(&stopped).unwrap();
+        assert_eq!(stored.status, CodingTurnStatus::Stopped);
     }
 
     #[test]

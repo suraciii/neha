@@ -348,6 +348,7 @@ export function BackgroundProcessPeek(props: {
               computer={item.computer}
               sessionId={item.session_id}
               seed={item}
+              computerName={props.computerName}
               hasParent
               onChanged={props.onChanged}
               onBack={() => setConversation(null)}

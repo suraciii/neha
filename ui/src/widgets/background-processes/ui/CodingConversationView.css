@@ -169,8 +169,8 @@
     min-width: 0;
   }
 
-  /* A Bot instruction is the reader's own ink bubble from Chat, end-aligned
-     with no tail and no border. */
+  /* A Bot instruction sits on the right on a calm neutral surface rather than
+     the human user's ink bubble from Chat, keeping the two roles distinct. */
   .coding-conv__user {
     display: flex;
     flex-direction: column;
@@ -184,8 +184,8 @@
     min-width: 0;
     padding: var(--sp-2) var(--sp-4);
     border-radius: var(--r-bubble);
-    background: var(--ink);
-    color: var(--bg);
+    background: var(--sunken);
+    color: var(--ink);
   }
 
   .coding-conv__prompt {
@@ -211,7 +211,7 @@
     padding: 0;
     border: 0;
     background: transparent;
-    color: color-mix(in srgb, var(--bg) 78%, var(--ink));
+    color: var(--ink-3);
     font: inherit;
     font-size: var(--text-sm);
     line-height: 1.4;
@@ -219,7 +219,7 @@
   }
 
   .coding-conv__fold:hover {
-    color: var(--bg);
+    color: var(--ink);
   }
 
   .coding-conv__stamp,
@@ -464,6 +464,27 @@
     line-height: 1.5;
     overflow-wrap: anywhere;
     text-align: end;
+  }
+
+  .coding-conv__info-row--path {
+    align-items: center;
+  }
+
+  .coding-conv__info-path {
+    display: inline-flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--gap-detail);
+    max-width: 100%;
+  }
+
+  .coding-conv__info-path-code {
+    min-width: 0;
+    color: var(--ink-2);
+    font-family: var(--font-mono);
+    font-size: var(--text-sm);
+    line-height: 1.5;
+    overflow-wrap: anywhere;
   }
 
   .coding-conv__info-copy {

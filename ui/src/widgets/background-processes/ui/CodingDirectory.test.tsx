@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
 import { createSignal } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setLocale } from "@/shared/i18n";
@@ -515,6 +515,97 @@ describe("CodingDirectory", () => {
     await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
     expect(history.state).toMatchObject({ room: "keep" });
     expect(history.state.nehaCodingDirectory).toBeUndefined();
+  });
+
+  it("keeps group title with stripped shared prefix, avoids duplicating tool when Bot is unknown, and keeps frozen rows stable on late session id", async () => {
+    const items = [
+      item({
+        session_id: "a",
+        bot: "unknown-bot",
+        thread: "t1",
+        origin_message: "m1",
+        label: "Auth rollout · part 1",
+        started_at: at(0),
+      }),
+      item({
+        session_id: "b",
+        bot: "unknown-bot",
+        thread: "t1",
+        origin_message: "m1",
+        label: "Auth rollout · part 2",
+        started_at: at(1),
+      }),
+    ];
+    const [liveItems, setLiveItems] = createSignal(items);
+    render(() => (
+      <CodingDirectory
+        directory={buildCodingDirectory(liveItems(), {
+          chat: "c1",
+          group: true,
+          botName: () => null,
+          computerName: () => "Laptop",
+          topicTitle: () => "Release thread",
+        })}
+        mode="browse"
+        group
+        onSelect={vi.fn()}
+        onClose={vi.fn()}
+      />
+    ));
+    await waitFor(() => expect(rows()).toHaveLength(2));
+    // Group header preserves both topic title and stripped common prefix.
+    expect(dialog().textContent).toContain("Release thread · Auth rollout · dsh");
+    // Unknown Bot shows only tool (never "dsh · dsh").
+    expect(rows()[0]?.textContent).not.toContain("dsh · dsh");
+    expect(rows()[0]?.textContent).toContain("dsh");
+
+    // Late agent_session_id re-roots row "a" as it exits; the frozen open
+    // directory keeps row "a" in place and updates its status to Ended.
+    const rowKeysBefore = rows().map((row) => row.dataset.codingKey);
+    const [firstItem, secondItem] = items;
+    if (!firstItem || !secondItem) throw new Error("expected two items");
+    setLiveItems([
+      { ...firstItem, status: "exited", ended_at: at(1), agent_session_id: "late-a" },
+      secondItem,
+    ]);
+    await waitFor(() => expect(rows()[0]?.textContent).toContain("Ended"));
+    expect(rows().map((row) => row.dataset.codingKey)).toEqual(rowKeysBefore);
+  });
+
+  it("names a message-scoped local picker from the origin message preview", async () => {
+    const items = [
+      item({
+        session_id: "a",
+        origin_message: "m1",
+        label: "Auth rollout · part 1",
+        started_at: at(0),
+      }),
+      item({
+        session_id: "b",
+        origin_message: "m1",
+        label: "Auth rollout · part 2",
+        started_at: at(1),
+      }),
+    ];
+    render(() => (
+      <CodingDirectory
+        directory={buildCodingDirectory(items, {
+          chat: "c1",
+          group: false,
+          originMessage: "m1",
+          messagePreview: () => "Please fix login redirect",
+        })}
+        mode="browse"
+        group={false}
+        onSelect={vi.fn()}
+        onClose={vi.fn()}
+      />
+    ));
+    await waitFor(() =>
+      expect(within(dialog()).getByRole("heading", { level: 2 }).textContent).toBe(
+        "Please fix login redirect",
+      ),
+    );
   });
 });
 

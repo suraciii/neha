@@ -116,12 +116,13 @@ function CodingDirectoryRow(props: {
   return (
     <Show when={props.entry()}>
       {(entry) => {
-        const selected = () => props.selectedKey === props.rowKey;
+        const selected = () =>
+          props.selectedKey === props.rowKey || props.selectedKey === entry().key;
         const status = () => statusText(entry(), props.now);
         const ariaLabel = () => {
           const current = entry();
           const parts = [current.title];
-          if (props.group) parts.push(current.botName ?? current.toolLabel);
+          if (props.group && current.botName !== null) parts.push(current.botName);
           parts.push(current.toolLabel, status());
           if (selected()) parts.push(t("chat.coding.selected"));
           return parts.join(", ");
@@ -150,8 +151,8 @@ function CodingDirectoryRow(props: {
             <span class="coding-dir__copy">
               <span class="coding-dir__title">{entry().title}</span>
               <span class="coding-dir__sub">
-                <Show when={props.group}>
-                  <span class="coding-dir__bot">{entry().botName ?? entry().toolLabel}</span>
+                <Show when={props.group && entry().botName !== null}>
+                  <span class="coding-dir__bot">{entry().botName}</span>
                   {" · "}
                 </Show>
                 <span class="coding-dir__tool">{entry().toolLabel}</span>
@@ -249,6 +250,13 @@ export default function CodingDirectory(props: CodingDirectoryProps): JSX.Elemen
     ...frozenGroups.flatMap((group) => group.entryKeys),
     ...frozenEndedKeys,
   ]);
+  // Remember each frozen entry's focus turn so a late `agent_session_id`
+  // merge that re-roots `entry.key` keeps the row in place instead of lifting
+  // it out from under the reader while the list is open.
+  const frozenTurns = new Map<string, { computer: string; sessionId: string }>();
+  for (const entry of initial.entries) {
+    frozenTurns.set(entry.key, { computer: entry.computer, sessionId: entry.focusTurnId });
+  }
   const splitScope =
     opening.group && initial.scope.thread == null && initial.scope.originMessage == null;
 
@@ -281,6 +289,19 @@ export default function CodingDirectory(props: CodingDirectoryProps): JSX.Elemen
   const [historyOpen, setHistoryOpen] = createSignal(
     initial.historyOpenByDefault ||
       (opening.mode === "switch" && initialSelected?.status === "ended"),
+  );
+  let userToggledHistory = false;
+  let initialEntriesEmpty = initial.entries.length === 0;
+  createEffect(
+    () => ({
+      count: props.directory.entries.length,
+      openByDefault: props.directory.historyOpenByDefault,
+    }),
+    ({ count, openByDefault }) => {
+      if (!initialEntriesEmpty || count === 0) return;
+      initialEntriesEmpty = false;
+      if (!userToggledHistory && openByDefault) setHistoryOpen(true);
+    },
   );
   const [now, setNow] = createSignal(Date.now());
 
@@ -321,22 +342,39 @@ export default function CodingDirectory(props: CodingDirectoryProps): JSX.Elemen
     dialog.close();
   }
 
-  const rowEntry = createMemo(
-    () => new Map(props.directory.entries.map((entry) => [entry.key, entry] as const)),
-  );
+  const rowResolution = createMemo(() => {
+    const entries = props.directory.entries;
+    const byKey = new Map(entries.map((entry) => [entry.key, entry] as const));
+    const absorbed = new Set<string>();
+    for (const [frozenKey, turn] of frozenTurns) {
+      if (byKey.has(frozenKey)) continue;
+      const merged = entries.find((entry) =>
+        entry.turns.some(
+          (candidate) =>
+            candidate.computer === turn.computer && candidate.session_id === turn.sessionId,
+        ),
+      );
+      if (merged !== undefined) {
+        byKey.set(frozenKey, merged);
+        if (!frozenKeys.has(merged.key)) absorbed.add(merged.key);
+      }
+    }
+    return { byKey, absorbed };
+  });
+  const rowEntry = () => rowResolution().byKey;
 
   // The entries the Space still reports, in the frozen order. New keys append
   // to their section; vanished keys drop out immediately.
   const view = createMemo<DirectoryView>(() => {
     const directory = props.directory;
-    const byKey = rowEntry();
+    const { byKey, absorbed } = rowResolution();
     const groupsByKey = new Map(directory.groups.map((group) => [group.key, group] as const));
     const groupOfEntry = new Map<string, CodingGroup>();
     for (const group of directory.groups) {
       for (const entry of group.entries) groupOfEntry.set(entry.key, group);
     }
     for (const entry of directory.entries) {
-      if (sections.has(entry.key)) continue;
+      if (sections.has(entry.key) || absorbed.has(entry.key)) continue;
       const section: Section = entry.status === "running" ? "active" : "ended";
       sections.set(entry.key, section);
       arrivals.set(entry.key, nextArrival++);
@@ -366,7 +404,12 @@ export default function CodingDirectory(props: CodingDirectoryProps): JSX.Elemen
     }
 
     const newActive = directory.entries
-      .filter((entry) => !frozenKeys.has(entry.key) && sections.get(entry.key) === "active")
+      .filter(
+        (entry) =>
+          !frozenKeys.has(entry.key) &&
+          !absorbed.has(entry.key) &&
+          sections.get(entry.key) === "active",
+      )
       .sort((left, right) => (arrivals.get(left.key) ?? 0) - (arrivals.get(right.key) ?? 0));
     const extraGroups: ViewGroup[] = [];
     if (newActive.length > 0) {
@@ -416,15 +459,27 @@ export default function CodingDirectory(props: CodingDirectoryProps): JSX.Elemen
 
     const historyKeys: string[] = frozenEndedKeys.filter((key) => byKey.has(key));
     const newEnded = directory.entries
-      .filter((entry) => !frozenKeys.has(entry.key) && sections.get(entry.key) === "ended")
+      .filter(
+        (entry) =>
+          !frozenKeys.has(entry.key) &&
+          !absorbed.has(entry.key) &&
+          sections.get(entry.key) === "ended",
+      )
       .sort((left, right) => (arrivals.get(left.key) ?? 0) - (arrivals.get(right.key) ?? 0));
     for (const entry of newEnded) historyKeys.push(entry.key);
 
     const tokens: string[] = [];
     const headings = new Map<string, string>();
     for (const group of activeGroups) {
-      const heading =
-        group.title ?? group.commonTitle ?? (splitScope ? null : (directory.commonTitle ?? null));
+      let heading: string | null = null;
+      if (group.title !== null && group.commonTitle !== null) {
+        heading = group.commonTitle.startsWith(group.title)
+          ? group.commonTitle
+          : `${group.title} · ${group.commonTitle}`;
+      } else {
+        heading =
+          group.title ?? group.commonTitle ?? (splitScope ? null : (directory.commonTitle ?? null));
+      }
       if (heading !== null) {
         const token = `h:${group.token}`;
         headings.set(token, heading);
@@ -492,6 +547,7 @@ export default function CodingDirectory(props: CodingDirectoryProps): JSX.Elemen
       return directory.entries[0]?.threadTitle ?? t("chat.coding.topicFallback");
     }
     if (scope.originMessage != null) {
+      if (directory.originTitle !== null) return directory.originTitle;
       const entries = directory.entries;
       if (entries.length === 1 && entries[0] !== undefined) return entries[0].title;
       return directory.title === "coding.directory"
@@ -514,6 +570,7 @@ export default function CodingDirectory(props: CodingDirectoryProps): JSX.Elemen
       title={title()}
       closeLabel={t("common.close")}
       bodyClass="coding-dir__body"
+      inertSiblings
       onClose={() => dialog.close()}
       restoreFocus={props.restoreFocus}
       initialFocus={focusSelected}
@@ -554,7 +611,10 @@ export default function CodingDirectory(props: CodingDirectoryProps): JSX.Elemen
                     historyOpen={historyOpen()}
                     botPicture={props.botPicture}
                     onSelect={choose}
-                    onToggleHistory={() => setHistoryOpen((open) => !open)}
+                    onToggleHistory={() => {
+                      userToggledHistory = true;
+                      setHistoryOpen((open) => !open);
+                    }}
                     registerRow={registerRow}
                     unregisterRow={unregisterRow}
                   />

@@ -52,7 +52,7 @@ export default function CodingOverlays(props: CodingOverlaysProps) {
               <CodingDirectory
                 directory={model()}
                 mode="switch"
-                selectedKey={switcher().selectedKey}
+                selectedKey={props.state.readerLiveEntry()?.key ?? switcher().selectedKey}
                 group={props.group}
                 botPicture={props.botPicture}
                 loading={props.loading()}
@@ -69,34 +69,49 @@ export default function CodingOverlays(props: CodingOverlaysProps) {
         )}
       </Show>
       <Show when={props.state.reader()}>
-        {(current) => (
-          <CodingConversationView
-            commands={props.commands}
-            computer={current().entry.computer}
-            sessionId={current().focusTurnId}
-            seed={
-              current().entry.turns.find((turn) => turn.session_id === current().focusTurnId) ??
-              current().entry.turns[current().entry.focusIndex] ??
-              null
+        {(current) => {
+          const entry = () => props.state.readerLiveEntry() ?? current().entry;
+          const focusProcessSessionId = () => {
+            const state = current();
+            if (!state.focusTurnExplicit) return undefined;
+            const turns = entry().turns;
+            if (turns.length <= 1) return undefined;
+            const last = turns[turns.length - 1];
+            if (last?.session_id === state.focusTurnId && last.status === "running") {
+              return undefined;
             }
-            title={current().entry.title}
-            botName={current().entry.botName ?? undefined}
-            computerName={current().entry.computerName ?? undefined}
-            positionKey={current().positionKey}
-            mobile={props.mobile}
-            closing={props.state.closingLayer() === "reader"}
-            hasParent={current().fromDirectory}
-            onBack={current().fromDirectory ? () => props.state.backFromReader() : undefined}
-            onClose={() => props.state.closeReader()}
-            onSwitchConversation={
-              props.state.canSwitch() ? () => props.state.openSwitcher() : undefined
-            }
-            onReturnToOrigin={() => props.state.returnFromReader()}
-            returnLabel={props.state.readerReturnLabel()}
-            onChanged={props.onChanged}
-            restoreFocus={() => props.state.restoreAfterReader() ?? props.fallbackFocus()}
-          />
-        )}
+            return state.focusTurnId;
+          };
+          return (
+            <CodingConversationView
+              commands={props.commands}
+              computer={entry().computer}
+              sessionId={current().focusTurnId}
+              focusProcessSessionId={focusProcessSessionId()}
+              seed={
+                entry().turns.find((turn) => turn.session_id === current().focusTurnId) ??
+                entry().turns[entry().focusIndex] ??
+                null
+              }
+              title={entry().title}
+              botName={entry().botName ?? undefined}
+              computerName={entry().computerName ?? undefined}
+              positionKey={current().positionKey}
+              mobile={props.mobile}
+              closing={props.state.closingLayer() === "reader"}
+              hasParent={current().fromDirectory}
+              onBack={current().fromDirectory ? () => props.state.backFromReader() : undefined}
+              onClose={() => props.state.closeReader()}
+              onSwitchConversation={
+                props.state.canSwitch() ? () => props.state.openSwitcher() : undefined
+              }
+              onReturnToOrigin={() => props.state.returnFromReader()}
+              returnLabel={props.state.readerReturnLabel()}
+              onChanged={props.onChanged}
+              restoreFocus={() => props.state.restoreAfterReader() ?? props.fallbackFocus()}
+            />
+          );
+        }}
       </Show>
     </>
   );

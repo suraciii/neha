@@ -75,6 +75,7 @@ export interface CodingDirectory {
   ended: CodingEntry[];
   groups: CodingGroup[];
   commonTitle: string | null;
+  originTitle: string | null;
   historyOpenByDefault: boolean;
   byOrigin: Map<string, CodingMessageHit[]>;
   byThread: Map<string, CodingEntry[]>;
@@ -484,7 +485,7 @@ export function buildCodingDirectory(
       focusTurnId: focus.item.session_id,
       focusIndex,
       focusOriginMessage,
-      canStop: status === "running" && focus.item.can_stop === true,
+      canStop: focus.item.status === "running" && focus.item.can_stop === true,
     };
     details.push(entry);
   }
@@ -613,6 +614,7 @@ export function buildCodingDirectory(
     ended,
     groups,
     commonTitle: splitByTopic ? null : (groups[0]?.commonTitle ?? null),
+    originTitle: originScope !== null ? cleanText(options.messagePreview?.(originScope)) : null,
     historyOpenByDefault:
       ended.length > 0 && (active.length === 0 || threadScope !== null || originScope !== null),
     byOrigin,
