@@ -153,7 +153,7 @@ NEHA_CREDENTIAL=/tmp/neha-recipient-cred.json neha invitation accept <id> --disp
 Pair the live run with UI and Rust contract checks:
 
 ```bash
-pnpm --dir ui exec vitest run src/pages/console/ui/ConsoleApp.test.tsx src/pages/console/ui/ConsoleApp.deployment.test.tsx
+pnpm --dir ui exec vitest run src/pages/console/ui/ConsoleApp.test.tsx src/pages/console/ui/ConsoleApp.admin.test.tsx src/pages/console/ui/ConsoleApp.spaces.test.tsx src/pages/console/ui/ConsoleApp.invitations.test.tsx src/pages/console/ui/ConsoleApp.navigation.test.tsx
 cargo nextest run --locked --all-features -p neha-host console
 cargo nextest run --locked --all-features -p neha routing
 ```
