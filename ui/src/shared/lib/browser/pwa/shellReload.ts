@@ -9,6 +9,7 @@
 // sessionStorage, so the phone's screen survives without putting the fragment
 // on the request line.
 
+import { clearCursor } from "../session/cursor";
 import { pageRelease } from "./release";
 import { SHELL_CACHE_PREFIX } from "./shellCache";
 
@@ -243,21 +244,69 @@ export async function tryAutoReloadOutdatedShell(
 }
 
 /**
+ * Drops every shell cache bucket so a user-requested reload starts from a
+ * clean asset cache as well as a fresh HTML shell.
+ */
+async function deleteAllShellCaches(): Promise<void> {
+  try {
+    if (typeof caches !== "undefined") {
+      const names = (await caches.keys()).filter((name) => name.startsWith(SHELL_CACHE_PREFIX));
+      await Promise.allSettled(names.map((name) => caches.delete(name)));
+    }
+  } catch {
+    // Best-effort cache cleanup; recovery navigation still proceeds.
+  }
+  try {
+    const registration = await navigator.serviceWorker?.getRegistration?.();
+    void registration?.update?.().catch(() => undefined);
+  } catch {
+    // Service worker refresh is best-effort.
+  }
+}
+
+/** Options controlling how much local cache a shell reload clears first. */
+export interface ReloadShellOptions {
+  /**
+   * Clear every `neha-shell-*` cache bucket and the persisted record cursor
+   * before navigating. Auth cookies and user preferences remain intact.
+   */
+  resetCache?: boolean;
+}
+
+/**
  * Navigates to the client the Space serves now.
  *
  * The recovery entry replaces this one, so Back does not reopen the build the
  * reader just left. A failed read keeps this page.
  * @param navigate - how the page leaves; a replacing browser navigation by default.
+ * @param options - pass `{ resetCache: true }` to clear local shell caches and
+ *   the saved record cursor before navigating.
  * @returns whether the navigation started.
  */
 export async function reloadToCurrentShell(
   navigate: (url: string) => void = (url) => location.replace(url),
+  options?: ReloadShellOptions,
 ): Promise<boolean> {
   if (!(await isShellReachable())) return false;
   saveHandoff(location.hash);
-  await forgetCachedShell();
+  if (options?.resetCache) {
+    await deleteAllShellCaches();
+    clearCursor();
+  } else {
+    await forgetCachedShell();
+  }
   navigate(`${RECOVERY_PATH}?to=${encodeURIComponent(returnPath())}`);
   return true;
+}
+
+/**
+ * Verifies the Space is reachable, clears local shell caches and the saved
+ * record cursor, and reloads to the Space's current shell without signing out.
+ */
+export function resetAndReloadApp(
+  navigate: (url: string) => void = (url) => location.replace(url),
+): Promise<boolean> {
+  return reloadToCurrentShell(navigate, { resetCache: true });
 }
 
 /**

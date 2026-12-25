@@ -125,7 +125,7 @@ pub struct SpaceSettingsDto {
     pub review_model: Option<Id>,
     #[serde(default)]
     pub welcome_bot_setting: Option<bool>,
-    #[serde(default)]
+    #[serde(default, alias = "standing_work_paused")]
     pub automations_paused: bool,
     #[serde(default)]
     pub allow_personal_providers_setting: Option<bool>,
@@ -190,23 +190,23 @@ pub struct ActiveRunDto {
     #[serde(default)]
     pub origin_attended: bool,
     /// The Schedule Automation a derived Subagent or Delivery came from.
-    #[serde(default)]
+    #[serde(default, alias = "origin_standing_work")]
     pub origin_automation: Option<Id>,
-    #[serde(default)]
+    #[serde(default, alias = "standing_work")]
     pub automation: Option<Id>,
     #[serde(default)]
     pub quiet: bool,
-    #[serde(default)]
+    #[serde(default, alias = "standing_command")]
     pub automation_command: Option<String>,
-    #[serde(default)]
+    #[serde(default, alias = "standing_interval")]
     pub automation_interval: Option<u64>,
-    #[serde(default)]
+    #[serde(default, alias = "standing_generation")]
     pub automation_generation: Option<u64>,
-    #[serde(default)]
+    #[serde(default, alias = "standing_scheduled_at")]
     pub automation_scheduled_at: Option<Timestamp>,
-    #[serde(default)]
+    #[serde(default, alias = "standing_manual")]
     pub automation_manual: bool,
-    #[serde(default)]
+    #[serde(default, alias = "standing_instruction")]
     pub automation_instruction: Option<String>,
     #[serde(default)]
     pub session_time_zone: Option<String>,

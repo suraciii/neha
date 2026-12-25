@@ -36,7 +36,7 @@ pub(crate) const V38_PENDING_DELIVERY_INDEX: &str = "CREATE INDEX IF NOT EXISTS 
 
 pub(crate) const V38_ACTIVE_SUBAGENT_INDEX: &str = "CREATE INDEX IF NOT EXISTS runs_active_subagent ON runs(space_id, bot_id, subagent, seq) WHERE subagent IS NOT NULL AND status IN ('queued', 'running', 'waiting')";
 
-pub(crate) const V38_STANDING_ACTIVE_INDEX: &str = "CREATE INDEX IF NOT EXISTS runs_standing_active ON runs(space_id, standing_work_id, seq) WHERE origin = 'automation' AND status IN ('queued', 'running', 'waiting')";
+pub(crate) const V38_STANDING_ACTIVE_INDEX: &str = "CREATE INDEX IF NOT EXISTS runs_standing_active ON runs(space_id, standing_work_id, seq) WHERE origin IN ('automation', 'standing_work') AND status IN ('queued', 'running', 'waiting')";
 
 pub(crate) const V38_STANDING_QUIET_INDEX: &str = "CREATE INDEX IF NOT EXISTS runs_standing_quiet ON runs(space_id, standing_work_id, standing_scheduled_at, seq) WHERE quiet = 1";
 
@@ -880,6 +880,25 @@ pub async fn clean_space_indexes_valid_excluding(
     Ok((valid_count - excluded_valid) == (required as i64 - excluded_expected as i64))
 }
 
+async fn runs_standing_active_predicate_current(
+    connection: &mut PgConnection,
+) -> Result<bool, SchemaError> {
+    let predicate: Option<String> = sqlx::query_scalar(
+        "SELECT pg_catalog.pg_get_expr(i.indpred, i.indrelid) \
+         FROM pg_catalog.pg_index i \
+         JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid \
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = current_schema() \
+           AND c.relname = 'runs_standing_active' \
+           AND i.indisvalid",
+    )
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(crate::schema::schema_database)?;
+    Ok(predicate
+        .is_some_and(|expr| expr.contains("'automation'") && expr.contains("'standing_work'")))
+}
+
 pub(super) async fn all_concurrent_space_indexes_valid(
     connection: &mut PgConnection,
 ) -> Result<bool, SchemaError> {
@@ -903,7 +922,10 @@ pub(super) async fn all_concurrent_space_indexes_valid(
     .fetch_one(&mut *connection)
     .await
     .map_err(crate::schema::schema_database)?;
-    Ok(valid_count == required as i64)
+    Ok(
+        valid_count == required as i64
+            && runs_standing_active_predicate_current(connection).await?,
+    )
 }
 
 struct ConcurrentIndexCatalog {
@@ -996,10 +1018,17 @@ pub async fn ensure_concurrent_space_indexes(
     .fetch_all(&mut *connection)
     .await
     .map_err(crate::schema::schema_database)?;
+    let mut index_validity: std::collections::HashMap<String, bool> =
+        index_rows.into_iter().collect();
+    if index_validity.get("runs_standing_active").copied() == Some(true)
+        && !runs_standing_active_predicate_current(connection).await?
+    {
+        index_validity.insert("runs_standing_active".to_owned(), false);
+    }
     let catalog = ConcurrentIndexCatalog {
         quoted_schema,
         table_columns,
-        index_validity: index_rows.into_iter().collect(),
+        index_validity,
     };
 
     for spec in CLEAN_TABLE_BTREE_INDEXES {

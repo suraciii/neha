@@ -1643,7 +1643,7 @@ pub struct SpaceUpdated {
     #[serde(default = "default_true")]
     pub welcome_bot: bool,
     /// Whether all Automation is paused by the Space's administrator.
-    #[serde(default)]
+    #[serde(default, alias = "standing_work_paused")]
     pub automations_paused: bool,
     /// Whether Members may connect Personal Providers in this Space.
     ///

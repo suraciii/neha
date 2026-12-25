@@ -647,6 +647,31 @@
     color: var(--ink-3);
   }
 
+  /* Passive update notice for long-lived tabs: monochrome and quiet above the
+     account footer so it never interrupts an active conversation. */
+
+  .roster__update {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    flex: none;
+    padding: var(--sp-2) var(--sp-4);
+    border-top: 1px solid var(--line-soft);
+  }
+
+  .roster__update-text {
+    min-width: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: var(--lh-snug);
+    overflow-wrap: anywhere;
+  }
+
+  .roster__update-action {
+    flex: none;
+  }
+
   /* The account stays on the left, Workspace on the right as one compact
      layers mark across desktop, the folded rail, and phones. */
 
@@ -1114,6 +1139,9 @@
       --mp-ground: var(--accent-soft);
     }
     /* .app already owns --safe-bottom; keep only the footer's own padding. */
+    .roster__update {
+      padding-inline: var(--sp-3);
+    }
     .roster__foot {
       border-top: 1px solid var(--line-soft);
       padding-bottom: var(--sp-2);
@@ -1307,6 +1335,39 @@
     .roster--collapsed .roster__groups-head,
     .roster--collapsed .roster__boards-head {
       display: none;
+    }
+
+    .roster--collapsed .roster__update {
+      justify-content: center;
+      padding: var(--sp-2) 0 0;
+      border-top: 0;
+    }
+
+    .roster--collapsed .roster__update-icon {
+      display: grid;
+      place-items: center;
+      width: 44px;
+      height: var(--h-composer);
+      padding: 0;
+      border-radius: var(--r-md);
+      color: var(--ink-2);
+    }
+
+    .roster--collapsed .roster__update-icon.is-failed {
+      color: var(--danger);
+    }
+
+    .roster--collapsed .roster__update-icon:disabled {
+      opacity: 0.45;
+      cursor: default;
+    }
+
+    :where(html:not([data-touch]))
+      .roster--collapsed
+      .roster__update-icon:not(:disabled):is(:hover, :active),
+    .roster--collapsed .roster__update-icon:not(:disabled)[data-touch-press] {
+      background: var(--ink-hover-soft);
+      color: var(--ink);
     }
 
     .roster--collapsed .roster__foot {

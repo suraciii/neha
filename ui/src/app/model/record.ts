@@ -61,8 +61,11 @@ export interface RecordFeedDeps {
     models?: Model[];
     providers?: Provider[];
     readFailed?: boolean;
+    syncError?: boolean;
     workspace?: "opening" | "ready" | "failed";
   }) => void;
+  /** Clears the shell error only when it was owned by a prior subscription error. */
+  clearSyncError?: () => void;
   updateFlags?: (patch: {
     featureFlags?: Record<string, boolean>;
     labs?: LabFlagView[];
@@ -116,6 +119,7 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
   const {
     commands,
     updateShell,
+    clearSyncError,
     updateFlags,
     applyLabFlag,
     updateChat,
@@ -307,6 +311,8 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
               !resumed && !wasInitialHandled && (workspaceLoading || workspaceRead);
             initialSnapshotHandled = true;
             queueCalibrate(skipInitialDuplicates);
+            if (clearSyncError) clearSyncError();
+            else updateShell({ syncError: false });
             // A resumed snapshot may have missed ephemeral Computer notices.
             if (resumed) {
               void refreshAfterResume();
@@ -319,9 +325,11 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
             // the cursor ahead of the state this page actually folded.
             handleRecordEvent(event);
             saveCursor(event.seq);
+            if (clearSyncError) clearSyncError();
+            else updateShell({ syncError: false });
           },
           onCursorExpired: clearCursor,
-          onError: (reason) => updateShell({ error: reason }),
+          onError: (reason) => updateShell({ error: reason, syncError: true }),
         },
         { cursor: readCursor() },
       );
@@ -340,7 +348,7 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
       }
     } catch (reason) {
       following = false;
-      updateShell({ error: reason });
+      updateShell({ error: reason, syncError: true });
     }
   }
 

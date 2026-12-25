@@ -39,6 +39,7 @@ import { isGroup } from "@/shared/api";
 import { spaceInitial, spacePageBridge } from "@/shared/desktop";
 import { locale, t } from "@/shared/i18n";
 import { botStateOf } from "@/shared/lib/bots";
+import { resetAndReloadApp } from "@/shared/lib/browser";
 import { computerUpdateBlocksConnection } from "@/shared/lib/computers";
 import {
   type AttentionGroups,
@@ -268,6 +269,11 @@ interface RosterProps {
   // The Deployment this page resolved, which names the installers the account
   // menu's Get the app item offers. Absent keeps the menu without the item.
   deployment?: DeploymentConfig | null;
+  // The Space greeted with a newer compatible client release; shows a quiet
+  // monochrome update row above the account footer.
+  updateAvailable?: boolean;
+  // Optional reload callback override for tests; defaults to resetAndReloadApp.
+  onReloadApp?: () => Promise<boolean>;
   onSignOut: () => void;
   notificationBusy: (scope: NotificationScope) => boolean;
   notificationMuted: (scope: NotificationScope) => boolean;
@@ -506,6 +512,9 @@ export default function Roster(props: RosterProps) {
   const [spaceChip, setSpaceChip] = createSignal<HTMLButtonElement>();
   const [expandButton, setExpandButton] = createSignal<HTMLButtonElement>();
   const [searchButton, setSearchButton] = createSignal<HTMLButtonElement>();
+  const [updateButton, setUpdateButton] = createSignal<HTMLButtonElement>();
+  const [updatingApp, setUpdatingApp] = createSignal(false);
+  const [updateFailed, setUpdateFailed] = createSignal(false);
   // The label the shell names, or the host until its answer lands.
   const spaceName = () => spaceLabel() ?? location.hostname;
   const spaceChipLabel = () =>
@@ -520,6 +529,32 @@ export default function Roster(props: RosterProps) {
     describe: () => false,
     keyboardFocusOnly: true,
   });
+  const updateTip = useTooltip({
+    content: () => (updateFailed() ? t("outdated.failed") : t("roster.updateTooltip")),
+    anchor: updateButton,
+    disabled: () => !props.collapsed || !props.updateAvailable,
+    describe: () => false,
+    keyboardFocusOnly: true,
+  });
+  createEffect(
+    () => props.updateAvailable === true,
+    (available) => {
+      if (!available) {
+        setUpdatingApp(false);
+        setUpdateFailed(false);
+      }
+    },
+  );
+  async function applyAppUpdate(): Promise<void> {
+    if (updatingApp()) return;
+    setUpdatingApp(true);
+    setUpdateFailed(false);
+    const started = await (props.onReloadApp ?? resetAndReloadApp)();
+    if (!started) {
+      setUpdatingApp(false);
+      setUpdateFailed(true);
+    }
+  }
   const spaceChipTip = useTooltip({
     content: spaceChipLabel,
     anchor: spaceChip,
@@ -1957,6 +1992,64 @@ export default function Roster(props: RosterProps) {
           </p>
         </Show>
       </MenuPanel>
+
+      <Show when={props.updateAvailable}>
+        <div class="roster__update" data-roster-update>
+          <Show
+            when={!props.collapsed}
+            fallback={
+              <>
+                <span
+                  class="sr-only"
+                  role={updateFailed() ? "alert" : "status"}
+                  aria-live={updateFailed() ? "assertive" : "polite"}
+                >
+                  {updateFailed() ? t("outdated.failed") : t("roster.updateAvailable")}
+                </span>
+                <button
+                  ref={setUpdateButton}
+                  class={`roster__update-icon${updateFailed() ? " is-failed" : ""}`}
+                  type="button"
+                  disabled={updatingApp()}
+                  aria-label={updateFailed() ? t("outdated.failed") : t("roster.updateTooltip")}
+                  onMouseEnter={updateTip.onMouseEnter}
+                  onMouseLeave={updateTip.onMouseLeave}
+                  onPointerDown={updateTip.onPointerDown}
+                  onFocus={updateTip.onFocusIn}
+                  onBlur={updateTip.onFocusOut}
+                  onClick={() => void applyAppUpdate()}
+                >
+                  <Icon name={updateFailed() ? "alert" : "repeat"} size="sm" />
+                </button>
+                <TooltipPopover
+                  anchor={updateButton()}
+                  open={updateTip.open()}
+                  tooltipId={updateTip.tooltipId}
+                  content={updateFailed() ? t("outdated.failed") : t("roster.updateTooltip")}
+                  onClose={updateTip.hide}
+                />
+              </>
+            }
+          >
+            <span
+              class="roster__update-text"
+              role={updateFailed() ? "alert" : "status"}
+              aria-live={updateFailed() ? "assertive" : "polite"}
+            >
+              {updateFailed() ? t("outdated.failed") : t("roster.updateAvailable")}
+            </span>
+            <Button
+              variant="quiet"
+              size="sm"
+              class="roster__update-action"
+              disabled={updatingApp()}
+              onClick={() => void applyAppUpdate()}
+            >
+              {updatingApp() ? t("roster.updating") : t("roster.updateAction")}
+            </Button>
+          </Show>
+        </div>
+      </Show>
 
       <footer class="roster__foot">
         <RosterAccountMenu

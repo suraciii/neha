@@ -1124,6 +1124,40 @@ describe("record subscription", () => {
       vi.useRealTimers();
     }
   });
+
+  it("signals onUpdateAvailable when Hello.release differs from pageRelease and clears on match", async () => {
+    const meta = document.createElement("meta");
+    meta.name = "neha-build";
+    meta.content = "2026.12.1+old";
+    document.head.append(meta);
+    try {
+      vi.stubGlobal("WebSocket", FakeSocket);
+      FakeSocket.release = "2026.12.1+new";
+      const commands = new Commands();
+      const updates: Array<string | null> = [];
+      commands.onUpdateAvailable = (release) => updates.push(release);
+
+      await commands.subscribe({ onSnapshot: vi.fn() });
+      expect(updates).toEqual(["2026.12.1+new"]);
+
+      // A reconnect to a Space serving the same release clears the notice.
+      FakeSocket.release = "2026.12.1+old";
+      await commands.close();
+      await commands.subscribe({ onSnapshot: vi.fn() });
+      expect(updates).toEqual(["2026.12.1+new", null]);
+      await commands.close();
+
+      // Dev builds with no <meta name="neha-build"> never report an update.
+      meta.remove();
+      FakeSocket.release = "2026.12.1+new";
+      await commands.subscribe({ onSnapshot: vi.fn() });
+      expect(updates).toEqual(["2026.12.1+new", null, null]);
+      await commands.close();
+    } finally {
+      FakeSocket.release = null;
+      meta.remove();
+    }
+  });
 });
 
 describe("session time zone", () => {

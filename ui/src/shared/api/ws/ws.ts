@@ -486,6 +486,9 @@ export class Commands {
   onBackgroundProcessesChanged: ((computer: string) => void) | null = null;
   // The Space refused this build's protocol; the page is done until it reloads.
   onOutdated: ((release: string | null) => void) | null = null;
+  // The Space greeted with a different client release than the open page; null
+  // clears a previously noticed update (for example after a rollback).
+  onUpdateAvailable: ((release: string | null) => void) | null = null;
 
   private connected = false;
   /** Bumps once per successful hello; process surfaces depend on it. */
@@ -962,6 +965,18 @@ export class Commands {
               this.serverVersion = frame.version ?? null;
               this.subscribeTail =
                 Array.isArray(frame.capabilities) && frame.capabilities.includes("subscribe_tail");
+              const serverRelease =
+                typeof frame.release === "string" && frame.release.trim() !== ""
+                  ? frame.release.trim()
+                  : null;
+              const currentRelease = pageRelease();
+              this.onUpdateAvailable?.(
+                serverRelease !== null &&
+                  currentRelease !== null &&
+                  serverRelease !== currentRelease
+                  ? serverRelease
+                  : null,
+              );
               helloResolve();
             } else if (frame?.type === "protocol_error") {
               socket.removeEventListener("message", onHello);

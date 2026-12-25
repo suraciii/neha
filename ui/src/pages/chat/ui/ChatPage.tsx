@@ -140,6 +140,7 @@ export default function ChatPage(props: ChatPageProps) {
   const {
     state: workspace,
     readFailed,
+    syncError,
     error: errorText,
     retry: onRetryWorkspace,
     recheck: onRecheckWorkspace,
@@ -914,6 +915,7 @@ export default function ChatPage(props: ChatPageProps) {
                 decidingQuestion={decidingQuestion()}
                 error={error()}
                 readFailed={readFailed()}
+                syncError={syncError?.() ?? false}
                 onRetryWorkspace={onRetryWorkspace}
                 onRecheckWorkspace={onRecheckWorkspace}
                 onRefreshComputers={refreshComputers}

@@ -74,6 +74,7 @@ pub enum RunOrigin {
     #[default]
     User,
     /// Automation scheduled or manually requested it.
+    #[serde(alias = "standing_work")]
     Automation,
     /// A Board scheduled it for a Task.
     BoardTask,
@@ -132,7 +133,11 @@ pub struct RunQueued {
     #[serde(default)]
     pub origin: RunOrigin,
     /// The Automation that owns this run, when it has one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "standing_work"
+    )]
     pub automation: Option<Id>,
     /// The Schedule Automation a derived Subagent or Delivery came from,
     /// when one did.
@@ -140,29 +145,57 @@ pub struct RunQueued {
     /// A Subagent inherits it from its parent at queue time; an ordinary
     /// `SubagentDelivery` carries it so the owner's Schedule keeps its trust
     /// after the starting Run leaves Hot state. Older records carry none.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "origin_standing_work"
+    )]
     #[ts(optional)]
     pub origin_automation: Option<Id>,
     /// Whether this is a quiet Watcher check: no Message, Working state, or push.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub quiet: bool,
     /// The exact Watcher command captured when a quiet check was queued.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "standing_command"
+    )]
     pub automation_command: Option<String>,
     /// The Watcher interval captured with that command.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "standing_interval"
+    )]
     pub automation_interval: Option<u64>,
     /// The Automation configuration generation that dispatched the check.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "standing_generation"
+    )]
     pub automation_generation: Option<u64>,
     /// The original Automation occurrence this run serves.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "standing_scheduled_at"
+    )]
     pub automation_scheduled_at: Option<Timestamp>,
     /// Whether this run was requested by Run now rather than a due occurrence.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[serde(
+        default,
+        skip_serializing_if = "std::ops::Not::not",
+        alias = "standing_manual"
+    )]
     pub automation_manual: bool,
     /// The Space-assembled Automation context, kept for replay.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "standing_instruction"
+    )]
     pub automation_instruction: Option<String>,
     /// The creating session's IANA time zone, when the run came from a User.
     #[serde(default, skip_serializing_if = "Option::is_none")]

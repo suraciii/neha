@@ -286,3 +286,40 @@ fn bot_starter_prompts_round_trip_through_the_row_and_hydrate_fail_closed() {
         "the error names the corrupt column: {error}"
     );
 }
+
+#[test]
+fn legacy_standing_work_hot_dtos_decode_into_automation_fields() {
+    use crate::entities::dto::ActiveRunDto;
+    use neha::record::RunOrigin;
+
+    let settings: SpaceSettingsDto = serde_json::from_value(json!({
+        "standing_work_paused": true,
+    }))
+    .expect("legacy SpaceSettingsDto decodes");
+    assert!(settings.automations_paused);
+
+    let work = Id::new();
+    let origin_work = Id::new();
+    let scheduled_at = Timestamp::from_microseconds(1_735_000_000_000_000).unwrap();
+    let run: ActiveRunDto = serde_json::from_value(json!({
+        "origin": "standing_work",
+        "standing_work": work,
+        "origin_standing_work": origin_work,
+        "standing_command": "echo ok",
+        "standing_interval": 600,
+        "standing_generation": 3,
+        "standing_scheduled_at": scheduled_at,
+        "standing_manual": true,
+        "standing_instruction": "Check digest",
+    }))
+    .expect("legacy ActiveRunDto decodes");
+    assert_eq!(run.origin, RunOrigin::Automation);
+    assert_eq!(run.automation, Some(work));
+    assert_eq!(run.origin_automation, Some(origin_work));
+    assert_eq!(run.automation_command.as_deref(), Some("echo ok"));
+    assert_eq!(run.automation_interval, Some(600));
+    assert_eq!(run.automation_generation, Some(3));
+    assert_eq!(run.automation_scheduled_at, Some(scheduled_at));
+    assert!(run.automation_manual);
+    assert_eq!(run.automation_instruction.as_deref(), Some("Check digest"));
+}

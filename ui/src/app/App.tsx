@@ -157,6 +157,9 @@ export default function App() {
   function updateShell(patch: Partial<ShellState>) {
     setShellState((draft) => {
       Object.assign(draft, patch);
+      if ("error" in patch && !("syncError" in patch)) {
+        draft.syncError = false;
+      }
     });
   }
 
@@ -668,6 +671,9 @@ export default function App() {
   });
   recordFeed = createRecordFeed({
     ...chatRuntime.recordHooks,
+    clearSyncError: () => {
+      if (shellState.syncError) updateShell({ error: null, syncError: false });
+    },
     applyRecordEvent: (event) => {
       chatRuntime.recordHooks.applyRecordEvent(event);
       desktopCompanion?.onRecordEvent(event);
@@ -1577,6 +1583,7 @@ export default function App() {
       workspace: {
         state: () => shellState.workspace,
         readFailed: () => shellState.readFailed,
+        syncError: () => shellState.syncError,
         error: errorText,
         retry: () => void retryWorkspace(),
         recheck: () => chatRuntime.recheckWorkspace(),
@@ -1859,6 +1866,7 @@ export default function App() {
                           hostedSpace={hostedSpace()}
                           consoleLinks={consoleLinks()}
                           deployment={deployment()}
+                          updateAvailable={session.updateAvailable() !== null}
                           onSignOut={() => signOut()}
                           notificationMuted={notificationMuted}
                           notificationBusy={notificationBusy}

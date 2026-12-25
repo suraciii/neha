@@ -95,6 +95,7 @@ export interface ChatShellPorts {
   workspace: {
     state: Accessor<"opening" | "ready" | "failed">;
     readFailed: Accessor<boolean>;
+    syncError?: Accessor<boolean>;
     error: Accessor<string | null>;
     retry: () => void;
     /** Re-reads the Bots, Chats, Providers, and Models in place. */

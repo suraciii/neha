@@ -65,12 +65,16 @@ export function createSession(deps: SessionDeps) {
   // The Space refused this page's protocol. The page cannot talk to it again
   // until it reloads, and no later connection error replaces this state.
   const [outdated, setOutdated] = createSignal<{ release: string | null } | null>(null);
+  // The Space greeted with a newer compatible client release; the page keeps
+  // working and shows a quiet reload offer in the roster.
+  const [updateAvailable, setUpdateAvailable] = createSignal<string | null>(null);
   let workspaceEntryDone = false;
 
   async function boot() {
     setOffline(false);
     setReady(false);
     setOutdated(null);
+    setUpdateAvailable(null);
     try {
       const account = await api.me();
       if (deps.deviceRouteOwnsScreen()) {
@@ -155,6 +159,7 @@ export function createSession(deps: SessionDeps) {
     deps.resetBoards();
     deps.resetRoute();
     setAuthMode("login");
+    setUpdateAvailable(null);
     void commands.close();
   }
 
@@ -167,6 +172,11 @@ export function createSession(deps: SessionDeps) {
   commands.onOutdated = (release) => {
     setOutdated({ release });
     void tryAutoReloadOutdatedShell(release);
+  };
+
+  // The Space greeted with a different compatible release than the open page.
+  commands.onUpdateAvailable = (release) => {
+    setUpdateAvailable(release);
   };
 
   // A command or subscription error that says the session is gone lands the
@@ -193,6 +203,7 @@ export function createSession(deps: SessionDeps) {
     leave,
     leaveSession: leave,
     outdated,
+    updateAvailable,
     retryWorkspace,
   };
 }

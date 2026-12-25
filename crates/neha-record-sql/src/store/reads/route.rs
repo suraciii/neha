@@ -132,11 +132,18 @@ pub async fn read_automation_prompt_source(
     let mut q = exec.sql();
     q.push("SELECT data, acting FROM events WHERE ")
         .where_space()
-        .push("kind IN (")
-        .bind(EventKind::AutomationAdded.as_str())
-        .push(", ")
-        .bind(EventKind::AutomationUpdated.as_str())
-        .push(") AND ")
+        .push("kind IN (");
+    let mut first = true;
+    for kind in [EventKind::AutomationAdded, EventKind::AutomationUpdated] {
+        for &wire in kind.wire_names() {
+            if !first {
+                q.push(", ");
+            }
+            first = false;
+            q.bind(wire);
+        }
+    }
+    q.push(") AND ")
         .json_text_field("data", "work")
         .push(" = ")
         .bind(work)
