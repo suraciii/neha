@@ -1425,6 +1425,37 @@ async fn a_client_entry_is_refused_before_a_cold_official_source_is_preheated() 
     assert!(state.hits.load(Ordering::SeqCst) > 0);
 }
 
+#[test]
+fn computer_updates_env_falls_back_to_legacy_allow_self_binary() {
+    use super::source::{ALLOW_TRUSTED_SPACE_BUILD_ENV, ComputerUpdatesEnv};
+
+    let from_pairs = |pairs: &[(&str, &str)]| {
+        ComputerUpdatesEnv::from_env_lookup(|name| {
+            pairs
+                .iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| std::ffi::OsString::from(value))
+        })
+    };
+
+    let legacy = from_pairs(&[("NEHA_COMPUTER_ALLOW_SELF_BINARY", "1")]);
+    assert_eq!(legacy.allow_trusted_space_build.as_deref(), Some("1"));
+    let config = ComputerUpdatesConfig::from_values(&legacy, SecurityPolicy::default()).unwrap();
+    assert!(config.allow_trusted_space_build);
+
+    let canonical_wins = from_pairs(&[
+        (ALLOW_TRUSTED_SPACE_BUILD_ENV, "0"),
+        ("NEHA_COMPUTER_ALLOW_SELF_BINARY", "1"),
+    ]);
+    assert_eq!(
+        canonical_wins.allow_trusted_space_build.as_deref(),
+        Some("0")
+    );
+    let config =
+        ComputerUpdatesConfig::from_values(&canonical_wins, SecurityPolicy::default()).unwrap();
+    assert!(!config.allow_trusted_space_build);
+}
+
 fn key_pair(seed: u8) -> SigningKey {
     SigningKey::from_bytes(&[seed; 32])
 }

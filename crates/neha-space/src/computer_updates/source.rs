@@ -41,6 +41,8 @@ pub const UPDATE_PUBKEY_ENV: &str = "NEHA_COMPUTER_UPDATE_PUBKEY";
 pub const UPDATE_UPSTREAM_ENV: &str = "NEHA_COMPUTER_UPDATE_UPSTREAM";
 /// Set to exactly `1` to let the Space distribute its own executable.
 pub const ALLOW_TRUSTED_SPACE_BUILD_ENV: &str = "NEHA_COMPUTER_ALLOW_TRUSTED_SPACE_BUILD";
+/// Legacy alias for [`ALLOW_TRUSTED_SPACE_BUILD_ENV`].
+const LEGACY_ALLOW_TRUSTED_SPACE_BUILD_ENV: &str = "NEHA_COMPUTER_ALLOW_SELF_BINARY";
 /// Overrides where verified artifacts are cached on Pod-local disk.
 pub const CACHE_DIR_ENV: &str = "NEHA_COMPUTER_UPDATE_CACHE_DIR";
 
@@ -111,18 +113,41 @@ impl ComputerUpdatesEnv {
     /// Reads the five variables; a blank value counts as unset.
     #[must_use]
     pub fn from_env() -> Self {
-        let text = |name: &str| {
-            std::env::var(name)
-                .ok()
+        Self::from_env_lookup(|name| std::env::var_os(name))
+    }
+
+    /// Reads the five variables from a caller-supplied environment lookup.
+    pub(crate) fn from_env_lookup(
+        mut lookup: impl FnMut(&str) -> Option<std::ffi::OsString>,
+    ) -> Self {
+        let raw = |lookup: &mut dyn FnMut(&str) -> Option<std::ffi::OsString>, name: &str| {
+            lookup(name).and_then(|value| value.into_string().ok())
+        };
+        let text = |lookup: &mut dyn FnMut(&str) -> Option<std::ffi::OsString>, name: &str| {
+            raw(lookup, name)
                 .map(|value| value.trim().to_owned())
                 .filter(|value| !value.is_empty())
         };
+        let allow_trusted_space_build = match raw(&mut lookup, ALLOW_TRUSTED_SPACE_BUILD_ENV) {
+            Some(value) => Some(value),
+            None => match raw(&mut lookup, LEGACY_ALLOW_TRUSTED_SPACE_BUILD_ENV) {
+                Some(value) => {
+                    tracing::warn!(
+                        legacy_env = LEGACY_ALLOW_TRUSTED_SPACE_BUILD_ENV,
+                        canonical_env = ALLOW_TRUSTED_SPACE_BUILD_ENV,
+                        "deprecated environment variable is set; migrate to {ALLOW_TRUSTED_SPACE_BUILD_ENV}"
+                    );
+                    Some(value)
+                }
+                None => None,
+            },
+        };
         Self {
-            releases_dir: text(RELEASES_DIR_ENV),
-            update_pubkey: text(UPDATE_PUBKEY_ENV),
-            update_upstream: text(UPDATE_UPSTREAM_ENV),
-            allow_trusted_space_build: std::env::var(ALLOW_TRUSTED_SPACE_BUILD_ENV).ok(),
-            cache_dir: text(CACHE_DIR_ENV),
+            releases_dir: text(&mut lookup, RELEASES_DIR_ENV),
+            update_pubkey: text(&mut lookup, UPDATE_PUBKEY_ENV),
+            update_upstream: text(&mut lookup, UPDATE_UPSTREAM_ENV),
+            allow_trusted_space_build,
+            cache_dir: text(&mut lookup, CACHE_DIR_ENV),
         }
     }
 }

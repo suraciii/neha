@@ -816,6 +816,224 @@ async fn http_date_retry_after_and_resource_reads_never_auto_retry() {
     );
     assert_eq!(read_attempts.load(Ordering::SeqCst), 1);
     res_task.abort();
+
+    // HTTP 503 with numeric `Retry-After: 5` (> 2s) skips short automatic retry.
+    let long_503_attempts = Arc::new(AtomicUsize::new(0));
+    let long_503_counter = Arc::clone(&long_503_attempts);
+    let (long_503_url, long_503_task) = server(
+        log(),
+        Arc::new(move |_: &Value, _: &HeaderMap| {
+            long_503_counter.fetch_add(1, Ordering::SeqCst);
+            Response::builder()
+                .status(StatusCode::SERVICE_UNAVAILABLE)
+                .header(reqwest::header::RETRY_AFTER, "5")
+                .body(Body::empty())
+                .unwrap()
+        }),
+    )
+    .await;
+    let mut long_503_client =
+        McpClient::new(&long_503_url, None, crate::SecurityPolicy::default()).unwrap();
+    let long_503_err = long_503_client.open().await.unwrap_err();
+    assert!(
+        matches!(
+            long_503_err,
+            McpError::UpstreamUnavailable {
+                status: 503,
+                retry_after_secs: Some(5),
+                ..
+            }
+        ),
+        "{long_503_err}"
+    );
+    assert_eq!(long_503_attempts.load(Ordering::SeqCst), 1);
+    long_503_task.abort();
+}
+
+#[tokio::test]
+async fn expired_session_rehandshake_respects_remaining_timeout_budget() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let calls_seen = Arc::clone(&calls);
+    let expired_once = Arc::new(AtomicBool::new(false));
+    let expired_flag = Arc::clone(&expired_once);
+    let app = axum::Router::new().route(
+        "/",
+        axum::routing::post(move |axum::Json(message): axum::Json<Value>| {
+            let calls_seen = Arc::clone(&calls_seen);
+            let expired_flag = Arc::clone(&expired_flag);
+            async move {
+                let method = message["method"].as_str().unwrap_or_default().to_owned();
+                let n = calls_seen.fetch_add(1, Ordering::SeqCst);
+                if method == "initialize" && n == 0 {
+                    return Response::builder()
+                        .status(StatusCode::OK)
+                        .header(reqwest::header::CONTENT_TYPE, "application/json")
+                        .header("Mcp-Session-Id", "sess-1")
+                        .body(Body::from(
+                            json!({
+                                "jsonrpc": "2.0",
+                                "id": message["id"],
+                                "result": {
+                                    "protocolVersion": crate::mcp::PROTOCOL_VERSION,
+                                    "capabilities": {"tools": {}},
+                                    "serverInfo": {"name": "slow-reopen"}
+                                }
+                            })
+                            .to_string(),
+                        ))
+                        .unwrap();
+                }
+                if method == "notifications/initialized" {
+                    return empty(StatusCode::ACCEPTED);
+                }
+                if method == "tools/list" {
+                    if !expired_flag.swap(true, Ordering::SeqCst) {
+                        // Spend more than half the caller's budget before expiring the session.
+                        tokio::time::sleep(Duration::from_millis(250)).await;
+                        return empty(StatusCode::NOT_FOUND);
+                    }
+                    return json_response(
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": message["id"],
+                            "result": {"tools": []}
+                        })
+                        .to_string(),
+                    );
+                }
+                if method == "initialize" {
+                    // Takes 250ms: exceeds the ~150ms remaining budget (so it
+                    // times out with the fix) but fits inside a fresh 400ms
+                    // budget (so it would succeed without the fix).
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                    return Response::builder()
+                        .status(StatusCode::OK)
+                        .header(reqwest::header::CONTENT_TYPE, "application/json")
+                        .header("Mcp-Session-Id", "sess-2")
+                        .body(Body::from(
+                            json!({
+                                "jsonrpc": "2.0",
+                                "id": message["id"],
+                                "result": {
+                                    "protocolVersion": crate::mcp::PROTOCOL_VERSION,
+                                    "capabilities": {"tools": {}},
+                                    "serverInfo": {"name": "slow-reopen"}
+                                }
+                            })
+                            .to_string(),
+                        ))
+                        .unwrap();
+                }
+                empty(StatusCode::INTERNAL_SERVER_ERROR)
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let mut client = McpClient::new(
+        &format!("http://{addr}"),
+        None,
+        crate::SecurityPolicy::default(),
+    )
+    .unwrap()
+    .with_timeout(Duration::from_millis(400));
+    client.open().await.unwrap();
+
+    // Must time out during re-handshake rather than succeeding on a fresh 400ms budget.
+    let error = client.tools().await.unwrap_err();
+    assert!(matches!(error, McpError::Unreachable(_)), "{error}");
+    task.abort();
+}
+
+#[tokio::test]
+async fn timed_out_rehandshake_during_initialized_notify_resets_session_headers() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    let init_session_headers: Arc<Mutex<Vec<Option<String>>>> = Arc::new(Mutex::new(Vec::new()));
+    let headers_seen = Arc::clone(&init_session_headers);
+    let init_count = Arc::new(AtomicUsize::new(0));
+    let inits = Arc::clone(&init_count);
+    let notify_count = Arc::new(AtomicUsize::new(0));
+    let notifies = Arc::clone(&notify_count);
+    let app = axum::Router::new().route(
+        "/",
+        axum::routing::post(
+            move |headers: HeaderMap, axum::Json(message): axum::Json<Value>| {
+                let headers_seen = Arc::clone(&headers_seen);
+                let inits = Arc::clone(&inits);
+                let notifies = Arc::clone(&notifies);
+                async move {
+                    let method = message["method"].as_str().unwrap_or_default().to_owned();
+                    match method.as_str() {
+                        "initialize" => {
+                            let session = headers
+                                .get("mcp-session-id")
+                                .and_then(|v| v.to_str().ok())
+                                .map(str::to_owned);
+                            headers_seen.lock().unwrap().push(session);
+                            let n = inits.fetch_add(1, Ordering::SeqCst);
+                            Response::builder()
+                                .status(StatusCode::OK)
+                                .header(reqwest::header::CONTENT_TYPE, "application/json")
+                                .header("Mcp-Session-Id", format!("sess-{}", n + 1))
+                                .body(Body::from(
+                                    json!({
+                                        "jsonrpc": "2.0",
+                                        "id": message["id"],
+                                        "result": {
+                                            "protocolVersion": crate::mcp::PROTOCOL_VERSION,
+                                            "capabilities": {"tools": {}},
+                                            "serverInfo": {"name": "reset-check"}
+                                        }
+                                    })
+                                    .to_string(),
+                                ))
+                                .unwrap()
+                        }
+                        "notifications/initialized" => {
+                            let n = notifies.fetch_add(1, Ordering::SeqCst);
+                            if n == 1 {
+                                // Second handshake stalls inside `notifications/initialized`.
+                                tokio::time::sleep(Duration::from_millis(500)).await;
+                            }
+                            empty(StatusCode::ACCEPTED)
+                        }
+                        "tools/list" => empty(StatusCode::NOT_FOUND),
+                        _ => empty(StatusCode::BAD_REQUEST),
+                    }
+                }
+            },
+        ),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let mut client = McpClient::new(
+        &format!("http://{addr}"),
+        None,
+        crate::SecurityPolicy::default(),
+    )
+    .unwrap()
+    .with_timeout(Duration::from_millis(120));
+    client.open().await.unwrap();
+    // Triggers 404 -> re-handshake -> times out inside `notifications/initialized`.
+    let err = client.tools().await.unwrap_err();
+    assert!(matches!(err, McpError::Unreachable(_)), "{err}");
+
+    // A subsequent fresh `open()` must NOT send the stale `sess-2` header.
+    client.open().await.unwrap();
+    let recorded = init_session_headers.lock().unwrap().clone();
+    assert_eq!(recorded, vec![None, None, None]);
+    task.abort();
 }
 
 #[tokio::test]

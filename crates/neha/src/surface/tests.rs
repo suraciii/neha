@@ -1901,6 +1901,7 @@ fn a_protocol_window_accepts_its_bounds_and_refuses_what_surrounds_them() {
     assert!(!protocol_version_supported(29, 27, 28));
 
     // This build ships a closed window: only its own version is accepted.
+    assert_eq!(PROTOCOL_VERSION, 50);
     assert!(protocol_version_supported(
         MIN_PROTOCOL_VERSION,
         MIN_PROTOCOL_VERSION,
@@ -1916,6 +1917,61 @@ fn a_protocol_window_accepts_its_bounds_and_refuses_what_surrounds_them() {
         MIN_PROTOCOL_VERSION,
         PROTOCOL_VERSION
     ));
+}
+
+#[test]
+fn legacy_command_and_field_aliases_decode() {
+    let run = Id::new();
+    let request = Id::new();
+    let computer = Id::new();
+
+    let takeover: CommandCall = serde_json::from_value(serde_json::json!({
+        "name": "takeover_decide",
+        "args": {"run": run, "request": request, "take_control": true}
+    }))
+    .unwrap();
+    assert_eq!(
+        takeover,
+        CommandCall::ControlDecide {
+            run,
+            request,
+            take_control: true,
+        }
+    );
+
+    let quotas: CommandCall = serde_json::from_value(serde_json::json!({
+        "name": "space_quotas_update",
+        "args": {"desktops_per_user": 2, "desktops_per_space": 8}
+    }))
+    .unwrap();
+    assert_eq!(
+        quotas,
+        CommandCall::SpaceQuotasUpdate {
+            hosted_computers_per_user: 2,
+            hosted_computers_per_space: 8,
+        }
+    );
+
+    let list: CommandCall = serde_json::from_value(serde_json::json!({
+        "name": "process_session_list",
+        "args": {"computer": computer}
+    }))
+    .unwrap();
+    assert!(matches!(list, CommandCall::BackgroundProcessList(_)));
+
+    let inspect: CommandCall = serde_json::from_value(serde_json::json!({
+        "name": "process_session_inspect",
+        "args": {"computer": computer, "session_id": "s1"}
+    }))
+    .unwrap();
+    assert!(matches!(inspect, CommandCall::BackgroundProcessInspect(_)));
+
+    let stop: CommandCall = serde_json::from_value(serde_json::json!({
+        "name": "process_session_stop",
+        "args": {"computer": computer, "session_id": "s1"}
+    }))
+    .unwrap();
+    assert!(matches!(stop, CommandCall::BackgroundProcessStop(_)));
 }
 
 #[test]

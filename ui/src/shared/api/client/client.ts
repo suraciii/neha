@@ -90,10 +90,15 @@ export class ApiError extends Error {
 }
 
 /** Step one of a sign-in for an account with an Authenticator. */
-export interface LoginChallenge {
-  authenticator_required: true;
-  challenge: string;
-}
+export type LoginChallenge =
+  | {
+      authenticator_required: true;
+      challenge: string;
+    }
+  | {
+      totp_required: true;
+      challenge: string;
+    };
 
 export type LoginResult = HostAccount | LoginChallenge;
 
@@ -509,11 +514,23 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ identifier, password }),
     }),
-  loginAuthenticator: (challenge: string, code: string): Promise<HostAccount> =>
-    apiRequest<HostAccount>("/api/host/login/authenticator", {
-      method: "POST",
-      body: JSON.stringify({ challenge, code }),
-    }),
+  loginAuthenticator: async (challenge: string, code: string): Promise<HostAccount> => {
+    const body = JSON.stringify({ challenge, code });
+    try {
+      return await apiRequest<HostAccount>("/api/host/login/authenticator", {
+        method: "POST",
+        body,
+      });
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 404) {
+        return apiRequest<HostAccount>("/api/host/login/totp", {
+          method: "POST",
+          body,
+        });
+      }
+      throw error;
+    }
+  },
   requestLoginCode: (email: string) =>
     apiRequest<{ sent: boolean }>("/api/host/login/code/request", {
       method: "POST",

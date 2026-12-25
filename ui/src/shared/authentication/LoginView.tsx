@@ -268,7 +268,7 @@ export default function LoginView(props: LoginViewProps) {
           return;
         }
         const result = await api.verifyLoginCode(identifier().trim(), emailCode().trim());
-        if ("authenticator_required" in result) {
+        if ("authenticator_required" in result || "totp_required" in result) {
           setChallenge(result.challenge);
           setTotp("");
           return;
@@ -288,7 +288,7 @@ export default function LoginView(props: LoginViewProps) {
         return;
       }
       const result = await api.login(identifier().trim(), password());
-      if ("authenticator_required" in result) {
+      if ("authenticator_required" in result || "totp_required" in result) {
         setChallenge(result.challenge);
         setTotp("");
         return;
@@ -318,7 +318,7 @@ export default function LoginView(props: LoginViewProps) {
     setError(null);
     try {
       const result = await api.login(identifier().trim(), password());
-      if ("authenticator_required" in result) {
+      if ("authenticator_required" in result || "totp_required" in result) {
         setChallenge(result.challenge);
         setTotp("");
         setNote(t("auth.authenticator.resent"));

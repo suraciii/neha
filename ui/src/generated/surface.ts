@@ -5026,4 +5026,4 @@ result_count: number,
 error?: string, };
 
 /** The protocol version this client states in its hello frame. */
-export const PROTOCOL_VERSION = 49;
+export const PROTOCOL_VERSION = 50;

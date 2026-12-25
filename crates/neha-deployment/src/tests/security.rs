@@ -692,6 +692,7 @@ async fn authenticator_enrollment_second_step_and_single_use_follow_the_control_
     assert!(password.headers().get("set-cookie").is_none());
     let password: Value = password.json().await.expect("the second-step challenge");
     assert_eq!(password["authenticator_required"], json!(true));
+    assert_eq!(password["totp_required"], json!(true));
     let challenge = password["challenge"]
         .as_str()
         .expect("the challenge")
@@ -714,6 +715,7 @@ async fn authenticator_enrollment_second_step_and_single_use_follow_the_control_
         )
         .await;
     assert_eq!(retried.status(), StatusCode::UNAUTHORIZED);
+
     let sessions = fixture
         .get("/api/host/sessions", Some(&second_cookie))
         .await
@@ -721,6 +723,37 @@ async fn authenticator_enrollment_second_step_and_single_use_follow_the_control_
         .await
         .expect("sessions");
     assert_eq!(sessions.as_array().expect(" Sessions").len(), 2);
+}
+
+#[tokio::test]
+async fn legacy_login_totp_route_completes_authenticator_challenge() {
+    let fixture = LocalFixture::start().await;
+    let (cookie, _) = fixture.set_up().await;
+    let secret = enable_authenticator(&fixture, &cookie).await;
+
+    let password = fixture
+        .post(
+            "/api/host/login",
+            None,
+            json!({"identifier": "alice", "password": "correct horse battery"}),
+        )
+        .await
+        .json::<Value>()
+        .await
+        .expect("challenge");
+    assert_eq!(password["authenticator_required"], json!(true));
+    assert_eq!(password["totp_required"], json!(true));
+    let challenge = password["challenge"].as_str().expect("challenge id");
+
+    let signed_in = fixture
+        .post(
+            "/api/host/login/totp",
+            None,
+            json!({"challenge": challenge, "code": totp_code(&secret, 1)}),
+        )
+        .await;
+    assert_eq!(signed_in.status(), StatusCode::OK);
+    let _cookie = session_cookie(&signed_in, "neha_host");
 }
 
 #[tokio::test]

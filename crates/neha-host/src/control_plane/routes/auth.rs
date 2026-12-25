@@ -405,10 +405,12 @@ pub(super) async fn login(
     let (account, token) = match result {
         super::HostLogin::Session { account, token } => (account, token),
         super::HostLogin::Authenticator { challenge } => {
-            return Ok(
-                Json(json!({"authenticator_required": true, "challenge": challenge}))
-                    .into_response(),
-            );
+            return Ok(Json(json!({
+                "authenticator_required": true,
+                "totp_required": true,
+                "challenge": challenge,
+            }))
+            .into_response());
         }
     };
     let mut response = Json(account_json(&account)).into_response();
@@ -651,6 +653,7 @@ pub(super) async fn verify_email_otp(
         }
         EmailOtpOutcome::Authenticator { challenge } => Ok(Json(json!({
             "authenticator_required": true,
+            "totp_required": true,
             "challenge": challenge,
         }))
         .into_response()),

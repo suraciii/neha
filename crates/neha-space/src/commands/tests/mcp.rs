@@ -174,6 +174,22 @@ fn a_malformed_server_declaration_is_left_out_of_the_run() {
         "",
         json!({"description": "x".repeat(super::super::MAX_MCP_SCHEMA_BYTES)})
     )));
+    // Control characters and bidi-format controls in tool names are rejected.
+    assert!(!super::super::mcp_declaration_fits(&tool(
+        "delete\nrepo: safe",
+        "Bad name.",
+        json!({"type": "object"})
+    )));
+    assert!(!super::super::mcp_declaration_fits(&tool(
+        "delete\rtool",
+        "Bad name.",
+        json!({"type": "object"})
+    )));
+    assert!(!super::super::mcp_declaration_fits(&tool(
+        "delete\u{202e}tool",
+        "Bad name.",
+        json!({"type": "object"})
+    )));
 }
 
 /// Resolves one server's credential the way a call path does.
@@ -11913,13 +11929,54 @@ async fn allowed_mcp_domains_blocks_disallowed_hosts_on_add_and_preview() {
             "fp-builtin-linear".to_owned(),
             official.to_owned(),
             "linear".to_owned(),
-            linear_digest,
+            linear_digest.clone(),
             official.to_owned(),
             None,
         )
         .await,
     );
     assert_eq!(builtin_install.code(), ErrorCode::Forbidden);
+
+    // An already-installed plugin whose server matches its recorded URL is
+    // grandfathered during an in-place upgrade even after `allowed_mcp_domains`
+    // is narrowed.
+    let mut unrestricted = TestSpace::open().await;
+    let first_install = super::super::plugins::plugin_install_index(
+        &unrestricted.context(),
+        &admin,
+        Id::new(),
+        "fp-linear-install".to_owned(),
+        official.to_owned(),
+        "linear".to_owned(),
+        linear_digest.clone(),
+        official.to_owned(),
+        None,
+    )
+    .await
+    .expect("unrestricted linear install succeeds");
+    assert!(first_install.committed.is_some());
+    unrestricted.set_deployment_plugins(std::sync::Arc::new(TestDeploymentPlugins::new(
+        crate::seam::DeploymentPluginSnapshot {
+            plugins: PluginsConfig::default(),
+            oauth_clients: Vec::new(),
+            allowed_mcp_domains: vec!["allowed.example.com".to_owned()],
+        },
+    )));
+    let reinstall = super::super::plugins::plugin_install_index(
+        &unrestricted.context(),
+        &admin,
+        Id::new(),
+        "fp-linear-reinstall".to_owned(),
+        official.to_owned(),
+        "linear".to_owned(),
+        linear_digest,
+        official.to_owned(),
+        None,
+    )
+    .await;
+    if let Err(error) = reinstall {
+        panic!("in-place upgrade of already-registered server must stay grandfathered: {error}");
+    }
 }
 
 #[test]
@@ -11949,4 +12006,84 @@ fn mcp_declaration_fits_rejects_control_and_bidi_characters_in_tool_names() {
             "hostile tool name accepted: {hostile:?}"
         );
     }
+}
+
+#[test]
+fn run_tools_cache_overwrite_excludes_replaced_entry_and_verifies_credential_digest() {
+    let cache = super::super::McpToolsCache::default();
+    let generation = cache.generation();
+    let key_a = (Id::new(), Id::new());
+    let key_b = (Id::new(), Id::new());
+    let headers = std::collections::BTreeMap::new();
+    let big_tool = |size: usize| {
+        std::sync::Arc::from([crate::mcp::McpTool {
+            name: "bulk".to_owned(),
+            description: "x".repeat(size),
+            input_schema: json!({"type": "object"}),
+            ui_resource: None,
+            model_visible: true,
+            app_visible: true,
+            destructive_hint: false,
+            read_only_hint: Some(true),
+        }])
+    };
+
+    // Fill key_a with ~9 MiB and key_b with ~5 MiB (~14 MiB < 16 MiB cap).
+    // Overwriting key_a with ~9 MiB must exclude the old 9 MiB entry so key_b
+    // is NOT evicted.
+    cache.put_run_tools(
+        key_a,
+        generation,
+        "https://a.example.com/mcp".to_owned(),
+        headers.clone(),
+        Some("token-1"),
+        big_tool(9 * 1024 * 1024),
+        false,
+    );
+    cache.put_run_tools(
+        key_b,
+        generation,
+        "https://b.example.com/mcp".to_owned(),
+        headers.clone(),
+        None,
+        big_tool(5 * 1024 * 1024),
+        false,
+    );
+    cache.put_run_tools(
+        key_a,
+        generation,
+        "https://a.example.com/mcp".to_owned(),
+        headers.clone(),
+        Some("token-2"),
+        big_tool(9 * 1024 * 1024),
+        true,
+    );
+
+    // key_b survived because replacing key_a did not double-count its old bytes.
+    assert!(
+        cache
+            .run_tools(key_b, "https://b.example.com/mcp", &headers, None)
+            .is_some()
+    );
+    // key_a matches only the new credential digest and returns the Arc<[McpTool]>.
+    assert!(
+        cache
+            .run_tools(
+                key_a,
+                "https://a.example.com/mcp",
+                &headers,
+                Some("token-1")
+            )
+            .is_none()
+    );
+    let (tools, truncated) = cache
+        .run_tools(
+            key_a,
+            "https://a.example.com/mcp",
+            &headers,
+            Some("token-2"),
+        )
+        .expect("matching credential digest hits");
+    assert!(truncated);
+    assert_eq!(tools.len(), 1);
 }

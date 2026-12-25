@@ -125,6 +125,8 @@ const BOT_HOST_ENV: &str = "NEHA_BOT_HOST";
 /// The Bot's Workspace directory when its shell keeps the machine user's real
 /// `HOME` (full access).
 const BOT_WORKSPACE_ENV: &str = "NEHA_WORKING_DIR";
+/// Legacy alias for [`BOT_WORKSPACE_ENV`].
+const LEGACY_BOT_WORKSPACE_ENV: &str = "NEHA_WORKSPACE";
 
 /// The short-lived session a Bot's shell has instead of a User credential.
 pub struct BotSession {
@@ -1044,12 +1046,19 @@ fn read_for_upload(path: &Path) -> Result<Vec<u8>> {
 }
 
 /// Returns the default directory for `file get` and `page get` when `--out` is
-/// omitted: `NEHA_WORKING_DIR` when set to an existing directory, otherwise `HOME`.
+/// omitted: `NEHA_WORKING_DIR` (or legacy `NEHA_WORKSPACE`) when set to an
+/// existing directory, otherwise `HOME`.
 fn default_download_dir() -> Result<std::path::PathBuf> {
-    default_download_dir_from(
-        std::env::var_os(BOT_WORKSPACE_ENV),
-        std::env::var_os("HOME"),
-    )
+    default_download_dir_from_lookup(|name| std::env::var_os(name))
+}
+
+fn default_download_dir_from_lookup(
+    mut lookup: impl FnMut(&str) -> Option<std::ffi::OsString>,
+) -> Result<std::path::PathBuf> {
+    let workspace = lookup(BOT_WORKSPACE_ENV)
+        .filter(|value| !value.is_empty())
+        .or_else(|| lookup(LEGACY_BOT_WORKSPACE_ENV).filter(|value| !value.is_empty()));
+    default_download_dir_from(workspace, lookup("HOME"))
 }
 
 fn default_download_dir_from(
@@ -1301,6 +1310,15 @@ mod tests {
             home
         );
         assert!(default_download_dir_from(None, None).is_err());
+
+        // Legacy `NEHA_WORKSPACE` is honored when `NEHA_WORKING_DIR` is unset.
+        let legacy = super::default_download_dir_from_lookup(|name| match name {
+            "NEHA_WORKSPACE" => Some(workspace.as_os_str().to_owned()),
+            "HOME" => Some(home.as_os_str().to_owned()),
+            _ => None,
+        })
+        .unwrap();
+        assert_eq!(legacy, workspace);
     }
 
     #[test]

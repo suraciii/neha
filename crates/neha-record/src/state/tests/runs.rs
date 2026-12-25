@@ -4258,6 +4258,14 @@ fn loading_tool_schemas_has_no_visible_effect() {
         State::action_has_no_visible_effect(neha::tool::LOAD_TOOLS),
         "the loader only loads tool schemas"
     );
+    assert!(
+        State::action_has_no_visible_effect(neha::tool::REQUEST_CONTROL),
+        "request_control asks the User directly"
+    );
+    assert!(
+        State::action_has_no_visible_effect("request_takeover"),
+        "historical request_takeover actions stay recognized as no-visible-effect"
+    );
 }
 
 #[test]

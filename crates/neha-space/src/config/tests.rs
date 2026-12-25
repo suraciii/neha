@@ -2819,6 +2819,20 @@ fn workspace_archive_policy_defaults_to_off_and_validates_its_bounds() {
         assert!(policy.enabled, "{falsy}");
         assert!(policy.is_active());
     }
+    // Legacy `NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS` remains honored when the new
+    // name is unset, and canonical takes precedence when both are set.
+    let legacy = workspace_archive_policy_from_lookup(os_env_lookup(&[(
+        "NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS",
+        "14",
+    )]))
+    .unwrap();
+    assert_eq!(legacy.idle_days, 14);
+    let canonical_wins = workspace_archive_policy_from_lookup(os_env_lookup(&[
+        ("NEHA_WORKING_DIR_ARCHIVE_IDLE_DAYS", "5"),
+        ("NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS", "14"),
+    ]))
+    .unwrap();
+    assert_eq!(canonical_wins.idle_days, 5);
 }
 
 #[test]

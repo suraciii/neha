@@ -5,12 +5,13 @@
 //! credential, configuration, or package change from publishing stale tools.
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use neha::id::Id;
 use neha::record::McpScope;
 use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
 
 use crate::commands::runs::{discover_server_tools, mcp_tool_fits_run, server_secret_set};
 use crate::error::ApiError;
@@ -121,25 +122,29 @@ struct Cache {
 ///
 /// Shares the cache's [`Cache::generation`] and [`McpToolsCache::invalidate`]
 /// so any credential, configuration, or plugin change discards stale tools
-/// immediately, while verifying the exact URL, headers, and bearer token.
+/// immediately, while verifying the exact URL, headers, and a SHA-256 digest
+/// of the bearer credential without retaining plaintext secrets in the cache.
 struct CachedRunTools {
     generation: u64,
     expires: Instant,
     url: String,
     headers: BTreeMap<String, String>,
-    credential: Option<String>,
-    tools: Vec<McpTool>,
+    credential_present: bool,
+    credential_digest: [u8; 32],
+    tools: Arc<[McpTool]>,
     truncated: bool,
     bytes: usize,
 }
 
+fn credential_fingerprint(credential: Option<&str>) -> (bool, [u8; 32]) {
+    match credential {
+        Some(token) => (true, Sha256::digest(token.as_bytes()).into()),
+        None => (false, [0_u8; 32]),
+    }
+}
+
 impl CachedRunTools {
-    fn estimate_bytes(
-        url: &str,
-        headers: &BTreeMap<String, String>,
-        credential: Option<&str>,
-        tools: &[McpTool],
-    ) -> usize {
+    fn estimate_bytes(url: &str, headers: &BTreeMap<String, String>, tools: &[McpTool]) -> usize {
         let header_bytes: usize = headers.iter().map(|(k, v)| k.len() + v.len() + 32).sum();
         let tool_bytes: usize = tools
             .iter()
@@ -151,7 +156,7 @@ impl CachedRunTools {
                     + 128
             })
             .sum();
-        url.len() + header_bytes + credential.map_or(0, str::len) + tool_bytes + 128
+        url.len() + header_bytes + tool_bytes + 160
     }
 }
 
@@ -270,21 +275,23 @@ impl McpToolsCache {
     }
 
     /// Returns fresh full tool declarations for a Run when the entry matches
-    /// the exact server URL, configured headers, and bearer credential.
+    /// the exact server URL, configured headers, and bearer credential digest.
     pub(crate) fn run_tools(
         &self,
         key: (Id, Id),
         url: &str,
         headers: &BTreeMap<String, String>,
         credential: Option<&str>,
-    ) -> Option<(Vec<McpTool>, bool)> {
+    ) -> Option<(Arc<[McpTool]>, bool)> {
+        let (credential_present, credential_digest) = credential_fingerprint(credential);
         let mut cache = self.inner.lock().expect("MCP tools cache");
         let entry = cache.fresh_run(key)?;
         if entry.url == url
             && entry.headers == *headers
-            && entry.credential.as_deref() == credential
+            && entry.credential_present == credential_present
+            && entry.credential_digest == credential_digest
         {
-            Some((entry.tools.clone(), entry.truncated))
+            Some((Arc::clone(&entry.tools), entry.truncated))
         } else {
             None
         }
@@ -299,21 +306,24 @@ impl McpToolsCache {
         generation: u64,
         url: String,
         headers: BTreeMap<String, String>,
-        credential: Option<String>,
-        tools: Vec<McpTool>,
+        credential: Option<&str>,
+        tools: Arc<[McpTool]>,
         truncated: bool,
     ) {
-        // Compute the entry's byte estimate before acquiring the mutex so
-        // serializing large tool schemas never stalls other cache readers.
-        let incoming =
-            CachedRunTools::estimate_bytes(&url, &headers, credential.as_deref(), &tools);
+        // Compute the entry's byte estimate and credential digest before
+        // acquiring the mutex so large tool schemas never stall other readers.
+        let incoming = CachedRunTools::estimate_bytes(&url, &headers, &tools);
         if incoming > MAX_RUN_CACHE_BYTES {
             return;
         }
+        let (credential_present, credential_digest) = credential_fingerprint(credential);
         let mut cache = self.inner.lock().expect("MCP tools cache");
         if cache.generation != generation {
             return;
         }
+        // Exclude any existing entry for `key` from count and retained-byte
+        // accounting when overwriting it in place.
+        cache.run_entries.remove(&key);
         let now = Instant::now();
         if cache.run_entries.len() >= MAX_RUN_CACHE_ENTRIES {
             cache.run_entries.retain(|_, entry| entry.expires > now);
@@ -336,7 +346,8 @@ impl McpToolsCache {
                 expires: now + CACHE_TTL,
                 url,
                 headers,
-                credential,
+                credential_present,
+                credential_digest,
                 tools,
                 truncated,
                 bytes: incoming,
@@ -475,19 +486,19 @@ pub(super) async fn mcp_tools(
     // remains authoritative for the complete result.
     let mut used_bytes = base_bytes;
     let tool_budget = MAX_COMMAND_RESULT_BYTES.saturating_sub(64);
-    for tool in discovered.tools {
+    for tool in discovered.tools.iter() {
         if tools.len() >= MAX_TOOLS_SHOWN {
             truncated = true;
             break;
         }
         // Only a tool the Model is offered appears in the listing; an app-only
         // tool stays callable through the app relay.
-        if !tool.model_visible || !mcp_tool_fits_run(&tool, &secrets) {
+        if !tool.model_visible || !mcp_tool_fits_run(tool, &secrets) {
             continue;
         }
-        let (description, description_truncated) = bounded_description(tool.description);
+        let (description, description_truncated) = bounded_description(tool.description.clone());
         truncated |= description_truncated;
-        let shown = json!({"name": tool.name, "description": description});
+        let shown = json!({"name": &tool.name, "description": description});
         let shown_bytes = serde_json::to_vec(&shown)
             .map_err(|_| ApiError::internal("bad command result"))?
             .len();

@@ -314,16 +314,28 @@ impl WorkerConfig {
             .map(Duration::from_secs)
             .unwrap_or(Duration::from_secs(60))
             .min(idle);
-        let hosted_computers_per_user = env_str(&mut lookup, "NEHA_HOSTED_COMPUTERS_PER_USER")
-            .and_then(|value| value.parse::<u32>().ok())
-            .unwrap_or(3);
-        let hosted_computers_per_space = env_str(&mut lookup, "NEHA_HOSTED_COMPUTERS_PER_SPACE")
-            .and_then(|value| value.parse::<u32>().ok())
-            .unwrap_or(10);
-        let max_hosted_computers_per_user =
-            desktop_limit_from_lookup(&mut lookup, "NEHA_MAX_HOSTED_COMPUTERS_PER_USER")?;
-        let max_hosted_computers_per_space =
-            desktop_limit_from_lookup(&mut lookup, "NEHA_MAX_HOSTED_COMPUTERS_PER_SPACE")?;
+        let hosted_computers_per_user = quota_from_lookup(
+            &mut lookup,
+            "NEHA_HOSTED_COMPUTERS_PER_USER",
+            "NEHA_DESKTOPS_PER_USER",
+            3,
+        );
+        let hosted_computers_per_space = quota_from_lookup(
+            &mut lookup,
+            "NEHA_HOSTED_COMPUTERS_PER_SPACE",
+            "NEHA_DESKTOPS_PER_SPACE",
+            10,
+        );
+        let max_hosted_computers_per_user = desktop_limit_from_lookup(
+            &mut lookup,
+            "NEHA_MAX_HOSTED_COMPUTERS_PER_USER",
+            "NEHA_MAX_DESKTOPS_PER_USER",
+        )?;
+        let max_hosted_computers_per_space = desktop_limit_from_lookup(
+            &mut lookup,
+            "NEHA_MAX_HOSTED_COMPUTERS_PER_SPACE",
+            "NEHA_MAX_DESKTOPS_PER_SPACE",
+        )?;
         let image = env_str(&mut lookup, "NEHA_WORKER_IMAGE")
             .map(|value| value.trim().to_owned())
             .filter(|value| !value.is_empty());
@@ -575,13 +587,54 @@ impl WorkerConfig {
     }
 }
 
+/// Reads a Hosted Computer default quota, falling back to the legacy
+/// `NEHA_DESKTOPS_*` variable when the canonical variable is unset.
+fn quota_from_lookup(
+    lookup: &mut dyn FnMut(&str) -> Option<std::ffi::OsString>,
+    canonical: &str,
+    legacy: &str,
+    default: u32,
+) -> u32 {
+    let raw = match lookup(canonical) {
+        Some(value) => Some(value),
+        None => match lookup(legacy) {
+            Some(value) => {
+                tracing::warn!(
+                    legacy_env = legacy,
+                    canonical_env = canonical,
+                    "deprecated environment variable is set; migrate to {canonical}"
+                );
+                Some(value)
+            }
+            None => None,
+        },
+    };
+    raw.and_then(|value| value.into_string().ok())
+        .and_then(|value| value.trim().parse::<u32>().ok())
+        .unwrap_or(default)
+}
+
 /// Parses an explicitly configured Desktop ceiling; validation owns its bounds.
+///
+/// Falls back to `legacy` with a deprecation warning when `canonical` is unset.
 fn desktop_limit_from_lookup(
     lookup: &mut dyn FnMut(&str) -> Option<std::ffi::OsString>,
-    name: &str,
+    canonical: &str,
+    legacy: &str,
 ) -> Result<Option<u32>, String> {
-    let Some(raw) = lookup(name) else {
-        return Ok(None);
+    let (name, raw) = match lookup(canonical) {
+        Some(raw) => (canonical, raw),
+        None => match lookup(legacy) {
+            Some(raw) => {
+                tracing::warn!(
+                    legacy_env = legacy,
+                    canonical_env = canonical,
+                    "deprecated environment variable is set; migrate to {canonical}"
+                );
+                (legacy, raw)
+            }
+            None => return Ok(None),
+        },
     };
     let value = raw
         .into_string()

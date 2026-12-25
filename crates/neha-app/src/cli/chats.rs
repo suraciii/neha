@@ -2138,14 +2138,20 @@ pub(super) fn write_downloaded(
 
 /// Returns the Bot's default Workspace directory for implicit downloads.
 ///
-/// Prefers non-empty `NEHA_WORKING_DIR` (which points at the Bot's Workspace even
-/// when `HOME` is the machine user's own home directory), falling back to
-/// `HOME` when `NEHA_WORKING_DIR` is unset or empty.
+/// Prefers non-empty `NEHA_WORKING_DIR` (or legacy `NEHA_WORKSPACE`), which
+/// points at the Bot's Workspace even when `HOME` is the machine user's own
+/// home directory, falling back to `HOME` when both are unset or empty.
 pub(super) fn bot_workspace_dir() -> Result<std::path::PathBuf> {
-    bot_workspace_dir_from(
-        std::env::var_os("NEHA_WORKING_DIR"),
-        std::env::var_os("HOME"),
-    )
+    bot_workspace_dir_from_lookup(|name| std::env::var_os(name))
+}
+
+fn bot_workspace_dir_from_lookup(
+    mut lookup: impl FnMut(&str) -> Option<std::ffi::OsString>,
+) -> Result<std::path::PathBuf> {
+    let workspace = lookup("NEHA_WORKING_DIR")
+        .filter(|value| !value.is_empty())
+        .or_else(|| lookup("NEHA_WORKSPACE").filter(|value| !value.is_empty()));
+    bot_workspace_dir_from(workspace, lookup("HOME"))
 }
 
 fn bot_workspace_dir_from(
@@ -2484,6 +2490,15 @@ mod tests {
             home.path()
         );
         assert!(bot_workspace_dir_from(None, None).is_err());
+
+        // Legacy `NEHA_WORKSPACE` is honored when `NEHA_WORKING_DIR` is unset.
+        let legacy = super::bot_workspace_dir_from_lookup(|name| match name {
+            "NEHA_WORKSPACE" => Some(workspace.path().as_os_str().to_os_string()),
+            "HOME" => Some(home.path().as_os_str().to_os_string()),
+            _ => None,
+        })
+        .unwrap();
+        assert_eq!(legacy, workspace.path());
     }
 
     #[test]

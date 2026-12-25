@@ -951,10 +951,9 @@ impl McpCatalog {
             return text;
         }
         let lines: Vec<String> = self.groups.iter().map(BuiltinGroup::line).collect();
-        if pending.is_empty() {
-            if lines.is_empty() {
-                return String::new();
-            }
+        let truncated_note = self.direct_truncated_note();
+        let mut sections = Vec::new();
+        if !lines.is_empty() {
             let mut text = String::from(
                 "Tools (on-demand): call `load_tools` with `query` to search, or exact names, before using them.",
             );
@@ -962,21 +961,29 @@ impl McpCatalog {
                 text.push('\n');
                 text.push_str(&line);
             }
-            return text;
+            sections.push(text);
         }
-        if lines.is_empty() {
-            return pending;
+        if !pending.is_empty() {
+            sections.push(pending);
         }
-        let mut text = String::from(
-            "Tools (on-demand): call `load_tools` with `query` to search, or exact names, before using them.",
-        );
-        for line in lines {
-            text.push('\n');
-            text.push_str(&line);
+        if let Some(note) = truncated_note {
+            sections.push(note);
         }
-        text.push_str("\n\n");
-        text.push_str(&pending);
-        text
+        sections.join("\n\n")
+    }
+
+    /// Returns a note naming truncated MCP servers for direct mode (when tools
+    /// are sent directly instead of rendered through the on-demand catalog).
+    fn direct_truncated_note(&self) -> Option<String> {
+        if self.truncated_servers.is_empty() {
+            return None;
+        }
+        let mut names: Vec<&str> = self.truncated_servers.iter().map(String::as_str).collect();
+        names.sort_unstable();
+        Some(format!(
+            "Note: MCP tool listings were truncated at the per-server cap for: {}.",
+            names.join(", ")
+        ))
     }
 
     /// Returns the paragraph naming Computer MCP servers that were not loaded
@@ -1051,10 +1058,12 @@ impl McpCatalog {
             ),
             None => "MCP tools (on-demand): call `load_tools` with `tools` (exact names from below) or `query` to search before using them.".to_owned(),
         };
+        let mut rendered_servers: HashSet<&str> = HashSet::new();
         let mut server: Option<&str> = None;
         for tool in tools {
             if server != Some(tool.server_name.as_str()) {
                 server = Some(tool.server_name.as_str());
+                rendered_servers.insert(tool.server_name.as_str());
                 text.push_str("\n\n[");
                 text.push_str(&tool.server_name);
                 if self.truncated_servers.contains(tool.server_name.as_str()) {
@@ -1070,6 +1079,18 @@ impl McpCatalog {
                 text.push_str(&summary);
             }
         }
+        let mut empty_truncated: Vec<&str> = self
+            .truncated_servers
+            .iter()
+            .map(String::as_str)
+            .filter(|name| !rendered_servers.contains(name))
+            .collect();
+        empty_truncated.sort_unstable();
+        for name in empty_truncated {
+            text.push_str("\n\n[");
+            text.push_str(name);
+            text.push_str(" (truncated)]");
+        }
 
         text
     }
@@ -1083,6 +1104,17 @@ impl McpCatalog {
                 _ => servers.push((tool.server_name.as_str(), 1)),
             }
         }
+        let mut empty_truncated: Vec<&str> = self
+            .truncated_servers
+            .iter()
+            .map(String::as_str)
+            .filter(|name| !servers.iter().any(|(existing, _)| existing == name))
+            .collect();
+        empty_truncated.sort_unstable();
+        for name in empty_truncated {
+            servers.push((name, 0));
+        }
+        servers.sort_by(|left, right| left.0.cmp(right.0));
         let mut text = match self.builtin_group_phrase() {
             Some(groups) => format!(
                 "MCP tools (on-demand, {} tools across {} servers): call `load_tools` with `query` to search, then with `tools` to load, including {groups}.",
@@ -1371,14 +1403,14 @@ fn description_summary(description: &str) -> String {
     summary
 }
 
-/// Splits an identifier or prose string on whitespace, identifier punctuation
-/// (`_`, `-`, `/`, `:`, `.`), and camelCase boundaries into lowercase words.
+/// Splits an identifier or prose string on non-alphanumeric separators and
+/// camelCase boundaries into lowercase words.
 fn split_identifier_words(text: &str) -> String {
     let chars: Vec<char> = text.chars().collect();
     let mut out = String::with_capacity(text.len());
     let mut last_space = true;
     for (index, &ch) in chars.iter().enumerate() {
-        let sep = ch.is_whitespace() || matches!(ch, '_' | '-' | '/' | ':' | '.');
+        let sep = !ch.is_alphanumeric();
         if sep {
             if !last_space {
                 out.push(' ');
@@ -1486,8 +1518,10 @@ fn match_rank(terms: &[String], names: &str, params: &str, description: &str) ->
 
 /// Scores a multi-term fallback match when strict all-term `AND` found nothing.
 ///
-/// Counts how many terms of length `>= 2` hit any searchable field and notes
-/// the strongest field touched (`0` = name, `1` = param, `2` = description).
+/// Counts how many terms (skipping noisy 1-byte ASCII tokens while preserving
+/// non-ASCII single-character words such as CJK characters) hit any searchable
+/// field and notes the strongest field touched (`0` = name, `1` = param,
+/// `2` = description).
 fn partial_match_score(
     terms: &[String],
     names: &str,
@@ -1497,7 +1531,7 @@ fn partial_match_score(
     let mut matched = 0_usize;
     let mut best_field = 2_u8;
     for term in terms {
-        if term.chars().count() < 2 {
+        if term.len() == 1 && term.is_ascii() {
             continue;
         }
         if names.contains(term) {
@@ -1844,6 +1878,84 @@ mod tests {
             detailed_prompt.contains("[gateway (truncated)]"),
             "{detailed_prompt}"
         );
+
+        // Direct mode (<= 20 tools) still informs the Model when a server was truncated.
+        let direct = catalog("gateway", 5).with_truncated_servers(["gateway".to_owned()]);
+        assert!(!direct.is_on_demand());
+        let direct_prompt = direct.prompt_catalog();
+        assert!(
+            direct_prompt.contains("gateway") && direct_prompt.contains("truncated"),
+            "{direct_prompt}"
+        );
+
+        // Truncated servers whose tools were all filtered out still appear in
+        // both detailed and grouped catalogs.
+        let detailed_empty =
+            catalog("gateway", 25).with_truncated_servers(["filtered_out".to_owned()]);
+        assert!(
+            detailed_empty
+                .prompt_catalog()
+                .contains("[filtered_out (truncated)]"),
+            "{}",
+            detailed_empty.prompt_catalog()
+        );
+        let grouped_empty =
+            catalog("gateway", 130).with_truncated_servers(["filtered_out".to_owned()]);
+        assert!(
+            grouped_empty
+                .prompt_catalog()
+                .contains("- filtered_out (0 tools, truncated)"),
+            "{}",
+            grouped_empty.prompt_catalog()
+        );
+    }
+
+    #[test]
+    fn computer_mcp_declaration_rejects_control_and_bidi_chars_and_search_handles_punctuation_and_cjk()
+     {
+        let computer = Id::new();
+        let tools = super::computer_mcp_exposed_tools(
+            computer,
+            "local",
+            [
+                neha::computer::McpToolInfo {
+                    name: "good_tool".to_owned(),
+                    description: "Ok".to_owned(),
+                    input_schema: serde_json::json!({"type": "object"}),
+                    read_only_hint: Some(true),
+                    destructive_hint: false,
+                },
+                neha::computer::McpToolInfo {
+                    name: "bad\nline".to_owned(),
+                    description: "Spoof".to_owned(),
+                    input_schema: serde_json::json!({"type": "object"}),
+                    read_only_hint: Some(true),
+                    destructive_hint: false,
+                },
+                neha::computer::McpToolInfo {
+                    name: "bad\u{202e}bidi".to_owned(),
+                    description: "Bidi".to_owned(),
+                    input_schema: serde_json::json!({"type": "object"}),
+                    read_only_hint: Some(true),
+                    destructive_hint: false,
+                },
+            ],
+        );
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0].tool, "good_tool");
+
+        // `split_identifier_words` splits on general punctuation, not just `_ - / : .`.
+        assert_eq!(
+            super::split_identifier_words("list(issues),foo[bar]"),
+            "list issues foo bar"
+        );
+
+        // Multi-term partial search preserves single-character CJK tokens while
+        // still skipping noisy 1-byte ASCII tokens.
+        let server = Id::new();
+        let cjk_catalog = McpCatalog::build(vec![tool(server, "notes", "delete_note", "删 笔记")]);
+        assert_eq!(cjk_catalog.search("删 不存在").len(), 1);
+        assert!(cjk_catalog.search("x nonexistent").is_empty());
     }
 
     #[test]

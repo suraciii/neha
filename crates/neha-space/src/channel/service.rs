@@ -163,6 +163,15 @@ impl DeliveredCardKind {
         }
     }
 
+    pub(crate) const fn storage_names(self) -> &'static [&'static str] {
+        match self {
+            Self::Approval => &["approval"],
+            Self::Question => &["question"],
+            Self::ControlRequest => &["control_request", "takeover"],
+            Self::Vault => &["credential", "vault"],
+        }
+    }
+
     pub(crate) fn parse(value: &str) -> Option<Self> {
         match value {
             "approval" => Some(Self::Approval),
@@ -977,16 +986,20 @@ impl Channels {
             }
             delivered.retain(|_, entry| !entry.is_empty());
         }
-        let rows = self
-            .store
-            .channel_delivered_cards_for_card(kind.as_str().to_owned(), card_id)
-            .await
-            .unwrap_or_default();
-        if !rows.is_empty() {
-            let _ = self
+        let mut rows = Vec::new();
+        for &storage_name in kind.storage_names() {
+            let matched = self
                 .store
-                .delete_channel_delivered_card(kind.as_str().to_owned(), card_id)
-                .await;
+                .channel_delivered_cards_for_card(storage_name.to_owned(), card_id)
+                .await
+                .unwrap_or_default();
+            if !matched.is_empty() {
+                let _ = self
+                    .store
+                    .delete_channel_delivered_card(storage_name.to_owned(), card_id)
+                    .await;
+                rows.extend(matched);
+            }
         }
         rows
     }
@@ -1014,15 +1027,19 @@ impl Channels {
             .await
             .unwrap_or_default()
             .into_iter()
-            .find(|row| row.card_kind == kind.as_str() && row.card_id == card_id);
-        let _ = self
-            .store
-            .delete_channel_delivered_card_for_connection(
-                connection,
-                kind.as_str().to_owned(),
-                card_id,
-            )
-            .await;
+            .find(|row| {
+                DeliveredCardKind::parse(&row.card_kind) == Some(kind) && row.card_id == card_id
+            });
+        if let Some(row) = &existing {
+            let _ = self
+                .store
+                .delete_channel_delivered_card_for_connection(
+                    connection,
+                    row.card_kind.clone(),
+                    card_id,
+                )
+                .await;
+        }
         existing
     }
 
@@ -3180,6 +3197,107 @@ mod tests {
         assert_eq!(
             DeliveredCardKind::ControlRequest.as_str(),
             "control_request"
+        );
+        assert_eq!(
+            DeliveredCardKind::ControlRequest.storage_names(),
+            &["control_request", "takeover"]
+        );
+        assert_eq!(
+            DeliveredCardKind::Vault.storage_names(),
+            &["credential", "vault"]
+        );
+    }
+
+    #[tokio::test]
+    async fn take_delivered_cards_settles_and_deletes_legacy_takeover_and_vault_rows() {
+        let (_directory, store, secrets) = test_store().await;
+        let channels = Channels::open_with_enabled(
+            Arc::clone(&store),
+            Arc::clone(&secrets),
+            &crate::config::SecurityPolicy::default(),
+            true,
+        )
+        .await;
+        let connection_a = Id::new();
+        let connection_b = Id::new();
+        let takeover_card = Id::new();
+        let vault_card = Id::new();
+        store
+            .save_channel_delivered_cards(vec![
+                StoredChannelDeliveredCard {
+                    connection_id: connection_a,
+                    card_kind: "takeover".to_owned(),
+                    card_id: takeover_card,
+                    chat_id: Id::new(),
+                    external_message_id: Some("msg-1".to_owned()),
+                    created_at: 1,
+                },
+                StoredChannelDeliveredCard {
+                    connection_id: connection_b,
+                    card_kind: "takeover".to_owned(),
+                    card_id: takeover_card,
+                    chat_id: Id::new(),
+                    external_message_id: Some("msg-2".to_owned()),
+                    created_at: 2,
+                },
+                StoredChannelDeliveredCard {
+                    connection_id: connection_a,
+                    card_kind: "vault".to_owned(),
+                    card_id: vault_card,
+                    chat_id: Id::new(),
+                    external_message_id: Some("msg-3".to_owned()),
+                    created_at: 3,
+                },
+            ])
+            .await
+            .unwrap();
+
+        // Single-connection take matches and deletes legacy `takeover` row.
+        let taken_one = channels
+            .take_delivered_card_for_connection(
+                connection_a,
+                DeliveredCardKind::ControlRequest,
+                takeover_card,
+            )
+            .await
+            .expect("legacy takeover row for connection_a should match");
+        assert_eq!(taken_one.card_kind, "takeover");
+        assert!(
+            channels
+                .take_delivered_card_for_connection(
+                    connection_a,
+                    DeliveredCardKind::ControlRequest,
+                    takeover_card,
+                )
+                .await
+                .is_none(),
+            "taken legacy row must be deleted from store"
+        );
+
+        // Card-wide take settles and deletes remaining legacy `takeover` row on connection_b.
+        let taken_all = channels
+            .take_delivered_cards_for_card(DeliveredCardKind::ControlRequest, takeover_card)
+            .await;
+        assert_eq!(taken_all.len(), 1);
+        assert_eq!(taken_all[0].connection_id, connection_b);
+        assert!(
+            channels
+                .take_delivered_cards_for_card(DeliveredCardKind::ControlRequest, takeover_card)
+                .await
+                .is_empty()
+        );
+
+        // Card-wide take also settles and deletes legacy `vault` rows.
+        let taken_vault = channels
+            .take_delivered_cards_for_card(DeliveredCardKind::Vault, vault_card)
+            .await;
+        assert_eq!(taken_vault.len(), 1);
+        assert_eq!(taken_vault[0].card_kind, "vault");
+        assert!(
+            channels
+                .take_delivered_cards_for_card(DeliveredCardKind::Vault, vault_card)
+                .await
+                .is_empty()
         );
     }
 }

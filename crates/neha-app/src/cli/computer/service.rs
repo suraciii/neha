@@ -22,7 +22,7 @@ pub(in crate::cli) enum ServiceCommand {
         #[arg(long, value_name = "URL_OR_KEY")]
         space: Option<String>,
         /// The working directory that holds one folder per Bot.
-        #[arg(long = "working-dir", value_name = "DIR")]
+        #[arg(long = "working-dir", alias = "workspace", value_name = "DIR")]
         workspace: Option<PathBuf>,
         /// Install a system unit under /etc/systemd/system instead of a user unit.
         #[arg(long)]
