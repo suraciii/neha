@@ -1455,7 +1455,13 @@ pub(super) async fn plugin_preview_url(
     }
     let deployment = context.deployment_plugins().await?;
     check_url_policy(&deployment.plugins, request.from_public_directory)?;
-    super::mcp::check_mcp_allowed_domain(&context.config.mcp, &request.url)?;
+    let url = request.url.trim().to_owned();
+    if !neha::record::McpServerAdded::valid_url(&url) {
+        return Err(ApiError::invalid_argument(
+            "an MCP server URL uses https:// (or http:// on loopback) with no query or fragment",
+        ));
+    }
+    super::mcp::check_mcp_allowed_domain(&deployment.allowed_mcp_domains, &url)?;
     if !deployment.plugins.allow_custom_mcp_urls {
         verify_directory_provenance(
             context,
@@ -1470,7 +1476,6 @@ pub(super) async fn plugin_preview_url(
     // Probe the caller's exact endpoint. Canonicalization is only for
     // comparing URL-equivalent servers; it must not rewrite a root resource
     // identifier (for example `https://host/` vs `https://host`).
-    let url = request.url.trim().to_owned();
     let details = crate::discovery::read_remote_mcp_details(&url, &context.config.policy.security)
         .await
         .map_err(discovery_error)?;
@@ -1521,7 +1526,12 @@ pub(super) async fn plugin_install_url(
     }
     let deployment = context.deployment_plugins().await?;
     check_url_policy(&deployment.plugins, request.plugin.from_public_directory)?;
-    super::mcp::check_mcp_allowed_domain(&context.config.mcp, &request.plugin.url)?;
+    if !neha::record::McpServerAdded::valid_url(request.plugin.url.trim()) {
+        return Err(ApiError::invalid_argument(
+            "an MCP server URL uses https:// (or http:// on loopback) with no query or fragment",
+        ));
+    }
+    super::mcp::check_mcp_allowed_domain(&deployment.allowed_mcp_domains, &request.plugin.url)?;
     if !deployment.plugins.allow_custom_mcp_urls {
         verify_directory_provenance(
             context,

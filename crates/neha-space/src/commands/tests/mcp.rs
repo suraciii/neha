@@ -5097,6 +5097,7 @@ async fn poisoned_app_context_is_scrubbed_or_dropped_without_rejecting_send() {
                 scopes: None,
                 send_resource: true,
             }],
+            allowed_mcp_domains: Vec::new(),
         },
     )));
 
@@ -6511,6 +6512,7 @@ async fn a_live_deployment_snapshot_controls_custom_mcp_urls() {
                 ..PluginsConfig::default()
             },
             oauth_clients: Vec::new(),
+            allowed_mcp_domains: Vec::new(),
         },
     ));
     space.set_deployment_plugins(seam.clone());
@@ -6540,6 +6542,7 @@ async fn a_live_deployment_snapshot_controls_custom_mcp_urls() {
     seam.set(crate::seam::DeploymentPluginSnapshot {
         plugins: PluginsConfig::default(),
         oauth_clients: Vec::new(),
+        allowed_mcp_domains: Vec::new(),
     });
     let (url, _log, server_task) = fake_mcp_server().await;
     let added = super::super::mcp_add(
@@ -11716,6 +11719,15 @@ async fn discover_tools_reuses_run_cache_and_invalidates_after_change() {
         "second Run must reuse the cached tool declarations"
     );
 
+    // Changing the credential misses the cached Run entry without needing invalidate.
+    let mismatch = space.plane.mcp_tools.run_tools(
+        (server, admin.id),
+        &url,
+        &std::collections::BTreeMap::from([("X-Tenant".to_owned(), "header-secret".to_owned())]),
+        Some("different-token"),
+    );
+    assert!(mismatch.is_none());
+
     // Invalidating the cache forces a fresh discovery on the next Run.
     space.plane.mcp_tools.invalidate();
     let third = super::super::offered_tools(
@@ -11748,12 +11760,39 @@ async fn discover_tools_reuses_run_cache_and_invalidates_after_change() {
 
 #[tokio::test]
 async fn allowed_mcp_domains_blocks_disallowed_hosts_on_add_and_preview() {
-    let space = TestSpace::open().await;
+    let mut space = TestSpace::open().await;
     let admin = account(true);
-    let mut config = (*space.plane.config).clone();
-    config.mcp.allowed_domains = vec!["allowed.example.com".to_owned()];
-    let mut context = space.context();
-    context.config = &config;
+    // Hosted Spaces read `allowed_mcp_domains` through the DeploymentPlugins seam.
+    space.set_deployment_plugins(std::sync::Arc::new(TestDeploymentPlugins::new(
+        crate::seam::DeploymentPluginSnapshot {
+            plugins: PluginsConfig::default(),
+            oauth_clients: Vec::new(),
+            allowed_mcp_domains: vec!["allowed.example.com".to_owned()],
+        },
+    )));
+    // An existing Space server on a now-disallowed domain still lets a member
+    // attach their credential without being blocked as a new URL.
+    let existing_server = Id::new();
+    space
+        .record(
+            Id::new(),
+            "existing server",
+            vec![EventDraft::new(
+                EventKind::McpServerAdded,
+                Author::User(admin.id),
+                json!({
+                    "server": existing_server,
+                    "name": "legacy",
+                    "url": "https://blocked.example.com/mcp",
+                    "scope": "space",
+                    "by": admin.id,
+                    "headers": {},
+                }),
+            )],
+            json!({}),
+        )
+        .await;
+    let context = space.context();
 
     let add_err = refused(
         super::super::mcp_add(
@@ -11788,4 +11827,65 @@ async fn allowed_mcp_domains_blocks_disallowed_hosts_on_add_and_preview() {
         .await,
     );
     assert_eq!(preview_err.code(), ErrorCode::Forbidden);
+
+    let plugin_preview_err = refused(
+        super::super::plugins::plugin_preview_url(
+            &context,
+            &admin,
+            neha::plugin::UrlPreviewRequest {
+                url: "https://blocked.example.com/mcp".to_owned(),
+                name: None,
+                version: None,
+                description: None,
+                homepage: None,
+                headers: Default::default(),
+                auth_required: None,
+                from_public_directory: false,
+                directory_query: None,
+            },
+        )
+        .await,
+    );
+    assert_eq!(plugin_preview_err.code(), ErrorCode::Forbidden);
+
+    // Malformed URL returns InvalidArgument even when allowed_mcp_domains is set.
+    let malformed_err = refused(
+        super::super::plugins::plugin_preview_url(
+            &context,
+            &admin,
+            neha::plugin::UrlPreviewRequest {
+                url: "not-a-url".to_owned(),
+                name: None,
+                version: None,
+                description: None,
+                homepage: None,
+                headers: Default::default(),
+                auth_required: None,
+                from_public_directory: false,
+                directory_query: None,
+            },
+        )
+        .await,
+    );
+    assert_eq!(malformed_err.code(), ErrorCode::InvalidArgument);
+
+    // Existing Space server under the same name and URL is exempt for credential attach.
+    let attach = super::super::mcp_add(
+        &context,
+        &admin,
+        Id::new(),
+        "fp-attach".to_owned(),
+        neha::surface::McpAdd {
+            name: "legacy".to_owned(),
+            url: "https://blocked.example.com/mcp".to_owned(),
+            credential: Some("valid-bearer-token".to_owned()),
+            scope: neha::record::McpScope::Space,
+            probe_only: false,
+        },
+    )
+    .await;
+    assert!(
+        attach.is_ok(),
+        "attaching to an existing Space server should succeed"
+    );
 }

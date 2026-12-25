@@ -19,7 +19,7 @@ impl DeploymentRuntime {
     /// Reads one consistent snapshot of the effective plugin settings and OAuth
     /// clients.
     async fn deployment_plugin_snapshot(&self) -> Result<DeploymentPluginSnapshot, String> {
-        let (plugins, oauth_clients) = self
+        let (plugins, oauth_clients, allowed_mcp_domains) = self
             .cp
             .effective_deployment_plugins()
             .await
@@ -27,6 +27,7 @@ impl DeploymentRuntime {
         Ok(DeploymentPluginSnapshot {
             plugins,
             oauth_clients,
+            allowed_mcp_domains,
         })
     }
 }

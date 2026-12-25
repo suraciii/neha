@@ -1273,6 +1273,39 @@ fn allowed_mcp_domains_reads_file_and_env_overrides_file() {
         from_env.mcp.allowed_domains,
         ["docs.example.com", "*.internal.example.com"]
     );
+
+    // Deployment seed resolves `allowed_domains` across host/config.toml,
+    // root config.toml (even when host/config.toml sets oauth_clients), and env.
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(
+        root.path().join("config.toml"),
+        "[mcp]\nallowed_domains = [\"root.example.com\"]\n",
+    )
+    .unwrap();
+    std::fs::create_dir(root.path().join("host")).unwrap();
+    std::fs::write(
+        root.path().join("host").join("config.toml"),
+        "[[mcp.oauth_clients]]\nurl = \"https://root.example.com/mcp\"\nclient_id = \"cid\"\n",
+    )
+    .unwrap();
+    let fallback_to_root =
+        crate::config::deployment_plugin_seed_with_lookup(root.path(), |_| None).unwrap();
+    assert_eq!(fallback_to_root.allowed_mcp_domains, ["root.example.com"]);
+
+    std::fs::write(
+        root.path().join("host").join("config.toml"),
+        "[mcp]\nallowed_domains = [\"host.example.com\"]\n",
+    )
+    .unwrap();
+    let host_wins =
+        crate::config::deployment_plugin_seed_with_lookup(root.path(), |_| None).unwrap();
+    assert_eq!(host_wins.allowed_mcp_domains, ["host.example.com"]);
+
+    let env_wins = crate::config::deployment_plugin_seed_with_lookup(root.path(), |key| {
+        (key == "NEHA_ALLOWED_MCP_DOMAINS").then(|| std::ffi::OsString::from("*.env.example.com"))
+    })
+    .unwrap();
+    assert_eq!(env_wins.allowed_mcp_domains, ["*.env.example.com"]);
 }
 
 #[test]

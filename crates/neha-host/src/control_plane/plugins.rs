@@ -551,7 +551,7 @@ impl ControlPlane {
     /// be decoded.
     pub async fn effective_deployment_plugins(
         &self,
-    ) -> Result<(PluginsConfig, Vec<OAuthClientConfig>), HostingError> {
+    ) -> Result<(PluginsConfig, Vec<OAuthClientConfig>, Vec<String>), HostingError> {
         let (row, records) = self.store.plugin_snapshot().await?;
         let seed = &self.plugin_seed;
         let plugins = match row.as_ref().filter(|row| row.configured) {
@@ -609,7 +609,7 @@ impl ControlPlane {
             }
             None => seed.oauth_clients.clone(),
         };
-        Ok((plugins, oauth_clients))
+        Ok((plugins, oauth_clients, seed.allowed_mcp_domains.clone()))
     }
 
     /// Snapshots the start-up OAuth client seeds into the Console override

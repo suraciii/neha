@@ -435,18 +435,29 @@ impl McpClient {
             outcome = match Box::pin(self.open_details()).await {
                 Ok(_) => {
                     let remaining = self.timeout.saturating_sub(started.elapsed());
-                    self.rpc_attempt(method, params.as_ref(), &span, remaining)
-                        .await
+                    if remaining.is_zero() {
+                        Err(ExchangeError::failed(unreachable_error(
+                            "the server did not answer in time",
+                        )))
+                    } else {
+                        self.rpc_attempt(method, params.as_ref(), &span, remaining)
+                            .await
+                    }
                 }
-                Err(error) => Err(ExchangeError::Failed(error)),
+                Err(error) => Err(ExchangeError::failed(error)),
             };
-        } else if let Err(ExchangeError::Failed(ref error)) = outcome
+        } else if let Err(ExchangeError::Failed {
+            ref error,
+            retry_after_unparsed,
+        }) = outcome
+            && !retry_after_unparsed
             && let Some(delay) = read_only_probe_retry_delay(method, error)
             && let Some(remaining) = self.timeout.checked_sub(started.elapsed())
             && remaining > delay
         {
             // Only read-only discovery probes (`initialize`, `tools/list`) get
-            // a single short retry; `tools/call` is never retried automatically.
+            // a single short retry; `tools/call` and `resources/read` are never
+            // retried automatically.
             if !delay.is_zero() {
                 tokio::time::sleep(delay).await;
             }
@@ -462,7 +473,7 @@ impl McpClient {
             Err(ExchangeError::SessionExpired) => {
                 Err(protocol_error("the MCP server answered with HTTP 404"))
             }
-            Err(ExchangeError::Failed(error)) => Err(error),
+            Err(ExchangeError::Failed { error, .. }) => Err(error),
         };
         let label_outcome = if result.is_ok() { "ok" } else { "failed" };
         crate::telemetry::record_mcp_call(label_outcome);
@@ -499,7 +510,7 @@ impl McpClient {
             .await
         {
             Ok(result) => result,
-            Err(_) => Err(ExchangeError::Failed(unreachable_error(
+            Err(_) => Err(ExchangeError::failed(unreachable_error(
                 "the server did not answer in time",
             ))),
         }
@@ -520,10 +531,8 @@ impl McpClient {
         match tokio::time::timeout(self.timeout, self.send(&message)).await {
             Ok(response) => {
                 let response = response?;
-                ensure_success(
-                    response.status().as_u16(),
-                    parse_retry_after_secs(&response),
-                )
+                let (retry_after_secs, _) = parse_retry_after(&response);
+                ensure_success(response.status().as_u16(), retry_after_secs)
             }
             Err(_) => Err(unreachable_error("the server did not answer in time")),
         }
@@ -552,19 +561,23 @@ impl McpClient {
 
     /// Sends one request and reads the answer to its id.
     async fn exchange(&self, message: &Value, id: u64) -> Result<Reply, ExchangeError> {
-        let response = self.send(message).await.map_err(ExchangeError::Failed)?;
+        let response = self.send(message).await.map_err(ExchangeError::failed)?;
         let status = response.status().as_u16();
         if status == 404 {
             return Err(ExchangeError::SessionExpired);
         }
-        ensure_success(status, parse_retry_after_secs(&response)).map_err(ExchangeError::Failed)?;
+        let (retry_after_secs, retry_after_unparsed) = parse_retry_after(&response);
+        ensure_success(status, retry_after_secs).map_err(|error| ExchangeError::Failed {
+            error,
+            retry_after_unparsed,
+        })?;
         // Read the headers before the body consumes the response.
         let session_id = header(&response, SESSION_ID_HEADER);
         let content_type = header(&response, CONTENT_TYPE);
         let result = self
             .read_answer(response, content_type.as_deref(), id)
             .await
-            .map_err(ExchangeError::Failed)?;
+            .map_err(ExchangeError::failed)?;
 
         Ok(Reply { session_id, result })
     }
@@ -831,7 +844,22 @@ enum ExchangeError {
     /// The server answered HTTP 404: the session the request carried is gone.
     SessionExpired,
     /// Any other failure the caller reports.
-    Failed(McpError),
+    Failed {
+        error: McpError,
+        /// Whether a `Retry-After` header was present but not a whole number of
+        /// seconds (for example an HTTP-date), in which case short automatic
+        /// probe retries must be skipped.
+        retry_after_unparsed: bool,
+    },
+}
+
+impl ExchangeError {
+    fn failed(error: McpError) -> Self {
+        Self::Failed {
+            error,
+            retry_after_unparsed: false,
+        }
+    }
 }
 
 /// The answer to one JSON-RPC request.
@@ -875,16 +903,21 @@ fn read_only_probe_retry_delay(method: &str, error: &McpError) -> Option<Duratio
     }
 }
 
-/// Parses a numeric `Retry-After` header in whole seconds, when present.
-fn parse_retry_after_secs(response: &reqwest::Response) -> Option<u64> {
-    response
-        .headers()
-        .get(reqwest::header::RETRY_AFTER)?
+/// Parses a numeric `Retry-After` header in whole seconds, distinguishing an
+/// absent header (`(None, false)`) from a present non-numeric header such as an
+/// RFC 9110 HTTP-date (`(None, true)`).
+fn parse_retry_after(response: &reqwest::Response) -> (Option<u64>, bool) {
+    let Some(raw) = response.headers().get(reqwest::header::RETRY_AFTER) else {
+        return (None, false);
+    };
+    match raw
         .to_str()
-        .ok()?
-        .trim()
-        .parse::<u64>()
         .ok()
+        .and_then(|value| value.trim().parse::<u64>().ok())
+    {
+        Some(secs) => (Some(secs), false),
+        None => (None, true),
+    }
 }
 
 /// Names an MCP failure without its display text.

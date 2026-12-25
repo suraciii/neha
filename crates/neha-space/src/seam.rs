@@ -335,6 +335,8 @@ pub struct DeploymentPluginSnapshot {
     /// The effective Deployment OAuth clients, with their secrets when one is
     /// configured.
     pub oauth_clients: Vec<crate::config::OAuthClientConfig>,
+    /// Optional domain allowlist for new remote MCP server URLs.
+    pub allowed_mcp_domains: Vec<String>,
 }
 
 impl DeploymentPluginSnapshot {
@@ -348,6 +350,7 @@ impl DeploymentPluginSnapshot {
         Self {
             plugins: config.plugins.clone(),
             oauth_clients: config.mcp.oauth_clients.clone(),
+            allowed_mcp_domains: config.mcp.allowed_domains.clone(),
         }
     }
 }

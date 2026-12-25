@@ -325,6 +325,14 @@ pub(super) async fn mcp_app_resource(
     // An encoding the text scrubber does not know would keep the secret in
     // the document; the read is refused instead of handing it over.
     if secrets.contains_unredacted_in_text(&text) {
+        tracing::warn!(
+            target: "neha::mcp_app",
+            event = "mcp_app.resource",
+            %server,
+            outcome = "credential_refused",
+            duration_ms = started.elapsed().as_millis() as u64,
+            "relayed MCP app resource refused for credential redaction"
+        );
         return Err(ApiError::invalid_argument(MCP_APP_CREDENTIAL_REFUSAL));
     }
     let mut content = serde_json::Map::new();
@@ -335,6 +343,14 @@ pub(super) async fn mcp_app_resource(
         // A server names its own media type; one that spells a secret would
         // hand the app a value the text scrubber would not see as a payload.
         if secrets.contains_in_text(&mime_type) || secrets.contains_in_base64(&mime_type) {
+            tracing::warn!(
+                target: "neha::mcp_app",
+                event = "mcp_app.resource",
+                %server,
+                outcome = "credential_refused",
+                duration_ms = started.elapsed().as_millis() as u64,
+                "relayed MCP app resource refused for credential redaction"
+            );
             return Err(ApiError::invalid_argument(MCP_APP_CREDENTIAL_REFUSAL));
         }
         content.insert("mimeType".to_owned(), json!(mime_type));

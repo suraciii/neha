@@ -29,8 +29,8 @@ pub use neha::config::{
 pub use neha::config::{ApprovalsConfig, LimitsConfig};
 pub use neha::config::{
     DeploymentPluginSeed, MAX_OAUTH_CLIENTS, McpConfig, OAuthClientConfig, PluginsConfig,
-    PublicDirectoryKind, PublicPagesConfig, normalize_oauth_client_url,
-    validate_allowed_mcp_domains, validate_plugins_config,
+    PublicDirectoryKind, PublicPagesConfig, mcp_url_matches_allowed_domains,
+    normalize_oauth_client_url, validate_allowed_mcp_domains, validate_plugins_config,
 };
 pub use neha::config::{S3Storage, Storage};
 pub use neha::deployment::DeploymentMode;
@@ -1174,6 +1174,13 @@ fn deployment_auth_lookup_with(
 /// value is malformed, duplicated, or names an unset secret environment
 /// variable.
 pub fn deployment_plugin_seed(root: &Path) -> Result<DeploymentPluginSeed, ConfigError> {
+    deployment_plugin_seed_with_lookup(root, |name| std::env::var_os(name))
+}
+
+pub(crate) fn deployment_plugin_seed_with_lookup(
+    root: &Path,
+    mut lookup: impl FnMut(&str) -> Option<std::ffi::OsString>,
+) -> Result<DeploymentPluginSeed, ConfigError> {
     let host = host_config_document(root)?;
     let legacy = root_config_document(root)?;
     let (host_plugins, host_mcp) = match host {
@@ -1188,6 +1195,25 @@ pub fn deployment_plugin_seed(root: &Path) -> Result<DeploymentPluginSeed, Confi
         Some(settings) => settings.into_plugins()?,
         None => PluginsConfig::default(),
     };
+    let env_allowed_domains = allowed_mcp_domains_from_lookup(&mut lookup)?;
+    // Resolve `allowed_domains` independently from `oauth_clients` so setting
+    // `[[mcp.oauth_clients]]` in `host/config.toml` does not silently mask
+    // `[mcp] allowed_domains` in `<root>/config.toml`, while validating any
+    // file-configured list.
+    let host_domains = host_mcp
+        .as_ref()
+        .and_then(|settings| settings.allowed_domains.clone())
+        .map(validate_allowed_mcp_domains)
+        .transpose()?;
+    let legacy_domains = legacy_mcp
+        .as_ref()
+        .and_then(|settings| settings.allowed_domains.clone())
+        .map(validate_allowed_mcp_domains)
+        .transpose()?;
+    let allowed_mcp_domains = env_allowed_domains
+        .or(host_domains)
+        .or(legacy_domains)
+        .unwrap_or_default();
     let oauth_clients = match host_mcp.or(legacy_mcp) {
         Some(settings) => settings.into_mcp(None)?.oauth_clients,
         None => Vec::new(),
@@ -1195,6 +1221,7 @@ pub fn deployment_plugin_seed(root: &Path) -> Result<DeploymentPluginSeed, Confi
     Ok(DeploymentPluginSeed {
         plugins,
         oauth_clients,
+        allowed_mcp_domains,
     })
 }
 

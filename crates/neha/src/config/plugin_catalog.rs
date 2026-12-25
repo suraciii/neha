@@ -208,40 +208,46 @@ pub const MAX_ALLOWED_MCP_DOMAINS: usize = 64;
 impl McpConfig {
     /// Returns whether a remote MCP server URL is permitted by
     /// [`Self::allowed_domains`].
-    ///
-    /// An empty allowlist admits every URL that already passes transport and
-    /// egress checks. When non-empty, the URL's host must match at least one
-    /// exact host or `*.suffix` wildcard rule (case-insensitively).
     #[must_use]
     pub fn allows_url(&self, url: &str) -> bool {
-        if self.allowed_domains.is_empty() {
-            return true;
-        }
-        let Ok(parsed) = Url::parse(url.trim()) else {
-            return false;
-        };
-        let Some(raw_host) = parsed.host_str() else {
-            return false;
-        };
-        let host = raw_host
-            .trim_start_matches('[')
-            .trim_end_matches(']')
-            .strip_suffix('.')
-            .unwrap_or_else(|| raw_host.trim_start_matches('[').trim_end_matches(']'))
-            .to_ascii_lowercase();
-        if host.is_empty() {
-            return false;
-        }
-        self.allowed_domains.iter().any(|rule| {
-            if let Some(suffix) = rule.strip_prefix("*.") {
-                host.len() > suffix.len() + 1
-                    && host.ends_with(suffix)
-                    && host.as_bytes()[host.len() - suffix.len() - 1] == b'.'
-            } else {
-                host == *rule
-            }
-        })
+        mcp_url_matches_allowed_domains(url, &self.allowed_domains)
     }
+}
+
+/// Returns whether a remote MCP server URL is permitted by `allowed_domains`.
+///
+/// An empty allowlist admits every URL that already passes transport and
+/// egress checks. When non-empty, the URL's canonical host must match at least
+/// one exact host, IP literal, or `*.suffix` wildcard rule (case-insensitively).
+#[must_use]
+pub fn mcp_url_matches_allowed_domains(url: &str, allowed_domains: &[String]) -> bool {
+    if allowed_domains.is_empty() {
+        return true;
+    }
+    let Ok(parsed) = Url::parse(url.trim()) else {
+        return false;
+    };
+    let host = match parsed.host() {
+        Some(url::Host::Domain(domain)) => domain
+            .strip_suffix('.')
+            .unwrap_or(domain)
+            .to_ascii_lowercase(),
+        Some(url::Host::Ipv4(addr)) => addr.to_string(),
+        Some(url::Host::Ipv6(addr)) => addr.to_string(),
+        None => return false,
+    };
+    if host.is_empty() {
+        return false;
+    }
+    allowed_domains.iter().any(|rule| {
+        if let Some(suffix) = rule.strip_prefix("*.") {
+            host.len() > suffix.len() + 1
+                && host.ends_with(suffix)
+                && host.as_bytes()[host.len() - suffix.len() - 1] == b'.'
+        } else {
+            host == *rule
+        }
+    })
 }
 
 /// Parses and normalizes one `[mcp] allowed_domains` entry.
@@ -661,6 +667,8 @@ pub struct DeploymentPluginSeed {
     pub plugins: PluginsConfig,
     /// The Deployment OAuth clients the Deployment starts with.
     pub oauth_clients: Vec<OAuthClientConfig>,
+    /// Optional domain allowlist for new remote MCP server URLs.
+    pub allowed_mcp_domains: Vec<String>,
 }
 
 #[cfg(test)]
@@ -785,5 +793,11 @@ mod tests {
         assert!(!restricted.allows_url("https://corp.example.com/mcp"));
         assert!(!restricted.allows_url("https://evilcorp.example.com/mcp"));
         assert!(!restricted.allows_url("https://other.example.com/mcp"));
+
+        let ipv6_mapped = McpConfig {
+            oauth_clients: Vec::new(),
+            allowed_domains: validate_allowed_mcp_domains(["::ffff:127.0.0.1".to_owned()]).unwrap(),
+        };
+        assert!(ipv6_mapped.allows_url("http://[::ffff:127.0.0.1]:8080/mcp"));
     }
 }

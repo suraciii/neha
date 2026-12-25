@@ -740,6 +740,85 @@ async fn long_retry_after_is_not_retried_during_discovery() {
 }
 
 #[tokio::test]
+async fn http_date_retry_after_and_resource_reads_never_auto_retry() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    // Non-numeric HTTP-date Retry-After is not retried during discovery.
+    let date_attempts = Arc::new(AtomicUsize::new(0));
+    let date_counter = Arc::clone(&date_attempts);
+    let (date_url, date_task) = server(
+        log(),
+        Arc::new(move |_: &Value, _: &HeaderMap| {
+            date_counter.fetch_add(1, Ordering::SeqCst);
+            let mut response = empty(StatusCode::TOO_MANY_REQUESTS);
+            response.headers_mut().insert(
+                "retry-after",
+                "Wed, 21 Oct 2026 07:28:00 GMT".parse().unwrap(),
+            );
+            response
+        }),
+    )
+    .await;
+    let mut date_client =
+        McpClient::new(&date_url, None, crate::SecurityPolicy::default()).unwrap();
+    let error = date_client.open().await.unwrap_err();
+    assert!(
+        matches!(
+            error,
+            McpError::RateLimited {
+                retry_after_secs: None,
+                ..
+            }
+        ),
+        "{error}"
+    );
+    assert_eq!(date_attempts.load(Ordering::SeqCst), 1);
+    date_task.abort();
+
+    // resources/read never auto-retries on 503.
+    let read_attempts = Arc::new(AtomicUsize::new(0));
+    let read_counter = Arc::clone(&read_attempts);
+    let (res_url, res_task) = server(
+        log(),
+        Arc::new(move |message: &Value, _: &HeaderMap| {
+            match message["method"].as_str().unwrap_or_default() {
+                "initialize" => json_response(
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": message["id"],
+                        "result": {
+                            "protocolVersion": crate::mcp::PROTOCOL_VERSION,
+                            "capabilities": {},
+                            "serverInfo": {"name": "res"}
+                        }
+                    })
+                    .to_string(),
+                ),
+                "notifications/initialized" => empty(StatusCode::ACCEPTED),
+                "resources/read" => {
+                    read_counter.fetch_add(1, Ordering::SeqCst);
+                    empty(StatusCode::SERVICE_UNAVAILABLE)
+                }
+                _ => empty(StatusCode::BAD_REQUEST),
+            }
+        }),
+    )
+    .await;
+    let mut res_client = McpClient::new(&res_url, None, crate::SecurityPolicy::default()).unwrap();
+    res_client.open().await.unwrap();
+    let err = res_client
+        .read_resource("ui://app/index.html")
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, McpError::UpstreamUnavailable { status: 503, .. }),
+        "{err}"
+    );
+    assert_eq!(read_attempts.load(Ordering::SeqCst), 1);
+    res_task.abort();
+}
+
+#[tokio::test]
 async fn a_json_rpc_error_is_a_protocol_error_without_the_credential() {
     let (url, task) = server(
         log(),

@@ -59,10 +59,10 @@ async fn mcp_reachable(
 /// Refuses a remote MCP URL whose host is not permitted by
 /// `[mcp] allowed_domains` / `NEHA_ALLOWED_MCP_DOMAINS`.
 pub(super) fn check_mcp_allowed_domain(
-    mcp: &crate::config::McpConfig,
+    allowed_domains: &[String],
     url: &str,
 ) -> Result<(), ApiError> {
-    if mcp.allows_url(url) {
+    if crate::config::mcp_url_matches_allowed_domains(url, allowed_domains) {
         Ok(())
     } else {
         Err(ApiError::forbidden(
@@ -374,7 +374,7 @@ pub(super) async fn mcp_preview_url(
             "an MCP server URL uses https:// (or http:// on loopback) with no query or fragment",
         ));
     }
-    check_mcp_allowed_domain(&context.config.mcp, &url)?;
+    check_mcp_allowed_domain(&deployment.allowed_mcp_domains, &url)?;
     if !deployment.plugins.allow_custom_mcp_urls {
         super::plugins::verify_directory_provenance(
             context,
@@ -511,7 +511,7 @@ pub(super) async fn mcp_add(
             ));
         }
         if !known_for_probe {
-            check_mcp_allowed_domain(&context.config.mcp, &url)?;
+            check_mcp_allowed_domain(&deployment.allowed_mcp_domains, &url)?;
         }
         let connection = mcp_reachable(
             &url,
@@ -573,7 +573,7 @@ pub(super) async fn mcp_add(
         ));
     }
     if !attaching_existing_space_server {
-        check_mcp_allowed_domain(&context.config.mcp, &url)?;
+        check_mcp_allowed_domain(&deployment.allowed_mcp_domains, &url)?;
     }
     // A User who adds an existing Space server with their own credential
     // connects it for themselves; the Admin adding it for the Space attaches

@@ -1441,6 +1441,7 @@ async fn a_deployment_snapshot_supplies_and_updates_the_oauth_client() {
         crate::seam::DeploymentPluginSnapshot {
             plugins: PluginsConfig::default(),
             oauth_clients: vec![deployment_client("https://gmail.example/mcp")],
+            allowed_mcp_domains: Vec::new(),
         },
     ));
     space.set_deployment_plugins(seam.clone());
@@ -1465,6 +1466,7 @@ async fn a_deployment_snapshot_supplies_and_updates_the_oauth_client() {
     seam.set(crate::seam::DeploymentPluginSnapshot {
         plugins: PluginsConfig::default(),
         oauth_clients: Vec::new(),
+        allowed_mcp_domains: Vec::new(),
     });
     let context = space.context();
     let choice = super::super::oauth_sign_in::sign_in_client(
@@ -1506,6 +1508,7 @@ async fn a_new_server_sign_in_rechecks_custom_mcp_urls_at_completion() {
         crate::seam::DeploymentPluginSnapshot {
             plugins: PluginsConfig::default(),
             oauth_clients: Vec::new(),
+            allowed_mcp_domains: Vec::new(),
         },
     ));
     space.set_deployment_plugins(seam.clone());
@@ -1530,6 +1533,7 @@ async fn a_new_server_sign_in_rechecks_custom_mcp_urls_at_completion() {
             ..PluginsConfig::default()
         },
         oauth_clients: Vec::new(),
+        allowed_mcp_domains: Vec::new(),
     });
     let writes = super::super::SignInWrites {
         store: context.store,
@@ -1558,6 +1562,7 @@ async fn a_new_server_sign_in_rechecks_custom_mcp_urls_at_completion() {
     seam.set(crate::seam::DeploymentPluginSnapshot {
         plugins: PluginsConfig::default(),
         oauth_clients: Vec::new(),
+        allowed_mcp_domains: Vec::new(),
     });
     let writes = super::super::SignInWrites {
         store: context.store,
@@ -1583,6 +1588,7 @@ async fn a_new_server_sign_in_rechecks_custom_mcp_urls_at_completion() {
             ..PluginsConfig::default()
         },
         oauth_clients: Vec::new(),
+        allowed_mcp_domains: Vec::new(),
     });
     let pending_existing = super::super::PendingExchange {
         server: Some(server),

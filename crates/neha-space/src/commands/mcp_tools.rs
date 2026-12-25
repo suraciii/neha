@@ -303,6 +303,13 @@ impl McpToolsCache {
         tools: Vec<McpTool>,
         truncated: bool,
     ) {
+        // Compute the entry's byte estimate before acquiring the mutex so
+        // serializing large tool schemas never stalls other cache readers.
+        let incoming =
+            CachedRunTools::estimate_bytes(&url, &headers, credential.as_deref(), &tools);
+        if incoming > MAX_RUN_CACHE_BYTES {
+            return;
+        }
         let mut cache = self.inner.lock().expect("MCP tools cache");
         if cache.generation != generation {
             return;
@@ -313,11 +320,6 @@ impl McpToolsCache {
             if cache.run_entries.len() >= MAX_RUN_CACHE_ENTRIES {
                 cache.run_entries.clear();
             }
-        }
-        let incoming =
-            CachedRunTools::estimate_bytes(&url, &headers, credential.as_deref(), &tools);
-        if incoming > MAX_RUN_CACHE_BYTES {
-            return;
         }
         let retained: usize = cache.run_entries.values().map(|entry| entry.bytes).sum();
         if retained.saturating_add(incoming) > MAX_RUN_CACHE_BYTES {
