@@ -15,6 +15,7 @@ import {
   isBotColour,
   loadPreferredEngine,
   pictureColour,
+  savePreferredEngine,
 } from "./index";
 
 afterEach(() => {
@@ -473,5 +474,19 @@ describe("BotPictureEditor", () => {
     expect(status.textContent).toContain("Green");
     flush(() => setPicture({ ...current, colour: "red" }));
     expect(status.textContent).toContain("Red");
+  });
+
+  it("never persists or loads vermilion as the preferred default engine for new custom Bots", () => {
+    localStorage.removeItem("neha.avatarEngine");
+    savePreferredEngine("grokbot");
+    expect(loadPreferredEngine()).toBe("grokbot");
+
+    savePreferredEngine("vermilion");
+    expect(localStorage.getItem("neha.avatarEngine")).toBe("grokbot");
+    expect(loadPreferredEngine()).toBe("grokbot");
+
+    // Even if an older session stored vermilion, new custom Bots fall back to the default engine.
+    localStorage.setItem("neha.avatarEngine", "vermilion");
+    expect(loadPreferredEngine()).toBe("gummy");
   });
 });

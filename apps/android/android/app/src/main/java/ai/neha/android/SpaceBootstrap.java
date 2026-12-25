@@ -362,6 +362,34 @@ final class SpaceBootstrap {
     }
 
     /**
+     * Resolves the page URL to open in a multi-Space deployment's root overlay.
+     *
+     * <p>A requested page on {@code rootOrigin} is preserved, except a bare
+     * root path ({@code /} or empty, with no query or fragment) rewrites to
+     * {@code /console} so users land in the Console instead of the public
+     * landing page. An absent or unrelated URL falls back to
+     * {@code /console/spaces}.
+     */
+    static String resolveDeploymentRootPage(String rootOrigin, String pageUrl) {
+        String normalizedRoot = normalizeRootOrigin(rootOrigin);
+        if (normalizedRoot == null) return null;
+        if (pageUrl == null || !isRootOriginUrl(normalizedRoot, pageUrl)) {
+            return normalizedRoot + "/console/spaces";
+        }
+        URI uri = parseUri(pageUrl.trim());
+        if (uri != null) {
+            String rawPath = uri.getRawPath();
+            boolean bareRootPath = rawPath == null || rawPath.isEmpty() || "/".equals(rawPath);
+            boolean emptyQuery = uri.getRawQuery() == null || uri.getRawQuery().isEmpty();
+            boolean emptyFragment = uri.getRawFragment() == null || uri.getRawFragment().isEmpty();
+            if (bareRootPath && emptyQuery && emptyFragment) {
+                return normalizedRoot + "/console";
+            }
+        }
+        return pageUrl;
+    }
+
+    /**
      * Whether {@code pathname} belongs to the Hosted Console's routes.
      *
      * <p>The Console owns {@code /console} and its sections, the entry files
@@ -450,6 +478,7 @@ final class SpaceBootstrap {
         return isConsolePath(path)
             || "/space-invite".equals(path)
             || "/invite".equals(path)
+            || "/register".equals(path)
             || "/setup".equals(path)
             || "/login".equals(path)
             || "/reset".equals(path)

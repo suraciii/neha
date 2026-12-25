@@ -94,7 +94,7 @@ export default function GetAppsDialog(props: GetAppsDialogProps) {
           <IosSafariGuide guide={guide()} />
         </Show>
         <Show when={guide().branch === "ios-other"}>
-          <IosOtherGuide location={props.location} />
+          <IosOtherGuide guide={guide()} location={props.location} />
         </Show>
         <Show when={guide().branch === "ios-installed"}>
           <IosInstalledGuide onOpenNotifications={props.onOpenNotifications} />
@@ -187,7 +187,9 @@ function IosSafariGuide(props: { guide: AppGuide }) {
 }
 
 // iOS behind a browser that cannot add a Home Screen app.
-function IosOtherGuide(props: { location: { origin: string } }) {
+function IosOtherGuide(props: { guide: AppGuide; location: { origin: string } }) {
+  const browserUrl = () =>
+    props.guide.consoleRoot ? `${props.location.origin}/console` : props.location.origin;
   return (
     <section class="get-apps__primary" aria-labelledby="get-apps-primary-title">
       <h3 class="get-apps__primary-title" id="get-apps-primary-title">
@@ -198,7 +200,7 @@ function IosOtherGuide(props: { location: { origin: string } }) {
         <li>{t("clientApps.ios.otherStep1")}</li>
         <li>{t("clientApps.ios.otherStep2")}</li>
       </ol>
-      <CopyableValue value={props.location.origin} class="get-apps__copy" />
+      <CopyableValue value={browserUrl()} class="get-apps__copy" />
     </section>
   );
 }
@@ -224,8 +226,14 @@ function reachablePhoneOrigin(
   location: { origin: string; hostname: string },
 ): string | null {
   const target = guide.connectability.desktopTargetOrigin;
-  if (target !== null && !isLoopbackUrl(target)) return target;
-  return isLoopbackHostname(location.hostname) ? null : location.origin;
+  const base =
+    target !== null && !isLoopbackUrl(target)
+      ? target
+      : isLoopbackHostname(location.hostname)
+        ? null
+        : location.origin;
+  if (base === null) return null;
+  return guide.consoleRoot ? `${base.replace(/\/+$/, "")}/console` : base;
 }
 
 // Desktop reader explicitly inspecting iPhone / iPad instructions: show a
@@ -413,6 +421,8 @@ function AndroidGuide(props: {
   onOpenConnect?: () => void;
 }) {
   const inApp = () => props.guide.branch === "android-inapp";
+  const inAppBrowserUrl = () =>
+    props.guide.consoleRoot ? `${props.location.origin}/console` : props.location.origin;
   const apk = createMemo(() => androidDownloadLink(props.guide.downloads));
   // A phone cannot scan a code drawn on its own screen, so this block - the
   // reader's own Android device - offers the installer and the browser app.
@@ -424,7 +434,7 @@ function AndroidGuide(props: {
           {t("clientApps.android.inappTitle")}
         </h3>
         <p class="get-apps__text">{t("clientApps.android.inappBody")}</p>
-        <CopyableValue value={props.location.origin} class="get-apps__copy" />
+        <CopyableValue value={inAppBrowserUrl()} class="get-apps__copy" />
       </Show>
       <Show when={!inApp()}>
         <h3 class="get-apps__primary-title" id="get-apps-primary-title">

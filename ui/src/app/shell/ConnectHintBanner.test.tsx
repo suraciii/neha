@@ -58,6 +58,8 @@ const IPHONE =
   "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1";
 const IPHONE_WECHAT =
   "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 MicroMessenger/8.0.49";
+const IPHONE_CHROME =
+  "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/128.0.6613.98 Mobile/15E148 Safari/604.1";
 const IPAD_MAC_PLATFORM =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15";
 const ANDROID =
@@ -117,7 +119,7 @@ describe("the home-screen hint after a browser connect", () => {
     expect(hintText(view.container)).toBe("Tap Share, then Add to Home Screen.");
   });
 
-  it("guides iOS non-Safari and Android in-app browsers to open in the system browser", () => {
+  it("guides iOS in-app, standalone iOS non-Safari, and Android in-app browsers with accurate instructions", () => {
     setEnvironment(IPHONE_WECHAT, "iPhone", 5);
     const iosWechat = render(() => (
       <ConnectHintBanner
@@ -127,9 +129,46 @@ describe("the home-screen hint after a browser connect", () => {
       />
     ));
     expect(iosWechat.getByText("Open in Safari to add Neha to your Home Screen.")).toBeTruthy();
+    expect(
+      iosWechat.getByText(
+        "Choose Open in Safari in the top-right menu for full-screen use and notifications.",
+      ),
+    ).toBeTruthy();
     expect(iosWechat.getByRole("button", { name: "View steps" })).toBeTruthy();
     expect(iosWechat.queryByRole("link", { name: "or download the Android app" })).toBeNull();
     cleanup();
+
+    // Standalone iOS Chrome has no top-right "Open in Safari" menu item.
+    setEnvironment(IPHONE_CHROME, "iPhone", 5);
+    const iosChrome = render(() => (
+      <ConnectHintBanner
+        deployment={LOCAL_WITH_APK}
+        downloads={apkDownloads}
+        onDismiss={() => {}}
+      />
+    ));
+    expect(iosChrome.getByText("Open in Safari to add Neha to your Home Screen.")).toBeTruthy();
+    expect(
+      iosChrome.getByText("Open this address in Safari for full-screen use and notifications."),
+    ).toBeTruthy();
+    expect(iosChrome.queryByText(/top-right menu/)).toBeNull();
+    expect(iosChrome.getByRole("button", { name: "View steps" })).toBeTruthy();
+    cleanup();
+
+    flush(() => setLocale("zh-CN"));
+    const iosChromeZh = render(() => (
+      <ConnectHintBanner
+        deployment={LOCAL_WITH_APK}
+        downloads={apkDownloads}
+        onDismiss={() => {}}
+      />
+    ));
+    expect(
+      iosChromeZh.getByText("请在 Safari 中打开此地址，即可全屏使用并开启通知。"),
+    ).toBeTruthy();
+    expect(iosChromeZh.queryByText(/右上角菜单/)).toBeNull();
+    cleanup();
+    flush(() => setLocale("en-US"));
 
     setEnvironment(ANDROID_WECHAT, "Linux armv8l", 5);
     const androidWechat = render(() => (

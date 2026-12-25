@@ -164,7 +164,7 @@ export default function TaskFormSheet(props: TaskFormSheetProps) {
   // A create starts on the name; promotion starts on the target Board; an edit
   // has no name field, so the first editable value takes the keyboard.
   onSettled(() => {
-    const first = overviewCreate()
+    const first = untrack(overviewCreate)
       ? (boardSelect ?? textInput ?? tagsInput)
       : (textInput ?? boardSelect ?? tagsInput);
     first?.focus();
@@ -232,18 +232,22 @@ export default function TaskFormSheet(props: TaskFormSheetProps) {
   createEffect(
     () =>
       chooseBoard()
-        ? [
-            ...(overviewCreate() ? writableGroups().map((known) => known.id) : []),
-            ...writableBoards().map((known) => known.board),
-          ]
+        ? {
+            ids: [
+              ...(overviewCreate() ? writableGroups().map((known) => known.id) : []),
+              ...writableBoards().map((known) => known.board),
+            ],
+            isPromote: props.mode === "promote",
+          }
         : null,
-    (ids) => {
-      if (ids === null) return;
+    (target) => {
+      if (target === null) return;
+      const { ids, isPromote } = target;
       const [first] = ids;
       if (ids.length === 0) {
         setSelectedBoardId("");
       } else if (!ids.includes(untrack(selectedBoardId))) {
-        setSelectedBoardId(props.mode === "promote" && first !== undefined ? first : "");
+        setSelectedBoardId(isPromote && first !== undefined ? first : "");
       }
     },
   );
@@ -268,10 +272,18 @@ export default function TaskFormSheet(props: TaskFormSheetProps) {
   );
   let promoteGeneration = 0;
   createEffect(
-    () => (chooseBoard() ? { boardId: selectedBoardId(), commands: props.commands } : null),
+    () => {
+      if (!chooseBoard()) return null;
+      const boardId = selectedBoardId();
+      return {
+        boardId,
+        commands: props.commands,
+        isGroupTarget: overviewCreate() && writableGroups().some((g) => g.id === boardId),
+      };
+    },
     (target) => {
       if (target === null) return;
-      const { boardId, commands } = target;
+      const { boardId, commands, isGroupTarget } = target;
       const current = ++promoteGeneration;
       setNeeds([]);
       if (boardId === "") {
@@ -281,7 +293,6 @@ export default function TaskFormSheet(props: TaskFormSheetProps) {
       }
       setPromoteTasks(untrack(() => props.tasks.filter((task) => task.group === boardId)));
       setPromoteTitles({});
-      const isGroupTarget = overviewCreate() && writableGroups().some((g) => g.id === boardId);
       void Promise.all([
         commands
           .command("task_list", isGroupTarget ? { group: boardId } : { board: boardId })

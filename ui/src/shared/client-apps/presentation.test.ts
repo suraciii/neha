@@ -246,6 +246,14 @@ describe("the other devices under the primary block", () => {
     expect(root.consoleRoot).toBe(true);
     expect(root.deploymentAddress).toBe("https://neha.example.com");
 
+    const rootWithTrailingSlash = resolveAppGuide({
+      env: env(UA.macChrome),
+      deployment: { ...subdomain, root_origin: "https://neha.example.com/" },
+      downloads: downloads(FULL),
+      location,
+    });
+    expect(rootWithTrailingSlash.consoleRoot).toBe(true);
+
     const paired = resolveAppGuide({
       env: env(UA.macChrome),
       deployment: { ...subdomain, connect_enabled: true },

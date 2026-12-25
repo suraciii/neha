@@ -1438,6 +1438,9 @@ pub fn parse(name: &str, arguments: &str) -> Result<Call, String> {
             if arguments.start_run && arguments.state != Some(neha::record::TaskState::Draft) {
                 return Err("start_run is only valid when state is \"draft\"".to_owned());
             }
+            if arguments.start_run && arguments.assignee.is_none() {
+                return Err("start_run requires an assignee".to_owned());
+            }
             Ok(Call::Space(SpaceCall::Task(TaskCall::Create {
                 title,
                 text: arguments.text,

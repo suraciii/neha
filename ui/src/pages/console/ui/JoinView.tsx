@@ -7,6 +7,7 @@ import {
   clearOAuthError,
   createResendCooldown,
   ExternalProviders,
+  InAppBrowserNotice,
   oauthErrorCode,
   oauthErrorText,
 } from "@/shared/authentication";
@@ -106,6 +107,7 @@ export default function JoinView(props: JoinViewProps) {
         <p class="host__muted">
           {props.account ? t("console.join.hint") : t("console.join.redeem_hint")}
         </p>
+        <InAppBrowserNotice />
         <Show when={oauthError()}>
           {(code) => (
             <Banner tone="error" class="host__error">

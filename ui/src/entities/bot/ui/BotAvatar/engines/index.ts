@@ -191,7 +191,9 @@ export function loadPreferredEngine(
   try {
     const saved =
       typeof localStorage !== "undefined" ? localStorage.getItem(LAST_ENGINE_STORAGE_KEY) : null;
-    const matched = saved ? findEngine(saved, engines) : undefined;
+    // The official vermilion brand die belongs to the Primary Bot; custom Bots
+    // should not inherit it as their default even if saved earlier.
+    const matched = saved && saved !== "vermilion" ? findEngine(saved, engines) : undefined;
     if (matched) return matched.id;
   } catch {
     // Private browsing or disabled storage falls back cleanly.
@@ -200,6 +202,7 @@ export function loadPreferredEngine(
 }
 
 export function savePreferredEngine(engineId: BotPictureEngine): void {
+  if (engineId === "vermilion") return;
   try {
     if (typeof localStorage !== "undefined") {
       localStorage.setItem(LAST_ENGINE_STORAGE_KEY, engineId);

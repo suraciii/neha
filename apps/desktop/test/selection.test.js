@@ -900,12 +900,21 @@ test("recognizes the SingleOrigin Host cookie and deployment-root entries", () =
   assert.equal(isHostCookie("neha_space_abc"), false);
   for (const path of [
     "/space-invite",
+    "/space-invite/",
     "/invite",
+    "/invite/",
+    "/register",
+    "/register/",
     "/setup",
+    "/setup/",
     "/login",
+    "/login/",
     "/reset",
+    "/reset/",
     "/device",
+    "/device/",
     "/console",
+    "/console/",
     "/console/spaces",
     "/admin",
     "/admin/accounts",
@@ -915,7 +924,8 @@ test("recognizes the SingleOrigin Host cookie and deployment-root entries", () =
     assert.equal(isRootEntryPath(path), true, path);
   }
   assert.equal(isRootEntryPath("/chat"), false);
-  assert.equal(isRootEntryPath("/space-invite/"), false);
+  assert.equal(isRootEntryPath("/register-other"), false);
+  assert.equal(isRootEntryPath("/space-invite/extra"), false);
   assert.equal(isRootEntryPath("/console-other"), false);
 });
 

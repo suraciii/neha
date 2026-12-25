@@ -279,7 +279,7 @@ const core = {
   "bot.picture.vermilion.cue.work": "Got it",
   "bot.picture.vermilion.motion": "Responses",
   "bot.picture.vermilion.note":
-    "Official vermilion Neha die. Plays quiet one-shot responses in its own chat.",
+    "Official vermilion Neha die. Plays quiet one-shot responses in the Primary Bot's chat.",
   "bot.unlisted": "Unlisted Bot {number}",
   "bots.colour.black": "Black",
   "bots.colour.blue": "Blue",
@@ -461,8 +461,10 @@ const core = {
     "Install this Space as an app for full-screen use and notifications.",
   "connect.homeScreen.dismiss": "Dismiss",
   "connect.homeScreen.ios": "Tap Share, then Add to Home Screen.",
-  "connect.homeScreen.iosOtherBody":
+  "connect.homeScreen.iosInappBody":
     "Choose Open in Safari in the top-right menu for full-screen use and notifications.",
+  "connect.homeScreen.iosOtherBody":
+    "Open this address in Safari for full-screen use and notifications.",
   "connect.homeScreen.iosOtherTitle": "Open in Safari to add Neha to your Home Screen.",
   "connect.homeScreen.other":
     "Use your browser menu to add this page to your home screen or install the app. If you use more than one Space, add each Space to the Home Screen separately. You can put them in the same folder.",

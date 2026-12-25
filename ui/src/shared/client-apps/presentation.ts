@@ -345,7 +345,8 @@ export function resolveAppGuide(input: AppGuideInput): AppGuide {
   }
 
   const consoleRoot =
-    deployment.address_mode === "subdomain" && deployment.root_origin === location.origin;
+    deployment.address_mode === "subdomain" &&
+    deployment.root_origin.replace(/\/+$/, "") === location.origin;
   // A multi-Space deployment takes one code for every Space, so the address
   // is always the deployment's root — on a Space page too, not this Space's
   // own origin. A SingleOrigin deployment has only the one origin.

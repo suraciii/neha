@@ -1808,6 +1808,9 @@ fn normalize_management_call(call: &mut SpaceManagementCall) -> Result<(), Strin
                 if task.start_run && task.state != Some(TaskState::Draft) {
                     return Err("start_run is only valid when state is \"draft\"".to_owned());
                 }
+                if task.start_run && task.assignee.is_none() {
+                    return Err("start_run requires an assignee".to_owned());
+                }
             }
         }
         SpaceManagementCall::RouteToBoard(arguments) => {
@@ -1818,6 +1821,9 @@ fn normalize_management_call(call: &mut SpaceManagementCall) -> Result<(), Strin
                 }
                 if task.start_run && task.state != Some(TaskState::Draft) {
                     return Err("start_run is only valid when state is \"draft\"".to_owned());
+                }
+                if task.start_run && task.assignee.is_none() {
+                    return Err("start_run requires an assignee".to_owned());
                 }
             }
         }

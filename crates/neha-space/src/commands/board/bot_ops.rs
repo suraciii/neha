@@ -52,6 +52,19 @@ async fn write_bot_tasks(
         plane,
     } = write;
     let BoardRun { bot, run, acting } = run;
+    if matches!(mode, BotTaskWriteMode::Single) && start_run {
+        if tasks
+            .first()
+            .is_none_or(|item| item.state != Some(TaskState::Draft))
+        {
+            return Err(ApiError::invalid_argument(
+                "start_run is only valid when state is \"draft\"",
+            ));
+        }
+        if tasks.first().is_none_or(|item| item.assignee.is_none()) {
+            return Err(ApiError::invalid_argument("start_run requires an assignee"));
+        }
+    }
     if tasks
         .iter()
         .any(|item| item.title.is_some() || item.state == Some(TaskState::Draft))

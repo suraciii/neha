@@ -1315,6 +1315,254 @@ async fn draft_tasks_never_auto_claim_and_support_start_run_attach_set_state_and
     );
 }
 
+#[tokio::test]
+async fn task_create_deduplicates_cloned_files_and_rejects_unassigned_start_run() {
+    let scope = TaskSpace::open().await;
+
+    // 1. start_run=true without an assignee must be rejected with InvalidArgument.
+    let err = scope
+        .user(CommandCall::TaskCreate {
+            group: scope.group,
+            title: Some("No assignee".to_owned()),
+            text: "Should fail".to_owned(),
+            state: Some(neha::record::TaskState::Draft),
+            start_run: Some(true),
+            assignee: None,
+            tags: Vec::new(),
+            needs: Vec::new(),
+            file_ids: None,
+            source_chat: None,
+        })
+        .await
+        .expect_err("start_run without assignee must fail");
+    assert_eq!(err.code(), neha::error::ErrorCode::InvalidArgument);
+
+    // 2. Forwarding two distinct source Files with identical (sha256, name, media_type)
+    //    from another readable container into a target Group must deduplicate
+    //    attached_file_ids instead of failing MessageAdded::validate()
+    //    ("a Message lists a File once").
+    let source_container = scope.board;
+    let dup_a = Id::new();
+    let dup_b = Id::new();
+    let unique = Id::new();
+    let sha_dup = "a".repeat(64);
+    let sha_unique = "b".repeat(64);
+    scope
+        .space
+        .record(
+            Id::new(),
+            "seed-duplicate-source-files",
+            vec![
+                EventDraft::new(
+                    EventKind::FileAdded,
+                    Author::User(scope.owner.id),
+                    json!({
+                        "file": dup_a,
+                        "chat": source_container,
+                        "name": "spec.png",
+                        "media_type": "image/png",
+                        "size": 128,
+                        "sha256": sha_dup,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::FileAdded,
+                    Author::User(scope.owner.id),
+                    json!({
+                        "file": dup_b,
+                        "chat": source_container,
+                        "name": "spec.png",
+                        "media_type": "image/png",
+                        "size": 128,
+                        "sha256": sha_dup,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::FileAdded,
+                    Author::User(scope.owner.id),
+                    json!({
+                        "file": unique,
+                        "chat": source_container,
+                        "name": "notes.txt",
+                        "media_type": "text/plain",
+                        "size": 64,
+                        "sha256": sha_unique,
+                    }),
+                ),
+            ],
+            json!({}),
+        )
+        .await;
+
+    // Two identical files collapse to one File without triggering MessageAdded::validate.
+    let created_single = scope
+        .user(CommandCall::TaskCreate {
+            group: scope.group,
+            title: Some("Duplicate pair".to_owned()),
+            text: "Forwarding duplicate files".to_owned(),
+            state: Some(neha::record::TaskState::Draft),
+            start_run: None,
+            assignee: Some(scope.helper),
+            tags: Vec::new(),
+            needs: Vec::new(),
+            file_ids: Some(vec![dup_a, dup_b]),
+            source_chat: None,
+        })
+        .await
+        .expect("identical forwarded files must deduplicate cleanly");
+    let single_msg_id: Id = created_single["message"].as_str().unwrap().parse().unwrap();
+    let single_msg = scope
+        .space
+        .plane
+        .store
+        .reader()
+        .message_by_id(single_msg_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(single_msg.file_ids().len(), 1);
+
+    // Identical pair plus a distinct file preserves order and attaches each unique File once.
+    let created_multi = scope
+        .user(CommandCall::TaskCreate {
+            group: scope.group,
+            title: Some("Mixed files".to_owned()),
+            text: "Forwarding duplicate and unique files".to_owned(),
+            state: Some(neha::record::TaskState::Draft),
+            start_run: None,
+            assignee: Some(scope.helper),
+            tags: Vec::new(),
+            needs: Vec::new(),
+            file_ids: Some(vec![dup_a, unique, dup_b]),
+            source_chat: None,
+        })
+        .await
+        .expect("mixed forwarded files must deduplicate while preserving order");
+    let multi_msg_id: Id = created_multi["message"].as_str().unwrap().parse().unwrap();
+    let multi_msg = scope
+        .space
+        .plane
+        .store
+        .reader()
+        .message_by_id(multi_msg_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(multi_msg.file_ids().len(), 2);
+    assert_eq!(multi_msg.file_ids()[0], single_msg.file_ids()[0]);
+}
+
+#[tokio::test]
+async fn task_reopen_rejects_unclaimable_task_until_claimant_or_assignee_is_available() {
+    let scope = TaskSpace::open().await;
+
+    // Ensure scope.helper is a claimant on the standalone Board so creating an
+    // unassigned Ready Task claims it, then complete that claim cleanly.
+    scope
+        .user(CommandCall::BoardUpdate {
+            board: scope.board,
+            name: None,
+            description: None,
+            clear_description: false,
+            claimants: Some(vec![scope.helper]),
+            tags: None,
+        })
+        .await
+        .unwrap();
+    let created = scope
+        .user(CommandCall::TaskCreate {
+            group: scope.board,
+            title: Some("Reopen check".to_owned()),
+            text: "Board task".to_owned(),
+            state: Some(neha::record::TaskState::Ready),
+            start_run: None,
+            assignee: None,
+            tags: Vec::new(),
+            needs: Vec::new(),
+            file_ids: None,
+            source_chat: None,
+        })
+        .await
+        .unwrap();
+    let task_id: Id = created["task"].as_str().unwrap().parse().unwrap();
+    let claimed = scope.task(&created["task"]).await;
+    assert_eq!(claimed.state, neha::record::TaskState::Claimed);
+    let active_run = claimed.active_run.expect("claimed Task has an active run");
+    scope
+        .space
+        .record(
+            Id::new(),
+            "complete-board-task-for-reopen-test",
+            vec![
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(scope.helper),
+                    json!({
+                        "run": active_run,
+                        "status": "succeeded",
+                        "subagents_pending": false,
+                    }),
+                )
+                .acting(scope.owner.id),
+                EventDraft::new(
+                    EventKind::TaskStateChanged,
+                    Author::User(scope.owner.id),
+                    json!({
+                        "task": task_id,
+                        "state": "completed",
+                        "by": scope.owner.id,
+                    }),
+                ),
+            ],
+            json!({}),
+        )
+        .await;
+
+    // Remove all claimants from the Board so reopening would strand the unassigned Task.
+    scope
+        .user(CommandCall::BoardUpdate {
+            board: scope.board,
+            name: None,
+            description: None,
+            clear_description: false,
+            claimants: Some(Vec::new()),
+            tags: None,
+        })
+        .await
+        .unwrap();
+
+    let err = scope
+        .user(CommandCall::TaskReopen { task: task_id })
+        .await
+        .expect_err("reopening an unassigned Task on a Board with no claimants must fail");
+    assert_eq!(err.code(), neha::error::ErrorCode::InvalidArgument);
+    assert_eq!(
+        scope.task(&created["task"]).await.state,
+        neha::record::TaskState::Completed
+    );
+
+    // Restoring a claimant makes reopen succeed and claim the Task again.
+    scope
+        .user(CommandCall::BoardUpdate {
+            board: scope.board,
+            name: None,
+            description: None,
+            clear_description: false,
+            claimants: Some(vec![scope.helper]),
+            tags: None,
+        })
+        .await
+        .unwrap();
+    scope
+        .user(CommandCall::TaskReopen { task: task_id })
+        .await
+        .expect("reopening with a live claimant succeeds");
+    assert_eq!(
+        scope.task(&created["task"]).await.state,
+        neha::record::TaskState::Claimed
+    );
+}
+
 fn done_id_string(id: Id) -> String {
     id.to_string()
 }
