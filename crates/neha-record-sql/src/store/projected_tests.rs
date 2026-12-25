@@ -4348,3 +4348,53 @@ async fn record_usage_clamps_cost_totals_to_match_stored_ledger_row() {
     );
     store.close().await.unwrap();
 }
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn pg_unified_group_task_writable_follows_min_reader_version() {
+    let Some(url) = crate::postgres::test_database_url() else {
+        return;
+    };
+    let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+    let admin = crate::postgres::test_admin_pool(&url, &schema)
+        .await
+        .unwrap();
+    let space = Id::new();
+    let record = Arc::new(
+        Store::open_postgres((*pool).clone(), space)
+            .await
+            .expect("open postgres store"),
+    );
+    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    assert!(
+        projected.unified_group_task_writable().await.unwrap(),
+        "fresh schema 73 space allows unified Group/Task writes"
+    );
+
+    sqlx::query("UPDATE neha_schema SET min_reader_version = 72")
+        .execute(&admin)
+        .await
+        .unwrap();
+    assert!(
+        !projected.unified_group_task_writable().await.unwrap(),
+        "min_reader_version < 73 must refuse schema 73 Task/Group writes"
+    );
+
+    sqlx::query("UPDATE neha_schema SET min_reader_version = 73")
+        .execute(&admin)
+        .await
+        .unwrap();
+    assert!(
+        projected.unified_group_task_writable().await.unwrap(),
+        "min_reader_version == 73 re-enables schema 73 writes"
+    );
+
+    drop(projected);
+    let record = Arc::try_unwrap(record).ok().expect("single record handle");
+    record.close().await.unwrap();
+    admin.close().await;
+    pool.close().await;
+    crate::postgres::drop_test_schema(&url, &schema)
+        .await
+        .unwrap();
+}

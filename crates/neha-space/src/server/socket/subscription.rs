@@ -1381,6 +1381,7 @@ mod tests {
             EventKind::GroupUpdated,
             EventKind::GroupMemberAdded,
             EventKind::GroupMemberRemoved,
+            EventKind::GroupArchived,
             EventKind::GroupDeleted,
             EventKind::GroupGrantSet,
             EventKind::GroupGrantRevoked,
@@ -1527,9 +1528,10 @@ mod tests {
                 .groups
                 .values()
                 .filter(|group| {
-                    state
-                        .group_role(group.id, account)
-                        .is_some_and(|role| role.includes(neha::record::GroupRole::Post))
+                    !group.archived
+                        && state
+                            .group_role(group.id, account)
+                            .is_some_and(|role| role.includes(neha::record::GroupRole::Post))
                 })
                 .map(|group| group.id)
                 .collect(),

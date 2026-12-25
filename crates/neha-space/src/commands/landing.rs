@@ -58,6 +58,11 @@ pub(crate) fn validate_landing_target(
                     "only a Group manager may name it as an invitation target",
                 ));
             }
+            if group.archived {
+                return Err(ApiError::invalid_argument(
+                    "an archived Group cannot be an invitation target",
+                ));
+            }
             Ok(group.name.clone())
         }
         _ => Err(ApiError::invalid_argument(
@@ -138,7 +143,7 @@ pub(crate) async fn apply_invitation_landing(
                 let manages = state
                     .group_role(id, inviter.id)
                     .is_some_and(|role| role.includes(GroupRole::Manage));
-                if !manages {
+                if group.archived || !manages {
                     return Ok(());
                 }
                 // An explicit membership record is the Group's own answer and an

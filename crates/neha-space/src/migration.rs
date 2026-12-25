@@ -1286,7 +1286,7 @@ async fn postgres_v37_checksum(
 /// Additive Space columns that an N-1 stopped SQLite source may lack. When
 /// absent from the source, PostgreSQL supplies the column's `DEFAULT`; when
 /// present, migration copies them faithfully.
-const OPTIONAL_SPACE_SOURCE_COLUMNS: [(&str, &str); 13] = [
+const OPTIONAL_SPACE_SOURCE_COLUMNS: [(&str, &str); 15] = [
     ("bots", "starter_prompts_json"),
     ("commands", "created_at"),
     ("messages", "files_json"),
@@ -1300,6 +1300,8 @@ const OPTIONAL_SPACE_SOURCE_COLUMNS: [(&str, &str); 13] = [
     ("background_processes", "agent_tool"),
     ("background_processes", "agent_session_id"),
     ("background_processes", "conversation_snapshot"),
+    ("tasks", "title"),
+    ("groups", "archived"),
 ];
 
 #[allow(clippy::too_many_arguments)]
@@ -1570,10 +1572,11 @@ pub async fn verify_target_space_objects(
         || !postgres::v70_schema_present(connection).await?
         || !postgres::v71_schema_present(connection).await?
         || !postgres::v72_schema_present(connection).await?
+        || !postgres::v73_schema_present(connection).await?
         || !postgres::clean_space_indexes_valid(connection).await?
     {
         return Err(invalid(format!(
-            "unsupported PostgreSQL target schema: Space {space_version}/{space_minimum} is missing schema 63/64/65/66/67/68/69/70 objects (schema 67 indexes, schema 68 update policy, schema 69 usage-total objects, schema 70 reservation table, schema 71 conversation columns, schema 72 message source column) or valid clean indexes; run migrate-schema --expand before migration"
+            "unsupported PostgreSQL target schema: Space {space_version}/{space_minimum} is missing schema 63/64/65/66/67/68/69/70 objects (schema 67 indexes, schema 68 update policy, schema 69 usage-total objects, schema 70 reservation table, schema 71 conversation columns, schema 72 message source column, schema 73 task title/group archive columns) or valid clean indexes; run migrate-schema --expand before migration"
         )));
     }
     Ok(())
@@ -3429,12 +3432,12 @@ mod tests {
         store.close().await.unwrap();
 
         let db_path = dir.path().join("db").join(DATABASE_FILE);
-        // 1. Schema 67, 68, and 69 sources are older than the supported source
-        //    floor (schema 70) and must be refused.
+        // 1. Schema 68, 69, and 70 sources are older than the supported source
+        //    floor (schema 71) and must be refused.
         for (version, expected) in [
-            (67_i64, "schema version 67"),
             (68_i64, "schema version 68"),
             (69_i64, "schema version 69"),
+            (70_i64, "schema version 70"),
         ] {
             let mut conn = SqliteConnection::connect(&format!("sqlite://{}", db_path.display()))
                 .await
@@ -3456,19 +3459,18 @@ mod tests {
             assert!(refused.contains(expected), "unexpected refusal: {refused}");
         }
 
-        // 2. An authentic N-2 schema 70 source (without the additive schema 71
-        //    conversation columns or schema 72 message source column) loads
-        //    cleanly without rebuilding.
+        // 2. An authentic N-2 schema 71 source (without the additive schema 72
+        //    message source column or schema 73 task title / group archive columns)
+        //    loads cleanly without rebuilding.
         let mut conn = SqliteConnection::connect(&format!("sqlite://{}", db_path.display()))
             .await
             .unwrap();
         for sql in [
-            "ALTER TABLE background_processes DROP COLUMN agent_tool",
-            "ALTER TABLE background_processes DROP COLUMN agent_session_id",
-            "ALTER TABLE background_processes DROP COLUMN conversation_snapshot",
             "ALTER TABLE messages DROP COLUMN source_channel",
-            "PRAGMA user_version = 70",
-            "UPDATE meta SET value = '70' WHERE key = 'min_reader_version'",
+            "ALTER TABLE tasks DROP COLUMN title",
+            "ALTER TABLE groups DROP COLUMN archived",
+            "PRAGMA user_version = 71",
+            "UPDATE meta SET value = '71' WHERE key = 'min_reader_version'",
         ] {
             sqlx::query(sql).execute(&mut conn).await.unwrap();
         }
@@ -3476,8 +3478,8 @@ mod tests {
 
         let source = SourceSpace::load(dir.path(), None)
             .await
-            .expect("a certified N-2 schema 70 source loads");
-        assert_eq!(source.schema_version, 70);
+            .expect("a certified N-2 schema 71 source loads");
+        assert_eq!(source.schema_version, 71);
         assert!(
             !source.rebuild_projections,
             "certified N-2 schema 70 source copies directly without rebuild"
@@ -3587,20 +3589,19 @@ mod tests {
         drop(projected);
         store.close().await.unwrap();
 
-        // A stopped schema 70 Space predates the schema 71 conversation columns
-        // and the schema 72 message source column: the target starts them empty
-        // and the certified markers still copy directly.
+        // A stopped schema 71 Space predates the schema 72 message source column
+        // and the schema 73 task title / group archive columns: the target starts
+        // them empty/default and the certified markers still copy directly.
         let db_path = dir.path().join("db").join(DATABASE_FILE);
         let mut conn = SqliteConnection::connect(&format!("sqlite://{}", db_path.display()))
             .await
             .unwrap();
         for sql in [
-            "ALTER TABLE background_processes DROP COLUMN agent_tool",
-            "ALTER TABLE background_processes DROP COLUMN agent_session_id",
-            "ALTER TABLE background_processes DROP COLUMN conversation_snapshot",
             "ALTER TABLE messages DROP COLUMN source_channel",
-            "PRAGMA user_version = 70",
-            "UPDATE meta SET value = '70' WHERE key = 'min_reader_version'",
+            "ALTER TABLE tasks DROP COLUMN title",
+            "ALTER TABLE groups DROP COLUMN archived",
+            "PRAGMA user_version = 71",
+            "UPDATE meta SET value = '71' WHERE key = 'min_reader_version'",
         ] {
             sqlx::query(sql).execute(&mut conn).await.unwrap();
         }
@@ -3608,8 +3609,8 @@ mod tests {
 
         let source = SourceSpace::load(dir.path(), None)
             .await
-            .expect("a schema 70 source without newer optional objects loads");
-        assert_eq!(source.schema_version, 70);
+            .expect("a schema 71 source without newer optional objects loads");
+        assert_eq!(source.schema_version, 71);
         assert!(
             !source.rebuild_projections,
             "the missing newer columns are treated as empty instead of forcing a rebuild"
@@ -3692,7 +3693,7 @@ mod tests {
         drop(projected);
         store.close().await.unwrap();
 
-        // A pruned schema 70 Space still treats the absent schema 71/72
+        // A pruned schema 71 Space still treats the absent schema 72/73
         // objects as empty: floor_seq > 0 forbids a rebuild, so trusted markers
         // carry the direct copy.
         let db_path = dir.path().join("db").join(DATABASE_FILE);
@@ -3700,14 +3701,13 @@ mod tests {
             .await
             .unwrap();
         for sql in [
-            "ALTER TABLE background_processes DROP COLUMN agent_tool",
-            "ALTER TABLE background_processes DROP COLUMN agent_session_id",
-            "ALTER TABLE background_processes DROP COLUMN conversation_snapshot",
             "ALTER TABLE messages DROP COLUMN source_channel",
+            "ALTER TABLE tasks DROP COLUMN title",
+            "ALTER TABLE groups DROP COLUMN archived",
             "DELETE FROM events WHERE seq <= 1",
             "INSERT OR REPLACE INTO meta (key, value) VALUES ('floor_seq', '1')",
-            "PRAGMA user_version = 70",
-            "UPDATE meta SET value = '70' WHERE key = 'min_reader_version'",
+            "PRAGMA user_version = 71",
+            "UPDATE meta SET value = '71' WHERE key = 'min_reader_version'",
         ] {
             sqlx::query(sql).execute(&mut conn).await.unwrap();
         }
@@ -3715,8 +3715,8 @@ mod tests {
 
         let source = SourceSpace::load(dir.path(), None)
             .await
-            .expect("a pruned schema 70 source without schema 71/72 objects loads");
-        assert_eq!(source.schema_version, 70);
+            .expect("a pruned schema 71 source without schema 72/73 objects loads");
+        assert_eq!(source.schema_version, 71);
         assert_eq!(source.floor_seq, Seq::from_i64(1).unwrap());
         assert!(
             !source.rebuild_projections,
@@ -3782,7 +3782,7 @@ mod tests {
         drop(projected);
         store.close().await.unwrap();
 
-        // A stopped schema 70 Space missing the additive schema 62 index still
+        // A stopped schema 71 Space missing the additive schema 62 index still
         // copies directly: the target recreates the index, so its absence never
         // forces a projection rebuild.
         let db_path = dir.path().join("db").join(DATABASE_FILE);
@@ -3790,13 +3790,12 @@ mod tests {
             .await
             .unwrap();
         for sql in [
-            "ALTER TABLE background_processes DROP COLUMN agent_tool",
-            "ALTER TABLE background_processes DROP COLUMN agent_session_id",
-            "ALTER TABLE background_processes DROP COLUMN conversation_snapshot",
             "ALTER TABLE messages DROP COLUMN source_channel",
+            "ALTER TABLE tasks DROP COLUMN title",
+            "ALTER TABLE groups DROP COLUMN archived",
             "DROP INDEX IF EXISTS runs_active_bot_chat",
-            "PRAGMA user_version = 70",
-            "UPDATE meta SET value = '70' WHERE key = 'min_reader_version'",
+            "PRAGMA user_version = 71",
+            "UPDATE meta SET value = '71' WHERE key = 'min_reader_version'",
         ] {
             sqlx::query(sql).execute(&mut conn).await.unwrap();
         }
@@ -3804,8 +3803,8 @@ mod tests {
 
         let source = SourceSpace::load(dir.path(), None)
             .await
-            .expect("a schema 70 source without runs_active_bot_chat loads");
-        assert_eq!(source.schema_version, 70);
+            .expect("a schema 71 source without runs_active_bot_chat loads");
+        assert_eq!(source.schema_version, 71);
         assert!(
             !source.rebuild_projections,
             "the missing schema 62 index does not force a rebuild"

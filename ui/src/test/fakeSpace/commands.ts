@@ -1342,8 +1342,10 @@ export class FakeCommands {
         // the assignment below fails to compile until the test either handles
         // it or names it explicitly here.
         type UnsupportedCommandName =
+          | "group_archive"
           | "group_threads_list"
           | "group_canvas_save"
+          | "task_set_state"
           | "space_info"
           | "chat_suggestions"
           | "computer_grant_add"

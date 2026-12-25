@@ -935,7 +935,7 @@ async fn build_context(
                     state
                         .groups
                         .values()
-                        .filter(|group| group.board_id == Some(board.board))
+                        .filter(|group| !group.archived && group.board_id == Some(board.board))
                         .map(|group| group.id),
                 );
             }

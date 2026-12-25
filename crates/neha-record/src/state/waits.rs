@@ -1890,6 +1890,7 @@ mod tests {
             origin_message: None,
             external_taint: None,
             thread: user_msg,
+            title: None,
             owner: user,
             assignee: Some(bot),
             tags: Vec::new(),

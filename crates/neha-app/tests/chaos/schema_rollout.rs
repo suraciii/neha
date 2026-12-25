@@ -1,6 +1,9 @@
 use anyhow::{Context as _, Result};
 use neha::id::Id;
-use neha::schema::{MESSAGE_SOURCE_CHANNEL_SCHEMA_VERSION, WEB_SEARCH_SCHEMA_VERSION};
+use neha::schema::{
+    MESSAGE_SOURCE_CHANNEL_SCHEMA_VERSION, UNIFIED_GROUP_TASK_SCHEMA_VERSION,
+    WEB_SEARCH_SCHEMA_VERSION,
+};
 use neha_deployment::test_support::postgres::{
     HOST_SCHEMA_VERSION, OLDEST_SUPPORTED_SPACE_VERSION, RETIRED_V39_TABLES, V37_TABLES,
 };
@@ -185,6 +188,14 @@ impl Rollout {
         }
         if space_version < MESSAGE_SOURCE_CHANNEL_SCHEMA_VERSION {
             sqlx::query("ALTER TABLE messages DROP COLUMN IF EXISTS source_channel")
+                .execute(&admin)
+                .await?;
+        }
+        if space_version < UNIFIED_GROUP_TASK_SCHEMA_VERSION {
+            sqlx::query("ALTER TABLE tasks DROP COLUMN IF EXISTS title")
+                .execute(&admin)
+                .await?;
+            sqlx::query("ALTER TABLE groups DROP COLUMN IF EXISTS archived")
                 .execute(&admin)
                 .await?;
         }
@@ -498,6 +509,11 @@ impl Rollout {
         Ok(neha_record_sql::postgres::v72_schema_present(&mut connection).await?)
     }
 
+    async fn v73_objects_present(&self) -> Result<bool> {
+        let mut connection = self.admin.acquire().await?;
+        Ok(neha_record_sql::postgres::v73_schema_present(&mut connection).await?)
+    }
+
     async fn v69_objects_present(&self) -> Result<bool> {
         let mut conn = self.admin.acquire().await?;
         Ok(
@@ -569,8 +585,12 @@ async fn expand_keeps_physical_n_minus_one_and_real_old_binary_starts() -> Resul
         "the unexpanded old-binary schema 71 fixture already has the schema 71 conversation columns"
     );
     assert!(
-        !rollout.v72_objects_present().await?,
-        "the unexpanded old-binary schema 71 fixture must not have the schema 72 message source column"
+        rollout.v72_objects_present().await?,
+        "the unexpanded old-binary schema 72 fixture already has the schema 72 message source column"
+    );
+    assert!(
+        !rollout.v73_objects_present().await?,
+        "the unexpanded old-binary schema 72 fixture must not have the schema 73 task title or group archived columns"
     );
     let output = cli_stdout(&rollout.migrate("--expand").await?)?;
     assert!(
@@ -648,6 +668,10 @@ async fn expand_keeps_physical_n_minus_one_and_real_old_binary_starts() -> Resul
     assert!(
         rollout.v72_objects_present().await?,
         "expand must install the schema 72 message source column"
+    );
+    assert!(
+        rollout.v73_objects_present().await?,
+        "expand must install the schema 73 task title and group archived columns"
     );
     let mut old = rollout
         .start_space(&rollout.old_binary, "old-after-expand")
@@ -784,12 +808,16 @@ async fn expand_accepts_an_expanded_oldest_supported_baseline() -> Result<()> {
         "the oldest supported fixture already has the schema 70 reservation table before expand"
     );
     assert!(
-        !rollout.v71_objects_present().await?,
-        "the oldest supported fixture must not have the schema 71 conversation columns before expand"
+        rollout.v71_objects_present().await?,
+        "the oldest supported schema 71 fixture already has the schema 71 conversation columns before expand"
     );
     assert!(
         !rollout.v72_objects_present().await?,
         "the oldest supported fixture must not have the schema 72 message source column before expand"
+    );
+    assert!(
+        !rollout.v73_objects_present().await?,
+        "the oldest supported fixture must not have the schema 73 task title or group archived columns before expand"
     );
     // The pinned N-1 binary is schema 71, one release ahead of this oldest
     // supported schema 70 fixture. It must refuse until expand installs the
@@ -853,6 +881,10 @@ async fn expand_accepts_an_expanded_oldest_supported_baseline() -> Result<()> {
     assert!(
         rollout.v72_objects_present().await?,
         "expand must install the schema 72 message source column on the oldest supported baseline"
+    );
+    assert!(
+        rollout.v73_objects_present().await?,
+        "expand must install the schema 73 task title and group archived columns on the oldest supported baseline"
     );
     assert_eq!(
         rollout.versions().await?,
@@ -1010,6 +1042,14 @@ async fn new_binary_completes_expand_and_contract_drops_retired_tables_and_block
     assert!(
         rollout.v71_objects_present().await?,
         "contract must keep the schema 71 conversation columns"
+    );
+    assert!(
+        rollout.v72_objects_present().await?,
+        "contract must keep the schema 72 message source column"
+    );
+    assert!(
+        rollout.v73_objects_present().await?,
+        "contract must keep the schema 73 task title and group archived columns"
     );
     for table in RETIRED_V39_TABLES
         .into_iter()

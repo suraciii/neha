@@ -919,6 +919,7 @@ async fn run_board_step(
                 task.assignee,
                 task.tags.clone(),
                 task.needs.clone(),
+                crate::commands::TaskCreateOptions::default(),
                 task_origin,
             )
             .await
@@ -992,6 +993,7 @@ async fn run_board_step(
                 task.assignee,
                 task.tags.clone(),
                 task.needs.clone(),
+                crate::commands::TaskCreateOptions::default(),
                 task_origin,
             )
             .await
@@ -2388,6 +2390,7 @@ const MAX_BOARD_OUTPUTS: usize = 5;
 #[derive(Clone, Default)]
 struct BoardTaskCounts {
     total: u32,
+    draft: u32,
     waiting: u32,
     ready: u32,
     claimed: u32,
@@ -2401,6 +2404,7 @@ impl BoardTaskCounts {
     fn add(&mut self, state: TaskState) {
         self.total += 1;
         match state {
+            TaskState::Draft => self.draft += 1,
             TaskState::Waiting => self.waiting += 1,
             TaskState::Ready => self.ready += 1,
             TaskState::Claimed => self.claimed += 1,
@@ -2416,6 +2420,7 @@ impl BoardTaskCounts {
             "total": self.total,
             "blocked": self.blocked,
             "by_state": {
+                "draft": self.draft,
                 "waiting": self.waiting,
                 "ready": self.ready,
                 "claimed": self.claimed,

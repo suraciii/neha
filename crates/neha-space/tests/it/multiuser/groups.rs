@@ -1248,6 +1248,8 @@ async fn group_tasks_promote_reassign_and_refuse_unauthorized_assignment() {
         CommandCall::TaskPromote {
             message: promoted_root,
             board: None,
+            title: None,
+            state: None,
             assignee: Some(bot),
             tags: vec!["urgent".to_owned()],
             needs: Vec::new(),
@@ -1293,7 +1295,10 @@ async fn group_tasks_promote_reassign_and_refuse_unauthorized_assignment() {
         &mut fixture.owner,
         CommandCall::TaskCreate {
             group: fixture.group,
+            title: None,
             text: "reassign this Task".to_owned(),
+            state: None,
+            start_run: None,
             assignee: Some(other_bot),
             tags: Vec::new(),
             needs: Vec::new(),
@@ -1305,6 +1310,8 @@ async fn group_tasks_promote_reassign_and_refuse_unauthorized_assignment() {
         &mut fixture.owner,
         CommandCall::TaskUpdate {
             task,
+            title: None,
+            clear_title: None,
             clear_assignee: None,
             assignee: Some(bot),
             tags: None,
@@ -1335,6 +1342,8 @@ async fn group_tasks_promote_reassign_and_refuse_unauthorized_assignment() {
         &mut fixture.owner,
         CommandCall::TaskUpdate {
             task,
+            title: None,
+            clear_title: None,
             clear_assignee: None,
             assignee: None,
             tags: Some(vec!["urgent".to_owned()]),
@@ -1368,6 +1377,8 @@ async fn group_tasks_promote_reassign_and_refuse_unauthorized_assignment() {
             &mut fixture.owner,
             CommandCall::TaskUpdate {
                 task,
+                title: None,
+                clear_title: None,
                 clear_assignee: Some(true),
                 assignee: None,
                 tags: None,
@@ -1416,6 +1427,8 @@ async fn group_tasks_promote_reassign_and_refuse_unauthorized_assignment() {
             CommandCall::TaskPromote {
                 message: root,
                 board: None,
+                title: None,
+                state: None,
                 assignee: Some(other_bot),
                 tags: Vec::new(),
                 needs: Vec::new(),
@@ -1426,6 +1439,8 @@ async fn group_tasks_promote_reassign_and_refuse_unauthorized_assignment() {
             CommandCall::TaskPromote {
                 message: root,
                 board: None,
+                title: None,
+                state: None,
                 assignee: Some(other_bot),
                 tags: Vec::new(),
                 needs: Vec::new(),
@@ -1460,7 +1475,10 @@ async fn group_tasks_promote_reassign_and_refuse_unauthorized_assignment() {
         &mut fixture.member,
         CommandCall::TaskCreate {
             group: fixture.group,
+            title: None,
             text: "existing Task".to_owned(),
+            state: None,
+            start_run: None,
             assignee: Some(other_bot),
             tags: Vec::new(),
             needs: Vec::new(),
@@ -1505,7 +1523,10 @@ async fn group_tasks_promote_reassign_and_refuse_unauthorized_assignment() {
             &mut fixture.member,
             CommandCall::TaskCreate {
                 group: fixture.group,
+                title: None,
                 text: "must not be created".to_owned(),
+                state: None,
+                start_run: None,
                 assignee: Some(bot),
                 tags: Vec::new(),
                 needs: Vec::new(),
@@ -1520,6 +1541,8 @@ async fn group_tasks_promote_reassign_and_refuse_unauthorized_assignment() {
             CommandCall::TaskPromote {
                 message: blocked_root,
                 board: None,
+                title: None,
+                state: None,
                 assignee: Some(bot),
                 tags: Vec::new(),
                 needs: Vec::new(),
@@ -1533,6 +1556,8 @@ async fn group_tasks_promote_reassign_and_refuse_unauthorized_assignment() {
             &mut fixture.member,
             CommandCall::TaskUpdate {
                 task: existing,
+                title: None,
+                clear_title: None,
                 clear_assignee: None,
                 assignee: Some(bot),
                 tags: None,
@@ -1794,7 +1819,10 @@ async fn a_group_board_claims_tasks_and_unlocks_dependencies() {
         &mut fixture.owner,
         CommandCall::TaskCreate {
             group: fixture.group,
+            title: None,
             text: "first task".to_owned(),
+            state: None,
+            start_run: None,
             assignee: None,
             tags: Vec::new(),
             needs: Vec::new(),
@@ -1833,7 +1861,10 @@ async fn a_group_board_claims_tasks_and_unlocks_dependencies() {
         &mut fixture.owner,
         CommandCall::TaskCreate {
             group: fixture.group,
+            title: None,
             text: "second task".to_owned(),
+            state: None,
+            start_run: None,
             assignee: None,
             tags: Vec::new(),
             needs: vec![first_task],
@@ -1910,7 +1941,10 @@ async fn a_group_board_claims_tasks_and_unlocks_dependencies() {
         &mut fixture.owner,
         CommandCall::TaskCreate {
             group: fixture.group,
+            title: None,
             text: "third task".to_owned(),
+            state: None,
+            start_run: None,
             assignee: None,
             tags: Vec::new(),
             needs: Vec::new(),

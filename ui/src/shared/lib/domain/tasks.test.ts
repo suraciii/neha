@@ -34,10 +34,19 @@ function task(task: string, state: TaskState, overrides: Partial<TaskView> = {})
 describe("a Board Task's lane", () => {
   it("maps every lifecycle state to one reading lane", () => {
     expect(
-      (["waiting", "ready", "claimed", "blocked", "failed", "completed", "canceled"] as const).map(
-        boardTaskLane,
-      ),
-    ).toEqual(["todo", "todo", "doing", "attention", "attention", "done", "canceled"]);
+      (
+        [
+          "draft",
+          "waiting",
+          "ready",
+          "claimed",
+          "blocked",
+          "failed",
+          "completed",
+          "canceled",
+        ] as const
+      ).map(boardTaskLane),
+    ).toEqual(["todo", "todo", "todo", "doing", "attention", "attention", "done", "canceled"]);
   });
 });
 

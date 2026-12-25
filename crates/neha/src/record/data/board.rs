@@ -10,11 +10,46 @@ use crate::record::{EventDataError, GroupPrincipal, GroupRole};
 /// The largest Board Canvas, in UTF-8 bytes.
 pub const MAX_BOARD_CANVAS_BYTES: usize = 64 * 1024;
 
+/// The longest readable title a Task may carry, in characters.
+pub const MAX_TASK_TITLE_CHARS: usize = 120;
+
+/// Checks an optional Task title (and its companion clear flag).
+///
+/// A Task title must be bounded, printable, non-blank, and not a bare
+/// `@mention` handle (such as `@Neha`) with no real topic text.
+pub fn validate_task_title(title: Option<&str>, clear: bool) -> Result<(), EventDataError> {
+    if clear && title.is_some() {
+        return Err(EventDataError::Data(
+            "a Task update cannot both set and clear its title".to_owned(),
+        ));
+    }
+    let Some(title) = title else {
+        return Ok(());
+    };
+    let trimmed = title.trim();
+    if trimmed.is_empty()
+        || trimmed.chars().count() > MAX_TASK_TITLE_CHARS
+        || title.chars().any(char::is_control)
+    {
+        return Err(EventDataError::Data(format!(
+            "a Task title must be 1 to {MAX_TASK_TITLE_CHARS} characters without control characters"
+        )));
+    }
+    if trimmed.starts_with('@') && !trimmed.contains(char::is_whitespace) {
+        return Err(EventDataError::Data(
+            "a Task title cannot be a bare @mention".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 /// One Task's lifecycle state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(rename_all = "snake_case")]
 pub enum TaskState {
+    /// Parked or under alignment in Backlog; never auto-claimed or auto-completed.
+    Draft,
     /// Its dependencies are not complete.
     Waiting,
     /// It may be claimed and run.
@@ -36,6 +71,7 @@ impl TaskState {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::Draft => "draft",
             Self::Waiting => "waiting",
             Self::Ready => "ready",
             Self::Claimed => "claimed",
@@ -58,6 +94,10 @@ pub struct TaskCreated {
     pub group: Id,
     /// The Message that heads the Task's Thread.
     pub root_message: Id,
+    /// An optional short human-readable title; absent falls back to the Thread preview.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub title: Option<String>,
     /// The User the Task belongs to.
     pub owner: Id,
     /// A named Bot, when the Task names one.
@@ -100,6 +140,13 @@ pub struct TaskCreated {
     pub external_taint: Option<bool>,
 }
 
+impl TaskCreated {
+    /// Checks the title a Task creation carries.
+    pub fn validate(&self) -> Result<(), EventDataError> {
+        validate_task_title(self.title.as_deref(), false)
+    }
+}
+
 /// The data of `neha.task.updated`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
@@ -107,6 +154,14 @@ pub struct TaskCreated {
 pub struct TaskUpdated {
     /// The Task.
     pub task: Id,
+    /// The new human-readable title, when the change sets one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub title: Option<String>,
+    /// Whether the change clears the explicit title back to Thread preview fallback.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub clear_title: Option<bool>,
     /// The new named Bot, when the change names one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -123,6 +178,13 @@ pub struct TaskUpdated {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub needs: Option<Vec<Id>>,
+}
+
+impl TaskUpdated {
+    /// Checks the title an update sets or clears.
+    pub fn validate(&self) -> Result<(), EventDataError> {
+        validate_task_title(self.title.as_deref(), self.clear_title.unwrap_or(false))
+    }
 }
 
 /// The data of `neha.task.state_changed`.

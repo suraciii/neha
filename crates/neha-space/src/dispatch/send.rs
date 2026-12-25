@@ -934,7 +934,11 @@ fn check_send_rules(
         }
         require_readable_conversation(&state, arguments.chat, account)?;
         if state.container_archived(arguments.chat) {
-            return Err(ApiError::conflict("the Board is archived"));
+            let label = match state.container_kind(arguments.chat) {
+                Some(neha_record::state::ContainerKind::Group) => "the Group is archived",
+                _ => "the Board is archived",
+            };
+            return Err(ApiError::conflict(label));
         }
         if is_group
             && !state
@@ -1381,7 +1385,11 @@ async fn stable_lock_plan(
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
             if state.container_archived(arguments.chat) {
-                return Err(ApiError::conflict("the Board is archived"));
+                let label = match state.container_kind(arguments.chat) {
+                    Some(neha_record::state::ContainerKind::Group) => "the Group is archived",
+                    _ => "the Board is archived",
+                };
+                return Err(ApiError::conflict(label));
             }
             if !state
                 .container_role(arguments.chat, account)

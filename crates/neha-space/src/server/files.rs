@@ -1013,11 +1013,11 @@ impl BotContainer {
         }
     }
 
-    /// Whether it is archived; a Group never is.
+    /// Whether it is archived.
     fn archived(&self) -> bool {
         match self {
             Self::Board(board) => board.archived,
-            Self::Group(_) => false,
+            Self::Group(group) => group.archived,
         }
     }
 
@@ -1406,6 +1406,7 @@ fn bot_task_view(task: neha_record::state::TaskView) -> commands::responses::Bot
         task: task.task,
         group: task.group,
         thread: task.thread,
+        title: task.title,
         owner: task.owner,
         state: task.state,
         assignee: task.assignee,

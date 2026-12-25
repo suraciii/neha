@@ -6,8 +6,8 @@
 
 use neha::id::Id;
 use neha::record::{
-    Author, Event, GroupBotSubscription, GroupBotSubscriptionSet, GroupCanvasSaved, GroupCreated,
-    GroupDeleted, GroupGrantRevoked, GroupGrantSet, GroupMemberAdded, GroupMemberRef,
+    Author, Event, GroupArchived, GroupBotSubscription, GroupBotSubscriptionSet, GroupCanvasSaved,
+    GroupCreated, GroupDeleted, GroupGrantRevoked, GroupGrantSet, GroupMemberAdded, GroupMemberRef,
     GroupMemberRemoved, GroupPrincipal, GroupRole, GroupUpdated,
 };
 
@@ -105,6 +105,7 @@ where
             active_runs: Vec::new(),
             deleted_bots: Vec::new(),
             board_id: None,
+            archived: false,
             background: None,
             canvas: None,
             canvas_present: None,
@@ -157,6 +158,9 @@ where
     let group = state
         .group_mut(&data.group)
         .ok_or("a Canvas save names its Group")?;
+    if group.archived {
+        return Err("an archived Group's Canvas cannot be saved".to_owned());
+    }
     let expected = group
         .canvas
         .as_ref()
@@ -512,6 +516,31 @@ where
         })
         .ok_or("a subscription names a Group Bot")?;
     member.subscription = Some(data.subscription);
+    Ok(())
+}
+
+/// Applies one `neha.group.archived` event, including restoration.
+pub(super) fn apply_archived<S: StateAccess>(
+    state: &mut S,
+    event: &Event,
+    data: GroupArchived,
+) -> Result<(), String> {
+    let Author::User(actor) = event.author else {
+        return Err("a Group is archived by a User".to_owned());
+    };
+    if state.user(&actor).is_none() {
+        return Err("a Group archive author must exist".to_owned());
+    }
+    if !state
+        .group_role(data.group, actor)
+        .is_some_and(|role| role.includes(GroupRole::Manage))
+    {
+        return Err("only a Group manager changes its archive state".to_owned());
+    }
+    state
+        .group_mut(&data.group)
+        .ok_or("an archived Group must exist")?
+        .archived = data.archived;
     Ok(())
 }
 

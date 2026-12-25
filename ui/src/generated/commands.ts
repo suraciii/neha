@@ -1876,6 +1876,19 @@ labs: Array<LabFlagView>,
 details: Array<FeatureFlagDetailView>, };
 
 /**
+ * The Group an archive or restore changed.
+ */
+export type GroupArchiveResult = {
+/**
+ * The Group.
+ */
+group: string,
+/**
+ * True when archived, false when restored.
+ */
+archived: boolean, };
+
+/**
  * The subscription a `group_bot_subscribe` changed.
  */
 export type GroupBotSubscribeResult = {
@@ -5174,10 +5187,12 @@ export type CommandResultMap = {
   group_member_add: GroupMemberResult;
   group_member_remove: GroupMemberResult;
   group_leave: GroupLeaveResult;
+  group_archive: GroupArchiveResult;
   group_delete: GroupDeleteResult;
   task_create: TaskCreateResult;
   task_promote: TaskPromoteResult;
   task_update: TaskUpdateResult;
+  task_set_state: TaskStateResult;
   task_list: Array<TaskView>;
   task_show: TaskView;
   task_cancel: TaskStateResult;

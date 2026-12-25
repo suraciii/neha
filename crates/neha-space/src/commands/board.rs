@@ -33,9 +33,13 @@ mod tasks;
 pub(crate) use self::boards::{
     BoardCreateInput, board_archive, board_canvas_save, board_create, board_delete,
     board_file_delete, board_grant, board_grant_landing, board_update, listed_board,
+    stop_container_and_append,
 };
 pub(super) use self::boards::{board_list, board_show};
-pub(crate) use self::bot_ops::{create_from_bot, list_from_bot, plan_from_bot, settle_from_bot};
+pub(crate) use self::bot_ops::{
+    attach_from_bot, create_from_bot, list_from_bot, plan_from_bot, set_state_from_bot,
+    settle_from_bot,
+};
 pub(crate) use self::delivery::{
     DeliveryDecision, claim_cascade_drafts, delivery_decision_locked,
     has_pending_claim_work_locked, resolve_claim, verify_run_origin_message,
@@ -43,12 +47,15 @@ pub(crate) use self::delivery::{
 #[cfg(feature = "test-support")]
 pub(crate) use self::schedule::fail_board_schedule_for_test;
 pub(crate) use self::schedule::{
-    schedule_container, schedule_for_bot, schedule_freed_bots, schedule_ready_containers,
+    queue_draft_alignment_run, schedule_container, schedule_for_bot, schedule_freed_bots,
+    schedule_ready_containers,
+};
+pub(crate) use self::tasks::{
+    TaskCreateOptions, require_unified_group_task_writable, task_create, task_create_from_bot,
 };
 pub(super) use self::tasks::{
-    task_cancel, task_list, task_promote, task_reopen, task_show, task_update,
+    task_cancel, task_list, task_promote, task_reopen, task_set_state, task_show, task_update,
 };
-pub(crate) use self::tasks::{task_create, task_create_from_bot};
 
 // The parts the submodules share with each other.
 #[allow(unused_imports)]
@@ -69,7 +76,11 @@ fn group_read(state: &neha_record::state::State, group: Id, account: Id) -> Resu
 fn group_post(state: &neha_record::state::State, group: Id, account: Id) -> Result<(), ApiError> {
     group_read(state, group, account)?;
     if state.container_archived(group) {
-        return Err(ApiError::conflict("the Board is archived"));
+        let label = match state.container_kind(group) {
+            Some(neha_record::state::ContainerKind::Group) => "the Group is archived",
+            _ => "the Board is archived",
+        };
+        return Err(ApiError::conflict(label));
     }
     if !state
         .container_role(group, account)

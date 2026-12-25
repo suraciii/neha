@@ -265,6 +265,14 @@ fn draft(kind: EventKind) -> EventDraft {
                 "subscription": "mentions",
             }),
         ),
+        EventKind::GroupArchived => EventDraft::new(
+            kind,
+            Author::User(user),
+            serde_json::json!({
+                "group": Id::new(),
+                "archived": true,
+            }),
+        ),
         EventKind::StandingWorkAdded => {
             let bot = Id::new();
             EventDraft::new(

@@ -7,7 +7,7 @@ Messaging is the floor of Neha: one calm place where a User talks with a teammat
 ## Why this way
 
 - **One Chat per User and Bot**: Keeping a single continuous Chat per User and Bot preserves relationship continuity and lets everyday work start with zero setup or Task overhead.
-- **Groups keep multi-Bot coordination in the open**: When work spans multiple Bots or teammates, a Group makes every Handoff visible in one shared Record while single-level Threads isolate parallel topics.
+- **Groups keep multi-Bot coordination in the open**: When work spans multiple Bots or teammates, a Group makes every Handoff visible in one shared Record while single-level Threads isolate parallel topics. A Group stays a pure conversation until it tracks Tasks, surfaces its Board view on demand, and can be archived read-only when finished.
 - **One Message unit**: Treating text, Space-held Files, and structured Cards (Approvals, Questions, Credentials, Pages, Apps) uniformly lets streams, Search, Threads, and Notifications work cleanly everywhere.
 - **Delivery channels without split history**: Web Push and Chat channels (WeChat and Telegram) extend reach outside the browser as pure delivery layers over the Space Record. They never create a second siloed history.
 

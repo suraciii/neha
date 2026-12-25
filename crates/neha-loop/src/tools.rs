@@ -106,8 +106,9 @@ pub use process::{
 };
 pub use screen::{ScreenBatch, ScreenStep, screen_specs};
 pub use self_containers::{
-    CREATE_BOARD, CREATE_GROUP, SELF_CONTAINER_NAMES, SelfContainerCall, SelfCreateBoardArguments,
-    SelfCreateGroupArguments, create_board_spec, create_group_spec, is_self_container,
+    CREATE_BOARD, CREATE_GROUP, CREATE_TASK, LIST_MY_GROUPS, SELF_CONTAINER_NAMES,
+    SelfContainerCall, SelfCreateBoardArguments, SelfCreateGroupArguments, SelfCreateTaskArguments,
+    create_board_spec, create_group_spec, create_task_spec, is_self_container, list_my_groups_spec,
     parse_self_container, self_container_specs,
 };
 pub use skill_save::{
@@ -117,7 +118,8 @@ pub use subagent::{
     MAX_SUBAGENT_PROMPT_BYTES, MAX_SUBAGENT_TITLE_BYTES, SubagentCall, subagent_specs,
 };
 pub use task::{
-    MAX_TASK_PLAN_TASKS, PlannedTask, TASK_CREATE, TASK_FAIL, TASK_PLAN, TASK_RELEASE, TaskCall,
+    MAX_TASK_PLAN_TASKS, PlannedTask, TASK_ATTACH, TASK_CREATE, TASK_FAIL, TASK_PLAN, TASK_RELEASE,
+    TASK_SET_STATE, TaskCall,
 };
 pub use vault::{
     CREDENTIAL_NAMES, ListedCredential, VaultCall, granted_output, list_output, request_output,
@@ -161,7 +163,10 @@ use self::screen::screen_batch;
 use self::subagent::{
     SubagentListArguments, SubagentSendArguments, SubagentSpawnArguments, SubagentStopArguments,
 };
-use self::task::{TaskArguments, TaskCreateArguments, TaskPlanArguments, task_specs};
+use self::task::{
+    TaskArguments, TaskAttachArguments, TaskCreateArguments, TaskPlanArguments,
+    TaskSetStateArguments, check_draft_or_ready, normalize_task_title, task_specs,
+};
 use self::vault::vault_specs;
 
 mod apps;
@@ -190,7 +195,7 @@ pub fn browser_specs() -> Vec<ToolSpec> {
 /// `load_tools`. The retired application tool names live in
 /// [`LEGACY_APP_NAMES`] and are included by [`is_builtin`] for historical
 /// replay without taking slots in this current vocabulary.
-pub const NAMES: [&str; 91] = [
+pub const NAMES: [&str; 95] = [
     SHELL,
     READ_FILE,
     WRITE_FILE,
@@ -199,6 +204,8 @@ pub const NAMES: [&str; 91] = [
     RUN_SKILL_SCRIPT,
     HANDOFF_TO_BOT,
     TASK_CREATE,
+    TASK_ATTACH,
+    TASK_SET_STATE,
     TASK_PLAN,
     TASK_LIST,
     TASK_RELEASE,
@@ -279,6 +286,8 @@ pub const NAMES: [&str; 91] = [
     SKILL_SAVE,
     CREATE_BOARD,
     CREATE_GROUP,
+    LIST_MY_GROUPS,
+    CREATE_TASK,
     DOCUMENT_NAMES[0],
     DOCUMENT_NAMES[1],
     DOCUMENT_NAMES[2],
@@ -288,7 +297,13 @@ pub const NAMES: [&str; 91] = [
 pub fn is_task(name: &str) -> bool {
     matches!(
         name,
-        TASK_CREATE | TASK_PLAN | TASK_LIST | TASK_RELEASE | TASK_FAIL
+        TASK_CREATE
+            | TASK_ATTACH
+            | TASK_SET_STATE
+            | TASK_PLAN
+            | TASK_LIST
+            | TASK_RELEASE
+            | TASK_FAIL
     )
 }
 
@@ -1239,8 +1254,10 @@ pub fn parse(name: &str, arguments: &str) -> Result<Call, String> {
         SKILL_SAVE => {
             parse_skill_save(arguments).map(|call| Call::Space(SpaceCall::SkillSave(call)))
         }
-        CREATE_BOARD | CREATE_GROUP => parse_self_container(name, arguments)
-            .map(|call| Call::Space(SpaceCall::SelfContainer(call))),
+        CREATE_BOARD | CREATE_GROUP | LIST_MY_GROUPS | CREATE_TASK => {
+            parse_self_container(name, arguments)
+                .map(|call| Call::Space(SpaceCall::SelfContainer(call)))
+        }
         TRANSFER_FILE => {
             let arguments: TransferFileArguments =
                 serde_json::from_str(arguments).map_err(|error| error.to_string())?;
@@ -1333,16 +1350,58 @@ pub fn parse(name: &str, arguments: &str) -> Result<Call, String> {
             if arguments.text.trim().is_empty() {
                 return Err("task_create needs text".to_owned());
             }
+            let title = normalize_task_title(arguments.title)?;
+            if let Some(state) = arguments.state {
+                check_draft_or_ready(state)?;
+            }
+            if arguments.start_run && arguments.state != Some(neha::record::TaskState::Draft) {
+                return Err("start_run is only valid when state is \"draft\"".to_owned());
+            }
             Ok(Call::Space(SpaceCall::Task(TaskCall::Create {
+                title,
                 text: arguments.text,
+                state: arguments.state,
+                start_run: arguments.start_run,
                 tags: arguments.tags,
                 needs: arguments.needs,
                 assignee: arguments.assignee,
             })))
         }
-        TASK_PLAN => {
-            let arguments: TaskPlanArguments =
+        TASK_ATTACH => {
+            let arguments: TaskAttachArguments =
                 serde_json::from_str(arguments).map_err(|error| error.to_string())?;
+            let title = normalize_task_title(arguments.title)?;
+            if let Some(state) = arguments.state {
+                check_draft_or_ready(state)?;
+            }
+            Ok(Call::Space(SpaceCall::Task(TaskCall::Attach {
+                title,
+                state: arguments.state,
+                tags: arguments.tags,
+                needs: arguments.needs,
+                assignee: arguments.assignee,
+            })))
+        }
+        TASK_SET_STATE => {
+            let arguments: TaskSetStateArguments =
+                serde_json::from_str(arguments).map_err(|error| error.to_string())?;
+            let state = check_draft_or_ready(arguments.state)?;
+            let title = normalize_task_title(arguments.title)?;
+            Ok(Call::Space(SpaceCall::Task(TaskCall::SetState {
+                task: arguments.task,
+                state,
+                title,
+            })))
+        }
+        TASK_PLAN => {
+            let mut arguments: TaskPlanArguments =
+                serde_json::from_str(arguments).map_err(|error| error.to_string())?;
+            for item in &mut arguments.tasks {
+                item.title = normalize_task_title(item.title.take())?;
+                if let Some(state) = item.state {
+                    check_draft_or_ready(state)?;
+                }
+            }
             Ok(Call::Space(SpaceCall::Task(TaskCall::Plan {
                 call: String::new(),
                 tasks: arguments.tasks,

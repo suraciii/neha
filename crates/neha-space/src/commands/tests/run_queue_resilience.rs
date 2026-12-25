@@ -274,7 +274,10 @@ impl RunSpace {
             Id::new(),
             CommandCall::TaskCreate {
                 group,
+                title: None,
                 text: text.to_owned(),
+                state: None,
+                start_run: None,
                 assignee: Some(self.bot),
                 tags: Vec::new(),
                 needs: Vec::new(),

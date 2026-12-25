@@ -507,6 +507,7 @@ mod tests {
             origin_message: None,
             external_taint: None,
             thread: ids.thread,
+            title: None,
             owner: ids.acting,
             assignee: Some(ids.bot),
             tags: Vec::new(),

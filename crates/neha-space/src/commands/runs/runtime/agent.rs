@@ -274,6 +274,8 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                             }
                         }
                         neha_loop::tools::TaskCall::Create { .. }
+                        | neha_loop::tools::TaskCall::Attach { .. }
+                        | neha_loop::tools::TaskCall::SetState { .. }
                         | neha_loop::tools::TaskCall::Plan { .. } => {
                             let Some(plane) = self.plane else {
                                 return Ok(ActionResult::failed(
@@ -294,13 +296,35 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                             };
                             let created = match call {
                                 neha_loop::tools::TaskCall::Create {
+                                    title,
                                     text,
+                                    state,
+                                    start_run,
                                     tags,
                                     needs,
                                     assignee,
                                 } => {
                                     crate::commands::create_from_bot(
-                                        write, run, log.chat, text, tags, needs, assignee,
+                                        write, run, log.chat, title, text, state, start_run, tags,
+                                        needs, assignee,
+                                    )
+                                    .await
+                                }
+                                neha_loop::tools::TaskCall::Attach {
+                                    title,
+                                    state,
+                                    tags,
+                                    needs,
+                                    assignee,
+                                } => {
+                                    crate::commands::attach_from_bot(
+                                        write, run, log.chat, title, state, tags, needs, assignee,
+                                    )
+                                    .await
+                                }
+                                neha_loop::tools::TaskCall::SetState { task, state, title } => {
+                                    crate::commands::set_state_from_bot(
+                                        write, run, log.chat, task, state, title,
                                     )
                                     .await
                                 }
@@ -310,7 +334,9 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                                     )
                                     .await
                                 }
-                                _ => unreachable!("only the create calls reach this arm"),
+                                _ => unreachable!(
+                                    "only the create/attach/set_state/plan calls reach this arm"
+                                ),
                             };
                             match created {
                                 Ok((value, queued)) => {

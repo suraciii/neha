@@ -339,6 +339,7 @@ fn a_group_list_stays_bounded_with_full_canvases() {
             active_runs: Vec::new(),
             deleted_bots: Vec::new(),
             board_id: None,
+            archived: false,
             background: None,
             canvas: Some(CanvasView {
                 revision: 1,

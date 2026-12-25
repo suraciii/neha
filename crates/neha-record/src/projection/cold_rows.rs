@@ -588,6 +588,7 @@ pub struct TaskRow {
     pub changed_seq: i64,
     pub tags_json: String,
     pub needs_json: String,
+    pub title: Option<String>,
 }
 projection_row!(
     TaskRow,
@@ -606,7 +607,8 @@ projection_row!(
         created,
         changed_seq,
         tags_json,
-        needs_json
+        needs_json,
+        title
     ]
 );
 

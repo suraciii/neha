@@ -154,6 +154,11 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
     fn message_source_channel_writable(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
         Box::pin(async { Ok(true) })
     }
+    /// Returns whether `TaskState::Draft`, `TaskCreated.title` / `TaskUpdated.title`,
+    /// and `GroupArchived` may be written now (`min_reader_version >= 73`).
+    fn unified_group_task_writable(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
+        Box::pin(async { Ok(true) })
+    }
     /// Reads only the identity, Thread anchor, and status used by Hot gates.
     fn run_identity(
         &self,

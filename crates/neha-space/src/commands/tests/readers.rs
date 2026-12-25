@@ -1781,7 +1781,10 @@ async fn create_task(
                 &base.owner,
                 CommandCall::TaskCreate {
                     group: base.group,
+                    title: None,
                     text: text.to_owned(),
+                    state: None,
+                    start_run: None,
                     assignee: Some(base.bot),
                     tags,
                     needs,
@@ -1885,6 +1888,8 @@ async fn board_readers_contract(fixture: &Fixture) {
                 CommandCall::TaskPromote {
                     message: root,
                     board: None,
+                    title: None,
+                    state: None,
                     assignee: Some(base.bot),
                     tags: vec!["ops".to_owned()],
                     needs: Vec::new(),
@@ -1901,6 +1906,8 @@ async fn board_readers_contract(fixture: &Fixture) {
                 CommandCall::TaskPromote {
                     message: reply,
                     board: None,
+                    title: None,
+                    state: None,
                     assignee: Some(base.bot),
                     tags: Vec::new(),
                     needs: Vec::new(),

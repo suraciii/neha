@@ -520,6 +520,8 @@ pub(super) fn build_bot_delete_drafts(
             Author::User(account),
             serde_json::to_value(neha::record::TaskUpdated {
                 task,
+                title: None,
+                clear_title: None,
                 assignee: None,
                 clear_assignee: Some(true),
                 tags: None,

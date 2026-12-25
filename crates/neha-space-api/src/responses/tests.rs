@@ -425,6 +425,10 @@ fn every_command_variant_has_a_declared_result() {
                 result_type("group_leave").expect("the map answers group_leave");
                 "group_leave"
             }
+            CommandCall::GroupArchive { .. } => {
+                result_type("group_archive").expect("the map answers group_archive");
+                "group_archive"
+            }
             CommandCall::GroupDelete { .. } => {
                 result_type("group_delete").expect("the map answers group_delete");
                 "group_delete"
@@ -440,6 +444,10 @@ fn every_command_variant_has_a_declared_result() {
             CommandCall::TaskUpdate { .. } => {
                 result_type("task_update").expect("the map answers task_update");
                 "task_update"
+            }
+            CommandCall::TaskSetState { .. } => {
+                result_type("task_set_state").expect("the map answers task_set_state");
+                "task_set_state"
             }
             CommandCall::TaskList { .. } => {
                 result_type("task_list").expect("the map answers task_list");

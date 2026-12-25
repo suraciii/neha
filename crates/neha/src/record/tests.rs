@@ -2599,6 +2599,7 @@ fn a_computer_workspace_update_round_trips_and_retired_folders_replay() {
 #[test]
 fn every_task_state_names_its_wire_value() {
     for state in [
+        TaskState::Draft,
         TaskState::Waiting,
         TaskState::Ready,
         TaskState::Claimed,
@@ -3767,6 +3768,7 @@ fn every_event_kind_enforces_its_author_boundary() {
         | EventKind::GroupCreated
         | EventKind::GroupMemberAdded
         | EventKind::GroupMemberRemoved
+        | EventKind::GroupArchived
         | EventKind::GroupDeleted
         | EventKind::GroupGrantSet
         | EventKind::GroupGrantRevoked
@@ -4297,4 +4299,166 @@ fn a_user_web_search_set_is_authored_by_the_user_it_changes() {
     );
     let own = EventDraft::new(EventKind::UserWebSearchSet, Author::User(owner), data);
     assert!(own.validate().is_ok());
+}
+
+#[test]
+fn task_v2_fields_and_task_ref_card_enforce_version_and_title_invariants() {
+    use crate::record::{MAX_TASK_TITLE_CHARS, TASK_CARD_KIND, validate_task_title};
+
+    let task = Id::new();
+    let group = Id::new();
+    let root = Id::new();
+    let owner = Id::new();
+
+    // v1 rejects Draft state and title / clear_title; v2 accepts them.
+    let draft_created = json!({
+        "task": task,
+        "group": group,
+        "root_message": root,
+        "title": "Unified Group Board",
+        "owner": owner,
+        "state": "draft",
+    });
+    assert!(
+        EventDraft::new(
+            EventKind::TaskCreated,
+            Author::User(owner),
+            draft_created.clone()
+        )
+        .validate()
+        .is_err(),
+        "v1 TaskCreated must reject draft state and title"
+    );
+    assert!(
+        EventDraft::new(EventKind::TaskCreated, Author::User(owner), draft_created)
+            .at_version(2)
+            .validate()
+            .is_ok()
+    );
+
+    let title_updated = json!({"task": task, "title": "Renamed"});
+    assert!(
+        EventDraft::new(
+            EventKind::TaskUpdated,
+            Author::User(owner),
+            title_updated.clone()
+        )
+        .validate()
+        .is_err(),
+        "v1 TaskUpdated must reject title"
+    );
+    assert!(
+        EventDraft::new(EventKind::TaskUpdated, Author::User(owner), title_updated)
+            .at_version(2)
+            .validate()
+            .is_ok()
+    );
+    let clear_title_updated = json!({"task": task, "clear_title": true});
+    assert!(
+        EventDraft::new(
+            EventKind::TaskUpdated,
+            Author::User(owner),
+            clear_title_updated.clone()
+        )
+        .validate()
+        .is_err(),
+        "v1 TaskUpdated must reject clear_title"
+    );
+    assert!(
+        EventDraft::new(
+            EventKind::TaskUpdated,
+            Author::User(owner),
+            clear_title_updated
+        )
+        .at_version(2)
+        .validate()
+        .is_ok()
+    );
+
+    let state_draft = json!({"task": task, "state": "draft", "by": owner});
+    assert!(
+        EventDraft::new(
+            EventKind::TaskStateChanged,
+            Author::User(owner),
+            state_draft.clone()
+        )
+        .validate()
+        .is_err(),
+        "v1 TaskStateChanged must reject draft"
+    );
+    assert!(
+        EventDraft::new(
+            EventKind::TaskStateChanged,
+            Author::User(owner),
+            state_draft
+        )
+        .at_version(2)
+        .validate()
+        .is_ok()
+    );
+
+    // Title validation: empty, over-long, control char, bare @mention rejected;
+    // emails and normal titles accepted.
+    assert!(validate_task_title(Some(""), false).is_err());
+    assert!(validate_task_title(Some(&"a".repeat(MAX_TASK_TITLE_CHARS + 1)), false).is_err());
+    assert!(validate_task_title(Some("line1\nline2"), false).is_err());
+    assert!(validate_task_title(Some("@neha-dev"), false).is_err());
+    assert!(validate_task_title(Some("@neha-dev "), false).is_err());
+    assert!(validate_task_title(Some("Fix alice@example.com login"), false).is_ok());
+    assert!(validate_task_title(Some(&"a".repeat(MAX_TASK_TITLE_CHARS)), false).is_ok());
+
+    // TaskCardReference strict validation via MessageAdded.
+    let valid_card = json!({
+        "message": Id::new(),
+        "chat": Id::new(),
+        "text": "",
+        "card": {
+            "kind": TASK_CARD_KIND,
+            "input": {
+                "task": task,
+                "group": group,
+                "thread": root,
+                "title": "Design onboarding",
+                "state": "draft",
+            },
+        },
+    });
+    assert!(
+        EventDraft::new(EventKind::MessageAdded, Author::User(owner), valid_card)
+            .validate()
+            .is_ok()
+    );
+
+    for bad_input in [
+        json!({
+            "task": task,
+            "group": group,
+            "thread": root,
+            "title": "@neha-dev",
+            "state": "draft",
+        }),
+        json!({
+            "task": task,
+            "group": group,
+            "thread": root,
+            "title": "Valid",
+            "state": "draft",
+            "extra": true,
+        }),
+    ] {
+        let msg = json!({
+            "message": Id::new(),
+            "chat": Id::new(),
+            "text": "",
+            "card": {
+                "kind": TASK_CARD_KIND,
+                "input": bad_input,
+            },
+        });
+        assert!(
+            EventDraft::new(EventKind::MessageAdded, Author::User(owner), msg)
+                .validate()
+                .is_err()
+        );
+    }
 }

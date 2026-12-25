@@ -96,6 +96,16 @@ pub struct GroupLeaveResult {
     pub user: Id,
 }
 
+/// The Group an archive or restore changed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct GroupArchiveResult {
+    /// The Group.
+    pub group: Id,
+    /// True when archived, false when restored.
+    pub archived: bool,
+}
+
 /// The Group a delete ended.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "commands.ts")]
@@ -128,7 +138,7 @@ pub enum TaskPromoteResult {
     /// The Task the command created.
     Created(TaskCreateResult),
     /// The Task the Message already carries.
-    Existing(crate::state::TaskView),
+    Existing(Box<crate::state::TaskView>),
 }
 
 /// The Task an update changed.
@@ -223,7 +233,7 @@ pub struct BotBoardReadResult {
     pub description: Option<String>,
     /// The User who owns it.
     pub owner: Id,
-    /// Whether it is archived. A Group is never archived.
+    /// Whether the Board or Group is archived.
     pub archived: bool,
     /// Its Canvas, unless the caller left it out or it has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -248,6 +258,10 @@ pub struct BotTaskView {
     pub group: Id,
     /// The Thread it belongs to.
     pub thread: Id,
+    /// An optional short human-readable title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub title: Option<String>,
     /// The User it belongs to.
     pub owner: Id,
     /// Its lifecycle state.

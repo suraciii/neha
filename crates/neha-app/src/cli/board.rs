@@ -24,8 +24,17 @@ pub(super) enum TaskCommand {
         /// The Board or Group that owns the Task.
         #[arg(long = "board", visible_alias = "group", value_name = "ID")]
         group: Id,
+        /// Optional concise readable title.
+        #[arg(long)]
+        title: Option<String>,
         /// The Task's first Message.
         text: String,
+        /// Start the Task in Draft (Backlog shaping/alignment) instead of Ready.
+        #[arg(long)]
+        draft: bool,
+        /// When --draft is set, start an immediate alignment Run without claiming.
+        #[arg(long, requires = "draft")]
+        start_run: bool,
         /// The Bot the Task is assigned to.
         #[arg(long, visible_alias = "assignee")]
         bot: Option<String>,
@@ -42,6 +51,12 @@ pub(super) enum TaskCommand {
         /// Start a linked Task on this Board. Omit to promote in the source Group.
         #[arg(long)]
         board: Option<Id>,
+        /// Optional concise readable title.
+        #[arg(long)]
+        title: Option<String>,
+        /// Start the Task in Draft instead of Ready.
+        #[arg(long)]
+        draft: bool,
     },
     /// List Tasks you can read, optionally in one Group or Board.
     List {
@@ -74,9 +89,25 @@ pub(super) enum TaskCommand {
     Cancel { task: Id },
     /// Return a completed or failed Task to ready.
     Reopen { task: Id },
-    /// Change a Task's assignee, tags, or needs.
+    /// Move a Task between draft and ready, optionally setting its title.
+    SetState {
+        task: Id,
+        /// Target state (`draft` or `ready`).
+        #[arg(value_parser = ["draft", "ready"])]
+        state: String,
+        /// Optional updated title.
+        #[arg(long)]
+        title: Option<String>,
+    },
+    /// Change a Task's title, assignee, tags, or needs.
     Update {
         task: Id,
+        /// Optional updated title.
+        #[arg(long, conflicts_with = "clear_title")]
+        title: Option<String>,
+        /// Remove the current title.
+        #[arg(long)]
+        clear_title: bool,
         #[arg(long)]
         bot: Option<String>,
         #[arg(long = "tag")]
@@ -332,7 +363,10 @@ pub(super) async fn task(command: TaskCommand) -> Result<()> {
     match command {
         TaskCommand::Create {
             group,
+            title,
             text,
+            draft,
+            start_run,
             bot,
             tags,
             needs,
@@ -342,7 +376,10 @@ pub(super) async fn task(command: TaskCommand) -> Result<()> {
                 &credential,
                 CommandCall::TaskCreate {
                     group,
+                    title,
                     text,
+                    state: draft.then_some(neha::record::TaskState::Draft),
+                    start_run: start_run.then_some(true),
                     assignee,
                     tags,
                     needs,
@@ -351,12 +388,19 @@ pub(super) async fn task(command: TaskCommand) -> Result<()> {
             .await?;
             show_task(&credential, result.task).await?;
         }
-        TaskCommand::Promote { message, board } => {
+        TaskCommand::Promote {
+            message,
+            board,
+            title,
+            draft,
+        } => {
             let result: TaskPromoteResult = client::command_typed(
                 &credential,
                 CommandCall::TaskPromote {
                     message,
                     board,
+                    title,
+                    state: draft.then_some(neha::record::TaskState::Draft),
                     assignee: None,
                     tags: Vec::new(),
                     needs: Vec::new(),
@@ -421,8 +465,23 @@ pub(super) async fn task(command: TaskCommand) -> Result<()> {
                 client::command_typed(&credential, CommandCall::TaskReopen { task }).await?;
             show_task(&credential, task).await?;
         }
+        TaskCommand::SetState { task, state, title } => {
+            let state = match state.as_str() {
+                "draft" => neha::record::TaskState::Draft,
+                "ready" => neha::record::TaskState::Ready,
+                other => bail!("unsupported state {other}; use draft or ready"),
+            };
+            let _: TaskStateResult = client::command_typed(
+                &credential,
+                CommandCall::TaskSetState { task, state, title },
+            )
+            .await?;
+            show_task(&credential, task).await?;
+        }
         TaskCommand::Update {
             task,
+            title,
+            clear_title,
             bot,
             tags,
             needs,
@@ -458,6 +517,8 @@ pub(super) async fn task(command: TaskCommand) -> Result<()> {
                 &credential,
                 CommandCall::TaskUpdate {
                     task,
+                    title,
+                    clear_title: clear_title.then_some(true),
                     clear_assignee: clear_assignee.then_some(true),
                     assignee,
                     tags,

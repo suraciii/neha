@@ -93,6 +93,7 @@ fn main() {
         neha::record::EventKind,
         neha::folder::PathStyle,
         neha::record::FileAdded,
+        neha::record::GroupArchived,
         neha::record::GroupBotSubscription,
         neha::record::GroupBotSubscriptionSet,
         neha::record::GroupCreated,

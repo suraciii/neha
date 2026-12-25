@@ -9,7 +9,7 @@ pub use crate::record::QuestionAnswer;
 use crate::record::{
     ApprovalMode, ComputerUpdatePolicy, GroupBotSubscription, GroupMemberRef, GroupPrincipal,
     GroupRole, InFlightMode, LocalExecutionPolicy, OAuthTokenAuthMethod, OutgoingDraftValues,
-    PageAccess, RuleEffect,
+    PageAccess, RuleEffect, TaskState,
 };
 use crate::seq::Seq;
 
@@ -456,6 +456,13 @@ pub enum CommandCall {
         /// The Group.
         group: Id,
     },
+    /// Archives or restores a Group.
+    GroupArchive {
+        /// The Group.
+        group: Id,
+        /// True to archive, false to restore.
+        archived: bool,
+    },
     /// Deletes a Group the caller owns.
     GroupDelete {
         /// The Group.
@@ -467,6 +474,18 @@ pub enum CommandCall {
         group: Id,
         /// The Task's first Message.
         text: String,
+        /// An optional short human-readable title.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        title: Option<String>,
+        /// Optional initial state: `draft` (Backlog alignment) or `ready` (default).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        state: Option<TaskState>,
+        /// When creating a `draft` Task with an assignee, start one initial alignment Run.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        start_run: Option<bool>,
         /// A named Bot, when the Task names one.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         assignee: Option<Id>,
@@ -481,6 +500,14 @@ pub enum CommandCall {
     TaskPromote {
         /// The root Message.
         message: Id,
+        /// An optional short human-readable title.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        title: Option<String>,
+        /// Optional initial state: `draft` (Backlog alignment) or `ready` (default).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        state: Option<TaskState>,
         /// A named Bot, when the Task names one.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         assignee: Option<Id>,
@@ -494,10 +521,18 @@ pub enum CommandCall {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         board: Option<Id>,
     },
-    /// Changes a Task's assignee, labels, or dependencies.
+    /// Changes a Task's title, assignee, labels, or dependencies.
     TaskUpdate {
         /// The Task.
         task: Id,
+        /// The new human-readable title, when the change sets one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        title: Option<String>,
+        /// Whether to clear the explicit title.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        clear_title: Option<bool>,
         /// Whether to remove the current assignee.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         clear_assignee: Option<bool>,
@@ -510,6 +545,17 @@ pub enum CommandCall {
         /// The new dependencies, when the change replaces them.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         needs: Option<Vec<Id>>,
+    },
+    /// Moves one Task between `draft` (Backlog alignment) and `ready` (released for execution).
+    TaskSetState {
+        /// The Task.
+        task: Id,
+        /// Target state (`draft` or `ready`).
+        state: TaskState,
+        /// Optional updated title applied alongside the transition.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        title: Option<String>,
     },
     /// Lists Tasks in a Group or Board.
     TaskList {

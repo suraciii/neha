@@ -1085,6 +1085,10 @@ deleted_bots: Array<BotTombstone>,
  */
 board_id?: string,
 /**
+ * Whether the Group is archived (read-only, scheduling paused).
+ */
+archived: boolean,
+/**
  * Subagents working in any Thread of this Group.
  */
 background?: Array<SubagentView>,
@@ -1947,6 +1951,10 @@ root_message: string,
  * The Thread it belongs to.
  */
 thread: string,
+/**
+ * An optional short human-readable title; absent falls back to Thread preview.
+ */
+title?: string,
 /**
  * The User it belongs to.
  */

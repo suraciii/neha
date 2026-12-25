@@ -6,7 +6,7 @@
 use thiserror::Error;
 
 /// The schema version this build writes.
-pub const SCHEMA_VERSION: i64 = 72;
+pub const SCHEMA_VERSION: i64 = 73;
 
 /// Space schema version that introduced `cluster_nodes.compute_pool` and pool isolation.
 ///
@@ -107,6 +107,17 @@ pub const CODING_CONVERSATION_SCHEMA_VERSION: i64 = 71;
 /// during a mixed-version rollout.
 pub const MESSAGE_SOURCE_CHANNEL_SCHEMA_VERSION: i64 = 72;
 
+/// Space schema version that added the `tasks.title` and `groups.archived`
+/// columns for unified Group/Board Task tracking (`Draft` state, readable Task
+/// titles, and Group archival).
+///
+/// Both columns are additive (nullable `tasks.title`, defaulted
+/// `groups.archived = 0`), so a schema 72 reader keeps working during a
+/// mixed-version rollout. Writers emit `TaskState::Draft`, `TaskCreated.title`,
+/// `TaskUpdated.title`/`clear_title`, and `GroupArchived` only once
+/// `min_reader_version` reaches this version.
+pub const UNIFIED_GROUP_TASK_SCHEMA_VERSION: i64 = 73;
+
 const _: () = assert!(COMPUTE_POOLS_SPACE_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(EVENT_RETENTION_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(DIGEST_WATERMARKS_SCHEMA_VERSION <= SCHEMA_VERSION);
@@ -118,6 +129,7 @@ const _: () = assert!(BOT_USAGE_TOTALS_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(BOT_WORKSPACE_DIR_RESERVATIONS_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(CODING_CONVERSATION_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(MESSAGE_SOURCE_CHANNEL_SCHEMA_VERSION <= SCHEMA_VERSION);
+const _: () = assert!(UNIFIED_GROUP_TASK_SCHEMA_VERSION <= SCHEMA_VERSION);
 
 /// Returns the PostgreSQL schema version this process presents during a
 /// mixed-version rollout. Production builds always present [`SCHEMA_VERSION`].

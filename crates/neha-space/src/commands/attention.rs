@@ -228,8 +228,8 @@ pub(crate) async fn outcome_candidates(
                 readable.push(*id);
             }
         }
-        for id in state.groups.keys() {
-            if state.reads_conversation(*id, account) {
+        for (id, group) in &state.groups {
+            if !group.archived && state.reads_conversation(*id, account) {
                 readable.push(*id);
             }
         }
@@ -276,8 +276,8 @@ pub(crate) async fn outcome_candidates(
                         board.name.clone()
                     }
                     None => match state.groups.get(&task.group) {
-                        Some(group) => group.name.clone(),
-                        None => continue,
+                        Some(group) if !group.archived => group.name.clone(),
+                        _ => continue,
                     },
                 };
                 candidates.push(OutcomeCandidate {

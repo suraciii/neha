@@ -16,23 +16,23 @@ use neha::vault::{VaultFieldSpec, VaultKind, VaultSchema, VaultTemplate, VaultVa
 use super::{
     APP_NAMES, ASK_USER, AUTOMATION_CREATE, AUTOMATION_DELETE, AUTOMATION_LIST, AUTOMATION_PAUSE,
     AUTOMATION_RUN, AUTOMATION_UPDATE, BOT_TEMPLATE_INSPECT, BOT_TEMPLATE_STAGE, BROWSER_NAMES,
-    CANVAS_EDIT, CANVAS_READ, CREATE_BOARD, CREATE_GROUP, CREDENTIAL_NAMES, Call, CanvasEditCall,
-    DEFAULT_GROUP_MESSAGES, DEFAULT_GROUP_THREADS, DELETE_CREDENTIAL, GROUP_READ, GROUP_SEARCH,
-    GroupReadCall, GroupSearchCall, HANDOFF_TO_BOT, HistoryAuthor, LIST_COMPUTERS,
-    LIST_CREDENTIALS, LIST_FILES, LOAD_TOOLS, ListedCredential, LoadToolsCall, MAX_BROWSER_ACTIONS,
-    MAX_GROUP_CANVAS_BYTES, MAX_GROUP_MATCHES, MAX_GROUP_MESSAGES, MAX_GROUP_THREADS,
-    MAX_PROCESS_INPUT_BYTES, MAX_PROCESS_LABEL_CHARS, MAX_PROCESS_WAIT_MS,
+    CANVAS_EDIT, CANVAS_READ, CREATE_BOARD, CREATE_GROUP, CREATE_TASK, CREDENTIAL_NAMES, Call,
+    CanvasEditCall, DEFAULT_GROUP_MESSAGES, DEFAULT_GROUP_THREADS, DELETE_CREDENTIAL, GROUP_READ,
+    GROUP_SEARCH, GroupReadCall, GroupSearchCall, HANDOFF_TO_BOT, HistoryAuthor, LIST_COMPUTERS,
+    LIST_CREDENTIALS, LIST_FILES, LIST_MY_GROUPS, LOAD_TOOLS, ListedCredential, LoadToolsCall,
+    MAX_BROWSER_ACTIONS, MAX_GROUP_CANVAS_BYTES, MAX_GROUP_MATCHES, MAX_GROUP_MESSAGES,
+    MAX_GROUP_THREADS, MAX_PROCESS_INPUT_BYTES, MAX_PROCESS_LABEL_CHARS, MAX_PROCESS_WAIT_MS,
     MAX_PROCESS_WATCH_IDLE_SECS, MAX_WAIT_MS, MIN_PROCESS_WATCH_IDLE_SECS, MemoryCall, NAMES,
     PROCESS_LIST, PROCESS_NAMES, PROCESS_READ, PROCESS_START, PROCESS_STOP, PROCESS_WRITE,
     PlanCall, PlanEntry, PlanState, READ_FILE, READ_HISTORY, RECORD_NAMES, REQUEST_CREDENTIAL,
     REQUEST_TAKEOVER, RUN_SKILL_SCRIPT, ReadHistoryCall, SCREEN_ACT, SCREEN_NAMES, SCREENSHOT,
     SEARCH_HISTORY, SHELL, SKILL, SKILL_SAVE, ScreenBatch, SearchHistoryCall, SkillSaveCall,
-    SkillSaveScript, SpaceCall, StandingWorkCall, TASK_CREATE, TASK_FAIL, TASK_LIST, TASK_PLAN,
-    TASK_RELEASE, TRANSFER_FILE, VaultCall, WRITE_FILE, action, automation_specs,
-    bot_template_specs, granted_output, is_automation, is_bot_template, is_builtin, is_computer,
-    is_credential, is_load_tools, is_memory, is_plan, is_present_action, is_present_card,
-    is_question, is_screen, is_self_container, is_skill_save, is_space_management, is_takeover,
-    is_web, list_output, load_tools_spec, multi_computer_specs, observes_screen,
+    SkillSaveScript, SpaceCall, StandingWorkCall, TASK_ATTACH, TASK_CREATE, TASK_FAIL, TASK_LIST,
+    TASK_PLAN, TASK_RELEASE, TASK_SET_STATE, TRANSFER_FILE, VaultCall, WRITE_FILE, action,
+    automation_specs, bot_template_specs, granted_output, is_automation, is_bot_template,
+    is_builtin, is_computer, is_credential, is_load_tools, is_memory, is_plan, is_present_action,
+    is_present_card, is_question, is_screen, is_self_container, is_skill_save, is_space_management,
+    is_takeover, is_web, list_output, load_tools_spec, multi_computer_specs, observes_screen,
     observes_screen_result, parse, parse_skill_save, plan_output, present_action_spec,
     request_output, screen_specs, self_container_specs, skill_save_spec, space_management_specs,
     specs, takeover_spec, vault,
@@ -138,6 +138,8 @@ fn only_computer_tools_take_a_lasting_rule() {
                     | RUN_SKILL_SCRIPT
                     | HANDOFF_TO_BOT
                     | TASK_CREATE
+                    | TASK_ATTACH
+                    | TASK_SET_STATE
                     | TASK_PLAN
                     | TASK_LIST
                     | TASK_RELEASE
@@ -690,6 +692,8 @@ fn the_credential_tools_are_their_own_kind() {
     assert!(!is_skill_save(BOT_TEMPLATE_INSPECT));
     assert!(is_self_container(CREATE_BOARD));
     assert!(is_self_container(CREATE_GROUP));
+    assert!(is_self_container(LIST_MY_GROUPS));
+    assert!(is_self_container(CREATE_TASK));
     assert!(!is_self_container("space_create_board"));
 
     let board = parse(
@@ -719,6 +723,41 @@ fn the_credential_tools_are_their_own_kind() {
             super::SelfContainerCall::CreateGroup(super::SelfCreateGroupArguments {
                 name: "neha-dev".to_owned(),
                 description: Some("Dev threads".to_owned()),
+                canvas: None,
+            })
+        ))
+    );
+    assert_eq!(
+        parse(LIST_MY_GROUPS, "{}").expect("list_my_groups parses"),
+        Call::Space(SpaceCall::SelfContainer(
+            super::SelfContainerCall::ListMyGroups
+        ))
+    );
+    let target_group = neha::id::Id::new();
+    let created_task = parse(
+        CREATE_TASK,
+        &serde_json::json!({
+            "group": target_group,
+            "title": "Design onboarding flow",
+            "text": "Let's design the onboarding flow.",
+            "state": "draft",
+            "start_run": true,
+        })
+        .to_string(),
+    )
+    .expect("create_task parses");
+    assert_eq!(
+        created_task,
+        Call::Space(SpaceCall::SelfContainer(
+            super::SelfContainerCall::CreateTask(super::SelfCreateTaskArguments {
+                group: target_group,
+                title: Some("Design onboarding flow".to_owned()),
+                text: "Let's design the onboarding flow.".to_owned(),
+                state: Some(neha::record::TaskState::Draft),
+                start_run: true,
+                assignee: None,
+                tags: Vec::new(),
+                needs: Vec::new(),
             })
         ))
     );
@@ -810,7 +849,7 @@ fn skill_save_parses_into_its_space_call() {
 fn every_tool_has_a_strict_schema() {
     use super::{ShellTarget, specs_for};
 
-    assert_eq!(specs().len(), 34);
+    assert_eq!(specs().len(), 36);
     assert_eq!(super::automation_specs().len(), 6);
     assert_eq!(super::document_specs().len(), 3);
     assert_eq!(screen_specs().len(), 2);
@@ -848,7 +887,7 @@ fn every_tool_has_a_strict_schema() {
         ShellTarget::Mixed,
     ] {
         let declared = specs_for(target);
-        assert_eq!(declared.len(), 34);
+        assert_eq!(declared.len(), 36);
         for spec in declared
             .iter()
             .chain(screen_specs().iter())
@@ -1738,24 +1777,79 @@ fn task_plan_parses_whole_or_not_at_all_and_binds_its_call() {
         );
     }
 
-    let Ok(Call::Space(SpaceCall::Task(super::TaskCall::Create { assignee, .. }))) = parse(
+    let Ok(Call::Space(SpaceCall::Task(super::TaskCall::Create {
+        assignee,
+        title,
+        state,
+        start_run,
+        ..
+    }))) = parse(
         TASK_CREATE,
-        &serde_json::json!({"text": "Ship", "assignee": bot}).to_string(),
-    ) else {
-        panic!("task_create parses with an assignee");
+        &serde_json::json!({
+            "title": "Ship release",
+            "text": "Ship",
+            "state": "draft",
+            "start_run": true,
+            "assignee": bot
+        })
+        .to_string(),
+    )
+    else {
+        panic!("task_create parses with title, state, start_run, and assignee");
     };
     assert_eq!(assignee, Some(bot));
+    assert_eq!(title.as_deref(), Some("Ship release"));
+    assert_eq!(state, Some(neha::record::TaskState::Draft));
+    assert!(start_run);
+    assert!(
+        parse(
+            TASK_CREATE,
+            &serde_json::json!({"text": "Ship", "state": "ready", "start_run": true}).to_string()
+        )
+        .is_err(),
+        "start_run is rejected when state is not draft"
+    );
+    assert!(
+        parse(
+            TASK_CREATE,
+            &serde_json::json!({"title": "@Neha", "text": "Ship"}).to_string()
+        )
+        .is_err(),
+        "bare @mention title is rejected"
+    );
+    assert!(matches!(
+        parse(
+            TASK_ATTACH,
+            &serde_json::json!({"title": "Track this thread", "state": "draft"}).to_string()
+        ),
+        Ok(Call::Space(SpaceCall::Task(super::TaskCall::Attach { .. })))
+    ));
+    assert!(matches!(
+        parse(
+            TASK_SET_STATE,
+            &serde_json::json!({
+                "task": neha::id::Id::new(),
+                "state": "ready",
+                "title": "Ready to build"
+            })
+            .to_string()
+        ),
+        Ok(Call::Space(SpaceCall::Task(
+            super::TaskCall::SetState { .. }
+        )))
+    ));
 }
 
 #[test]
 fn the_renamed_tools_have_no_old_aliases() {
     assert_eq!(
         NAMES.len(),
-        91,
+        95,
         "the built-in vocabulary plus space_list_members, space_create_invite, \
-         present_action, present_card, library_search, task_plan, bot_template_inspect, \
-         space_update_computer, bot_template_stage, skill_save, create_board, create_group, \
-         and the three on-demand document tools leaves 91 built-in slots after \
+         present_action, present_card, library_search, task_plan, task_attach, \
+         task_set_state, bot_template_inspect, space_update_computer, bot_template_stage, \
+         skill_save, create_board, create_group, list_my_groups, create_task, \
+         and the three on-demand document tools leaves 95 built-in slots after \
          delete_credential is retired"
     );
     for name in super::SELF_CONTAINER_NAMES {

@@ -633,7 +633,7 @@ impl PgSpaceBackend {
             let task_rows = sqlx::query(
                 "SELECT task_id, group_id, owner_id, state FROM tasks \
                  WHERE space_id = $1 AND owner_id = $2 \
-                   AND state IN ('waiting', 'ready', 'claimed', 'blocked')",
+                   AND state IN ('draft', 'waiting', 'ready', 'claimed', 'blocked')",
             )
             .bind(*space_id.as_uuid())
             .bind(account.to_string())
@@ -660,6 +660,7 @@ impl PgSpaceBackend {
                     .try_get("state")
                     .map_err(crate::space_backend::database)?;
                 let state = match state.as_str() {
+                    "draft" => neha::record::TaskState::Draft,
                     "waiting" => neha::record::TaskState::Waiting,
                     "ready" => neha::record::TaskState::Ready,
                     "claimed" => neha::record::TaskState::Claimed,
@@ -980,7 +981,7 @@ impl SpaceBackend for PgSpaceBackend {
         Box::pin(async move {
             let (table, id_column, archived_filter) = match kind.as_str() {
                 "board" => ("boards", "board_id", " AND archived = 0"),
-                "group" => ("groups", "group_id", ""),
+                "group" => ("groups", "group_id", " AND archived = 0"),
                 _ => return Ok(None),
             };
             let mut tx = ScopedPgTx::begin_read(&pool, space_id)

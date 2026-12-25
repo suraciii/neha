@@ -1,6 +1,7 @@
 import type { Bot, Group, TaskState, TaskView } from "@/shared/api";
 
 export const TASK_STATES: TaskState[] = [
+  "draft",
   "waiting",
   "ready",
   "claimed",
@@ -25,6 +26,7 @@ export const BOARD_TASK_LANES: readonly Exclude<BoardTaskLane, "canceled">[] = [
 
 export function boardTaskLane(state: TaskState): BoardTaskLane {
   switch (state) {
+    case "draft":
     case "waiting":
     case "ready":
       return "todo";
@@ -108,8 +110,10 @@ export function boardTaskPriority(task: Pick<TaskView, "state">, requests = 0): 
   switch (task.state) {
     case "ready":
       return 0;
-    case "waiting":
+    case "draft":
       return 1;
+    case "waiting":
+      return 2;
     case "failed":
       return requests > 0 ? 0 : 2;
     case "blocked":
@@ -136,6 +140,8 @@ export function sortBoardTasks(
 }
 
 export function taskTitle(task: TaskView, titles: Record<string, string> = {}): string {
+  const explicit = task.title?.trim();
+  if (explicit) return explicit;
   return titles[task.root_message] ?? titles[task.thread] ?? task.task;
 }
 

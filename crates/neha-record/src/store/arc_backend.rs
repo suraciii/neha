@@ -97,6 +97,9 @@ impl RecordBackend for Arc<dyn RecordBackend> {
     fn message_source_channel_writable(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
         (**self).message_source_channel_writable()
     }
+    fn unified_group_task_writable(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
+        (**self).unified_group_task_writable()
+    }
     fn run_identity(
         &self,
         run: Id,

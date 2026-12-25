@@ -186,11 +186,18 @@ pub(crate) async fn group_update(
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
+        let view = state
+            .groups
+            .get(&update.group)
+            .ok_or_else(|| ApiError::not_found("no such Group"))?;
         let held = state
             .group_role(update.group, account.id)
             .ok_or_else(|| ApiError::not_found("no such Group"))?;
         if !held.includes(GroupRole::Manage) {
             return Err(ApiError::forbidden("only a Group manager changes it"));
+        }
+        if view.archived {
+            return Err(ApiError::conflict("the Group is archived"));
         }
     }
     let event = GroupUpdated {
@@ -260,6 +267,9 @@ pub(crate) async fn group_member_add(
         };
         if !held.includes(GroupRole::Manage) {
             return Err(ApiError::forbidden("only a Group manager adds a member"));
+        }
+        if view.archived {
+            return Err(ApiError::conflict("the Group is archived"));
         }
         if view.members.iter().any(|added| added.member == member) {
             return Err(ApiError::invalid_argument(
@@ -612,6 +622,123 @@ async fn remove_group_member(
         committed: appended.events.last().map(|event| event.seq),
         result,
         queued: Vec::new(),
+        events: appended.events,
+    })
+}
+
+/// Archives or restores a Group.
+///
+/// Archiving stops active Runs, returns bound Tasks to Ready, cleans up
+/// background processes, and clears deferred wakes using the same container
+/// stop transaction as standalone Boards; restoring resumes Ready Tasks.
+pub(crate) async fn group_archive(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    group: Id,
+    archived: bool,
+) -> Result<Outcome, ApiError> {
+    crate::commands::board::require_unified_group_task_writable(context.store).await?;
+    let _group = context.locks.groups().lock_many(&[group]).await;
+    if let Some(mut outcome) =
+        replay_owned(context.store, command_id, &fingerprint, account).await?
+    {
+        if !archived {
+            drop(_group);
+            outcome.queued = crate::commands::board::schedule_container(
+                context.store,
+                context.state,
+                context.locks.groups(),
+                context.runs,
+                group,
+                context.config.limits.max_concurrent_runs_per_bot,
+            )
+            .await?;
+        }
+        return Ok(outcome);
+    }
+    {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        state
+            .reads_group(group, account.id)
+            .ok_or_else(|| ApiError::not_found("no such Group"))?;
+        if !state
+            .group_role(group, account.id)
+            .is_some_and(|role| role.includes(GroupRole::Manage))
+        {
+            return Err(ApiError::forbidden(
+                "only a Group manager changes its archive state",
+            ));
+        }
+    }
+    let draft = EventDraft::new(
+        EventKind::GroupArchived,
+        Author::User(account.id),
+        serde_json::to_value(neha::record::GroupArchived { group, archived })
+            .map_err(json_error)?,
+    );
+    let result = json!({"group": group, "archived": archived});
+    if archived {
+        let (mut outcome, freed_bots) = crate::commands::board::stop_container_and_append(
+            super::CommandEnvelope {
+                context,
+                account,
+                command_id,
+                fingerprint,
+            },
+            group,
+            neha::record::TaskState::Ready,
+            vec![draft],
+            result,
+        )
+        .await?;
+        drop(_group);
+        outcome
+            .queued
+            .extend(crate::commands::board::schedule_freed_bots(context, &freed_bots).await);
+        return Ok(outcome);
+    }
+    let appended = append(
+        context.store,
+        command_id,
+        fingerprint,
+        vec![draft],
+        Some(result.clone()),
+        None,
+    )
+    .await?;
+    if appended.existing {
+        drop(_group);
+        let mut outcome = recorded_outcome(context.store, command_id).await?;
+        outcome.queued = crate::commands::board::schedule_container(
+            context.store,
+            context.state,
+            context.locks.groups(),
+            context.runs,
+            group,
+            context.config.limits.max_concurrent_runs_per_bot,
+        )
+        .await?;
+        return Ok(outcome);
+    }
+    drop(_group);
+    let queued = crate::commands::board::schedule_container(
+        context.store,
+        context.state,
+        context.locks.groups(),
+        context.runs,
+        group,
+        context.config.limits.max_concurrent_runs_per_bot,
+    )
+    .await?;
+    Ok(Outcome {
+        committed: appended.events.last().map(|event| event.seq),
+        result,
+        queued,
         events: appended.events,
     })
 }
@@ -1058,7 +1185,11 @@ fn require_file_post(state: &State, owner: Id, chat: Id) -> Result<(), ApiError>
         return Err(ApiError::not_found("no such Conversation"));
     }
     if state.container_archived(chat) {
-        return Err(ApiError::conflict("the Board is archived"));
+        let label = match state.container_kind(chat) {
+            Some(neha_record::state::ContainerKind::Group) => "the Group is archived",
+            _ => "the Board is archived",
+        };
+        return Err(ApiError::conflict(label));
     }
     if state.is_threaded_container(chat)
         && !state
@@ -1310,6 +1441,9 @@ pub(crate) async fn group_canvas_save(
         let group_view = state
             .reads_group(group, account.id)
             .ok_or_else(|| ApiError::not_found("no such Group"))?;
+        if group_view.archived {
+            return Err(ApiError::conflict("the Group is archived"));
+        }
         if !state
             .group_role(group, account.id)
             .is_some_and(|role| role.includes(GroupRole::Post))
@@ -1413,6 +1547,9 @@ pub(crate) async fn group_grant_set(
         };
         if !held.includes(GroupRole::Manage) {
             return Err(ApiError::forbidden("only a Group manager sets a role"));
+        }
+        if view.archived {
+            return Err(ApiError::conflict("the Group is archived"));
         }
         let mut affected: Option<StopGroup> = None;
         match principal {
@@ -1765,6 +1902,10 @@ pub(crate) async fn group_bot_subscribe(
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
+        let view = state
+            .groups
+            .get(&group)
+            .ok_or_else(|| ApiError::not_found("no such Group"))?;
         let Some(held) = state.group_role(group, account.id) else {
             return Err(ApiError::not_found("no such Group"));
         };
@@ -1772,6 +1913,9 @@ pub(crate) async fn group_bot_subscribe(
             return Err(ApiError::forbidden(
                 "only a Group manager sets a subscription",
             ));
+        }
+        if view.archived {
+            return Err(ApiError::conflict("the Group is archived"));
         }
         if state.bot_role(group, bot).is_none() {
             return Err(ApiError::not_found("no such Group Bot"));

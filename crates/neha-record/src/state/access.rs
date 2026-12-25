@@ -424,10 +424,13 @@ pub trait StateAccess: StateCollections {
             || (grants.can_post(actor) && file_author == neha::record::Author::User(actor))
     }
 
-    /// Only standalone Boards can be archived.
+    /// Both Groups and standalone Boards can be archived.
     fn container_archived(&self, id: Id) -> bool {
-        self.container_kind(id) == Some(ContainerKind::Board)
-            && self.board(&id).is_some_and(|board| board.archived)
+        match self.container_kind(id) {
+            Some(ContainerKind::Group) => self.group(&id).is_some_and(|group| group.archived),
+            Some(ContainerKind::Board) => self.board(&id).is_some_and(|board| board.archived),
+            Some(ContainerKind::Chat) | None => false,
+        }
     }
 
     /// Returns the role a User holds in a Group, never in a Chat or Board.
@@ -443,8 +446,10 @@ pub trait StateAccess: StateCollections {
                 chat.owner == account && chat.bot == bot && self.can_use_bot(bot, account).is_some()
             }),
             Some(ContainerKind::Group) => {
-                self.group_role(conversation, account)
-                    .is_some_and(|role| role.includes(GroupRole::Post))
+                !self.container_archived(conversation)
+                    && self
+                        .group_role(conversation, account)
+                        .is_some_and(|role| role.includes(GroupRole::Post))
                     && self.bot_role(conversation, bot).is_some()
             }
             Some(ContainerKind::Board) => {
