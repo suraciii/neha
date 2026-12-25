@@ -941,7 +941,7 @@ fn permissions(report: &Value) -> Vec<PlatformPermission> {
 }
 pub(super) struct Processes {
     #[cfg(any(windows, not(any(target_os = "linux", target_os = "macos"))))]
-    system: System,
+    system: Option<System>,
     #[cfg(windows)]
     snapshot_start: u64,
 }
@@ -950,14 +950,23 @@ pub(super) fn processes() -> Processes {
     #[cfg(windows)]
     let snapshot_start = process_tree::snapshot_start();
     #[cfg(any(windows, not(any(target_os = "linux", target_os = "macos"))))]
-    let system = {
-        let mut system = System::new();
-        system.refresh_processes_specifics(
-            ProcessesToUpdate::All,
-            true,
-            ProcessRefreshKind::nothing().without_tasks(),
-        );
-        system
+    let system = match System::new() {
+        Ok(mut system) => {
+            system.refresh_processes_specifics(
+                ProcessesToUpdate::All,
+                true,
+                ProcessRefreshKind::nothing().without_tasks(),
+            );
+            Some(system)
+        }
+        Err(error) => {
+            tracing::warn!(
+                target: "neha::computer::screen",
+                error = %error,
+                "could not initialize process table snapshot; refusing input targets"
+            );
+            None
+        }
     };
     Processes {
         #[cfg(any(windows, not(any(target_os = "linux", target_os = "macos"))))]
@@ -995,7 +1004,7 @@ fn pid_is_targetable(pid: u32, processes: &Processes) -> bool {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     return unix_process::targetable(pid, desktop, unix_process::lookup);
     #[cfg(all(not(windows), not(any(target_os = "linux", target_os = "macos"))))]
-    return unix_pid_is_targetable(pid, desktop, &processes.system);
+    return unix_pid_is_targetable(pid, desktop, processes.system.as_ref());
 }
 
 fn desktop_pid() -> Option<u32> {
@@ -1015,7 +1024,10 @@ fn protected_name(name: &str) -> bool {
 }
 
 #[cfg(all(not(windows), not(any(target_os = "linux", target_os = "macos"))))]
-fn unix_pid_is_targetable(mut pid: u32, desktop: Option<u32>, system: &System) -> bool {
+fn unix_pid_is_targetable(mut pid: u32, desktop: Option<u32>, system: Option<&System>) -> bool {
+    let Some(system) = system else {
+        return false;
+    };
     let mut seen = HashSet::new();
     while seen.insert(pid) {
         if pid == std::process::id() || Some(pid) == desktop {
@@ -1209,7 +1221,7 @@ mod protected_input {
             .arg("30")
             .spawn()
             .expect("a child process");
-        let mut system = System::new();
+        let mut system = System::new().expect("a process table snapshot");
         system.refresh_processes_specifics(
             ProcessesToUpdate::All,
             true,

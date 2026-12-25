@@ -69,7 +69,10 @@ pub(super) fn targetable(pid: u32, desktop: Option<u32>, processes: &super::Proc
         (shell != 0).then_some(shell),
         processes.snapshot_start,
         |pid| {
-            let process = processes.system.process(sysinfo::Pid::from_u32(pid))?;
+            let process = processes
+                .system
+                .as_ref()?
+                .process(sysinfo::Pid::from_u32(pid))?;
             Some(Process {
                 parent: process.parent().map(sysinfo::Pid::as_u32),
                 name: process.name().to_str()?.to_ascii_lowercase(),

@@ -19,7 +19,7 @@ use neha::blob::digest;
 use neha::config::{S3Storage, Storage};
 use neha::file::is_sha256;
 use neha::id::Id;
-use opendal::layers::TimeoutLayer;
+use opendal::layers::{SimulateLayer, TimeoutLayer};
 use opendal::services::{Fs, S3};
 use opendal::{ErrorKind, FuturesBytesStream, HttpTransporter, Operator, Writer};
 use opendal_http_transport_reqwest::ReqwestTransport;
@@ -1105,7 +1105,7 @@ impl Blobs {
         let mut bytes = Vec::with_capacity(usize::try_from(length).unwrap_or(0));
         let mut total = 0_u64;
         while let Some(chunk) = stream.next().await {
-            let chunk = chunk.map_err(BlobsError::RemoteRead)?;
+            let chunk = chunk.map_err(classify_plugin_archive_read_error)?;
             let next = total.saturating_add(chunk.len() as u64);
             // Check before copying: a compatible endpoint may ignore Range and
             // answer 200 with a body larger than HEAD advertised.
@@ -1774,7 +1774,11 @@ fn with_s3_transport(operator: Operator) -> Operator {
         .expect("an S3 HTTP client");
     let transport = HttpTransporter::new(ReqwestTransport::new(client));
     let context = operator.base_context().with_http_transport(transport);
-    operator.with_context(context)
+    // opendal 0.60 with `default-features = false` omits `auto-simulate`; S3
+    // relies on SimulateLayer for recursive prefix purges (`purge_s3_space`).
+    operator
+        .with_context(context)
+        .layer(SimulateLayer::default())
 }
 
 /// Builds the S3 client for the configured bucket, prefix, and options.
@@ -1841,6 +1845,23 @@ fn plugin_key(digest: &str) -> Result<String, BlobsError> {
     }
 
     Ok(format!("plugins/{digest}.tar.gz"))
+}
+
+/// Maps opendal's bounded-stream length-mismatch errors back to the archive
+/// contract errors before falling back to [`BlobsError::RemoteRead`].
+fn classify_plugin_archive_read_error(error: std::io::Error) -> BlobsError {
+    if let Some(opendal_error) = error
+        .get_ref()
+        .and_then(|source| source.downcast_ref::<opendal::Error>())
+        && opendal_error.kind() == ErrorKind::Unexpected
+    {
+        match opendal_error.message() {
+            "reader got too much data" => return BlobsError::PluginArchiveTooLarge,
+            "reader got too little data" => return BlobsError::PluginArchiveIncomplete,
+            _ => {}
+        }
+    }
+    BlobsError::RemoteRead(error)
 }
 
 /// Rejects one compressed archive before it is written or read whole.
@@ -2505,6 +2526,101 @@ mod tests {
             assert!(chunks.load(Ordering::SeqCst) <= 6);
             release.notify_one();
             task.abort();
+        });
+    }
+
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn a_remote_reader_reports_incomplete_when_body_is_truncated() {
+        use axum::Router;
+        use axum::body::{Body, Bytes};
+        use axum::http::{Method, StatusCode, header};
+        use axum::routing::any;
+
+        test_s3::block_on(async {
+            let app = Router::new().fallback(any(move |method: Method| async move {
+                if method == Method::HEAD {
+                    return axum::response::Response::builder()
+                        .status(StatusCode::OK)
+                        .header(header::CONTENT_LENGTH, "4096")
+                        .header(header::LAST_MODIFIED, "Wed, 21 Oct 2015 07:28:00 GMT")
+                        .body(Body::empty())
+                        .unwrap();
+                }
+                axum::response::Response::builder()
+                    .status(StatusCode::OK)
+                    .header(header::CONTENT_LENGTH, "1024")
+                    .header(header::CONTENT_TYPE, "application/octet-stream")
+                    .body(Body::from(Bytes::from(vec![b'x'; 1024])))
+                    .unwrap()
+            }));
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let task = tokio::spawn(async move {
+                let _ = axum::serve(listener, app).await;
+            });
+            let storage = S3Storage {
+                bucket: "neha".to_owned(),
+                region: "us-east-1".to_owned(),
+                prefix: "fixture".to_owned(),
+                endpoint: format!("http://{address}"),
+                profile: None,
+                virtual_host: false,
+                sse_kms_key_id: None,
+            };
+            let blobs = Blobs::open_with_credentials(&storage, "test", "test").unwrap();
+
+            let read = blobs
+                .read_remote_plugin_archive_with_limit(&format!("plugins/{ABC}.tar.gz"), 4096)
+                .await;
+
+            assert!(
+                matches!(read, Err(BlobsError::PluginArchiveIncomplete)),
+                "truncated remote stream must report PluginArchiveIncomplete, got {read:?}"
+            );
+            task.abort();
+        });
+    }
+
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn purge_s3_space_recursively_removes_only_that_space_on_fake_s3() {
+        use crate::test_fake_s3::FakeS3;
+
+        test_s3::block_on(async {
+            let s3 = FakeS3::start().await;
+            let store = s3.store().clone();
+            let base = s3.s3_storage("neha", "tenant");
+            super::set_test_s3_credentials_for_endpoint(&base.endpoint, "test", "test");
+            let first = Id::new();
+            let second = Id::new();
+            let first_blobs =
+                Blobs::open_with_credentials(&base.for_space(first), "test", "test").unwrap();
+            let second_blobs =
+                Blobs::open_with_credentials(&base.for_space(second), "test", "test").unwrap();
+            first_blobs.put(Bytes::from_static(b"first")).await.unwrap();
+            first_blobs
+                .put_plugin_archive(ABC, b"archive")
+                .await
+                .unwrap();
+            second_blobs
+                .put(Bytes::from_static(b"second"))
+                .await
+                .unwrap();
+
+            super::purge_s3_space(&base, first).await.unwrap();
+
+            let keys: Vec<String> = store.objects.lock().unwrap().keys().cloned().collect();
+            let first_prefix = format!("tenant/spaces/{first}/");
+            let second_prefix = format!("tenant/spaces/{second}/");
+            assert!(
+                !keys.iter().any(|key| key.starts_with(&first_prefix)),
+                "first Space objects must be purged: {keys:?}"
+            );
+            assert!(
+                keys.iter().any(|key| key.starts_with(&second_prefix)),
+                "sibling Space objects must stay intact: {keys:?}"
+            );
         });
     }
 
