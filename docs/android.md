@@ -148,7 +148,8 @@ a one-line banner above the Space names its version, such as
 `Neha v2026.12.1`, and offers Update and Not now. Not now hides that version's
 banner. Tap the gear on the connection screen or the Spaces list to check
 manually. It opens **Version and updates** directly unless you can also
-configure notifications. In that case, choose **Version and updates**.
+configure notifications (you have a saved Space). In that case, choose
+**Version and updates** from the app settings menu.
 
 Release builds can also receive Beta previews. In **Version and updates**, the
 **Receive Beta previews** switch starts on in a Beta build and a Stable
@@ -181,10 +182,13 @@ development build is `0.0.0-dev`.
 
 Android's system WebView has no browser Web Push, so the Android shell supports
 native push notifications via **UnifiedPush** (for example with ntfy or
-NextPush). When one or more UnifiedPush distributors are installed on the
-device, open app settings from the Spaces list. Under **Notifications**
-you can pick a distributor and enable notifications per Space. When
-no distributor is installed, the section stays hidden.
+NextPush). Open app settings from the Spaces list and choose **Notifications**.
+When one or more UnifiedPush distributors are installed on the device, you can
+pick a distributor and enable notifications per Space. When none is installed,
+**Notifications** still explains the two options: install a distributor such as
+ntfy or NextPush and return, or open a saved public HTTPS Space in your browser
+to add it to the Home Screen and use Web Push. A first-run screen with no saved
+Space keeps opening **Version and updates** directly from the gear.
 
 Each Space gets its own P-256 encryption keypair and authenticates incoming
 messages with RFC 8291 `aes128gcm` decryption before showing a body-free local

@@ -85,6 +85,71 @@
     return distributors.length > 0 && spaces.length > 0;
   }
 
+  /**
+   * Whether the settings drawer shows the Notifications entry.
+   *
+   * The entry belongs to anyone with a saved Space, even without a UnifiedPush
+   * distributor, so the notification panel can explain the browser and
+   * distributor paths instead of hiding the feature. A first-run screen with
+   * no saved Space keeps opening Version and updates directly.
+   */
+  function showNotifications(pushInfo) {
+    const spaces = Array.isArray(pushInfo?.spaces) ? pushInfo.spaces : [];
+    return spaces.length > 0;
+  }
+
+  /**
+   * Whether a hostname is a loopback, private, link-local, or local-only name
+   * that a public Web Push origin can never be. IPv6 literals arrive bracketed
+   * from `URL.hostname`.
+   */
+  function isLocalHostName(rawHost) {
+    let host = rawHost.toLowerCase();
+    if (host.startsWith("[") && host.endsWith("]")) host = host.slice(1, -1);
+    if (
+      host === "localhost" ||
+      host.endsWith(".localhost") ||
+      host.endsWith(".local") ||
+      host.endsWith(".internal")
+    ) {
+      return true;
+    }
+    if (host === "::1" || host === "::" || host.startsWith("::ffff:")) return true;
+    const parts = host.split(".");
+    if (parts.length !== 4) return false;
+    if (!parts.every((part) => /^\d{1,3}$/.test(part) && Number(part) <= 255)) return false;
+    const [a, b] = parts.map(Number);
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    return a === 100 && b >= 64 && b <= 127;
+  }
+
+  /**
+   * The saved Space a browser Web Push link can open: a public HTTPS Hosted
+   * Space, never a direct peer origin or a local address. The active Space
+   * wins when it qualifies; otherwise the first qualifying saved Space.
+   */
+  function browserPushSpace(spaces) {
+    const list = Array.isArray(spaces) ? spaces : [];
+    const eligible = list.filter((space) => {
+      if (!space || typeof space.origin !== "string" || space.direct === true) return false;
+      let url;
+      try {
+        url = new URL(space.origin);
+      } catch {
+        return false;
+      }
+      if (url.protocol !== "https:") return false;
+      const host = url.hostname.toLowerCase();
+      if (isLocalHostName(host)) return false;
+      if (host.endsWith(".p2p.neha.invalid")) return false;
+      return true;
+    });
+    return eligible.find((space) => space.active) || eligible[0] || null;
+  }
+
   function formattedSize(bytes, isChinese = false) {
     if (!Number.isFinite(bytes) || bytes <= 0) return "";
     const megabytes = bytes / (1024 * 1024);
@@ -157,6 +222,8 @@
     sameSavedState,
     retypeableOrigin,
     hasPush,
+    showNotifications,
+    browserPushSpace,
     formattedSize,
     hasAvailableUpdate,
     describeUpdate,

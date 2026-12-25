@@ -63,6 +63,25 @@ public final class PushPayloadTest {
         assertEquals("An Automation you created stopped.", stopped.notificationBody(false));
         assertEquals("你创建的自动化已停止。", stopped.notificationBody(true));
 
+        PushPayload update = PushPayload.parse(
+            "{\"kind\":\"computer_update\",\"title\":\"A Computer needs an update\",\"url\":\"/settings/computers\",\"actor\":\"Studio Mac\"}"
+        );
+        assertEquals("Computer update", update.notificationTitle(false));
+        assertEquals("电脑更新", update.notificationTitle(true));
+        assertEquals("Studio Mac needs a Neha update.", update.notificationBody(false));
+        assertEquals("Studio Mac 需要更新 Neha。", update.notificationBody(true));
+        assertEquals(
+            "https://space.example.com/settings/computers",
+            update.targetUrl("https://space.example.com")
+        );
+
+        PushPayload updateWithoutActor = PushPayload.parse(
+            "{\"kind\":\"computer_update\",\"title\":\"A Computer needs an update\",\"actor\":\"   \"}"
+        );
+        assertEquals("Computer update", updateWithoutActor.notificationTitle(false));
+        assertEquals("A Computer needs an update.", updateWithoutActor.notificationBody(false));
+        assertEquals("有一台电脑需要更新。", updateWithoutActor.notificationBody(true));
+
         PushPayload mention = PushPayload.parse(
             "{\"kind\":\"message\",\"title\":\"产品组\",\"url\":\"/groups/g1\",\"actor\":\"陈澄\"}"
         );

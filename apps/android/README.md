@@ -57,13 +57,16 @@ Space's session and a provider sign-in still work.
   `neha://open`, `neha://auth-done`, and plain-text `ACTION_SEND` shares
   carrying an `https://` URL. Unknown origins and `neha://join` codes always ask
   for confirmation in a native dialog before saving or redeeming.
-- **UnifiedPush notifications.** When an Android UnifiedPush distributor is
-  installed, app settings offers a distributor picker and per-Space push toggles.
+- **UnifiedPush notifications.** App settings offers a Notifications entry for
+  any saved Space. With an Android UnifiedPush distributor installed it shows a
+  distributor picker and per-Space push toggles; without one it explains how to
+  install a distributor or open a public HTTPS Space in the browser for Web
+  Push.
   The shell generates per-Space P-256 keys,
   decrypts RFC 8291 `aes128gcm` messages in pure Java 8, shows body-free local
   notifications collapsed by `tag`, syncs subscriptions when Space session
-  cookies rotate, and cleans up subscriptions before `forget()`. When zero
-  distributors are installed, the section stays hidden.
+  cookies rotate, and cleans up subscriptions before `forget()`. With no saved
+  Space, the gear still opens Version and updates directly.
 - **Downloads** go through Android's `DownloadManager`, carrying the Space's
   cookie, so a File lands in the system Downloads folder.
 - **Offline** uses the bundled error page: `error.html` offers Try again and
@@ -186,8 +189,9 @@ origin change and saves the canonical address.
 ## Limits
 
 - Native push notifications require an installed UnifiedPush distributor (such
-  as ntfy or NextPush). Without one, the UnifiedPush section stays hidden and
-  the installed browser client still supports Web Push.
+  as ntfy or NextPush). Without one, the Notifications panel explains the
+  browser and distributor paths, and the installed browser client still
+  supports Web Push on a public HTTPS Space.
 - A shell update requires Android's package installer and the same signing key
   as the installed release. A signature mismatch cannot update in place; use
   the official Releases page.

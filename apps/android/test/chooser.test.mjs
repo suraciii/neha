@@ -257,7 +257,10 @@ function openChooser(options = {}) {
       update = { ...update, receiveBeta: enabled };
       return update;
     },
-    pushState: async () => pushState,
+    pushState: async () => {
+      if (options.pushStateError) throw options.pushStateError;
+      return pushState;
+    },
     setPushEnabled: async (args) => {
       calls.push.push({
         origin: args.origin,
@@ -818,7 +821,7 @@ test("the help sheet explains both places and hands back to scanning or typing",
   assert.equal(chooser.back(), false);
 });
 
-test("settings without a UnifiedPush distributor opens Version and updates directly", async () => {
+test("settings with no saved Space opens Version and updates directly", async () => {
   const chooser = openChooser({
     update: {
       currentVersion: "2026.12.1",
@@ -840,7 +843,110 @@ test("settings without a UnifiedPush distributor opens Version and updates direc
   assert.equal(chooser.el("settings-notifications").hidden, true);
 });
 
-test("settings lists Notifications only when a distributor is installed", async () => {
+test("settings with a saved Space and no distributor offers the notification guide", async () => {
+  const chooser = openChooser({
+    state: TWO_SPACES,
+    update: {
+      currentVersion: "2026.12.1",
+      channel: "stable",
+      status: "idle",
+      supported: true,
+      availableVersion: null,
+      size: 0,
+      cached: false,
+      receiveBeta: false,
+    },
+    pushState: {
+      distributors: [],
+      defaultDistributor: null,
+      spaces: [
+        {
+          origin: "https://studio.example.com",
+          label: "studio.example.com",
+          enabled: false,
+          status: "off",
+        },
+        { origin: "https://home.example.com", label: "Home", enabled: false, status: "off" },
+      ],
+    },
+  });
+  await settle();
+
+  chooser.el("settings-open").fire("click");
+  assert.equal(chooser.panel(), "settings");
+  assert.equal(chooser.el("settings-version-value").textContent, "v2026.12.1");
+  assert.equal(chooser.el("settings-notifications").hidden, false);
+
+  chooser.el("settings-notifications").fire("click");
+  assert.equal(chooser.panel(), "notifications");
+  assert.equal(chooser.el("sheet-title").textContent, "Notifications");
+  assert.equal(chooser.el("push-guide").hidden, false);
+  assert.equal(chooser.el("push-distributor-row").hidden, true);
+  assert.equal(chooser.el("push-spaces").children.length, 0);
+  assert.equal(chooser.el("push-guide-action").hidden, false);
+  const [browserLink] = chooser.el("push-guide-action").children;
+  assert.equal(browserLink.tagName, "a");
+  assert.equal(browserLink.attributes.href, "https://studio.example.com");
+  assert.match(browserLink.textContent, /studio\.example\.com/);
+  assert.match(chooser.el("push-guide-browser").textContent, /Web Push/);
+  assert.match(chooser.el("push-guide-distributor").textContent, /UnifiedPush/);
+  assert.match(chooser.el("push-guide-distributor").textContent, /ntfy/);
+});
+
+test("the notification guide hides the browser action when only local or direct Spaces are saved", async () => {
+  const chooser = openChooser({
+    state: savedState([
+      { origin: "https://abc.p2p.neha.invalid", label: "Studio", direct: true },
+      { origin: "http://127.0.0.1:7612", label: "127.0.0.1:7612" },
+    ]),
+    pushState: {
+      distributors: [],
+      defaultDistributor: null,
+      spaces: [
+        { origin: "https://abc.p2p.neha.invalid", label: "Studio", enabled: false, status: "off" },
+        { origin: "http://127.0.0.1:7612", label: "127.0.0.1:7612", enabled: false, status: "off" },
+      ],
+    },
+  });
+  await settle();
+
+  chooser.el("settings-open").fire("click");
+  assert.equal(chooser.panel(), "settings");
+  chooser.el("settings-notifications").fire("click");
+  assert.equal(chooser.panel(), "notifications");
+  assert.equal(chooser.el("push-guide").hidden, false);
+  assert.equal(chooser.el("push-guide-action").hidden, true);
+  assert.equal(chooser.el("push-guide-action").children.length, 0);
+  assert.match(chooser.el("push-guide-browser").textContent, /local or direct/);
+});
+
+test("a failed push-state read reports an error instead of claiming no distributor is installed", async () => {
+  const chooser = openChooser({
+    state: TWO_SPACES,
+    pushStateError: new Error("Native push state unavailable."),
+    pushState: {
+      distributors: [{ pkg: "io.heckel.ntfy", label: "ntfy" }],
+      defaultDistributor: "io.heckel.ntfy",
+      spaces: [
+        { origin: "https://studio.example.com", label: "studio.example.com", enabled: false },
+      ],
+    },
+  });
+  await settle();
+
+  chooser.el("settings-open").fire("click");
+  assert.equal(chooser.panel(), "settings");
+  chooser.el("settings-notifications").fire("click");
+  assert.equal(chooser.panel(), "notifications");
+  assert.equal(chooser.el("push-guide").hidden, true);
+  assert.equal(chooser.el("push-note").hidden, false);
+  assert.equal(
+    chooser.el("push-note").textContent,
+    "The notification setting could not be changed.",
+  );
+});
+
+test("settings lists Notifications with a distributor picker and per-Space switches", async () => {
   const chooser = openChooser({
     state: TWO_SPACES,
     update: {
@@ -876,6 +982,7 @@ test("settings lists Notifications only when a distributor is installed", async 
   chooser.el("settings-notifications").fire("click");
   assert.equal(chooser.panel(), "notifications");
   assert.equal(chooser.el("sheet-title").textContent, "Notifications");
+  assert.equal(chooser.el("push-guide").hidden, true);
   const [row] = chooser.el("push-spaces").children;
   const toggle = row.children[0].children[0];
   assert.equal(toggle.attributes.role, "switch");
@@ -1276,6 +1383,38 @@ test("the Chinese chooser localizes the first screen, panels, and feedback", asy
   assert.equal(chooser.el("update-beta-label").textContent, "接收 Beta 预览版");
   assert.match(chooser.el("update-beta-hint").textContent, /不会降级/);
   assert.equal(chooser.el("update-action").textContent, "更新到 v2026.12.2（8.4 MB）");
+});
+
+test("the Chinese notification guide localizes its copy and browser action", async () => {
+  const chooser = openChooser({
+    locale: { language: "zh-CN", languages: ["zh-CN"] },
+    state: TWO_SPACES,
+    pushState: {
+      distributors: [],
+      defaultDistributor: null,
+      spaces: [
+        {
+          origin: "https://studio.example.com",
+          label: "studio.example.com",
+          enabled: false,
+          status: "off",
+        },
+      ],
+    },
+  });
+  await settle();
+
+  chooser.el("settings-open").fire("click");
+  assert.equal(chooser.panel(), "settings");
+  assert.equal(chooser.el("settings-notifications-title").textContent, "通知");
+  chooser.el("settings-notifications").fire("click");
+  assert.equal(chooser.panel(), "notifications");
+  assert.equal(chooser.el("sheet-title").textContent, "通知");
+  assert.match(chooser.el("push-guide-browser").textContent, /系统浏览器/);
+  const [browserLink] = chooser.el("push-guide-action").children;
+  assert.equal(browserLink.textContent, "在浏览器中打开 studio.example.com");
+  assert.match(chooser.el("push-guide-distributor").textContent, /UnifiedPush/);
+  assert.match(chooser.el("push-guide-distributor").textContent, /ntfy/);
 });
 
 test("the Chinese saved list keeps Space wording and the Current marker", async () => {
