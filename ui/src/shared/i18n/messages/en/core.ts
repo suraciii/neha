@@ -36,6 +36,12 @@ const core = {
   "auth.identifier.any": "Email or username",
   "auth.identifier.email": "Email",
   "auth.identifier.username": "Username",
+  "auth.inAppBrowser.android":
+    "You are in an in-app browser. Choose Open in Browser from the top-right menu before signing in so you can receive notifications or download the app.",
+  "auth.inAppBrowser.desktop":
+    "You are in an in-app browser. Open this page in your default browser before signing in.",
+  "auth.inAppBrowser.ios":
+    "You are in an in-app browser. Choose Open in Safari from the top-right menu before signing in so you can add Neha to your Home Screen and receive notifications.",
   "auth.login.action": "Sign in",
   "auth.login.inviteRegister": "No account? Create one with the invitation link",
   "auth.login.title": "Sign in to Neha",
@@ -341,7 +347,12 @@ const core = {
   "clientApps.browser.add": "Install this page as an app",
   "clientApps.browser.addHint":
     "The browser installs Neha itself, with notifications on arrival. No installer needed.",
+  "clientApps.browser.alreadyInstalled": "This Space is already installed as an app.",
+  "clientApps.browser.alreadyInstalledTitle": "Installed as an app",
+  "clientApps.browser.desktopHint":
+    "Use the install icon in the address bar or choose Install app in the browser menu.",
   "clientApps.browser.https": "Installing as an app needs an HTTPS connection.",
+  "clientApps.browser.installNow": "Install as app",
   "clientApps.close": "Close",
   "clientApps.connect.openSettings": "Open Connect phone settings",
   "clientApps.connect.afterInstall":
@@ -366,6 +377,7 @@ const core = {
   "clientApps.desktop.text":
     "Connect this computer to the Space and keep it running in the background.",
   "clientApps.desktop.title": "Desktop app",
+  "clientApps.inapp.openSteps": "See how to open",
   "clientApps.ios.alreadyAdded": "This Space is already on your Home Screen.",
   "clientApps.ios.httpsNote":
     "It still opens full screen from the Home Screen; notifications need an HTTPS connection.",
@@ -427,9 +439,18 @@ const core = {
   "connect.failed.title": "Could not connect",
   "connect.hint":
     "A code appears here. Approve it on a computer that is already signed in to this Space.",
+  "connect.homeScreen.androidInappBody":
+    "Choose Open in Browser in the top-right menu, then add it to your Home Screen or download the app.",
+  "connect.homeScreen.androidInappTitle":
+    "Open this page in your browser for notifications or the Android app.",
+  "connect.homeScreen.androidMenu": "Choose Add to Home Screen or Install app in the browser menu.",
+  "connect.homeScreen.androidPrompt":
+    "Install this Space as an app for full-screen use and notifications.",
   "connect.homeScreen.dismiss": "Dismiss",
-  "connect.homeScreen.ios":
-    "On iPhone or iPad, tap Share, then Add to Home Screen. If you use more than one Space, add each Space to the Home Screen separately. You can put them in the same folder.",
+  "connect.homeScreen.ios": "Tap Share, then Add to Home Screen.",
+  "connect.homeScreen.iosOtherBody":
+    "Choose Open in Safari in the top-right menu for full-screen use and notifications.",
+  "connect.homeScreen.iosOtherTitle": "Open in Safari to add Neha to your Home Screen.",
   "connect.homeScreen.other":
     "Use your browser menu to add this page to your home screen or install the app. If you use more than one Space, add each Space to the Home Screen separately. You can put them in the same folder.",
   "connect.homeScreen.text": "Add Neha to your home screen for full-screen use and notifications.",

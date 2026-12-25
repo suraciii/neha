@@ -230,4 +230,12 @@
     grid-row: 1;
     justify-self: end;
   }
+
+  .connect-hint__actions {
+    grid-column: 1 / -1;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--gap-cluster);
+  }
 }

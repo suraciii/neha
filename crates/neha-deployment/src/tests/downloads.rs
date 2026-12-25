@@ -293,14 +293,198 @@ async fn the_short_android_route_redirects_to_the_newest_asset() {
         Some("max-age=31536000; includeSubDomains"),
         "a short route served over HTTPS pins its host like the asset it leads to"
     );
-    assert!(
-        response.headers().get(reqwest::header::VARY).is_none(),
-        "a redirect carries no Accept-Encoding variance"
+    assert_eq!(
+        response
+            .headers()
+            .get(reqwest::header::VARY)
+            .and_then(|value| value.to_str().ok()),
+        Some("User-Agent"),
+        "a short route varies on User-Agent for WeChat's landing page without Accept-Encoding variance"
     );
 
     // A slot the directory does not hold is a plain miss.
     let missing = fixture.get("/downloads/windows-x64", DOMAIN, None).await;
     assert_eq!(missing.status(), reqwest::StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn the_short_route_serves_a_wechat_landing_page_with_strict_headers_and_head_parity() {
+    let (fixture, _downloads) = fixture_with_downloads(&[
+        ("Neha-2026.12.2-release.apk", b"apk-bytes"),
+        ("Neha-2026.12.2-mac-arm64.dmg", b"dmg-bytes"),
+    ])
+    .await;
+
+    let android_wechat =
+        "Mozilla/5.0 (Linux; Android 14; Pixel 8; wv) AppleWebKit/537.36 MicroMessenger/8.0.49";
+    let ios_wechat = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Mobile/15E148 MicroMessenger/8.0.49";
+    let desktop_wechat =
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 MicroMessenger/3.8.5";
+
+    // Android WeChat in Simplified Chinese receives the 200 HTML landing page.
+    let zh_get = fixture
+        .client
+        .get(format!("{}/downloads/android", fixture.base))
+        .header(reqwest::header::HOST, DOMAIN)
+        .header(reqwest::header::USER_AGENT, android_wechat)
+        .header(reqwest::header::ACCEPT_LANGUAGE, "zh-CN,zh;q=0.9,en;q=0.8")
+        .send()
+        .await
+        .expect("a WeChat GET response");
+    assert_eq!(zh_get.status(), reqwest::StatusCode::OK);
+    let get_headers = zh_get.headers().clone();
+    let get_body = zh_get.text().await.expect("HTML body");
+    assert_eq!(
+        get_headers
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok()),
+        Some("text/html; charset=utf-8")
+    );
+    assert_eq!(
+        get_headers
+            .get(reqwest::header::CONTENT_LENGTH)
+            .and_then(|value| value.to_str().ok()),
+        Some(get_body.len().to_string().as_str())
+    );
+    assert_eq!(
+        get_headers
+            .get(reqwest::header::CACHE_CONTROL)
+            .and_then(|value| value.to_str().ok()),
+        Some("no-store")
+    );
+    assert_eq!(
+        get_headers
+            .get(reqwest::header::VARY)
+            .and_then(|value| value.to_str().ok()),
+        Some("User-Agent, Accept-Language")
+    );
+    assert_eq!(
+        get_headers
+            .get(reqwest::header::X_CONTENT_TYPE_OPTIONS)
+            .and_then(|value| value.to_str().ok()),
+        Some("nosniff")
+    );
+    assert_eq!(
+        get_headers
+            .get(reqwest::header::X_FRAME_OPTIONS)
+            .and_then(|value| value.to_str().ok()),
+        Some("DENY")
+    );
+    assert_eq!(
+        get_headers
+            .get(reqwest::header::REFERRER_POLICY)
+            .and_then(|value| value.to_str().ok()),
+        Some("no-referrer")
+    );
+    assert_eq!(
+        get_headers
+            .get("x-robots-tag")
+            .and_then(|value| value.to_str().ok()),
+        Some("noindex, nofollow, noarchive")
+    );
+    assert_eq!(
+        get_headers
+            .get(reqwest::header::CONTENT_SECURITY_POLICY)
+            .and_then(|value| value.to_str().ok()),
+        Some(
+            "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+        )
+    );
+    assert_eq!(
+        get_headers
+            .get(reqwest::header::STRICT_TRANSPORT_SECURITY)
+            .and_then(|value| value.to_str().ok()),
+        Some("max-age=31536000; includeSubDomains")
+    );
+    assert!(get_body.contains(r#"<html lang="zh-CN">"#));
+    assert!(get_body.contains("在浏览器中打开"));
+    assert!(get_body.contains("Neha-2026.12.2-release.apk"));
+    assert!(!get_body.contains("<script"));
+
+    // HEAD mirrors GET status and representation metadata with an empty body.
+    let zh_head = fixture
+        .client
+        .head(format!("{}/downloads/android", fixture.base))
+        .header(reqwest::header::HOST, DOMAIN)
+        .header(reqwest::header::USER_AGENT, android_wechat)
+        .header(reqwest::header::ACCEPT_LANGUAGE, "zh-CN,zh;q=0.9,en;q=0.8")
+        .send()
+        .await
+        .expect("a WeChat HEAD response");
+    assert_eq!(zh_head.status(), reqwest::StatusCode::OK);
+    assert_eq!(
+        zh_head
+            .headers()
+            .get(reqwest::header::CONTENT_LENGTH)
+            .and_then(|value| value.to_str().ok()),
+        Some(get_body.len().to_string().as_str())
+    );
+    assert_eq!(
+        zh_head
+            .headers()
+            .get(reqwest::header::CONTENT_SECURITY_POLICY),
+        get_headers.get(reqwest::header::CONTENT_SECURITY_POLICY)
+    );
+    assert!(zh_head.bytes().await.expect("empty HEAD body").is_empty());
+
+    // iPhone WeChat receives Safari Home Screen instructions that lead users
+    // off `/downloads/android` to `/` first (with no top-right arrow pointing
+    // at `···` on the download URL itself, which would trigger an `.apk` 302 in Safari).
+    let ios_en = fixture
+        .client
+        .get(format!("{}/downloads/android", fixture.base))
+        .header(reqwest::header::HOST, DOMAIN)
+        .header(reqwest::header::USER_AGENT, ios_wechat)
+        .header(reqwest::header::ACCEPT_LANGUAGE, "en-US,en;q=0.9")
+        .send()
+        .await
+        .expect("an iOS WeChat response");
+    assert_eq!(ios_en.status(), reqwest::StatusCode::OK);
+    let ios_body = ios_en.text().await.expect("iOS HTML");
+    assert!(ios_body.contains(r#"<html lang="en">"#));
+    assert!(ios_body.contains("leave this download link first"));
+    assert!(ios_body.contains("Open in Safari"));
+    assert!(ios_body.contains(r#"href="/""#));
+    assert!(!ios_body.contains(r#"class="pointer""#));
+
+    // Desktop WeChat receives default-browser instructions.
+    let desktop_en = fixture
+        .client
+        .get(format!("{}/downloads/macos-arm64", fixture.base))
+        .header(reqwest::header::HOST, DOMAIN)
+        .header(reqwest::header::USER_AGENT, desktop_wechat)
+        .send()
+        .await
+        .expect("a desktop WeChat response");
+    assert_eq!(desktop_en.status(), reqwest::StatusCode::OK);
+    let desktop_body = desktop_en.text().await.expect("desktop HTML");
+    assert!(desktop_body.contains("Open in Default Browser"));
+    assert!(desktop_body.contains("Neha-2026.12.2-mac-arm64.dmg"));
+
+    // The exact versioned filename stays a pure binary download even for WeChat.
+    let exact = fixture
+        .client
+        .get(format!(
+            "{}/downloads/Neha-2026.12.2-release.apk",
+            fixture.base
+        ))
+        .header(reqwest::header::HOST, DOMAIN)
+        .header(reqwest::header::USER_AGENT, android_wechat)
+        .send()
+        .await
+        .expect("an exact asset response");
+    assert_eq!(exact.status(), reqwest::StatusCode::OK);
+    assert_eq!(
+        exact
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok()),
+        Some("application/vnd.android.package-archive")
+    );
+    assert_eq!(
+        exact.bytes().await.expect("apk bytes").as_ref(),
+        b"apk-bytes"
+    );
 }
 
 #[tokio::test]

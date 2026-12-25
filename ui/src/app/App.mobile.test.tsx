@@ -939,6 +939,30 @@ describe("the mobile client", () => {
     }
   });
 
+  it("dismisses the home-screen hint automatically when appinstalled fires", async () => {
+    history.replaceState(null, "");
+    mobile();
+    sessionStorage.setItem("neha.connect.homeScreenHint", "1");
+    const view = renderApp();
+    try {
+      await waitFor(() => expect(view.getByText(/Add Neha to your home screen/)).toBeTruthy());
+      const { installPromptCapture, resetInstallPrompt } = await import("@/shared/lib/browser");
+      installPromptCapture(window);
+      try {
+        flush(() => {
+          window.dispatchEvent(new Event("appinstalled"));
+        });
+        await waitFor(() => expect(view.queryByText(/Add Neha to your home screen/)).toBeNull());
+        expect(localStorage.getItem("neha.connect.homeScreenHint.dismissed")).toBe("1");
+      } finally {
+        resetInstallPrompt();
+      }
+    } finally {
+      localStorage.removeItem("neha.connect.homeScreenHint.dismissed");
+      sessionStorage.clear();
+    }
+  });
+
   it("keeps the home-screen hint visible when a wide window opens the Primary Bot", async () => {
     history.replaceState(null, "");
     desktop();

@@ -1886,6 +1886,8 @@ const app: Record<AppKey, string> = {
   "notify.insecureOrigin": "通知需要 Space 的公网 HTTPS 地址。请通过该地址打开 Space 后再开启。",
   "notify.ios":
     "将当前 Space 添加到主屏幕，并从主屏幕打开后才能开启通知。多个 Space 需要分别添加到主屏幕，并各自开启通知。",
+  "notify.androidInapp":
+    "当前内置浏览器不支持通知。请在系统浏览器中打开此 Space 后开启通知，或使用 Android 应用。",
   "notify.androidWebview":
     "可在 Android 应用的 Space 选择器中通过 UnifiedPush 开启此 Space 的通知，或将这个 Space 添加到浏览器主屏幕。下方的静音设置仍然生效。",
   "notify.loading": "正在检查通知…",

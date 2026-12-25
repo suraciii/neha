@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { isInAppBrowser } from "../push";
 import {
   type ClientEnvFacts,
   clientEnvironmentFrom,
@@ -7,7 +8,6 @@ import {
   detectMacArchitecture,
   inNehaAndroidApp,
   inNehaDesktopApp,
-  isInAppBrowser,
   isIosBrowser,
   isIosSafari,
 } from "./clientEnv";

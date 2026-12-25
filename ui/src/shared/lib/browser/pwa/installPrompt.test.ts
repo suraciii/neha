@@ -5,6 +5,8 @@ import {
   installPromptCapture,
   promptInstall,
   resetInstallPrompt,
+  wasAppInstalled,
+  watchAppInstalled,
   watchInstallPrompt,
 } from "./installPrompt";
 
@@ -86,6 +88,26 @@ describe("the browser's install offer", () => {
 
     stop();
     fire("beforeinstallprompt", offer());
+    expect(seen).toEqual([true, false]);
+  });
+
+  it("tracks appinstalled separately and notifies subscribers until reset", () => {
+    const { target, fire } = fakeWindow();
+    installPromptCapture(target);
+    const seen: boolean[] = [];
+    const stop = watchAppInstalled(() => seen.push(wasAppInstalled()));
+
+    expect(wasAppInstalled()).toBe(false);
+    fire("appinstalled", {});
+    expect(wasAppInstalled()).toBe(true);
+    expect(seen).toEqual([true]);
+
+    resetInstallPrompt();
+    expect(wasAppInstalled()).toBe(false);
+    expect(seen).toEqual([true, false]);
+
+    stop();
+    fire("appinstalled", {});
     expect(seen).toEqual([true, false]);
   });
 

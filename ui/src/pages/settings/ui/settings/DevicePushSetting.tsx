@@ -23,6 +23,7 @@ export type DevicePushState =
   | "desktop-shell"
   | "insecure-origin"
   | "ios-install"
+  | "android-inapp"
   | "android-webview"
   | "browser-unsupported"
   | "unavailable"
@@ -45,6 +46,7 @@ const STATE_MESSAGE: Record<DevicePushState, MessageKey> = {
   "desktop-shell": "notify.desktopShell",
   "insecure-origin": "notify.insecureOrigin",
   "ios-install": "notify.ios",
+  "android-inapp": "notify.androidInapp",
   "android-webview": "notify.androidWebview",
   "browser-unsupported": "settings.notifications.device.unsupported",
   unavailable: "notify.unavailable",
@@ -80,6 +82,10 @@ export function createDevicePushSetting(
     }
     if (capability === "ios-install") {
       setState("ios-install");
+      return;
+    }
+    if (capability === "android-inapp") {
+      setState("android-inapp");
       return;
     }
     if (capability === "android-webview") {
@@ -254,6 +260,11 @@ export default function DevicePushSetting(props: {
       <Show when={state() === "ios-install" && props.deployment}>
         <Button variant="link" size="sm" onClick={() => setAppsOpen(true)}>
           {t("clientApps.ios.addSteps")}
+        </Button>
+      </Show>
+      <Show when={state() === "android-inapp" && props.deployment}>
+        <Button variant="link" size="sm" onClick={() => setAppsOpen(true)}>
+          {t("clientApps.inapp.openSteps")}
         </Button>
       </Show>
       <Show when={error()}>

@@ -12,6 +12,7 @@ import { browserLocation } from "@/shared/lib/navigation";
 import Button from "@/shared/ui/Button";
 import VerificationCode from "@/shared/ui/VerificationCode";
 import AuthShell from "./AuthShell";
+import InAppBrowserNotice from "./InAppBrowserNotice";
 import { formatDeviceCode } from "./model";
 
 export interface ConnectViewProps {
@@ -298,6 +299,7 @@ export default function ConnectView(props: ConnectViewProps) {
         </Button>
       </Show>
       <Show when={!signedIn()}>
+        <InAppBrowserNotice />
         <Show when={state() === "waiting"}>
           <div class="connect__status">
             <VerificationCode

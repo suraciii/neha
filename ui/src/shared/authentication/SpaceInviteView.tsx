@@ -27,6 +27,7 @@ import AuthShell from "./AuthShell";
 import { createResendCooldown } from "./cooldown";
 import ExternalProviders from "./ExternalProviders";
 import { clearOAuthError, oauthErrorCode, oauthErrorText } from "./external";
+import InAppBrowserNotice from "./InAppBrowserNotice";
 import {
   accountLabel,
   authHomeHref,
@@ -432,6 +433,7 @@ export default function SpaceInviteView(props: SpaceInviteViewProps) {
       hint={t("auth.spaceInvite.hint")}
       homeHref={homeHref()}
     >
+      <InAppBrowserNotice />
       <Show when={loading()}>
         <Banner tone="info">{t("auth.spaceInvite.lookupLoading")}</Banner>
       </Show>

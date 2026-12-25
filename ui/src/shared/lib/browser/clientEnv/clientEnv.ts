@@ -12,12 +12,7 @@
 // They are not re-exported from this module on purpose: a name star-exported
 // from two modules of the browser barrel would silently disappear from it.
 
-import { isAndroidWebView, isDesktopShell, isIos, isStandalone } from "../push";
-
-// Third-party in-app browsers that intercept `.apk` downloads and cannot add
-// an iOS Home Screen app: WeChat, QQ, DingTalk, Feishu/Lark, Weibo, Alipay,
-// and Line.
-const IN_APP_BROWSER = /\b(?:MicroMessenger|QQ\/|DingTalk|Lark|Feishu|Weibo|AlipayClient|Line\/)/i;
+import { isAndroidWebView, isDesktopShell, isInAppBrowser, isIos, isStandalone } from "../push";
 
 // iOS browsers other than Safari. None of them can add a Home Screen app.
 const IOS_OTHER_BROWSER = /CriOS|FxiOS|EdgiOS|OPiOS/i;
@@ -28,11 +23,6 @@ const ELECTRON = /\bElectron\//i;
 
 // The Android app appends this read-only tag to its Space WebView.
 const NEHA_ANDROID = /\bNehaAndroid\//i;
-
-/** Whether this is a third-party in-app browser (WeChat, QQ, DingTalk, Feishu, Weibo, Alipay, Line). */
-export function isInAppBrowser(userAgent: string): boolean {
-  return IN_APP_BROWSER.test(userAgent);
-}
 
 /** Whether this is an iPhone, an iPad, or an iPad that reports itself as a Mac. */
 export function isIosBrowser(userAgent: string, platform: string, maxTouchPoints: number): boolean {

@@ -4,8 +4,10 @@ import { api } from "@/shared/api";
 import type { PushEnvironment } from "./push";
 import {
   createPushSyncCoordinator,
+  isAndroidInAppBrowser,
   isAndroidWebView,
   isIos,
+  isStandalone,
   pushCapability,
   urlBase64ToUint8Array,
 } from "./push";
@@ -18,6 +20,7 @@ function environment(overrides: Partial<PushEnvironment> = {}): PushEnvironment 
     standalone: false,
     https: true,
     desktopShell: false,
+    androidInAppBrowser: false,
     androidWebView: false,
     registration: true,
     notification: true,
@@ -82,6 +85,60 @@ describe("push capability", () => {
     expect(pushCapability(environment({ userAgent, androidWebView: true }))).toBe(
       "android-webview",
     );
+  });
+
+  it("classifies Android third-party in-app browsers separately from the Neha APK WebView", () => {
+    const wechatWithWv =
+      "Mozilla/5.0 (Linux; Android 14; Pixel 8 Build/UQ1A; wv) AppleWebKit/537.36 MicroMessenger/8.0.49";
+    const feishuNoWv =
+      "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/126.0.0.0 Mobile Safari/537.36 Lark/7.30.0 ChannelName/Feishu";
+    const nehaApk =
+      "Mozilla/5.0 (Linux; Android 14; Pixel 8 Build/UQ1A; wv) AppleWebKit/537.36 NehaAndroid/2026.12.1";
+    const iosWechat =
+      "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Mobile/15E148 MicroMessenger/8.0.49";
+
+    expect(isAndroidInAppBrowser(wechatWithWv)).toBe(true);
+    expect(isAndroidInAppBrowser(feishuNoWv)).toBe(true);
+    expect(isAndroidInAppBrowser(nehaApk)).toBe(false);
+    expect(isAndroidInAppBrowser(iosWechat)).toBe(false);
+
+    // Even when an Android in-app WebView also carries `; wv)`, in-app wins
+    // over the Neha APK UnifiedPush branch.
+    expect(
+      pushCapability(
+        environment({
+          userAgent: wechatWithWv,
+          androidInAppBrowser: true,
+          androidWebView: true,
+        }),
+      ),
+    ).toBe("android-inapp");
+  });
+
+  it("recognizes installed display modes without mistaking fullscreen browser tabs for a PWA", () => {
+    const stubMode = (matching: string | null) =>
+      vi.stubGlobal("matchMedia", (query: string) => ({
+        matches: query === matching,
+        media: query,
+        onchange: null,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        dispatchEvent: () => false,
+      }));
+    try {
+      for (const mode of [
+        "(display-mode: standalone)",
+        "(display-mode: minimal-ui)",
+        "(display-mode: window-controls-overlay)",
+      ]) {
+        stubMode(mode);
+        expect(isStandalone(), mode).toBe(true);
+      }
+      stubMode("(display-mode: fullscreen)");
+      expect(isStandalone()).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("decodes the VAPID key", () => {

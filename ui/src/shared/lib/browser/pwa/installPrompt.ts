@@ -19,11 +19,19 @@ interface InstallPrompt {
 }
 
 let deferred: InstallPrompt | null = null;
+let installed = false;
 const listeners = new Set<() => void>();
+const installedListeners = new Set<() => void>();
 const captured = new WeakSet<Window>();
 
 function notify(): void {
   for (const listener of listeners) {
+    listener();
+  }
+}
+
+function notifyInstalled(): void {
+  for (const listener of installedListeners) {
     listener();
   }
 }
@@ -38,11 +46,24 @@ export function canInstallFromPrompt(): boolean {
   return deferred !== null;
 }
 
+/** Whether the browser has fired `appinstalled` during this page's lifetime. */
+export function wasAppInstalled(): boolean {
+  return installed;
+}
+
 /** Subscribes to the offer arriving or being spent. Returns the unsubscribe. */
 export function watchInstallPrompt(listener: () => void): () => void {
   listeners.add(listener);
   return () => {
     listeners.delete(listener);
+  };
+}
+
+/** Subscribes to the browser confirming that this page was installed as an app. */
+export function watchAppInstalled(listener: () => void): () => void {
+  installedListeners.add(listener);
+  return () => {
+    installedListeners.delete(listener);
   };
 }
 
@@ -69,10 +90,12 @@ export async function promptInstall(): Promise<boolean> {
   }
 }
 
-/** Forgets the held prompt, for a test that wants a fresh page. */
+/** Forgets the held prompt and installed flag, for a test that wants a fresh page. */
 export function resetInstallPrompt(): void {
   deferred = null;
+  installed = false;
   notify();
+  notifyInstalled();
 }
 
 /**
@@ -95,8 +118,11 @@ export function installPromptCapture(target: Window = window): void {
     notify();
   });
   target.addEventListener("appinstalled", () => {
-    // The page is an app now: the offer is spent.
+    // The page is an app now: the offer is spent and every surface can drop
+    // its install prompt.
     deferred = null;
+    installed = true;
     notify();
+    notifyInstalled();
   });
 }

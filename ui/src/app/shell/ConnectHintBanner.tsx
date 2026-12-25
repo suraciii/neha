@@ -1,4 +1,4 @@
-import { createMemo, createSignal, Show } from "solid-js";
+import { createMemo, createSignal, onCleanup, Show } from "solid-js";
 import type { DeploymentConfig } from "@/shared/api";
 import {
   type AppDownloadState,
@@ -6,28 +6,45 @@ import {
   resolveAppConnectability,
 } from "@/shared/client-apps";
 import { t } from "@/shared/i18n";
-import { currentClientEnvironment, currentPushEnvironment, isIos } from "@/shared/lib/browser";
+import {
+  canInstallFromPrompt,
+  currentClientEnvironment,
+  promptInstall,
+  watchInstallPrompt,
+} from "@/shared/lib/browser";
 import Button from "@/shared/ui/Button";
 import IconButton from "@/shared/ui/IconButton";
 
+type BannerVariant = "ios-safari" | "ios-other" | "android-browser" | "android-inapp" | "other";
+
 // Shown once after a phone connected through /connect, and once on the first
-// workspace an iPhone on Safari opens: the browser can install the page it is
-// already reading. No native install prompt is used, so the hint names the
-// platform's own menu steps instead and says how several Spaces share one
-// folder on the Home Screen. On iPhone the steps also open the Get the app
-// dialog, and an Android installer the Deployment serves rides along as a
-// quiet link.
+// HTTPS workspace render in a mobile browser that has not installed Neha yet.
+// On Android Chromium the primary button calls the browser's own install
+// prompt directly; iOS Safari, non-Safari iOS, and third-party in-app browsers
+// show one calm sentence and open the Get the app dialog for details.
 export default function ConnectHintBanner(props: {
   onDismiss: () => void;
   // The Deployment this page resolved, which names the installers; absent
-  // keeps the banner to its words.
+  // keeps the banner to its words and any native browser install prompt.
   deployment?: DeploymentConfig | null;
   // The installers the server offers, or the Operator's off switch.
   downloads?: AppDownloadState;
 }) {
   const [appsOpen, setAppsOpen] = createSignal(false);
+  const [offered, setOffered] = createSignal(canInstallFromPrompt());
+  onCleanup(watchInstallPrompt(() => setOffered(canInstallFromPrompt())));
+
   const clientEnv = currentClientEnvironment();
-  const ios = () => isIos(currentPushEnvironment());
+  const variant = (): BannerVariant => {
+    if (clientEnv.platform === "ios") {
+      return clientEnv.iosSafari ? "ios-safari" : "ios-other";
+    }
+    if (clientEnv.platform === "android") {
+      return clientEnv.inAppBrowser ? "android-inapp" : "android-browser";
+    }
+    return "other";
+  };
+
   const pageLocation = {
     origin: window.location.origin,
     protocol: window.location.protocol,
@@ -47,6 +64,7 @@ export default function ConnectHintBanner(props: {
   });
   // The one Android address a phone can reach, by the rule the dialog applies.
   const androidHref = createMemo(() => {
+    if (variant() !== "android-browser") return null;
     const known = apps();
     return known === null
       ? null
@@ -58,25 +76,50 @@ export default function ConnectHintBanner(props: {
           inAppBrowser: clientEnv.inAppBrowser,
         }).androidQrTarget;
   });
-  const hint = () => t(ios() ? "connect.homeScreen.ios" : "connect.homeScreen.other");
+
+  const headline = () => {
+    switch (variant()) {
+      case "ios-other":
+        return t("connect.homeScreen.iosOtherTitle");
+      case "android-inapp":
+        return t("connect.homeScreen.androidInappTitle");
+      default:
+        return t("connect.homeScreen.text");
+    }
+  };
+
+  const hint = () => {
+    switch (variant()) {
+      case "ios-safari":
+        return t("connect.homeScreen.ios");
+      case "ios-other":
+        return t("connect.homeScreen.iosOtherBody");
+      case "android-browser":
+        return offered()
+          ? t("connect.homeScreen.androidPrompt")
+          : t("connect.homeScreen.androidMenu");
+      case "android-inapp":
+        return t("connect.homeScreen.androidInappBody");
+      default:
+        return t("connect.homeScreen.other");
+    }
+  };
+
+  const showAndroidPrompt = () => variant() === "android-browser" && offered();
+  const showSteps = () => {
+    if (apps() === null) return false;
+    const current = variant();
+    if (current === "ios-safari" || current === "ios-other" || current === "android-inapp") {
+      return true;
+    }
+    return current === "android-browser" && !offered();
+  };
+  const hasActions = () => showAndroidPrompt() || showSteps() || androidHref() !== null;
+
   return (
     <div class="connect-hint" role="status">
-      <p class="connect-hint__text">{t("connect.homeScreen.text")}</p>
-      <p class="connect-hint__hint">
-        {hint()}
-        {/* An iPhone has no use for the Android installer, so it is not offered
-            there; the iOS button below carries that reader's next step. */}
-        <Show when={!ios() && androidHref()}>
-          {(href) => (
-            <>
-              {" "}
-              <Button variant="link" size="sm" href={href()} icon="download">
-                {t("clientApps.android.apkOr")}
-              </Button>
-            </>
-          )}
-        </Show>
-      </p>
+      <p class="connect-hint__text">{headline()}</p>
+      <p class="connect-hint__hint">{hint()}</p>
       <IconButton
         icon="x"
         size="xs"
@@ -84,10 +127,31 @@ export default function ConnectHintBanner(props: {
         label={t("connect.homeScreen.dismiss")}
         onClick={props.onDismiss}
       />
-      <Show when={ios() && apps()}>
-        <Button variant="link" size="sm" onClick={() => setAppsOpen(true)}>
-          {t("clientApps.ios.viewSteps")}
-        </Button>
+      <Show when={hasActions()}>
+        <div class="connect-hint__actions">
+          <Show when={showAndroidPrompt()}>
+            <Button
+              variant="primary"
+              size="sm"
+              icon="download"
+              onClick={() => void promptInstall()}
+            >
+              {t("clientApps.android.addNow")}
+            </Button>
+          </Show>
+          <Show when={showSteps()}>
+            <Button variant="link" size="sm" onClick={() => setAppsOpen(true)}>
+              {t("clientApps.ios.viewSteps")}
+            </Button>
+          </Show>
+          <Show when={androidHref()}>
+            {(href) => (
+              <Button variant="link" size="sm" href={href()} icon="download">
+                {t("clientApps.android.apkOr")}
+              </Button>
+            )}
+          </Show>
+        </div>
       </Show>
       <Show when={appsOpen() ? apps() : null}>
         {(known) => (

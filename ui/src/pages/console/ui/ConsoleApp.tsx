@@ -29,7 +29,6 @@ import Banner from "@/shared/ui/Banner";
 import Brand from "@/shared/ui/Brand";
 import Button from "@/shared/ui/Button";
 import Icon from "@/shared/ui/Icon";
-import IconButton from "@/shared/ui/IconButton";
 import LocaleSwitch from "@/shared/ui/LocaleSwitch";
 import PageHeader from "@/shared/ui/PageHeader";
 import { LoadingState } from "@/shared/ui/Spinner";
@@ -1331,11 +1330,15 @@ export default function ConsoleApp() {
               </Show>
               <Show when={appEntry()}>
                 {(entry) => (
-                  <IconButton
-                    icon={entry().icon}
-                    label={t(entry().label)}
+                  <Button
+                    variant="quiet"
+                    class="console__apps"
+                    ariaLabel={t(entry().label)}
                     onClick={() => setAppsOpen(true)}
-                  />
+                  >
+                    <Icon name={entry().icon} size="sm" class="console__apps-icon" />
+                    <span class="console__apps-label">{t(entry().label)}</span>
+                  </Button>
                 )}
               </Show>
               <Show when={account()}>

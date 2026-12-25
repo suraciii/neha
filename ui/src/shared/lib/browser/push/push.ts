@@ -1,5 +1,5 @@
 import { api, type PushSubscriptionBody } from "@/shared/api";
-import { shouldRegisterServiceWorker } from "../pwa";
+import { shouldRegisterServiceWorker } from "../pwa/pwa";
 
 // What this client can do with Web Push. A phone that has not installed the
 // web app cannot receive it on iOS, the Electron shell shows native
@@ -9,6 +9,7 @@ export type PushCapability =
   | "ios-install"
   | "desktop-shell"
   | "insecure-origin"
+  | "android-inapp"
   | "android-webview"
   | "browser-unsupported";
 
@@ -19,12 +20,28 @@ export interface PushEnvironment {
   standalone: boolean;
   https: boolean;
   desktopShell: boolean;
+  androidInAppBrowser: boolean;
   androidWebView: boolean;
   registration: boolean;
   notification: boolean;
   pushManager: boolean;
   serviceWorker: boolean;
 }
+
+// Display modes an installed web app uses across iOS, Android, and desktop
+// Chromium. `(display-mode: fullscreen)` is intentionally excluded: desktop
+// F11 and macOS fullscreen browser tabs match it even when the page is not
+// installed.
+const STANDALONE_DISPLAY_MODES = [
+  "(display-mode: standalone)",
+  "(display-mode: minimal-ui)",
+  "(display-mode: window-controls-overlay)",
+] as const;
+
+// Third-party in-app browsers that intercept `.apk` downloads and cannot add
+// an iOS Home Screen app: WeChat, QQ, DingTalk, Feishu/Lark, Weibo, Alipay,
+// and Line.
+const IN_APP_BROWSER = /\b(?:MicroMessenger|QQ\/|DingTalk|Lark|Feishu|Weibo|AlipayClient|Line\/)/i;
 
 /** Whether this is an iPhone, iPad, or an iPad reporting as a Mac. */
 export function isIos(
@@ -36,21 +53,41 @@ export function isIos(
   );
 }
 
-/** Whether the client runs as an installed Home Screen app. */
+/** Whether the client runs as an installed Home Screen or desktop app. */
 export function isStandalone(): boolean {
   if (typeof window === "undefined") return false;
+  if (typeof window.matchMedia === "function") {
+    try {
+      if (STANDALONE_DISPLAY_MODES.some((query) => window.matchMedia(query).matches)) {
+        return true;
+      }
+    } catch {
+      // A browser that refuses the query still answers the iOS flag below.
+    }
+  }
+  if (typeof navigator === "undefined") return false;
   const navigatorWithStandalone = navigator as Navigator & { standalone?: boolean };
-  return (
-    navigatorWithStandalone.standalone === true ||
-    (typeof window.matchMedia === "function" &&
-      window.matchMedia("(display-mode: standalone)").matches)
-  );
+  return navigatorWithStandalone.standalone === true;
 }
 
 /** Whether this window is the Electron shell rather than a plain browser. */
 export function isDesktopShell(): boolean {
   if (typeof window === "undefined") return false;
   return (window as Window & { nehaDesktop?: unknown }).nehaDesktop !== undefined;
+}
+
+/** Whether this is a third-party in-app browser (WeChat, QQ, DingTalk, Feishu, Weibo, Alipay, Line). */
+export function isInAppBrowser(userAgent: string): boolean {
+  return IN_APP_BROWSER.test(userAgent);
+}
+
+/**
+ * Whether this is an Android third-party in-app browser (WeChat, QQ, DingTalk,
+ * Feishu/Lark, Weibo, Alipay, Line), whether or not its user agent includes
+ * `; wv)`.
+ */
+export function isAndroidInAppBrowser(userAgent: string): boolean {
+  return /Android/i.test(userAgent) && isInAppBrowser(userAgent);
 }
 
 /**
@@ -71,6 +108,10 @@ export function pushCapability(environment: PushEnvironment): PushCapability {
   // iOS exposes no Web Push APIs outside an installed Home Screen app. The
   // install hint has to come before the API checks, or the control vanishes.
   if (isIos(environment) && !environment.standalone) return "ios-install";
+  // Third-party Android in-app browsers (WeChat, DingTalk, Feishu, etc.) run
+  // inside another app's WebView and cannot deliver Web Push reliably; check
+  // them before `androidWebView` so they never show the Neha APK UnifiedPush copy.
+  if (environment.androidInAppBrowser) return "android-inapp";
   // The APK runs the client in the system WebView, which has no Web Push. The
   // installed browser client is the device that receives notifications.
   if (environment.androidWebView) return "android-webview";
@@ -99,6 +140,7 @@ export function currentPushEnvironment(): PushEnvironment {
     standalone: isStandalone(),
     https: window.location.protocol === "https:",
     desktopShell: isDesktopShell(),
+    androidInAppBrowser: isAndroidInAppBrowser(navigatorValue.userAgent),
     androidWebView: isAndroidWebView(navigatorValue.userAgent),
     registration: shouldRegisterServiceWorker(window.location),
     notification: "Notification" in window,
