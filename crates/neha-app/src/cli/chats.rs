@@ -1,7 +1,8 @@
 //! The `neha chat`, `neha group`, and `neha file` command families.
 
 use std::collections::HashMap;
-use std::io::IsTerminal as _;
+use std::io::{IsTerminal as _, Write as _};
+use std::path::Path;
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use clap::{ArgGroup, Subcommand};
@@ -547,7 +548,7 @@ pub(super) enum FileCommand {
     Get {
         /// The File identifier.
         file: Id,
-        /// Where to write it; an existing directory receives the File under its name.
+        /// Where to write it (`-` for stdout); an existing directory receives the File under its name.
         #[arg(long)]
         out: Option<std::path::PathBuf>,
     },
@@ -590,10 +591,10 @@ pub(super) async fn chat(command: ChatCommand) -> Result<()> {
             file,
             cwd,
             follow,
-            no_wait: _,
-            in_flight_mode: _,
-            steer: _,
-            queue: _,
+            no_wait,
+            in_flight_mode,
+            steer,
+            queue,
         } = command
         else {
             bail!(
@@ -611,6 +612,9 @@ pub(super) async fn chat(command: ChatCommand) -> Result<()> {
         }
         if follow {
             bail!("a Bot's shell has no run to follow");
+        }
+        if no_wait || in_flight_mode.is_some() || steer || queue {
+            bail!("a Bot's shell does not accept --no-wait, --in-flight-mode, --steer, or --queue");
         }
         if file.len() != 1 {
             bail!("a Bot's shell sends one File with `neha chat send --file`");
@@ -2165,6 +2169,12 @@ pub(super) async fn file(command: FileCommand) -> Result<()> {
         match command {
             FileCommand::Get { file, out } => {
                 let (name, bytes) = bot.download(file).await?;
+                if out.as_deref() == Some(Path::new("-")) {
+                    let mut stdout = std::io::stdout();
+                    stdout.write_all(&bytes)?;
+                    stdout.flush()?;
+                    return Ok(());
+                }
                 let workspace = if out.is_none() {
                     Some(bot_workspace_dir()?)
                 } else {
@@ -2189,6 +2199,12 @@ pub(super) async fn file(command: FileCommand) -> Result<()> {
     };
     let credential = Credential::load()?;
     let (name, bytes) = client::download_file(&credential, file).await?;
+    if out.as_deref() == Some(Path::new("-")) {
+        let mut stdout = std::io::stdout();
+        stdout.write_all(&bytes)?;
+        stdout.flush()?;
+        return Ok(());
+    }
     write_downloaded(name, bytes, out, None)?;
 
     Ok(())

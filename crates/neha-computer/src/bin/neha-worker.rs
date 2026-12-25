@@ -428,7 +428,7 @@ fn parse(program: &str, args: &[String]) -> Result<Command> {
             ),
         },
         "page" => match args.get(1).map(String::as_str) {
-            Some("get") => page_get(&args[2..]),
+            Some("get" | "download") => page_get(&args[2..]),
             Some("save") => page_save(&args[2..]),
             Some(word) if is_help_word(word) => {
                 print_page_help();
@@ -486,7 +486,7 @@ fn parse(program: &str, args: &[String]) -> Result<Command> {
             Ok(Command::Help)
         }
         other => bail!(
-            "unknown command {other:?}; neha-worker runs the Worker daemon or a Bot's `guide`, `library list`, `file get`, `file put`, `audio transcribe`, `chat send --file`, `page get`, `page save`, `board read`, `task list`, `task get`, and `thread read`"
+            "unknown command {other:?}; neha-worker runs the Worker daemon or a Bot's `guide`, `library list`, `file get`, `file put`, `audio transcribe`, `chat send --file`, `chat export`, `page get`, `page save`, `board read`, `task list`, `task get`, and `thread read`"
         ),
     }
 }
@@ -1087,7 +1087,7 @@ fn print_file_help() {
     println!("neha file put [--json] <path>");
     println!();
     println!("  <id>        the File to download into the Bot's directory");
-    println!("  --out PATH  write here instead of $HOME/<name>");
+    println!("  --out PATH  write here (`-` for stdout) instead of $HOME/<name>");
     println!("  <path>      the file to upload into the Chat without a Message;");
     println!("              prints its id, name, media type, and size");
     println!("  --json      print the uploaded File record as JSON");
@@ -1110,7 +1110,7 @@ fn print_page_help() {
     println!("neha page save --file <path> --title <title> [--page <id>]");
     println!();
     println!("  <id>          the Page to download into the Bot's directory");
-    println!("  --out PATH    write here instead of $HOME/<id>.html");
+    println!("  --out PATH    write here (`-` for stdout) instead of $HOME/<id>.html");
     println!("  --file PATH   the HTML file to save (or pass the one positional PATH)");
     println!("  --title TITLE the title a new Page receives");
     println!("  --page ID     append a version to this Page instead");
@@ -1151,21 +1151,9 @@ fn print_help() {
     println!("  neha-worker                    run the Computer worker daemon");
     println!("  neha-worker worker             run the Computer worker daemon");
     println!("  neha-worker computer worker    run the Computer worker daemon");
-    println!("  neha guide [<name-or-reference>]");
-    println!("  neha library list [--json]");
-    println!("  neha file get <id> [--out <path>]");
-    println!("  neha file put [--json] <path>");
-    println!(
-        "  neha audio transcribe <file> [--timestamps] [--language <code>] [--model <name>] [--json]"
-    );
-    println!("  neha chat send --file <path> [--chat <id>] [text]");
-    println!("  neha chat export [--out <path>]");
-    println!("  neha page get <id> [--out <path>]");
-    println!("  neha page save --file <path> --title <title> [--page <id>]");
-    println!("  neha board read [--json] [--no-canvas]");
-    println!("  neha task list [--json]");
-    println!("  neha task get <id> [--tail <n>] [--json]");
-    println!("  neha thread read <id> [--tail <n>] [--before-seq <seq>] [--json]");
+    for line in neha_computer::daemon::bot::BOT_CLI_SYNTAX_LINES {
+        println!("  {line}");
+    }
     println!();
     println!("  Every command accepts `--help` for its own syntax.");
 }
@@ -1705,5 +1693,36 @@ mod tests {
         }
 
         assert!(parse("neha-worker", &args("page get")).is_err());
+    }
+
+    #[test]
+    fn shared_bot_cli_catalog_stays_in_sync_with_worker_parser() {
+        use neha_computer::daemon::bot::{BOT_CLI_FAMILIES, BOT_CLI_SYNTAX_LINES};
+
+        let mut total = 0usize;
+        for family in BOT_CLI_FAMILIES {
+            if family.subcommands.is_empty() {
+                total += 1;
+                assert!(matches!(
+                    parse("neha", &args(&format!("{} --help", family.name))).unwrap(),
+                    Command::Help
+                ));
+            } else {
+                for verb in family.subcommands {
+                    total += 1;
+                    assert!(matches!(
+                        parse("neha", &args(&format!("{} {} --help", family.name, verb))).unwrap(),
+                        Command::Help
+                    ));
+                }
+                for alias in family.aliases {
+                    assert!(matches!(
+                        parse("neha", &args(&format!("{} {} --help", family.name, alias))).unwrap(),
+                        Command::Help
+                    ));
+                }
+            }
+        }
+        assert_eq!(total, BOT_CLI_SYNTAX_LINES.len());
     }
 }

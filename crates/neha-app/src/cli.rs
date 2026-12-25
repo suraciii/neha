@@ -53,6 +53,7 @@ mod space;
 mod spaces;
 mod subagents;
 mod supervisor;
+mod surface;
 mod update;
 mod usage;
 mod vault;
@@ -423,7 +424,34 @@ enum Top {
 
 /// Runs the `neha` command line from this process's arguments.
 pub fn run() -> Result<()> {
-    let cli = Cli::parse();
+    use clap::{CommandFactory as _, FromArgMatches as _, parser::ValueSource};
+
+    let bot_shell = crate::host::bot_shell_active();
+    let raw_args: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    let root = Cli::command();
+    match surface::evaluate_pre_parse(&raw_args, &root, bot_shell) {
+        surface::PreParseAction::Continue => {}
+        surface::PreParseAction::PrintAndExit(text) => {
+            print!("{text}");
+            return Ok(());
+        }
+        surface::PreParseAction::Refuse(message) => bail!("{message}"),
+    }
+
+    let matches = match root.try_get_matches_from(&raw_args) {
+        Ok(matches) => matches,
+        Err(error) => error.exit(),
+    };
+    let explicit_target = matches.value_source("space_target") == Some(ValueSource::CommandLine);
+    let cli = match Cli::from_arg_matches(&matches) {
+        Ok(cli) => cli,
+        Err(error) => error.exit(),
+    };
+
+    if bot_shell {
+        surface::enforce_bot_shell_allowlist(&cli.command, explicit_target)?;
+    }
+
     // These synchronous, disposable helpers need neither the daemon's command
     // future (larger than a Windows main thread's stack) nor a Tokio runtime.
     use computer::ComputerCommand::{CaptureScreen, PickDesktop, ProbeScreen};
@@ -445,7 +473,7 @@ pub fn run() -> Result<()> {
         } => Ok(neha_computer::desktop_picker::run_stdio()?),
         // The guides are compiled in, so this needs neither runtime.
         Top::Guide(command) => guide::run(command),
-        _ => run_command(cli),
+        _ => run_command(cli, bot_shell),
     }
 }
 
@@ -457,30 +485,35 @@ pub fn run() -> Result<()> {
 /// the same 8 MiB headroom as the binary's own entry thread.
 const WORKER_STACK_BYTES: usize = 8 * 1024 * 1024;
 
-fn run_command(cli: Cli) -> Result<()> {
+fn run_command(cli: Cli, bot_shell: bool) -> Result<()> {
     tokio::runtime::Builder::new_multi_thread()
         .thread_stack_size(WORKER_STACK_BYTES)
         .enable_all()
         .build()
         .context("build the command runtime")?
-        .block_on(run_command_inner(cli))
+        .block_on(run_command_inner(cli, bot_shell))
 }
 
-async fn run_command_inner(cli: Cli) -> Result<()> {
+async fn run_command_inner(cli: Cli, bot_shell: bool) -> Result<()> {
     // The dependency graph carries one rustls provider (aws-lc-rs, pulled in
     // by reqwest's `rustls` feature). The command socket chooses it explicitly
     // before it connects.
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-    client::set_target(cli.target);
+    if !bot_shell {
+        client::set_target(cli.target);
+    }
     diag::init(mode_of(&cli.command))?;
-    if !matches!(
-        &cli.command,
-        Top::Serve(_)
-            | Top::Computer {
-                command: computer::ComputerCommand::Run { .. } | computer::ComputerCommand::Worker,
-            }
-            | Top::Update(_)
-    ) && let Err(error) = crate::direct::bootstrap_saved_credential().await
+    if !bot_shell
+        && !matches!(
+            &cli.command,
+            Top::Serve(_)
+                | Top::Computer {
+                    command: computer::ComputerCommand::Run { .. }
+                        | computer::ComputerCommand::Worker,
+                }
+                | Top::Update(_)
+        )
+        && let Err(error) = crate::direct::bootstrap_saved_credential().await
     {
         eprintln!("direct access is not available: {error:#}");
     }
