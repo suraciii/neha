@@ -285,7 +285,11 @@ pub struct ClientDownloadsStatus {
 }
 
 /// A canonical CalVer release version, `YYYY.M.N` or `YYYY.M.N-beta.K`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+///
+/// The order is [`CalVer::order_key`], not the field order: a derived `Ord`
+/// would compare `beta: Option<u32>` and so place every Beta after the Stable
+/// of the same version.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CalVer {
     year: u32,
     month: u32,
@@ -343,6 +347,20 @@ impl CalVer {
             .into_iter()
             .filter_map(|version| CalVer::from_str(version).ok())
             .max_by_key(|version| version.order_key())
+    }
+}
+
+impl PartialOrd for CalVer {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for CalVer {
+    /// Compares by [`Self::order_key`]. The key names every field, so two
+    /// versions compare equal exactly when they are equal under `PartialEq`.
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.order_key().cmp(&other.order_key())
     }
 }
 
@@ -529,8 +547,9 @@ impl ClientDownloadsEnv {
 /// # Errors
 ///
 /// Refuses an unknown mode, a directory and a base URL together, a directory on
-/// a Cluster deployment, a malformed base URL or override version, and a
-/// platform list naming an unknown slot.
+/// a Cluster deployment, a malformed base URL or override version, a platform
+/// list naming an unknown slot, and an override version or platform list
+/// beside any source but a mirror, where nothing would read it.
 pub fn resolve_plan(
     env: &ClientDownloadsEnv,
     facts: ClientDownloadsFacts,
@@ -552,6 +571,7 @@ pub fn resolve_plan(
                     .to_owned(),
             ));
         }
+        refuse_mirror_overrides(env, "NEHA_CLIENT_DOWNLOADS_MODE=off")?;
         return Ok(ClientDownloadsPlan::Off);
     }
     if env.dir.is_some() && env.base_url.is_some() {
@@ -560,6 +580,7 @@ pub fn resolve_plan(
         ));
     }
     if let Some(dir) = &env.dir {
+        refuse_mirror_overrides(env, "NEHA_CLIENT_DOWNLOADS_DIR")?;
         if facts.cluster {
             return Err(ConfigError::Invalid(
                 "a Cluster deployment owns no local volumes; use \
@@ -623,6 +644,19 @@ pub fn resolve_plan(
         }),
         None => Ok(ClientDownloadsPlan::Official { version: None }),
     }
+}
+
+/// Refuses the two variables only a mirror reads when `setting` is the source
+/// instead, so a value nothing would read fails the deployment at startup
+/// rather than being ignored in silence.
+fn refuse_mirror_overrides(env: &ClientDownloadsEnv, setting: &str) -> Result<(), ConfigError> {
+    if env.version.is_some() || env.platforms.is_some() {
+        return Err(ConfigError::Invalid(format!(
+            "NEHA_CLIENT_DOWNLOADS_VERSION and NEHA_CLIENT_DOWNLOADS_PLATFORMS apply only with \
+             NEHA_CLIENT_DOWNLOADS_BASE_URL, not with {setting}"
+        )));
+    }
+    Ok(())
 }
 
 /// Reads one comma-separated platform list.
@@ -721,8 +755,11 @@ mod tests {
         ClientDownloadsEnv, ClientDownloadsFacts, ClientDownloadsPlan, parse_platforms,
         resolve_plan, validate_mirror_base_url,
     };
+    use std::cmp::Ordering;
     use std::path::PathBuf;
     use std::str::FromStr;
+
+    use crate::config::ConfigError;
 
     #[test]
     fn the_asset_filename_contract_round_trips_every_slot() {
@@ -836,6 +873,63 @@ mod tests {
                 .to_string(),
             "2026.12.0-beta.2"
         );
+    }
+
+    #[test]
+    fn calver_ord_agrees_with_its_order_key() {
+        let beta = CalVer::from_str("2026.12.1-beta.1").expect("a beta");
+        let stable = CalVer::from_str("2026.12.1").expect("the stable");
+        assert!(
+            beta < stable,
+            "every Beta sorts before the Stable of its version, the reverse of the field order"
+        );
+        assert_eq!(stable.cmp(&beta), Ordering::Greater);
+        assert_eq!(beta.cmp(&beta), Ordering::Equal);
+        assert_eq!(beta.partial_cmp(&beta), Some(Ordering::Equal));
+
+        // Sorting by the trait and by the key yields one order, which a
+        // `BTreeMap` and `newest` agree with.
+        let spelled = [
+            "2026.12.10",
+            "2026.12.2-beta.3",
+            "2026.12.2",
+            "2026.12.2-beta.1",
+            "2026.12.1",
+            "2027.1.0-beta.1",
+            "2027.1.0",
+        ];
+        let mut by_trait: Vec<CalVer> = spelled
+            .iter()
+            .map(|version| CalVer::from_str(version).expect("a version"))
+            .collect();
+        by_trait.sort();
+        let mut by_key = by_trait.clone();
+        by_key.sort_by_key(|version| version.order_key());
+        assert_eq!(by_trait, by_key);
+        let ordered: Vec<String> = by_trait.iter().map(ToString::to_string).collect();
+        assert_eq!(
+            ordered,
+            [
+                "2026.12.1",
+                "2026.12.2-beta.1",
+                "2026.12.2-beta.3",
+                "2026.12.2",
+                "2026.12.10",
+                "2027.1.0-beta.1",
+                "2027.1.0",
+            ]
+        );
+        for pair in by_trait.windows(2) {
+            assert!(pair[0] < pair[1]);
+            assert_eq!(
+                pair[0].order_key().cmp(&pair[1].order_key()),
+                Ordering::Less
+            );
+        }
+        assert_eq!(by_trait.last().copied(), CalVer::newest(spelled));
+        let tree: std::collections::BTreeMap<CalVer, ()> =
+            by_trait.iter().map(|version| (*version, ())).collect();
+        assert_eq!(tree.into_keys().collect::<Vec<_>>(), by_trait);
     }
 
     #[test]
@@ -1033,6 +1127,45 @@ mod tests {
             ..ClientDownloadsEnv::default()
         };
         assert!(resolve_plan(&version_only, facts(false, None)).is_err());
+    }
+
+    #[test]
+    fn an_override_version_or_platform_list_is_refused_beside_the_off_mode_and_a_directory() {
+        let dir = std::env::temp_dir().to_string_lossy().into_owned();
+        for (mode, directory, setting) in [
+            (Some("off"), None, "NEHA_CLIENT_DOWNLOADS_MODE=off"),
+            (None, Some(dir.as_str()), "NEHA_CLIENT_DOWNLOADS_DIR"),
+        ] {
+            let overrides = [
+                ClientDownloadsEnv {
+                    version: Some("2026.12.1".to_owned()),
+                    ..env(mode, directory, None)
+                },
+                ClientDownloadsEnv {
+                    platforms: Some("android".to_owned()),
+                    ..env(mode, directory, None)
+                },
+            ];
+            for env in overrides {
+                let error = resolve_plan(&env, facts(false, Some("2026.12.1")))
+                    .expect_err("a value nothing would read must refuse startup");
+                assert!(matches!(error, ConfigError::Invalid(_)), "{error}");
+                let message = error.to_string();
+                assert!(
+                    message.contains(setting) && message.contains("NEHA_CLIENT_DOWNLOADS_BASE_URL"),
+                    "the refusal must name the source and the one the variables \
+                     belong to: {message}"
+                );
+            }
+        }
+        // The same directory without an override is the hosted source.
+        assert_eq!(
+            resolve_plan(&env(None, Some(&dir), None), facts(false, None))
+                .expect("a readable directory"),
+            ClientDownloadsPlan::Hosted {
+                dir: PathBuf::from(&dir)
+            }
+        );
     }
 
     #[test]

@@ -205,7 +205,7 @@ describe("the other devices under the primary block", () => {
         downloads: downloads(APK_ONLY),
         location,
       }).others,
-    ).toEqual(["android", "ios"]);
+    ).toEqual(["ios"]);
     // An N-1 server: only the releases page, so the desktops stay and Android goes.
     expect(
       resolveAppGuide({
@@ -230,7 +230,9 @@ describe("the other devices under the primary block", () => {
       location: at("https://alice.neha.example.com"),
     });
     expect(space.consoleRoot).toBe(false);
-    expect(space.deploymentAddress).toBe("https://alice.neha.example.com");
+    // The code adds every Space at once, so it is the deployment root even on
+    // one Space's own page.
+    expect(space.deploymentAddress).toBe("https://neha.example.com");
 
     const root = resolveAppGuide({
       env: env(UA.macChrome),
@@ -380,14 +382,81 @@ describe("the entry that opens the dialog", () => {
     expect(entry(UA.linux, downloads(FULL, true), lan, { standalone: true })).toBeNull();
   });
 
-  it("does not count the releases page alone as a native download", () => {
+  it("keeps the entry for a releases page alone, on any connection", () => {
     const pageOnly: ClientDownloadsView = {
       source: "official",
       releases_url: "https://github.com/suraciii/neha/releases",
     };
-    // An N-1 server on plain HTTP offers nothing to a desktop browser.
-    expect(entry(UA.macChrome, downloads(pageOnly), lan)).toBeNull();
-    // The same page on HTTPS keeps the entry for the browser app.
+    // An N-1 server or a dev build names only its releases page; the reader
+    // still has somewhere to go, so the entry stays on plain HTTP too.
+    expect(entry(UA.macChrome, downloads(pageOnly), lan)).toEqual(GET);
     expect(entry(UA.macChrome, downloads(pageOnly))).toEqual(GET);
+    // Downloads off leaves no page either.
+    expect(entry(UA.macChrome, downloads(pageOnly, true), lan)).toBeNull();
+  });
+});
+
+describe("a desktop browser with no desktop package", () => {
+  it("falls back to the browser branch instead of an empty desktop card", () => {
+    // MODE=off: no package and no releases page at all.
+    const off = { deployment: HOSTED_SINGLE, location, downloads: downloads(FULL, true) };
+    for (const ua of [UA.macChrome, UA.windowsEdge] as const) {
+      const guide = resolveAppGuide({ ...off, env: env(ua) });
+      expect(guide.branch).toBe("other");
+      // The browser alternative is the primary block itself, so the quiet
+      // duplicate below it is gone.
+      expect(guide.showBrowserAlternative).toBe(false);
+    }
+    // A Hosted directory that serves only the APK: a macOS reader has no
+    // desktop package either.
+    expect(
+      resolveAppGuide({
+        deployment: HOSTED_SINGLE,
+        location,
+        downloads: downloads(APK_ONLY),
+        env: env(UA.macChrome),
+      }).branch,
+    ).toBe("other");
+  });
+
+  it("keeps the desktop branch when the platform's own package exists", () => {
+    expect(
+      resolveAppGuide({
+        deployment: HOSTED_SINGLE,
+        location,
+        downloads: downloads(FULL),
+        env: env(UA.macChrome),
+      }).branch,
+    ).toBe("macos");
+    expect(
+      resolveAppGuide({
+        deployment: HOSTED_SINGLE,
+        location,
+        downloads: downloads(FULL),
+        env: env(UA.windowsEdge),
+      }).branch,
+    ).toBe("windows");
+    // A macOS reader on an APK-only directory has no macOS package either.
+    expect(
+      resolveAppGuide({
+        deployment: HOSTED_SINGLE,
+        location,
+        downloads: downloads(APK_ONLY),
+        env: env(UA.macChrome),
+      }).branch,
+    ).toBe("other");
+    // Windows is unaffected by a macOS-only directory.
+    const macOnly: ClientDownloadsView = {
+      source: "hosted",
+      macos_arm64: "https://neha.example.com/downloads/Neha-2026.12.1-mac-arm64.dmg",
+    };
+    expect(
+      resolveAppGuide({
+        deployment: HOSTED_SINGLE,
+        location,
+        downloads: downloads(macOnly),
+        env: env(UA.windowsEdge),
+      }).branch,
+    ).toBe("other");
   });
 });

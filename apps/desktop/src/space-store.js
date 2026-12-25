@@ -689,12 +689,18 @@ module.exports = function createSpaceStore({ ctx, electron, lib }) {
   }
 
   /**
-   * Stops one Space's controller and forgets the pairing it owns.
+   * Adds one Space by address and shows it.
    *
-   * The daemon stops first. Then the record under the Space's key goes only
-   * when it is the one this controller's Space paired: a record that names
-   * another Computer is another Space's and stays, so the removal is reported
-   * as unfinished and can be tried again.
+   * A deployment root's own pages are classified first, because on a Subdomain
+   * deployment they belong to the bridge-less root view and are never saved
+   * as a Space. The bare origin is among them: there it is the Console, while
+   * a Space beneath the root answers with the root's origin instead, so only
+   * an origin the deployment names as its own root is the root. A
+   * SingleOrigin deployment keeps these pages inside its one Space.
+   *
+   * The classification must come back cleanly: when asking the deployment
+   * throws, the address is refused and nothing is saved. A deployment without
+   * the endpoint answers `null` and stays an ordinary Space address, as before.
    */
   /** @param {unknown} input @param {unknown} [probedBootstrap] */
   async function addRemoteSpace(input, probedBootstrap) {
@@ -709,11 +715,19 @@ module.exports = function createSpaceStore({ ctx, electron, lib }) {
     if (key === null) throw new Error("the Space address is not valid");
     // A Subdomain deployment's invitation, setup, login, and device pages live
     // at the deployment root; only a root view can finish their `/__auth`
-    // handoff. A SingleOrigin deployment keeps them inside its one Space.
+    // handoff. Its bare origin is the Console itself, which no bridged Space
+    // view may load, so `/` is classified here even though it is also every
+    // ordinary Space's own address.
     let singleOriginConsole = false;
-    if (selection.isRootEntryPath(location.pathname)) {
+    if (selection.isRootEntryPath(location.pathname) || location.pathname === "/") {
       const config = await ctx.fetchHostConfig(key);
-      if (config?.address_mode === "subdomain") {
+      const claimed = /** @type {{ root_origin?: unknown } | null} */ (config)?.root_origin;
+      // A Space beneath the root answers `subdomain` as well, naming the
+      // root's origin; at the bare origin only the root names itself.
+      const deploymentRoot =
+        config?.address_mode === "subdomain" &&
+        (location.pathname !== "/" || selection.normalizedRoot(claimed) === key);
+      if (deploymentRoot) {
         await ctx.openRoot(key, location.href);
         return;
       }

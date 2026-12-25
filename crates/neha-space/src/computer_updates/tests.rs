@@ -35,8 +35,9 @@ use tower::ServiceExt as _;
 use super::cache::DEFAULT_LIMIT_BYTES;
 use super::source::Upstream as UpstreamClient;
 use super::{
-    ARTIFACT_PATH_PREFIX, CLI_ARTIFACT_KIND, ComputerUpdates, ComputerUpdatesConfig,
-    DEFAULT_MANIFEST_TTL, DESKTOP_ARTIFACT_KIND, DESKTOP_PATH_PREFIX, MANIFEST_PATH, UpdateError,
+    ARTIFACT_PATH_PREFIX, CLI_ARTIFACT_KIND, CLIENT_ARTIFACT_KIND, ComputerUpdates,
+    ComputerUpdatesConfig, DEFAULT_MANIFEST_TTL, DESKTOP_ARTIFACT_KIND, DESKTOP_PATH_PREFIX,
+    MANIFEST_PATH, UpdateError,
 };
 use crate::home::Home;
 use crate::server::test_support::TestSessionAuthority;
@@ -802,9 +803,10 @@ async fn a_slow_artifact_body_outlives_the_control_timeout_and_still_caches() {
 async fn a_redirect_out_of_https_to_a_private_address_is_refused_and_a_loopback_hop_is_followed() {
     let key = SigningKey::from_bytes(&[7_u8; 32]);
     let mut manifest = manifest(TARGET);
-    manifest
-        .artifacts
-        .insert(format!("{TARGET}/hop"), artifact("neha-hop.tar.gz"));
+    manifest.artifacts.insert(
+        format!("{OTHER_TARGET}/{CLI_ARTIFACT_KIND}"),
+        artifact("neha-hop.tar.gz"),
+    );
     let (upstream, state) = mock_upstream(&key, &manifest).await;
     let address = upstream.host_str().unwrap().to_owned();
     let port = upstream.port().unwrap();
@@ -844,8 +846,9 @@ async fn a_redirect_out_of_https_to_a_private_address_is_refused_and_a_loopback_
     );
 
     // A hop back into the same explicit loopback release host is legitimate
-    // and is followed, then verified like any other artifact.
-    let hop = format!("{ARTIFACT_PATH_PREFIX}{TARGET}/hop");
+    // and is followed, then verified like any other artifact. The second
+    // target's CLI archive carries the hop: only `cli` keys are served.
+    let hop = format!("{ARTIFACT_PATH_PREFIX}{OTHER_TARGET}/{CLI_ARTIFACT_KIND}");
     assert_eq!(
         get(&space, &hop, &headers).await.status(),
         StatusCode::ACCEPTED
@@ -1253,27 +1256,60 @@ async fn the_space_build_is_distributed_only_when_allowed_and_only_to_its_own_ar
 }
 
 #[tokio::test]
-async fn desktop_artifacts_are_excluded_from_cli_manifest_and_cli_locate() {
+async fn desktop_and_client_artifacts_are_excluded_from_cli_manifest_and_cli_locate() {
     let dir = tempfile::tempdir().unwrap();
     let key = key_pair(12);
+    let cache_dir = dir.path().join("cache");
     let mut release = manifest(TARGET);
-    let desktop_bytes = b"desktop-installer-payload";
-    let desktop_name = "Neha-2026.12.1-arm64.dmg";
-    release.artifacts.insert(
-        format!("{DESKTOP_ARTIFACT_KIND}/{desktop_name}"),
-        ReleaseArtifact {
-            filename: desktop_name.to_owned(),
-            sha256: sha256(desktop_bytes),
-            size: desktop_bytes.len() as u64,
-        },
-    );
+    // Every non-CLI namespace a signed release carries: the Desktop feed, the
+    // public client installers, and a client entry spelling the CLI kind,
+    // which its reserved target must still refuse.
+    let foreign: [(String, &str, &[u8]); 5] = [
+        (
+            format!("{DESKTOP_ARTIFACT_KIND}/Neha-2026.12.1-arm64.dmg"),
+            "Neha-2026.12.1-arm64.dmg",
+            b"desktop-installer-payload",
+        ),
+        (
+            format!("{CLIENT_ARTIFACT_KIND}/macos-arm64"),
+            "Neha-2026.12.1-mac-arm64.dmg",
+            b"client-installer-arm64",
+        ),
+        (
+            format!("{CLIENT_ARTIFACT_KIND}/macos-x64"),
+            "Neha-2026.12.1-mac-x64.dmg",
+            b"client-installer-x64",
+        ),
+        (
+            format!("{CLIENT_ARTIFACT_KIND}/android"),
+            "Neha-2026.12.1-release.apk",
+            b"client-installer-android",
+        ),
+        (
+            format!("{CLIENT_ARTIFACT_KIND}/{CLI_ARTIFACT_KIND}"),
+            "neha-v9.9.9.tar.gz",
+            ARTIFACT,
+        ),
+    ];
+    for (key, filename, bytes) in &foreign {
+        release.artifacts.insert(
+            key.clone(),
+            ReleaseArtifact {
+                filename: (*filename).to_owned(),
+                sha256: sha256(bytes),
+                size: bytes.len() as u64,
+            },
+        );
+    }
     let releases = releases_dir(dir.path(), &key, &release);
-    std::fs::write(releases.join(desktop_name), desktop_bytes).unwrap();
+    for (_, filename, bytes) in &foreign {
+        std::fs::write(releases.join(filename), bytes).unwrap();
+    }
 
     let mut config = base_config(SecurityPolicy::default());
     config.releases_dir = Some(releases);
     config.operator_key = Some(key.verifying_key());
-    config.cache_dir = Some(dir.path().join("cache"));
+    config.cache_dir = Some(cache_dir.clone());
     let space = space_with(config, &["owner"], None).await;
     let (owner, _) = space.sessions["owner"].clone();
     let headers = [paired_local_computer(&space, owner).await];
@@ -1281,26 +1317,109 @@ async fn desktop_artifacts_are_excluded_from_cli_manifest_and_cli_locate() {
     let response = until_ready(&space, MANIFEST_PATH, &headers).await;
     assert_eq!(response.status(), StatusCode::OK);
     let envelope: UpdateManifestResponse = serde_json::from_slice(&body(response).await).unwrap();
-    assert!(
-        envelope
-            .artifacts
-            .keys()
-            .all(|key| !key.starts_with(&format!("{DESKTOP_ARTIFACT_KIND}/"))),
-        "the CLI artifact map omits desktop/* entries: {:?}",
-        envelope.artifacts.keys().collect::<Vec<_>>()
+    let cli_key = format!("{TARGET}/{CLI_ARTIFACT_KIND}");
+    assert_eq!(
+        envelope.artifacts.keys().collect::<Vec<_>>(),
+        [&cli_key],
+        "the CLI download map names only CLI archives"
+    );
+    assert_eq!(
+        envelope.artifacts[&cli_key],
+        format!("{ARTIFACT_PATH_PREFIX}{cli_key}"),
+        "the CLI archive still resolves on this Space's own origin"
+    );
+    assert_eq!(
+        envelope.manifest.artifacts.keys().collect::<Vec<_>>(),
+        release.artifacts.keys().collect::<Vec<_>>(),
+        "the signed manifest is served verbatim; its signature covers every entry"
     );
 
-    let refused = get(
-        &space,
-        &format!("{ARTIFACT_PATH_PREFIX}{DESKTOP_ARTIFACT_KIND}/{desktop_name}"),
-        &headers,
-    )
-    .await;
+    // No non-CLI key downloads through the CLI artifact route, and none
+    // starts a background fill: the cache stays empty after every refusal.
+    for (key, _, _) in &foreign {
+        let path = format!("{ARTIFACT_PATH_PREFIX}{key}");
+        assert_eq!(
+            get(&space, &path, &headers).await.status(),
+            StatusCode::NOT_FOUND,
+            "{path} must not be served through the CLI artifact route"
+        );
+    }
+    space.server.computer_updates.wait_for_fills().await;
     assert_eq!(
-        refused.status(),
-        StatusCode::NOT_FOUND,
-        "desktop files cannot bypass Desktop tickets through the CLI artifact route"
+        std::fs::read_dir(&cache_dir).unwrap().count(),
+        0,
+        "a refused key fills nothing"
     );
+
+    // The same route still serves the CLI archive, which is what fills.
+    let cli = format!("{ARTIFACT_PATH_PREFIX}{cli_key}");
+    let response = until_ready(&space, &cli, &headers).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(body(response).await, ARTIFACT);
+    assert!(
+        std::fs::read_dir(&cache_dir).unwrap().count() > 0,
+        "the CLI fill writes the cache the empty check above read"
+    );
+}
+
+#[tokio::test]
+async fn a_client_entry_is_refused_before_a_cold_official_source_is_preheated() {
+    let key = key_pair(13);
+    let installer = "Neha-2026.12.1-mac-arm64.dmg";
+    let mut release = manifest(TARGET);
+    release.artifacts.insert(
+        format!("{CLIENT_ARTIFACT_KIND}/macos-arm64"),
+        ReleaseArtifact {
+            filename: installer.to_owned(),
+            sha256: sha256(INSTALLER),
+            size: INSTALLER.len() as u64,
+        },
+    );
+    let (upstream, state) = mock_upstream(&key, &release).await;
+    state
+        .files
+        .lock()
+        .unwrap()
+        .insert(installer.to_owned(), INSTALLER.to_vec());
+    state.open.send_replace(true);
+    let mut config = base_config(SecurityPolicy::default());
+    config.official_key = Some(key.verifying_key());
+    config.upstream = upstream;
+    let space = space_with(config, &["owner"], None).await;
+    let (owner, _) = space.sessions["owner"].clone();
+    let headers = [paired_local_computer(&space, owner).await];
+
+    // A cold official source answers `202` while it preheats for a CLI
+    // request; a client entry is refused outright instead, so no upstream
+    // request is ever made on its behalf.
+    for refused in [
+        format!("{CLIENT_ARTIFACT_KIND}/macos-arm64"),
+        format!("{CLIENT_ARTIFACT_KIND}/{CLI_ARTIFACT_KIND}"),
+    ] {
+        let path = format!("{ARTIFACT_PATH_PREFIX}{refused}");
+        assert_eq!(
+            get(&space, &path, &headers).await.status(),
+            StatusCode::NOT_FOUND,
+            "{path} is refused before any source is consulted"
+        );
+    }
+    space.server.computer_updates.wait_for_fills().await;
+    assert_eq!(
+        state.hits.load(Ordering::SeqCst),
+        0,
+        "a refused request reaches no source"
+    );
+
+    // The CLI archive still preheats the cold source and then lands.
+    let cli = format!("{ARTIFACT_PATH_PREFIX}{TARGET}/{CLI_ARTIFACT_KIND}");
+    assert_eq!(
+        get(&space, &cli, &headers).await.status(),
+        StatusCode::ACCEPTED
+    );
+    let response = until_ready(&space, &cli, &headers).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(body(response).await, ARTIFACT);
+    assert!(state.hits.load(Ordering::SeqCst) > 0);
 }
 
 fn key_pair(seed: u8) -> SigningKey {

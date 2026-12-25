@@ -15,7 +15,12 @@ import {
   type AppDeploymentFacts,
   resolveAppConnectability,
 } from "./connectability";
-import { type AppDownloadState, type ClientDownloadsView, effectiveClientDownloads } from "./model";
+import {
+  type AppDownloadState,
+  type ClientDownloadsView,
+  effectiveClientDownloads,
+  httpsOrigin,
+} from "./model";
 
 export type AppGuideBranch =
   | "ios-safari"
@@ -142,7 +147,9 @@ export function getAppsEntry(env: ClientEnvironment, guide: AppGuide): AppEntry 
   if (env.platform === "ios" && !env.standalone) {
     return { label: "clientApps.ios.safariTitle", icon: "share" };
   }
-  return hasNativePackage(guide.downloads) || guide.connectability.browserInstall === "available"
+  return hasNativePackage(guide.downloads) ||
+    releasesLink(guide.downloads) !== null ||
+    guide.connectability.browserInstall === "available"
     ? { label: "clientApps.title", icon: "download" }
     : null;
 }
@@ -151,7 +158,6 @@ const BRANCH_BROWSER_ALTERNATIVE: ReadonlySet<AppGuideBranch> = new Set([
   "macos",
   "windows",
   "linux",
-  "other",
 ]);
 
 export function resolveAppGuide(input: AppGuideInput): AppGuide {
@@ -175,10 +181,13 @@ export function resolveAppGuide(input: AppGuideInput): AppGuide {
         branch = env.standalone ? "ios-installed" : env.iosSafari ? "ios-safari" : "ios-other";
         break;
       case "macos":
-        branch = "macos";
+        // A desktop primary only exists when this Deployment actually serves a
+        // macOS package (or its releases page); otherwise the browser-install
+        // branch carries the reader, with no empty desktop card.
+        branch = hasDesktopOffer(view, "macos") ? "macos" : "other";
         break;
       case "windows":
-        branch = "windows";
+        branch = hasDesktopOffer(view, "windows") ? "windows" : "other";
         break;
       case "android":
         branch = env.inAppBrowser ? "android-inapp" : "android-browser";
@@ -230,16 +239,21 @@ export function resolveAppGuide(input: AppGuideInput): AppGuide {
       others = [...desktopOthers, "ios"];
       break;
     case "desktop-shell":
-      others = [...(androidOffered ? ["android" as const] : []), "ios"];
+      // The primary block already names the Android app and its code; the
+      // remaining device is the phone the shell cannot install for itself.
+      others = ["ios"];
       break;
   }
 
   const consoleRoot =
     deployment.address_mode === "subdomain" && deployment.root_origin === location.origin;
+  // A multi-Space deployment takes one code for every Space, so the address
+  // is always the deployment's root — on a Space page too, not this Space's
+  // own origin. A SingleOrigin deployment has only the one origin.
   const deploymentAddress =
     connectability.androidPairing === "deployment-address" && location.protocol === "https:"
-      ? consoleRoot
-        ? deployment.root_origin
+      ? deployment.address_mode === "subdomain"
+        ? (httpsOrigin(deployment.root_origin) ?? location.origin)
         : location.origin
       : null;
 

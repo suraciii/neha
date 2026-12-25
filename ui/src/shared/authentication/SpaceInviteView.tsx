@@ -544,22 +544,23 @@ export default function SpaceInviteView(props: SpaceInviteViewProps) {
                         </Button>
                       </Show>
                     </div>
-                    <Show when={prefersDesktop()}>
-                      <p class="auth__hint">
-                        {t("auth.spaceInvite.desktopHint")}
-                        <Show when={appEntry()}>
-                          {" "}
-                          <Button
-                            variant="link"
-                            type="button"
-                            disabled={pending()}
-                            onClick={() => setAppsOpen(true)}
-                          >
-                            {t("clientApps.invite.install")}
-                          </Button>
-                        </Show>
-                      </p>
-                    </Show>
+                    {/* The desktop action is drawn in both orders, so the
+                        way to get the desktop app stays beside it either way:
+                        a reader who last chose the browser may still want it. */}
+                    <p class="auth__hint">
+                      {t("auth.spaceInvite.desktopHint")}
+                      <Show when={appEntry()}>
+                        {" "}
+                        <Button
+                          variant="link"
+                          type="button"
+                          disabled={pending()}
+                          onClick={() => setAppsOpen(true)}
+                        >
+                          {t("clientApps.invite.install")}
+                        </Button>
+                      </Show>
+                    </p>
                   </Show>
                 </form>
               )}

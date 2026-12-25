@@ -36,13 +36,13 @@ type ClientPlatform = NonNullable<AdminSystemView["client_downloads"]>["platform
 function platformLabel(slot: ClientPlatform): string {
   switch (slot) {
     case "macos_arm64":
-      return "macOS (Apple)";
+      return t("console.admin.system.clientApps.platform.macosArm");
     case "macos_x64":
-      return "macOS (Intel)";
+      return t("console.admin.system.clientApps.platform.macosIntel");
     case "windows_x64":
-      return "Windows";
+      return t("console.admin.system.clientApps.platform.windows");
     default:
-      return "Android";
+      return t("console.admin.system.clientApps.platform.android");
   }
 }
 
@@ -103,8 +103,13 @@ export default function AdminSystemTab(props: AdminSystemTabProps) {
     if (status === undefined) {
       return t("console.admin.system.clientApps.reported");
     }
-    if (status.disabled || status.source === "unknown") {
+    if (status.disabled) {
       return t("console.admin.system.clientApps.disabled");
+    }
+    // A Control Plane that answers with the unknown source is not an Operator's
+    // off switch: it simply did not say which source it uses.
+    if (status.source === "unknown") {
+      return t("console.admin.system.clientApps.unknown");
     }
     const source =
       status.source === "hosted"

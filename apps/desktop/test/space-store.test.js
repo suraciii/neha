@@ -2,9 +2,61 @@
 // English sentence older renderers still show.
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
+const createSpaceStore = require("../src/space-store");
+const selection = require("../src/selection");
 const { loadMain } = require("./support/main-harness");
 
 const plain = (value) => JSON.parse(JSON.stringify(value));
+
+const ROOT = "https://neha.example.com";
+const SPACE = "https://design.neha.example.com";
+
+/**
+ * The space store with every shell service replaced by a recording double.
+ * `hostConfig` answers the deployment config and the reachability probe
+ * always succeeds, so a case opens no socket and asserts the exact calls.
+ */
+function remoteStore(hostConfig = null) {
+  const calls = [];
+  const ctx = {
+    model: selection.emptyModel(),
+    fetchHostConfig: async (origin) => {
+      calls.push(["config", origin]);
+      return typeof hostConfig === "function" ? hostConfig(origin) : hostConfig;
+    },
+    fetchSpaceBootstrap: async (origin) => {
+      calls.push(["bootstrap", origin]);
+      return null;
+    },
+    openRoot: async (...args) => {
+      calls.push(["root", ...args]);
+    },
+    showSpace: async (key) => {
+      calls.push(["show", key]);
+    },
+    writeModel: (next) => {
+      calls.push(["write"]);
+      ctx.model = next;
+      return next;
+    },
+  };
+  const lib = {
+    selection,
+    URL,
+    AbortSignal,
+    TextDecoder,
+    logs: { redactText: String },
+    console: { error() {} },
+    probe: async (origin) => {
+      calls.push(["probe", origin]);
+      return { status: 200 };
+    },
+    sendSpaceRequest: async () => {
+      throw new Error("no request expected");
+    },
+  };
+  return { store: createSpaceStore({ ctx, electron: {}, lib }), ctx, calls };
+}
 
 test("removeSpace refuses the Local Space and an unknown Space with codes", async (t) => {
   const main = loadMain(t);
@@ -27,4 +79,70 @@ test("renameSpace refuses the Local Space with a code", (t) => {
     code: "spaces.rename.local",
     message: "the Local Space has no name",
   });
+});
+
+test("adding a Subdomain deployment's bare root opens the bridge-less root view and saves nothing", async () => {
+  const { store, ctx, calls } = remoteStore({
+    address_mode: "subdomain",
+    deployment_mode: "standalone",
+    root_origin: `${ROOT}/`,
+  });
+  await store.addRemoteSpace(ROOT);
+  assert.deepEqual(calls, [
+    ["config", ROOT],
+    ["root", ROOT, `${ROOT}/`],
+  ]);
+  assert.deepEqual(ctx.model.remotes, [], "the Console root is never saved as a Space");
+});
+
+test("a bare origin is a Space unless the deployment names it as its own root", async () => {
+  const cases = [
+    { name: "a deployment without the config endpoint", hostConfig: null },
+    {
+      name: "a Hosted SingleOrigin deployment, whose Console is a path",
+      hostConfig: { address_mode: "single_origin", deployment_mode: "standalone" },
+    },
+    {
+      name: "a Local deployment",
+      hostConfig: { address_mode: "single_origin", deployment_mode: "local" },
+    },
+    {
+      name: "a Space beneath a Subdomain root, which answers with the root's origin",
+      origin: SPACE,
+      hostConfig: { address_mode: "subdomain", root_origin: ROOT },
+    },
+  ];
+  for (const { name, hostConfig, origin = ROOT } of cases) {
+    const { store, ctx, calls } = remoteStore(hostConfig);
+    await store.addRemoteSpace(origin);
+    assert.deepEqual(
+      calls.map(([step]) => step),
+      ["config", "probe", "bootstrap", "write", "show"],
+      name,
+    );
+    assert.deepEqual(
+      ctx.model.remotes.map((entry) => entry.url),
+      [`${origin}/`],
+      name,
+    );
+  }
+});
+
+test("a deployment that cannot be asked refuses its bare origin instead of saving a Space", async () => {
+  const { store, ctx, calls } = remoteStore(() => {
+    throw new Error("the deployment config could not be read");
+  });
+  await assert.rejects(store.addRemoteSpace(ROOT), /could not be read/);
+  assert.deepEqual(calls, [["config", ROOT]]);
+  assert.deepEqual(ctx.model.remotes, []);
+});
+
+test("a Subdomain root's sign-in page on a Space beneath it still opens the root view", async () => {
+  const { store, ctx, calls } = remoteStore({ address_mode: "subdomain", root_origin: ROOT });
+  await store.addRemoteSpace(`${SPACE}/login`);
+  assert.deepEqual(calls, [
+    ["config", SPACE],
+    ["root", SPACE, `${SPACE}/login`],
+  ]);
+  assert.deepEqual(ctx.model.remotes, []);
 });
