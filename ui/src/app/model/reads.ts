@@ -7,7 +7,6 @@ import { createEffect, createSignal, onCleanup, untrack } from "solid-js";
 import { type ConsoleLinks, fetchSpaceInvitationCount } from "@/app/shell/consoleLinks";
 import type { ChatState } from "@/pages/chat";
 import type { SettingsState, SharedSettingsReads } from "@/pages/settings";
-import { lockedOutIfSignedOut as lockedOutRule } from "@/shared/account";
 import type {
   Commands,
   Computer,
@@ -21,6 +20,7 @@ import { spacePageBridge } from "@/shared/desktop";
 import { clearPwaShellCache, syncPwaSpaceName } from "@/shared/lib/browser";
 import { computerDisplayName } from "@/shared/lib/computers";
 import { failureLooksLikeOfflineComputer, messageFor } from "@/shared/lib/errors";
+import { lockedOutIfSignedOut as lockedOutRule } from "@/shared/lib/navigation";
 import type { ShellState } from "./store";
 
 export interface AppReadsInputs {
@@ -78,39 +78,6 @@ export function createAppReads(inputs: AppReadsInputs) {
       if (generation !== computersGeneration) return null;
       updateSettings({ computersStatus: "error" });
       throw reason;
-    }
-  }
-
-  // The Hosted Space reads its own identity once per signed-in Account. The
-  // name is decoration: a refused read leaves the roster without a Space chip
-  // and the title on the host, rather than holding the client on Boot.
-  let hostedSpaceRead = 0;
-  async function readHostedSpace(): Promise<void> {
-    const read = ++hostedSpaceRead;
-    // The desktop shell names its Space from its own saved list, so the
-    // directory is not read there.
-    if (spacePageBridge() !== null) {
-      setHostedSpace(null);
-      return;
-    }
-    // The Account effect that opens this read already tracks the Account; the
-    // deployment is the boot's answer, not something this read waits on.
-    const config = untrack(deployment);
-    if (config?.address_mode !== "subdomain" || config.ux_mode !== "multi") {
-      setHostedSpace(null);
-      return;
-    }
-    try {
-      const space = await commands.command("space_settings");
-      if (read !== hostedSpaceRead) return;
-      acceptSpaceSettings(space);
-      setHostedSpace({
-        name: space.space_name ?? null,
-        yourSpacesUrl: consoleUrl(config, "spaces") ?? "",
-      });
-    } catch {
-      if (read !== hostedSpaceRead) return;
-      setHostedSpace(null);
     }
   }
 
@@ -218,8 +185,25 @@ export function createAppReads(inputs: AppReadsInputs) {
   // undefined (cold frame 1 before boot settles, or an N-1 Space that predates
   // the field), fall back to the local deployment + member count rule.
   const [serverSoloLocal, setServerSoloLocal] = createSignal<boolean | undefined>(undefined);
-  function acceptSpaceSettings(space: Pick<SpaceSettings, "solo_local">): void {
+  const [spaceSettings, setSpaceSettings] = createSignal<SpaceSettings | null>(null);
+  function acceptSpaceSettings(space: Partial<SpaceSettings>): void {
     if (typeof space.solo_local === "boolean") setServerSoloLocal(space.solo_local);
+    setSpaceSettings((current) => ({ ...(current ?? {}), ...space }) as SpaceSettings);
+    if (spacePageBridge() !== null) {
+      setHostedSpace(null);
+      return;
+    }
+    const config = untrack(deployment);
+    if (config?.address_mode === "subdomain" && config.ux_mode === "multi") {
+      if ("space_name" in space) {
+        setHostedSpace({
+          name: space.space_name ?? null,
+          yourSpacesUrl: consoleUrl(config, "spaces") ?? "",
+        });
+      }
+    } else {
+      setHostedSpace(null);
+    }
   }
   const memberCount = () =>
     settingsState.usersStatus === "ready"
@@ -272,12 +256,12 @@ export function createAppReads(inputs: AppReadsInputs) {
   }
 
   function clearForSignedOut() {
-    hostedSpaceRead += 1;
     hostIdentityRead += 1;
     invalidateSharedSettingsReads();
     setHostedSpace(null);
     setHostIdentity(null);
     setServerSoloLocal(undefined);
+    setSpaceSettings(null);
   }
 
   function resetHostedInvitationCount() {
@@ -328,7 +312,6 @@ export function createAppReads(inputs: AppReadsInputs) {
 
   onCleanup(() => {
     computersGeneration += 1;
-    hostedSpaceRead += 1;
     hostIdentityRead += 1;
     hostedInvitationCountRead += 1;
     invalidateSharedSettingsReads();
@@ -534,7 +517,6 @@ export function createAppReads(inputs: AppReadsInputs) {
     hostIdentityReading,
     readComputers,
     syncDesktopCapability,
-    readHostedSpace,
     handleSpaceRenamed,
     refreshHostedInvitationCount,
     refreshInvitationCountOnFocus,
@@ -546,6 +528,7 @@ export function createAppReads(inputs: AppReadsInputs) {
     readHostIdentity,
     acceptHostIdentity,
     acceptSpaceSettings,
+    spaceSettings,
     clearForSignedOut,
     resetHostedInvitationCount,
     invalidateComputers,

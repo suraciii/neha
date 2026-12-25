@@ -103,7 +103,7 @@ describe("the Android root-state contract", () => {
     fireEvent.click(await waitFor(() => element(view, ".chat__name")));
     await waitFor(() => expect(history.state?.view).toBe("bot-overview"));
     expect(androidSaysRoot()).toBe(false);
-    fireEvent.click(element(view, ".computer__settings"));
+    fireEvent.click(await waitFor(() => element(view, ".computer__settings")));
     await waitFor(() => expect(history.state?.view).toBe("bots"));
     expect(androidSaysRoot()).toBe(false);
   });

@@ -1,6 +1,17 @@
 // English copy for the main Space view: Chat, Group, Settings, Board, Library, Search, and setup.
 // Loaded only by the entry points that render these surfaces.
+import botGrants from "./botGrants";
+import chatActions from "./chatActions";
+import chatGrants from "./chatGrants";
+import chatTarget from "./chatTarget";
+import settingsGrants from "./settingsGrants";
+
 const app = {
+  ...botGrants,
+  ...chatActions,
+  ...chatGrants,
+  ...chatTarget,
+  ...settingsGrants,
   "all.empty": "No readable Tasks yet.",
   "all.empty.text": "Tasks you can read in your Groups and Boards appear here.",
   "all.loadFailed": "These Tasks could not be read.",

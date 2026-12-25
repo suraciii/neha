@@ -148,7 +148,7 @@ describe("App Tasks and Boards", () => {
     ).toBe(false);
 
     flush(() => fireEvent.click(button(view, "Track as Task")));
-    const promoted = taskForm();
+    const promoted = await waitFor(() => taskForm());
     expect(promoted.querySelector("textarea")).toBeNull();
     expect(promoted.textContent).toContain("Original root text");
     flush(() =>

@@ -636,8 +636,11 @@ describe("a standalone Board", () => {
     expect(element(view, ".board-lanes__filter-toggle").getAttribute("aria-label")).toBe("Filter");
     expect(document.activeElement).toBe(element(view, ".board-lanes__filter-panel .chip"));
     flush(() => fireEvent.click(button(view, "New Task")));
-    const form = document.querySelector<HTMLElement>(".task-form");
-    if (!form) throw new Error("no Task form");
+    const form = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>(".task-form");
+      if (!found) throw new Error("no Task form");
+      return found;
+    });
     flush(() =>
       fireEvent.input(form.querySelector<HTMLTextAreaElement>("textarea")!, {
         target: { value: "Ship the Board" },

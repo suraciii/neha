@@ -1,12 +1,7 @@
 import { createSignal } from "solid-js";
 import type { AppKey } from "./messages/en/app";
-import type { BotGrantsKey } from "./messages/en/botGrants";
-import type { ChatActionsKey } from "./messages/en/chatActions";
-import type { ChatGrantsKey } from "./messages/en/chatGrants";
-import type { ChatTargetKey } from "./messages/en/chatTarget";
 import type { ConsoleKey } from "./messages/en/console";
 import type { CoreKey } from "./messages/en/core";
-import type { SettingsGrantsKey } from "./messages/en/settingsGrants";
 
 export type Locale = "en-US" | "zh-CN";
 
@@ -20,30 +15,14 @@ export const SUPPORTED_LOCALES: readonly { value: Locale; nativeLabel: string }[
   { value: "en-US", nativeLabel: "English" },
   { value: "zh-CN", nativeLabel: "简体中文" },
 ];
-export type MessageKey =
-  | CoreKey
-  | AppKey
-  | ConsoleKey
-  | BotGrantsKey
-  | ChatActionsKey
-  | ChatGrantsKey
-  | ChatTargetKey
-  | SettingsGrantsKey;
+export type MessageKey = CoreKey | AppKey | ConsoleKey;
 
 // The client's copy is split by surface as well as by language. The shared
 // catalog belongs to every entry point; the main Space and Console catalogs load
 // only in the entries that render them. A page that renders a surface fetches
 // its own language's chunk, so the desktop and Spaces pages never download the
 // other language or the main client's copy.
-export type CatalogDomain =
-  | "core"
-  | "app"
-  | "console"
-  | "botGrants"
-  | "chatActions"
-  | "chatGrants"
-  | "chatTarget"
-  | "settingsGrants";
+export type CatalogDomain = "core" | "app" | "console";
 
 type Catalog = Record<MessageKey, string>;
 type CatalogModule = { default: Partial<Catalog> };
@@ -60,26 +39,6 @@ const loaders: Record<CatalogDomain, Record<Locale, () => Promise<CatalogModule>
   console: {
     "en-US": () => import("./messages/en/console"),
     "zh-CN": () => import("./messages/zh/console"),
-  },
-  botGrants: {
-    "en-US": () => import("./messages/en/botGrants"),
-    "zh-CN": () => import("./messages/zh/botGrants"),
-  },
-  chatActions: {
-    "en-US": () => import("./messages/en/chatActions"),
-    "zh-CN": () => import("./messages/zh/chatActions"),
-  },
-  chatTarget: {
-    "en-US": () => import("./messages/en/chatTarget"),
-    "zh-CN": () => import("./messages/zh/chatTarget"),
-  },
-  chatGrants: {
-    "en-US": () => import("./messages/en/chatGrants"),
-    "zh-CN": () => import("./messages/zh/chatGrants"),
-  },
-  settingsGrants: {
-    "en-US": () => import("./messages/en/settingsGrants"),
-    "zh-CN": () => import("./messages/zh/settingsGrants"),
   },
 };
 
@@ -276,18 +235,7 @@ export async function useCatalog(domain: CatalogDomain): Promise<void> {
 // make a test depend on which entry point it renders.
 export async function loadAllCatalogs(language: Locale): Promise<void> {
   await Promise.all(
-    (
-      [
-        "core",
-        "app",
-        "console",
-        "botGrants",
-        "chatActions",
-        "chatGrants",
-        "chatTarget",
-        "settingsGrants",
-      ] as const
-    ).map((domain) => loadDomain(language, domain)),
+    (["core", "app", "console"] as const).map((domain) => loadDomain(language, domain)),
   );
   setCatalogVersion((version) => version + 1);
 }

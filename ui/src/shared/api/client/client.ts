@@ -453,9 +453,49 @@ export async function synthesizeSpeech(
   return response;
 }
 
+// One-shot startup prefetches started by the browser entry point while the
+// initial catalog and stylesheet chunks finish loading. Each promise is
+// consumed at most once by the first matching `api.spaceBootstrap()` /
+// `api.me()` call and cleared when `bootApp()` finishes, so retries and direct
+// unit tests see standard request semantics.
+let prefetchedSpaceBootstrap: Promise<SpaceBootstrap> | null = null;
+let prefetchedMe: Promise<Account> | null = null;
+
+export function prefetchSpaceBoot(includeMe: boolean): void {
+  if (prefetchedSpaceBootstrap === null) {
+    const request = apiRequest<SpaceBootstrap>("/api/space/bootstrap");
+    void request.catch(() => {});
+    prefetchedSpaceBootstrap = request;
+  }
+  if (includeMe && prefetchedMe === null) {
+    const request = apiRequest<Account>("/api/me");
+    void request.catch(() => {});
+    prefetchedMe = request;
+  }
+}
+
+export function clearSpaceBootPrefetch(): void {
+  prefetchedSpaceBootstrap = null;
+  prefetchedMe = null;
+}
+
 export const api = {
-  me: () => apiRequest<Account>("/api/me"),
-  spaceBootstrap: () => apiRequest<SpaceBootstrap>("/api/space/bootstrap"),
+  me: () => {
+    if (prefetchedMe !== null) {
+      const pending = prefetchedMe;
+      prefetchedMe = null;
+      return pending;
+    }
+    return apiRequest<Account>("/api/me");
+  },
+  spaceBootstrap: () => {
+    if (prefetchedSpaceBootstrap !== null) {
+      const pending = prefetchedSpaceBootstrap;
+      prefetchedSpaceBootstrap = null;
+      return pending;
+    }
+    return apiRequest<SpaceBootstrap>("/api/space/bootstrap");
+  },
   deploymentConfig: () => apiRequest<DeploymentConfig>("/api/host/config"),
   hostMe: () => apiRequest<HostMe>("/api/host/me"),
   // The external identities this Account linked, oldest first. Linking one is

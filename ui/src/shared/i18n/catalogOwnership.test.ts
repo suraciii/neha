@@ -3,13 +3,8 @@ import { join, relative, resolve } from "node:path";
 
 import { describe, expect, it } from "vitest";
 import enApp from "./messages/en/app";
-import enBotGrants from "./messages/en/botGrants";
-import enChatActions from "./messages/en/chatActions";
-import enChatGrants from "./messages/en/chatGrants";
-import enChatTarget from "./messages/en/chatTarget";
 import enConsole from "./messages/en/console";
 import enCore from "./messages/en/core";
-import enSettingsGrants from "./messages/en/settingsGrants";
 
 // Copy belongs to the entry that loads it. This enforcer reads each entry's
 // declared catalogs and scans production source for `t(...)` keys, so a Space
@@ -22,11 +17,6 @@ const catalogs: Record<string, Record<string, string>> = {
   core: enCore as Record<string, string>,
   app: enApp as Record<string, string>,
   console: enConsole as Record<string, string>,
-  botGrants: enBotGrants as Record<string, string>,
-  chatActions: enChatActions as Record<string, string>,
-  chatGrants: enChatGrants as Record<string, string>,
-  chatTarget: enChatTarget as Record<string, string>,
-  settingsGrants: enSettingsGrants as Record<string, string>,
 };
 
 const owners = new Map<string, string[]>();
@@ -43,26 +33,12 @@ function ownedOnlyBy(key: string, domain: string): boolean {
   return known !== undefined && known.length === 1 && known[0] === domain;
 }
 
-// The main Space app loads the app catalog and the five auxiliary Space
-// catalogs; the Console loads none of them. Shared account and authentication
-// components ship in both entries, so copy owned only by the Space app is
-// unreachable there and must not be referenced from those sources.
-const spaceAppOnlyCatalogs = [
-  "app",
-  "botGrants",
-  "chatActions",
-  "chatGrants",
-  "chatTarget",
-  "settingsGrants",
-] as const;
-
+// The main Space app loads the app catalog; the Console never loads it. Shared
+// account and authentication components ship in both entries, so copy owned
+// only by the Space app is unreachable there and must not be referenced from
+// those sources.
 function ownedOnlyBySpaceApp(key: string): boolean {
-  const known = owners.get(key);
-  return (
-    known !== undefined &&
-    known.length === 1 &&
-    spaceAppOnlyCatalogs.some((domain) => known[0] === domain)
-  );
+  return ownedOnlyBy(key, "app");
 }
 
 function entryCatalogs(file: string): string[] {
@@ -305,17 +281,7 @@ function matchingKeys(prefix: string): string[] {
 
 describe("catalog ownership", () => {
   it("reads the catalogs each entry declares", () => {
-    expect(entries.app).toEqual(
-      expect.arrayContaining([
-        "core",
-        "app",
-        "botGrants",
-        "chatActions",
-        "chatGrants",
-        "chatTarget",
-        "settingsGrants",
-      ]),
-    );
+    expect(entries.app).toEqual(["app", "core"]);
     expect(entries.app).not.toContain("console");
     expect(entries.console).toEqual(expect.arrayContaining(["core", "console"]));
     expect(entries.console).not.toContain("app");

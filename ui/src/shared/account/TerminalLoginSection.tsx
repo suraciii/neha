@@ -1,3 +1,4 @@
+import "./account.css";
 import { createSignal, Show } from "solid-js";
 import { t } from "@/shared/i18n";
 import Button from "@/shared/ui/Button";

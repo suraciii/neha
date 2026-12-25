@@ -595,11 +595,14 @@ describe("the New menu", () => {
     expect(view.container.querySelector(".roster__new-group")).toBeNull();
   });
 
-  it("opens New Bot in a centred dialog without replacing the roster list", () => {
+  it("opens New Bot in a centred dialog without replacing the roster list", async () => {
     const view = render(() => <Roster {...base} {...creating} />);
     chooseNewBot(view);
-    const form = document.querySelector<HTMLFormElement>(".dialog.roster-create");
-    expect(form).not.toBeNull();
+    const form = await waitFor(() => {
+      const found = document.querySelector<HTMLFormElement>(".dialog.roster-create");
+      expect(found).not.toBeNull();
+      return found;
+    });
     expect(form?.getAttribute("role")).toBe("dialog");
     expect(form?.getAttribute("aria-modal")).toBe("true");
     expect(document.querySelector(".dialog-layer")).not.toBeNull();
@@ -610,7 +613,11 @@ describe("the New menu", () => {
   it("raises the New Bot form as a modal sheet on a phone", async () => {
     const view = render(() => <Roster {...base} {...creating} mobile />);
     chooseNewBot(view);
-    const sheet = document.querySelector<HTMLFormElement>(".roster-create");
+    const sheet = await waitFor(() => {
+      const found = document.querySelector<HTMLFormElement>(".roster-create");
+      expect(found).not.toBeNull();
+      return found;
+    });
     expect(sheet?.getAttribute("role")).toBe("dialog");
     expect(sheet?.getAttribute("aria-modal")).toBe("true");
     expect(sheet?.querySelector(".dialog__title")?.textContent).toBe("New Bot");

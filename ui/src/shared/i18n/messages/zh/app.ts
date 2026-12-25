@@ -1,7 +1,17 @@
 // Simplified Chinese copy for the main Space view: Chat, Group, Settings, Board, Library, Search, and setup.
 import type { AppKey } from "../en/app";
+import botGrants from "./botGrants";
+import chatActions from "./chatActions";
+import chatGrants from "./chatGrants";
+import chatTarget from "./chatTarget";
+import settingsGrants from "./settingsGrants";
 
 const app: Record<AppKey, string> = {
+  ...botGrants,
+  ...chatActions,
+  ...chatGrants,
+  ...chatTarget,
+  ...settingsGrants,
   "all.empty": "还没有可读的任务。",
   "all.empty.text": "你在群组和看板中能读到的任务会显示在这里。",
   "all.loadFailed": "无法读取这些任务。",

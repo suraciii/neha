@@ -31,6 +31,15 @@ const loaded = vi.hoisted(() => ({
   automations: false,
   botPanel: false,
   runDetails: false,
+  signedOutRoutes: false,
+  searchPage: false,
+  boardRequests: false,
+  chatSidebar: false,
+  computerPanel: false,
+  pageViewer: false,
+  groupCanvas: false,
+  newBotForm: false,
+  getAppsDialog: false,
 }));
 
 vi.mock("@/shared/api", async (importOriginal) => ({
@@ -70,6 +79,42 @@ vi.mock("@/pages/vault/ui/VaultPage", async (importOriginal) => {
   loaded.vault = true;
   return importOriginal();
 });
+vi.mock("@/app/entry/SignedOutRoutes", async (importOriginal) => {
+  loaded.signedOutRoutes = true;
+  return importOriginal();
+});
+vi.mock("@/pages/search/ui/SearchPage", async (importOriginal) => {
+  loaded.searchPage = true;
+  return importOriginal();
+});
+vi.mock("@/app/shell/BoardRequestsSheet", async (importOriginal) => {
+  loaded.boardRequests = true;
+  return importOriginal();
+});
+vi.mock("@/pages/chat/ui/ChatSidebar", async (importOriginal) => {
+  loaded.chatSidebar = true;
+  return importOriginal();
+});
+vi.mock("@/pages/chat/ui/ComputerPanel", async (importOriginal) => {
+  loaded.computerPanel = true;
+  return importOriginal();
+});
+vi.mock("@/widgets/page-viewer/ui/PageViewer", async (importOriginal) => {
+  loaded.pageViewer = true;
+  return importOriginal();
+});
+vi.mock("@/pages/chat/ui/GroupCanvas", async (importOriginal) => {
+  loaded.groupCanvas = true;
+  return importOriginal();
+});
+vi.mock("@/app/shell/NewBotForm", async (importOriginal) => {
+  loaded.newBotForm = true;
+  return importOriginal();
+});
+vi.mock("@/shared/client-apps/GetAppsDialog", async (importOriginal) => {
+  loaded.getAppsDialog = true;
+  return importOriginal();
+});
 
 function reply(): Message {
   return {
@@ -104,6 +149,15 @@ describe("cold pages", () => {
       automations: false,
       botPanel: false,
       runDetails: false,
+      signedOutRoutes: false,
+      searchPage: false,
+      boardRequests: false,
+      chatSidebar: false,
+      computerPanel: false,
+      pageViewer: false,
+      groupCanvas: false,
+      newBotForm: false,
+      getAppsDialog: false,
     };
     expect(loaded).toEqual(none);
 
@@ -179,6 +233,7 @@ describe("cold pages", () => {
     await waitFor(() => expect(element(view, ".chat__name")).toBeTruthy());
     await openBotPanel(view);
     expect(loaded).toEqual({
+      ...none,
       settings: true,
       vault: true,
       library: true,
@@ -187,6 +242,8 @@ describe("cold pages", () => {
       automations: true,
       botPanel: true,
       runDetails: true,
+      chatSidebar: true,
+      computerPanel: true,
     });
   });
 });

@@ -1,4 +1,5 @@
 export * from "./actionTarget";
+export * from "./authEntry";
 export { isConsoleAddress, isConsolePath, isLegacyConsolePath } from "./consolePath";
 export { createHistoryDialog } from "./historyDialog";
 export * from "./landingTarget";

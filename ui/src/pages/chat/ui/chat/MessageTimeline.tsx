@@ -5,6 +5,8 @@ import {
   createMemo,
   createSignal,
   For,
+  Loading,
+  lazy,
   Match,
   onCleanup,
   Show,
@@ -104,8 +106,10 @@ import ActivityCard from "../ActivityCard";
 import AppCard from "../AppCard";
 import TaskCard from "../TaskCard";
 import BotTemplateCard from "./BotTemplateCard";
-import ChatModelOnboarding from "./ChatModelOnboarding";
 import CreatedBotCard from "./CreatedBotCard";
+
+const ChatModelOnboarding = lazy(() => import("./ChatModelOnboarding"));
+
 import { groupDocumentMessages } from "./fileGroups";
 import GroupMentionText from "./GroupMentionText";
 import type { ChatIdentity } from "./identity";
@@ -1680,26 +1684,28 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             }
           >
             {(blocked) => (
-              <ChatModelOnboarding
-                bot={blocked().bot}
-                readiness={blocked().readiness}
-                account={props.account}
-                privateOwnBot={props.privateOwnBot === true}
-                allowPersonalProviders={props.allowPersonalProviders === true}
-                personalModelDisabled={props.personalModelDisabled === true}
-                hasMessages={false}
-                vendors={props.vendors ?? []}
-                providerBusy={props.providerBusy === true}
-                providerError={props.error}
-                readFailed={props.readFailed}
-                onRetryWorkspace={props.onRetryWorkspace}
-                onRecheckWorkspace={props.onRecheckWorkspace}
-                onConnectVendor={props.onConnectVendor}
-                onProvider={props.onConnectProvider}
-                onPreviewProvider={props.onPreviewProvider}
-                onTestProvider={props.onTestProvider}
-                onOpenModelsSettings={props.onOpenModelsSettings}
-              />
+              <Loading fallback={null}>
+                <ChatModelOnboarding
+                  bot={blocked().bot}
+                  readiness={blocked().readiness}
+                  account={props.account}
+                  privateOwnBot={props.privateOwnBot === true}
+                  allowPersonalProviders={props.allowPersonalProviders === true}
+                  personalModelDisabled={props.personalModelDisabled === true}
+                  hasMessages={false}
+                  vendors={props.vendors ?? []}
+                  providerBusy={props.providerBusy === true}
+                  providerError={props.error}
+                  readFailed={props.readFailed}
+                  onRetryWorkspace={props.onRetryWorkspace}
+                  onRecheckWorkspace={props.onRecheckWorkspace}
+                  onConnectVendor={props.onConnectVendor}
+                  onProvider={props.onConnectProvider}
+                  onPreviewProvider={props.onPreviewProvider}
+                  onTestProvider={props.onTestProvider}
+                  onOpenModelsSettings={props.onOpenModelsSettings}
+                />
+              </Loading>
             )}
           </Show>
         }
@@ -2662,26 +2668,28 @@ export default function MessageTimeline(props: MessageTimelineProps) {
           }
         >
           {(blocked) => (
-            <ChatModelOnboarding
-              bot={blocked().bot}
-              readiness={blocked().readiness}
-              account={props.account}
-              privateOwnBot={props.privateOwnBot === true}
-              allowPersonalProviders={props.allowPersonalProviders === true}
-              personalModelDisabled={props.personalModelDisabled === true}
-              hasMessages={true}
-              vendors={props.vendors ?? []}
-              providerBusy={props.providerBusy === true}
-              providerError={props.error}
-              readFailed={props.readFailed}
-              onRetryWorkspace={props.onRetryWorkspace}
-              onRecheckWorkspace={props.onRecheckWorkspace}
-              onConnectVendor={props.onConnectVendor}
-              onProvider={props.onConnectProvider}
-              onPreviewProvider={props.onPreviewProvider}
-              onTestProvider={props.onTestProvider}
-              onOpenModelsSettings={props.onOpenModelsSettings}
-            />
+            <Loading fallback={null}>
+              <ChatModelOnboarding
+                bot={blocked().bot}
+                readiness={blocked().readiness}
+                account={props.account}
+                privateOwnBot={props.privateOwnBot === true}
+                allowPersonalProviders={props.allowPersonalProviders === true}
+                personalModelDisabled={props.personalModelDisabled === true}
+                hasMessages={true}
+                vendors={props.vendors ?? []}
+                providerBusy={props.providerBusy === true}
+                providerError={props.error}
+                readFailed={props.readFailed}
+                onRetryWorkspace={props.onRetryWorkspace}
+                onRecheckWorkspace={props.onRecheckWorkspace}
+                onConnectVendor={props.onConnectVendor}
+                onProvider={props.onConnectProvider}
+                onPreviewProvider={props.onPreviewProvider}
+                onTestProvider={props.onTestProvider}
+                onOpenModelsSettings={props.onOpenModelsSettings}
+              />
+            </Loading>
           )}
         </Show>
 

@@ -203,7 +203,7 @@ describe("the Bot row menu", () => {
       flush(() => fireEvent.click(element(view, "[data-delete-action='b1']")));
     };
     openDelete();
-    const dialog = element<HTMLElement>(view, ".delete-bot-dialog");
+    const dialog = await waitFor(() => element<HTMLElement>(view, ".delete-bot-dialog"));
     expect(dialog.textContent).toContain("Delete Scout?");
     expect(
       Array.from(dialog.querySelectorAll<HTMLElement>("[data-delete-consequence]")).map(

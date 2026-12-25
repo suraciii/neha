@@ -8,6 +8,7 @@ import {
   createMemo,
   createSignal,
   For,
+  Loading,
   onCleanup,
   onSettled,
   Show,
@@ -913,18 +914,20 @@ export default function BotLibrary(props: BotLibraryProps) {
       {/* Keep the whole list inert while its rows refresh under the viewer. */}
       <Show when={openPage()}>
         {(id) => (
-          <PageViewer
-            page={id()}
-            commands={props.commands}
-            account={props.account}
-            users={props.users}
-            groups={props.groups ?? []}
-            boards={props.boards}
-            soloLocal={props.soloLocal}
-            publicPagesEnabled={props.publicPagesEnabled}
-            pageEvents={props.pageEvents}
-            onClose={() => closePage(id())}
-          />
+          <Loading fallback={null}>
+            <PageViewer
+              page={id()}
+              commands={props.commands}
+              account={props.account}
+              users={props.users}
+              groups={props.groups ?? []}
+              boards={props.boards}
+              soloLocal={props.soloLocal}
+              publicPagesEnabled={props.publicPagesEnabled}
+              pageEvents={props.pageEvents}
+              onClose={() => closePage(id())}
+            />
+          </Loading>
         )}
       </Show>
       <MenuPanel

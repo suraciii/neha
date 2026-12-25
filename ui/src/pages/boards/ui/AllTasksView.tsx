@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, onCleanup, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, Loading, onCleanup, Show } from "solid-js";
 import type { BoardView, Group, TaskView } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import {
@@ -376,41 +376,45 @@ export default function AllTasksView(props: AllTasksViewProps) {
         </Show>
       </div>
       <Show when={creating()}>
-        <TaskFormSheet
-          mode="create"
-          overview
-          account={props.account}
-          groups={props.groups}
-          boards={props.boards}
-          tasks={tasks()}
-          titles={titles()}
-          bots={props.bots}
-          commands={props.commands}
-          onClose={() => closeCreate(true)}
-          onSaved={(result) => {
-            setCreating(false);
-            props.onTaskCreated?.(result);
-            void load();
-          }}
-        />
-      </Show>
-      <Show when={editing()}>
-        {(target) => (
+        <Loading fallback={null}>
           <TaskFormSheet
-            mode="edit"
-            group={target().group}
+            mode="create"
+            overview
             account={props.account}
-            task={target().task}
+            groups={props.groups}
+            boards={props.boards}
             tasks={tasks()}
             titles={titles()}
             bots={props.bots}
             commands={props.commands}
-            onClose={() => setEditing(null)}
-            onSaved={() => {
-              setEditing(null);
+            onClose={() => closeCreate(true)}
+            onSaved={(result) => {
+              setCreating(false);
+              props.onTaskCreated?.(result);
               void load();
             }}
           />
+        </Loading>
+      </Show>
+      <Show when={editing()}>
+        {(target) => (
+          <Loading fallback={null}>
+            <TaskFormSheet
+              mode="edit"
+              group={target().group}
+              account={props.account}
+              task={target().task}
+              tasks={tasks()}
+              titles={titles()}
+              bots={props.bots}
+              commands={props.commands}
+              onClose={() => setEditing(null)}
+              onSaved={() => {
+                setEditing(null);
+                void load();
+              }}
+            />
+          </Loading>
         )}
       </Show>
     </section>

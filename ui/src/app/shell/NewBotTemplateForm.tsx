@@ -1,4 +1,11 @@
-import { createSignal, createTrackedEffect, createUniqueId, onCleanup, Show } from "solid-js";
+import {
+  createSignal,
+  createTrackedEffect,
+  createUniqueId,
+  Loading,
+  onCleanup,
+  Show,
+} from "solid-js";
 import {
   BOT_TEMPLATE_FILE_SUFFIX,
   BOT_TEMPLATE_MEDIA_TYPE,
@@ -525,31 +532,33 @@ export default function NewBotTemplateForm(props: NewBotTemplateFormProps) {
     <>
       <Show when={loadedTemplate()}>
         {(loaded) => (
-          <BotTemplateImportReview
-            file={loaded().digest}
-            template={loaded().template}
-            preview={loaded().preview}
-            name={templateName()}
-            nameInputName="bot_template_name"
-            onNameChange={(value) => {
-              setTemplateName(value);
-              setConfirmed(false);
-            }}
-            computers={props.computers}
-            computer={templateComputer()}
-            computerSelectName="bot_computer"
-            onComputerChange={(value) => {
-              setTemplateComputer(value);
-              setConfirmed(false);
-            }}
-            selectedPlugins={selectedPlugins()}
-            onTogglePlugin={togglePlugin}
-            confirmed={confirmed()}
-            onConfirmedChange={setConfirmed}
-            disabled={busy()}
-            originName={source() === "file" ? templateFileName() : templateUrl().trim()}
-            newBot
-          />
+          <Loading fallback={null}>
+            <BotTemplateImportReview
+              file={loaded().digest}
+              template={loaded().template}
+              preview={loaded().preview}
+              name={templateName()}
+              nameInputName="bot_template_name"
+              onNameChange={(value) => {
+                setTemplateName(value);
+                setConfirmed(false);
+              }}
+              computers={props.computers}
+              computer={templateComputer()}
+              computerSelectName="bot_computer"
+              onComputerChange={(value) => {
+                setTemplateComputer(value);
+                setConfirmed(false);
+              }}
+              selectedPlugins={selectedPlugins()}
+              onTogglePlugin={togglePlugin}
+              confirmed={confirmed()}
+              onConfirmedChange={setConfirmed}
+              disabled={busy()}
+              originName={source() === "file" ? templateFileName() : templateUrl().trim()}
+              newBot
+            />
+          </Loading>
         )}
       </Show>
       <Show when={loadedTemplate()?.template !== null && !templateHardBlocked()}>

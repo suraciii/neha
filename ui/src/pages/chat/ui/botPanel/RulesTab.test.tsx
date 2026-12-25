@@ -78,7 +78,7 @@ function renderTab(rules: Rule[], options: TabOptions = {}) {
 
 beforeAll(async () => {
   setLocale("en-US");
-  await useCatalogs("botGrants");
+  await useCatalogs("app");
 });
 beforeEach(() => setLocale("en-US"));
 afterEach(cleanup);

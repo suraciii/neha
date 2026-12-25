@@ -82,91 +82,107 @@ function isUnsupportedAttention(reason: unknown): boolean {
 }
 
 export function createCalibrationRuntime(deps: CalibrationDeps) {
-  async function calibrate() {
+  function seedRunsFromLists(
+    chats: readonly Chat[],
+    groups: readonly Group[],
+    groupsRead: boolean,
+  ): void {
+    // A resumed snapshot can carry a Group Message before the Group list.
+    // Now that the kind is known, an unread mark deferred for an unread
+    // Conversation can be applied; a Chat keeps the private-Chat rule.
+    if (groupsRead) {
+      for (const id of deps.pendingUnknownUnread()) {
+        if (groups.some((group) => group.id === id) && !deps.readsConversation(id)) {
+          markUnread(deps.setChatState, id);
+        }
+      }
+      deps.clearPendingUnknownUnread();
+    }
+    // The Space's word about each Chat becomes part of the page's own
+    // projection of Runs, so a Run the page never saw an event for still
+    // counts: its Chat waits while it waits, and its end lands on the Chat it
+    // belongs to. A Run the page already heard end is not put back to work:
+    // an answer about the record as it was does not unmake the User's news.
+    for (const chat of chats) {
+      const run = chat.active_run;
+      if (!run || deps.isSettled(run)) continue;
+      deps.noteRun(run, chat.id);
+      // The Space's answer about a screen wait is the authority for a Chat
+      // the page has not read: it names the Run and why it waits, and a Run
+      // it no longer says waits keeps none.
+      setWait(deps.setChatState, run, chat.waiting ?? null);
+      if (chat.status !== "working" && chat.status !== "waiting") continue;
+      seedRun(deps.setChatState, chat.id, run, chat.status === "waiting" ? "waiting" : "running");
+      deps.seedChat(chat.id);
+    }
+    // A Group snapshot names every Run it follows, including Runs whose
+    // diagnostics belong to another member. They contribute to the Group's
+    // aggregate state without becoming readable or stoppable here.
+    for (const group of groups) {
+      for (const summary of group.active_runs) {
+        if (deps.isSettled(summary.run)) continue;
+        deps.noteRun(summary.run, group.id, summary.bot);
+        seedRun(
+          deps.setChatState,
+          group.id,
+          summary.run,
+          summary.status === "waiting"
+            ? "waiting"
+            : summary.status === "queued"
+              ? "queued"
+              : "running",
+        );
+        deps.seedChat(group.id);
+      }
+    }
+  }
+
+  async function calibrate(options?: { skipListsAndActive?: boolean }) {
+    const skipListsAndActive = options?.skipListsAndActive === true;
     const session = deps.epochs.session();
     try {
       let chats: Chat[];
-      try {
-        chats = await deps.commands.command("chat_list");
-      } catch {
-        // A read that failed leaves the replayed events as the answer.
-        return;
-      }
-      if (session !== deps.epochs.session()) return;
-      const refreshed = deps.publishChatList(chats);
-      if (
-        refreshed !== undefined &&
-        refreshed.bot_usable !== false &&
-        deps.chat.activeBot === null
-      ) {
-        await deps.restoreActiveBot(refreshed);
-        if (session !== deps.epochs.session()) return;
-      }
       let groups: Group[] = [];
       let groupsRead = false;
-      try {
-        groups = await deps.commands.command("group_list");
+      if (skipListsAndActive) {
+        chats = [...deps.chat.chats];
+        groups = [...deps.chat.groups];
+        groupsRead = groups.length > 0;
+      } else {
+        try {
+          chats = await deps.commands.command("chat_list");
+        } catch {
+          // A read that failed leaves the replayed events as the answer.
+          return;
+        }
         if (session !== deps.epochs.session()) return;
-        deps.seedGroups(groups);
-        deps.updateChat({
-          groups: [...groups].sort((left, right) => left.id.localeCompare(right.id)),
-        });
-        groupsRead = true;
-      } catch {
-        // A failed Group read leaves the live membership events as the answer.
-        // Its emptiness is not the Space saying the User left every Group.
-      }
-      // A resumed snapshot can carry a Group Message before the Group list.
-      // Now that the kind is known, an unread mark deferred for an unread
-      // Conversation can be applied; a Chat keeps the private-Chat rule.
-      if (groupsRead) {
-        for (const id of deps.pendingUnknownUnread()) {
-          if (groups.some((group) => group.id === id) && !deps.readsConversation(id)) {
-            markUnread(deps.setChatState, id);
-          }
+        const refreshed = deps.publishChatList(chats);
+        if (
+          refreshed !== undefined &&
+          refreshed.bot_usable !== false &&
+          deps.chat.conversationLoaded &&
+          deps.chat.activeBot === null
+        ) {
+          await deps.restoreActiveBot(refreshed);
+          if (session !== deps.epochs.session()) return;
         }
-        deps.clearPendingUnknownUnread();
-      }
-      // A reset closes the socket and rejects its waiters; issuing the next
-      // read here would reconnect the signed-out page before the stale-write
-      // check below could stop it.
-      if (session !== deps.epochs.session()) return;
-      // The Space's word about each Chat becomes part of the page's own
-      // projection of Runs, so a Run the page never saw an event for still
-      // counts: its Chat waits while it waits, and its end lands on the Chat it
-      // belongs to. A Run the page already heard end is not put back to work:
-      // an answer about the record as it was does not unmake the User's news.
-      for (const chat of chats) {
-        const run = chat.active_run;
-        if (!run || deps.isSettled(run)) continue;
-        deps.noteRun(run, chat.id);
-        // The Space's answer about a screen wait is the authority for a Chat
-        // the page has not read: it names the Run and why it waits, and a Run
-        // it no longer says waits keeps none.
-        setWait(deps.setChatState, run, chat.waiting ?? null);
-        if (chat.status !== "working" && chat.status !== "waiting") continue;
-        seedRun(deps.setChatState, chat.id, run, chat.status === "waiting" ? "waiting" : "running");
-        deps.seedChat(chat.id);
-      }
-      // A Group snapshot names every Run it follows, including Runs whose
-      // diagnostics belong to another member. They contribute to the Group's
-      // aggregate state without becoming readable or stoppable here.
-      for (const group of groups) {
-        for (const summary of group.active_runs) {
-          if (deps.isSettled(summary.run)) continue;
-          deps.noteRun(summary.run, group.id, summary.bot);
-          seedRun(
-            deps.setChatState,
-            group.id,
-            summary.run,
-            summary.status === "waiting"
-              ? "waiting"
-              : summary.status === "queued"
-                ? "queued"
-                : "running",
-          );
-          deps.seedChat(group.id);
+        try {
+          groups = await deps.commands.command("group_list");
+          if (session !== deps.epochs.session()) return;
+          deps.seedGroups(groups);
+          deps.updateChat({
+            groups: [...groups].sort((left, right) => left.id.localeCompare(right.id)),
+          });
+          groupsRead = true;
+        } catch {
+          // A failed Group read leaves the live membership events as the answer.
+          // Its emptiness is not the Space saying the User left every Group.
         }
+        // A reset closes the socket and rejects its waiters; issuing the next
+        // read here would reconnect the signed-out page before the stale-write
+        // check below could stop it.
+        if (session !== deps.epochs.session()) return;
+        seedRunsFromLists(chats, groups, groupsRead);
       }
       // The read cannot answer for a request that landed while it was in
       // flight. Only what the page held before the read is retired by it; an
@@ -200,7 +216,7 @@ export function createCalibrationRuntime(deps: CalibrationDeps) {
         Object.keys(deps.chat.requests).map((id) => [id, deps.vaultRevisionOf(id)]),
       );
       if (deps.attentionUnsupported()) {
-        await calibrateLegacy(groups, session);
+        await calibrateLegacy(groups, session, skipListsAndActive);
         return;
       }
       let attention: AttentionListResult;
@@ -215,12 +231,12 @@ export function createCalibrationRuntime(deps: CalibrationDeps) {
         if (session !== deps.epochs.session()) return;
         if (isUnsupportedAttention(reason)) {
           deps.markAttentionUnsupported();
-          await calibrateLegacy(groups, session);
+          await calibrateLegacy(groups, session, skipListsAndActive);
           return;
         }
         // A transient failure keeps the Runs hydrated above and the page's
         // event state; only an answer from the Space may retire them.
-        if (deps.activeConversation())
+        if (!skipListsAndActive && deps.activeConversation())
           await deps.refreshActive(deps.activeConversation()!, deps.epochs.run());
         return;
       }
@@ -399,6 +415,7 @@ export function createCalibrationRuntime(deps: CalibrationDeps) {
         sentRequestRevisions,
       );
       deps.applyRequestEvents();
+      if (skipListsAndActive) return;
       // The Chat on screen takes the Space's word about itself over the copy it
       // holds: the header, the badge and the composer read the same projection,
       // and the page follows the Run the Space names for it — the one that
@@ -438,7 +455,11 @@ export function createCalibrationRuntime(deps: CalibrationDeps) {
     }
   }
 
-  async function calibrateLegacy(groups: Group[], session: number): Promise<void> {
+  async function calibrateLegacy(
+    groups: Group[],
+    session: number,
+    skipRefreshActive = false,
+  ): Promise<void> {
     // Each read commits on its own. A failed read leaves that class's old
     // projections and identities alone; only an answer, including an empty
     // one, is authoritative.
@@ -475,10 +496,10 @@ export function createCalibrationRuntime(deps: CalibrationDeps) {
           if (!fullCards.some((card) => card.approval === id)) delete draft.pending[id];
         }
         for (const card of fullCards) draft.pending[card.approval] = card;
-        for (const group of groups) {
-          draft.groupApprovals[group.id] = mergeGroupApprovals(
-            groupCards.get(group.id) ?? [],
-            draft.groupApprovals[group.id] ?? [],
+        for (const groupId of new Set([...groups.map((group) => group.id), ...groupCards.keys()])) {
+          draft.groupApprovals[groupId] = mergeGroupApprovals(
+            groupCards.get(groupId) ?? [],
+            draft.groupApprovals[groupId] ?? [],
           );
         }
         draft.attention.approvals = Object.fromEntries(
@@ -502,8 +523,8 @@ export function createCalibrationRuntime(deps: CalibrationDeps) {
       );
       deps.applyRequestEvents();
     }
-    if (deps.activeConversation())
+    if (!skipRefreshActive && deps.activeConversation())
       await deps.refreshActive(deps.activeConversation()!, deps.epochs.run());
   }
-  return { calibrate };
+  return { calibrate, seedRunsFromLists };
 }

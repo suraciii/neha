@@ -5,6 +5,8 @@ import {
   createSignal,
   createTrackedEffect,
   For,
+  Loading,
+  lazy,
   onCleanup,
   onSettled,
   Show,
@@ -60,12 +62,13 @@ import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
 import type { ConsoleLinks } from "./consoleLinks";
 import { GroupRow, NewGroupSheet } from "./Groups";
 import HostedSpaceChip from "./HostedSpaceChip";
-import NewBotForm from "./NewBotForm";
 import RosterAccountMenu from "./RosterAccountMenu";
 import RosterAppsMenu from "./RosterAppsMenu";
 import RosterBoardsSection from "./RosterBoardsSection";
 import RosterNewMenu from "./RosterNewMenu";
 import "./Roster.css";
+
+const NewBotForm = lazy(() => import("./NewBotForm"));
 
 // The views beside the roster. Settings opens over the current view.
 export type ShellView =
@@ -1246,21 +1249,23 @@ export default function Roster(props: RosterProps) {
             />
           </Show>
           <Show when={naming()}>
-            <NewBotForm
-              fromShortcut={naming() === "shortcut"}
-              computers={props.computers}
-              commands={props.commands}
-              defaultPersonalModelLabel={props.defaultPersonalModelLabel}
-              onCreate={(name, computer, picture, instructions, description) =>
-                props.onCreateBot(name, computer, picture, instructions, description)
-              }
-              onCreateFromTemplate={props.onCreateFromTemplate}
-              onCancel={() => {
-                setNaming(null);
-                focusNewBotTrigger();
-              }}
-              onCreated={() => setNaming(null)}
-            />
+            <Loading fallback={null}>
+              <NewBotForm
+                fromShortcut={naming() === "shortcut"}
+                computers={props.computers}
+                commands={props.commands}
+                defaultPersonalModelLabel={props.defaultPersonalModelLabel}
+                onCreate={(name, computer, picture, instructions, description) =>
+                  props.onCreateBot(name, computer, picture, instructions, description)
+                }
+                onCreateFromTemplate={props.onCreateFromTemplate}
+                onCancel={() => {
+                  setNaming(null);
+                  focusNewBotTrigger();
+                }}
+                onCreated={() => setNaming(null)}
+              />
+            </Loading>
           </Show>
           <div class="roster__entries">
             <Show

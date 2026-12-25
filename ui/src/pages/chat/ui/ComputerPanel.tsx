@@ -72,16 +72,16 @@ import { preloadScreenPanel, screenAvailable } from "./preloadScreenPanel";
 import SidebarSchedule, { type SidebarScheduleProps } from "./SidebarSchedule";
 import "./ComputerPanel.css";
 
-// The viewport that gives the Chat its third column: the roster and the panel
-// leave the conversation the room a single reading column needs. Below it the
-// panel is absent and the Chat keeps the whole main area.
-export const COMPUTER_PANEL_MEDIA = "(min-width: 1280px)";
+export { COMPUTER_PANEL_MEDIA } from "../model/panels";
 
 interface ComputerPanelProps {
   // The Bot whose Chat is on screen, while the page has read it.
   bot: Bot | null;
   // The Computer the Bot works on, from the same read.
   computer: Computer | null;
+  // Hosted computer capabilities already read by ChatPage, avoiding a duplicate
+  // `computer_capabilities` command when both surfaces mount together.
+  computerCapability?: ComputerCapability | null;
   // Every Computer the page knows, so a granted one is shown by the name and
   // online state its owner gave it. A Bot without a grant needs none of them.
   computers?: Computer[];
@@ -417,8 +417,14 @@ export default function ComputerPanel(props: ComputerPanelProps) {
   // Chat shell reads abilities on its own; this panel only needs the rate, the
   // pause switch, and whether the Space keeps Computers awake.
   createEffect(
-    () => (props.computer?.kind === "hosted" ? props.computer.id : null),
+    () =>
+      props.computerCapability !== undefined
+        ? false
+        : props.computer?.kind === "hosted"
+          ? props.computer.id
+          : null,
     (id) => {
+      if (id === false) return;
       if (id === null) {
         setCapability(null);
         return;
@@ -438,6 +444,8 @@ export default function ComputerPanel(props: ComputerPanelProps) {
       };
     },
   );
+  const resolvedCapability = (): ComputerCapability | null =>
+    props.computerCapability !== undefined ? props.computerCapability : capability();
   createEffect(
     () => props.computer?.id,
     () => {
@@ -577,8 +585,8 @@ export default function ComputerPanel(props: ComputerPanelProps) {
     }
     return props.computer?.online === true ? t("chat.online") : t("chat.offline");
   };
-  const computeSupported = () => computerComputeSupported(capability());
-  const computeRate = () => capability()?.compute_rate_micro_usd_per_hour ?? 0;
+  const computeSupported = () => computerComputeSupported(resolvedCapability());
+  const computeRate = () => resolvedCapability()?.compute_rate_micro_usd_per_hour ?? 0;
   const drainingReason = () => computeDrainingReason(props.computer);
   const draining = () => drainingReason() !== null;
   // Stopping ends a billed Computer now. The owner keeps it while the Chat is
@@ -588,9 +596,9 @@ export default function ComputerPanel(props: ComputerPanelProps) {
     props.computer?.kind === "hosted" &&
     props.computer.owner === props.accountId &&
     props.status === "idle" &&
-    capability() !== null &&
+    resolvedCapability() !== null &&
     computeSupported() &&
-    capability()?.always_on !== true &&
+    resolvedCapability()?.always_on !== true &&
     (props.computer.restoring === true ||
       (props.computer.asleep !== true &&
         (props.computer.online === true || props.computer.starting === true)));
@@ -741,7 +749,7 @@ export default function ComputerPanel(props: ComputerPanelProps) {
     props.computer.owner === props.accountId &&
     !screenOffered() &&
     desktopState() === "failed" &&
-    capability()?.compute_paused !== true;
+    resolvedCapability()?.compute_paused !== true;
   createEffect(
     () => desktopState() === "failed",
     (failed) => {
@@ -1238,7 +1246,7 @@ export default function ComputerPanel(props: ComputerPanelProps) {
                         when={
                           props.computer?.kind === "hosted" &&
                           computeSupported() &&
-                          capability()?.compute_paused === true
+                          resolvedCapability()?.compute_paused === true
                         }
                       >
                         <p class="computer__notice">{t("computer.panel.computePaused")}</p>

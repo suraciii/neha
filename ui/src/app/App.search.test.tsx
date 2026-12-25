@@ -236,7 +236,9 @@ describe("the search surface", () => {
     flush(() => fireEvent.click(rows(view)[0]!));
     await waitFor(() => expect(view.baseElement.querySelector(".search")).toBeNull());
     await waitFor(() => expect(view.baseElement.querySelector(".thread-view")).toBeTruthy());
-    expect(view.baseElement.querySelector('.thread-view [data-message="r1"]')).toBeTruthy();
+    await waitFor(() =>
+      expect(view.baseElement.querySelector('.thread-view [data-message="r1"]')).toBeTruthy(),
+    );
   });
 
   it("narrows by Group and opens a Group result", async () => {

@@ -83,7 +83,7 @@ function stateText(view: View): string {
 
 async function inspectComputer() {
   const view = await openChat();
-  openComputerPanel(view);
+  await openComputerPanel(view);
   return view;
 }
 
@@ -141,7 +141,7 @@ describe("the Chat's Computer panel", () => {
     expect(view.container.querySelector(".chat__name-chev")).toBeNull();
     expect(view.container.querySelector(".chat__bot-settings")).toBeNull();
     flush(() => fireEvent.click(element(view, ".chat__name")));
-    expect(element(view, ".computer__settings")).toBeTruthy();
+    await waitFor(() => expect(element(view, ".computer__settings")).toBeTruthy());
     expect(view.container.querySelector(".chat__bot-settings")).toBeNull();
 
     flush(() => fireEvent.click(element(view, ".computer__close")));
@@ -340,7 +340,7 @@ describe("the Chat's Computer panel", () => {
 
       await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Scout"));
       flush(() => setViewWidth(1440));
-      openComputerPanel(view);
+      await openComputerPanel(view);
       await waitFor(() =>
         expect(fact(view, "Screen")).toBe("This Computer reports a local screen."),
       );
@@ -600,7 +600,7 @@ describe("the Chat's Computer panel", () => {
       workingChat("r1");
       desktop();
       const view = await openChat();
-      openComputerPanel(view);
+      await openComputerPanel(view);
       record("neha.run.started", {
         chat: "h1",
         run: "r1",

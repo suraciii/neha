@@ -4,6 +4,7 @@ import {
   createSignal,
   createUniqueId,
   For,
+  Loading,
   onCleanup,
   onSettled,
   Show,
@@ -1777,33 +1778,37 @@ export default function TaskDialog(props: TaskDialogProps) {
       <Show when={page()}>
         {(pageId) => (
           <div class="task-dialog__page">
-            <PageViewer
-              page={pageId()}
-              commands={props.commands}
-              account={props.account}
-              users={props.users}
-              groups={props.groups}
-              boards={boardsForPages()}
-              soloLocal={props.soloLocal}
-              publicPagesEnabled={props.publicPagesEnabled}
-              pageEvents={props.pageEvents}
-              onClose={closePage}
-            />
+            <Loading fallback={null}>
+              <PageViewer
+                page={pageId()}
+                commands={props.commands}
+                account={props.account}
+                users={props.users}
+                groups={props.groups}
+                boards={boardsForPages()}
+                soloLocal={props.soloLocal}
+                publicPagesEnabled={props.publicPagesEnabled}
+                pageEvents={props.pageEvents}
+                onClose={closePage}
+              />
+            </Loading>
           </div>
         )}
       </Show>
       <Show when={editing() && shownTask() !== null && containerReady()}>
-        <TaskFormSheet
-          mode="edit"
-          group={(kind() === "board" ? board() : group()) as BoardView | Group}
-          task={shownTask() ?? undefined}
-          tasks={tasks()}
-          titles={titles()}
-          bots={props.bots}
-          commands={props.commands}
-          onClose={() => setEditing(false)}
-          onSaved={onFormSaved}
-        />
+        <Loading fallback={null}>
+          <TaskFormSheet
+            mode="edit"
+            group={(kind() === "board" ? board() : group()) as BoardView | Group}
+            task={shownTask() ?? undefined}
+            tasks={tasks()}
+            titles={titles()}
+            bots={props.bots}
+            commands={props.commands}
+            onClose={() => setEditing(false)}
+            onSaved={onFormSaved}
+          />
+        </Loading>
       </Show>
     </DialogShell>
   );

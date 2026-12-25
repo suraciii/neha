@@ -1,4 +1,4 @@
-import { type Accessor, createSignal, onSettled, Show } from "solid-js";
+import { type Accessor, createSignal, Loading, onSettled, Show } from "solid-js";
 import { api, type DeploymentConfig } from "@/shared/api";
 import { appDownloadStateFrom, GetAppsDialog } from "@/shared/client-apps";
 import { type MessageKey, t } from "@/shared/i18n";
@@ -274,14 +274,16 @@ export default function DevicePushSetting(props: {
       </Show>
       <Show when={appsOpen() ? props.deployment : null}>
         {(deployment) => (
-          <GetAppsDialog
-            deployment={deployment()}
-            downloads={appDownloadStateFrom(deployment())}
-            location={pageLocation}
-            env={clientEnv}
-            macArchitecture={null}
-            onClose={() => setAppsOpen(false)}
-          />
+          <Loading fallback={null}>
+            <GetAppsDialog
+              deployment={deployment()}
+              downloads={appDownloadStateFrom(deployment())}
+              location={pageLocation}
+              env={clientEnv}
+              macArchitecture={null}
+              onClose={() => setAppsOpen(false)}
+            />
+          </Loading>
         )}
       </Show>
     </div>

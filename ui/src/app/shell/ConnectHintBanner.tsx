@@ -1,4 +1,4 @@
-import { createMemo, createSignal, onCleanup, Show } from "solid-js";
+import { createMemo, createSignal, Loading, onCleanup, Show } from "solid-js";
 import type { DeploymentConfig } from "@/shared/api";
 import {
   type AppDownloadState,
@@ -155,14 +155,16 @@ export default function ConnectHintBanner(props: {
       </Show>
       <Show when={appsOpen() ? apps() : null}>
         {(known) => (
-          <GetAppsDialog
-            deployment={known().deployment}
-            downloads={known().downloads}
-            location={pageLocation}
-            env={clientEnv}
-            macArchitecture={null}
-            onClose={() => setAppsOpen(false)}
-          />
+          <Loading fallback={null}>
+            <GetAppsDialog
+              deployment={known().deployment}
+              downloads={known().downloads}
+              location={pageLocation}
+              env={clientEnv}
+              macArchitecture={null}
+              onClose={() => setAppsOpen(false)}
+            />
+          </Loading>
         )}
       </Show>
     </div>

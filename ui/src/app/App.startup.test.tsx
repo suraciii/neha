@@ -651,7 +651,7 @@ describe("App startup", () => {
       "chat_list",
     ]);
     // The lists loaded: the Chat they named is open and nothing failed.
-    expect(view.baseElement.querySelector("form.composer")).toBeTruthy();
+    expect(view.getByRole("textbox")).toBeTruthy();
     expect(view.baseElement.querySelector('[role="alert"]')).toBeNull();
   });
 
@@ -780,7 +780,7 @@ describe("App startup", () => {
       space.refuse = {};
       flush(() => fireEvent.click(element<HTMLButtonElement>(view, ".banner__retry")));
       await waitFor(() => expect(view.baseElement.querySelector(".banner__retry")).toBeNull());
-      expect(view.baseElement.querySelector("form.composer")).toBeTruthy();
+      expect(view.getByRole("textbox")).toBeTruthy();
     } finally {
       space.refuse = {};
     }
@@ -845,7 +845,7 @@ describe("App startup", () => {
         expect(element(view, ".chat__name-text").textContent).toBe(space.bot.name),
       );
       expect(view.baseElement.querySelector(".select-chat")).toBeNull();
-      expect(view.baseElement.querySelector("form.composer")).toBeTruthy();
+      expect(view.getByRole("textbox")).toBeTruthy();
     } finally {
       release();
       space.refuse = {};
@@ -1079,6 +1079,24 @@ describe("App startup", () => {
         view.unmount();
       }
     }
+  });
+
+  it("deduplicates initial startup WebSocket reads on a cold signed-in open", async () => {
+    const view = await openChat();
+    await waitFor(() => expect(space.asked).toContain("attention_list"));
+    await waitFor(() => expect(space.asked).toContain("preference_list"));
+    await waitFor(() => expect(space.asked).toContain("quota_status"));
+    expect(view.getByRole("textbox")).toBeTruthy();
+
+    const count = (name: string) => space.asked.filter((asked) => asked === name).length;
+    expect(count("quota_status")).toBe(1);
+    expect(count("preference_list")).toBe(1);
+    expect(count("chat_list")).toBe(1);
+    expect(count("group_list")).toBe(1);
+    expect(count("space_settings")).toBe(1);
+    expect(count("notification_list")).toBe(1);
+    expect(count("bot_show")).toBe(1);
+    expect(count("feature_flags")).toBeLessThanOrEqual(1);
   });
 });
 

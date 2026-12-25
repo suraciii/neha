@@ -872,8 +872,8 @@ describe("ChatView", () => {
     let action = element<HTMLButtonElement>(screen.baseElement, '[data-group-action="leave"]');
     action.focus();
     flush(() => fireEvent.click(action));
-    expect(element(screen.baseElement, ".group-action").textContent).toContain("Leave Launch?");
-    const dialog = element(screen.baseElement, ".group-action");
+    const dialog = await waitFor(() => element(screen.baseElement, ".group-action"));
+    expect(dialog.textContent).toContain("Leave Launch?");
     expect(dialog.getAttribute("role")).toBe("alertdialog");
     expect(dialog.getAttribute("aria-describedby")).toBe(
       element(screen.baseElement, ".group-action .dialog__text").id,

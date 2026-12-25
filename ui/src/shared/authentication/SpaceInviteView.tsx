@@ -1,4 +1,12 @@
-import { createEffect, createMemo, createSignal, onCleanup, onSettled, Show } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  Loading,
+  onCleanup,
+  onSettled,
+  Show,
+} from "solid-js";
 import {
   api,
   type DeploymentConfig,
@@ -796,14 +804,16 @@ export default function SpaceInviteView(props: SpaceInviteViewProps) {
         )}
       </Show>
       <Show when={appsOpen()}>
-        <GetAppsDialog
-          deployment={props.config ?? { root_origin: window.location.origin }}
-          downloads={downloads()}
-          location={pageLocation}
-          env={clientEnv}
-          macArchitecture={macArchitecture()}
-          onClose={() => setAppsOpen(false)}
-        />
+        <Loading fallback={null}>
+          <GetAppsDialog
+            deployment={props.config ?? { root_origin: window.location.origin }}
+            downloads={downloads()}
+            location={pageLocation}
+            env={clientEnv}
+            macArchitecture={macArchitecture()}
+            onClose={() => setAppsOpen(false)}
+          />
+        </Loading>
       </Show>
     </AuthShell>
   );

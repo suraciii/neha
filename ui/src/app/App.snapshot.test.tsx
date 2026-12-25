@@ -770,10 +770,12 @@ describe("App with a Chat the Space already knows", () => {
       reason: "first_use_local",
     });
     const view = await openChat();
-    // The page read the list twice by now: at the start, and after the
-    // snapshot. Both times it named r1.
+    // Initial boot reads the list once and hydrates attention from the opening
+    // snapshot without repeating `chat_list`.
     await waitFor(() =>
-      expect(space.asked.filter((name) => name === "chat_list").length).toBeGreaterThanOrEqual(2),
+      expect(space.asked.filter((name) => name === "attention_list").length).toBeGreaterThanOrEqual(
+        1,
+      ),
     );
 
     // r1 was answered while the page sat, and the Chat now waits on r2.
@@ -793,10 +795,12 @@ describe("App with a Chat the Space already knows", () => {
     // The list read while the Run worked, and it named no Run for the Chat.
     space.statuses["h1"] = "working";
     const view = await openChat();
-    // The page read the list twice by now: at the start, and after the
-    // snapshot. Both said Working.
+    // Initial boot reads the list once and hydrates attention from the opening
+    // snapshot without repeating `chat_list`.
     await waitFor(() =>
-      expect(space.asked.filter((name) => name === "chat_list").length).toBeGreaterThanOrEqual(2),
+      expect(space.asked.filter((name) => name === "attention_list").length).toBeGreaterThanOrEqual(
+        1,
+      ),
     );
 
     // The Run ended while the page sat, and the Bot's own answer knows it.
