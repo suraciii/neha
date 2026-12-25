@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-li
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { DeploymentConfig } from "@/shared/api";
+import { deploymentConfigOf } from "@/test/builders";
 import RosterAccountMenu from "./RosterAccountMenu";
 
 // An iPhone that already added the Space to its Home Screen: the dialog's
@@ -26,16 +26,14 @@ vi.mock("@/shared/lib/browser", async (importOriginal) => {
   };
 });
 
-const HOSTED: DeploymentConfig = {
-  root_origin: "https://neha.test",
+const HOSTED = deploymentConfigOf({
   deployment_mode: "standalone",
-  address_mode: "single_origin",
   connect_enabled: true,
   client_downloads: {
     source: "hosted",
     android_apk: "https://neha.test/downloads/Neha-2026.12.1-release.apk",
   },
-} as DeploymentConfig;
+});
 
 // A variable, not a literal: the prop is the account's role name, not an ARIA role.
 const ROLE = "Owner";

@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { stubDesktopBridge } from "@/test/browserEnv";
 import {
   DEFAULT_SPACE_EXPORT_FILE_NAME,
   localSpacePage,
@@ -14,12 +15,8 @@ import {
   validSpaceUrl,
 } from "./spaces";
 
-function installBridge(value: unknown) {
-  Object.defineProperty(window, "nehaDesktop", {
-    configurable: true,
-    writable: true,
-    value,
-  });
+function installBridge(value: Record<string, unknown> | Partial<SpacePageBridge>) {
+  stubDesktopBridge(value);
 }
 
 // The least a Space page's shell answers: enough for `spacePageBridge` to
@@ -37,10 +34,6 @@ function oldSpaceBridge(overrides: Partial<SpacePageBridge> = {}): SpacePageBrid
 }
 
 const notes = () => new File(["notes"], "notes.txt");
-
-afterEach(() => {
-  Reflect.deleteProperty(window, "nehaDesktop");
-});
 
 describe("desktop space bridge workspace and file actions", () => {
   it("answers a browser and an older shell without the actions", async () => {

@@ -19,6 +19,7 @@ import type {
   ThinkingLevel,
   ThinkingOverride,
 } from "@/shared/api";
+import { modelOf } from "./fixtures";
 
 const FAKE_THINKING_ORDER: ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "max"];
 const FAKE_ANTHROPIC_BUDGETS: Record<Exclude<ThinkingLevel, "off">, number> = {
@@ -107,21 +108,7 @@ export function resetProviders(state: ProviderState): void {
   state.providers = [
     { id: "v1", protocol: "chat_completions", base_url: "http://provider", vendor: null },
   ];
-  state.models = [
-    {
-      id: "m1",
-      provider: "v1",
-      name: "Atlas",
-      context_limit: 128_000,
-      max_output: 8_192,
-      reads_images: false,
-      thinks: false,
-      tools: true,
-      thinking: null,
-      thinking_levels: [],
-      is_default: true,
-    },
-  ];
+  state.models = [modelOf({ is_default: true })];
   state.vendors = [];
   state.catalog = null;
   state.connects = [];

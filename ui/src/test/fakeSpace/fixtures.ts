@@ -3,16 +3,21 @@
 // the state, helpers, and command modules share the same starting data.
 import type {
   Account,
+  BoardView,
   Bot,
   Card,
   Chat,
   Computer,
+  DeploymentConfig,
   DirectoryEntryView,
   FileSummary,
+  HostAccount,
   IndexEntryView,
   InstalledPackage,
   McpServer,
   MemoryKind,
+  Message,
+  Model,
   PackageBrowseView,
   PackageIndexView,
   PackageView,
@@ -57,7 +62,112 @@ export type AdminComputer = {
   bots: { id: string; name: string }[];
 };
 
-export const account: Account = { id: "u1", display_name: "Ada", is_admin: true, role: "owner" };
+export function accountOf(overrides: Partial<Account> = {}): Account {
+  return {
+    id: "u1",
+    display_name: "Ada",
+    is_admin: true,
+    role: "owner",
+    ...overrides,
+  };
+}
+
+export function hostAccountOf(overrides: Partial<HostAccount> = {}): HostAccount {
+  return {
+    id: "a1",
+    email: null,
+    username: "ada",
+    email_verified: false,
+    display_name: "Ada",
+    is_operator: true,
+    space_quota: 1,
+    status: "active",
+    created_at: 0,
+    ...overrides,
+  };
+}
+
+export function deploymentConfigOf(overrides: Partial<DeploymentConfig> = {}): DeploymentConfig {
+  return {
+    initialized: true,
+    ux_mode: "single",
+    address_mode: "single_origin",
+    require_email: false,
+    email_delivery: false,
+    email_otp_enabled: false,
+    registration_mode: "invite_only",
+    default_space_quota: 0,
+    passkey_enabled: false,
+    default_space_id: "s1",
+    root_origin: "https://neha.test",
+    domain: "neha.test",
+    password_login: true,
+    external_providers: [],
+    account: null,
+    ...overrides,
+  };
+}
+
+export function boardOf(overrides: Partial<BoardView> = {}): BoardView {
+  return {
+    board: "board1",
+    owner: "u1",
+    name: "Launch Board",
+    claimants: [],
+    tags: [],
+    created: "2026-01-01T00:00:00.000Z",
+    standalone: true,
+    members: [],
+    archived: false,
+    ...overrides,
+  };
+}
+
+export function modelOf(overrides: Partial<Model> = {}): Model {
+  return {
+    id: "m1",
+    provider: "v1",
+    name: "Atlas",
+    context_limit: 128_000,
+    max_output: 8_192,
+    reads_images: false,
+    thinks: false,
+    tools: true,
+    thinking: null,
+    thinking_levels: [],
+    is_default: false,
+    ...overrides,
+  };
+}
+
+export function messageOf(overrides: Partial<Message> = {}): Message {
+  return {
+    id: "m1",
+    chat: "h1",
+    author: { kind: "user", id: "u1" },
+    acting: "u1",
+    text: "",
+    file: null,
+    at: "2026-01-01T09:00:00.000Z",
+    seq: "1",
+    run: null,
+    ...overrides,
+  };
+}
+
+export function chatOf(overrides: Partial<Chat> = {}): Chat {
+  return {
+    id: "h1",
+    owner: "u1",
+    bot: "b1",
+    status: "idle",
+    active_run: null,
+    plan: null,
+    ...overrides,
+  };
+}
+
+export const account: Account = accountOf();
 
 // The Users the Space lists, in the order they joined: the Owner, an Admin, and
 // a Member. A test may replace the list to decide what the People section shows.
@@ -188,96 +298,58 @@ export function runTraceResult(
   };
 }
 
-export const bot: Bot = {
-  id: "b1",
-  owner: "u1",
-  name: "Scout",
-  instructions: null,
-  computer: "p1",
-  chat: "h1",
-  created: "2026-01-01T00:00:00.000Z",
-  access: { kind: "owner_only" },
-  manage_bots: false,
-  full_access: false,
-  grants: [] as string[],
-  read_grants: [],
-  computer_access: {},
-  // The Space holds these as absent until a Bot names one, and a test may give
-  // the Bot either.
-  thinking: null as ThinkingLevel | null,
-  model: null as string | null,
-  response_mode: "mentions",
-  usage: botUsageOf(),
-  // The MCP servers and skills the Bot uses, when the Space lists them.
-  mcps: ["s1"],
-  skills: ["k1"],
-};
-export const otherBot: Bot = {
+export function botOf(overrides: Partial<Bot> = {}): Bot {
+  return {
+    id: "b1",
+    owner: "u1",
+    name: "Scout",
+    instructions: null,
+    computer: "p1",
+    chat: "h1",
+    created: "2026-01-01T00:00:00.000Z",
+    access: { kind: "owner_only" },
+    manage_bots: false,
+    full_access: false,
+    grants: [] as string[],
+    read_grants: [],
+    computer_access: {},
+    // The Space holds these as absent until a Bot names one, and a test may give
+    // the Bot either.
+    thinking: null as ThinkingLevel | null,
+    model: null as string | null,
+    response_mode: "mentions",
+    usage: botUsageOf(),
+    mcps: [] as string[],
+    skills: [] as string[],
+    ...overrides,
+  };
+}
+
+// The MCP servers and skills the default Bot uses, when the Space lists them.
+export const bot: Bot = botOf({ mcps: ["s1"], skills: ["k1"] });
+export const otherBot: Bot = botOf({
   id: "b2",
-  owner: "u1",
   name: "Quill",
-  instructions: null,
-  computer: "p1",
   chat: "h2",
   created: "2026-01-01T00:00:01.000Z",
-  access: { kind: "owner_only" },
-  manage_bots: false,
-  full_access: false,
-  grants: [] as string[],
-  read_grants: [],
-  computer_access: {},
-  thinking: null,
-  model: null,
-  response_mode: "mentions",
-  usage: botUsageOf(),
-  mcps: [] as string[],
-  skills: [] as string[],
-};
-export const thirdBot: Bot = {
+});
+export const thirdBot: Bot = botOf({
   id: "b3",
-  owner: "u1",
   name: "Sage",
-  instructions: null,
-  computer: "p1",
   chat: "h3",
   created: "2026-01-01T00:00:02.000Z",
-  access: { kind: "owner_only" },
-  manage_bots: false,
-  full_access: false,
-  grants: [] as string[],
-  read_grants: [],
-  computer_access: {},
-  thinking: null,
-  model: null,
-  response_mode: "mentions",
-  usage: botUsageOf(),
-  mcps: [] as string[],
-  skills: [] as string[],
-};
+});
 // A Bot another User owns, shared with the caller by name. A test lists it in
 // `space.extraBots` to read the roster and the panel as a User who may use a
 // Bot it does not own. Opening it makes the caller's own Chat with it.
-export const sharedBot: Bot = {
+export const sharedBot: Bot = botOf({
   id: "b4",
   owner: "u2",
   name: "Aria",
-  instructions: null,
-  computer: "p1",
   chat: "h4",
   created: "2026-01-01T00:00:03.000Z",
   access: { kind: "named", users: ["u1"] },
-  manage_bots: false,
-  full_access: false,
-  grants: [],
-  read_grants: [],
-  computer_access: {},
-  thinking: null,
-  model: null,
-  response_mode: "mentions",
-  usage: botUsageOf(),
-  mcps: [],
-  skills: [],
-};
+});
 export const computer: Computer & { sandboxed: boolean | null } = {
   id: "p1",
   owner: "u1",

@@ -1,25 +1,15 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Account, BoardView } from "@/shared/api";
+import type { BoardView } from "@/shared/api";
 import { closeShortcutLayer, forgetShortcutLayers } from "@/shared/lib/interaction";
+import { accountOf, boardOf } from "@/test/builders";
 import BoardScopeMenu from "./BoardScopeMenu";
 
-const account: Account = { id: "u1", display_name: "Ada", is_admin: false, role: "member" };
+const account = accountOf({ is_admin: false, role: "member" });
 
 function board(id: string, name: string, overrides: Partial<BoardView> = {}): BoardView {
-  return {
-    board: id,
-    owner: "u1",
-    name,
-    claimants: [],
-    tags: [],
-    created: "2026-01-01T00:00:00.000Z",
-    standalone: true,
-    members: [],
-    archived: false,
-    ...overrides,
-  };
+  return boardOf({ board: id, name, ...overrides });
 }
 
 const active = board("launch", "Launch Board");

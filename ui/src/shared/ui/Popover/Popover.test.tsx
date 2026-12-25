@@ -1,6 +1,7 @@
 import { cleanup, render, waitFor } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { stubResizeObserver } from "@/test/browserEnv";
 import Popover from "./Popover";
 
 const originalInnerWidth = Object.getOwnPropertyDescriptor(window, "innerWidth");
@@ -120,22 +121,7 @@ describe("Popover", () => {
       return rect(300, Number.isFinite(cap) ? Math.min(460, cap) : 460, 0, 0);
     });
     vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(460);
-    const observers: { callback: ResizeObserverCallback; targets: Element[] }[] = [];
-    vi.stubGlobal(
-      "ResizeObserver",
-      class {
-        private readonly entry: { callback: ResizeObserverCallback; targets: Element[] };
-        constructor(callback: ResizeObserverCallback) {
-          this.entry = { callback, targets: [] };
-          observers.push(this.entry);
-        }
-        observe(target: Element) {
-          this.entry.targets.push(target);
-        }
-        unobserve() {}
-        disconnect() {}
-      },
-    );
+    const resizeObserver = stubResizeObserver();
     const marker = document.createElement("button");
     document.body.append(marker);
     render(() => (
@@ -171,11 +157,11 @@ describe("Popover", () => {
     // re-place it) and the single content child (so inner growth is seen
     // without reading the clamped outer box back).
     const panel = document.querySelector<HTMLElement>(".popover");
-    expect(observers[0]?.targets).toEqual([panel, panel?.firstElementChild]);
+    expect(resizeObserver.instances[0]?.targets).toEqual([panel, panel?.firstElementChild]);
     // A content-box resize after the clamp must not read the clamp back and
     // flip the panel out of its clamped position.
     for (let round = 0; round < 3; round += 1) {
-      for (const observer of observers) observer.callback([], {} as ResizeObserver);
+      resizeObserver.trigger();
       await Promise.resolve();
     }
     expect(panel?.style.maxHeight).toBe("370px");
@@ -190,7 +176,7 @@ describe("Popover", () => {
       expect(panel && Number.parseFloat(panel.style.top)).toBe(12);
     });
     for (let round = 0; round < 3; round += 1) {
-      for (const observer of observers) observer.callback([], {} as ResizeObserver);
+      resizeObserver.trigger();
       await Promise.resolve();
     }
     expect(panel?.style.maxHeight).toBe("280px");

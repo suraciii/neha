@@ -1,7 +1,7 @@
 // What a test needs to render the client against the fake Space and read the view.
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
-import { afterEach, beforeAll, beforeEach, expect, vi } from "vitest";
+import { afterEach, beforeEach, expect, onTestFinished, vi } from "vitest";
 
 import App from "@/app/App";
 import type {
@@ -16,7 +16,9 @@ import type {
 } from "@/shared/api";
 import { ApiError, api, ProtocolError } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
-import { setTheme, THEME_MEDIA_QUERY, THEME_STORAGE_KEY } from "@/shared/lib/interaction";
+import { setTheme, THEME_STORAGE_KEY } from "@/shared/lib/interaction";
+import { type MatchMediaStub, stubMatchMedia } from "./browserEnv";
+import { deploymentConfigOf, hostAccountOf } from "./builders";
 import { FakeCommands, space } from "./fakeSpace";
 import { chooseWorkspace } from "./workspace";
 
@@ -106,34 +108,20 @@ export function renderApp(
     root_origin: rootOrigin,
     ...options.bootstrap,
   });
-  vi.spyOn(api, "deploymentConfig").mockResolvedValue({
-    initialized: true,
-    ux_mode: subdomain ? "multi" : "single",
-    address_mode: subdomain ? "subdomain" : "single_origin",
-    require_email: hosted,
-    email_delivery: false,
-    email_otp_enabled: false,
-    registration_mode: "invite_only",
-    default_space_quota: 0,
-    passkey_enabled: false,
-    default_space_id: subdomain ? null : "s1",
-    root_origin: rootOrigin,
-    domain: "neha.test",
-    password_login: true,
-    external_providers: [],
-    account: {
-      id: space.account.id,
-      email: null,
-      username: "ada",
-      email_verified: false,
-      display_name: space.account.display_name,
-      is_operator: true,
-      space_quota: 1,
-      status: "active",
-      created_at: 0,
-    },
-    ...options.deployment,
-  });
+  vi.spyOn(api, "deploymentConfig").mockResolvedValue(
+    deploymentConfigOf({
+      ux_mode: subdomain ? "multi" : "single",
+      address_mode: subdomain ? "subdomain" : "single_origin",
+      require_email: hosted,
+      default_space_id: subdomain ? null : "s1",
+      root_origin: rootOrigin,
+      account: hostAccountOf({
+        id: space.account.id,
+        display_name: space.account.display_name,
+      }),
+      ...options.deployment,
+    }),
+  );
   // No WeChat channel is connected in the fake Space unless a test says so.
   vi.spyOn(api, "channels").mockResolvedValue({ enabled: true, channels: [] });
   if (!vi.isMockFunction(api.setMyLocale)) {
@@ -314,17 +302,12 @@ export function renderApp(
 }
 
 function hostAccountFor(account: Account) {
-  return {
+  return hostAccountOf({
     id: account.id,
-    email: null,
     username: account.display_name.toLowerCase(),
-    email_verified: false,
     display_name: account.display_name,
     is_operator: account.role === "owner",
-    space_quota: 1,
-    status: "active",
-    created_at: 0,
-  };
+  });
 }
 
 // Renders the client and waits until its first Chat is open, loaded, and followed.
@@ -496,84 +479,36 @@ export async function drain() {
   for (let turn = 0; turn < 4; turn += 1) await Promise.resolve();
 }
 
-// The viewport the client reads. jsdom answers no media query by what it says,
-// so this harness answers the client's queries from one width. A test moves the
-// width with `setViewWidth`, and the listeners the client registered hear the
-// change as a real window's do.
-let viewWidth = 1024;
-// The device colour preference the client's theme query hears, as the harness
-// answers it. `setSystemTheme` moves it and tells the listeners.
-let systemTheme: "light" | "dark" = "light";
-const viewportListeners = new Map<string, Set<(event: MediaQueryListEvent) => void>>();
+// The viewport the client reads, backed by the shared `stubMatchMedia` helper
+// so `view.tsx` and standalone tests keep one authoritative `matchMedia` /
+// `innerWidth` implementation.
+let activeViewport: MatchMediaStub | null = null;
 
-// Whether one of the client's queries matches the harness's width. A query the
-// harness does not know answers no, as jsdom did.
-function matchesViewport(query: string): boolean {
-  if (query === THEME_MEDIA_QUERY) return systemTheme === "dark";
-  if (query.includes("max-width: 900px")) return viewWidth <= 900;
-  if (query.includes("min-width: 1080px")) return viewWidth >= 1080;
-  if (query.includes("min-width: 1280px")) return viewWidth >= 1280;
-  return false;
+function ensureViewport(): MatchMediaStub {
+  if (!activeViewport) {
+    const viewport = stubMatchMedia({ width: 1024, theme: "light" });
+    activeViewport = viewport;
+    try {
+      onTestFinished(() => {
+        if (activeViewport === viewport) activeViewport = null;
+      });
+    } catch {
+      // Outside a running test; caller manages lifecycle.
+    }
+  }
+  return activeViewport;
 }
 
 // Moves the device's colour preference and tells the client's theme query, as a
 // real device change does.
 export function setSystemTheme(theme: "light" | "dark") {
-  if (theme === systemTheme) return;
-  systemTheme = theme;
-  const event = {
-    matches: theme === "dark",
-    media: THEME_MEDIA_QUERY,
-  } as MediaQueryListEvent;
-  for (const listener of [...(viewportListeners.get(THEME_MEDIA_QUERY) ?? [])]) listener(event);
-}
-
-// One MediaQueryList the harness answers from its width, with the listeners the
-// client registers on it held here so a test can dispatch them.
-function viewportQuery(query: string): MediaQueryList {
-  const listeners = (): Set<(event: MediaQueryListEvent) => void> => {
-    let known = viewportListeners.get(query);
-    if (!known) {
-      known = new Set();
-      viewportListeners.set(query, known);
-    }
-    return known;
-  };
-  return {
-    get matches() {
-      return matchesViewport(query);
-    },
-    get media() {
-      return query;
-    },
-    onchange: null,
-    addEventListener: (_type: string, listener: (event: MediaQueryListEvent) => void) => {
-      listeners().add(listener);
-    },
-    removeEventListener: (_type: string, listener: (event: MediaQueryListEvent) => void) => {
-      listeners().delete(listener);
-    },
-    addListener: (listener: (event: MediaQueryListEvent) => void) => listeners().add(listener),
-    removeListener: (listener: (event: MediaQueryListEvent) => void) =>
-      listeners().delete(listener),
-    dispatchEvent: () => true,
-  } as unknown as MediaQueryList;
+  ensureViewport().setTheme(theme);
 }
 
 // Moves the viewport to `width` CSS pixels and tells the client's queries that
 // changed, as a real window resize does.
 export function setViewWidth(width: number) {
-  const before = new Map<string, boolean>();
-  for (const query of viewportListeners.keys()) before.set(query, matchesViewport(query));
-  viewWidth = width;
-  Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: width });
-  window.dispatchEvent(new Event("resize"));
-  for (const [query, listeners] of viewportListeners) {
-    const matches = matchesViewport(query);
-    if (before.get(query) === matches) continue;
-    const event = { matches, media: query } as MediaQueryListEvent;
-    for (const listener of [...listeners]) listener(event);
-  }
+  ensureViewport().setWidth(width);
 }
 
 // The client at a phone width.
@@ -590,18 +525,12 @@ export function desktop() {
 
 // Starts the fake Space clean before each test and cleans the view after it.
 export function useView() {
-  beforeAll(() => {
-    Object.defineProperty(window, "matchMedia", { writable: true, value: viewportQuery });
-  });
-
   beforeEach(() => {
-    viewWidth = 1024;
-    Object.defineProperty(window, "innerWidth", {
-      configurable: true,
-      writable: true,
-      value: 1024,
+    const viewport = stubMatchMedia({ width: 1024, theme: "light" });
+    activeViewport = viewport;
+    onTestFinished(() => {
+      if (activeViewport === viewport) activeViewport = null;
     });
-    systemTheme = "light";
     space.reset();
   });
 
@@ -616,13 +545,7 @@ export function useView() {
     }
     vi.restoreAllMocks();
     flush(() => setLocale("en-US"));
-    viewWidth = 1024;
-    Object.defineProperty(window, "innerWidth", {
-      configurable: true,
-      writable: true,
-      value: 1024,
-    });
-    systemTheme = "light";
+    activeViewport?.reset({ width: 1024, theme: "light" });
     // A test that chose a theme leaves the document and the stored choice as
     // the next test would find a fresh browser.
     flush(() => setTheme("system"));
@@ -630,7 +553,6 @@ export function useView() {
     // A test that stored a client preference starts the next test clean.
     localStorage.clear();
     history.replaceState(null, "", "/");
-    viewportListeners.clear();
-    Object.defineProperty(window, "matchMedia", { writable: true, value: viewportQuery });
+    activeViewport?.clearListeners();
   });
 }

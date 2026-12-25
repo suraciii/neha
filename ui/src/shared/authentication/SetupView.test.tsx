@@ -1,40 +1,18 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { DeploymentConfig, HostAccount } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
+import { deploymentConfigOf, hostAccountOf } from "@/test/builders";
 import { fragmentToken } from "./model";
 import SetupView from "./SetupView";
 
-const account: HostAccount = {
-  id: "a1",
-  email: null,
-  username: "ada",
-  email_verified: false,
-  display_name: "Ada",
-  is_operator: true,
-  space_quota: 1,
-  status: "active",
-  created_at: 0,
-};
+const account = hostAccountOf();
 
-const config: DeploymentConfig = {
+const config = deploymentConfigOf({
   initialized: false,
-  ux_mode: "single",
-  address_mode: "single_origin",
-  require_email: false,
-  email_delivery: false,
-  email_otp_enabled: false,
-  registration_mode: "invite_only",
-  default_space_quota: 0,
-  passkey_enabled: false,
   default_space_id: null,
   root_origin: "http://neha.test",
-  domain: "neha.test",
-  password_login: true,
-  external_providers: [],
-  account: null,
-};
+});
 
 function answer(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
