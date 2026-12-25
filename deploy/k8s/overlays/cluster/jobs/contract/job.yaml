@@ -29,7 +29,7 @@ spec:
           image: neha-space:dev
           imagePullPolicy: IfNotPresent
           command: ["neha"]
-          args: ["migrate-schema", "--contract"]
+          args: ["deployment", "migrate-schema", "--contract"]
           securityContext:
             allowPrivilegeEscalation: false
             capabilities:

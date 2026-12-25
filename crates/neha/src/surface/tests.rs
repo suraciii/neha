@@ -542,6 +542,53 @@ fn bot_create_carries_an_engine_tagged_picture_and_rejects_unknown_engines() {
         serde_json::from_str("{\"engine\":\"dice\",\"colour\":\"violet\",\"value\":20}");
     assert!(retired_dice.is_err(), "retired dice engine is refused");
 
+    let bot_create_dice: Result<CommandCall, _> = serde_json::from_str(
+        "{\"name\":\"bot_create\",\"args\":{\"name\":\"Scout\",\"picture\":{\"engine\":\"dice\",\"colour\":\"cyan\",\"value\":20}}}",
+    );
+    assert!(
+        bot_create_dice.is_err(),
+        "wire BotCreate must reject retired dice engine"
+    );
+    let bot_update_dice: Result<CommandCall, _> = serde_json::from_str(&format!(
+        "{{\"name\":\"bot_update\",\"args\":{{\"bot\":\"{}\",\"picture\":{{\"engine\":\"dice\",\"colour\":\"red\",\"value\":6}}}}}}",
+        Id::new()
+    ));
+    assert!(
+        bot_update_dice.is_err(),
+        "wire BotUpdate must reject retired dice engine"
+    );
+
+    // Persisted historical dice records deterministically migrate to Gummy
+    // while corrupt JSON and unknown engines still fail closed.
+    for (colour, expected) in [
+        ("red", GummyMaterial::Raspberry),
+        ("magenta", GummyMaterial::Raspberry),
+        ("cyan", GummyMaterial::SeaSalt),
+        ("blue", GummyMaterial::SeaSalt),
+        ("violet", GummyMaterial::Galaxy),
+        ("black", GummyMaterial::Galaxy),
+        ("gray", GummyMaterial::Galaxy),
+        ("green", GummyMaterial::Lime),
+        ("yellow", GummyMaterial::Amber),
+        ("brown", GummyMaterial::Amber),
+        ("orange", GummyMaterial::Peach),
+        ("unknown_legacy", GummyMaterial::Raspberry),
+    ] {
+        let migrated = BotPicture::from_persisted_json(&format!(
+            "{{\"engine\":\"dice\",\"colour\":\"{colour}\",\"value\":20}}"
+        ))
+        .unwrap();
+        assert_eq!(migrated, BotPicture::Gummy { material: expected });
+    }
+    assert_eq!(
+        BotPicture::from_persisted_json("{\"engine\":\"dice\"}").unwrap(),
+        BotPicture::Gummy {
+            material: GummyMaterial::Raspberry,
+        }
+    );
+    assert!(BotPicture::from_persisted_json("{\"engine\":\"dodecahedron\"}").is_err());
+    assert!(BotPicture::from_persisted_json("not-json").is_err());
+
     let grokbot = BotPicture::Grokbot {
         shape: GrokbotShape::Cloud,
         gaze: GrokbotGaze::Left,

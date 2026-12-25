@@ -311,10 +311,12 @@ fn worker() -> Result<()> {
 /// Parses the multicall command line.
 ///
 /// The parser is hand-written because the binary links no argument library:
-/// the Worker image needs five fixed commands, and the CLI owns everything
-/// else. `program` is the name the binary was invoked as: the image's
-/// `neha-worker` entry point defaults to the daemon, while the `neha` link a
-/// Bot's shell runs is a CLI and only enters the daemon when asked.
+/// the Worker image needs the Bot CLI commands, and `neha-app` owns everything
+/// else. `program` is the name the binary was invoked as: only the image's
+/// `neha-worker` entry point starts the daemon (default, `worker`, or
+/// `computer worker`) or runs internal archive transfer flags, while the
+/// `/usr/local/bin/neha` symlink a Bot's shell runs only accepts Bot commands
+/// and prints help with no arguments.
 fn parse(program: &str, args: &[String]) -> Result<Command> {
     let Some(first) = args.first().map(String::as_str) else {
         // The image's ENTRYPOINT passes no argument to `neha-worker`; the
@@ -327,9 +329,10 @@ fn parse(program: &str, args: &[String]) -> Result<Command> {
             Ok(Command::Help)
         };
     };
-    // The Supervisor's archive transfer Jobs call the Worker binary with one
-    // internal flag. The Bot's `neha` link reaches the same parser, so the
-    // invocation name must be `neha-worker` before either flag is recognized.
+    // The Supervisor's daemon commands and archive transfer Jobs call the
+    // Worker binary as `neha-worker`. The Bot's `/usr/local/bin/neha` symlink
+    // reaches the same parser, so the invocation name must be `neha-worker`
+    // before daemon or archive entry points are recognized.
     if program == "neha-worker" {
         match first {
             "--internal-archive-pack" => {
@@ -344,36 +347,42 @@ fn parse(program: &str, args: &[String]) -> Result<Command> {
                 }
                 return Ok(Command::ArchiveUnpack);
             }
+            "worker" => {
+                return match args.get(1).map(String::as_str) {
+                    Some(word) if is_help_word(word) => {
+                        print_help();
+                        Ok(Command::Help)
+                    }
+                    Some(extra) => bail!("unexpected argument {extra:?}"),
+                    None => Ok(Command::Worker),
+                };
+            }
+            "computer" => {
+                return match args.get(1).map(String::as_str) {
+                    Some("worker") => match args.get(2).map(String::as_str) {
+                        Some(word) if is_help_word(word) => {
+                            print_help();
+                            Ok(Command::Help)
+                        }
+                        Some(extra) => bail!("unexpected argument {extra:?}"),
+                        None => Ok(Command::Worker),
+                    },
+                    Some(word) if is_help_word(word) => {
+                        print_help();
+                        Ok(Command::Help)
+                    }
+                    Some(other) => {
+                        bail!(
+                            "unknown computer command {other:?}; a Worker serves `computer worker`"
+                        )
+                    }
+                    None => bail!("`computer` needs a command; a Worker serves `computer worker`"),
+                };
+            }
             _ => {}
         }
     }
     match first {
-        "worker" => match args.get(1).map(String::as_str) {
-            Some(word) if is_help_word(word) => {
-                print_help();
-                Ok(Command::Help)
-            }
-            Some(extra) => bail!("unexpected argument {extra:?}"),
-            None => Ok(Command::Worker),
-        },
-        "computer" => match args.get(1).map(String::as_str) {
-            Some("worker") => match args.get(2).map(String::as_str) {
-                Some(word) if is_help_word(word) => {
-                    print_help();
-                    Ok(Command::Help)
-                }
-                Some(extra) => bail!("unexpected argument {extra:?}"),
-                None => Ok(Command::Worker),
-            },
-            Some(word) if is_help_word(word) => {
-                print_help();
-                Ok(Command::Help)
-            }
-            Some(other) => {
-                bail!("unknown computer command {other:?}; a Worker serves `computer worker`")
-            }
-            None => bail!("`computer` needs a command; a Worker serves `computer worker`"),
-        },
         "guide" => guide(&args[1..]),
         "library" => match args.get(1).map(String::as_str) {
             Some("list") => library_list(&args[2..]),
@@ -1244,18 +1253,34 @@ mod tests {
     }
 
     #[test]
-    fn the_neha_alias_does_not_default_to_the_worker_daemon() {
+    fn the_neha_alias_does_not_default_to_or_accept_the_worker_daemon() {
         // The `/usr/local/bin/neha` link is a Bot's CLI: with no command it
         // prints the command list instead of entering the daemon.
         assert!(matches!(parse("neha", &[]).unwrap(), Command::Help));
-        // An explicit worker command still enters the daemon, as it does
-        // through either name.
+        // Daemon entry points are gated to `neha-worker` and refused via `neha`.
+        for (prog, line) in [
+            ("neha", "worker"),
+            ("neha", "worker --help"),
+            ("neha", "computer"),
+            ("neha", "computer --help"),
+            ("neha", "computer worker"),
+            ("neha.exe", "computer worker"),
+        ] {
+            let error = parse(prog, &args(line))
+                .err()
+                .expect("`neha` link must refuse daemon commands");
+            assert!(
+                error.to_string().contains("unknown command"),
+                "{prog} {line}: {error}"
+            );
+        }
+        // Invoking via `neha-worker` still enters the daemon.
         assert!(matches!(
-            parse("neha", &args("worker")).unwrap(),
+            parse("neha-worker", &args("worker")).unwrap(),
             Command::Worker
         ));
         assert!(matches!(
-            parse("neha.exe", &args("computer worker")).unwrap(),
+            parse("neha-worker", &args("computer worker")).unwrap(),
             Command::Worker
         ));
     }

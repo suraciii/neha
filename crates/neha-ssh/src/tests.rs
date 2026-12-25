@@ -3607,6 +3607,236 @@ async fn an_action_hides_the_endpoint_while_the_owner_status_keeps_the_reason() 
 }
 
 #[tokio::test]
+async fn edit_file_uses_posix_rename_preserves_mode_and_falls_back_cleanly() {
+    // 1. Default mock supports `posix-rename@openssh.com` and rejects plain
+    //    SFTP v3 `rename` over an existing target.
+    let server = MockSshServer::start().await;
+    let file_path = server.root().join("script.sh");
+    std::fs::write(&file_path, "alpha=1\nbeta=2\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&file_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let fixture = Fixture::new(true).await;
+    let target = fixture.target(&server, false, "").await;
+    let runtime = fixture.runtime(target);
+    let edited = runtime
+        .execute(Action::EditFile {
+            path: "script.sh".to_owned(),
+            old_string: "beta=2".to_owned(),
+            new_string: "beta=9".to_owned(),
+            replace_all: false,
+        })
+        .await;
+    assert_eq!(edited.status, ActionStatus::Succeeded, "{edited:?}");
+    assert_eq!(
+        std::fs::read_to_string(&file_path).unwrap(),
+        "alpha=1\nbeta=9\n"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        assert_eq!(
+            std::fs::metadata(&file_path).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+    }
+    let leftovers: Vec<_> = std::fs::read_dir(server.root())
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().starts_with(".neha-edit-"))
+        .collect();
+    assert!(
+        leftovers.is_empty(),
+        "no temp files left behind: {leftovers:?}"
+    );
+
+    // 2. When `posix-rename@openssh.com` returns `OpUnsupported`, edit_file
+    //    cleans up the temp file and falls back to in-place overwrite.
+    let no_posix = MockSshServer::start_with(MockHooks {
+        disable_posix_rename: true,
+        ..MockHooks::default()
+    })
+    .await;
+    let p2 = no_posix.root().join("fallback.txt");
+    std::fs::write(&p2, "old-value").unwrap();
+    let target2 = fixture.target(&no_posix, false, "").await;
+    let res2 = fixture
+        .runtime(target2)
+        .execute(Action::EditFile {
+            path: "fallback.txt".to_owned(),
+            old_string: "old-value".to_owned(),
+            new_string: "new-value".to_owned(),
+            replace_all: false,
+        })
+        .await;
+    assert_eq!(res2.status, ActionStatus::Succeeded, "{res2:?}");
+    assert_eq!(std::fs::read_to_string(&p2).unwrap(), "new-value");
+    let leftovers2: Vec<_> = std::fs::read_dir(no_posix.root())
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().starts_with(".neha-edit-"))
+        .collect();
+    assert!(
+        leftovers2.is_empty(),
+        "temp file removed on OpUnsupported fallback"
+    );
+
+    // 3. When temp creation is denied (`PermissionDenied`), falls back cleanly.
+    let deny_tmp = MockSshServer::start_with(MockHooks {
+        deny_sftp_temp_create: true,
+        ..MockHooks::default()
+    })
+    .await;
+    let p3 = deny_tmp.root().join("readonly-dir.txt");
+    std::fs::write(&p3, "before").unwrap();
+    let target3 = fixture.target(&deny_tmp, false, "").await;
+    let res3 = fixture
+        .runtime(target3)
+        .execute(Action::EditFile {
+            path: "readonly-dir.txt".to_owned(),
+            old_string: "before".to_owned(),
+            new_string: "after".to_owned(),
+            replace_all: false,
+        })
+        .await;
+    assert_eq!(res3.status, ActionStatus::Succeeded, "{res3:?}");
+    assert_eq!(std::fs::read_to_string(&p3).unwrap(), "after");
+
+    // 4. Editing a remote symlink preserves the symlink itself and atomically
+    //    updates the real target file (both when realpath succeeds and when
+    //    realpath fails and falls back to in-place overwrite).
+    #[cfg(unix)]
+    {
+        let target_dir = server.root().join("targets");
+        std::fs::create_dir(&target_dir).unwrap();
+        let real_target = target_dir.join("real.txt");
+        let link_path = server.root().join("link.txt");
+        std::fs::write(&real_target, "target-v1\n").unwrap();
+        std::os::unix::fs::symlink(&real_target, &link_path).unwrap();
+
+        let edited_link = runtime
+            .execute(Action::EditFile {
+                path: "link.txt".to_owned(),
+                old_string: "target-v1".to_owned(),
+                new_string: "target-v2".to_owned(),
+                replace_all: false,
+            })
+            .await;
+        assert_eq!(
+            edited_link.status,
+            ActionStatus::Succeeded,
+            "{edited_link:?}"
+        );
+        assert!(
+            std::fs::symlink_metadata(&link_path)
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "remote symlink must stay a symlink after edit_file"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&real_target).unwrap(),
+            "target-v2\n"
+        );
+        assert_eq!(std::fs::read_to_string(&link_path).unwrap(), "target-v2\n");
+
+        // When `realpath` is refused, editing a remote symlink falls back to
+        // in-place overwrite and still preserves the symlink.
+        let no_realpath = MockSshServer::start_with(MockHooks {
+            fail_sftp_realpath: true,
+            ..MockHooks::default()
+        })
+        .await;
+        let real2 = no_realpath.root().join("real2.txt");
+        let link2 = no_realpath.root().join("link2.txt");
+        std::fs::write(&real2, "fb-v1\n").unwrap();
+        std::os::unix::fs::symlink(&real2, &link2).unwrap();
+        let target_nr = fixture.target(&no_realpath, false, "").await;
+        let res_nr = fixture
+            .runtime(target_nr)
+            .execute(Action::EditFile {
+                path: "link2.txt".to_owned(),
+                old_string: "fb-v1".to_owned(),
+                new_string: "fb-v2".to_owned(),
+                replace_all: false,
+            })
+            .await;
+        assert_eq!(res_nr.status, ActionStatus::Succeeded, "{res_nr:?}");
+        assert!(
+            std::fs::symlink_metadata(&link2)
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "remote symlink must stay a symlink on realpath fallback"
+        );
+        assert_eq!(std::fs::read_to_string(&real2).unwrap(), "fb-v2\n");
+    }
+}
+
+#[tokio::test]
+async fn edit_file_rejects_toctou_modification_and_deletion_over_sftp() {
+    for delete_instead in [false, true] {
+        let gate = StallGate::new();
+        // Hold exclusive temp-file creation after the read session and initial
+        // stat have finished, then mutate or delete the target before the
+        // pre-rename fingerprint check runs.
+        let server = MockSshServer::start_with(MockHooks {
+            sftp_temp_create_gate: Some(Arc::clone(&gate)),
+            ..MockHooks::default()
+        })
+        .await;
+        let path = server.root().join("race.txt");
+        std::fs::write(&path, "hello world").unwrap();
+        let fixture = Fixture::new(true).await;
+        let target = fixture.target(&server, false, "").await;
+        let runtime = fixture.runtime(target);
+        let edit_fut = runtime.execute(Action::EditFile {
+            path: "race.txt".to_owned(),
+            old_string: "world".to_owned(),
+            new_string: "neha".to_owned(),
+            replace_all: false,
+        });
+        tokio::pin!(edit_fut);
+        tokio::select! {
+            _ = &mut edit_fut => panic!("edit_file should pause at the temp-create gate"),
+            _ = gate.wait_entered() => {}
+        }
+        if delete_instead {
+            std::fs::remove_file(&path).unwrap();
+        } else {
+            std::fs::write(&path, "hello concurrent change!").unwrap();
+        }
+        gate.release();
+
+        let result = edit_fut.await;
+        assert_eq!(result.status, ActionStatus::Failed, "{result:?}");
+        assert!(
+            result
+                .output
+                .text
+                .contains("the file changed while editing; read it again and retry"),
+            "{result:?}"
+        );
+        if delete_instead {
+            assert!(!path.exists(), "deleted remote file must not be recreated");
+        } else {
+            assert_eq!(
+                std::fs::read_to_string(&path).unwrap(),
+                "hello concurrent change!"
+            );
+        }
+        let leftovers: Vec<_> = std::fs::read_dir(server.root())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().starts_with(".neha-edit-"))
+            .collect();
+        assert!(leftovers.is_empty(), "no temp files leaked: {leftovers:?}");
+    }
+}
+
+#[tokio::test]
 async fn an_owners_probe_and_status_keep_the_endpoint_detail() {
     let fixture = Fixture::new(true).await;
     let server = MockSshServer::start().await;

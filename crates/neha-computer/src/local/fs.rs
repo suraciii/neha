@@ -665,6 +665,7 @@ impl LocalRuntime {
                     "the file is larger than {MAX_READ_BYTES} bytes"
                 ));
             }
+            let fingerprint = FileFingerprint::from_metadata(&metadata);
             let bytes = match read_file_bounded(file, MAX_READ_BYTES as u64, &shown) {
                 Ok(bytes) => bytes,
                 Err(error) => return ActionResult::failed(error.to_string()),
@@ -674,11 +675,12 @@ impl LocalRuntime {
                     Ok(edited) => edited,
                     Err(error) => return ActionResult::failed(error),
                 };
-            // Pass `None` as mode: overwriting the existing file in place
-            // preserves its Unix permissions without a redundant `chmod` that
-            // would fail with `EPERM` on group-writable files owned by another
-            // user or re-apply special mode bits.
-            match handle.write_to_root(&path, edited.updated.as_bytes(), None, false) {
+            match handle.replace_edited_file(
+                &path,
+                edited.updated.as_bytes(),
+                fingerprint,
+                &metadata,
+            ) {
                 Ok(written_shown) => {
                     ActionResult::succeeded(ToolOutput::full(edited.confirmation(&written_shown)))
                 }
@@ -795,6 +797,71 @@ impl LocalRuntime {
                 neha::file::MAX_FILE_BYTES,
                 &path.display().to_string(),
             )
+        }
+    }
+
+    /// Replaces an edited file atomically when safe, verifying its read-time
+    /// fingerprint right before committing so concurrent edits or deletions are
+    /// never silently overwritten or recreated.
+    fn replace_edited_file(
+        &self,
+        input: &str,
+        bytes: &[u8],
+        expected: FileFingerprint,
+        original_metadata: &std::fs::Metadata,
+    ) -> Result<String, ByteError> {
+        match self.mode {
+            Mode::Managed => {
+                let path = self.resolve_managed(input).map_err(ByteError::Failed)?;
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::MetadataExt as _;
+
+                    let relative = path
+                        .strip_prefix(&self.root)
+                        .map_err(|_| ByteError::Failed(Self::workspace_escape(input)))?;
+                    let root = std::fs::File::open(&self.root).map_err(|error| {
+                        ByteError::Failed(format!("cannot open {}: {error}", self.root.display()))
+                    })?;
+                    replace_managed_file(
+                        &root,
+                        &relative.to_string_lossy(),
+                        bytes,
+                        expected,
+                        original_metadata.mode() & 0o777,
+                        &|_| Ok(()),
+                    )?;
+                }
+                #[cfg(not(unix))]
+                {
+                    let _ = original_metadata;
+                    replace_path_with_fallback(&path, &self.relative(&path), bytes, expected)?;
+                }
+                Ok(self.relative(&path))
+            }
+            Mode::Machine => {
+                let shown =
+                    requested_input(input, runtime_path_style()).map_err(ByteError::Failed)?;
+                let requested = Path::new(&shown);
+                let target = if requested.is_absolute() {
+                    normalize_path(requested)
+                } else {
+                    normalize_path(&self.base().join(requested))
+                };
+                let target = self
+                    .machine_write_target(&target)
+                    .map_err(ByteError::Failed)?;
+                #[cfg(unix)]
+                {
+                    replace_machine_unix(&target, &shown, bytes, expected, original_metadata)?;
+                }
+                #[cfg(not(unix))]
+                {
+                    let _ = original_metadata;
+                    replace_path_with_fallback(&target, &shown, bytes, expected)?;
+                }
+                Ok(shown)
+            }
         }
     }
 
@@ -1592,6 +1659,480 @@ fn set_file_mode(path: &Path, mode: u32) -> Result<(), ByteError> {
     })
 }
 
+/// Error returned when an edited file changed or vanished between reading its
+/// bytes and committing the replacement.
+const EDIT_CONFLICT_ERROR: &str = "the file changed while editing; read it again and retry";
+
+/// Metadata snapshot captured on the open read handle for TOCTOU detection in
+/// `edit_file`.
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FileFingerprint {
+    dev: u64,
+    ino: u64,
+    len: u64,
+    mtime_sec: i64,
+    mtime_nsec: i64,
+}
+
+#[cfg(unix)]
+impl FileFingerprint {
+    fn from_metadata(metadata: &std::fs::Metadata) -> Self {
+        use std::os::unix::fs::MetadataExt as _;
+
+        Self {
+            dev: metadata.dev(),
+            ino: metadata.ino(),
+            len: metadata.len(),
+            mtime_sec: metadata.mtime(),
+            mtime_nsec: metadata.mtime_nsec(),
+        }
+    }
+
+    #[allow(clippy::unnecessary_cast)]
+    fn from_stat(stat: &libc::stat) -> Self {
+        Self {
+            dev: stat.st_dev as u64,
+            ino: stat.st_ino as u64,
+            len: stat.st_size.max(0) as u64,
+            mtime_sec: stat.st_mtime as i64,
+            mtime_nsec: stat.st_mtime_nsec as i64,
+        }
+    }
+}
+
+#[cfg(not(unix))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FileFingerprint {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+}
+
+#[cfg(not(unix))]
+impl FileFingerprint {
+    fn from_metadata(metadata: &std::fs::Metadata) -> Self {
+        Self {
+            len: metadata.len(),
+            modified: metadata.modified().ok(),
+        }
+    }
+}
+
+/// Generates a unique same-directory temporary filename for atomic edits.
+fn edit_temp_name() -> String {
+    format!(".neha-edit-{}.tmp", neha::id::Id::new())
+}
+
+/// Removes a path-based temporary file on drop unless disarmed after rename.
+struct TempPathGuard {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl TempPathGuard {
+    fn new(path: PathBuf) -> Self {
+        Self { path, armed: true }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for TempPathGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+/// Removes a descriptor-relative temporary file on drop unless disarmed after
+/// `renameat`.
+#[cfg(unix)]
+struct TempAtGuard<'a> {
+    dir: &'a std::fs::File,
+    name: std::ffi::CString,
+    armed: bool,
+}
+
+#[cfg(unix)]
+impl<'a> TempAtGuard<'a> {
+    fn new(dir: &'a std::fs::File, name: std::ffi::CString) -> Self {
+        Self {
+            dir,
+            name,
+            armed: true,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+#[cfg(unix)]
+impl Drop for TempAtGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            use std::os::fd::AsRawFd as _;
+            // SAFETY: `self.dir` is a live directory descriptor and `self.name`
+            // is a NUL-terminated single filename component created in `dir`.
+            unsafe {
+                libc::unlinkat(self.dir.as_raw_fd(), self.name.as_ptr(), 0);
+            }
+        }
+    }
+}
+
+/// Checks a descriptor-relative target in `Mode::Managed` for regular-file,
+/// single-link, and fingerprint invariants.
+#[cfg(unix)]
+fn verify_managed_edit_target(
+    directory: &std::fs::File,
+    name: &OsStr,
+    shown: &str,
+    expected: FileFingerprint,
+) -> Result<(), ByteError> {
+    let stat = match fstatat(directory, name) {
+        Ok(stat) => stat,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(ByteError::Failed(EDIT_CONFLICT_ERROR.to_owned()));
+        }
+        Err(error) => return Err(ByteError::Failed(format!("cannot write {shown}: {error}"))),
+    };
+    match stat.st_mode & libc::S_IFMT {
+        libc::S_IFREG => {}
+        libc::S_IFLNK => {
+            return Err(ByteError::Failed(format!(
+                "the path uses a symlink, which is not written through: {shown}"
+            )));
+        }
+        libc::S_IFDIR => {
+            return Err(ByteError::Failed(format!(
+                "the path is a directory, not a file: {shown}"
+            )));
+        }
+        _ => {
+            return Err(ByteError::Failed(format!("{shown} is not a regular file")));
+        }
+    }
+    if stat.st_nlink > 1 {
+        return Err(ByteError::Failed(format!(
+            "the path is a hard link, which is not written through: {shown}"
+        )));
+    }
+    if FileFingerprint::from_stat(&stat) != expected {
+        return Err(ByteError::Failed(EDIT_CONFLICT_ERROR.to_owned()));
+    }
+    Ok(())
+}
+
+/// Atomically replaces an existing managed workspace file via descriptor-
+/// relative `openat` + `fchmod` + `fstatat` + `renameat`, keeping the path
+/// fence 100% intact and rejecting concurrent modifications or deletions.
+#[cfg(unix)]
+fn replace_managed_file(
+    folder: &std::fs::File,
+    input: &str,
+    bytes: &[u8],
+    expected: FileFingerprint,
+    mode: u32,
+    validate: &dyn Fn(&Path) -> Result<(), ByteError>,
+) -> Result<(), ByteError> {
+    use std::io::Write as _;
+    use std::os::fd::{AsRawFd as _, FromRawFd as _};
+
+    let (shown, mut components) = write_components(input).map_err(ByteError::Failed)?;
+    let Some(last) = components.pop() else {
+        return Err(ByteError::Failed(format!(
+            "the path does not name a file: {shown}"
+        )));
+    };
+    let mut directory = folder
+        .try_clone()
+        .map_err(|error| ByteError::Failed(format!("cannot use the Bot's folder: {error}")))?;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let verify = |file: &std::fs::File| {
+        validate(
+            &opened_path(file)
+                .map_err(|error| ByteError::Failed(format!("cannot verify {shown}: {error}")))?,
+        )
+    };
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let _ = validate;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    verify(&directory)?;
+    for name in components {
+        directory = match open_directory_at(&directory, &name) {
+            Ok(child) => child,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Err(ByteError::Failed(EDIT_CONFLICT_ERROR.to_owned()));
+            }
+            Err(error) => return Err(directory_error(&directory, &name, &shown, &error)),
+        };
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        verify(&directory)?;
+    }
+
+    verify_managed_edit_target(&directory, &last, &shown, expected)?;
+
+    let tmp_name = edit_temp_name();
+    let tmp_c = c_name(OsStr::new(&tmp_name)).map_err(ByteError::Failed)?;
+    let last_c = c_name(&last).map_err(ByteError::Failed)?;
+    let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    // SAFETY: `directory` is a live directory descriptor and `tmp_c` is
+    // NUL-terminated; a non-negative return is a fresh descriptor owned here.
+    let fd = unsafe { libc::openat(directory.as_raw_fd(), tmp_c.as_ptr(), flags, mode) };
+    if fd < 0 {
+        return Err(ByteError::Failed(format!(
+            "cannot write {shown}: {}",
+            std::io::Error::last_os_error()
+        )));
+    }
+    // SAFETY: `fd` is a fresh descriptor returned by `openat` above.
+    let mut tmp_file = unsafe { std::fs::File::from_raw_fd(fd) };
+    let mut guard = TempAtGuard::new(&directory, tmp_c);
+    set_descriptor_mode(&tmp_file, mode, &shown)?;
+    tmp_file
+        .write_all(bytes)
+        .map_err(|error| ByteError::Failed(format!("cannot write {shown}: {error}")))?;
+    drop(tmp_file);
+
+    verify_managed_edit_target(&directory, &last, &shown, expected)?;
+
+    // SAFETY: `directory` is a live directory descriptor and both C strings
+    // are valid single filename components inside `directory`.
+    let renamed = unsafe {
+        libc::renameat(
+            directory.as_raw_fd(),
+            guard.name.as_ptr(),
+            directory.as_raw_fd(),
+            last_c.as_ptr(),
+        )
+    };
+    if renamed != 0 {
+        return Err(ByteError::Failed(format!(
+            "cannot write {shown}: {}",
+            std::io::Error::last_os_error()
+        )));
+    }
+    guard.disarm();
+    Ok(())
+}
+
+/// Replaces a Unix `Mode::Machine` file atomically via sibling temp + `rename`
+/// when single-linked and owned by the effective UID, falling back to an
+/// in-place overwrite (without `O_CREAT`) for hardlinks, foreign-owned files,
+/// or read-only parent directories.
+#[cfg(unix)]
+fn replace_machine_unix(
+    target: &Path,
+    shown: &str,
+    bytes: &[u8],
+    expected: FileFingerprint,
+    original_metadata: &std::fs::Metadata,
+) -> Result<(), ByteError> {
+    use std::io::Write as _;
+    use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
+
+    let current = match std::fs::metadata(target) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(ByteError::Failed(EDIT_CONFLICT_ERROR.to_owned()));
+        }
+        Err(error) => return Err(ByteError::Failed(format!("cannot write {shown}: {error}"))),
+    };
+    if !current.is_file() {
+        return Err(ByteError::Failed(format!("{shown} is not a regular file")));
+    }
+    if FileFingerprint::from_metadata(&current) != expected {
+        return Err(ByteError::Failed(EDIT_CONFLICT_ERROR.to_owned()));
+    }
+
+    let mode = original_metadata.mode() & 0o777;
+    // SAFETY: `geteuid` is always safe and has no preconditions.
+    let euid = unsafe { libc::geteuid() };
+    let can_atomic =
+        original_metadata.nlink() == 1 && current.nlink() == 1 && original_metadata.uid() == euid;
+
+    if can_atomic && let Some(parent) = target.parent() {
+        let tmp_path = parent.join(edit_temp_name());
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(mode)
+            .open(&tmp_path)
+        {
+            Ok(mut tmp_file) => {
+                let mut guard = TempPathGuard::new(tmp_path.clone());
+                set_descriptor_mode(&tmp_file, mode, shown)?;
+                tmp_file
+                    .write_all(bytes)
+                    .map_err(|error| ByteError::Failed(format!("cannot write {shown}: {error}")))?;
+                drop(tmp_file);
+
+                let after = match std::fs::metadata(target) {
+                    Ok(meta) => meta,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        return Err(ByteError::Failed(EDIT_CONFLICT_ERROR.to_owned()));
+                    }
+                    Err(error) => {
+                        return Err(ByteError::Failed(format!("cannot write {shown}: {error}")));
+                    }
+                };
+                if !after.is_file() || FileFingerprint::from_metadata(&after) != expected {
+                    return Err(ByteError::Failed(EDIT_CONFLICT_ERROR.to_owned()));
+                }
+                match std::fs::rename(&tmp_path, target) {
+                    Ok(()) => {
+                        guard.disarm();
+                        return Ok(());
+                    }
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            std::io::ErrorKind::PermissionDenied
+                                | std::io::ErrorKind::CrossesDevices
+                        ) =>
+                    {
+                        // Drop `guard` to remove `tmp_path`, then fall back to
+                        // in-place overwrite below (e.g. writable bind-mounted
+                        // file inside a container directory).
+                    }
+                    Err(error) => {
+                        return Err(ByteError::Failed(format!("cannot write {shown}: {error}")));
+                    }
+                }
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem
+                ) =>
+            {
+                // Cannot create sibling temp in parent directory; fall back to
+                // in-place overwrite below.
+            }
+            Err(error) => {
+                return Err(ByteError::Failed(format!("cannot write {shown}: {error}")));
+            }
+        }
+    }
+
+    overwrite_existing_in_place(target, shown, bytes, expected)
+}
+
+/// Replaces a file on non-Unix platforms (Windows) via sibling temp + `rename`,
+/// falling back to in-place overwrite on `PermissionDenied` or sharing
+/// violations without recreating deleted files.
+#[cfg(not(unix))]
+fn replace_path_with_fallback(
+    target: &Path,
+    shown: &str,
+    bytes: &[u8],
+    expected: FileFingerprint,
+) -> Result<(), ByteError> {
+    use std::io::Write as _;
+
+    let current = match std::fs::metadata(target) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(ByteError::Failed(EDIT_CONFLICT_ERROR.to_owned()));
+        }
+        Err(error) => return Err(ByteError::Failed(format!("cannot write {shown}: {error}"))),
+    };
+    if !current.is_file() {
+        return Err(ByteError::Failed(format!("{shown} is not a regular file")));
+    }
+    if FileFingerprint::from_metadata(&current) != expected {
+        return Err(ByteError::Failed(EDIT_CONFLICT_ERROR.to_owned()));
+    }
+
+    if let Some(parent) = target.parent() {
+        let tmp_path = parent.join(edit_temp_name());
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)
+        {
+            Ok(mut tmp_file) => {
+                let mut guard = TempPathGuard::new(tmp_path.clone());
+                tmp_file
+                    .write_all(bytes)
+                    .map_err(|error| ByteError::Failed(format!("cannot write {shown}: {error}")))?;
+                drop(tmp_file);
+
+                let after = match std::fs::metadata(target) {
+                    Ok(meta) => meta,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        return Err(ByteError::Failed(EDIT_CONFLICT_ERROR.to_owned()));
+                    }
+                    Err(error) => {
+                        return Err(ByteError::Failed(format!("cannot write {shown}: {error}")));
+                    }
+                };
+                if !after.is_file() || FileFingerprint::from_metadata(&after) != expected {
+                    return Err(ByteError::Failed(EDIT_CONFLICT_ERROR.to_owned()));
+                }
+                match std::fs::rename(&tmp_path, target) {
+                    Ok(()) => {
+                        guard.disarm();
+                        return Ok(());
+                    }
+                    Err(error)
+                        if error.kind() == std::io::ErrorKind::PermissionDenied
+                            || matches!(error.raw_os_error(), Some(5 | 32 | 33)) =>
+                    {
+                        // Guard removes `tmp_path` on drop; fall back to
+                        // in-place overwrite below.
+                    }
+                    Err(error) => {
+                        return Err(ByteError::Failed(format!("cannot write {shown}: {error}")));
+                    }
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {}
+            Err(error) => {
+                return Err(ByteError::Failed(format!("cannot write {shown}: {error}")));
+            }
+        }
+    }
+
+    overwrite_existing_in_place(target, shown, bytes, expected)
+}
+
+/// Overwrites an existing file in place without `O_CREAT`, verifying the
+/// opened handle's fingerprint before truncating.
+fn overwrite_existing_in_place(
+    target: &Path,
+    shown: &str,
+    bytes: &[u8],
+    expected: FileFingerprint,
+) -> Result<(), ByteError> {
+    use std::io::Write as _;
+
+    let mut file = match std::fs::OpenOptions::new().write(true).open(target) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(ByteError::Failed(EDIT_CONFLICT_ERROR.to_owned()));
+        }
+        Err(error) => return Err(ByteError::Failed(format!("cannot write {shown}: {error}"))),
+    };
+    let current = file
+        .metadata()
+        .map_err(|error| ByteError::Failed(format!("cannot write {shown}: {error}")))?;
+    if !current.is_file() {
+        return Err(ByteError::Failed(format!("{shown} is not a regular file")));
+    }
+    if FileFingerprint::from_metadata(&current) != expected {
+        return Err(ByteError::Failed(EDIT_CONFLICT_ERROR.to_owned()));
+    }
+    file.set_len(0)
+        .and_then(|()| file.write_all(bytes))
+        .map_err(|error| ByteError::Failed(format!("cannot write {shown}: {error}")))
+}
+
 /// Splits a managed write path into safe components.
 ///
 /// A managed Computer writes only through its folder, so an absolute path or a
@@ -1902,5 +2443,81 @@ mod tests {
         );
         assert!(same_path(Path::new("/a"), Path::new("/a")));
         assert!(!same_path(Path::new("/a"), Path::new("/a/project")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn edit_replace_detects_toctou_preserves_hardlinks_and_falls_back_on_readonly_parent() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().unwrap();
+
+        // 1. Mode::Managed TOCTOU modification & deletion rejection, with zero
+        //    leftover temp files and no deleted-file recreation.
+        let managed_root = dir.path().join("managed");
+        std::fs::create_dir(&managed_root).unwrap();
+        let target = managed_root.join("note.txt");
+        std::fs::write(&target, "v1").unwrap();
+        let root_fd = std::fs::File::open(&managed_root).unwrap();
+        let meta_v1 = std::fs::metadata(&target).unwrap();
+        let fp_v1 = super::FileFingerprint::from_metadata(&meta_v1);
+
+        // Concurrent modification changes len -> rejected.
+        std::fs::write(&target, "v1-concurrent").unwrap();
+        let err =
+            super::replace_managed_file(&root_fd, "note.txt", b"v2", fp_v1, 0o644, &|_| Ok(()))
+                .unwrap_err();
+        assert!(
+            err.to_string().contains(super::EDIT_CONFLICT_ERROR),
+            "{err}"
+        );
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "v1-concurrent");
+
+        // Concurrent deletion -> rejected without recreating the file.
+        std::fs::remove_file(&target).unwrap();
+        let err =
+            super::replace_managed_file(&root_fd, "note.txt", b"v2", fp_v1, 0o644, &|_| Ok(()))
+                .unwrap_err();
+        assert!(
+            err.to_string().contains(super::EDIT_CONFLICT_ERROR),
+            "{err}"
+        );
+        assert!(!target.exists(), "deleted file must not be recreated");
+        assert!(
+            std::fs::read_dir(&managed_root).unwrap().next().is_none(),
+            "no leftover .neha-edit temp files"
+        );
+
+        // 2. Mode::Machine hardlink preservation (falls back to in-place).
+        let machine_dir = dir.path().join("machine");
+        std::fs::create_dir(&machine_dir).unwrap();
+        let link_a = machine_dir.join("a.txt");
+        let link_b = machine_dir.join("b.txt");
+        std::fs::write(&link_a, "shared-v1").unwrap();
+        std::fs::hard_link(&link_a, &link_b).unwrap();
+        let meta_a = std::fs::metadata(&link_a).unwrap();
+        let fp_a = super::FileFingerprint::from_metadata(&meta_a);
+        super::replace_machine_unix(&link_a, "a.txt", b"shared-v2", fp_a, &meta_a).unwrap();
+        assert_eq!(std::fs::read_to_string(&link_a).unwrap(), "shared-v2");
+        assert_eq!(
+            std::fs::read_to_string(&link_b).unwrap(),
+            "shared-v2",
+            "hardlink must remain intact after edit"
+        );
+
+        // 3. Mode::Machine read-only parent directory falls back to in-place.
+        let ro_dir = dir.path().join("readonly_parent");
+        std::fs::create_dir(&ro_dir).unwrap();
+        let ro_file = ro_dir.join("editable.txt");
+        std::fs::write(&ro_file, "before").unwrap();
+        std::fs::set_permissions(&ro_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let meta_ro = std::fs::metadata(&ro_file).unwrap();
+        let fp_ro = super::FileFingerprint::from_metadata(&meta_ro);
+        let result =
+            super::replace_machine_unix(&ro_file, "editable.txt", b"after", fp_ro, &meta_ro);
+        // Restore write permission before asserting so TempDir cleans up cleanly.
+        std::fs::set_permissions(&ro_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        result.expect("in-place fallback succeeds in read-only parent dir");
+        assert_eq!(std::fs::read_to_string(&ro_file).unwrap(), "after");
     }
 }

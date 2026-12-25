@@ -446,12 +446,22 @@ pub fn run() -> Result<()> {
 
     let matches = match root.try_get_matches_from(&raw_args) {
         Ok(matches) => matches,
-        Err(error) => error.exit(),
+        Err(error) => {
+            if bot_shell && error.kind() != clap::error::ErrorKind::DisplayVersion {
+                bail!("{}", surface::format_bot_parse_error(&raw_args, &error));
+            }
+            error.exit();
+        }
     };
     let explicit_target = matches.value_source("space_target") == Some(ValueSource::CommandLine);
     let cli = match Cli::from_arg_matches(&matches) {
         Ok(cli) => cli,
-        Err(error) => error.exit(),
+        Err(error) => {
+            if bot_shell && error.kind() != clap::error::ErrorKind::DisplayVersion {
+                bail!("{}", surface::format_bot_parse_error(&raw_args, &error));
+            }
+            error.exit();
+        }
     };
 
     if bot_shell {

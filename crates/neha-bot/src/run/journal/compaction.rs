@@ -838,7 +838,7 @@ pub async fn append_compacted_references(
         return attach_compacted_references(summary, None);
     }
     let mut pages = Vec::with_capacity(page_refs.len());
-    for (page, version) in page_refs {
+    for (page, _card_version) in page_refs {
         let Ok(Some(view)) = reader.page_by_id(page).await else {
             continue;
         };
@@ -846,7 +846,7 @@ pub async fn append_compacted_references(
             page_visible_in_compaction(&state, container_kind, chat, &view, acting)
         });
         if readable {
-            pages.push((page, version, Some(view.title)));
+            pages.push((page, view.current_version, Some(view.title)));
         }
     }
     let mut files = Vec::with_capacity(file_ids.len());

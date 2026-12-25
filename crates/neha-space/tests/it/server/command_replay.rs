@@ -646,3 +646,180 @@ async fn slow_read_only_command_does_not_block_subsequent_commands() {
     slow_task.abort();
     running.shutdown().await;
 }
+
+/// Pipelining `FastRead -> Serial -> FastRead` preserves `R -> W` and `W -> R`
+/// causal ordering, while saturating `SlowProbe` fast-fails with `Unavailable`
+/// without blocking fast reads or serial mutations on the same socket.
+#[tokio::test(flavor = "multi_thread")]
+async fn slow_probe_cap_isolates_reads_and_serial_writes_preserving_causal_order() {
+    use axum::{Router, routing::get};
+    use futures_util::SinkExt;
+    use neha::error::ErrorCode;
+    use neha::surface::{ClientFrame, ProviderProtocol, ServerFrame};
+    use std::sync::Arc;
+    use tokio::sync::watch;
+    use tokio_tungstenite::tungstenite::Message;
+
+    let entered = Arc::new(tokio::sync::Semaphore::new(0));
+    let (release_tx, release_rx) = watch::channel(false);
+    let slow_entered = Arc::clone(&entered);
+    let slow_app = Router::new().route(
+        "/v1/models",
+        get(move || {
+            let slow_entered = Arc::clone(&slow_entered);
+            let mut rx = release_rx.clone();
+            async move {
+                slow_entered.add_permits(1);
+                let _ = rx.wait_for(|open| *open).await;
+                axum::Json(serde_json::json!({ "data": [] }))
+            }
+        }),
+    );
+    let slow_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let slow_addr = slow_listener.local_addr().unwrap();
+    let slow_task = tokio::spawn(async move {
+        let _ = axum::serve(slow_listener, slow_app).await;
+    });
+
+    let (_dir, running, invite) = running().await;
+    let mut socket = admin_socket(&running, &invite).await;
+
+    // 1. Saturate MAX_CONCURRENT_PROBE_COMMANDS (4) slow probes.
+    let probe_ids: Vec<Id> = (0..4).map(|_| Id::new()).collect();
+    for &probe_id in &probe_ids {
+        let frame = serde_json::to_string(&ClientFrame::Command {
+            id: probe_id,
+            command: CommandCall::ProviderTest(neha::surface::ProviderTest {
+                protocol: Some(ProviderProtocol::ChatCompletions),
+                base_url: Some(format!("http://{slow_addr}/v1")),
+                api_key: "test-key".to_owned(),
+                provider: None,
+                vendor: None,
+                model: None,
+            }),
+        })
+        .unwrap();
+        socket.send(Message::Text(frame.into())).await.unwrap();
+    }
+    let _permits = entered.acquire_many(4).await.unwrap();
+
+    // 2. A 5th slow probe must fast-fail with Unavailable.
+    let overflow_id = Id::new();
+    let overflow_frame = serde_json::to_string(&ClientFrame::Command {
+        id: overflow_id,
+        command: CommandCall::ProviderTest(neha::surface::ProviderTest {
+            protocol: Some(ProviderProtocol::ChatCompletions),
+            base_url: Some(format!("http://{slow_addr}/v1")),
+            api_key: "test-key".to_owned(),
+            provider: None,
+            vendor: None,
+            model: None,
+        }),
+    })
+    .unwrap();
+    socket
+        .send(Message::Text(overflow_frame.into()))
+        .await
+        .unwrap();
+
+    // 3. While all 4 probes are still blocked, pipeline FastRead -> Serial -> FastRead.
+    let read_before_id = Id::new();
+    let create_id = Id::new();
+    let read_after_id = Id::new();
+    for (id, cmd) in [
+        (read_before_id, CommandCall::BotList),
+        (
+            create_id,
+            CommandCall::BotCreate(BotCreate {
+                description: None,
+                name: "CausalBot".to_owned(),
+                computer: None,
+                thinking: None,
+                model: None,
+                picture: None,
+                instructions: None,
+            }),
+        ),
+        (read_after_id, CommandCall::BotList),
+    ] {
+        let frame = serde_json::to_string(&ClientFrame::Command { id, command: cmd }).unwrap();
+        socket.send(Message::Text(frame.into())).await.unwrap();
+    }
+
+    let mut overflow_rejected = false;
+    let mut before_names: Option<Vec<String>> = None;
+    let mut create_confirmed = false;
+    let mut after_names: Option<Vec<String>> = None;
+    while !(overflow_rejected
+        && before_names.is_some()
+        && create_confirmed
+        && after_names.is_some())
+    {
+        let frame = next_frame(&mut socket, Some(Duration::from_secs(5))).await;
+        match frame {
+            ServerFrame::Error {
+                id: Some(id), code, ..
+            } if id == overflow_id => {
+                assert_eq!(code, ErrorCode::Unavailable);
+                overflow_rejected = true;
+            }
+            ServerFrame::Confirmed { id, result } if id == read_before_id => {
+                before_names = Some(
+                    result
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .filter_map(|bot| bot["name"].as_str().map(str::to_owned))
+                        .collect(),
+                );
+            }
+            ServerFrame::Confirmed { id, .. } if id == create_id => {
+                assert!(
+                    before_names.is_some(),
+                    "R -> W ordering: BotList must finish before BotCreate commits"
+                );
+                create_confirmed = true;
+            }
+            ServerFrame::Confirmed { id, result } if id == read_after_id => {
+                after_names = Some(
+                    result
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .filter_map(|bot| bot["name"].as_str().map(str::to_owned))
+                        .collect(),
+                );
+            }
+            ServerFrame::Confirmed { id, .. } | ServerFrame::Error { id: Some(id), .. }
+                if probe_ids.contains(&id) =>
+            {
+                panic!("stalled probe {id} should not finish before release");
+            }
+            _ => {}
+        }
+    }
+
+    assert!(
+        !before_names.unwrap().iter().any(|n| n == "CausalBot"),
+        "pre-write read must not observe CausalBot"
+    );
+    assert!(
+        after_names.unwrap().iter().any(|n| n == "CausalBot"),
+        "post-write read must observe CausalBot"
+    );
+
+    let _ = release_tx.send(true);
+    let mut finished_probes = 0;
+    while finished_probes < probe_ids.len() {
+        let frame = next_frame(&mut socket, Some(Duration::from_secs(5))).await;
+        if let ServerFrame::Confirmed { id, .. } | ServerFrame::Error { id: Some(id), .. } = frame
+            && probe_ids.contains(&id)
+        {
+            finished_probes += 1;
+        }
+    }
+
+    socket.close(None).await.unwrap();
+    slow_task.abort();
+    running.shutdown().await;
+}

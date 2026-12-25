@@ -3567,6 +3567,24 @@ pub async fn load_background_processes(
     .await
 }
 
+/// Appends the authoritative background-sessions note onto a single User
+/// message when that message does not already carry one.
+pub fn append_background_processes_to_message(message: &mut LoopMessage, note: &str) {
+    debug_assert_eq!(message.role, LoopRole::User);
+    if message
+        .content
+        .as_deref()
+        .is_some_and(|content| content.contains(BACKGROUND_PROCESSES_PREFIX))
+    {
+        return;
+    }
+    let content = message.content.get_or_insert_default();
+    if !content.is_empty() {
+        content.push_str("\n\n");
+    }
+    content.push_str(note);
+}
+
 /// Attaches the background-sessions note onto the trailing User turn when one
 /// already ends `history`, or pushes a new trailing User turn so an older
 /// mid-prefix User message is never mutated (preserving KV prefix caching).
@@ -3574,24 +3592,11 @@ pub fn append_background_processes(history: &mut Vec<LoopMessage>, note: Option<
     let Some(note) = note else {
         return;
     };
-    if history.last().is_some_and(|entry| {
-        entry.role == LoopRole::User
-            && entry
-                .content
-                .as_deref()
-                .is_some_and(|content| content.contains(BACKGROUND_PROCESSES_PREFIX))
-    }) {
-        return;
-    }
     if let Some(last) = history
         .last_mut()
         .filter(|entry| entry.role == LoopRole::User)
     {
-        let content = last.content.get_or_insert_default();
-        if !content.is_empty() {
-            content.push_str("\n\n");
-        }
-        content.push_str(note);
+        append_background_processes_to_message(last, note);
     } else {
         history.push(LoopMessage::user(note.to_owned()));
     }
@@ -11873,5 +11878,15 @@ mod tests {
             LoopMessage::user("next turn"),
         ];
         assert!(!history_has_background_processes(&without_bg));
+
+        // Attaching directly to a single summary User turn is idempotent and
+        // never needs to append a trailing User turn after a Tool turn.
+        let note = format!("{BACKGROUND_PROCESSES_PREFIX}\n- running | session: s1");
+        let mut summary = LoopMessage::user("Summary of earlier messages:");
+        append_background_processes_to_message(&mut summary, &note);
+        let once = summary.content.clone();
+        append_background_processes_to_message(&mut summary, &note);
+        assert_eq!(summary.content, once);
+        assert!(summary.content.as_deref().unwrap().contains("session: s1"));
     }
 }

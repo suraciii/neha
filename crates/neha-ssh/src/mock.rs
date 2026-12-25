@@ -130,6 +130,16 @@ pub mod test_support {
         /// Fails the SFTP `realpath` request a probe needs for its default
         /// directory.
         pub fail_sftp_realpath: bool,
+        /// Rejects `posix-rename@openssh.com` with `OpUnsupported` so tests
+        /// can verify the SFTP v3 in-place edit fallback.
+        pub disable_posix_rename: bool,
+        /// Refuses exclusive temp-file creation (`CREATE | EXCLUDE`) with
+        /// `PermissionDenied` so tests can verify the in-place edit fallback.
+        pub deny_sftp_temp_create: bool,
+        /// Holds exclusive temp-file creation (`CREATE | EXCLUDE`) until the
+        /// gate is released so TOCTOU edit tests can mutate or delete the
+        /// target file after the read phase completes.
+        pub sftp_temp_create_gate: Option<Arc<StallGate>>,
     }
 
     /// A canned answer the mock server gives in place of running a command.
@@ -682,6 +692,9 @@ pub mod test_support {
             let request_gate_after = self.hooks.sftp_request_gate_after;
             let request_gate = self.hooks.sftp_request_gate.clone();
             let reported_size = self.hooks.sftp_reported_size;
+            let disable_posix_rename = self.hooks.disable_posix_rename;
+            let deny_temp_create = self.hooks.deny_sftp_temp_create;
+            let temp_create_gate = self.hooks.sftp_temp_create_gate.clone();
             tokio::spawn(async move {
                 russh_sftp::server::run(
                     channel.into_stream(),
@@ -695,6 +708,9 @@ pub mod test_support {
                         request_gate_after,
                         request_gate,
                         reported_size,
+                        disable_posix_rename,
+                        deny_temp_create,
+                        temp_create_gate,
                         writes: 0,
                         requests: 0,
                     },
@@ -896,6 +912,12 @@ pub mod test_support {
         write_loss_after: Option<usize>,
         /// The size `stat` reports instead of the file's own, when set.
         reported_size: Option<u64>,
+        /// Rejects `posix-rename@openssh.com` with `OpUnsupported`.
+        disable_posix_rename: bool,
+        /// Rejects `CREATE | EXCLUDE` opens with `PermissionDenied`.
+        deny_temp_create: bool,
+        /// Holds `CREATE | EXCLUDE` opens until released.
+        temp_create_gate: Option<Arc<StallGate>>,
         /// How many write requests this session has answered.
         writes: usize,
         /// How many SFTP requests this session has answered.
@@ -921,7 +943,14 @@ pub mod test_support {
             _version: u32,
             _extensions: HashMap<String, String>,
         ) -> Result<Version, Self::Error> {
-            Ok(Version::new())
+            let mut version = Version::new();
+            if !self.disable_posix_rename {
+                version.extensions.insert(
+                    russh_sftp::extensions::POSIX_RENAME.to_owned(),
+                    "1".to_owned(),
+                );
+            }
+            Ok(version)
         }
 
         async fn open(
@@ -929,13 +958,31 @@ pub mod test_support {
             id: u32,
             filename: String,
             pflags: OpenFlags,
-            _attrs: FileAttributes,
+            attrs: FileAttributes,
         ) -> Result<Handle, Self::Error> {
             self.request().await?;
+            if pflags.contains(OpenFlags::CREATE | OpenFlags::EXCLUDE) {
+                if let Some(gate) = self.temp_create_gate.clone() {
+                    gate.hold().await;
+                }
+                if self.deny_temp_create {
+                    return Err(self.status(StatusCode::PermissionDenied));
+                }
+            }
             let path = self.host_path(&filename)?;
             std::fs::OpenOptions::from(pflags)
                 .open(&path)
                 .map_err(|error| self.status(status_code(&error)))?;
+            #[cfg(unix)]
+            if pflags.contains(OpenFlags::CREATE)
+                && let Some(perms) = attrs.permissions
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                let _ =
+                    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(perms & 0o777));
+            }
+            #[cfg(not(unix))]
+            let _ = attrs;
             Ok(Handle {
                 id,
                 handle: filename.into(),
@@ -1042,9 +1089,18 @@ pub mod test_support {
         async fn fsetstat(
             &mut self,
             id: u32,
-            _handle: russh_sftp::protocol::SftpHandle,
-            _attrs: FileAttributes,
+            handle: russh_sftp::protocol::SftpHandle,
+            attrs: FileAttributes,
         ) -> Result<Status, Self::Error> {
+            #[cfg(unix)]
+            if let Some(perms) = attrs.permissions {
+                use std::os::unix::fs::PermissionsExt as _;
+                let path = self.host_path(&handle_string(&handle))?;
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(perms & 0o777))
+                    .map_err(|error| self.status(status_code(&error)))?;
+            }
+            #[cfg(not(unix))]
+            let _ = (handle, attrs);
             Ok(ok(id))
         }
 
@@ -1141,8 +1197,13 @@ pub mod test_support {
             oldpath: String,
             newpath: String,
         ) -> Result<Status, Self::Error> {
+            self.request().await?;
             let oldpath = self.host_path(&oldpath)?;
             let newpath = self.host_path(&newpath)?;
+            // Plain SFTP v3 `rename` must reject an existing destination path.
+            if std::fs::symlink_metadata(&newpath).is_ok() {
+                return Err(self.status(StatusCode::Failure));
+            }
             std::fs::rename(&oldpath, &newpath)
                 .map_err(|error| self.status(status_code(&error)))?;
             Ok(ok(id))
@@ -1163,10 +1224,21 @@ pub mod test_support {
 
         async fn extended(
             &mut self,
-            _id: u32,
-            _request: String,
-            _data: Vec<u8>,
+            id: u32,
+            request: String,
+            data: Vec<u8>,
         ) -> Result<Packet, Self::Error> {
+            self.request().await?;
+            if request == russh_sftp::extensions::POSIX_RENAME && !self.disable_posix_rename {
+                let Some((oldpath, newpath)) = decode_sftp_string_pair(&data) else {
+                    return Err(self.status(StatusCode::BadMessage));
+                };
+                let oldpath = self.host_path(&oldpath)?;
+                let newpath = self.host_path(&newpath)?;
+                std::fs::rename(&oldpath, &newpath)
+                    .map_err(|error| self.status(status_code(&error)))?;
+                return Ok(Packet::Status(ok(id)));
+            }
             Err(self.status(StatusCode::OpUnsupported))
         }
     }
@@ -1203,9 +1275,15 @@ pub mod test_support {
             let relative = if path.is_empty() || path == "." {
                 PathBuf::new()
             } else if path.starts_with('/') {
-                match Path::new(path).strip_prefix(&self.root) {
-                    Ok(relative) => relative.to_path_buf(),
-                    Err(_) => return Err(self.status(StatusCode::PermissionDenied)),
+                let p = Path::new(path);
+                if let Ok(relative) = p.strip_prefix(&self.root) {
+                    relative.to_path_buf()
+                } else if let Ok(canonical_root) = std::fs::canonicalize(&self.root)
+                    && let Ok(relative) = p.strip_prefix(&canonical_root)
+                {
+                    relative.to_path_buf()
+                } else {
+                    return Err(self.status(StatusCode::PermissionDenied));
                 }
             } else {
                 PathBuf::from(path)
@@ -1221,6 +1299,26 @@ pub mod test_support {
 
             Ok(resolved)
         }
+    }
+
+    /// Decodes two SFTP wire-encoded UTF-8 strings (`u32 BE len` + bytes) as
+    /// carried by `posix-rename@openssh.com`.
+    fn decode_sftp_string_pair(data: &[u8]) -> Option<(String, String)> {
+        fn read_str(rest: &mut &[u8]) -> Option<String> {
+            let len_bytes: [u8; 4] = rest.get(..4)?.try_into().ok()?;
+            *rest = &rest[4..];
+            let len = u32::from_be_bytes(len_bytes) as usize;
+            let bytes = rest.get(..len)?;
+            *rest = &rest[len..];
+            std::str::from_utf8(bytes).ok().map(str::to_owned)
+        }
+        let mut rest = data;
+        let first = read_str(&mut rest)?;
+        let second = read_str(&mut rest)?;
+        if !rest.is_empty() {
+            return None;
+        }
+        Some((first, second))
     }
 
     /// Reads a handle, which this server keeps as the client path.

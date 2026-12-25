@@ -2376,6 +2376,7 @@ const app: Record<AppKey, string> = {
   "runDetails.title": "运行详情",
   "runDetails.tokenBreakdown": "Token 用量",
   "runDetails.truncated": "输出已截断，省略 {bytes}。",
+  "runDetails.truncatedNoBytes": "输出已截断。",
   "runDetails.usageUnavailable": "没有记录分项 Token 用量。",
   "runDetails.viewDetails": "查看详情",
   "runDetails.viewProcess": "查看过程",

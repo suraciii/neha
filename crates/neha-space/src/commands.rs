@@ -568,16 +568,46 @@ impl From<BotError> for ApiError {
     }
 }
 
-/// Whether a WebSocket command is strictly read-only and safe to execute
-/// concurrently with other read-only commands on the same connection.
+/// How a WebSocket command is dispatched on one connection.
 ///
 /// Exhaustive over [`CommandCall`] so every newly added command must be
-/// classified explicitly. Mutating commands, commands with per-connection
-/// ordering guarantees (such as `PresenceReport`), commands that write
-/// side-channel state (`DigestAck`, `BotTemplatePreview`, `BotTemplateExport`), and commands with
-/// dedicated concurrency caps (`ComputerMcpTest`) return `false`.
-pub(crate) fn is_read_only(command: &CommandCall) -> bool {
+/// classified explicitly:
+/// - [`Self::FastRead`]: fast local state/DB read commands that execute
+///   concurrently up to `MAX_CONCURRENT_READ_COMMANDS` and drain before any
+///   subsequent [`Self::Serial`] command (`R -> W` causal ordering).
+/// - [`Self::SlowProbe`]: read-only commands performing outbound HTTP, SSH,
+///   LLM, MCP, or remote probes; isolated in a bounded background set so they
+///   never head-of-line block fast reads, heartbeats, or mutations.
+/// - [`Self::Serial`]: mutating commands, commands with per-connection
+///   ordering guarantees (`PresenceReport`), and commands writing side-channel
+///   state (`DigestAck`, `BotTemplatePreview`, `BotTemplateExport`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DispatchClass {
+    FastRead,
+    SlowProbe,
+    Serial,
+}
+
+/// Classifies one WebSocket [`CommandCall`] for connection dispatch.
+pub(crate) fn dispatch_class(command: &CommandCall) -> DispatchClass {
     match command {
+        CommandCall::ComputerMcpTest { .. }
+        | CommandCall::ProviderPreview(_)
+        | CommandCall::ProviderTest(_)
+        | CommandCall::ComputerSshProbe(_)
+        | CommandCall::ChatSuggestions { .. }
+        | CommandCall::DigestSnapshot { .. }
+        | CommandCall::WebSearchTest { .. }
+        | CommandCall::McpPreviewUrl(_)
+        | CommandCall::McpTools { .. }
+        | CommandCall::McpOAuthInfo { .. }
+        | CommandCall::PluginPreview { .. }
+        | CommandCall::PluginBrowse { .. }
+        | CommandCall::PluginPreviewIndex { .. }
+        | CommandCall::PluginPreviewUrl(_)
+        | CommandCall::PublicDirectorySearch { .. }
+        | CommandCall::BackgroundProcessInspect(_) => DispatchClass::SlowProbe,
+
         CommandCall::NotificationList
         | CommandCall::PreferenceList
         | CommandCall::AutomationList { .. }
@@ -588,17 +618,13 @@ pub(crate) fn is_read_only(command: &CommandCall) -> bool {
         | CommandCall::CatalogStatus
         | CommandCall::ProviderList
         | CommandCall::ModelList
-        | CommandCall::ProviderPreview(_)
-        | CommandCall::ProviderTest(_)
         | CommandCall::UsageSummary(_)
         | CommandCall::QuotaStatus
         | CommandCall::SpaceQuotaGet
         | CommandCall::ComputerList
         | CommandCall::BackgroundProcessList(_)
-        | CommandCall::BackgroundProcessInspect(_)
         | CommandCall::ComputerCapabilities
         | CommandCall::ComputerAdminInventory
-        | CommandCall::ComputerSshProbe(_)
         | CommandCall::BotList
         | CommandCall::BotShow { .. }
         | CommandCall::BotTemplateStatus { .. }
@@ -625,24 +651,14 @@ pub(crate) fn is_read_only(command: &CommandCall) -> bool {
         | CommandCall::SubagentList { .. }
         | CommandCall::SubagentShow { .. }
         | CommandCall::AttentionList
-        | CommandCall::ChatSuggestions { .. }
-        | CommandCall::DigestSnapshot { .. }
         | CommandCall::ApprovalList { .. }
         | CommandCall::QuestionList { .. }
         | CommandCall::RuleList { .. }
         | CommandCall::SkillList { .. }
         | CommandCall::SkillDetail { .. }
         | CommandCall::SkillDraftShow(_)
-        | CommandCall::McpPreviewUrl(_)
         | CommandCall::McpList
-        | CommandCall::McpTools { .. }
-        | CommandCall::McpOAuthInfo { .. }
         | CommandCall::PluginDetail { .. }
-        | CommandCall::PluginPreview { .. }
-        | CommandCall::PluginBrowse { .. }
-        | CommandCall::PluginPreviewIndex { .. }
-        | CommandCall::PluginPreviewUrl(_)
-        | CommandCall::PublicDirectorySearch { .. }
         | CommandCall::PluginList
         | CommandCall::MemoryList { .. }
         | CommandCall::VaultList { .. }
@@ -650,8 +666,7 @@ pub(crate) fn is_read_only(command: &CommandCall) -> bool {
         | CommandCall::SpaceSettings
         | CommandCall::SpaceInfo
         | CommandCall::FeatureFlags
-        | CommandCall::WebSearchGet
-        | CommandCall::WebSearchTest { .. } => true,
+        | CommandCall::WebSearchGet => DispatchClass::FastRead,
 
         CommandCall::NotificationMute { .. }
         | CommandCall::PreferenceSet { .. }
@@ -687,7 +702,6 @@ pub(crate) fn is_read_only(command: &CommandCall) -> bool {
         | CommandCall::ComputerPermissionRequest { .. }
         | CommandCall::ComputerMcpConfigGet { .. }
         | CommandCall::ComputerMcpConfigSet { .. }
-        | CommandCall::ComputerMcpTest { .. }
         | CommandCall::ComputerRename { .. }
         | CommandCall::ComputerReset { .. }
         | CommandCall::ComputerRevoke { .. }
@@ -792,7 +806,7 @@ pub(crate) fn is_read_only(command: &CommandCall) -> bool {
         | CommandCall::UserSetRole { .. }
         | CommandCall::SpaceWebSearchSet { .. }
         | CommandCall::PersonalWebSearchSet { .. }
-        | CommandCall::UserTransfer { .. } => false,
+        | CommandCall::UserTransfer { .. } => DispatchClass::Serial,
     }
 }
 

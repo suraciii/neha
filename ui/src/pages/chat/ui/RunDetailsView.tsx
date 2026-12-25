@@ -651,7 +651,9 @@ function ActionRow(props: ActionRowProps) {
               </Show>
               <Show when={truncated() || omitted() > 0}>
                 <p class="run-details__omitted">
-                  {t("runDetails.truncated", { bytes: formatBytes(omitted()) })}
+                  {omitted() > 0
+                    ? t("runDetails.truncated", { bytes: formatBytes(omitted()) })
+                    : t("runDetails.truncatedNoBytes")}
                 </p>
               </Show>
             </section>

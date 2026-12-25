@@ -2498,6 +2498,7 @@ const app = {
   "runDetails.title": "Run details",
   "runDetails.tokenBreakdown": "Token breakdown",
   "runDetails.truncated": "Output truncated; {bytes} omitted.",
+  "runDetails.truncatedNoBytes": "Output truncated.",
   "runDetails.usageUnavailable": "No per-counter token usage was recorded.",
   "runDetails.viewDetails": "View details",
   "runDetails.viewProcess": "View process",

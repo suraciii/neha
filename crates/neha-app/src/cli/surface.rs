@@ -350,6 +350,51 @@ pub(super) fn bot_shell_refusal_message() -> String {
         .to_owned()
 }
 
+/// Formats a Clap parse error for a Bot shell without leaking human-only
+/// `tip:` suggestions or `Usage:` lines (such as `--target` or `--bot`).
+pub(super) fn format_bot_parse_error(args: &[OsString], error: &clap::Error) -> String {
+    let rendered = error.render().to_string();
+    let mut lines = Vec::new();
+    for line in rendered.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty()
+            || trimmed.starts_with("tip:")
+            || trimmed.starts_with("Usage:")
+            || trimmed.starts_with("For more information")
+        {
+            break;
+        }
+        if lines.is_empty() {
+            lines.push(line.strip_prefix("error: ").unwrap_or(line).to_owned());
+        } else {
+            lines.push(line.to_owned());
+        }
+    }
+    let summary = if lines.is_empty() {
+        "invalid command arguments".to_owned()
+    } else {
+        lines.join("\n")
+    };
+    let family = args
+        .get(1)
+        .and_then(|arg| arg.to_str())
+        .and_then(find_bot_cli_family);
+    let hint = match family {
+        Some(entry) => format!(
+            "Run `neha {} --help` to see the allowed syntax.",
+            entry.name
+        ),
+        None => "Run `neha --help` to see the allowed Bot commands.".to_owned(),
+    };
+    if summary.contains('\n') {
+        format!("{summary}\n{hint}")
+    } else if summary.ends_with('.') {
+        format!("{summary} {hint}")
+    } else {
+        format!("{summary}. {hint}")
+    }
+}
+
 /// Enforces the strict Bot shell allowlist on a parsed CLI command.
 ///
 /// Mirrors the 13 Bot commands exposed by `neha-worker` so a Local Computer
@@ -1245,5 +1290,37 @@ mod tests {
                 "refusal for {args:?} must name NEHA_BOT_TOKEN: {err}"
             );
         }
+    }
+
+    #[test]
+    fn bot_parse_error_strips_human_tips_and_usage_lines() {
+        let root = Cli::command();
+
+        // Unknown flag close to human-only `--bot` must not leak Clap's `tip:`
+        // or `Usage:` (which would expose `--bot` and `--target`).
+        let args = os_args(&["neha", "chat", "send", "--bo"]);
+        let error = root
+            .clone()
+            .try_get_matches_from(&args)
+            .expect_err("unknown flag must fail parsing");
+        let formatted = super::format_bot_parse_error(&args, &error);
+        assert!(
+            formatted.contains("unexpected argument '--bo'"),
+            "{formatted}"
+        );
+        assert!(formatted.contains("neha chat --help"), "{formatted}");
+        assert!(!formatted.contains("tip:"), "{formatted}");
+        assert!(!formatted.contains("Usage:"), "{formatted}");
+        assert!(!formatted.contains("--bot"), "{formatted}");
+        assert!(!formatted.contains("--target"), "{formatted}");
+
+        // Missing required argument keeps its reason and points to family help.
+        let missing = os_args(&["neha", "file", "get"]);
+        let error = root
+            .try_get_matches_from(&missing)
+            .expect_err("missing required arg must fail parsing");
+        let formatted = super::format_bot_parse_error(&missing, &error);
+        assert!(formatted.contains("neha file --help"), "{formatted}");
+        assert!(!formatted.contains("Usage:"), "{formatted}");
     }
 }

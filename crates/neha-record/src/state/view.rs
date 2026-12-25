@@ -343,7 +343,11 @@ pub struct BotView {
     #[serde(default)]
     pub mcps: Vec<Id>,
     /// The picture the User chose, if any; absent leaves it to the client.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "neha::surface::BotPicture::deserialize_persisted_option"
+    )]
     pub picture: Option<neha::surface::BotPicture>,
     /// How it answers unaddressed Group Messages.
     #[serde(default)]
@@ -773,6 +777,10 @@ pub struct ChatListEntry {
     /// The Bot's current name.
     pub bot_name: String,
     /// The Bot's current picture; null uses the client's name-derived default.
+    #[serde(
+        default,
+        deserialize_with = "neha::surface::BotPicture::deserialize_persisted_option"
+    )]
     pub bot_picture: Option<neha::surface::BotPicture>,
     /// Whether the caller may use the Bot now.
     pub bot_usable: bool,
