@@ -135,6 +135,14 @@ macro_rules! common_record_backend_methods {
         })
     }
 
+    fn background_processes_all_summaries( &self, ) -> BoxFuture<'_, Result<Vec<background::BackgroundProcessSummary>, StoreError>> {
+        Box::pin(async move {
+            self.read_op(move |mut exec| Box::pin(async move { background::background_processes_all_summaries(&mut exec).await }))
+                .await
+                .map_err(StoreError::from)
+        })
+    }
+
     fn background_processes_for_bot( &self, bot: Id, ) -> BoxFuture<'_, Result<Vec<background::BackgroundProcessRow>, StoreError>> {
         Box::pin(async move {
             self.read_op(move |mut exec| Box::pin(async move { background::background_processes_for_bot(&mut exec, bot).await }))

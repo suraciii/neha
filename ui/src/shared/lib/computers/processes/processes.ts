@@ -592,6 +592,20 @@ export function codingAgentKind(item: ProcessSessionItem): CodingAgentKind | nul
 }
 
 /**
+ * Whether a coding process row currently has a readable conversation.
+ *
+ * Spaces that project `conversation_available` set it to `false` once an
+ * exited row has no stored snapshot and has left the Computer's post-exit
+ * retention window, preventing dead "Coding chat" buttons. Older Spaces omit
+ * the field and remain openable by default.
+ */
+export function hasReadableConversation(item: ProcessSessionItem): boolean {
+  return (
+    item.can_inspect && codingAgentKind(item) !== null && item.conversation_available !== false
+  );
+}
+
+/**
  * One row's coding agent facts for its Badge, session ref, and copy action.
  * The backend's `agent_tool` and `agent_session_id` are read first; only when
  * the Space does not name a safe session does the recorded command line supply

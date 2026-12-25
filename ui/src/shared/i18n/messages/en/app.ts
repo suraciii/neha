@@ -1419,6 +1419,8 @@ const app = {
   "chat.processes.conversation.live.working": "Working…",
   "chat.processes.conversation.offline":
     "The computer running this process is currently unreachable.",
+  "chat.processes.conversation.unsupported":
+    "The computer running this process needs a newer version of Neha before new coding conversations can be shown.",
   "chat.processes.conversation.open": "Coding chat",
   "chat.processes.conversation.refreshFailed": "Could not refresh the latest progress.",
   "chat.processes.conversation.retry": "Retry",

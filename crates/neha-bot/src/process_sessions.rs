@@ -319,6 +319,10 @@ pub struct ProcessSessions {
     /// constant so one Space's deferred ends can wait less in wall-clock time
     /// without any global setting.
     reconcile_exit_grace: Mutex<Option<Duration>>,
+    /// Exited sessions whose sealed launch secrets have already been deleted
+    /// after `EXITED_BACKGROUND_RETENTION`, so durable coding-conversation
+    /// snapshot rows do not trigger redundant secret deletes on every sweep.
+    scrubbed_launch_secrets: Mutex<BTreeSet<(Id, String)>>,
     /// Test-only count of completed `finish_reconciled_end` calls and the
     /// notification that wakes a test waiting for the next one.
     #[cfg(any(test, feature = "test-support"))]
@@ -600,6 +604,7 @@ impl ProcessSessions {
         session: &str,
         secrets: Option<Arc<LaunchSecrets>>,
     ) -> bool {
+        self.clear_scrubbed_launch_secret(computer, session);
         let ended_early = {
             let mut sessions = self
                 .sessions
@@ -643,6 +648,7 @@ impl ProcessSessions {
         row: &BackgroundProcessRow,
         secrets: Option<Arc<LaunchSecrets>>,
     ) {
+        self.clear_scrubbed_launch_secret(row.computer_id, &row.session_id);
         let mut sessions = self
             .sessions
             .lock()
@@ -1010,6 +1016,31 @@ impl ProcessSessions {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .retain(|ended| !(ended.computer == computer && ended.session == session));
+    }
+
+    /// Marks one exited session's launch secrets as deleted so later sweeps
+    /// skip redundant secret deletes on retained conversation snapshot rows.
+    pub fn mark_launch_secrets_scrubbed(&self, computer: Id, session: &str) {
+        self.scrubbed_launch_secrets
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert((computer, session.to_owned()));
+    }
+
+    /// Whether this exited session's launch secrets have already been deleted.
+    pub fn is_launch_secrets_scrubbed(&self, computer: Id, session: &str) -> bool {
+        self.scrubbed_launch_secrets
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .contains(&(computer, session.to_owned()))
+    }
+
+    /// Clears the scrubbed-secret marker when a row is deleted or restarted.
+    pub fn clear_scrubbed_launch_secret(&self, computer: Id, session: &str) {
+        self.scrubbed_launch_secrets
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&(computer, session.to_owned()));
     }
 
     /// Returns the Runs that still hold a session record, along with their

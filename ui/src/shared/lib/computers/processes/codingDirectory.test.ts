@@ -1186,4 +1186,29 @@ describe("history disclosure", () => {
     expect(build([active]).historyOpenByDefault).toBe(false);
     expect(build([]).historyOpenByDefault).toBe(false);
   });
+
+  it("omits exited coding rows whose conversation_available is false while keeping true and omitted rows", () => {
+    const expired = item({
+      session_id: "gone",
+      label: "Expired without snapshot",
+      status: "exited",
+      ended_at: at(5),
+      conversation_available: false,
+    });
+    const durable = item({
+      session_id: "kept",
+      label: "Durable snapshot",
+      status: "exited",
+      ended_at: at(10),
+      conversation_available: true,
+    });
+    const legacy = item({
+      session_id: "legacy",
+      label: "Legacy server row",
+      status: "exited",
+      ended_at: at(12),
+    });
+    const dir = build([expired, durable, legacy]);
+    expect(dir.entries.map((entry) => entry.focusTurnId)).toEqual(["legacy", "kept"]);
+  });
 });

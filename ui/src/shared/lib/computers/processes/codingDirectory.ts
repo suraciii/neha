@@ -9,6 +9,7 @@ import { dayLabel, isToday, timeOfDay } from "@/shared/lib/format";
 import {
   type CodingAgentKind,
   codingAgentLabel,
+  hasReadableConversation,
   type ProcessSessionItem,
   resolveCodingAgent,
 } from "./processes";
@@ -407,7 +408,7 @@ export function buildCodingDirectory(
   const rows: Row[] = [];
   for (let index = 0; index < items.length; index += 1) {
     const item = items[index];
-    if (item === undefined || item.can_inspect !== true) continue;
+    if (item === undefined || !hasReadableConversation(item)) continue;
     if (item.chat !== options.chat) continue;
     const thread = normalizedThread(item);
     if (threadScope !== null && thread !== threadScope) continue;

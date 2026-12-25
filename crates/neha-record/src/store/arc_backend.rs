@@ -8,7 +8,7 @@ use neha::id::Id;
 use neha::seq::Seq;
 
 use super::archive::WorkspaceArchiveRow;
-use super::background::BackgroundProcessRow;
+use super::background::{BackgroundProcessRow, BackgroundProcessSummary};
 use super::rows::{
     BotCostTotals, ComputeUsageRecordRow, RunCostTotals, StoredMemberQuota, StoredQuotaPolicy,
     UsageRecordRow,
@@ -476,6 +476,11 @@ impl RecordBackend for Arc<dyn RecordBackend> {
         &self,
     ) -> BoxFuture<'_, Result<Vec<BackgroundProcessRow>, StoreError>> {
         (**self).background_processes_all()
+    }
+    fn background_processes_all_summaries(
+        &self,
+    ) -> BoxFuture<'_, Result<Vec<BackgroundProcessSummary>, StoreError>> {
+        (**self).background_processes_all_summaries()
     }
     #[allow(clippy::too_many_arguments)]
     fn background_processes_for_conversation(

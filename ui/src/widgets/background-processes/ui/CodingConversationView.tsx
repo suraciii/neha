@@ -56,7 +56,7 @@ const PROMPT_LINE_LIMIT = 12;
 const PROMPT_CHAR_LIMIT = 600;
 const JUMP_SETTLE_MS = 600;
 
-type ConversationFailure = "hidden" | "offline" | "expired";
+type ConversationFailure = "hidden" | "offline" | "expired" | "unsupported";
 
 export interface CodingConversationViewProps {
   computer: string;
@@ -194,6 +194,7 @@ function failureFor(error: unknown): ConversationFailure {
   const code = error instanceof ProtocolError ? error.code : "";
   if (code === "redaction_unavailable" || code === "forbidden") return "hidden";
   if (code === "not_found" || code === "expired") return "expired";
+  if (code === "unsupported_version") return "unsupported";
   return "offline";
 }
 
@@ -582,6 +583,7 @@ export default function CodingConversationView(props: CodingConversationViewProp
     const current = failure();
     if (current === "hidden") return t("chat.processes.conversation.hidden");
     if (current === "expired") return t("chat.processes.conversation.expired");
+    if (current === "unsupported") return t("chat.processes.conversation.unsupported");
     return t("chat.processes.conversation.offline");
   };
 

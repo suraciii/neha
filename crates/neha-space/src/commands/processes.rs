@@ -52,9 +52,9 @@ pub(crate) async fn process_session_list(
     account: Id,
     filter: ProcessSessionList,
 ) -> Result<Outcome, ApiError> {
-    let rows = context
+    let summaries = context
         .store
-        .background_processes_all()
+        .background_processes_all_summaries()
         .await
         .map_err(|error| ApiError::internal(error.to_string()))?;
     let state = context
@@ -71,8 +71,10 @@ pub(crate) async fn process_session_list(
     {
         return Err(ApiError::forbidden("you do not read this Conversation"));
     }
+    let now_ms = Timestamp::now().as_microseconds() / 1_000;
     let mut selected: Vec<(i64, ProcessSessionItem)> = Vec::new();
-    for row in rows {
+    for summary in summaries {
+        let row = summary.row;
         if let Some(chat) = filter.chat
             && row.chat_id != chat
         {
@@ -94,7 +96,13 @@ pub(crate) async fn process_session_list(
             .get(&row.computer_id)
             .is_some_and(|computer| computer.owner == account);
         let item = if full {
-            Some(full_item(&row, account, &state))
+            Some(full_item(
+                &row,
+                summary.has_conversation_snapshot,
+                now_ms,
+                account,
+                &state,
+            ))
         } else if filter.thread.is_none() && filter.chat.is_none() && computer_owner {
             Some(resource_item(&row, account, &state))
         } else {
@@ -257,7 +265,7 @@ async fn inspect_conversation(
         };
         let turn = match read_conversation_turn(context, row).await {
             Ok(Some(turn)) => turn,
-            Ok(None) => return Err(ApiError::unavailable(CONVERSATION_UNAVAILABLE)),
+            Ok(None) => return Err(ApiError::unsupported_version(CONVERSATION_UNAVAILABLE)),
             Err(message) if exited && session_no_longer_held(&message) => {
                 return Err(ApiError::not_found(ENDED_OUTPUT_GONE));
             }
@@ -762,9 +770,37 @@ fn can_stop_row(context: &CommandContext<'_>, account: Id, row: &BackgroundProce
     })
 }
 
+/// Whether a coding process row currently has a readable conversation.
+///
+/// Running coding processes and exited processes that already captured a
+/// scrubbed snapshot are always readable. An exited process without a snapshot
+/// stays readable only during the Computer's post-exit output retention window
+/// (when a live read or reconnect backfill can still capture it); once that
+/// window passes, `Some(false)` tells clients not to advertise a dead entry.
+fn conversation_available_for(
+    row: &BackgroundProcessRow,
+    agent_tool: Option<CodingAgentKind>,
+    has_conversation_snapshot: bool,
+    now_ms: i64,
+) -> Option<bool> {
+    agent_tool?;
+    if row.status == BackgroundProcessStatus::Running || has_conversation_snapshot {
+        return Some(true);
+    }
+    let output_retention =
+        i64::try_from(neha::computer::EXITED_BACKGROUND_RETENTION.as_millis()).unwrap_or(i64::MAX);
+    let within_retention = row
+        .exited_at
+        .or(Some(row.updated_at))
+        .is_some_and(|exited| exited.saturating_add(output_retention) > now_ms);
+    Some(within_retention)
+}
+
 /// Builds the full item for a row the caller may inspect.
 fn full_item(
     row: &BackgroundProcessRow,
+    has_conversation_snapshot: bool,
+    now_ms: i64,
     account: Id,
     state: &neha_record::state::State,
 ) -> ProcessSessionItem {
@@ -774,6 +810,8 @@ fn full_item(
         .as_deref()
         .filter(|session_id| is_safe_session_id(session_id))
         .map(str::to_owned);
+    let conversation_available =
+        conversation_available_for(row, agent_tool, has_conversation_snapshot, now_ms);
     ProcessSessionItem {
         session_id: row.session_id.clone(),
         computer: row.computer_id,
@@ -797,6 +835,7 @@ fn full_item(
             .exited_at
             .filter(|_| row.status == BackgroundProcessStatus::Exited)
             .and_then(millis_timestamp),
+        conversation_available,
     }
 }
 
@@ -827,6 +866,7 @@ fn resource_item(
         agent_session_id: None,
         origin_message: None,
         ended_at: None,
+        conversation_available: None,
     }
 }
 

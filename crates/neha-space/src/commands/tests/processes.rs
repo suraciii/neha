@@ -3478,3 +3478,315 @@ async fn a_snapshot_with_an_unreadable_current_key_is_withheld() {
         refused.test_message()
     );
 }
+
+/// `process_session_list` projects `conversation_available` accurately across
+/// running, snapshotted, within-window, expired-without-snapshot, non-coding,
+/// and resource-only rows, and an old Computer without `coding_conversation`
+/// refuses with `UnsupportedVersion` instead of `Unavailable`.
+#[tokio::test(flavor = "multi_thread")]
+async fn process_list_projects_conversation_available_and_old_computer_is_unsupported_version() {
+    let fixture = Fixture::open().await;
+    let context = fixture.space.context();
+    let author = fixture.account(fixture.owner, false);
+    let now_ms = Timestamp::now().as_microseconds() / 1_000;
+
+    // 1. Running coding process -> Some(true).
+    coding_row(
+        &fixture,
+        "c-running",
+        BackgroundProcessStatus::Running,
+        None,
+    )
+    .await;
+
+    // 2. Exited coding process with stored snapshot, 10 days old -> Some(true).
+    let mut with_snapshot = coding_row(
+        &fixture,
+        "c-snap",
+        BackgroundProcessStatus::Exited,
+        Some("sess-snap"),
+    )
+    .await;
+    with_snapshot.exited_at = Some(now_ms - 10 * 86_400_000);
+    with_snapshot.conversation_snapshot = Some(snapshot_for(
+        &["kept forever"],
+        neha::coding_conversation::CodingTurnStatus::Completed,
+    ));
+    insert_row(&fixture, with_snapshot).await;
+
+    // 3. Fresh exited coding process without snapshot (within 30m) -> Some(true).
+    let mut fresh_no_snap = coding_row(
+        &fixture,
+        "c-fresh",
+        BackgroundProcessStatus::Exited,
+        Some("sess-fresh"),
+    )
+    .await;
+    fresh_no_snap.exited_at = Some(now_ms - 60_000);
+    insert_row(&fixture, fresh_no_snap).await;
+
+    // 4. Stale exited coding process without snapshot (past 30m) -> Some(false).
+    let mut stale_no_snap = coding_row(
+        &fixture,
+        "c-stale",
+        BackgroundProcessStatus::Exited,
+        Some("sess-stale"),
+    )
+    .await;
+    stale_no_snap.exited_at = Some(now_ms - 3_600_000);
+    insert_row(&fixture, stale_no_snap).await;
+
+    // 5. Non-coding process -> None.
+    let mut plain = row(
+        fixture.computer,
+        fixture.bot_owner,
+        fixture.chat_owner,
+        fixture.owner,
+        "c-plain",
+        "dev server",
+    );
+    plain.command_summary = "npm run dev".to_owned();
+    insert_row(&fixture, plain).await;
+
+    let listed: ProcessSessionListResult = serde_json::from_value(
+        execute(
+            &context,
+            &author,
+            &session(),
+            Id::new(),
+            CommandCall::ProcessSessionList(ProcessSessionList::default()),
+        )
+        .await
+        .unwrap()
+        .result,
+    )
+    .unwrap();
+    let avail = |id: &str| {
+        listed
+            .sessions
+            .iter()
+            .find(|item| item.session_id == id)
+            .expect(id)
+            .conversation_available
+    };
+    assert_eq!(avail("c-running"), Some(true));
+    assert_eq!(avail("c-snap"), Some(true));
+    assert_eq!(avail("c-fresh"), Some(true));
+    assert_eq!(avail("c-stale"), Some(false));
+    assert_eq!(avail("c-plain"), None);
+
+    // A foreign Computer owner sees only resource lines: `conversation_available`
+    // is omitted (`None`) so it never leaks whether a row has a coding snapshot.
+    let computer_owner = fixture.account(fixture.member, true);
+    let foreign_listed: ProcessSessionListResult = serde_json::from_value(
+        execute(
+            &context,
+            &computer_owner,
+            &session(),
+            Id::new(),
+            CommandCall::ProcessSessionList(ProcessSessionList {
+                computer: Some(fixture.computer),
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap()
+        .result,
+    )
+    .unwrap();
+    for item in foreign_listed
+        .sessions
+        .iter()
+        .filter(|item| !item.can_inspect)
+    {
+        assert_eq!(
+            item.conversation_available, None,
+            "a resource line omits conversation_available"
+        );
+    }
+
+    // An older Computer (channel v28, before `coding_conversation`) answers
+    // `UnsupportedVersion` so clients explain the update instead of claiming
+    // the Computer is offline.
+    seal_launch(&fixture, "c-running", &LaunchSecrets::default()).await;
+    let (frames, _outgoing) = tokio::sync::mpsc::channel(8);
+    let _old_link = fixture.space.plane.links.connect_with_version(
+        fixture.computer,
+        frames,
+        AccessCapabilities::UNSUPPORTED,
+        None,
+        None,
+        ScreenDeclaration::default(),
+        28,
+        None,
+    );
+    let unsupported = execute(
+        &context,
+        &author,
+        &session(),
+        Id::new(),
+        CommandCall::ProcessSessionInspect(ProcessSessionInspect {
+            computer: fixture.computer,
+            session_id: "c-running".to_owned(),
+            view: ProcessSessionView::Conversation,
+        }),
+    )
+    .await
+    .err()
+    .expect("an old Computer refuses conversation inspect");
+    assert_eq!(
+        unsupported.code(),
+        neha::error::ErrorCode::UnsupportedVersion
+    );
+    assert!(unsupported.test_message().contains("update its software"));
+}
+
+/// `capture_conversation` retries transient channel errors and reconnect
+/// reconciliation backfills a missing snapshot for an already-exited coding row.
+#[tokio::test(flavor = "multi_thread")]
+async fn capture_conversation_retries_transient_error_and_reconnect_backfills_exited_row() {
+    let fixture = Fixture::open().await;
+    seal_launch(&fixture, "c-retry", &LaunchSecrets::default()).await;
+    let retry_row = coding_row(
+        &fixture,
+        "c-retry",
+        BackgroundProcessStatus::Exited,
+        Some("sess-retry"),
+    )
+    .await;
+
+    let (frames, mut outgoing) = tokio::sync::mpsc::channel(8);
+    let connected = fixture.space.plane.links.connect_with_version(
+        fixture.computer,
+        frames,
+        AccessCapabilities::UNSUPPORTED,
+        None,
+        None,
+        ScreenDeclaration::default(),
+        neha_computer::channel::CHANNEL_VERSION,
+        None,
+    );
+    let turn_reply = peek_conversation(
+        "c-retry",
+        neha::coding_conversation::CodingConversationTurn {
+            agent_session_id: Some("sess-retry".to_owned()),
+            prompt: Some("fix retry".to_owned()),
+            replies: vec!["recovered after transient blip".to_owned()],
+            status: neha::coding_conversation::CodingTurnStatus::Completed,
+            ..neha::coding_conversation::CodingConversationTurn::default()
+        },
+    );
+    let responder = tokio::spawn({
+        let connected = connected.clone();
+        async move {
+            // First attempt fails transiently; second attempt succeeds.
+            answer_peek_with(
+                connected.clone(),
+                &mut outgoing,
+                Answer::Failed("transient channel blip".to_owned()),
+            )
+            .await;
+            answer_peek(connected, &mut outgoing, turn_reply).await;
+        }
+    });
+    neha_bot::process_events::capture_conversation(
+        fixture.space.deps(),
+        fixture.computer,
+        retry_row,
+        false,
+    )
+    .await;
+    responder.await.unwrap();
+    let stored = fixture
+        .space
+        .plane
+        .store
+        .background_process(fixture.computer, "c-retry".to_owned())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        stored
+            .conversation_snapshot
+            .as_deref()
+            .is_some_and(|snap| snap.contains("recovered after transient blip")),
+        "transient failure retried and persisted snapshot: {stored:?}"
+    );
+
+    // Reconnect sync with an already-exited coding row missing its snapshot
+    // schedules a backfill capture automatically.
+    seal_launch(&fixture, "c-backfill", &LaunchSecrets::default()).await;
+    let backfill_row = coding_row(
+        &fixture,
+        "c-backfill",
+        BackgroundProcessStatus::Exited,
+        Some("sess-backfill"),
+    )
+    .await;
+    let backfill_reply = peek_conversation(
+        "c-backfill",
+        neha::coding_conversation::CodingConversationTurn {
+            agent_session_id: Some("sess-backfill".to_owned()),
+            prompt: Some("backfill".to_owned()),
+            replies: vec!["captured on reconnect".to_owned()],
+            status: neha::coding_conversation::CodingTurnStatus::Completed,
+            ..neha::coding_conversation::CodingConversationTurn::default()
+        },
+    );
+    let (frames2, mut outgoing2) = tokio::sync::mpsc::channel(8);
+    let connected2 = fixture.space.plane.links.connect_with_version(
+        fixture.computer,
+        frames2,
+        AccessCapabilities::UNSUPPORTED,
+        None,
+        None,
+        ScreenDeclaration::default(),
+        neha_computer::channel::CHANNEL_VERSION,
+        None,
+    );
+    let responder2 = tokio::spawn(async move {
+        answer_peek(connected2, &mut outgoing2, backfill_reply).await;
+    });
+    neha_bot::process_events::on_sync(
+        fixture.space.deps(),
+        fixture.computer,
+        vec![neha::computer::SyncedProcessSession {
+            session: backfill_row.session_id.clone(),
+            bot: backfill_row.bot_id.to_string(),
+            owner_key: backfill_row.owner_key.clone(),
+            running: false,
+            exit_code: Some(0),
+            has_pending_exit_event: false,
+            stdout_cursor: 0,
+            stderr_cursor: 0,
+            pty: false,
+        }],
+    )
+    .await;
+    responder2.await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let current = fixture
+                .space
+                .plane
+                .store
+                .background_process(fixture.computer, "c-backfill".to_owned())
+                .await
+                .unwrap()
+                .unwrap();
+            if current.conversation_snapshot.is_some() {
+                assert!(
+                    current
+                        .conversation_snapshot
+                        .as_deref()
+                        .unwrap()
+                        .contains("captured on reconnect")
+                );
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("reconnect backfill persisted missing snapshot");
+}

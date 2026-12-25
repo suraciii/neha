@@ -26,6 +26,16 @@ const COLUMNS_WITHOUT_SNAPSHOT: &str = "computer_id, session_id, bot_id, chat_id
     exited_at, expires_at, agent_tool, agent_session_id, \
     CAST(NULL AS TEXT) AS conversation_snapshot";
 
+/// Same column layout as [`COLUMNS_WITHOUT_SNAPSHOT`], plus a lightweight flag
+/// reporting whether a scrubbed `conversation_snapshot` is stored.
+const COLUMNS_SUMMARY: &str = "computer_id, session_id, bot_id, chat_id, thread_id, \
+    origin_message_id, acting_user_id, owner_key, label, command_summary, cwd, \
+    pty, notify_on_exit, watch_id, watch_idle_secs, watch_max_secs, \
+    consecutive_auto_wakes, status, exit_code, created_at, updated_at, \
+    exited_at, expires_at, agent_tool, agent_session_id, \
+    CAST(NULL AS TEXT) AS conversation_snapshot, \
+    (conversation_snapshot IS NOT NULL) AS has_conversation_snapshot";
+
 fn corrupt(reason: impl Into<String>) -> StoreError {
     StoreError::Corrupt(reason.into())
 }
@@ -317,6 +327,29 @@ pub async fn background_processes_all(
         .push(" ORDER BY computer_id, created_at, session_id");
     let rows = exec.fetch_all(q).await?;
     rows.iter().map(background_process_from_row).collect()
+}
+
+/// Returns every background process this Space records without fetching
+/// `conversation_snapshot` JSON payloads, paired with whether each row stores
+/// a snapshot.
+pub async fn background_processes_all_summaries(
+    exec: &mut DbExec<'_>,
+) -> Result<Vec<BackgroundProcessSummary>, StoreError> {
+    let mut q = exec.sql();
+    q.push("SELECT ")
+        .push(COLUMNS_SUMMARY)
+        .push(" FROM background_processes")
+        .where_space_only()
+        .push(" ORDER BY computer_id, created_at, session_id");
+    let rows = exec.fetch_all(q).await?;
+    rows.iter()
+        .map(|row| {
+            Ok(BackgroundProcessSummary {
+                has_conversation_snapshot: row.get_bool("has_conversation_snapshot")?,
+                row: background_process_from_row(row)?,
+            })
+        })
+        .collect()
 }
 
 /// Returns the recent recorded turns of one coding-agent session inside one

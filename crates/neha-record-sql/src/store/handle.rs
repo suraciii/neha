@@ -21,7 +21,7 @@ use neha_record::ownership::OwnershipGuard;
 use neha_record::projection::ProjectionMetadata;
 use neha_record::state::State;
 use neha_record::store::archive::WorkspaceArchiveRow;
-use neha_record::store::background::BackgroundProcessRow;
+use neha_record::store::background::{BackgroundProcessRow, BackgroundProcessSummary};
 use neha_record::store::rows::{
     BotCostTotals, ComputeUsageRecordRow, RunCostTotals, StoredMemberQuota, StoredQuotaPolicy,
     UsageRecordRow,
@@ -946,6 +946,11 @@ impl RecordBackend for Store {
         &self,
     ) -> BoxFuture<'_, Result<Vec<BackgroundProcessRow>, StoreError>> {
         self.backend.background_processes_all()
+    }
+    fn background_processes_all_summaries(
+        &self,
+    ) -> BoxFuture<'_, Result<Vec<BackgroundProcessSummary>, StoreError>> {
+        self.backend.background_processes_all_summaries()
     }
     #[allow(clippy::too_many_arguments)]
     fn background_processes_for_conversation(

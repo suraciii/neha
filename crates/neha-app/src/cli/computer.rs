@@ -1749,6 +1749,7 @@ mod tests {
             agent_session_id: None,
             origin_message: None,
             ended_at: None,
+            conversation_available: None,
         }
     }
 

@@ -29,8 +29,8 @@ import type {
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import {
-  codingAgentKind,
   computerNameOf,
+  hasReadableConversation,
   type ProcessSessionItem,
   sessionsOf,
 } from "@/shared/lib/computers";
@@ -521,7 +521,7 @@ function ActionRow(props: ActionRowProps) {
           if (gen !== conversationGeneration) return;
           const match =
             sessionsOf(answer).find(
-              (item) => item.session_id === sessionId && codingAgentKind(item) !== null,
+              (item) => item.session_id === sessionId && hasReadableConversation(item),
             ) ?? null;
           setConversationItem(match);
         })

@@ -127,3 +127,16 @@ pub struct BackgroundProcessRow {
     /// The scrubbed natural-language conversation captured at exit, as JSON.
     pub conversation_snapshot: Option<String>,
 }
+
+/// One durable background process without its `conversation_snapshot` JSON
+/// payload, paired with a boolean indicating whether a snapshot is stored.
+///
+/// Used by list and sweep paths so durable conversation snapshots stay out of
+/// memory and off the wire until a reader actually opens one conversation.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BackgroundProcessSummary {
+    /// The process metadata (`conversation_snapshot` is always `None`).
+    pub row: BackgroundProcessRow,
+    /// Whether a scrubbed `conversation_snapshot` is stored for this row.
+    pub has_conversation_snapshot: bool,
+}

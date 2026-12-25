@@ -52,7 +52,7 @@ use crate::ownership::OwnershipGuard;
 use crate::projection::ProjectionMetadata;
 use crate::state::{State, cold_read};
 use archive::WorkspaceArchiveRow;
-use background::BackgroundProcessRow;
+use background::{BackgroundProcessRow, BackgroundProcessSummary};
 use rows::{
     BotCostTotals, ComputeUsageRecordRow, RunCostTotals, StoredMemberQuota, StoredQuotaPolicy,
     UsageRecordRow,
@@ -511,6 +511,12 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
     fn background_processes_all(
         &self,
     ) -> BoxFuture<'_, Result<Vec<BackgroundProcessRow>, StoreError>>;
+    /// Returns every background process this Space records without loading
+    /// `conversation_snapshot` JSON payloads, reporting only whether each row
+    /// carries a stored snapshot.
+    fn background_processes_all_summaries(
+        &self,
+    ) -> BoxFuture<'_, Result<Vec<BackgroundProcessSummary>, StoreError>>;
     /// Returns the recent recorded turns of one coding-agent session inside
     /// one permission domain, oldest first.
     ///

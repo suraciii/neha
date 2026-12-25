@@ -3034,7 +3034,16 @@ origin_message?: string,
  * When the process was first observed to have exited, when the caller may
  * inspect it and it has ended.
  */
-ended_at?: string, };
+ended_at?: string,
+/**
+ * Whether this coding process currently has a readable conversation
+ * (running, carrying a stored snapshot, or within the Computer's post-exit
+ * output retention window).
+ *
+ * Absent for non-coding processes, for resource-only rows shown to a
+ * Computer owner, and on older Spaces that do not project it.
+ */
+conversation_available?: boolean, };
 
 /**
  * The parameters of `process_session_list`.
