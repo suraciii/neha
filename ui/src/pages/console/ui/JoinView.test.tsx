@@ -233,4 +233,35 @@ describe("JoinView external sign-in", () => {
     ));
     expect(signedIn.getByRole("button", { name: "Accept invitation" })).toBeTruthy();
   });
+
+  it("shows the quota preview for a signed-out visitor and blocks dead-end invalid links", () => {
+    const valid = render(() => (
+      <JoinView {...joinProps()} inviteQuota={3} inviteLookupStatus="ready" />
+    ));
+    expect(valid.getByText("Includes a quota to create up to 3 Spaces.")).toBeTruthy();
+    expect(valid.getByLabelText("Email")).toBeTruthy();
+    cleanup();
+
+    const invalid = render(() => (
+      <JoinView {...joinProps()} inviteQuota={null} inviteLookupStatus="invalid" />
+    ));
+    expect(invalid.getByRole("alert").textContent).toContain("no longer valid");
+    expect(invalid.queryByLabelText("Email")).toBeNull();
+    expect(invalid.getByRole("link", { name: "Back to Your Spaces" })).toBeTruthy();
+    cleanup();
+
+    const retry = vi.fn();
+    const errored = render(() => (
+      <JoinView
+        {...joinProps()}
+        inviteQuota={null}
+        inviteLookupStatus="error"
+        inviteQuotaFailed
+        retryInviteLookup={retry}
+      />
+    ));
+    expect(errored.getByRole("alert").textContent).toContain("could not be checked");
+    flush(() => fireEvent.click(errored.getByRole("button", { name: "Try again" })));
+    expect(retry).toHaveBeenCalledTimes(1);
+  });
 });

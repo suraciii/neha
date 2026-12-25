@@ -103,6 +103,8 @@ const core = {
   "auth.spaceInvite.openDesktop": "Open in Neha Desktop",
   "auth.spaceInvite.desktopHint":
     "Needs the Neha desktop app. You can also continue in the browser.",
+  "auth.spaceInvite.desktopOpened":
+    "Handed off to Neha Desktop. If the app did not open, choose Join in browser below.",
   "auth.spaceInvite.joinWithName": "Join Space with this name",
   "auth.spaceInvite.landing": "Collaboration target",
   "auth.spaceInvite.landing.board": "Board “{title}”",

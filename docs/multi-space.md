@@ -739,11 +739,13 @@ person chooses another name for this Space; the deployment Account keeps its
 own name. A person who already belongs to the Space joins without using
 the invitation. The link does not grant a Space quota.
 
-A direct invitation has no link or QR code. On a Hosted Deployment that sends
-email or offers external sign-in, the invited Account signs in and opens the
-Console's **Invitations** page (`/console/invitations`), or runs
-`neha invitation received` from a terminal. The received list shows the Space
-name, inviter, Member role, and expiry. The Account must verify its email
+A direct invitation has no link or QR code and sends no email; it is for an
+existing Account on this Deployment (to invite someone without an Account, use
+a link invitation instead). On a Hosted Deployment that sends email or offers
+external sign-in, the invited Account signs in and opens the Console's
+**Invitations** page (`/console/invitations`), or runs `neha invitation received`
+from a terminal. The received list shows the Space name, inviter, Member role,
+and expiry. The Account must verify its email
 address before anything appears: the Console points to **Account & security**,
 and the CLI asks to verify the email first. Accepting joins the Space—in the
 Console it opens the Space, and `neha invitation accept <id>` selects it—while

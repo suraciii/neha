@@ -43,6 +43,8 @@ const console = {
   "console.admin.admission.hint":
     "Choose whether new Users require an invitation or can register directly.",
   "console.admin.admission.inviteOnly": "Invite only",
+  "console.admin.admission.inviteOnlySingleHint":
+    "To invite new Members, open the Space's Settings → Members & invitations.",
   "console.admin.admission.mode": "Registration mode",
   "console.admin.admission.open": "Open registration",
   "console.admin.admission.quota": "Default Space quota for new accounts",
@@ -392,10 +394,17 @@ const console = {
   "console.join.external_hint":
     "This Deployment signs people in with an identity provider. Choose yours to accept this invitation.",
   "console.join.hint": "This invitation can add Spaces to an Account on this deployment.",
+  "console.join.invalid":
+    "This invitation is no longer valid, has expired, or has already been used. Ask the Operator for a new link.",
   "console.join.login_switch": "Already have an account? Sign in",
+  "console.join.lookup_failed": "The invitation could not be checked. Try again.",
+  "console.join.lookup_loading": "Checking invitation…",
+  "console.join.lookup_retry": "Try again",
   "console.join.missing": "This invitation link is incomplete. Ask the Operator for the full link.",
   "console.join.not_consumed":
     "Your quota is already high enough. The invitation was not consumed.",
+  "console.join.quota_new": "Includes a quota to create up to {count} Spaces.",
+  "console.join.quota_new_one": "Includes a quota to create 1 Space.",
   "console.join.quota_preview": "Space quota: {current} to {max}",
   "console.join.redeem_hint": "Create an Account to accept this invitation.",
   "console.join.redeemed": "Your Account is ready.",

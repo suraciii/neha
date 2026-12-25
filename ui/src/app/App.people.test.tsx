@@ -218,9 +218,10 @@ describe("Settings Members and Invitations", () => {
     const qr = view.baseElement.querySelector('svg[role="img"]');
     expect(qr?.getAttribute("aria-label")).toBe("Invitation QR code");
     expect(qr?.querySelector("path")?.getAttribute("d")).not.toBe("");
-    // The link appears once; its usage belongs to the pending invitation.
+    // The creation screen shows the link and QR code and explains that the
+    // link can still be copied from the pending list while active.
     const panel = panelText(view, "Members");
-    expect(panel).toContain("shown only once");
+    expect(panel).toContain("copy the link again from the list");
     expect(panel).toContain("Invitation link 01");
     expect(panel).toContain("0 used · Unlimited");
     expect(panel).toMatch(/Expires .+ · 12:00/);
@@ -870,8 +871,9 @@ describe("Settings Members and Invitations", () => {
     press(view, "Create invitation");
 
     await waitFor(() =>
-      expect(view.baseElement.textContent).toContain("Invitation sent to grace@example.com"),
+      expect(view.baseElement.textContent).toContain("Invitation created for grace@example.com"),
     );
+    expect(view.baseElement.textContent).toContain("No email was sent");
     expect(space.invitationCreates).toContainEqual({
       label: "",
       secret: "secret1",

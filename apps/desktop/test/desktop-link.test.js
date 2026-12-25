@@ -356,6 +356,47 @@ test("a refused code opens nothing and says so", async () => {
   assert.equal(dialogs.length, 2, "one confirmation, one failure");
 });
 
+test("a name_taken refusal guides the user back to Join in browser", async () => {
+  const shownDialogs = [];
+  const electron = {
+    dialog: {
+      showMessageBox: async (...args) => {
+        const options = args[args.length - 1];
+        shownDialogs.push(options);
+        return { response: 1 };
+      },
+    },
+    session: {
+      defaultSession: {
+        fetch: async () => ({
+          ok: false,
+          status: 409,
+          json: async () => ({ code: "name_taken", message: "that name is already used" }),
+        }),
+      },
+    },
+  };
+  const opened = [];
+  const link = createDesktopLink({
+    ctx: {
+      addRemoteSpace: async (url) => opened.push(url),
+      showMainWindow: () => {},
+      log: () => {},
+    },
+    electron,
+    lib: { URL, selection },
+  });
+  link.markDesktopLinkReady();
+  await link.handleDesktopLink(
+    `neha://join?code=${"h".repeat(43)}&origin=https%3A%2F%2Facme.example`,
+  );
+  await flush();
+  assert.deepEqual(opened, []);
+  assert.equal(shownDialogs.length, 2);
+  assert.match(shownDialogs[1].message, /already used in this Space/);
+  assert.match(shownDialogs[1].detail, /Join in browser/);
+});
+
 test("a person who declines the confirmation spends no code", async () => {
   const { link, opened, requests, dialogs } = shell(noRequest, { confirm: 0 });
   link.markDesktopLinkReady();

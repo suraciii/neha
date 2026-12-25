@@ -1,14 +1,15 @@
-import { createEffect, createMemo, createUniqueId, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, createUniqueId, For, Show } from "solid-js";
 import { QrCode } from "@/shared/account";
-import type {
-  CreatedSpaceInvitation,
-  DeploymentConfig,
-  SpaceInvitation,
-  SpaceInvitationKind,
+import {
+  api,
+  type CreatedSpaceInvitation,
+  type DeploymentConfig,
+  type SpaceInvitation,
+  type SpaceInvitationKind,
 } from "@/shared/api";
 import { locale, type MessageKey, t } from "@/shared/i18n";
 import { dayLabel, timeOfDay } from "@/shared/lib/format";
-import { openShortcutLayer } from "@/shared/lib/interaction";
+import { createCopyFeedback, openShortcutLayer } from "@/shared/lib/interaction";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import CopyableValue from "@/shared/ui/CopyableValue";
@@ -143,6 +144,10 @@ export default function InvitationsSection(
   const noteId = createUniqueId();
   const usesId = createUniqueId();
   const recipientId = createUniqueId();
+  const recipientHintId = createUniqueId();
+  const [copyingId, setCopyingId] = createSignal<string | null>(null);
+  const [copiedId, setCopiedId] = createSignal<string | null>(null);
+  const rowCopyFeedback = createCopyFeedback();
   let labelInput: HTMLInputElement | undefined;
   let recipientInput: HTMLInputElement | undefined;
   let startButton: HTMLButtonElement | undefined;
@@ -167,11 +172,14 @@ export default function InvitationsSection(
       shown: props.shown,
       hasCreated: created() !== null,
       hasArmedRevoke: armedRevoke() !== null,
+      hasCopied: copiedId() !== null,
     }),
     (current) => {
       if (current.shown) return;
       if (current.hasCreated) setCreated(null);
       if (current.hasArmedRevoke) setArmedRevoke(null);
+      if (current.hasCopied) setCopiedId(null);
+      rowCopyFeedback.reset();
     },
   );
 
@@ -329,6 +337,10 @@ export default function InvitationsSection(
   const asksForEmail = () => deployment()?.require_email !== false;
   const recipientLabel = () =>
     t(asksForEmail() ? "settings.people.invite.email" : "settings.people.invite.username");
+  const recipientHint = () =>
+    t(
+      asksForEmail() ? "settings.people.invite.email.hint" : "settings.people.invite.username.hint",
+    );
   const recipientPlaceholder = () =>
     t(
       asksForEmail()
@@ -533,6 +545,31 @@ export default function InvitationsSection(
     setArmedRevoke(invitation);
   }
 
+  async function copyPendingLink(invitationId: string) {
+    if (props.busy || copyingId() !== null) return;
+    props.onNote(null);
+    setCopyingId(invitationId);
+    try {
+      const answer = await api.spaceInvitationUrl(invitationId);
+      if (!props.shown) return;
+      const url = typeof answer?.url === "string" ? answer.url.trim() : "";
+      if (url === "") throw new Error("missing invitation url");
+      const outcome = await rowCopyFeedback.copy(url);
+      if (!props.shown) return;
+      if (outcome === "copied") {
+        setCopiedId(invitationId);
+      } else if (outcome === "failed") {
+        setCopiedId(null);
+        props.onNote("settings.people.copy.pendingFailed");
+      }
+    } catch {
+      setCopiedId(null);
+      if (props.shown) props.onNote("settings.people.copy.pendingFailed");
+    } finally {
+      setCopyingId((current) => (current === invitationId ? null : current));
+    }
+  }
+
   // A removed row gives up the keyboard. Prefer the next remaining revoke
   // trigger, then the previous one, and finally the stable invitation entry.
   function nextRevokeTrigger(): HTMLElement | null {
@@ -542,7 +579,8 @@ export default function InvitationsSection(
       ...rows.slice(0, revokeReturnIndex).reverse(),
     ];
     for (const row of ordered) {
-      const trigger = row.querySelector<HTMLButtonElement>("button");
+      const buttons = row.querySelectorAll<HTMLButtonElement>("button");
+      const trigger = buttons[buttons.length - 1];
       if (trigger?.isConnected && !trigger.disabled) return trigger;
     }
     return startButton ?? null;
@@ -632,11 +670,17 @@ export default function InvitationsSection(
                 </Field>
               </Show>
               <Show when={effectiveKind() === "direct"}>
-                <Field label={recipientLabel()} forId={recipientId}>
+                <Field
+                  label={recipientLabel()}
+                  forId={recipientId}
+                  hint={recipientHint()}
+                  hintId={recipientHintId}
+                >
                   <Input
                     id={recipientId}
                     name="invite_recipient"
                     type={asksForEmail() ? "email" : "text"}
+                    ariaDescribedBy={recipientHintId}
                     ref={(element) => {
                       recipientInput = element;
                     }}
@@ -789,23 +833,43 @@ export default function InvitationsSection(
                         <span class="row__meta">{meta(invitation)}</span>
                       </span>
                       <Show when={invitation.status === "pending"}>
-                        <InlineConfirm
-                          armed={armedRevoke() === invitation.id}
-                          label={t("settings.people.revoke")}
-                          actionVariant="ghost"
-                          ariaLabel={t("settings.people.revoke.named", { name: name() })}
-                          confirmLabel={t("settings.people.revoke.armed")}
-                          hint={
-                            direct()
-                              ? t("settings.people.revoke.direct.hint", { name: name() })
-                              : t("settings.people.revoke.named.hint", { name: name() })
-                          }
-                          disabled={props.busy}
-                          onArm={() => armListRevoke(invitation.id)}
-                          onCancel={() => setArmedRevoke(null)}
-                          onConfirm={() => revoke(invitation.id)}
-                          fallback={nextRevokeTrigger}
-                        />
+                        <div class="settings-invites__row-actions">
+                          <Show when={!direct() && armedRevoke() !== invitation.id}>
+                            <IconButton
+                              icon={
+                                copiedId() === invitation.id && rowCopyFeedback.state() === "copied"
+                                  ? "check"
+                                  : "copy"
+                              }
+                              variant="quiet"
+                              label={
+                                copiedId() === invitation.id && rowCopyFeedback.state() === "copied"
+                                  ? t("settings.people.copied")
+                                  : t("settings.people.copy.named", { name: name() })
+                              }
+                              loading={copyingId() === invitation.id}
+                              disabled={props.busy || copyingId() !== null}
+                              onClick={() => void copyPendingLink(invitation.id)}
+                            />
+                          </Show>
+                          <InlineConfirm
+                            armed={armedRevoke() === invitation.id}
+                            label={t("settings.people.revoke")}
+                            actionVariant="ghost"
+                            ariaLabel={t("settings.people.revoke.named", { name: name() })}
+                            confirmLabel={t("settings.people.revoke.armed")}
+                            hint={
+                              direct()
+                                ? t("settings.people.revoke.direct.hint", { name: name() })
+                                : t("settings.people.revoke.named.hint", { name: name() })
+                            }
+                            disabled={props.busy}
+                            onArm={() => armListRevoke(invitation.id)}
+                            onCancel={() => setArmedRevoke(null)}
+                            onConfirm={() => revoke(invitation.id)}
+                            fallback={nextRevokeTrigger}
+                          />
+                        </div>
                       </Show>
                     </div>
                   );

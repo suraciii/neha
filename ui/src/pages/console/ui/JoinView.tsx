@@ -30,9 +30,11 @@ export interface JoinViewProps {
   inviteCode: string;
   inviteCodeSent: boolean;
   inviteQuota: number | null;
+  inviteLookupStatus?: "idle" | "loading" | "ready" | "invalid" | "error";
   inviteQuotaTarget: number | null;
   inviteQuotaEnough: boolean;
   inviteQuotaFailed: boolean;
+  retryInviteLookup?: () => void;
   sendingCode: "invite" | "reset" | "space" | null;
   setDisplayName: (value: string) => void;
   setPassword: (value: string) => void;
@@ -107,153 +109,205 @@ export default function JoinView(props: JoinViewProps) {
             </Banner>
           )}
         </Show>
-        <Show
-          when={props.account}
-          fallback={
-            <>
-              <ExternalProviders
-                providers={props.config?.external_providers ?? []}
-                invite={props.inviteToken}
-                disabled={props.busy}
-              />
-              <Show
-                when={passwordLogin()}
-                fallback={<p class="host__muted">{t("console.join.external_hint")}</p>}
-              >
-                <Show when={(props.config?.external_providers?.length ?? 0) > 0}>
-                  <div class="host__join-divider">{t("console.join.email_divider")}</div>
-                </Show>
-                <form
-                  onSubmit={(event) => props.redeemInvitation(event)}
-                  aria-busy={props.busy ? "true" : "false"}
-                >
-                  <div class="host__email-field">
-                    <Field label={t("console.email")}>
-                      <Input
-                        type="email"
-                        value={props.email}
-                        onInput={(event) => props.updateInviteEmail(event.currentTarget.value)}
-                        autocomplete="email"
-                        disabled={props.busy}
-                        required
-                      />
-                    </Field>
-                    <Show when={props.config?.email_delivery === true}>
-                      <Button
-                        variant="quiet"
-                        class="host__send-code"
-                        onClick={() => void sendCode()}
-                        disabled={props.busy || cooldown.active()}
-                        ariaControls={props.inviteCodeSent ? "host-invite-code" : undefined}
-                      >
-                        {sendCodeLabel()}
-                      </Button>
-                    </Show>
-                  </div>
-                  <Show when={props.config?.email_delivery === true && props.inviteCodeSent}>
-                    <Field
-                      label={t("console.join.code")}
-                      forId="host-invite-code"
-                      hintId="host-invite-code-hint"
-                      hint={t("console.join.code_hint")}
-                    >
-                      <Input
-                        id="host-invite-code"
-                        ref={(element) => {
-                          props.setCodeInput(element);
-                        }}
-                        class="host__code"
-                        type="text"
-                        inputmode="numeric"
-                        pattern="[0-9]{6}"
-                        maxlength={6}
-                        value={props.inviteCode}
-                        onInput={(event) =>
-                          props.setInviteCode(
-                            event.currentTarget.value.replace(/\D/g, "").slice(0, 6),
-                          )
-                        }
-                        autocomplete="one-time-code"
-                        disabled={props.busy}
-                        required
-                      />
-                    </Field>
-                  </Show>
-                  <Field label={t("console.display_name")}>
-                    <Input
-                      value={props.displayName}
-                      onInput={(event) => props.setDisplayName(event.currentTarget.value)}
-                      autocomplete="name"
-                      disabled={props.busy}
-                      required
-                    />
-                  </Field>
-                  <Field label={t("console.password")}>
-                    <PasswordInput
-                      value={props.password}
-                      onInput={(event) => props.setPassword(event.currentTarget.value)}
-                      autocomplete="new-password"
-                      minlength={8}
-                      disabled={props.busy}
-                      required
-                      showLabel={t("common.showSecret")}
-                      hideLabel={t("common.hideSecret")}
-                    />
-                  </Field>
-                  <Button
-                    variant="primary"
-                    type="submit"
-                    disabled={
-                      props.busy || (props.config?.email_delivery === true && !props.inviteCodeSent)
-                    }
-                  >
-                    {props.busy ? t("console.join.creating") : t("console.join.create")}
+        <Show when={props.inviteLookupStatus === "loading"}>
+          <Banner tone="info">{t("console.join.lookup_loading")}</Banner>
+        </Show>
+        <Show when={props.inviteLookupStatus === "invalid"}>
+          <Banner
+            tone="error"
+            class="host__error"
+            action={
+              <Button variant="quiet" href="/">
+                {t("console.join.back")}
+              </Button>
+            }
+          >
+            {t("console.join.invalid")}
+          </Banner>
+        </Show>
+        <Show when={props.inviteLookupStatus === "error" && !props.account}>
+          <Banner
+            tone="error"
+            class="host__error"
+            action={
+              <Show when={props.retryInviteLookup}>
+                {(retry) => (
+                  <Button variant="quiet" type="button" onClick={() => retry()()}>
+                    {t("console.join.lookup_retry")}
                   </Button>
-                </form>
-                <div class="host__join-switch">
-                  <Button
-                    variant="quiet"
-                    onClick={() => props.switchInviteMode(true)}
-                    disabled={props.busy}
-                  >
-                    {t("console.join.login_switch")}
-                  </Button>
-                </div>
+                )}
               </Show>
-            </>
+            }
+          >
+            {t("console.join.lookup_failed")}
+          </Banner>
+        </Show>
+        <Show
+          when={
+            props.inviteLookupStatus !== "loading" &&
+            props.inviteLookupStatus !== "invalid" &&
+            !(props.inviteLookupStatus === "error" && !props.account)
           }
         >
-          <form
-            onSubmit={(event) => props.acceptInvitation(event)}
-            aria-busy={props.busy ? "true" : "false"}
+          <Show
+            when={props.account}
+            fallback={
+              <>
+                <Show when={props.inviteQuota !== null}>
+                  <p class="host__join-account" role="status">
+                    {t(
+                      props.inviteQuota === 1
+                        ? "console.join.quota_new_one"
+                        : "console.join.quota_new",
+                      { count: props.inviteQuota ?? 0 },
+                    )}
+                  </p>
+                </Show>
+                <ExternalProviders
+                  providers={props.config?.external_providers ?? []}
+                  invite={props.inviteToken}
+                  disabled={props.busy}
+                />
+                <Show
+                  when={passwordLogin()}
+                  fallback={<p class="host__muted">{t("console.join.external_hint")}</p>}
+                >
+                  <Show when={(props.config?.external_providers?.length ?? 0) > 0}>
+                    <div class="host__join-divider">{t("console.join.email_divider")}</div>
+                  </Show>
+                  <form
+                    onSubmit={(event) => props.redeemInvitation(event)}
+                    aria-busy={props.busy ? "true" : "false"}
+                  >
+                    <div class="host__email-field">
+                      <Field label={t("console.email")}>
+                        <Input
+                          type="email"
+                          value={props.email}
+                          onInput={(event) => props.updateInviteEmail(event.currentTarget.value)}
+                          autocomplete="email"
+                          disabled={props.busy}
+                          required
+                        />
+                      </Field>
+                      <Show when={props.config?.email_delivery === true}>
+                        <Button
+                          variant="quiet"
+                          class="host__send-code"
+                          onClick={() => void sendCode()}
+                          disabled={props.busy || cooldown.active()}
+                          ariaControls={props.inviteCodeSent ? "host-invite-code" : undefined}
+                        >
+                          {sendCodeLabel()}
+                        </Button>
+                      </Show>
+                    </div>
+                    <Show when={props.config?.email_delivery === true && props.inviteCodeSent}>
+                      <Field
+                        label={t("console.join.code")}
+                        forId="host-invite-code"
+                        hintId="host-invite-code-hint"
+                        hint={t("console.join.code_hint")}
+                      >
+                        <Input
+                          id="host-invite-code"
+                          ref={(element) => {
+                            props.setCodeInput(element);
+                          }}
+                          class="host__code"
+                          type="text"
+                          inputmode="numeric"
+                          pattern="[0-9]{6}"
+                          maxlength={6}
+                          value={props.inviteCode}
+                          onInput={(event) =>
+                            props.setInviteCode(
+                              event.currentTarget.value.replace(/\D/g, "").slice(0, 6),
+                            )
+                          }
+                          autocomplete="one-time-code"
+                          disabled={props.busy}
+                          required
+                        />
+                      </Field>
+                    </Show>
+                    <Field label={t("console.display_name")}>
+                      <Input
+                        value={props.displayName}
+                        onInput={(event) => props.setDisplayName(event.currentTarget.value)}
+                        autocomplete="name"
+                        disabled={props.busy}
+                        required
+                      />
+                    </Field>
+                    <Field label={t("console.password")}>
+                      <PasswordInput
+                        value={props.password}
+                        onInput={(event) => props.setPassword(event.currentTarget.value)}
+                        autocomplete="new-password"
+                        minlength={8}
+                        disabled={props.busy}
+                        required
+                        showLabel={t("common.showSecret")}
+                        hideLabel={t("common.hideSecret")}
+                      />
+                    </Field>
+                    <Button
+                      variant="primary"
+                      type="submit"
+                      disabled={
+                        props.busy ||
+                        (props.config?.email_delivery === true && !props.inviteCodeSent)
+                      }
+                    >
+                      {props.busy ? t("console.join.creating") : t("console.join.create")}
+                    </Button>
+                  </form>
+                  <div class="host__join-switch">
+                    <Button
+                      variant="quiet"
+                      onClick={() => props.switchInviteMode(true)}
+                      disabled={props.busy}
+                    >
+                      {t("console.join.login_switch")}
+                    </Button>
+                  </div>
+                </Show>
+              </>
+            }
           >
-            <p class="host__join-account">
-              {t("console.join.current", { email: props.account?.email ?? "" })}
-            </p>
-            <Show when={props.inviteQuota !== null}>
-              <p class="host__join-account" role="status">
-                {t("console.join.quota_preview", {
-                  current: props.account?.space_quota ?? 0,
-                  max: props.inviteQuotaTarget ?? 0,
-                })}
+            <form
+              onSubmit={(event) => props.acceptInvitation(event)}
+              aria-busy={props.busy ? "true" : "false"}
+            >
+              <p class="host__join-account">
+                {t("console.join.current", { email: props.account?.email ?? "" })}
               </p>
-            </Show>
-            <Show when={props.inviteQuotaFailed}>
-              <Banner tone="error" class="host__error">
-                {t("console.error.generic")}
-              </Banner>
-            </Show>
-            <Show when={props.inviteQuotaEnough}>
-              <Banner tone="success" role="status" class="host__notice">
-                {t("console.join.already_enough")}
-              </Banner>
-            </Show>
-            <Show when={!props.inviteQuotaEnough}>
-              <Button variant="primary" type="submit" disabled={props.busy}>
-                {props.busy ? t("console.join.accepting") : t("console.join.accept")}
-              </Button>
-            </Show>
-          </form>
+              <Show when={props.inviteQuota !== null}>
+                <p class="host__join-account" role="status">
+                  {t("console.join.quota_preview", {
+                    current: props.account?.space_quota ?? 0,
+                    max: props.inviteQuotaTarget ?? 0,
+                  })}
+                </p>
+              </Show>
+              <Show when={props.inviteQuotaFailed}>
+                <Banner tone="error" class="host__error">
+                  {t("console.error.generic")}
+                </Banner>
+              </Show>
+              <Show when={props.inviteQuotaEnough}>
+                <Banner tone="success" role="status" class="host__notice">
+                  {t("console.join.already_enough")}
+                </Banner>
+              </Show>
+              <Show when={!props.inviteQuotaEnough}>
+                <Button variant="primary" type="submit" disabled={props.busy}>
+                  {props.busy ? t("console.join.accepting") : t("console.join.accept")}
+                </Button>
+              </Show>
+            </form>
+          </Show>
         </Show>
       </section>
     </Show>

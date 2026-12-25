@@ -90,6 +90,8 @@ const core: Record<CoreKey, string> = {
   "auth.spaceInvite.joinBrowser": "在浏览器中加入",
   "auth.spaceInvite.openDesktop": "在 Neha 桌面端打开",
   "auth.spaceInvite.desktopHint": "需要已安装 Neha 桌面端。也可以先在浏览器中继续。",
+  "auth.spaceInvite.desktopOpened":
+    "已转交给 Neha 桌面端。如果应用没有打开，可以在下方选择「在浏览器中加入」。",
   "auth.spaceInvite.joinWithName": "使用此名称加入 Space",
   "auth.spaceInvite.landing": "协作目标",
   "auth.spaceInvite.landing.board": "看板“{title}”",

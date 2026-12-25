@@ -41,7 +41,10 @@ export function createJoinFlow(deps: JoinFlowDeps) {
   const [inviteCodeSent, setInviteCodeSent] = createSignal(false);
   const [inviteLogin, setInviteLogin] = createSignal(false);
   const [inviteQuota, setInviteQuota] = createSignal<number | null>(null);
-  const [inviteQuotaFailed, setInviteQuotaFailed] = createSignal(false);
+  const [inviteLookupStatus, setInviteLookupStatus] = createSignal<
+    "idle" | "loading" | "ready" | "invalid" | "error"
+  >("idle");
+  const [inviteLookupAttempt, setInviteLookupAttempt] = createSignal(0);
 
   // The join answers with the Account, but the signed-out snapshot the page
   // loaded names no Console capabilities. A fresh config is the only source of
@@ -92,7 +95,7 @@ export function createJoinFlow(deps: JoinFlowDeps) {
     deps.setInviteToken("");
     setInviteLogin(false);
     setInviteQuota(null);
-    setInviteQuotaFailed(false);
+    setInviteLookupStatus("idle");
     deps.resetEmailVerification();
     deps.setJoining(false);
     deps.onJoined();
@@ -191,36 +194,48 @@ export function createJoinFlow(deps: JoinFlowDeps) {
     return quota !== null && (deps.account()?.space_quota ?? 0) >= quota;
   };
 
+  const inviteQuotaFailed = () => inviteLookupStatus() === "error";
+
+  function retryInviteLookup() {
+    setInviteLookupAttempt((attempt) => attempt + 1);
+  }
+
   let inviteLookupGeneration = 0;
   createEffect(
     () => ({
-      accountId: deps.account()?.id ?? null,
       joining: deps.joining(),
       value: deps.joinToken(),
+      attempt: inviteLookupAttempt(),
     }),
-    ({ accountId, joining: isJoining, value }) => {
+    ({ joining: isJoining, value }) => {
       const generation = ++inviteLookupGeneration;
-      if (!isJoining || !accountId || !value) {
+      if (!isJoining || !value) {
         setInviteQuota(null);
-        setInviteQuotaFailed(false);
+        setInviteLookupStatus("idle");
         return;
       }
 
       setInviteQuota(null);
-      setInviteQuotaFailed(false);
+      setInviteLookupStatus("loading");
       void call<{ quota: number }>("POST", "/api/host/invitations/lookup", {
         token: value,
       })
         .then((answer) => {
           if (generation !== inviteLookupGeneration) return;
           if (!Number.isInteger(answer.quota) || answer.quota < 1) {
-            setInviteQuotaFailed(true);
+            setInviteLookupStatus("error");
             return;
           }
           setInviteQuota(answer.quota);
+          setInviteLookupStatus("ready");
         })
-        .catch(() => {
-          if (generation === inviteLookupGeneration) setInviteQuotaFailed(true);
+        .catch((reason: unknown) => {
+          if (generation !== inviteLookupGeneration) return;
+          if (reason instanceof HostError && reason.status === 404) {
+            setInviteLookupStatus("invalid");
+          } else {
+            setInviteLookupStatus("error");
+          }
         });
     },
   );
@@ -237,9 +252,11 @@ export function createJoinFlow(deps: JoinFlowDeps) {
     inviteCodeSent,
     inviteLogin,
     inviteQuota,
+    inviteLookupStatus,
     inviteQuotaFailed,
     inviteQuotaTarget,
     inviteQuotaEnough,
+    retryInviteLookup,
     switchInviteMode,
     updateInviteEmail,
     sendInviteCode,
