@@ -661,4 +661,75 @@ describe("stopping a Conversation's remaining work", () => {
       },
     );
   });
+
+  it("hides queued and foreign-Group Runs from Group shownActivities", () => {
+    const emptyActivity = (run: string, bot = "b1") => ({
+      run,
+      bot,
+      step: 0,
+      actions: [],
+      plan: [],
+      files: [],
+      error: null,
+      usage: null,
+    });
+    inRoot(
+      () => {
+        const current = group("g1", {
+          status: "working",
+          active_runs: [
+            { run: "r-run", bot: "b1", status: "running" },
+            { run: "r-queued-live", bot: "b1", status: "queued" },
+            { run: "r-queued-summary", bot: "b1", status: "queued" },
+            { run: "r-waiting", bot: "b2", status: "waiting" },
+          ],
+        });
+        return setup(
+          {
+            activeGroup: current,
+            groups: [current, group("g2", { status: "working" })],
+            runs: {
+              g1: {
+                active: {
+                  "r-run": "running",
+                  "r-queued-live": "queued",
+                  "r-waiting": "waiting",
+                },
+                last: null,
+              },
+              g2: { active: { "r-other-group": "running" }, last: null },
+            },
+          },
+          {
+            "r-run": "g1",
+            "r-queued-live": "g1",
+            "r-queued-summary": "g1",
+            "r-waiting": "g1",
+            "r-other-group": "g2",
+          },
+        );
+      },
+      ({ selectors, setGroupActivities, setChatState }) => {
+        setGroupActivities({
+          "r-run": emptyActivity("r-run", "b1"),
+          "r-queued-live": emptyActivity("r-queued-live", "b1"),
+          "r-queued-summary": emptyActivity("r-queued-summary", "b1"),
+          "r-waiting": emptyActivity("r-waiting", "b2"),
+          "r-other-group": emptyActivity("r-other-group", "b3"),
+        });
+        flush();
+        expect(selectors.shownActivities().map((entry) => entry.run)).toEqual(["r-run"]);
+
+        // Once the queued Run starts running, live state promotes it immediately.
+        setChatState((draft) => {
+          if (draft.runs.g1) draft.runs.g1.active["r-queued-live"] = "running";
+        });
+        flush();
+        expect(selectors.shownActivities().map((entry) => entry.run)).toEqual([
+          "r-run",
+          "r-queued-live",
+        ]);
+      },
+    );
+  });
 });

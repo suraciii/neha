@@ -26,8 +26,11 @@
      Run holds real process details to expand in place. */
 
   .activity__head {
+    display: inline-flex;
+    align-items: center;
     align-self: flex-start;
     justify-content: flex-start;
+    gap: var(--gap-cluster);
     max-width: 100%;
     min-width: 0;
     min-height: var(--h-ctl-md);

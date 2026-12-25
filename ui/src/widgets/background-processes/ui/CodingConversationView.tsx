@@ -263,12 +263,30 @@ function QuietState(props: { text: string; class?: string }) {
   );
 }
 
+function turnEndReason(turn: BackgroundProcessConversationTurn): string | null {
+  if (turn.status === "stopped") return t("chat.coding.reason.stopped");
+  const error = turn.error?.trim() ?? "";
+  if (error !== "") {
+    const mapped = knownFailureText(error);
+    if (mapped !== null) return mapped;
+  }
+  if (turn.status === "failed") {
+    const code = turn.exit_code;
+    if (code !== undefined && code !== 0) {
+      return t("chat.processes.conversation.failure.exitCode", { code });
+    }
+  }
+  return null;
+}
+
 function ConversationTurn(props: {
   turn: BackgroundProcessConversationTurn;
   botName: string | null;
   toolLabel: string;
   label: string;
   first: boolean;
+  isLast: boolean;
+  conversationRunning: boolean;
 }) {
   const [expanded, setExpanded] = createSignal(false);
   const prompt = () => props.turn.prompt ?? "";
@@ -301,6 +319,15 @@ function ConversationTurn(props: {
   const replyStamp = () => {
     const time = replyTime();
     return time === "" ? props.toolLabel : `${props.toolLabel} · ${time}`;
+  };
+  // Once the conversation has ended, the last turn's terminal reason belongs in
+  // the info popover beside the neutral transcript footer; earlier turns (or
+  // finished turns above a live follow-up) surface their interrupted/failed
+  // note inline so failures mid-session are not hidden.
+  const turnEndNote = () => {
+    if (props.isLast && !props.conversationRunning) return null;
+    if (props.turn.status !== "failed" && props.turn.status !== "stopped") return null;
+    return turnEndReason(props.turn) ?? t("chat.processes.conversation.failure.unknown");
   };
 
   return (
@@ -344,6 +371,7 @@ function ConversationTurn(props: {
           </div>
         )}
       </For>
+      <Show when={turnEndNote()}>{(note) => <p class="coding-conv__turn-note">{note()}</p>}</Show>
     </div>
   );
 }
@@ -521,20 +549,7 @@ export default function CodingConversationView(props: CodingConversationViewProp
   const endReason = () => {
     if (running()) return null;
     const turn = targetTurn();
-    if (turn === undefined) return null;
-    if (turn.status === "stopped") return t("chat.coding.reason.stopped");
-    const error = turn.error?.trim() ?? "";
-    if (error !== "") {
-      const mapped = knownFailureText(error);
-      if (mapped !== null) return mapped;
-    }
-    if (turn.status === "failed") {
-      const code = turn.exit_code;
-      if (code !== undefined && code !== 0) {
-        return t("chat.processes.conversation.failure.exitCode", { code });
-      }
-    }
-    return null;
+    return turn === undefined ? null : turnEndReason(turn);
   };
 
   const cwdValue = () => {
@@ -1329,6 +1344,8 @@ export default function CodingConversationView(props: CodingConversationViewProp
                           toolLabel={toolLabel() ?? ""}
                           label={displayLabel()}
                           first={index() === 0}
+                          isLast={index() === turns().length - 1}
+                          conversationRunning={running()}
                         />
                       </>
                     )}

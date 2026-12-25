@@ -2189,4 +2189,55 @@ describe("CodingConversationView reduced motion", () => {
       Object.defineProperty(window, "matchMedia", { configurable: true, value: original });
     }
   });
+
+  it("shows an inline failure or stopped note on earlier interrupted turns without duplicating the footer", async () => {
+    const h = setup(() =>
+      snapshot({
+        status: "running",
+        conversation: {
+          tool: "agy",
+          agent_session_id: "conv-1",
+          status: "running",
+          turns: [
+            turn({
+              process_session_id: "p-1",
+              started_at: AT,
+              ended_at: FIVE_MINUTES_LATER,
+              status: "failed",
+              exit_code: 2,
+              prompt: "First attempt",
+              replies: ["Started checking files."],
+              error: "The process exited with code 2",
+            }),
+            turn({
+              process_session_id: "p-1b",
+              started_at: FIVE_MINUTES_LATER,
+              ended_at: FIVE_MINUTES_LATER,
+              status: "failed",
+              prompt: "Second attempt",
+              replies: ["Checked config."],
+              error: "internal raw trace secret-xyz",
+            }),
+            turn({
+              process_session_id: "p-2",
+              started_at: NINE_MINUTES_LATER,
+              status: "running",
+              prompt: "Retry after fix",
+              replies: [],
+              live_status: "working",
+            }),
+          ],
+        },
+      }),
+    );
+    const body = within(h.view.baseElement);
+    await waitFor(() => {
+      expect(body.getByText("Started checking files.")).toBeTruthy();
+    });
+    expect(body.getByText("The process exited with code 2.")).toBeTruthy();
+    expect(body.getByText("The agent's run failed.")).toBeTruthy();
+    expect(body.queryByText(/secret-xyz/)).toBeNull();
+    expect(body.getByText("Working…")).toBeTruthy();
+    h.view.unmount();
+  });
 });
