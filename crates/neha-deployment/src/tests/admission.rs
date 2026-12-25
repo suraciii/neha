@@ -42,7 +42,7 @@ async fn start_mail_capture() -> (Mailer, Arc<Mutex<Vec<Value>>>, tokio::task::J
 
 #[tokio::test]
 async fn open_registration_and_admission_toggle_work_in_multi_and_single_space() {
-    // 1. Multi-Space: closed by default, toggleable by Operator, creates personal Space on open signup.
+    // 1. Multi-Space: closed by default, toggleable by Operator, lands open sign-up on guided first-Space creation.
     let fixture = Fixture::start().await;
     let root_cookie = fixture.set_up().await;
 
@@ -136,10 +136,8 @@ async fn open_registration_and_admission_toggle_work_in_multi_and_single_space()
     assert_eq!(newcomer_body["email"], json!("newcomer@example.com"));
     assert_eq!(newcomer_body["space_quota"], json!(1));
     assert!(
-        newcomer_body["url"]
-            .as_str()
-            .is_some_and(|url| url.contains("/__auth?code=")),
-        "multi-Space open registration must return a personal Space handoff URL: {newcomer_body}"
+        newcomer_body.get("url").is_none() || newcomer_body["url"].is_null(),
+        "multi-Space open registration should not silently create a Space: {newcomer_body}"
     );
     let spaces = fixture
         .get("/api/host/spaces", DOMAIN, Some(&newcomer_cookie))
@@ -147,7 +145,27 @@ async fn open_registration_and_admission_toggle_work_in_multi_and_single_space()
         .json::<Value>()
         .await
         .expect("spaces");
-    assert_eq!(spaces["spaces"].as_array().unwrap().len(), 1);
+    assert_eq!(spaces["spaces"].as_array().unwrap().len(), 0);
+    assert_eq!(spaces["suggested_address"], json!("newcomer"));
+
+    // Creating the first Space using the suggested address succeeds and clears suggested_address.
+    let created = fixture
+        .post(
+            "/api/host/spaces",
+            DOMAIN,
+            Some(&newcomer_cookie),
+            json!({ "name": "Newcomer's Space", "address": "newcomer" }),
+        )
+        .await;
+    assert_eq!(created.status(), StatusCode::OK);
+    let spaces_after = fixture
+        .get("/api/host/spaces", DOMAIN, Some(&newcomer_cookie))
+        .await
+        .json::<Value>()
+        .await
+        .expect("spaces after create");
+    assert_eq!(spaces_after["spaces"].as_array().unwrap().len(), 1);
+    assert!(spaces_after.get("suggested_address").is_none());
 
     // 2. Single-Space: Owner (Operator) switches to open; new Users join the default Space with display-name disambiguation.
     let single = Fixture::builder()
@@ -361,7 +379,8 @@ async fn email_otp_handles_anti_enumeration_totp_passwordless_signup_and_initial
         .await;
     assert_eq!(totp_done.status(), StatusCode::OK);
 
-    // 3. Switch to open registration: unknown email receives OTP, creates passwordless verified Account + personal Space + $5 initial credit.
+    // 3. Switch to open registration: unknown email receives OTP, creates passwordless verified Account;
+    //    creating its first Space grants the $5 initial credit.
     assert_eq!(
         fixture
             .patch(
@@ -400,7 +419,7 @@ async fn email_otp_handles_anti_enumeration_totp_passwordless_signup_and_initial
     let fast_body = verified.json::<Value>().await.unwrap();
     assert_eq!(fast_body["created"], json!(true));
     assert_eq!(fast_body["email_verified"], json!(true));
-    assert!(fast_body["url"].as_str().is_some());
+    assert!(fast_body.get("url").is_none() || fast_body["url"].is_null());
 
     let me = fixture
         .get("/api/host/me", DOMAIN, Some(&fast_cookie))
@@ -410,7 +429,29 @@ async fn email_otp_handles_anti_enumeration_totp_passwordless_signup_and_initial
         .unwrap();
     assert_eq!(me["has_password"], json!(false));
 
-    // Check that the Account received $5.00 initial credit because email was verified via OTP.
+    // Guided first-Space creation receives a verified suggested_address, and
+    // the Account received $5.00 initial credit because email was verified via OTP.
+    let spaces_before = fixture
+        .get("/api/host/spaces", DOMAIN, Some(&fast_cookie))
+        .await
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(spaces_before["spaces"].as_array().unwrap().len(), 0);
+    let suggested = spaces_before["suggested_address"]
+        .as_str()
+        .expect("suggested_address for 0-space account with quota");
+    assert_eq!(suggested, "fastjoin");
+
+    let created = fixture
+        .post(
+            "/api/host/spaces",
+            DOMAIN,
+            Some(&fast_cookie),
+            json!({ "name": "Fastjoin's Space", "address": suggested }),
+        )
+        .await;
+    assert_eq!(created.status(), StatusCode::OK);
     let account_id = me["id"].as_str().unwrap();
     let credit = fixture
         .get(
@@ -780,4 +821,87 @@ async fn reusable_space_invitations_enforce_max_uses_and_support_unlimited() {
             .status(),
         StatusCode::NOT_FOUND
     );
+}
+
+#[tokio::test]
+async fn zero_quota_account_with_pending_invitation_defaults_console_to_invitations() {
+    let (mailer, _calls, mail_task) = start_mail_capture().await;
+    let fixture = Fixture::builder().mailer(mailer).start().await;
+    let owner_cookie = fixture.set_up().await;
+
+    // Owner creates one Space and enters it to send a direct invitation.
+    let space = fixture.create_space(&owner_cookie, "Team").await;
+    let space_id = space["id"].as_str().unwrap();
+    let address = space["address"].as_str().unwrap();
+    let (host, space_cookie) = fixture.enter_space(&owner_cookie, space_id, address).await;
+
+    // Verified zero-quota member with no Spaces yet.
+    let (member, member_cookie) = fixture.account_cookie("invitee@example.com", 0).await;
+    fixture
+        ._running
+        .hosting
+        .cp
+        .store()
+        .mark_email_verified(member.id)
+        .await
+        .unwrap();
+
+    // Without pending invitations, default_section is "spaces".
+    let before = fixture
+        .get("/api/host/config", DOMAIN, Some(&member_cookie))
+        .await
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(before["console"]["default_section"], json!("spaces"));
+
+    // Send a direct invitation to the zero-quota member.
+    let invited = fixture
+        .post(
+            "/api/space/invitations",
+            &host,
+            Some(&space_cookie),
+            json!({ "recipient": "invitee@example.com" }),
+        )
+        .await;
+    assert_eq!(invited.status(), StatusCode::OK);
+    let invite_id = invited.json::<Value>().await.unwrap()["invitation"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Now the zero-quota, 0-Space account defaults to "invitations".
+    let with_pending = fixture
+        .get("/api/host/config", DOMAIN, Some(&member_cookie))
+        .await
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(
+        with_pending["console"]["default_section"],
+        json!("invitations")
+    );
+    assert_eq!(
+        with_pending["console"]["invitations"]["pending_count"],
+        json!(1)
+    );
+
+    // After accepting the invitation, the account belongs to a Space and defaults back to "spaces".
+    let accepted = fixture
+        .post(
+            &format!("/api/host/space-invitations/received/{invite_id}/accept"),
+            DOMAIN,
+            Some(&member_cookie),
+            json!({}),
+        )
+        .await;
+    assert_eq!(accepted.status(), StatusCode::OK);
+    let after = fixture
+        .get("/api/host/config", DOMAIN, Some(&member_cookie))
+        .await
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(after["console"]["default_section"], json!("spaces"));
+    mail_task.abort();
 }

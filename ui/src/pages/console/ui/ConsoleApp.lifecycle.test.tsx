@@ -1154,6 +1154,10 @@ describe("ConsoleApp account lifecycle", () => {
 
     await waitFor(() => expect(view.baseElement.textContent).toContain("Your email is verified."));
     await waitFor(() =>
+      expect(view.getByText("You have 1 pending Space invitation.")).toBeTruthy(),
+    );
+    flush(() => fireEvent.click(view.getByRole("button", { name: "View invitations" })));
+    await waitFor(() =>
       expect(view.getByRole("link", { name: /^Invitations/ }).textContent).toContain("1"),
     );
     expect(

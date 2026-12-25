@@ -487,7 +487,9 @@ describe("ConsoleApp Space creation", () => {
     mockHostApi({ account, spaces: { items: [], enterStatus: 503 } });
     const view = render(() => <ConsoleApp />);
 
-    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
+    await waitFor(() =>
+      expect(view.getByRole("heading", { name: "Create your Space" })).toBeTruthy(),
+    );
     const nameInput = await waitFor(() =>
       inputBySelector(view.baseElement, '.host__create input[placeholder="Work"]'),
     );
@@ -572,11 +574,14 @@ describe("ConsoleApp Your Spaces first creation", () => {
     mockHostApi({ account, spaces: { items: [] } });
     const view = render(() => <ConsoleApp />);
 
-    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
+    await waitFor(() =>
+      expect(view.getByRole("heading", { name: "Create your Space" })).toBeTruthy(),
+    );
     const name = await waitFor(() => view.getByLabelText<HTMLInputElement>("Name"));
     expect(name.value).toBe("Owner's Space");
     expect(view.baseElement.querySelector(".empty-state")).toBeNull();
     expect(view.baseElement.querySelector(".host__spaces-actions button")).toBeNull();
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Edit" })));
     expect(view.baseElement.querySelector(".host__address-domain")?.textContent).toBe(
       ".example.test",
     );

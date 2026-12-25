@@ -28,6 +28,14 @@ export interface SpacesHomeState {
   canCreate: boolean;
   /** Whether one origin serves both the Control Plane and its one Space. */
   singleOrigin: boolean;
+  /** Verified default address suggested by the Control Plane for a first Space. */
+  suggestedAddress?: string | null;
+  /** Whether the Console is showing the focused first-Space welcome card. */
+  firstSpaceFocus?: boolean;
+  /** Whether this Deployment lets the Account open the Invitations section. */
+  canJoinInvitations?: boolean;
+  /** Pending received Space invitations awaiting this Account's answer. */
+  pendingInvitationsCount?: number;
   /** From ConsoleApp's spaceName signal. */
   spaceName: string;
   /** From ConsoleApp's spaceAddress signal. */
@@ -81,6 +89,8 @@ export interface SpacesHomeActions {
   open: (space: Space) => void;
   /** From ConsoleApp's openSettings handler. */
   openSettings: (space: Space) => void;
+  /** Opens the Console's Invitations section. */
+  openInvitations?: () => void;
 }
 
 export interface SpacesHomeRefs {
@@ -107,11 +117,13 @@ export default function SpacesHome(props: SpacesHomeProps) {
   const menuTriggers = new Map<string, HTMLButtonElement>();
   const [creating, setCreating] = createSignal(false);
   const [nameEdited, setNameEdited] = createSignal(false);
+  const [editingAddress, setEditingAddress] = createSignal(false);
   const cooldown = createResendCooldown(60);
   let headingElement: HTMLHeadingElement | undefined;
   let createTrigger: HTMLButtonElement | undefined;
   let emptyCreateTrigger: HTMLButtonElement | undefined;
   let createNameInput: HTMLInputElement | undefined;
+  let createAddressInput: HTMLInputElement | undefined;
 
   // A quota names how many Spaces the Account may own in all, so a full quota
   // is the count already owned. The Deployment's own capability decides whether
@@ -124,6 +136,26 @@ export default function SpacesHome(props: SpacesHomeProps) {
     props.state.spaces.length === 0 &&
     canCreate() &&
     !props.state.singleOrigin;
+  const focusedWelcome = () => firstSpace() && props.state.firstSpaceFocus === true;
+  const showAddressFields = () =>
+    !firstSpace() ||
+    editingAddress() ||
+    props.state.spaceAddress !== "" ||
+    props.state.spaceAddressError !== null ||
+    (props.state.canSetCustomDomain === true && (props.state.spaceCustomHost ?? "") !== "") ||
+    (props.state.spaceCustomHostError ?? null) !== null;
+  const suggestedHost = () => {
+    const address = props.state.suggestedAddress?.trim() ?? "";
+    if (address === "" || props.domain === "") return "";
+    try {
+      const origin = new URL(props.origin);
+      return `${address}.${props.domain}${origin.port ? `:${origin.port}` : ""}`;
+    } catch {
+      return `${address}.${props.domain}`;
+    }
+  };
+  const showInvitationsAction = () =>
+    props.state.canJoinInvitations === true && props.actions.openInvitations !== undefined;
   const createNote = () =>
     props.state.canCreate
       ? quota() === 0
@@ -215,6 +247,7 @@ export default function SpacesHome(props: SpacesHomeProps) {
     if (await props.actions.create(event)) {
       setCreating(false);
       setNameEdited(false);
+      setEditingAddress(false);
       queueMicrotask(() => headingElement?.focus());
     }
   }
@@ -273,8 +306,8 @@ export default function SpacesHome(props: SpacesHomeProps) {
   }
 
   return (
-    <>
-      <section class="host__section">
+    <section class="host__section">
+      <Show when={!focusedWelcome()}>
         <div class="host__spaces-head">
           <div class="host__spaces-title">
             <h1
@@ -311,133 +344,182 @@ export default function SpacesHome(props: SpacesHomeProps) {
             </Show>
           </div>
         </div>
-        <Show when={props.state.emailVerification && props.state.account?.email_verified === false}>
-          <section
-            class="host__verify"
-            aria-labelledby="host-verify-title"
-            aria-busy={props.state.busy ? "true" : "false"}
-          >
-            <div class="host__verify-head">
-              <div class="host__verify-copy">
-                <h2 id="host-verify-title">{t("console.verify.title")}</h2>
-                <p class="host__muted">
-                  {props.state.initialCreditEnabled
-                    ? t("console.verify.hint_credit")
-                    : t("console.verify.hint")}
-                </p>
-              </div>
-              <Show when={!props.state.emailCodeSent}>
+      </Show>
+      <Show when={props.state.emailVerification && props.state.account?.email_verified === false}>
+        <section
+          class="host__verify"
+          aria-labelledby="host-verify-title"
+          aria-busy={props.state.busy ? "true" : "false"}
+        >
+          <div class="host__verify-head">
+            <div class="host__verify-copy">
+              <h2 id="host-verify-title">{t("console.verify.title")}</h2>
+              <p class="host__muted">
+                {props.state.initialCreditEnabled
+                  ? t("console.verify.hint_credit")
+                  : t("console.verify.hint")}
+              </p>
+            </div>
+            <Show when={!props.state.emailCodeSent}>
+              <Button
+                variant={firstSpace() ? "quiet" : "primary"}
+                onClick={() => void requestEmailCode()}
+                disabled={props.state.busy || cooldown.active()}
+              >
+                {props.state.emailCodeBusy === "request"
+                  ? t("console.verify.sending")
+                  : verifyLabel("send")}
+              </Button>
+            </Show>
+          </div>
+          <Show when={props.state.emailCodeSent}>
+            <form
+              id="host-verify-form"
+              class="host__verify-form"
+              onSubmit={props.actions.verifyEmail}
+              aria-busy={props.state.busy ? "true" : "false"}
+            >
+              <p class="host__muted host__verify-sent" role="status">
+                {t("console.verify.sent", { email: props.state.account?.email ?? "" })}
+              </p>
+              <Field
+                label={t("console.verify.code")}
+                class="host__verify-code"
+                forId="host-verify-code"
+                hintId="host-verify-code-hint"
+                hint={t("console.verify.code_hint")}
+              >
+                <Input
+                  id="host-verify-code"
+                  ref={(element) => {
+                    props.refs.setEmailCodeInput(element);
+                  }}
+                  class="host__code"
+                  type="text"
+                  inputmode="numeric"
+                  pattern="[0-9]{6}"
+                  maxlength={6}
+                  value={props.state.emailCode}
+                  onInput={(event) => {
+                    props.actions.setEmailCode(
+                      event.currentTarget.value.replace(/\D/g, "").slice(0, 6),
+                    );
+                    props.actions.setEmailVerificationError(null);
+                  }}
+                  autocomplete="one-time-code"
+                  autocapitalize="off"
+                  spellcheck={false}
+                  disabled={props.state.busy}
+                  required
+                />
+              </Field>
+              <div class="host__verify-actions">
                 <Button
-                  variant="primary"
+                  variant={firstSpace() ? "quiet" : "primary"}
+                  type="submit"
+                  disabled={props.state.busy}
+                >
+                  {props.state.emailCodeBusy === "verify"
+                    ? t("console.verify.verifying")
+                    : t("console.verify.action")}
+                </Button>
+                <Button
+                  variant="quiet"
                   onClick={() => void requestEmailCode()}
                   disabled={props.state.busy || cooldown.active()}
                 >
                   {props.state.emailCodeBusy === "request"
                     ? t("console.verify.sending")
-                    : verifyLabel("send")}
+                    : verifyLabel("resend")}
                 </Button>
-              </Show>
-            </div>
-            <Show when={props.state.emailCodeSent}>
-              <form
-                id="host-verify-form"
-                class="host__verify-form"
-                onSubmit={props.actions.verifyEmail}
-                aria-busy={props.state.busy ? "true" : "false"}
+              </div>
+            </form>
+          </Show>
+          <Show when={props.state.emailVerificationError}>
+            <Banner tone="error" class="host__verify-error">
+              {props.state.emailVerificationError}
+            </Banner>
+          </Show>
+        </section>
+      </Show>
+      <Show when={firstSpace() || creating()}>
+        <section
+          id="host-create-space-panel"
+          class="host__card host__create"
+          aria-labelledby="host-create-space-title"
+        >
+          <div class="host__section-head">
+            <Show
+              when={focusedWelcome()}
+              fallback={<h2 id="host-create-space-title">{t("console.create.title")}</h2>}
+            >
+              <h1
+                id="host-create-space-title"
+                ref={(element) => {
+                  headingElement = element;
+                  props.refs.setSpacesHeading(element);
+                }}
+                tabindex="-1"
               >
-                <p class="host__muted host__verify-sent" role="status">
-                  {t("console.verify.sent", { email: props.state.account?.email ?? "" })}
-                </p>
-                <Field
-                  label={t("console.verify.code")}
-                  class="host__verify-code"
-                  forId="host-verify-code"
-                  hintId="host-verify-code-hint"
-                  hint={t("console.verify.code_hint")}
-                >
-                  <Input
-                    id="host-verify-code"
-                    ref={(element) => {
-                      props.refs.setEmailCodeInput(element);
-                    }}
-                    class="host__code"
-                    type="text"
-                    inputmode="numeric"
-                    pattern="[0-9]{6}"
-                    maxlength={6}
-                    value={props.state.emailCode}
-                    onInput={(event) => {
-                      props.actions.setEmailCode(
-                        event.currentTarget.value.replace(/\D/g, "").slice(0, 6),
-                      );
-                      props.actions.setEmailVerificationError(null);
-                    }}
-                    autocomplete="one-time-code"
-                    autocapitalize="off"
-                    spellcheck={false}
-                    disabled={props.state.busy}
-                    required
-                  />
-                </Field>
-                <div class="host__verify-actions">
-                  <Button variant="primary" type="submit" disabled={props.state.busy}>
-                    {props.state.emailCodeBusy === "verify"
-                      ? t("console.verify.verifying")
-                      : t("console.verify.action")}
-                  </Button>
+                {t("console.create.welcome_title")}
+              </h1>
+            </Show>
+            <Show when={!firstSpace()}>
+              <Button variant="quiet" onClick={() => closeCreate(createTrigger)}>
+                {t("common.cancel")}
+              </Button>
+            </Show>
+          </div>
+          <p class="host__muted">
+            {firstSpace() ? t("console.create.welcome_hint") : t("console.create.hint")}
+          </p>
+          <form
+            onSubmit={(event) => void submitCreate(event)}
+            aria-busy={props.state.busy ? "true" : "false"}
+          >
+            <Field label={t("console.create.name")}>
+              <Input
+                ref={(element) => {
+                  createNameInput = element;
+                }}
+                value={props.state.spaceName}
+                onInput={(event) => {
+                  setNameEdited(true);
+                  props.actions.setSpaceName(event.currentTarget.value);
+                }}
+                placeholder={t("console.create.name_hint")}
+                maxlength={64}
+                required
+              />
+            </Field>
+            <Show
+              when={showAddressFields()}
+              fallback={
+                <div class="host__address-summary">
+                  <div class="host__address-summary-copy">
+                    <span class="host__address-summary-label">{t("console.create.url_label")}</span>
+                    <span class="host__address-summary-host mono">
+                      {suggestedHost() || t("console.create.url_auto")}
+                    </span>
+                  </div>
                   <Button
                     variant="quiet"
-                    onClick={() => void requestEmailCode()}
-                    disabled={props.state.busy || cooldown.active()}
+                    size="sm"
+                    type="button"
+                    disabled={props.state.busy}
+                    onClick={() => {
+                      if (props.state.spaceAddress === "" && props.state.suggestedAddress) {
+                        props.actions.setSpaceAddress(props.state.suggestedAddress);
+                      }
+                      setEditingAddress(true);
+                      queueMicrotask(() => createAddressInput?.focus());
+                    }}
                   >
-                    {props.state.emailCodeBusy === "request"
-                      ? t("console.verify.sending")
-                      : verifyLabel("resend")}
+                    {t("console.create.url_edit")}
                   </Button>
                 </div>
-              </form>
-            </Show>
-            <Show when={props.state.emailVerificationError}>
-              <Banner tone="error" class="host__verify-error">
-                {props.state.emailVerificationError}
-              </Banner>
-            </Show>
-          </section>
-        </Show>
-        <Show when={firstSpace() || creating()}>
-          <section
-            id="host-create-space-panel"
-            class="host__card host__create"
-            aria-labelledby="host-create-space-title"
-          >
-            <div class="host__section-head">
-              <h2 id="host-create-space-title">{t("console.create.title")}</h2>
-              <Show when={!firstSpace()}>
-                <Button variant="quiet" onClick={() => closeCreate(createTrigger)}>
-                  {t("common.cancel")}
-                </Button>
-              </Show>
-            </div>
-            <p class="host__muted">{t("console.create.hint")}</p>
-            <form
-              onSubmit={(event) => void submitCreate(event)}
-              aria-busy={props.state.busy ? "true" : "false"}
+              }
             >
-              <Field label={t("console.create.name")}>
-                <Input
-                  ref={(element) => {
-                    createNameInput = element;
-                  }}
-                  value={props.state.spaceName}
-                  onInput={(event) => {
-                    setNameEdited(true);
-                    props.actions.setSpaceName(event.currentTarget.value);
-                  }}
-                  placeholder={t("console.create.name_hint")}
-                  maxlength={64}
-                  required
-                />
-              </Field>
               <Field
                 label={t("console.create.address")}
                 hint={props.state.spaceAddressError ?? t("console.create.address_hint")}
@@ -451,10 +533,15 @@ export default function SpacesHome(props: SpacesHomeProps) {
                   }
                 >
                   <Input
+                    ref={(element) => {
+                      createAddressInput = element;
+                    }}
                     class="host__address-input mono"
                     value={props.state.spaceAddress}
                     onInput={(event) => props.actions.setSpaceAddress(event.currentTarget.value)}
-                    placeholder={t("console.create.address_placeholder")}
+                    placeholder={
+                      props.state.suggestedAddress || t("console.create.address_placeholder")
+                    }
                     autocomplete="off"
                     autocapitalize="off"
                     spellcheck={false}
@@ -490,92 +577,129 @@ export default function SpacesHome(props: SpacesHomeProps) {
                   />
                 </Field>
               </Show>
-              <Button variant="primary" type="submit" disabled={props.state.busy}>
-                {props.state.busy
-                  ? t("console.working")
-                  : firstSpace()
-                    ? t("console.create.start")
-                    : t("console.create.action")}
+            </Show>
+            <Button variant="primary" type="submit" disabled={props.state.busy}>
+              {props.state.busy
+                ? t("console.working")
+                : firstSpace()
+                  ? t("console.create.start")
+                  : t("console.create.action")}
+            </Button>
+          </form>
+        </section>
+        <Show when={focusedWelcome() && showInvitationsAction()}>
+          <p class="host__create-alt host__muted">
+            <Show
+              when={(props.state.pendingInvitationsCount ?? 0) > 0}
+              fallback={
+                <>
+                  <span>{t("console.create.join_prompt")}</span>
+                  <Button
+                    variant="link"
+                    type="button"
+                    onClick={() => props.actions.openInvitations?.()}
+                  >
+                    {t("console.create.join_action")}
+                  </Button>
+                </>
+              }
+            >
+              <span>
+                {t(
+                  props.state.pendingInvitationsCount === 1
+                    ? "console.create.pending_invite_one"
+                    : "console.create.pending_invite_many",
+                  { count: props.state.pendingInvitationsCount ?? 0 },
+                )}
+              </span>
+              <Button
+                variant="link"
+                type="button"
+                onClick={() => props.actions.openInvitations?.()}
+              >
+                {t("console.create.pending_invite_action")}
               </Button>
-            </form>
-          </section>
+            </Show>
+          </p>
         </Show>
+      </Show>
 
-        <Show when={props.state.spaces.length > 0}>
-          <ul class="host__spaces">
-            <For each={props.state.spaces}>
-              {(space) => (
-                <li class="host__space">
-                  <div class="host__space-main">
-                    <strong>{space.name}</strong>
-                    <span class="host__address">
-                      {props.state.singleOrigin
-                        ? hostOf(props.origin, space.address)
-                        : hostOf(space.url, `${space.address}.${props.domain}`)}
-                    </span>
-                    <Show when={space.status !== "active"}>
-                      <Badge class="host__badge" tone="warning">
-                        {t("console.spaces.paused")}
-                      </Badge>
-                    </Show>
-                  </div>
-                  <div class="host__space-actions">
-                    <Show when={!props.actions.ownsSpace(space)}>
-                      <Badge class="host__badge" tone="subtle">
-                        {space.role === "admin"
-                          ? t("console.space_invite.role.admin")
-                          : t("console.space_invite.role.member")}
-                      </Badge>
-                      <Button
-                        variant="quiet"
-                        onClick={(event) =>
-                          props.actions.requestLeaveSpace(space, event.currentTarget)
-                        }
-                        disabled={props.state.busy}
-                        ariaLabel={t("console.space_leave.aria", { name: space.name })}
-                      >
-                        {t("console.space_leave.action")}
-                      </Button>
-                    </Show>
+      <Show when={props.state.spaces.length > 0}>
+        <ul class="host__spaces">
+          <For each={props.state.spaces}>
+            {(space) => (
+              <li class="host__space">
+                <div class="host__space-main">
+                  <strong>{space.name}</strong>
+                  <span class="host__address">
+                    {props.state.singleOrigin
+                      ? hostOf(props.origin, space.address)
+                      : hostOf(space.url, `${space.address}.${props.domain}`)}
+                  </span>
+                  <Show when={space.status !== "active"}>
+                    <Badge class="host__badge" tone="warning">
+                      {t("console.spaces.paused")}
+                    </Badge>
+                  </Show>
+                </div>
+                <div class="host__space-actions">
+                  <Show when={!props.actions.ownsSpace(space)}>
+                    <Badge class="host__badge" tone="subtle">
+                      {space.role === "admin"
+                        ? t("console.space_invite.role.admin")
+                        : t("console.space_invite.role.member")}
+                    </Badge>
                     <Button
                       variant="quiet"
-                      onClick={() => props.actions.openSettings(space)}
-                      disabled={props.state.busy || space.status !== "active"}
+                      onClick={(event) =>
+                        props.actions.requestLeaveSpace(space, event.currentTarget)
+                      }
+                      disabled={props.state.busy}
+                      ariaLabel={t("console.space_leave.aria", { name: space.name })}
                     >
-                      {t("console.spaces.settings")}
+                      {t("console.space_leave.action")}
                     </Button>
-                    <Button
-                      variant="primary"
-                      onClick={() => props.actions.open(space)}
-                      disabled={props.state.busy || space.status !== "active"}
-                    >
-                      {t("console.spaces.open")}
-                    </Button>
-                    <Show when={spaceMenuItems(space).length > 0}>
-                      <ActionMenu
-                        label={t("notify.rowMenu", { name: space.name })}
-                        actionSize="md"
-                        disabled={props.state.busy}
-                        onTrigger={(element) => menuTriggers.set(space.id, element)}
-                        items={spaceMenuItems(space)}
-                      />
-                    </Show>
-                  </div>
-                </li>
-              )}
-            </For>
-          </ul>
-        </Show>
-        <Show when={props.state.spacesLoaded && props.state.spaces.length === 0 && !firstSpace()}>
-          <EmptyState
-            align="start"
-            size="sm"
-            title={
-              props.state.canCreate && quota() === 0
-                ? t("console.spaces.emptyJoin")
-                : t("console.spaces.empty")
-            }
-            action={
+                  </Show>
+                  <Button
+                    variant="quiet"
+                    onClick={() => props.actions.openSettings(space)}
+                    disabled={props.state.busy || space.status !== "active"}
+                  >
+                    {t("console.spaces.settings")}
+                  </Button>
+                  <Button
+                    variant="primary"
+                    onClick={() => props.actions.open(space)}
+                    disabled={props.state.busy || space.status !== "active"}
+                  >
+                    {t("console.spaces.open")}
+                  </Button>
+                  <Show when={spaceMenuItems(space).length > 0}>
+                    <ActionMenu
+                      label={t("notify.rowMenu", { name: space.name })}
+                      actionSize="md"
+                      disabled={props.state.busy}
+                      onTrigger={(element) => menuTriggers.set(space.id, element)}
+                      items={spaceMenuItems(space)}
+                    />
+                  </Show>
+                </div>
+              </li>
+            )}
+          </For>
+        </ul>
+      </Show>
+      <Show when={props.state.spacesLoaded && props.state.spaces.length === 0 && !firstSpace()}>
+        <EmptyState
+          align="start"
+          size="sm"
+          title={
+            props.state.canCreate && quota() === 0
+              ? t("console.spaces.emptyJoin")
+              : t("console.spaces.empty")
+          }
+          action={
+            <>
               <Show when={!firstSpace() && canCreate() && !creating()}>
                 <Button
                   variant="primary"
@@ -587,13 +711,22 @@ export default function SpacesHome(props: SpacesHomeProps) {
                   {t("console.create.title")}
                 </Button>
               </Show>
-            }
-          />
-        </Show>
-        <Show when={props.state.spacesLoaded && !canCreate() && createNote() !== null}>
-          <p class="host__muted">{createNote()}</p>
-        </Show>
-      </section>
-    </>
+              <Show when={props.state.canCreate && quota() === 0 && showInvitationsAction()}>
+                <Button
+                  variant="primary"
+                  type="button"
+                  onClick={() => props.actions.openInvitations?.()}
+                >
+                  {t("console.spaces.openInvitations")}
+                </Button>
+              </Show>
+            </>
+          }
+        />
+      </Show>
+      <Show when={props.state.spacesLoaded && !canCreate() && createNote() !== null}>
+        <p class="host__muted">{createNote()}</p>
+      </Show>
+    </section>
   );
 }

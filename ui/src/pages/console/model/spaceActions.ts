@@ -21,6 +21,8 @@ export interface SpaceActionDeps {
   setNotice: (message: string | null) => void;
   setError: (message: string | null) => void;
   loadSpaces: () => Promise<void>;
+  /** Verified default address suggested by the Control Plane for a first Space. */
+  suggestedAddress?: Accessor<string | null>;
   refs: SpaceActionRefs;
 }
 
@@ -51,6 +53,7 @@ function addressFailure(reason: unknown, address: string): string | null {
 export function createSpaceActions(deps: SpaceActionDeps) {
   const [spaceName, setSpaceName] = createSignal("");
   const [spaceAddress, setSpaceAddressValue] = createSignal("");
+  const [spaceAddressEdited, setSpaceAddressEdited] = createSignal(false);
   const [spaceAddressError, setSpaceAddressError] = createSignal<string | null>(null);
   const [spaceCustomHost, setSpaceCustomHostValue] = createSignal("");
   const [spaceCustomHostError, setSpaceCustomHostError] = createSignal<string | null>(null);
@@ -59,6 +62,7 @@ export function createSpaceActions(deps: SpaceActionDeps) {
 
   function setSpaceAddress(value: string) {
     setSpaceAddressValue(normalizeSpaceAddress(value));
+    setSpaceAddressEdited(true);
     setSpaceAddressError(null);
   }
 
@@ -70,6 +74,7 @@ export function createSpaceActions(deps: SpaceActionDeps) {
   function resetCreate() {
     setSpaceName("");
     setSpaceAddressValue("");
+    setSpaceAddressEdited(false);
     setSpaceAddressError(null);
     setSpaceCustomHostValue("");
     setSpaceCustomHostError(null);
@@ -88,7 +93,8 @@ export function createSpaceActions(deps: SpaceActionDeps) {
 
   async function create(event: SubmitEvent): Promise<boolean> {
     event.preventDefault();
-    const invalid = validateSpaceAddress(spaceAddress());
+    const explicitAddress = spaceAddress().trim();
+    const invalid = validateSpaceAddress(explicitAddress);
     if (invalid !== null) {
       setSpaceAddressError(invalid);
       return false;
@@ -96,40 +102,60 @@ export function createSpaceActions(deps: SpaceActionDeps) {
     setSpaceAddressError(null);
     setSpaceCustomHostError(null);
     const customHost = spaceCustomHost().trim();
+    const suggested =
+      !spaceAddressEdited() && explicitAddress === ""
+        ? (deps.suggestedAddress?.()?.trim() ?? "")
+        : "";
+    const requestedAddress = explicitAddress || suggested;
     let enterFailed = false;
     const ok = await deps.withBusy(async () => {
       let spaceId: string;
-      try {
-        const created = await call<CreatedSpaceResponse>("POST", "/api/host/spaces", {
+      const postCreate = (address?: string) =>
+        call<CreatedSpaceResponse>("POST", "/api/host/spaces", {
           name: spaceName().trim(),
-          ...(spaceAddress() ? { address: spaceAddress() } : {}),
+          ...(address ? { address } : {}),
           ...(customHost ? { custom_host: customHost } : {}),
         });
+      try {
+        const created = await postCreate(requestedAddress || undefined);
         spaceId = created.space.id;
       } catch (reason) {
-        const message = addressFailure(reason, spaceAddress());
-        if (message !== null) {
+        const message = addressFailure(reason, requestedAddress);
+        if (message !== null && explicitAddress === "" && suggested !== "") {
+          // Another user claimed the suggested address between the listing read
+          // and this click; let the Control Plane assign a fresh one quietly.
+          try {
+            const retried = await postCreate(undefined);
+            spaceId = retried.space.id;
+          } catch (retryReason) {
+            if (retryReason instanceof HostError && retryReason.status === 503) {
+              deps.setError(t("console.create.unavailable"));
+              return false;
+            }
+            throw retryReason;
+          }
+        } else if (message !== null) {
           setSpaceAddressError(message);
           return false;
-        }
-        if (
+        } else if (
           customHost !== "" &&
           reason instanceof HostError &&
           (reason.status === 400 || reason.status === 409)
         ) {
           setSpaceCustomHostError(reason.message);
           return false;
-        }
-        if (reason instanceof HostError && reason.status === 503) {
+        } else if (reason instanceof HostError && reason.status === 503) {
           deps.setError(t("console.create.unavailable"));
           return false;
+        } else {
+          throw reason;
         }
-        throw reason;
       }
       // The Space now exists. Clear the draft before entering so no failure can
       // leave the user on a form that would create a second Space.
       setSpaceName("");
       setSpaceAddressValue("");
+      setSpaceAddressEdited(false);
       setSpaceCustomHostValue("");
       try {
         await enterSpace(spaceId);

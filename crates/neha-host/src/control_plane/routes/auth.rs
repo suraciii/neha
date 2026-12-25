@@ -236,6 +236,22 @@ pub(super) async fn config(
         Some(account) => hosting.account_billing_visible(account).await,
         None => false,
     };
+    // A zero-quota multi-Space Account with no Spaces yet and pending received
+    // invitations lands straight on Invitations so it can accept one in a click
+    // instead of staring at an empty Your Spaces list.
+    let land_on_invitations = if !single_origin && pending_invitations > 0 {
+        match account.as_ref() {
+            Some(account) if account.space_quota == 0 && !account.is_operator => hosting
+                .store()
+                .spaces_for_account(account.id)
+                .await
+                .map(|spaces| spaces.is_empty())
+                .unwrap_or(false),
+            _ => false,
+        }
+    } else {
+        false
+    };
     // A Local deployment runs the Console inside the Space view, so it
     // advertises no Console of its own. Every hosted deployment tells the
     // client which sections it may open; administration exists only for an
@@ -245,6 +261,8 @@ pub(super) async fn config(
             ConsoleCapabilities {
                 default_section: if single_origin {
                     ConsoleSection::Account
+                } else if land_on_invitations {
+                    ConsoleSection::Invitations
                 } else {
                     ConsoleSection::Spaces
                 },

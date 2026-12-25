@@ -519,8 +519,11 @@ describe("ConsoleApp received invitations", () => {
     });
     const view = render(() => <ConsoleApp />);
 
-    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
+    await waitFor(() =>
+      expect(view.getByRole("heading", { name: "Create your Space" })).toBeTruthy(),
+    );
     expect(view.queryByRole("link", { name: /^Invitations/ })).toBeNull();
+    expect(view.queryByRole("button", { name: "Join with a link" })).toBeNull();
   });
 
   it("joins by a pasted link from Invitations", async () => {
