@@ -1138,17 +1138,16 @@ async fn a_specific_allow_rule_beats_a_wide_ask_rule() {
     // The derived allow rule is narrower, so it wins over the wide ask:
     // the same command runs without asking...
     let third = run_of(&submit(&mut local.socket, local.chat, "printf once more", None).await);
-    assert!(
-        waits_without_approval(&mut local.socket, local.chat).await,
-        "a matching allow rule does not ask again"
-    );
     answer_next_action(&mut local.device, "o").await;
     let finished = wait_run(&mut local.socket, third).await;
     assert_eq!(finished["status"], "succeeded");
+    assert!(
+        requested_approvals(&running, third).await.is_empty(),
+        "a matching allow rule does not ask again"
+    );
 
     // ...while other shell commands still ask.
     let fourth = run_of(&submit(&mut local.socket, local.chat, "rm build", None).await);
-    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
     let approval = approval_for_run(&mut local.socket, fourth).await;
     assert_eq!(approval["reason"], "rule");
     assert_eq!(approval["rule"], json!(ask_id), "the wide ask rule stays");
@@ -1661,13 +1660,13 @@ async fn a_restart_keeps_an_allowed_first_use_and_a_rule() {
     let mut device = connect_computer(&second, &local.machine, local.computer).await;
     wait_online(&mut socket, local.computer).await;
     let second_run = run_of(&submit(&mut socket, local.chat, "run pwd again", None).await);
-    assert!(
-        waits_without_approval(&mut socket, local.chat).await,
-        "the allowed first use replays, so the same Bot and User do not ask again"
-    );
     answer_next_action(&mut device, "o").await;
     let finished = wait_run(&mut socket, second_run).await;
     assert_eq!(finished["status"], "succeeded");
+    assert!(
+        requested_approvals(&second, second_run).await.is_empty(),
+        "the allowed first use replays, so the same Bot and User do not ask again"
+    );
     assert_eq!(
         last_message(&mut socket, local.chat).await["text"],
         "second"

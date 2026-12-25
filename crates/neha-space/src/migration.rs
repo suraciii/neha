@@ -2415,7 +2415,10 @@ pub async fn migrate_space(
         set_space_scope(&mut transaction, source.id).await?;
         delete_space_rows(&mut transaction, plans, source.id).await?;
         for plan in plans {
-            if plan.synthetic || plan.target == "space_master_keys" {
+            if plan.synthetic
+                || plan.target == "space_master_keys"
+                || source.counts[&plan.source] == 0
+            {
                 continue;
             }
             copy_table(
@@ -2470,7 +2473,10 @@ pub async fn migrate_space(
         }
         let chunked_outcome: Result<Vec<TableVerification>, MigrationError> = async {
             for plan in plans {
-                if plan.synthetic || plan.target == "space_master_keys" {
+                if plan.synthetic
+                    || plan.target == "space_master_keys"
+                    || source.counts[&plan.source] == 0
+                {
                     continue;
                 }
                 copy_table_chunked(&mut source_connection, runtime, plan, source.id).await?;
@@ -2835,6 +2841,11 @@ async fn verify_space_in_transaction(
             || V70_TABLES.contains(&plan.target.as_str())
         {
             let (source_checksum, target_checksum) = if rebuilt_projections {
+                let target_checksum = if target == 0 {
+                    empty_v37_checksum(plan)
+                } else {
+                    postgres_v37_checksum(connection, plan, source.id, CHECKSUM_BATCH_ROWS).await?
+                };
                 (
                     sqlite_v37_checksum(
                         oracle.as_mut().expect("rebuilt projection oracle"),
@@ -2843,9 +2854,9 @@ async fn verify_space_in_transaction(
                         CHECKSUM_BATCH_ROWS,
                     )
                     .await?,
-                    postgres_v37_checksum(connection, plan, source.id, CHECKSUM_BATCH_ROWS).await?,
+                    target_checksum,
                 )
-            } else if plan.synthetic {
+            } else if plan.synthetic || (source_count == 0 && target == 0) {
                 let empty = empty_v37_checksum(plan);
                 (empty.clone(), empty)
             } else {
