@@ -11,7 +11,7 @@ pub(super) struct FinishedRun {
     pub(super) bot: Id,
     acting: Id,
     started_at: Option<Timestamp>,
-    /// Standing Work or Automation started the Run.
+    /// Automation or Automation started the Run.
     automation: bool,
     /// Optional BCP-47 locale captured on the Run.
     locale: Option<String>,
@@ -591,9 +591,9 @@ pub(super) async fn finished_run(
             reply_files.push(file.clone());
         }
     }
-    // A silent Standing Work Run that chose NO_REPLY has no Message, File, or
+    // A silent Automation Run that chose NO_REPLY has no Message, File, or
     // Card to send. It must not compose the fallback text for an empty result.
-    if run.origin == RunOrigin::StandingWork
+    if run.origin == RunOrigin::Automation
         && data.status == RunStatus::Succeeded
         && reply.is_none()
         && reply_files.is_empty()
@@ -610,7 +610,7 @@ pub(super) async fn finished_run(
         bot: run.bot,
         acting: run.acting,
         started_at: run.started_at,
-        automation: run.origin == RunOrigin::StandingWork || run.standing_work.is_some(),
+        automation: run.origin == RunOrigin::Automation || run.automation.is_some(),
         locale: run.locale,
         reply_text: message.map(|message| message.text),
         reply_files,

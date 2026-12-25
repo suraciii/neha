@@ -15,7 +15,7 @@ use crate::projection::{
 #[cfg(any(test, feature = "test-support"))]
 use neha::id::Id;
 #[cfg(any(test, feature = "test-support"))]
-use neha::record::{Author, EventDraft, EventKind, StandingOutcome};
+use neha::record::{Author, AutomationOutcome, EventDraft, EventKind};
 #[cfg(any(test, feature = "test-support"))]
 use neha::seq::Seq;
 #[cfg(any(test, feature = "test-support"))]
@@ -225,12 +225,12 @@ impl FromDbRow for RunRow {
             message_id: row.get_str("message_id")?,
             origin: row.get_str("origin")?,
             quiet: row.get_int("quiet")?,
-            standing_work_id: row.get_opt_str("standing_work_id")?,
-            standing_scheduled_at: row.get_opt_i64("standing_scheduled_at")?,
-            standing_command: row.get_opt_str("standing_command")?,
-            standing_interval: row.get_opt_i64("standing_interval")?,
-            standing_generation: row.get_opt_i64("standing_generation")?,
-            standing_manual: row.get_int("standing_manual")?,
+            automation_id: row.get_opt_str("standing_work_id")?,
+            automation_scheduled_at: row.get_opt_i64("standing_scheduled_at")?,
+            automation_command: row.get_opt_str("standing_command")?,
+            automation_interval: row.get_opt_i64("standing_interval")?,
+            automation_generation: row.get_opt_i64("standing_generation")?,
+            automation_manual: row.get_int("standing_manual")?,
             status: row.get_str("status")?,
             started_at: row.get_opt_i64("started_at")?,
             started_seq: row.get_opt_i64("started_seq")?,
@@ -368,7 +368,7 @@ impl FromDbRow for VaultRequestRow {
     }
 }
 
-impl FromDbRow for StandingHistoryRow {
+impl FromDbRow for AutomationHistoryRow {
     fn from_db_row(row: &DbRow) -> Result<Self, StoreError> {
         Ok(Self {
             scheduled_at: row.get_i64("scheduled_at")?,
@@ -666,7 +666,7 @@ pub fn history_update_events(fixture: &HistoryFixture) -> (Vec<EventDraft>, Vec<
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub mod standing_baseline_fixture {
+pub mod automation_baseline_fixture {
     use super::*;
     use serde_json::json;
 
@@ -693,14 +693,14 @@ pub mod standing_baseline_fixture {
             run: Id,
             scheduled_at: i64,
             seq: i64,
-            outcome: Option<StandingOutcome>,
+            outcome: Option<AutomationOutcome>,
             outputs: &[Option<&str>],
         ) -> Self {
             let firing_run_id = outcome.as_ref().and_then(|outcome| match outcome {
-                StandingOutcome::Started { run, .. } | StandingOutcome::Checked { run } => {
+                AutomationOutcome::Started { run, .. } | AutomationOutcome::Checked { run } => {
                     Some(*run)
                 }
-                StandingOutcome::Skipped { .. } => None,
+                AutomationOutcome::Skipped { .. } => None,
             });
             Self {
                 run,
@@ -742,8 +742,8 @@ pub mod standing_baseline_fixture {
     }
 
     impl Fixture {
-        pub fn request(&self, seq: i64, manual: bool) -> StandingBaselineRequest {
-            StandingBaselineRequest {
+        pub fn request(&self, seq: i64, manual: bool) -> AutomationBaselineRequest {
+            AutomationBaselineRequest {
                 work: self.work,
                 current_run: self.current_run,
                 command: Some("check".to_owned()),
@@ -767,14 +767,14 @@ pub mod standing_baseline_fixture {
                 same_time,
                 1_000,
                 99,
-                Some(StandingOutcome::Checked { run: same_time }),
+                Some(AutomationOutcome::Checked { run: same_time }),
                 &[Some("same-time")],
             ),
             Seed::new(
                 started,
                 950,
                 40,
-                Some(StandingOutcome::Started {
+                Some(AutomationOutcome::Started {
                     run: Id::new(),
                     check: Some(started),
                 }),
@@ -784,21 +784,21 @@ pub mod standing_baseline_fixture {
                 tie,
                 950,
                 30,
-                Some(StandingOutcome::Checked { run: tie }),
+                Some(AutomationOutcome::Checked { run: tie }),
                 &[Some("tie-loser")],
             ),
             Seed::new(
                 older,
                 900,
                 20,
-                Some(StandingOutcome::Checked { run: older }),
+                Some(AutomationOutcome::Checked { run: older }),
                 &[Some("older")],
             ),
             Seed::new(
                 manual,
                 980,
                 50,
-                Some(StandingOutcome::Checked { run: manual }),
+                Some(AutomationOutcome::Checked { run: manual }),
                 &[Some("manual")],
             ),
         ];
@@ -811,7 +811,7 @@ pub mod standing_baseline_fixture {
                 run,
                 995,
                 90,
-                Some(StandingOutcome::Checked { run }),
+                Some(AutomationOutcome::Checked { run }),
                 &[Some("decoy")],
             ));
             let seed = decoys.last_mut().expect("decoy");
@@ -833,7 +833,7 @@ pub mod standing_baseline_fixture {
             Id::new(),
             970,
             70,
-            Some(StandingOutcome::Started {
+            Some(AutomationOutcome::Started {
                 run: Id::new(),
                 check: None,
             }),
@@ -853,7 +853,7 @@ pub mod standing_baseline_fixture {
             run,
             900,
             20,
-            Some(StandingOutcome::Checked { run }),
+            Some(AutomationOutcome::Checked { run }),
             &[Some("legacy")],
         );
         seed.legacy = true;
@@ -871,7 +871,7 @@ pub mod standing_baseline_fixture {
             newer,
             990,
             90,
-            Some(StandingOutcome::Checked { run: newer }),
+            Some(AutomationOutcome::Checked { run: newer }),
             &[Some("newer-legacy")],
         );
         legacy.legacy = true;
@@ -883,7 +883,7 @@ pub mod standing_baseline_fixture {
                     older,
                     900,
                     20,
-                    Some(StandingOutcome::Checked { run: older }),
+                    Some(AutomationOutcome::Checked { run: older }),
                     &[Some("older-complete")],
                 ),
                 legacy,
@@ -897,7 +897,7 @@ pub mod standing_baseline_fixture {
             run,
             980,
             50,
-            Some(StandingOutcome::Checked { run }),
+            Some(AutomationOutcome::Checked { run }),
             &[Some("manual")],
         );
         seed.manual = 1;
@@ -915,7 +915,7 @@ pub mod standing_baseline_fixture {
             broken,
             990,
             90,
-            Some(StandingOutcome::Checked { run: broken }),
+            Some(AutomationOutcome::Checked { run: broken }),
             &[Some("broken")],
         );
         if actions {
@@ -932,7 +932,7 @@ pub mod standing_baseline_fixture {
                     older,
                     900,
                     20,
-                    Some(StandingOutcome::Checked { run: older }),
+                    Some(AutomationOutcome::Checked { run: older }),
                     &[Some("older")],
                 ),
             ],
@@ -943,7 +943,7 @@ pub mod standing_baseline_fixture {
 #[cfg(test)]
 mod tests {
     use neha::id::Id;
-    use neha::record::StandingOutcome;
+    use neha::record::AutomationOutcome;
 
     use super::{search_like_pattern, sqlite_fts_query};
 
@@ -956,16 +956,16 @@ mod tests {
     }
 
     #[test]
-    fn standing_baseline_requires_firing_proof_and_rejects_malformed_outcome() {
+    fn automation_baseline_requires_firing_proof_and_rejects_malformed_outcome() {
         let run = Id::new();
-        let started = StandingOutcome::Started {
+        let started = AutomationOutcome::Started {
             run: Id::new(),
             check: Some(run),
         };
-        let baselines = super::standing_baseline_runs([
+        let baselines = super::automation_baseline_runs([
             serde_json::to_string(&started).unwrap(),
-            serde_json::to_string(&StandingOutcome::Checked { run }).unwrap(),
-            serde_json::to_string(&StandingOutcome::Started {
+            serde_json::to_string(&AutomationOutcome::Checked { run }).unwrap(),
+            serde_json::to_string(&AutomationOutcome::Started {
                 run: Id::new(),
                 check: None,
             })
@@ -973,6 +973,6 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(baselines, [run].into_iter().collect());
-        assert!(super::standing_baseline_runs(["{not json".to_owned()]).is_none());
+        assert!(super::automation_baseline_runs(["{not json".to_owned()]).is_none());
     }
 }

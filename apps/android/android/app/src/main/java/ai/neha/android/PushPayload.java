@@ -159,7 +159,7 @@ final class PushPayload {
 
     /** Localized notification title, matching {@code ui/public/sw.js}. */
     String notificationTitle(boolean chinese) {
-        if ("standing_stopped".equals(kind)) {
+        if ("automation_stopped".equals(kind)) {
             return chinese ? "自动化已停止" : "Automation stopped";
         }
         return title != null && !title.isEmpty() ? title : "Neha";
@@ -182,7 +182,7 @@ final class PushPayload {
         if ("question".equals(kind)) {
             return chinese ? "有一个问题要问你。" : "Has a question for you.";
         }
-        if ("standing_stopped".equals(kind)) {
+        if ("automation_stopped".equals(kind)) {
             return chinese ? "你创建的自动化已停止。" : "An Automation you created stopped.";
         }
         if ("message".equals(kind)) {

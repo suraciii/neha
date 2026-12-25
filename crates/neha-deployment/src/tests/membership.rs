@@ -169,9 +169,9 @@ async fn delegated_space_settings_include_hosting_and_keep_general_updates() {
     assert!(owner_local.owns());
     assert_eq!(member_local.role, neha::role::Role::Member);
 
-    let assert_settings = |settings: &Value, welcome_bot: bool, standing_work_paused: bool| {
+    let assert_settings = |settings: &Value, welcome_bot: bool, automations_paused: bool| {
         assert_eq!(settings["welcome_bot"], welcome_bot);
-        assert_eq!(settings["standing_work_paused"], standing_work_paused);
+        assert_eq!(settings["automations_paused"], automations_paused);
         assert_eq!(settings["hosted"], true);
         assert_eq!(settings["your_spaces_url"], ORIGIN);
         assert_eq!(settings["space_name"], "Settings");
@@ -190,7 +190,7 @@ async fn delegated_space_settings_include_hosting_and_keep_general_updates() {
         &owner_local,
         CommandCall::SpaceUpdate {
             welcome_bot: Some(false),
-            standing_work_paused: Some(true),
+            automations_paused: Some(true),
             allow_personal_providers: None,
         },
     )
@@ -2006,7 +2006,7 @@ async fn departure_previews_count_the_members_resources_without_names() {
         .expect("the Group id")
         .parse::<Id>()
         .expect("a Group identifier");
-    let work = neha_space::server::test_support::create_standing_work_for_test(
+    let work = neha_space::server::test_support::create_automation_for_test(
         &server,
         Id::new(),
         "impact-standing".to_owned(),
@@ -2014,7 +2014,7 @@ async fn departure_previews_count_the_members_resources_without_names() {
         group,
         owner_local.id,
         "Secret Standing".to_owned(),
-        neha::record::StandingTrigger::Schedule(neha::record::StandingSchedule {
+        neha::record::AutomationTrigger::Schedule(neha::record::AutomationSchedule {
             every_seconds: Some(300),
             ..Default::default()
         }),
@@ -2022,7 +2022,7 @@ async fn departure_previews_count_the_members_resources_without_names() {
         "UTC".to_owned(),
     )
     .await
-    .expect("the other Member's Standing Work");
+    .expect("the other Member's Automation");
     let owner_chat = execute_test_command(&server, &owner_local, CommandCall::ChatOpen { bot })
         .await
         .expect("the Owner Chat")["chat"]["id"]
@@ -2030,7 +2030,7 @@ async fn departure_previews_count_the_members_resources_without_names() {
         .expect("the Chat id")
         .parse::<Id>()
         .expect("a Chat identifier");
-    let chat_work = neha_space::server::test_support::create_standing_work_for_test(
+    let chat_work = neha_space::server::test_support::create_automation_for_test(
         &server,
         Id::new(),
         "impact-chat-standing".to_owned(),
@@ -2038,7 +2038,7 @@ async fn departure_previews_count_the_members_resources_without_names() {
         owner_chat,
         owner_local.id,
         "Private Standing".to_owned(),
-        neha::record::StandingTrigger::Schedule(neha::record::StandingSchedule {
+        neha::record::AutomationTrigger::Schedule(neha::record::AutomationSchedule {
             every_seconds: Some(300),
             ..Default::default()
         }),
@@ -2046,15 +2046,8 @@ async fn departure_previews_count_the_members_resources_without_names() {
         "UTC".to_owned(),
     )
     .await
-    .expect("the Chat Standing Work");
-    assert!(
-        server
-            .state
-            .read()
-            .unwrap()
-            .standing_work
-            .contains_key(&work)
-    );
+    .expect("the Chat Automation");
+    assert!(server.state.read().unwrap().automation.contains_key(&work));
 
     let leave = fixture
         .get(
@@ -2071,7 +2064,7 @@ async fn departure_previews_count_the_members_resources_without_names() {
     assert_eq!(leave["shared_pages_to_archive"], json!(1));
     assert_eq!(leave["private_pages_deleted"], json!(1));
     assert_eq!(leave["groups_needing_successor"], json!(1));
-    assert_eq!(leave["affected_other_standing_work"], json!(2));
+    assert_eq!(leave["affected_other_automations"], json!(2));
 
     let remove = fixture
         .get(
@@ -2105,8 +2098,8 @@ async fn departure_previews_count_the_members_resources_without_names() {
         .expect("the Member cleanup");
     {
         let state = server.state.read().unwrap();
-        assert!(!state.standing_work.contains_key(&work));
-        assert!(!state.standing_work.contains_key(&chat_work));
+        assert!(!state.automation.contains_key(&work));
+        assert!(!state.automation.contains_key(&chat_work));
     }
     let messages = server
         .store
@@ -2118,7 +2111,7 @@ async fn departure_previews_count_the_members_resources_without_names() {
         .iter()
         .find(|message| {
             message.text.contains(
-                "A Standing Work you created stopped because its Bot's owner left this Space.",
+                "An Automation you created stopped because its Bot's owner left this Space.",
             )
         })
         .expect("the affected creator is told");
@@ -2132,7 +2125,7 @@ async fn departure_previews_count_the_members_resources_without_names() {
         .events;
     for stopped in [work, chat_work] {
         assert!(events.iter().any(|event| {
-            event.kind == EventKind::StandingWorkStopped
+            event.kind == EventKind::AutomationStopped
                 && event.data["work"].as_str() == Some(&stopped.to_string())
         }));
     }

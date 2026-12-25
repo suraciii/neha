@@ -677,7 +677,7 @@ fn settle_completion(
     let quiet_origin = state.runs.get(&run).is_some_and(|view| {
         matches!(
             view.origin,
-            neha::record::RunOrigin::StandingWork | neha::record::RunOrigin::ProcessEvent
+            neha::record::RunOrigin::Automation | neha::record::RunOrigin::ProcessEvent
         ) || view.input.is_some()
     });
     let may_end_silently = presented_card
@@ -775,8 +775,7 @@ fn final_message_draft(
     let (mentions, automation) = {
         let state = state.read().map_err(|_| BotError::internal("state lock"))?;
         let viewed = state.runs.get(&run);
-        let standing =
-            viewed.is_some_and(|run| run.origin == neha::record::RunOrigin::StandingWork);
+        let standing = viewed.is_some_and(|run| run.origin == neha::record::RunOrigin::Automation);
         // Board replies address the Thread's members just like Group replies.
         let mentions =
             if neha_record::state::StateAccess::is_threaded_container(&*state, chat) && !standing {
@@ -2371,11 +2370,11 @@ mod tests {
     }
 
     #[test]
-    fn a_standing_work_reply_after_a_visible_action_may_still_end_silently() {
+    fn an_automation_reply_after_a_visible_action_may_still_end_silently() {
         let run = Id::new();
         let mut state = State::default();
         let mut view = run_view(run);
-        view.origin = neha::record::RunOrigin::StandingWork;
+        view.origin = neha::record::RunOrigin::Automation;
         view.actions.push(
             serde_json::from_value(json!({
                 "id": Id::new(),
@@ -2440,7 +2439,7 @@ mod tests {
     }
 
     #[test]
-    fn a_non_standing_work_reply_after_a_visible_action_keeps_the_sentinel_audible() {
+    fn a_non_automation_reply_after_a_visible_action_keeps_the_sentinel_audible() {
         let run = Id::new();
         let mut state = State::default();
         let mut view = run_view(run);
@@ -2613,7 +2612,7 @@ mod tests {
             allow_silent: false,
             origin: neha::record::RunOrigin::User,
             quiet: false,
-            standing_command: None,
+            automation_command: None,
             cwd: None,
             cwd_configured: false,
             access: Default::default(),

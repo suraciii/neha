@@ -2723,7 +2723,7 @@ fn a_quiet_watcher_run_never_enters_chat_state_or_failure_count() {
     let work = Id::new();
     state
         .apply(&acted_event(
-            EventKind::StandingWorkAdded,
+            EventKind::AutomationAdded,
             Author::Bot(bot),
             owner,
             serde_json::json!({
@@ -2752,10 +2752,10 @@ fn a_quiet_watcher_run_never_enters_chat_state_or_failure_count() {
                 "command": Id::new(),
                 "message": Id::new(),
                 "settles_command": false,
-                "origin": "standing_work",
-                "standing_work": work,
+                "origin": "automation",
+                "automation": work,
                 "quiet": true,
-                "standing_scheduled_at": "1970-01-01T00:05:00Z"
+                "automation_scheduled_at": "1970-01-01T00:05:00Z"
             }),
             5,
         ))
@@ -2771,10 +2771,10 @@ fn a_quiet_watcher_run_never_enters_chat_state_or_failure_count() {
             "command": Id::new(),
             "message": Id::new(),
             "settles_command": false,
-            "origin": "standing_work",
-            "standing_work": work,
+            "origin": "automation",
+            "automation": work,
             "quiet": true,
-            "standing_scheduled_at": "1970-01-01T00:05:00Z"
+            "automation_scheduled_at": "1970-01-01T00:05:00Z"
         }),
         6,
     );
@@ -2806,8 +2806,8 @@ fn a_quiet_watcher_run_never_enters_chat_state_or_failure_count() {
         ))
         .unwrap();
     assert_eq!(state.chats[&chat].status, ChatStatus::Idle);
-    assert_eq!(state.standing_work[&work].failures, 0);
-    assert!(state.cold().standing_firing_history(&work).is_none());
+    assert_eq!(state.automation[&work].failures, 0);
+    assert!(state.cold().automation_firing_history(&work).is_none());
 }
 
 #[test]
@@ -5496,7 +5496,7 @@ fn legacy_failure_sentences_name_their_class_and_other_text_names_none() {
 }
 
 #[test]
-fn a_standing_work_run_may_end_silently_after_shell_actions_but_not_after_a_steer() {
+fn an_automation_run_may_end_silently_after_shell_actions_but_not_after_a_steer() {
     let (mut state, owner, bot, chat) = bot_state(1);
     let run = Id::new();
     let view = || {
@@ -5538,7 +5538,7 @@ fn a_standing_work_run_may_end_silently_after_shell_actions_but_not_after_a_stee
     }))
     .unwrap();
     for (origin, expected) in [
-        (neha::record::RunOrigin::StandingWork, true),
+        (neha::record::RunOrigin::Automation, true),
         (neha::record::RunOrigin::ProcessEvent, true),
         (neha::record::RunOrigin::User, false),
     ] {
@@ -5553,12 +5553,12 @@ fn a_standing_work_run_may_end_silently_after_shell_actions_but_not_after_a_stee
         assert_eq!(
             state.run_may_end_silently(run),
             expected,
-            "StandingWork and ProcessEvent checks ignore the tool side effect"
+            "Automation and ProcessEvent checks ignore the tool side effect"
         );
     }
-    // An explicit steer still makes a StandingWork or ProcessEvent check audible.
+    // An explicit steer still makes an Automation or ProcessEvent check audible.
     for origin in [
-        neha::record::RunOrigin::StandingWork,
+        neha::record::RunOrigin::Automation,
         neha::record::RunOrigin::ProcessEvent,
     ] {
         let mut run_view = view();
@@ -5573,7 +5573,7 @@ fn a_standing_work_run_may_end_silently_after_shell_actions_but_not_after_a_stee
 
 #[test]
 fn queued_runs_capture_watched_and_schedule_origins_and_pre_taint() {
-    use neha::record::{RunOrigin, StandingTrigger};
+    use neha::record::{AutomationTrigger, RunOrigin};
 
     let (mut state, owner, bot, chat) = bot_state(1);
     let message = Id::new();
@@ -5621,18 +5621,18 @@ fn queued_runs_capture_watched_and_schedule_origins_and_pre_taint() {
         .unwrap();
     assert!(state.hot.runs[&child].origin_attended);
 
-    // A Schedule owner's Standing Work is captured at enqueue and inherited
+    // A Schedule owner's Automation is captured at enqueue and inherited
     // through the Subagent chain.
     let work = Id::new();
-    state.hot.standing_work.insert(
+    state.hot.automation.insert(
         work,
-        crate::state::StandingWorkView {
+        crate::state::AutomationView {
             work,
             bot,
             conversation: chat,
             creator: owner,
             name: "Daily".to_owned(),
-            trigger: StandingTrigger::Schedule(neha::record::StandingSchedule {
+            trigger: AutomationTrigger::Schedule(neha::record::AutomationSchedule {
                 at: None,
                 every_seconds: Some(300),
                 daily: None,
@@ -5657,8 +5657,8 @@ fn queued_runs_capture_watched_and_schedule_origins_and_pre_taint() {
     );
     let schedule_run = Id::new();
     let mut schedule_data = run_data(chat, bot, schedule_run);
-    schedule_data["origin"] = serde_json::json!("standing_work");
-    schedule_data["standing_work"] = serde_json::json!(work);
+    schedule_data["origin"] = serde_json::json!("automation");
+    schedule_data["automation"] = serde_json::json!(work);
     state
         .apply(&acted_event(
             EventKind::RunQueued,
@@ -5668,10 +5668,7 @@ fn queued_runs_capture_watched_and_schedule_origins_and_pre_taint() {
             13,
         ))
         .unwrap();
-    assert_eq!(
-        state.hot.runs[&schedule_run].origin_standing_work,
-        Some(work)
-    );
+    assert_eq!(state.hot.runs[&schedule_run].origin_automation, Some(work));
     assert!(!state.hot.runs[&schedule_run].origin_attended);
 
     let schedule_child = Id::new();
@@ -5689,7 +5686,7 @@ fn queued_runs_capture_watched_and_schedule_origins_and_pre_taint() {
         ))
         .unwrap();
     assert_eq!(
-        state.hot.runs[&schedule_child].origin_standing_work,
+        state.hot.runs[&schedule_child].origin_automation,
         Some(work)
     );
 
@@ -5712,7 +5709,7 @@ fn queued_runs_capture_watched_and_schedule_origins_and_pre_taint() {
     let mut delivery_data = run_data(chat, bot, schedule_delivery);
     delivery_data["message"] = serde_json::json!(user_message);
     delivery_data["origin"] = serde_json::json!("subagent_delivery");
-    delivery_data["origin_standing_work"] = serde_json::json!(work);
+    delivery_data["origin_automation"] = serde_json::json!(work);
     state
         .apply(&acted_event(
             EventKind::RunQueued,
@@ -5724,22 +5721,22 @@ fn queued_runs_capture_watched_and_schedule_origins_and_pre_taint() {
         .unwrap();
     assert!(!state.hot.runs[&schedule_delivery].origin_attended);
     assert_eq!(
-        state.hot.runs[&schedule_delivery].origin_standing_work,
+        state.hot.runs[&schedule_delivery].origin_automation,
         Some(work)
     );
 
-    // A Watcher Standing Work ID passed in origin_standing_work is rejected
+    // A Watcher Automation ID passed in origin_automation is rejected
     // from scheduled trust while keeping the delivery unattended.
     let watcher_work = Id::new();
-    state.hot.standing_work.insert(
+    state.hot.automation.insert(
         watcher_work,
-        crate::state::StandingWorkView {
+        crate::state::AutomationView {
             work: watcher_work,
             bot,
             conversation: chat,
             creator: owner,
             name: "Watch".to_owned(),
-            trigger: StandingTrigger::Watch(neha::record::StandingWatch {
+            trigger: AutomationTrigger::Watch(neha::record::AutomationWatch {
                 command: "true".to_owned(),
                 every_seconds: 300,
             }),
@@ -5762,7 +5759,7 @@ fn queued_runs_capture_watched_and_schedule_origins_and_pre_taint() {
     let mut watcher_child_data = run_data(chat, bot, watcher_child);
     watcher_child_data["origin"] = serde_json::json!("subagent");
     watcher_child_data["subagent"] = serde_json::json!(Id::new());
-    watcher_child_data["origin_standing_work"] = serde_json::json!(watcher_work);
+    watcher_child_data["origin_automation"] = serde_json::json!(watcher_work);
     state
         .apply(&acted_event(
             EventKind::RunQueued,
@@ -5772,7 +5769,7 @@ fn queued_runs_capture_watched_and_schedule_origins_and_pre_taint() {
             17,
         ))
         .unwrap();
-    assert_eq!(state.hot.runs[&watcher_child].origin_standing_work, None);
+    assert_eq!(state.hot.runs[&watcher_child].origin_automation, None);
     assert!(!state.hot.runs[&watcher_child].origin_attended);
 
     // A Board Task created in a tainted Run starts its claiming Run external

@@ -125,17 +125,17 @@ export function createPreferencesSection(deps: PreferencesSectionDeps) {
     }
   }
 
-  async function setStandingWorkPaused(value: boolean): Promise<boolean> {
+  async function setAutomationsPaused(value: boolean): Promise<boolean> {
     const fail = deps.beginWrite();
     try {
       // Only the changed field goes on the wire: the Space keeps every other
       // policy, so two admins editing different switches never overwrite
       // each other.
       const answer = await commands.command("space_update", {
-        standing_work_paused: value,
+        automations_paused: value,
       });
       patch({
-        standingWorkPaused: answer.standing_work_paused,
+        automationsPaused: answer.automations_paused,
         allowPersonalProviders: answer.allow_personal_providers ?? state.allowPersonalProviders,
         managing: false,
       });
@@ -153,7 +153,7 @@ export function createPreferencesSection(deps: PreferencesSectionDeps) {
         allow_personal_providers: value,
       });
       patch({
-        standingWorkPaused: answer.standing_work_paused,
+        automationsPaused: answer.automations_paused,
         allowPersonalProviders: answer.allow_personal_providers ?? value,
         managing: false,
       });
@@ -172,7 +172,7 @@ export function createPreferencesSection(deps: PreferencesSectionDeps) {
     addException,
     removeException,
     toggleException,
-    setStandingWorkPaused,
+    setAutomationsPaused,
     setAllowPersonalProviders,
   };
 }

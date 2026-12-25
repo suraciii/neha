@@ -609,7 +609,7 @@ impl FanoutRouter {
 /// Publishes recorded events to the internal bus and every candidate connection.
 ///
 /// This is the only production event-publishing helper. The internal broadcast is
-/// retained for push, expiry, and Standing Work; WebSocket consumers never
+/// retained for push, expiry, and Automation; WebSocket consumers never
 /// subscribe to it directly.
 pub(crate) fn publish(
     internal: &broadcast::Sender<Event>,

@@ -15,6 +15,7 @@ import {
 import { BotAvatar, BotPictureDialog, describePicture } from "@/entities/bot";
 import type {
   Account,
+  AutomationView,
   BoardView,
   Bot,
   BotAccess,
@@ -35,7 +36,6 @@ import type {
   Rule,
   RunActivity,
   Skill,
-  StandingWorkView,
   ThinkingLevel,
   User,
 } from "@/shared/api";
@@ -67,6 +67,7 @@ import SegmentedControl from "@/shared/ui/SegmentedControl";
 import StatePill from "@/shared/ui/StatePill";
 import SwitchControl from "@/shared/ui/Switch";
 import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
+import type { AutomationState } from "../model/automation";
 import type { MemorySave } from "../model/botPage";
 import {
   accepted,
@@ -87,9 +88,8 @@ import {
 } from "../model/botTemplate";
 import { createNotificationMuteToggle } from "../model/notifications";
 import type { BotPanelEntry, BotPanelIntent } from "../model/panels";
-import type { StandingWorkState } from "../model/standing";
+import BotAutomations from "./BotAutomations";
 import BotModelPicker from "./BotModelPicker";
-import BotStandingWork from "./BotStandingWork";
 import BotTemplateLink from "./BotTemplateLink";
 import ActivityTab from "./botPanel/ActivityTab";
 import { refusedAccessMessage, specificAccessError } from "./botPanel/accessError";
@@ -111,7 +111,7 @@ const SECTIONS = [
   "tools",
   "activity",
   "rules",
-  "standing",
+  "automations",
 ] as const;
 type Section = (typeof SECTIONS)[number];
 
@@ -125,13 +125,13 @@ const ADVANCED = new Set<Section>(["computer", "tools", "rules"]);
 // show (an older Space has no Automations to link to).
 function entrySection(
   entry: BotPanelEntry | "share" | undefined,
-  standingSupported: boolean,
+  automationSupported: boolean,
   soloLocal: boolean,
   primary: boolean,
   owner: boolean,
 ): Section {
   const requested = entry ?? "info";
-  if (requested === "standing" && !standingSupported) return "info";
+  if (requested === "automations" && !automationSupported) return "info";
   // The owner's access editor is the Share sheet, so only a reader who is not
   // the owner still reaches the old read-only page by a deep link. A personal
   // Local Deployment hides it and the Primary Bot is always the owner's own.
@@ -380,13 +380,13 @@ interface BotPanelProps {
   // Saves one memory entry, and answers whether the Space accepted it.
   onMemorySave: (write: MemorySave) => Promise<boolean>;
   // The Automations page reads and changes the record through the runtime.
-  standing: StandingWorkState;
-  onStandingLoad: () => void;
-  onStandingHistory: (work: string) => void;
-  onStandingPause: (work: string, paused: boolean) => void;
-  onStandingRun: (work: string) => void;
-  onStandingRemove: (work: string) => Promise<void>;
-  onStandingEdit: (work: StandingWorkView, field: "schedule" | "prompt") => void;
+  standing: AutomationState;
+  onAutomationLoad: () => void;
+  onAutomationHistory: (work: string) => void;
+  onAutomationPause: (work: string, paused: boolean) => void;
+  onAutomationRun: (work: string) => void;
+  onAutomationRemove: (work: string) => Promise<void>;
+  onAutomationEdit: (work: AutomationView, field: "schedule" | "prompt") => void;
   // The signed-in User's per-Bot notification mute, shared with every entry.
   notificationBusy: (scope: NotificationScope) => boolean;
   notificationMuted: (scope: NotificationScope) => boolean;
@@ -410,7 +410,7 @@ export default function BotPanel(props: BotPanelProps) {
     if (state?.view !== "bots" || state.bot !== props.bot.id) return undefined;
     const saved = SECTIONS.find((page) => page === state.nehaBotSection);
     if (saved === "rules" && props.bot.owner !== props.account.id) return "info";
-    if (saved === "standing" && !props.standing.supported) return "info";
+    if (saved === "automations" && !props.standing.supported) return "info";
     if (saved === "share") {
       // The owner's old share link now opens the Share sheet; a reader who is
       // not the owner still has the read-only access page.
@@ -2003,11 +2003,11 @@ export default function BotPanel(props: BotPanelProps) {
                       <button
                         class="bot-settings__row"
                         type="button"
-                        data-bot-tab="standing"
-                        onClick={() => openSection("standing")}
+                        data-bot-tab="automations"
+                        onClick={() => openSection("automations")}
                       >
                         <Icon name="repeat" size="lg" />
-                        <span class="bot-settings__row-label">{t("bot.tab.standing")}</span>
+                        <span class="bot-settings__row-label">{t("bot.tab.automations")}</span>
                         <Icon name="chevron-right" class="bot-settings__chevron" />
                       </button>
                     </Show>
@@ -2799,12 +2799,12 @@ export default function BotPanel(props: BotPanelProps) {
                     />
                   </Match>
 
-                  <Match when={section() === "standing"}>
-                    <BotStandingWork
+                  <Match when={section() === "automations"}>
+                    <BotAutomations
                       bot={bot()}
                       soloLocal={props.soloLocal}
                       standing={props.standing}
-                      onLoad={props.onStandingLoad}
+                      onLoad={props.onAutomationLoad}
                       onManage={props.onOpenAutomations}
                     />
                   </Match>

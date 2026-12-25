@@ -32,16 +32,16 @@ impl StoreReader {
         self.backend.total_file_bytes().await
     }
 
-    /// Returns the current prompt and its author for one Standing Work.
+    /// Returns the current prompt and its author for one Automation.
     ///
     /// The Hot projection keeps both, so Auto review reads them there. This is
     /// the fallback for a record written before the projection kept the author:
     /// one bounded query that returns the latest creation or prompt-edit event.
-    pub async fn standing_prompt_source(
+    pub async fn automation_prompt_source(
         &self,
         work: Id,
     ) -> Result<Option<(String, Id)>, StoreError> {
-        self.backend.standing_prompt_source(work).await
+        self.backend.automation_prompt_source(work).await
     }
 
     /// Returns the origin facts one `TaskCreated` event recorded for a Task.
@@ -108,15 +108,15 @@ impl StoreReader {
             .run_status_counts()
     }
 
-    /// Reads the latest projected quiet check that owns a Standing Work firing.
-    pub async fn standing_baseline(
+    /// Reads the latest projected quiet check that owns an Automation firing.
+    pub async fn automation_baseline(
         &self,
-        request: read::StandingBaselineRequest,
+        request: read::AutomationBaselineRequest,
     ) -> Result<Option<neha::computer::ShellOutput>, StoreError> {
         self.backend
-            .projection_read(read::ReadRequest::StandingBaseline(request))
+            .projection_read(read::ReadRequest::AutomationBaseline(request))
             .await?
-            .standing_baseline()
+            .automation_baseline()
     }
 
     /// Reads a Conversation's Messages after a cursor, oldest first.
@@ -453,22 +453,22 @@ impl StoreReader {
             .unwrap_or_default())
     }
 
-    /// Counts admitted Standing Work firings and unfired quiet checks in `(since, until]`,
+    /// Counts admitted Automation firings and unfired quiet checks in `(since, until]`,
     /// optionally excluding one Run ID (used when a quiet check transfers its slot).
-    pub async fn standing_admissions_in_window(
+    pub async fn automation_admissions_in_window(
         &self,
         since: neha::time::Timestamp,
         until: neha::time::Timestamp,
         excluded: Option<Id>,
     ) -> Result<u64, StoreError> {
         self.backend
-            .projection_read(read::ReadRequest::StandingAdmissionsInWindow {
+            .projection_read(read::ReadRequest::AutomationAdmissionsInWindow {
                 since,
                 until,
                 excluded,
             })
             .await?
-            .standing_admissions()
+            .automation_admissions()
     }
 
     /// Reads one File's immutable projection row.

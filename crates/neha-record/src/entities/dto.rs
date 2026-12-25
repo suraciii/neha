@@ -126,7 +126,7 @@ pub struct SpaceSettingsDto {
     #[serde(default)]
     pub welcome_bot_setting: Option<bool>,
     #[serde(default)]
-    pub standing_work_paused: bool,
+    pub automations_paused: bool,
     #[serde(default)]
     pub allow_personal_providers_setting: Option<bool>,
     /// The Space's web search configuration; absent reads as automatic mode.
@@ -189,25 +189,25 @@ pub struct ActiveRunDto {
     /// Whether the Run was queued from an owner-watched conversation.
     #[serde(default)]
     pub origin_attended: bool,
-    /// The Schedule Standing Work a derived Subagent or Delivery came from.
+    /// The Schedule Automation a derived Subagent or Delivery came from.
     #[serde(default)]
-    pub origin_standing_work: Option<Id>,
+    pub origin_automation: Option<Id>,
     #[serde(default)]
-    pub standing_work: Option<Id>,
+    pub automation: Option<Id>,
     #[serde(default)]
     pub quiet: bool,
     #[serde(default)]
-    pub standing_command: Option<String>,
+    pub automation_command: Option<String>,
     #[serde(default)]
-    pub standing_interval: Option<u64>,
+    pub automation_interval: Option<u64>,
     #[serde(default)]
-    pub standing_generation: Option<u64>,
+    pub automation_generation: Option<u64>,
     #[serde(default)]
-    pub standing_scheduled_at: Option<Timestamp>,
+    pub automation_scheduled_at: Option<Timestamp>,
     #[serde(default)]
-    pub standing_manual: bool,
+    pub automation_manual: bool,
     #[serde(default)]
-    pub standing_instruction: Option<String>,
+    pub automation_instruction: Option<String>,
     #[serde(default)]
     pub session_time_zone: Option<String>,
     /// The UI locale the User reads, when the Run was queued from a Client.
@@ -326,15 +326,15 @@ impl From<&RunView> for ActiveRunDto {
             allow_silent: source.allow_silent,
             origin: source.origin,
             origin_attended: source.origin_attended,
-            origin_standing_work: source.origin_standing_work,
-            standing_work: source.standing_work,
+            origin_automation: source.origin_automation,
+            automation: source.automation,
             quiet: source.quiet,
-            standing_command: source.standing_command.clone(),
-            standing_interval: source.standing_interval,
-            standing_generation: source.standing_generation,
-            standing_scheduled_at: source.standing_scheduled_at,
-            standing_manual: source.standing_manual,
-            standing_instruction: source.standing_instruction.clone(),
+            automation_command: source.automation_command.clone(),
+            automation_interval: source.automation_interval,
+            automation_generation: source.automation_generation,
+            automation_scheduled_at: source.automation_scheduled_at,
+            automation_manual: source.automation_manual,
+            automation_instruction: source.automation_instruction.clone(),
             session_time_zone: source.session_time_zone.clone(),
             locale: source.locale.clone(),
             budget_deadline: source.budget_deadline,

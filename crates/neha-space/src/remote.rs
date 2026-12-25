@@ -86,7 +86,7 @@ pub struct RemoteConnector {
     pull_timeout: Duration,
     /// A test override for the Hosted Worker queue budget.
     queue_timeout: Option<Duration>,
-    /// Whether this Run is unattended Standing Work (a Schedule or Watcher
+    /// Whether this Run is unattended Automation (a Schedule or Watcher
     /// check). Its demand is `Watcher`-kind, so it queues at unattended
     /// priority and waits with the Watcher queue budget.
     unattended: bool,
@@ -97,14 +97,14 @@ pub struct RemoteConnector {
     yieldable: bool,
 }
 
-/// Returns whether one Run origin is unattended Standing Work.
+/// Returns whether one Run origin is unattended Automation.
 ///
-/// A Schedule and a Watcher are both Standing Work: their optional Computer
+/// A Schedule and a Watcher are both Automation: their optional Computer
 /// work must not compete with a User's interactive Run for a Hosted Worker
 /// slot. Every other origin keeps interactive demand.
 #[must_use]
 pub(crate) const fn is_unattended_origin(origin: neha::record::RunOrigin) -> bool {
-    matches!(origin, neha::record::RunOrigin::StandingWork)
+    matches!(origin, neha::record::RunOrigin::Automation)
 }
 
 impl RemoteConnector {
@@ -156,7 +156,7 @@ impl RemoteConnector {
         self
     }
 
-    /// Marks this demand as unattended Standing Work.
+    /// Marks this demand as unattended Automation.
     ///
     /// Unattended demand takes the Watcher demand kind (unattended priority
     /// and the short Watcher idle window) and the Watcher queue budget.
@@ -837,7 +837,7 @@ impl RemoteRuntime {
     /// Formats a lazy bind refusal as an [`ActionResult`].
     ///
     /// Preserves the exact [`QUEUE_EXHAUSTED_MESSAGE`] in `result.error` for
-    /// UI / StandingWork / Push matching, while attaching the non-Computer
+    /// UI / Automation / Push matching, while attaching the non-Computer
     /// fallback hint to `result.output` on the very first User Chat Run that
     /// hits a full Hosted Worker queue.
     fn bind_failure_result(&self, reason: String) -> ActionResult {

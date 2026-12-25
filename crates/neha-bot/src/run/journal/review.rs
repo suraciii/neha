@@ -1,7 +1,7 @@
 //! Auto review waits and cards for tainted writes.
 //!
-//! Reviews a tainted Standing Work write and records the review card a
-//! Memory or Standing Work call waits on.
+//! Reviews a tainted Automation write and records the review card a
+//! Memory or Automation call waits on.
 
 use neha::id::Id;
 use neha_loop::{LoopError, RecordedCall as LoopCall};
@@ -13,11 +13,11 @@ use super::approval_card::{
 };
 use super::recorder::RunRecorder;
 
-/// Returns whether Minimal prompts may skip a tainted Standing Work write.
+/// Returns whether Minimal prompts may skip a tainted Automation write.
 ///
 /// A tainted `automation_create` or `automation_update` is never skipped, so
 /// outside content can never silently add or rewrite the owner's automations;
-/// the reviewer still fails closed to the User. Routine tainted Standing Work
+/// the reviewer still fails closed to the User. Routine tainted Automation
 /// writes in the owner's watched solo work keep their Minimal prompts skip.
 pub(super) fn minimal_prompts_skips_tainted_write(
     state: &neha_record::state::State,
@@ -35,7 +35,7 @@ pub(super) fn minimal_prompts_skips_tainted_write(
 }
 
 impl RunRecorder<'_, '_> {
-    /// Reviews a tainted Standing Work write and waits when review asks.
+    /// Reviews a tainted Automation write and waits when review asks.
     pub(super) async fn tainted_standing_wait(
         &mut self,
         step: u32,
@@ -65,7 +65,7 @@ impl RunRecorder<'_, '_> {
             call.tool.as_str(),
             neha_loop::tools::AUTOMATION_CREATE | neha_loop::tools::AUTOMATION_UPDATE
         );
-        // Minimal prompts skips routine Standing Work in the owner's watched
+        // Minimal prompts skips routine Automation in the owner's watched
         // solo conversation even after external content was read, except a
         // tainted automation create or update: external content can never
         // write or rewrite the owner's automations silently.
@@ -98,7 +98,7 @@ impl RunRecorder<'_, '_> {
             &call.arguments,
             AutoReviewPolicy {
                 // No reviewer falls back to Standard: a create or update
-                // still asks the User, while a routine Standing Work call
+                // still asks the User, while a routine Automation call
                 // keeps running. A reviewer that asked or could not answer
                 // always leaves the card.
                 allow_without_target: !ask_tainted_write,

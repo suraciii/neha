@@ -139,6 +139,7 @@ pub mod chats;
 pub mod cold;
 pub mod cold_read;
 pub use chats::format_message_text;
+pub mod automation;
 pub mod computers;
 pub mod container;
 pub mod groups;
@@ -151,10 +152,9 @@ pub mod questions;
 pub mod runs;
 pub mod schedule;
 pub mod skills;
-pub mod standing;
 pub mod taint;
 pub mod task_chain;
-pub use standing::update_standing_work;
+pub use automation::update_automation;
 pub mod users;
 pub mod vault;
 pub mod waits;
@@ -825,7 +825,7 @@ fn unrecorded_usage(total: Usage, recorded: Usage) -> Usage {
 ///
 /// Every cold and large collection (`messages`, `files`, `group_threads`,
 /// `pages`, `page_acls`, `tasks`, `approvals`, `memories`, `vault_requests`,
-/// `vault_uses`, `compactions`, `standing_firings`, terminal `runs`, and
+/// `vault_uses`, `compactions`, `automation_firings`, terminal `runs`, and
 /// historical `questions`) is served from SQL. The reducer moves an entity out
 /// of Hot state at its event point through the batch-scoped [`ColdStore`], so
 /// no post-commit eviction pass is needed: a finished Run leaves `runs` when
@@ -1021,8 +1021,8 @@ pub struct State {
     /// Whether a User who joins without a Bot receives one. `None` is the
     /// record before the setting existed, which reads as on.
     pub welcome_bot_setting: Option<bool>,
-    /// Whether an Admin paused all Standing Work.
-    pub standing_work_paused: bool,
+    /// Whether an Admin paused all Automation.
+    pub automations_paused: bool,
     /// Whether Members may configure Personal Providers. `None` reads as enabled.
     pub allow_personal_providers_setting: Option<bool>,
     /// The Space's web search configuration, when an Admin saved one.
@@ -1097,7 +1097,7 @@ pub struct State {
     /// The usage each Run's recorded Model calls have billed.
     run_usage: HashMap<Id, RunUsage>,
     /// Active Runs whose source Message was authored by a User (and whose
-    /// origin is not StandingWork / Subagent / SubagentDelivery), so request
+    /// origin is not Automation / Subagent / SubagentDelivery), so request
     /// expiry does not require Hot Message history.
     #[serde(default)]
     pub attended_runs: HashSet<Id>,
@@ -1162,8 +1162,8 @@ pub struct State {
     /// A Question whose Run finished leaves this map at the end event; its
     /// canonical row and historical view stay in SQL and the cold snapshot.
     pub questions: HashMap<Id, QuestionView>,
-    /// Standing Work, by identifier. A finished one-time item stays until removal.
-    pub standing_work: HashMap<Id, StandingWorkView>,
+    /// Automation, by identifier. A finished one-time item stays until removal.
+    pub automation: HashMap<Id, AutomationView>,
     /// The answers Vault tool calls gave, by run, step, and call. A replay
     /// returns the answer instead of asking for the credential again.
     /// `RunFinished` drops the run's answers.
@@ -2045,17 +2045,17 @@ pub fn apply_event<S: StateAccess, C: ColdAccess>(
             }
             EventData::QuestionDecided(data) => questions::apply_decided(state, cold, event, data)?,
             EventData::QuestionExpired(data) => questions::apply_expired(state, cold, event, data)?,
-            EventData::StandingWorkAdded(data) => standing::apply_added(state, event, data)?,
-            EventData::StandingWorkUpdated(data) => standing::apply_updated(state, event, data)?,
-            EventData::StandingWorkRemoved(data) => standing::apply_removed(state, event, data)?,
-            EventData::StandingWorkFired(data) => standing::apply_fired(state, cold, event, data)?,
-            EventData::StandingWorkFingerprint(data) => {
-                standing::apply_fingerprint(state, event, data)?
+            EventData::AutomationAdded(data) => automation::apply_added(state, event, data)?,
+            EventData::AutomationUpdated(data) => automation::apply_updated(state, event, data)?,
+            EventData::AutomationRemoved(data) => automation::apply_removed(state, event, data)?,
+            EventData::AutomationFired(data) => automation::apply_fired(state, cold, event, data)?,
+            EventData::AutomationFingerprint(data) => {
+                automation::apply_fingerprint(state, event, data)?
             }
-            EventData::StandingWorkAutoPaused(data) => {
-                standing::apply_auto_paused(state, event, data)?
+            EventData::AutomationAutoPaused(data) => {
+                automation::apply_auto_paused(state, event, data)?
             }
-            EventData::StandingWorkStopped(_) => {}
+            EventData::AutomationStopped(_) => {}
         }
         pages::sync_event_acls(cold, event)?;
         if let Some(run) = activity_run {
@@ -2142,7 +2142,7 @@ mod cold_state_tests {
     use super::*;
     use neha::memory::{MemoryKind, MemoryScope, MemorySourceKind};
     use neha::record::{
-        ApprovalReason, EventKind, KIND_VERSION, NotificationScope, StandingOutcome,
+        ApprovalReason, AutomationOutcome, EventKind, KIND_VERSION, NotificationScope,
     };
     use neha::vault::VaultKind;
 
@@ -2366,11 +2366,11 @@ mod cold_state_tests {
         }
     }
 
-    fn fire_view() -> StandingWorkFireView {
-        StandingWorkFireView {
+    fn fire_view() -> AutomationFireView {
+        AutomationFireView {
             scheduled_at: Timestamp::UNIX_EPOCH,
             fired_at: Timestamp::UNIX_EPOCH,
-            outcome: StandingOutcome::Started {
+            outcome: AutomationOutcome::Started {
                 run: Id::new(),
                 check: None,
             },
@@ -2731,10 +2731,10 @@ mod cold_state_tests {
                 5,
             ))
             .unwrap();
-        state.runs.get_mut(&run).unwrap().standing_work = Some(work);
+        state.runs.get_mut(&run).unwrap().automation = Some(work);
         let mut cold = ColdStore::from_snapshot(
             ColdSnapshot {
-                standing_firings: HashMap::from([(work, vec![fire_view()])]),
+                automation_firings: HashMap::from([(work, vec![fire_view()])]),
                 ..ColdSnapshot::default()
             },
             ReadSet::default(),
@@ -2748,8 +2748,10 @@ mod cold_state_tests {
         );
         assert_eq!(
             apply_event(&mut state, &mut cold, &finished),
-            Err(format!("reducer read set omitted StandingFirings {work:?}")),
-            "a reducer read outside its StandingFirings read set must report NotLoaded"
+            Err(format!(
+                "reducer read set omitted AutomationFirings {work:?}"
+            )),
+            "a reducer read outside its AutomationFirings read set must report NotLoaded"
         );
     }
 
@@ -2928,7 +2930,7 @@ mod cold_state_tests {
             &mut state,
             &mut cold,
             &acted_event(
-                EventKind::StandingWorkAdded,
+                EventKind::AutomationAdded,
                 Author::Bot(bot),
                 owner,
                 serde_json::json!({
@@ -2958,27 +2960,27 @@ mod cold_state_tests {
             ),
         )
         .unwrap();
-        state.runs.get_mut(&run).unwrap().standing_work = Some(work);
+        state.runs.get_mut(&run).unwrap().automation = Some(work);
         apply_event(
             &mut state,
             &mut cold,
             &acted_event(
-                EventKind::StandingWorkFired,
+                EventKind::AutomationFired,
                 Author::Bot(bot),
                 owner,
                 serde_json::json!({
                     "work": work,
                     "scheduled_at": at,
-                    "outcome": StandingOutcome::Started { run, check: None },
+                    "outcome": AutomationOutcome::Started { run, check: None },
                 }),
                 7,
             ),
         )
         .unwrap();
         assert_eq!(
-            cold.standing_firing_history(&work).unwrap().len(),
+            cold.automation_firing_history(&work).unwrap().len(),
             1,
-            "StandingWorkFired records the history in the batch overlay"
+            "AutomationFired records the history in the batch overlay"
         );
         apply_event(
             &mut state,
@@ -2992,7 +2994,7 @@ mod cold_state_tests {
             ),
         )
         .unwrap();
-        let history = cold.standing_firing_history(&work).unwrap();
+        let history = cold.automation_firing_history(&work).unwrap();
         assert_eq!(history.len(), 1);
         assert_eq!(
             history[0].run_status,
@@ -3000,7 +3002,7 @@ mod cold_state_tests {
             "RunFinished reads and updates the firing recorded in the same batch"
         );
         assert!(matches!(
-            cold.clone().into_delta().standing_firings.changes.as_slice(),
+            cold.clone().into_delta().automation_firings.changes.as_slice(),
             [(changed, Change::Upsert(touch))]
                 if *changed == work
                     && touch.seq == Seq::from_i64(8).unwrap()
@@ -3089,7 +3091,7 @@ mod cold_state_tests {
         let work = Id::new();
         let run = Id::new();
         let mut firing = fire_view();
-        firing.outcome = StandingOutcome::Started { run, check: None };
+        firing.outcome = AutomationOutcome::Started { run, check: None };
         let mut cold_delta = ColdDelta::default();
         cold_delta.approvals.changes.extend([
             (
@@ -3121,7 +3123,7 @@ mod cold_state_tests {
                 },
             ),
         ]);
-        cold_delta.standing_firings.changes.push((
+        cold_delta.automation_firings.changes.push((
             work,
             Change::Upsert(Touch {
                 value: vec![firing],
@@ -3129,13 +3131,13 @@ mod cold_state_tests {
             }),
         ));
         let fired_event = acted_event(
-            EventKind::StandingWorkFired,
+            EventKind::AutomationFired,
             Author::Bot(Id::new()),
             Id::new(),
             serde_json::json!({
                 "work": work,
                 "scheduled_at": Timestamp::UNIX_EPOCH,
-                "outcome": StandingOutcome::Started { run, check: None },
+                "outcome": AutomationOutcome::Started { run, check: None },
             }),
             8,
         );
@@ -3180,7 +3182,7 @@ mod cold_state_tests {
         )));
         assert!(mutations.iter().any(|mutation| matches!(
             mutation,
-            ProjectionMutation::StandingFiringUpsert(row)
+            ProjectionMutation::AutomationFiringUpsert(row)
                 if row.work_id == work.to_string()
                     && row.run_id == Some(run.to_string())
                     && row.scheduled_at == 0

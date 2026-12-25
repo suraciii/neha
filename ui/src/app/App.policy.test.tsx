@@ -2,7 +2,7 @@ import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import type { Model } from "@/shared/api";
-import { space, standingWorkOf } from "@/test/fakeSpace";
+import { automationsOf, space } from "@/test/fakeSpace";
 import { desktop, element, openChat, record, useView } from "@/test/view";
 import { chooseWorkspace } from "@/test/workspace";
 
@@ -44,7 +44,7 @@ describe("live policies in App", () => {
     space.allowPersonalProviders = false;
     record("neha.space.updated", {
       welcome_bot: true,
-      standing_work_paused: false,
+      automations_paused: false,
       allow_personal_providers: false,
     });
     await waitFor(() => {
@@ -74,17 +74,17 @@ describe("live policies in App", () => {
 
   it("disables Run now and shows paused status when a SpaceUpdated event pauses Automations", async () => {
     desktop();
-    space.standingWork = [standingWorkOf({ can_manage: true })];
-    space.standingWorkPaused = false;
+    space.automation = [automationsOf({ can_manage: true })];
+    space.automationsPaused = false;
     const view = await openChat();
     await chooseWorkspace(view, "Automations");
     const page = await waitFor(() => element<HTMLElement>(view, ".automations-page"));
     await waitFor(() => expect(page.textContent).toContain("Automations are running"));
 
-    space.standingWorkPaused = true;
+    space.automationsPaused = true;
     record("neha.space.updated", {
       welcome_bot: true,
-      standing_work_paused: true,
+      automations_paused: true,
       allow_personal_providers: true,
     });
     await waitFor(() =>

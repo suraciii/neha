@@ -41,15 +41,15 @@ fn run_view(id: Id, status: neha_record::state::RunStatus) -> neha_record::state
         settles_command: true,
         origin: neha::record::RunOrigin::User,
         origin_attended: false,
-        origin_standing_work: None,
-        standing_work: None,
+        origin_automation: None,
+        automation: None,
         quiet: false,
-        standing_command: None,
-        standing_interval: None,
-        standing_generation: None,
-        standing_scheduled_at: None,
-        standing_manual: false,
-        standing_instruction: None,
+        automation_command: None,
+        automation_interval: None,
+        automation_generation: None,
+        automation_scheduled_at: None,
+        automation_manual: false,
+        automation_instruction: None,
         session_time_zone: None,
         budget_deadline: None,
         allow_silent: false,
@@ -6367,7 +6367,7 @@ fn pressured_idle_windows_never_widen_a_short_configuration() {
 
 /// Only live interactive demand (an interactive Run, a background process, a
 /// watched or held screen) or a manual hold makes a start interactive; a
-/// Watcher-kind Standing Work run keeps unattended priority.
+/// Watcher-kind Automation run keeps unattended priority.
 #[tokio::test]
 async fn start_priority_is_interactive_only_for_interactive_demand_or_holds() {
     let (supervisor, _calls, supervisor_task) = recording_supervisor().await;
@@ -6379,7 +6379,7 @@ async fn start_priority_is_interactive_only_for_interactive_demand_or_holds() {
 
     let watcher_run = Id::new();
     let mut watcher = run_view(watcher_run, RunStatus::Running);
-    watcher.origin = neha::record::RunOrigin::StandingWork;
+    watcher.origin = neha::record::RunOrigin::Automation;
     server
         .state
         .write()
@@ -6391,7 +6391,7 @@ async fn start_priority_is_interactive_only_for_interactive_demand_or_holds() {
     assert_eq!(
         effective_start_priority(&server, &runtime, computer),
         StartPriority::Unattended,
-        "a Standing Work run must keep unattended priority"
+        "an Automation run must keep unattended priority"
     );
     drop(watcher_demand);
 

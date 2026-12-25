@@ -73,13 +73,13 @@ pub use runtime::{
     VaultEntryResult, VaultExpiredStatus, VaultList, VaultRequest, VaultSubmitResult, VaultUse,
 };
 pub use space::{
-    ApprovalExceptionsResult, EffectiveReviewModel, FeatureFlagDetailView, FeatureFlagsResult,
+    ApprovalExceptionsResult, AutomationCreateResult, AutomationRemoveResult, AutomationRunResult,
+    AutomationUpdateResult, EffectiveReviewModel, FeatureFlagDetailView, FeatureFlagsResult,
     LabFlagView, LabsSetResult, NotificationListResult, NotificationMuteEntry,
     NotificationMuteResult, PreferenceApprovalModeSetResult, PreferenceListResult,
     PreferenceSetResult, PresenceReportResult, ReviewModelSource, SpaceInfoComputers,
     SpaceInfoResult, SpaceInfoSsh, SpaceQuotasUpdateResult, SpaceReviewModelSetResult,
-    SpaceSettings, SpaceUpdateResult, StandingWorkCreateResult, StandingWorkRemoveResult,
-    StandingWorkRunResult, StandingWorkUpdateResult, UserRoleResult,
+    SpaceSettings, SpaceUpdateResult, UserRoleResult,
 };
 
 /// Writes the command-to-result list through `$callback`.
@@ -106,12 +106,12 @@ macro_rules! with_command_results {
             "space_web_search_set" => ::neha::surface::WebSearchSettingsView,
             "personal_web_search_set" => ::neha::surface::WebSearchSettingsView,
             "presence_report" => $crate::responses::PresenceReportResult,
-            "standing_work_list" => ::std::vec::Vec<$crate::state::StandingWorkView>,
-            "standing_work_create" => $crate::responses::StandingWorkCreateResult,
-            "standing_work_update" => $crate::responses::StandingWorkUpdateResult,
-            "standing_work_remove" => $crate::responses::StandingWorkRemoveResult,
-            "standing_work_run" => $crate::responses::StandingWorkRunResult,
-            "standing_work_history" => ::std::vec::Vec<$crate::state::StandingWorkFireView>,
+            "automation_list" => ::std::vec::Vec<$crate::state::AutomationView>,
+            "automation_create" => $crate::responses::AutomationCreateResult,
+            "automation_update" => $crate::responses::AutomationUpdateResult,
+            "automation_remove" => $crate::responses::AutomationRemoveResult,
+            "automation_run" => $crate::responses::AutomationRunResult,
+            "automation_history" => ::std::vec::Vec<$crate::state::AutomationFireView>,
             "provider_add" => $crate::responses::ProviderWriteResult,
             "provider_connect" => $crate::responses::ProviderWriteResult,
             "provider_refresh" => $crate::responses::ProviderRefreshResult,

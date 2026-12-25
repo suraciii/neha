@@ -1,8 +1,8 @@
-use crate::state::{ApprovalExceptionView, StandingWorkView, UserView};
+use crate::state::{ApprovalExceptionView, AutomationView, UserView};
 use neha::deployment::DeploymentMode;
 use neha::flags::{FlagReason, FlagStage, LabsScope};
 use neha::id::Id;
-use neha::record::{InFlightMode, NotificationScope, StandingOutcome};
+use neha::record::{AutomationOutcome, InFlightMode, NotificationScope};
 use neha::surface::ThinkingLevel;
 use neha::time::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -134,15 +134,15 @@ pub struct ApprovalExceptionsResult {
 #[ts(export_to = "commands.ts")]
 pub struct PresenceReportResult {}
 
-/// The Standing Work a creation added.
+/// The Automation a creation added.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "commands.ts")]
-pub struct StandingWorkCreateResult {
-    /// The User who created the Standing Work.
+pub struct AutomationCreateResult {
+    /// The User who created the Automation.
     pub user: Id,
-    /// The created Standing Work identifier.
+    /// The created Automation identifier.
     pub work: Id,
-    /// When the Standing Work is next due, or null when none is scheduled.
+    /// When the Automation is next due, or null when none is scheduled.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub next_due: Option<Timestamp>,
@@ -156,47 +156,47 @@ pub struct StandingWorkCreateResult {
     pub notice: Option<String>,
 }
 
-/// The Standing Work an update changed.
+/// The Automation an update changed.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "commands.ts")]
-pub struct StandingWorkUpdateResult {
-    /// The User whose Standing Work changed.
+pub struct AutomationUpdateResult {
+    /// The User whose Automation changed.
     pub user: Id,
-    /// The changed Standing Work.
-    pub work: StandingWorkView,
+    /// The changed Automation.
+    pub work: AutomationView,
 }
 
-/// The Standing Work a removal ended.
+/// The Automation a removal ended.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "commands.ts")]
-pub struct StandingWorkRemoveResult {
-    /// The User whose Standing Work was removed.
+pub struct AutomationRemoveResult {
+    /// The User whose Automation was removed.
     pub user: Id,
-    /// The removed Standing Work.
+    /// The removed Automation.
     pub work: Id,
     /// Always true; present so the answer states what happened.
     pub removed: bool,
 }
 
-/// What a `standing_work_run` did.
+/// What a `automation_run` did.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "commands.ts")]
 #[serde(untagged)]
-pub enum StandingWorkRunResult {
+pub enum AutomationRunResult {
     /// The occurrence fired or was skipped.
     Fired {
         /// The User who asked.
         user: Id,
-        /// The Standing Work that ran.
+        /// The Automation that ran.
         work: Id,
         /// What the occurrence did.
-        outcome: StandingOutcome,
+        outcome: AutomationOutcome,
     },
     /// A Watcher queued its quiet check.
     Checking {
         /// The User who asked.
         user: Id,
-        /// The Standing Work that ran.
+        /// The Automation that ran.
         work: Id,
         /// The quiet check Run.
         run: Id,
@@ -211,8 +211,8 @@ pub enum StandingWorkRunResult {
 pub struct SpaceSettings {
     /// Whether a Bot answers a new Space's first Message.
     pub welcome_bot: bool,
-    /// Whether Standing Work is paused.
-    pub standing_work_paused: bool,
+    /// Whether Automation is paused.
+    pub automations_paused: bool,
     /// Whether Members may connect Personal Providers.
     pub allow_personal_providers: bool,
     /// The thinking level a Bot runs at when it follows the Space default.
@@ -357,8 +357,8 @@ pub struct LabsSetResult {
 pub struct SpaceUpdateResult {
     /// Whether a Bot answers a new Space's first Message.
     pub welcome_bot: bool,
-    /// Whether Standing Work is paused.
-    pub standing_work_paused: bool,
+    /// Whether Automation is paused.
+    pub automations_paused: bool,
     /// Whether Members may connect Personal Providers.
     pub allow_personal_providers: bool,
     /// The User who asked.

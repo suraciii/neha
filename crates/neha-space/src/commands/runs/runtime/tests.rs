@@ -499,15 +499,15 @@ async fn background_start_eligibility_closes_each_forbidden_context() {
     ))
     .await;
     assert_eq!(delivery, None, "a SubagentDelivery turn may start one");
-    // Standing Work has no real Message anchor.
+    // Automation has no real Message anchor.
     let standing = background_eligibility(BackgroundEligibility::home_local(
-        neha::record::RunOrigin::StandingWork,
+        neha::record::RunOrigin::Automation,
     ))
     .await;
     assert!(
         standing
             .as_deref()
-            .is_some_and(|reason| reason.contains("Standing Work")),
+            .is_some_and(|reason| reason.contains("Automation")),
         "{standing:?}"
     );
     // An SSH Home has no managed session host.
@@ -567,12 +567,12 @@ async fn background_start_eligibility_closes_each_forbidden_context() {
         "a SubagentDelivery turn may start on a granted Local Computer"
     );
     let mut granted_standing = BackgroundEligibility::granted_local();
-    granted_standing.origin = neha::record::RunOrigin::StandingWork;
+    granted_standing.origin = neha::record::RunOrigin::Automation;
     let answer = background_eligibility(granted_standing).await;
     assert!(
         answer
             .as_deref()
-            .is_some_and(|reason| reason.contains("Standing Work")),
+            .is_some_and(|reason| reason.contains("Automation")),
         "{answer:?}"
     );
     let mut ungranted = BackgroundEligibility::granted_local();

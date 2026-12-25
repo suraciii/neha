@@ -774,7 +774,7 @@ data:
 
     [limits]
     run_max_actions = 2000
-    standing_work_concurrent = 3
+    automations_concurrent = 3
 ```
 
 Both roles mount this same ConfigMap at `/data/config.toml`. `neha-host` reads

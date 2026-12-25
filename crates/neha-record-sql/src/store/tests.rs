@@ -273,7 +273,7 @@ fn draft(kind: EventKind) -> EventDraft {
                 "archived": true,
             }),
         ),
-        EventKind::StandingWorkAdded => {
+        EventKind::AutomationAdded => {
             let bot = Id::new();
             EventDraft::new(
                 kind,
@@ -291,19 +291,19 @@ fn draft(kind: EventKind) -> EventDraft {
             )
             .acting(user)
         }
-        EventKind::StandingWorkUpdated => EventDraft::new(
+        EventKind::AutomationUpdated => EventDraft::new(
             kind,
             Author::Bot(Id::new()),
             serde_json::json!({"work": Id::new(), "paused": true}),
         )
         .acting(user),
-        EventKind::StandingWorkRemoved => EventDraft::new(
+        EventKind::AutomationRemoved => EventDraft::new(
             kind,
             Author::Bot(Id::new()),
             serde_json::json!({"work": Id::new()}),
         )
         .acting(user),
-        EventKind::StandingWorkFired => EventDraft::new(
+        EventKind::AutomationFired => EventDraft::new(
             kind,
             Author::Bot(Id::new()),
             serde_json::json!({
@@ -313,19 +313,19 @@ fn draft(kind: EventKind) -> EventDraft {
             }),
         )
         .acting(user),
-        EventKind::StandingWorkFingerprint => EventDraft::new(
+        EventKind::AutomationFingerprint => EventDraft::new(
             kind,
             Author::Bot(Id::new()),
             serde_json::json!({"work": Id::new(), "fingerprint": "0".repeat(64)}),
         )
         .acting(user),
-        EventKind::StandingWorkAutoPaused => EventDraft::new(
+        EventKind::AutomationAutoPaused => EventDraft::new(
             kind,
             Author::Bot(Id::new()),
             serde_json::json!({"work": Id::new(), "failures": 5}),
         )
         .acting(user),
-        EventKind::StandingWorkStopped => EventDraft::new(
+        EventKind::AutomationStopped => EventDraft::new(
             kind,
             Author::Bot(Id::new()),
             serde_json::json!({
@@ -2134,7 +2134,7 @@ async fn a_standing_prompt_author_is_found_beyond_the_first_event_page() {
     insert_raw_event(
         &mut connection,
         next(),
-        EventKind::StandingWorkUpdated,
+        EventKind::AutomationUpdated,
         Some(owner),
         serde_json::json!({"work": first, "prompt": "owner edit"}),
     )
@@ -2142,7 +2142,7 @@ async fn a_standing_prompt_author_is_found_beyond_the_first_event_page() {
     insert_raw_event(
         &mut connection,
         next(),
-        EventKind::StandingWorkUpdated,
+        EventKind::AutomationUpdated,
         Some(creator),
         serde_json::json!({"work": first, "prompt": "creator reset"}),
     )
@@ -2152,7 +2152,7 @@ async fn a_standing_prompt_author_is_found_beyond_the_first_event_page() {
     insert_raw_event(
         &mut connection,
         next(),
-        EventKind::StandingWorkUpdated,
+        EventKind::AutomationUpdated,
         Some(owner),
         serde_json::json!({"work": second, "prompt": "owner edit"}),
     )
@@ -2160,7 +2160,7 @@ async fn a_standing_prompt_author_is_found_beyond_the_first_event_page() {
     insert_raw_event(
         &mut connection,
         next(),
-        EventKind::StandingWorkUpdated,
+        EventKind::AutomationUpdated,
         Some(owner),
         serde_json::json!({"work": second, "name": "renamed"}),
     )
@@ -2169,7 +2169,7 @@ async fn a_standing_prompt_author_is_found_beyond_the_first_event_page() {
     insert_raw_event(
         &mut connection,
         next(),
-        EventKind::StandingWorkAdded,
+        EventKind::AutomationAdded,
         Some(creator),
         serde_json::json!({"work": third, "bot": bot, "prompt": "creation prompt"}),
     )
@@ -2177,7 +2177,7 @@ async fn a_standing_prompt_author_is_found_beyond_the_first_event_page() {
     insert_raw_event(
         &mut connection,
         next(),
-        EventKind::StandingWorkUpdated,
+        EventKind::AutomationUpdated,
         Some(owner),
         serde_json::json!({"work": third, "name": "renamed again"}),
     )
@@ -2185,17 +2185,29 @@ async fn a_standing_prompt_author_is_found_beyond_the_first_event_page() {
     connection.close().await.unwrap();
 
     assert_eq!(
-        store.reader().standing_prompt_source(first).await.unwrap(),
+        store
+            .reader()
+            .automation_prompt_source(first)
+            .await
+            .unwrap(),
         Some(("creator reset".to_owned(), creator)),
         "the creator's later reset restores authority"
     );
     assert_eq!(
-        store.reader().standing_prompt_source(second).await.unwrap(),
+        store
+            .reader()
+            .automation_prompt_source(second)
+            .await
+            .unwrap(),
         Some(("owner edit".to_owned(), owner)),
         "a later rename does not replace the prompt author"
     );
     assert_eq!(
-        store.reader().standing_prompt_source(third).await.unwrap(),
+        store
+            .reader()
+            .automation_prompt_source(third)
+            .await
+            .unwrap(),
         Some(("creation prompt".to_owned(), creator)),
         "a later rename does not replace the creation prompt"
     );

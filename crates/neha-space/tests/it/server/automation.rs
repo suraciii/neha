@@ -1,14 +1,14 @@
-//! M8-2 Standing Work through the real command surface and a scripted Provider.
+//! M8-2 Automation through the real command surface and a scripted Provider.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use neha::id::Id;
 use neha::record::{
-    ApprovalMode, EventKind, NotificationScope, RunOrigin, RunStatus, StandingOutcome,
-    StandingTrigger, StandingWatch,
+    ApprovalMode, AutomationOutcome, AutomationTrigger, AutomationWatch, EventKind,
+    NotificationScope, RunOrigin, RunStatus,
 };
-use neha::surface::{CommandCall, MessageSend, StandingWorkCreate};
+use neha::surface::{AutomationCreate, CommandCall, MessageSend};
 use neha_space::HotControlState;
 use neha_space::test_support::expiry::{Clock, ManualClock};
 use neha_space::test_support::server::start_with_clock;
@@ -83,7 +83,7 @@ impl Fixture {
         clock.advance(asleep);
 
         let running = start_with_clock(home, 0, clock.clone()).await.unwrap();
-        let token = login_client(&running, "Ada", "cli", "standing-restart").await["token"]
+        let token = login_client(&running, "Ada", "cli", "automation-restart").await["token"]
             .as_str()
             .unwrap()
             .to_owned();
@@ -122,7 +122,7 @@ impl Fixture {
         let listed = command(
             &mut socket,
             Id::new(),
-            CommandCall::StandingWorkList {
+            CommandCall::AutomationList {
                 bot: Some(self.local.bot),
             },
         )
@@ -187,7 +187,7 @@ async fn wait_online_yield(socket: &mut Socket, computer: Id) {
     .expect("the Computer comes online");
 }
 
-/// Answers the Review card a tainted Group Run's Standing Work creation asks
+/// Answers the Review card a tainted Group Run's Automation creation asks
 /// for under Standard, then waits for that creation Run to succeed.
 async fn answer_group_creation(fixture: &Fixture, socket: &mut Socket, group: Id, run: Id) {
     tokio::time::timeout(Duration::from_secs(60), async {
@@ -258,7 +258,7 @@ async fn create_work(fixture: &mut Fixture) -> (Id, Id, Value) {
     let run = send(
         &mut fixture.local.socket,
         fixture.local.chat,
-        "create standing work",
+        "create automation",
     )
     .await;
     fixture
@@ -277,7 +277,7 @@ async fn list_work(socket: &mut Socket, bot: Id) -> Value {
     command(
         socket,
         Id::new(),
-        CommandCall::StandingWorkList { bot: Some(bot) },
+        CommandCall::AutomationList { bot: Some(bot) },
     )
     .await
 }
@@ -290,7 +290,7 @@ fn schedule_every(seconds: u64) -> Value {
 /// with their owned recorded results, and refuses another User any change or
 /// removal even after the Bot is shared with them.
 #[tokio::test(flavor = "multi_thread")]
-async fn standing_work_listing_run_now_and_retries_keep_the_creator_record() {
+async fn automation_listing_run_now_and_retries_keep_the_creator_record() {
     let mut fixture = fixture(vec![
         tool(
             "automation_create",
@@ -311,15 +311,15 @@ async fn standing_work_listing_run_now_and_retries_keep_the_creator_record() {
     let listed = command(
         &mut socket,
         Id::new(),
-        CommandCall::StandingWorkList { bot: None },
+        CommandCall::AutomationList { bot: None },
     )
     .await;
-    let rows = listed.as_array().expect("a list of Standing Work");
+    let rows = listed.as_array().expect("a list of Automation");
     assert_eq!(rows.len(), 1, "{listed}");
     assert_eq!(rows[0]["work"], json!(work));
 
     // A `run_now` retry replays its atomic, owned result and writes nothing.
-    let call = CommandCall::StandingWorkRun { work };
+    let call = CommandCall::AutomationRun { work };
     let id = Id::new();
     let first = command(&mut socket, id, call.clone()).await;
     let before = fixture
@@ -333,7 +333,7 @@ async fn standing_work_listing_run_now_and_retries_keep_the_creator_record() {
         .last_seq;
     let second = command(&mut socket, id, call).await;
     assert_eq!(first, second);
-    let creator = fixture.state().standing_work[&work].creator;
+    let creator = fixture.state().automation[&work].creator;
     assert_eq!(first["user"], json!(creator));
     let after = fixture
         .running
@@ -346,7 +346,7 @@ async fn standing_work_listing_run_now_and_retries_keep_the_creator_record() {
         .last_seq;
     assert_eq!(after, before);
 
-    // A non-creator cannot change or remove the Standing Work, even after
+    // A non-creator cannot change or remove the Automation, even after
     // the Bot is shared with them.
     let joined = join(&fixture.running, "", "Grace", "correct horse battery").await;
     let other: Id = serde_json::from_value(joined["account"]["id"].clone()).unwrap();
@@ -364,7 +364,7 @@ async fn standing_work_listing_run_now_and_retries_keep_the_creator_record() {
     let refused = try_command(
         &mut grace_socket,
         Id::new(),
-        CommandCall::StandingWorkUpdate(neha::record::StandingWorkUpdate {
+        CommandCall::AutomationUpdate(neha::record::AutomationUpdate {
             work,
             name: Some("stolen".to_owned()),
             trigger: None,
@@ -378,7 +378,7 @@ async fn standing_work_listing_run_now_and_retries_keep_the_creator_record() {
     let refused = try_command(
         &mut grace_socket,
         Id::new(),
-        CommandCall::StandingWorkRemove { work },
+        CommandCall::AutomationRemove { work },
     )
     .await
     .unwrap_err();
@@ -386,14 +386,14 @@ async fn standing_work_listing_run_now_and_retries_keep_the_creator_record() {
     grace_socket.close(None).await.unwrap();
 
     // Update retries keep the saved result after later updates and delete.
-    let arguments_a = neha::record::StandingWorkUpdate {
+    let arguments_a = neha::record::AutomationUpdate {
         work,
         name: Some("A".to_owned()),
         trigger: None,
         prompt: None,
         paused: None,
     };
-    let arguments_b = neha::record::StandingWorkUpdate {
+    let arguments_b = neha::record::AutomationUpdate {
         work,
         name: Some("B".to_owned()),
         trigger: None,
@@ -404,19 +404,19 @@ async fn standing_work_listing_run_now_and_retries_keep_the_creator_record() {
     let first_a = command(
         &mut socket,
         id_a,
-        CommandCall::StandingWorkUpdate(arguments_a.clone()),
+        CommandCall::AutomationUpdate(arguments_a.clone()),
     )
     .await;
     command(
         &mut socket,
         Id::new(),
-        CommandCall::StandingWorkUpdate(arguments_b),
+        CommandCall::AutomationUpdate(arguments_b),
     )
     .await;
     let retried_a = command(
         &mut socket,
         id_a,
-        CommandCall::StandingWorkUpdate(arguments_a.clone()),
+        CommandCall::AutomationUpdate(arguments_a.clone()),
     )
     .await;
     assert_eq!(retried_a, first_a);
@@ -424,13 +424,13 @@ async fn standing_work_listing_run_now_and_retries_keep_the_creator_record() {
     command(
         &mut socket,
         Id::new(),
-        CommandCall::StandingWorkRemove { work },
+        CommandCall::AutomationRemove { work },
     )
     .await;
     let after_delete = command(
         &mut socket,
         id_a,
-        CommandCall::StandingWorkUpdate(arguments_a),
+        CommandCall::AutomationUpdate(arguments_a),
     )
     .await;
     assert_eq!(after_delete, first_a);
@@ -462,7 +462,7 @@ async fn a_workdays_schedule_round_trips_and_updates_across_sockets() {
         listed[0]["trigger"]["workdays"],
         json!({"calendar": "CN", "time": "07:30"})
     );
-    let rewrite = CommandCall::StandingWorkUpdate(neha::record::StandingWorkUpdate {
+    let rewrite = CommandCall::AutomationUpdate(neha::record::AutomationUpdate {
         work,
         trigger: Some(
             serde_json::from_value(json!({
@@ -471,7 +471,7 @@ async fn a_workdays_schedule_round_trips_and_updates_across_sockets() {
             }))
             .unwrap(),
         ),
-        ..neha::record::StandingWorkUpdate::default()
+        ..neha::record::AutomationUpdate::default()
     });
     let updated = command(&mut first, Id::new(), rewrite).await;
     assert_eq!(
@@ -564,7 +564,7 @@ async fn approve_check(fixture: &mut Fixture, work: Id) -> Id {
             state
                 .runs
                 .values()
-                .any(|run| run.quiet && run.standing_work == Some(work) && run.approval.is_some())
+                .any(|run| run.quiet && run.automation == Some(work) && run.approval.is_some())
         })
         .await;
     let (run, approval) = {
@@ -572,7 +572,7 @@ async fn approve_check(fixture: &mut Fixture, work: Id) -> Id {
         let run = state
             .runs
             .values()
-            .find(|run| run.quiet && run.standing_work == Some(work) && run.approval.is_some())
+            .find(|run| run.quiet && run.automation == Some(work) && run.approval.is_some())
             .unwrap();
         (run.id, run.approval.unwrap())
     };
@@ -651,7 +651,7 @@ async fn an_admin_global_pause_writes_no_skipped_firing_and_resumes_from_now() {
         Id::new(),
         CommandCall::SpaceUpdate {
             welcome_bot: Some(false),
-            standing_work_paused: Some(true),
+            automations_paused: Some(true),
             allow_personal_providers: None,
         },
     )
@@ -660,7 +660,7 @@ async fn an_admin_global_pause_writes_no_skipped_firing_and_resumes_from_now() {
     // The pause holds the overdue occurrence without recording a skip; the
     // watcher sleeps until the resume event.
     assert_eq!(
-        fixture.state().standing_work[&work]
+        fixture.state().automation[&work]
             .next_due
             .map(|at| at.to_string()),
         Some(due)
@@ -670,12 +670,12 @@ async fn an_admin_global_pause_writes_no_skipped_firing_and_resumes_from_now() {
         Id::new(),
         CommandCall::SpaceUpdate {
             welcome_bot: Some(false),
-            standing_work_paused: Some(false),
+            automations_paused: Some(false),
             allow_personal_providers: None,
         },
     )
     .await;
-    let resumed_due = fixture.state().standing_work[&work].next_due.unwrap();
+    let resumed_due = fixture.state().automation[&work].next_due.unwrap();
     assert_eq!(
         resumed_due.as_microseconds(),
         fixture.clock.now().as_microseconds() + 300_000_000
@@ -684,7 +684,7 @@ async fn an_admin_global_pause_writes_no_skipped_firing_and_resumes_from_now() {
         fixture
             .full_state()
             .await
-            .standing_history(work, 20)
+            .automation_history(work, 20)
             .is_empty(),
         "a paused occurrence records no Skipped firing"
     );
@@ -693,16 +693,16 @@ async fn an_admin_global_pause_writes_no_skipped_firing_and_resumes_from_now() {
         .wait_for_full("the resumed run", |state| {
             state
                 .cold()
-                .standing_firing_history(&work)
+                .automation_firing_history(&work)
                 .is_some_and(|history| history.len() == 1)
-                && state.all_runs().any(|run| {
-                    run.standing_work == Some(work) && run.status == RunStatus::Succeeded
-                })
+                && state
+                    .all_runs()
+                    .any(|run| run.automation == Some(work) && run.status == RunStatus::Succeeded)
         })
         .await;
     assert!(matches!(
-        fixture.full_state().await.standing_history(work, 20)[0].outcome,
-        StandingOutcome::Started { .. }
+        fixture.full_state().await.automation_history(work, 20)[0].outcome,
+        AutomationOutcome::Started { .. }
     ));
     fixture.shutdown().await;
 }
@@ -729,7 +729,7 @@ async fn a_restart_while_paused_skips_the_catch_up_and_resumes_from_now() {
         Id::new(),
         CommandCall::SpaceUpdate {
             welcome_bot: Some(false),
-            standing_work_paused: Some(true),
+            automations_paused: Some(true),
             allow_personal_providers: None,
         },
     )
@@ -739,25 +739,25 @@ async fn a_restart_while_paused_skips_the_catch_up_and_resumes_from_now() {
     let mut fixture = fixture.restart_after(Duration::from_secs(900)).await;
     {
         let state = fixture.full_state().await;
-        assert!(state.standing_work_paused);
+        assert!(state.automations_paused);
         assert_eq!(
-            state.standing_work[&work].next_due.map(|at| at.to_string()),
+            state.automation[&work].next_due.map(|at| at.to_string()),
             Some(due)
         );
-        assert!(state.standing_history(work, 20).is_empty());
-        assert!(!state.all_runs().any(|run| run.standing_work == Some(work)));
+        assert!(state.automation_history(work, 20).is_empty());
+        assert!(!state.all_runs().any(|run| run.automation == Some(work)));
     }
     command(
         &mut fixture.local.socket,
         Id::new(),
         CommandCall::SpaceUpdate {
             welcome_bot: Some(false),
-            standing_work_paused: Some(false),
+            automations_paused: Some(false),
             allow_personal_providers: None,
         },
     )
     .await;
-    let resumed_due = fixture.state().standing_work[&work].next_due.unwrap();
+    let resumed_due = fixture.state().automation[&work].next_due.unwrap();
     assert_eq!(
         resumed_due.as_microseconds(),
         fixture.clock.now().as_microseconds() + 300_000_000
@@ -767,18 +767,18 @@ async fn a_restart_while_paused_skips_the_catch_up_and_resumes_from_now() {
         .wait_for_full("the resumed run after restart", |state| {
             state
                 .cold()
-                .standing_firing_history(&work)
+                .automation_firing_history(&work)
                 .is_some_and(|history| history.len() == 1)
-                && state.all_runs().any(|run| {
-                    run.standing_work == Some(work) && run.status == RunStatus::Succeeded
-                })
+                && state
+                    .all_runs()
+                    .any(|run| run.automation == Some(work) && run.status == RunStatus::Succeeded)
         })
         .await;
-    let history = fixture.full_state().await.standing_history(work, 20);
+    let history = fixture.full_state().await.automation_history(work, 20);
     assert_eq!(history.len(), 1);
     assert!(matches!(
         history[0].outcome,
-        StandingOutcome::Started { .. }
+        AutomationOutcome::Started { .. }
     ));
     fixture.shutdown().await;
 }
@@ -802,7 +802,7 @@ async fn creating_an_automation_in_a_paused_space_tells_the_bot_it_is_paused() {
         Id::new(),
         CommandCall::SpaceUpdate {
             welcome_bot: Some(false),
-            standing_work_paused: Some(true),
+            automations_paused: Some(true),
             allow_personal_providers: None,
         },
     )
@@ -810,7 +810,7 @@ async fn creating_an_automation_in_a_paused_space_tells_the_bot_it_is_paused() {
     let run = send(
         &mut fixture.local.socket,
         fixture.local.chat,
-        "create standing work",
+        "create automation",
     )
     .await;
     fixture
@@ -910,13 +910,13 @@ async fn listing_and_updating_automations_gives_the_bot_local_next_run_text() {
     let created = command(
         &mut fixture.local.socket,
         Id::new(),
-        CommandCall::StandingWorkCreate(neha::surface::StandingWorkCreate {
+        CommandCall::AutomationCreate(neha::surface::AutomationCreate {
             bot: fixture.local.bot,
             conversation: Some(fixture.local.chat),
             name: "lesson reminder".to_owned(),
-            trigger: neha::record::StandingTrigger::Schedule(neha::record::StandingSchedule {
+            trigger: neha::record::AutomationTrigger::Schedule(neha::record::AutomationSchedule {
                 at: Some("2026-12-21T23:30:00Z".parse().unwrap()),
-                ..neha::record::StandingSchedule::default()
+                ..neha::record::AutomationSchedule::default()
             }),
             prompt: "Prepare the lesson.".to_owned(),
             time_zone: Some("Asia/Shanghai".to_owned()),
@@ -973,7 +973,7 @@ async fn listing_and_updating_automations_gives_the_bot_local_next_run_text() {
         Id::new(),
         CommandCall::SpaceUpdate {
             welcome_bot: Some(false),
-            standing_work_paused: Some(true),
+            automations_paused: Some(true),
             allow_personal_providers: None,
         },
     )
@@ -1019,7 +1019,7 @@ async fn a_schedule_fires_once_and_returns_its_result_to_the_original_chat() {
             json!({
                 "name": "daily check",
                 "when": schedule_every(300),
-                "prompt": "Report the standing work result."
+                "prompt": "Report the automation result."
             }),
         ),
         text("created"),
@@ -1034,13 +1034,12 @@ async fn a_schedule_fires_once_and_returns_its_result_to_the_original_chat() {
         .wait_for_full("the scheduled run", |state| {
             state
                 .cold()
-                .standing_firing_history(&work)
+                .automation_firing_history(&work)
                 .is_some_and(|history| {
                     history.iter().any(|firing| {
-                        matches!(firing.outcome, StandingOutcome::Started { .. })
+                        matches!(firing.outcome, AutomationOutcome::Started { .. })
                             && state.all_runs().any(|run| {
-                                run.standing_work == Some(work)
-                                    && run.status == RunStatus::Succeeded
+                                run.automation == Some(work) && run.status == RunStatus::Succeeded
                             })
                     })
                 })
@@ -1048,14 +1047,14 @@ async fn a_schedule_fires_once_and_returns_its_result_to_the_original_chat() {
         .await;
     {
         let state = fixture.full_state().await;
-        let history = state.standing_history(work, 20);
+        let history = state.automation_history(work, 20);
         assert_eq!(history.len(), 1);
         assert_eq!(history[0].scheduled_at.to_string(), due);
-        let StandingOutcome::Started { run, check: None } = history[0].outcome else {
+        let AutomationOutcome::Started { run, check: None } = history[0].outcome else {
             panic!("the schedule started a normal run");
         };
         let run = state.run_record(run).unwrap();
-        assert_eq!(run.origin, RunOrigin::StandingWork);
+        assert_eq!(run.origin, RunOrigin::Automation);
         assert!(!state.attended(run));
     }
     let messages = messages(&fixture).await;
@@ -1089,7 +1088,7 @@ async fn a_watcher_is_quiet_until_its_output_changes() {
         .wait_for("the first check run", || {
             fixture.state().runs.values().any(|run| {
                 run.quiet
-                    && run.standing_work == Some(work)
+                    && run.automation == Some(work)
                     && matches!(run.status, RunStatus::Running | RunStatus::Waiting)
             })
         })
@@ -1103,7 +1102,7 @@ async fn a_watcher_is_quiet_until_its_output_changes() {
         state
             .runs
             .values()
-            .find(|run| run.quiet && run.standing_work == Some(work))
+            .find(|run| run.quiet && run.automation == Some(work))
             .unwrap()
             .id
     };
@@ -1142,13 +1141,13 @@ async fn a_watcher_is_quiet_until_its_output_changes() {
         .wait_for_full("the baseline firing", |state| {
             state
                 .cold()
-                .standing_firing_history(&work)
+                .automation_firing_history(&work)
                 .is_some_and(|history| history.len() == 1)
         })
         .await;
     assert!(matches!(
-        fixture.full_state().await.standing_history(work, 20)[0].outcome,
-        StandingOutcome::Checked { .. }
+        fixture.full_state().await.automation_history(work, 20)[0].outcome,
+        AutomationOutcome::Checked { .. }
     ));
     assert_eq!(fixture.recorded.lock().unwrap().len(), requests);
     assert_eq!(messages(&fixture).await.len(), message_count);
@@ -1164,7 +1163,7 @@ async fn a_watcher_is_quiet_until_its_output_changes() {
         .wait_for_full("the unchanged firing", |state| {
             state
                 .cold()
-                .standing_firing_history(&work)
+                .automation_firing_history(&work)
                 .is_some_and(|history| history.len() == 2)
         })
         .await;
@@ -1177,7 +1176,7 @@ async fn a_watcher_is_quiet_until_its_output_changes() {
         let state = fixture.full_state().await;
         let mut ids: Vec<Id> = state
             .all_runs()
-            .filter(|run| run.quiet && run.standing_work == Some(work))
+            .filter(|run| run.quiet && run.automation == Some(work))
             .map(|run| run.id)
             .collect();
         ids.sort_by_key(|run| state.run_record(*run).unwrap().seq);
@@ -1197,16 +1196,14 @@ async fn a_watcher_is_quiet_until_its_output_changes() {
         .wait_for_full("the changed run", |state| {
             state
                 .cold()
-                .standing_firing_history(&work)
+                .automation_firing_history(&work)
                 .is_some_and(|history| {
                     history
                         .iter()
-                        .any(|firing| matches!(firing.outcome, StandingOutcome::Started { .. }))
+                        .any(|firing| matches!(firing.outcome, AutomationOutcome::Started { .. }))
                 })
                 && state.all_runs().any(|run| {
-                    run.standing_work == Some(work)
-                        && !run.quiet
-                        && run.status == RunStatus::Succeeded
+                    run.automation == Some(work) && !run.quiet && run.status == RunStatus::Succeeded
                 })
         })
         .await;
@@ -1215,7 +1212,7 @@ async fn a_watcher_is_quiet_until_its_output_changes() {
         state
             .all_runs()
             .find(|run| {
-                run.standing_work == Some(work) && !run.quiet && run.status == RunStatus::Succeeded
+                run.automation == Some(work) && !run.quiet && run.status == RunStatus::Succeeded
             })
             .unwrap()
             .id
@@ -1263,7 +1260,7 @@ async fn watcher_fingerprints_use_exit_code_and_stdout_not_stderr() {
         .wait_for_full("the baseline", |state| {
             state
                 .cold()
-                .standing_firing_history(&work)
+                .automation_firing_history(&work)
                 .is_some_and(|history| history.len() == 1)
         })
         .await;
@@ -1274,7 +1271,7 @@ async fn watcher_fingerprints_use_exit_code_and_stdout_not_stderr() {
         .wait_for_full("the stderr-only check", |state| {
             state
                 .cold()
-                .standing_firing_history(&work)
+                .automation_firing_history(&work)
                 .is_some_and(|history| history.len() == 2)
         })
         .await;
@@ -1286,16 +1283,14 @@ async fn watcher_fingerprints_use_exit_code_and_stdout_not_stderr() {
         .wait_for_full("the nonzero exit change", |state| {
             state
                 .cold()
-                .standing_firing_history(&work)
+                .automation_firing_history(&work)
                 .is_some_and(|history| {
                     history
                         .iter()
-                        .any(|firing| matches!(firing.outcome, StandingOutcome::Started { .. }))
+                        .any(|firing| matches!(firing.outcome, AutomationOutcome::Started { .. }))
                 })
                 && state.all_runs().any(|run| {
-                    run.standing_work == Some(work)
-                        && !run.quiet
-                        && run.status == RunStatus::Succeeded
+                    run.automation == Some(work) && !run.quiet && run.status == RunStatus::Succeeded
                 })
         })
         .await;
@@ -1329,7 +1324,7 @@ async fn a_timed_out_watch_is_a_failed_check_and_keeps_the_baseline() {
         .wait_for_full("the baseline", |state| {
             state
                 .cold()
-                .standing_firing_history(&work)
+                .automation_firing_history(&work)
                 .is_some_and(|history| history.len() == 1)
         })
         .await;
@@ -1340,11 +1335,11 @@ async fn a_timed_out_watch_is_a_failed_check_and_keeps_the_baseline() {
         .wait_for_full("the failed check", |state| {
             state
                 .cold()
-                .standing_firing_history(&work)
+                .automation_firing_history(&work)
                 .is_some_and(|history| history.len() == 2)
         })
         .await;
-    let failed = fixture.full_state().await.standing_history(work, 20)[0].clone();
+    let failed = fixture.full_state().await.automation_history(work, 20)[0].clone();
     assert_eq!(failed.run_status, Some(RunStatus::Failed));
     assert!(failed.run_error.is_some());
 
@@ -1354,12 +1349,12 @@ async fn a_timed_out_watch_is_a_failed_check_and_keeps_the_baseline() {
         .wait_for_full("the incomplete check", |state| {
             state
                 .cold()
-                .standing_firing_history(&work)
+                .automation_firing_history(&work)
                 .is_some_and(|history| history.len() == 3)
         })
         .await;
     assert_eq!(
-        fixture.full_state().await.standing_history(work, 20)[0].run_status,
+        fixture.full_state().await.automation_history(work, 20)[0].run_status,
         Some(RunStatus::Failed)
     );
 
@@ -1369,13 +1364,13 @@ async fn a_timed_out_watch_is_a_failed_check_and_keeps_the_baseline() {
         .wait_for_full("the unchanged retry", |state| {
             state
                 .cold()
-                .standing_firing_history(&work)
+                .automation_firing_history(&work)
                 .is_some_and(|history| history.len() == 4)
         })
         .await;
     assert!(matches!(
-        fixture.full_state().await.standing_history(work, 20)[0].outcome,
-        StandingOutcome::Checked { .. }
+        fixture.full_state().await.automation_history(work, 20)[0].outcome,
+        AutomationOutcome::Checked { .. }
     ));
     assert_eq!(fixture.recorded.lock().unwrap().len(), requests);
     fixture.shutdown().await;
@@ -1422,15 +1417,15 @@ async fn an_interrupted_quiet_check_recovers_without_a_message() {
         .wait_for_full("the interrupted check to record its history", |state| {
             state
                 .cold()
-                .standing_firing_history(&work)
+                .automation_firing_history(&work)
                 .is_some_and(|history| history.len() == 1)
         })
         .await;
-    let history = fixture.full_state().await.standing_history(work, 20);
+    let history = fixture.full_state().await.automation_history(work, 20);
     assert_eq!(history.len(), 1);
     assert!(matches!(
         history[0].outcome,
-        StandingOutcome::Checked { .. }
+        AutomationOutcome::Checked { .. }
     ));
     assert_eq!(history[0].run_status, Some(RunStatus::Cancelled));
     assert!(
@@ -1478,7 +1473,7 @@ async fn a_denied_quiet_check_publishes_one_terminal_event() {
             state
                 .runs
                 .values()
-                .any(|run| run.quiet && run.standing_work == Some(work) && run.approval.is_some())
+                .any(|run| run.quiet && run.automation == Some(work) && run.approval.is_some())
         })
         .await;
     let (run, approval) = {
@@ -1486,7 +1481,7 @@ async fn a_denied_quiet_check_publishes_one_terminal_event() {
         let run = state
             .runs
             .values()
-            .find(|run| run.quiet && run.standing_work == Some(work) && run.approval.is_some())
+            .find(|run| run.quiet && run.automation == Some(work) && run.approval.is_some())
             .unwrap();
         (run.id, run.approval.unwrap())
     };
@@ -1664,17 +1659,17 @@ async fn a_finished_quiet_action_settles_before_recovery_checks_the_budget() {
             |state| {
                 state.run_record(run)
                     .is_some_and(|run| run.status == RunStatus::Succeeded)
-                    && state.standing_history(work, 20).iter().any(|entry| {
+                    && state.automation_history(work, 20).iter().any(|entry| {
                         entry.run_status == Some(RunStatus::Succeeded)
-                            && matches!(entry.outcome, StandingOutcome::Checked { run: checked } if checked == run)
+                            && matches!(entry.outcome, AutomationOutcome::Checked { run: checked } if checked == run)
                     })
             },
         )
         .await;
-    let history = fixture.full_state().await.standing_history(work, 20);
+    let history = fixture.full_state().await.automation_history(work, 20);
     assert!(history.iter().any(|entry| {
         entry.run_status == Some(RunStatus::Succeeded)
-            && matches!(entry.outcome, StandingOutcome::Checked { .. })
+            && matches!(entry.outcome, AutomationOutcome::Checked { .. })
     }));
     let events = fixture
         .running
@@ -1722,9 +1717,7 @@ async fn a_quiet_action_rechecks_the_deadline_after_approval() {
             let found = {
                 let state = fixture.state();
                 state.runs.values().find_map(|run| {
-                    if run.quiet
-                        && run.standing_work == Some(work)
-                        && run.status == RunStatus::Waiting
+                    if run.quiet && run.automation == Some(work) && run.status == RunStatus::Waiting
                     {
                         run.approval.map(|approval| (run.id, approval))
                     } else {
@@ -1818,14 +1811,14 @@ async fn startup_backfill_records_a_cancelled_check_whose_firing_was_lost() {
         .wait_for_full("the backfilled check", |state| {
             state
                 .cold()
-                .standing_firing_history(&work)
+                .automation_firing_history(&work)
                 .is_some_and(|history| history.len() == 1)
         })
         .await;
-    let history = fixture.full_state().await.standing_history(work, 20);
+    let history = fixture.full_state().await.automation_history(work, 20);
     assert!(matches!(
         history[0].outcome,
-        StandingOutcome::Checked { .. }
+        AutomationOutcome::Checked { .. }
     ));
     assert_eq!(history[0].run_status, Some(RunStatus::Cancelled));
     fixture.shutdown().await;
@@ -1853,11 +1846,11 @@ async fn pausing_during_a_changed_check_skips_the_handoff_and_keeps_the_baseline
         .wait_for_full("the baseline", |state| {
             state
                 .cold()
-                .standing_firing_history(&work)
+                .automation_firing_history(&work)
                 .is_some_and(|history| history.len() == 1)
         })
         .await;
-    let baseline = fixture.state().standing_work[&work].fingerprint.clone();
+    let baseline = fixture.state().automation[&work].fingerprint.clone();
     fixture.clock.advance(Duration::from_secs(300));
     fixture
         .wait_for_full("the second check run", |state| {
@@ -1911,7 +1904,7 @@ async fn pausing_during_a_changed_check_skips_the_handoff_and_keeps_the_baseline
     command(
         &mut manager,
         Id::new(),
-        CommandCall::StandingWorkUpdate(neha::record::StandingWorkUpdate {
+        CommandCall::AutomationUpdate(neha::record::AutomationUpdate {
             work,
             name: None,
             trigger: None,
@@ -1926,32 +1919,32 @@ async fn pausing_during_a_changed_check_skips_the_handoff_and_keeps_the_baseline
         .wait_for_full("the paused handoff", |state| {
             state
                 .cold()
-                .standing_firing_history(&work)
+                .automation_firing_history(&work)
                 .is_some_and(|history| history.len() == 2)
         })
         .await;
     assert!(matches!(
-        fixture.full_state().await.standing_history(work, 20)[0].outcome,
-        StandingOutcome::Skipped {
-            reason: neha::record::StandingSkipReason::Paused,
+        fixture.full_state().await.automation_history(work, 20)[0].outcome,
+        AutomationOutcome::Skipped {
+            reason: neha::record::AutomationSkipReason::Paused,
             ..
         }
     ));
-    assert_eq!(fixture.state().standing_work[&work].fingerprint, baseline);
+    assert_eq!(fixture.state().automation[&work].fingerprint, baseline);
     assert!(
         !fixture
             .full_state()
             .await
             .all_runs()
-            .any(|run| { run.standing_work == Some(work) && !run.quiet })
+            .any(|run| { run.automation == Some(work) && !run.quiet })
     );
     let fixture = fixture.restart_after(Duration::ZERO).await;
     let replayed = fixture.full_state().await;
-    assert_eq!(replayed.standing_history(work, 20).len(), 2);
+    assert_eq!(replayed.automation_history(work, 20).len(), 2);
     assert!(
         !replayed
             .all_runs()
-            .any(|run| { run.standing_work == Some(work) && !run.quiet })
+            .any(|run| { run.automation == Some(work) && !run.quiet })
     );
     fixture.shutdown().await;
 }
@@ -2025,7 +2018,7 @@ async fn watcher_handoff_and_member_removal_share_one_replayable_boundary() {
     answer_group_creation(&fixture, &mut creator_socket, group, creation).await;
     let work = fixture
         .state()
-        .standing_work
+        .automation
         .values()
         .find(|work| work.conversation == group)
         .unwrap()
@@ -2038,7 +2031,7 @@ async fn watcher_handoff_and_member_removal_share_one_replayable_boundary() {
         .wait_for_full("the baseline", |state| {
             state
                 .cold()
-                .standing_firing_history(&work)
+                .automation_firing_history(&work)
                 .is_some_and(|history| history.len() == 1)
         })
         .await;
@@ -2125,10 +2118,10 @@ async fn watcher_handoff_and_member_removal_share_one_replayable_boundary() {
     );
     release.wait().await;
     removal.await.unwrap();
-    let history = fixture.full_state().await.standing_history(work, 20);
+    let history = fixture.full_state().await.automation_history(work, 20);
     assert!(matches!(
         history[0].outcome,
-        StandingOutcome::Started { .. }
+        AutomationOutcome::Started { .. }
     ));
     let events = fixture
         .running
@@ -2142,7 +2135,7 @@ async fn watcher_handoff_and_member_removal_share_one_replayable_boundary() {
         .iter()
         .find(|event| {
             event.kind == EventKind::RunQueued
-                && event.data["standing_work"] == json!(work)
+                && event.data["automation"] == json!(work)
                 && event.data.get("quiet").is_none()
         })
         .unwrap()
@@ -2154,7 +2147,7 @@ async fn watcher_handoff_and_member_removal_share_one_replayable_boundary() {
         .seq;
     assert!(queued < removed);
     let fixture = fixture.restart_after(Duration::ZERO).await;
-    assert!(fixture.state().standing_work[&work].paused);
+    assert!(fixture.state().automation[&work].paused);
     let _ = creator_socket.close(None).await;
     fixture.shutdown().await;
 }
@@ -2182,7 +2175,7 @@ async fn changing_the_watch_command_never_reuses_an_older_generation_baseline() 
         .wait_for_full("the old baseline", |state| {
             state
                 .cold()
-                .standing_firing_history(&work)
+                .automation_firing_history(&work)
                 .is_some_and(|history| history.len() == 1)
         })
         .await;
@@ -2190,7 +2183,7 @@ async fn changing_the_watch_command_never_reuses_an_older_generation_baseline() 
     command(
         &mut manager,
         Id::new(),
-        CommandCall::StandingWorkUpdate(neha::record::StandingWorkUpdate {
+        CommandCall::AutomationUpdate(neha::record::AutomationUpdate {
             work,
             name: None,
             trigger: Some(
@@ -2212,14 +2205,14 @@ async fn changing_the_watch_command_never_reuses_an_older_generation_baseline() 
         .wait_for_full("the new baseline", |state| {
             state
                 .cold()
-                .standing_firing_history(&work)
+                .automation_firing_history(&work)
                 .is_some_and(|history| history.len() == 2)
         })
         .await;
     command(
         &mut manager,
         Id::new(),
-        CommandCall::StandingWorkUpdate(neha::record::StandingWorkUpdate {
+        CommandCall::AutomationUpdate(neha::record::AutomationUpdate {
             work,
             name: None,
             trigger: Some(
@@ -2242,21 +2235,21 @@ async fn changing_the_watch_command_never_reuses_an_older_generation_baseline() 
         .wait_for_full("the third generation baseline", |state| {
             state
                 .cold()
-                .standing_firing_history(&work)
+                .automation_firing_history(&work)
                 .is_some_and(|history| history.len() == 3)
         })
         .await;
     let replayed = fixture.full_state().await;
     assert!(
         replayed
-            .standing_history(work, 20)
+            .automation_history(work, 20)
             .iter()
-            .all(|firing| matches!(firing.outcome, StandingOutcome::Checked { .. }))
+            .all(|firing| matches!(firing.outcome, AutomationOutcome::Checked { .. }))
     );
     assert!(
         !replayed
             .all_runs()
-            .any(|run| { run.standing_work == Some(work) && !run.quiet })
+            .any(|run| { run.automation == Some(work) && !run.quiet })
     );
     assert_eq!(fixture.recorded.lock().unwrap().len(), requests);
     fixture.shutdown().await;
@@ -2284,7 +2277,7 @@ async fn a_quiet_check_resume_uses_the_command_recorded_at_dispatch() {
             state
                 .runs
                 .values()
-                .any(|run| run.quiet && run.standing_work == Some(work) && run.approval.is_some())
+                .any(|run| run.quiet && run.automation == Some(work) && run.approval.is_some())
         })
         .await;
     let approval = {
@@ -2292,7 +2285,7 @@ async fn a_quiet_check_resume_uses_the_command_recorded_at_dispatch() {
         state
             .runs
             .values()
-            .find(|run| run.quiet && run.standing_work == Some(work) && run.approval.is_some())
+            .find(|run| run.quiet && run.automation == Some(work) && run.approval.is_some())
             .unwrap()
             .approval
             .unwrap()
@@ -2301,7 +2294,7 @@ async fn a_quiet_check_resume_uses_the_command_recorded_at_dispatch() {
     command(
         &mut manager,
         Id::new(),
-        CommandCall::StandingWorkUpdate(neha::record::StandingWorkUpdate {
+        CommandCall::AutomationUpdate(neha::record::AutomationUpdate {
             work,
             name: None,
             trigger: Some(
@@ -2357,7 +2350,7 @@ async fn an_expired_quiet_check_approval_cancels_without_executing() {
             state
                 .runs
                 .values()
-                .any(|run| run.quiet && run.standing_work == Some(work) && run.approval.is_some())
+                .any(|run| run.quiet && run.automation == Some(work) && run.approval.is_some())
         })
         .await;
     let run = {
@@ -2365,7 +2358,7 @@ async fn an_expired_quiet_check_approval_cancels_without_executing() {
         state
             .runs
             .values()
-            .find(|run| run.quiet && run.standing_work == Some(work) && run.approval.is_some())
+            .find(|run| run.quiet && run.automation == Some(work) && run.approval.is_some())
             .unwrap()
             .id
     };
@@ -2476,21 +2469,21 @@ async fn history_returns_run_details_only_to_creator_or_bot_owner() {
     answer_group_creation(&fixture, &mut creator_socket, group, run).await;
     let work = fixture
         .state()
-        .standing_work
+        .automation
         .values()
         .find(|work| work.conversation == group)
         .unwrap()
         .work;
     fixture.clock.advance(Duration::from_secs(300));
     fixture
-        .wait_for_full("the Standing Work failure", |state| {
+        .wait_for_full("the Automation failure", |state| {
             state
                 .cold()
-                .standing_firing_history(&work)
+                .automation_firing_history(&work)
                 .is_some_and(|history| history.len() == 1)
                 && state
                     .all_runs()
-                    .any(|run| run.standing_work == Some(work) && run.status == RunStatus::Failed)
+                    .any(|run| run.automation == Some(work) && run.status == RunStatus::Failed)
         })
         .await;
 
@@ -2501,7 +2494,7 @@ async fn history_returns_run_details_only_to_creator_or_bot_owner() {
         let listed = command(
             socket,
             Id::new(),
-            CommandCall::StandingWorkList {
+            CommandCall::AutomationList {
                 bot: Some(fixture.local.bot),
             },
         )
@@ -2518,7 +2511,7 @@ async fn history_returns_run_details_only_to_creator_or_bot_owner() {
         let history = command(
             socket,
             Id::new(),
-            CommandCall::StandingWorkHistory { work, limit: None },
+            CommandCall::AutomationHistory { work, limit: None },
         )
         .await;
         assert_eq!(history[0]["run_status"], "failed");
@@ -2532,7 +2525,7 @@ async fn history_returns_run_details_only_to_creator_or_bot_owner() {
     let history = command(
         &mut member_socket,
         Id::new(),
-        CommandCall::StandingWorkHistory { work, limit: None },
+        CommandCall::AutomationHistory { work, limit: None },
     )
     .await;
     assert!(history[0].get("run_status").is_none());
@@ -2545,7 +2538,7 @@ async fn history_returns_run_details_only_to_creator_or_bot_owner() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_creator_leaving_a_group_pauses_their_standing_work() {
+async fn a_creator_leaving_a_group_pauses_their_automation() {
     let mut fixture = fixture(vec![
         tool(
             "automation_create",
@@ -2592,7 +2585,7 @@ async fn a_creator_leaving_a_group_pauses_their_standing_work() {
         Id::new(),
         CommandCall::MessageSend(MessageSend {
             chat: group,
-            text: "create group standing work".to_owned(),
+            text: "create group automation".to_owned(),
             file: None,
             files: Vec::new(),
             cwd: None,
@@ -2610,7 +2603,7 @@ async fn a_creator_leaving_a_group_pauses_their_standing_work() {
     answer_group_creation(&fixture, &mut socket, group, run).await;
     let work = fixture
         .state()
-        .standing_work
+        .automation
         .values()
         .find(|work| work.conversation == group)
         .unwrap()
@@ -2618,7 +2611,7 @@ async fn a_creator_leaving_a_group_pauses_their_standing_work() {
     let listed = command(
         &mut socket,
         Id::new(),
-        CommandCall::StandingWorkList {
+        CommandCall::AutomationList {
             bot: Some(fixture.local.bot),
         },
     )
@@ -2633,18 +2626,18 @@ async fn a_creator_leaving_a_group_pauses_their_standing_work() {
     let history = command(
         &mut socket,
         Id::new(),
-        CommandCall::StandingWorkHistory { work, limit: None },
+        CommandCall::AutomationHistory { work, limit: None },
     )
     .await;
     assert!(history.as_array().unwrap().is_empty());
     command(&mut socket, Id::new(), CommandCall::GroupLeave { group }).await;
-    let view = fixture.state().standing_work[&work].clone();
+    let view = fixture.state().automation[&work].clone();
     assert!(view.paused);
     assert_eq!(view.next_due, None);
     let listed = command(
         &mut socket,
         Id::new(),
-        CommandCall::StandingWorkList {
+        CommandCall::AutomationList {
             bot: Some(fixture.local.bot),
         },
     )
@@ -2712,7 +2705,7 @@ async fn only_the_creator_and_the_bot_owner_manage_a_group_automation() {
         Id::new(),
         CommandCall::MessageSend(MessageSend {
             chat: group,
-            text: "create group standing work".to_owned(),
+            text: "create group automation".to_owned(),
             file: None,
             files: Vec::new(),
             cwd: None,
@@ -2730,7 +2723,7 @@ async fn only_the_creator_and_the_bot_owner_manage_a_group_automation() {
     answer_group_creation(&fixture, &mut creator_socket, group, run).await;
     let work = fixture
         .state()
-        .standing_work
+        .automation
         .values()
         .find(|work| work.conversation == group)
         .unwrap()
@@ -2791,16 +2784,16 @@ async fn a_restart_catches_up_only_the_latest_missed_occurrence() {
         .wait_for_full("the latest-only run", |state| {
             state
                 .cold()
-                .standing_firing_history(&work)
+                .automation_firing_history(&work)
                 .is_some_and(|history| history.len() == 1)
-                && state.all_runs().any(|run| {
-                    run.standing_work == Some(work) && run.status == RunStatus::Succeeded
-                })
+                && state
+                    .all_runs()
+                    .any(|run| run.automation == Some(work) && run.status == RunStatus::Succeeded)
         })
         .await;
     {
         let state = fixture.full_state().await;
-        let history = state.standing_history(work, 20);
+        let history = state.automation_history(work, 20);
         assert_eq!(history.len(), 1);
         assert_eq!(
             history[0].scheduled_at.as_microseconds(),
@@ -2813,7 +2806,7 @@ async fn a_restart_catches_up_only_the_latest_missed_occurrence() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_online_busy_bot_keeps_its_queued_standing_work_run() {
+async fn an_online_busy_bot_keeps_its_queued_automation_run() {
     let mut fixture = fixture(vec![
         tool(
             "automation_create",
@@ -2845,19 +2838,19 @@ async fn an_online_busy_bot_keeps_its_queued_standing_work_run() {
         .await;
     fixture.clock.advance(Duration::from_secs(300));
     fixture
-        .wait_for("the queued Standing Work run", || {
+        .wait_for("the queued Automation run", || {
             fixture
                 .state()
                 .runs
                 .values()
-                .any(|run| run.standing_work == Some(work) && run.status == RunStatus::Queued)
+                .any(|run| run.automation == Some(work) && run.status == RunStatus::Queued)
         })
         .await;
     let queued = fixture
         .state()
         .runs
         .values()
-        .find(|run| run.standing_work == Some(work) && run.status == RunStatus::Queued)
+        .find(|run| run.automation == Some(work) && run.status == RunStatus::Queued)
         .unwrap()
         .id;
     fixture.clock.advance(Duration::from_secs(300));
@@ -2865,13 +2858,13 @@ async fn an_online_busy_bot_keeps_its_queued_standing_work_run() {
         .wait_for_full("the active skip", |state| {
             state
                 .cold()
-                .standing_firing_history(&work)
+                .automation_firing_history(&work)
                 .is_some_and(|history| {
                     history.iter().any(|firing| {
                         matches!(
                             firing.outcome,
-                            StandingOutcome::Skipped {
-                                reason: neha::record::StandingSkipReason::Active,
+                            AutomationOutcome::Skipped {
+                                reason: neha::record::AutomationSkipReason::Active,
                                 ..
                             }
                         )
@@ -2884,7 +2877,7 @@ async fn an_online_busy_bot_keeps_its_queued_standing_work_run() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_ordinary_run_finishing_wakes_a_queued_standing_work_run() {
+async fn an_ordinary_run_finishing_wakes_a_queued_automation_run() {
     let mut fixture = fixture(vec![
         tool(
             "automation_create",
@@ -2917,27 +2910,27 @@ async fn an_ordinary_run_finishing_wakes_a_queued_standing_work_run() {
         .await;
     fixture.clock.advance(Duration::from_secs(300));
     fixture
-        .wait_for("the queued Standing Work run", || {
+        .wait_for("the queued Automation run", || {
             fixture
                 .state()
                 .runs
                 .values()
-                .any(|run| run.standing_work == Some(work) && run.status == RunStatus::Queued)
+                .any(|run| run.automation == Some(work) && run.status == RunStatus::Queued)
         })
         .await;
     let queued = fixture
         .state()
         .runs
         .values()
-        .find(|run| run.standing_work == Some(work) && run.status == RunStatus::Queued)
+        .find(|run| run.automation == Some(work) && run.status == RunStatus::Queued)
         .unwrap()
         .id;
 
     // Letting the ordinary Run end releases the slot; the Standing watcher
-    // must let the queued Standing Work Run start on the same Bot.
+    // must let the queued Automation Run start on the same Bot.
     fixture.gates[0].open();
     fixture
-        .wait_for_full("the queued Standing Work run", |state| {
+        .wait_for_full("the queued Automation run", |state| {
             state
                 .run_record(queued)
                 .is_some_and(|run| run.status == RunStatus::Succeeded)
@@ -2968,11 +2961,11 @@ async fn a_bot_tool_run_wakes_an_idle_watcher_on_another_bot() {
     command(
         &mut fixture.local.socket,
         Id::new(),
-        CommandCall::StandingWorkCreate(StandingWorkCreate {
+        CommandCall::AutomationCreate(AutomationCreate {
             bot: fixture.local.bot,
             conversation: Some(fixture.local.chat),
             name: "long watch".to_owned(),
-            trigger: StandingTrigger::Watch(StandingWatch {
+            trigger: AutomationTrigger::Watch(AutomationWatch {
                 command: "printf stable".to_owned(),
                 every_seconds: 86_400,
             }),
@@ -2983,7 +2976,7 @@ async fn a_bot_tool_run_wakes_an_idle_watcher_on_another_bot() {
     .await;
     let work = *fixture
         .state()
-        .standing_work
+        .automation
         .keys()
         .next()
         .expect("the Watcher is recorded");
@@ -3035,7 +3028,7 @@ async fn a_bot_tool_run_wakes_an_idle_watcher_on_another_bot() {
         .wait_for("Bot B's quiet check to start", || {
             fixture.state().runs.values().any(|run| {
                 run.bot == fixture.local.bot
-                    && run.standing_work == Some(work)
+                    && run.automation == Some(work)
                     && run.quiet
                     && matches!(run.status, RunStatus::Running | RunStatus::Waiting)
             })
@@ -3045,7 +3038,7 @@ async fn a_bot_tool_run_wakes_an_idle_watcher_on_another_bot() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_busy_in_process_hosted_bot_keeps_its_queued_standing_work_run() {
+async fn a_busy_in_process_hosted_bot_keeps_its_queued_automation_run() {
     let mut fixture = fixture(vec![
         tool(
             "automation_create",
@@ -3089,7 +3082,7 @@ async fn a_busy_in_process_hosted_bot_keeps_its_queued_standing_work_run() {
         .await;
     let work = fixture
         .state()
-        .standing_work
+        .automation
         .values()
         .find(|work| work.conversation == chat)
         .unwrap()
@@ -3125,19 +3118,19 @@ async fn a_busy_in_process_hosted_bot_keeps_its_queued_standing_work_run() {
         .await;
     fixture.clock.advance(Duration::from_secs(300));
     fixture
-        .wait_for("the queued hosted Standing Work run", || {
+        .wait_for("the queued hosted Automation run", || {
             fixture
                 .state()
                 .runs
                 .values()
-                .any(|run| run.standing_work == Some(work) && run.status == RunStatus::Queued)
+                .any(|run| run.automation == Some(work) && run.status == RunStatus::Queued)
         })
         .await;
     let queued = fixture
         .state()
         .runs
         .values()
-        .find(|run| run.standing_work == Some(work) && run.status == RunStatus::Queued)
+        .find(|run| run.automation == Some(work) && run.status == RunStatus::Queued)
         .unwrap()
         .id;
     fixture.clock.advance(Duration::from_secs(300));
@@ -3145,13 +3138,13 @@ async fn a_busy_in_process_hosted_bot_keeps_its_queued_standing_work_run() {
         .wait_for_full("the hosted active skip", |state| {
             state
                 .cold()
-                .standing_firing_history(&work)
+                .automation_firing_history(&work)
                 .is_some_and(|history| {
                     history.iter().any(|firing| {
                         matches!(
                             firing.outcome,
-                            StandingOutcome::Skipped {
-                                reason: neha::record::StandingSkipReason::Active,
+                            AutomationOutcome::Skipped {
+                                reason: neha::record::AutomationSkipReason::Active,
                                 ..
                             }
                         )
@@ -3206,24 +3199,19 @@ async fn a_reconnected_computer_runs_the_latest_queued_occurrence() {
                 .state()
                 .runs
                 .values()
-                .any(|run| run.standing_work == Some(work) && run.status == RunStatus::Queued)
+                .any(|run| run.automation == Some(work) && run.status == RunStatus::Queued)
         })
         .await;
     let original_run = fixture
         .state()
         .runs
         .values()
-        .find(|run| run.standing_work == Some(work) && run.status == RunStatus::Queued)
+        .find(|run| run.automation == Some(work) && run.status == RunStatus::Queued)
         .unwrap()
         .id;
     let mut manager = open_socket_with(&fixture.running, &fixture.local.token, &[]).await;
     fixture.clock.advance(Duration::from_secs(1));
-    let manual = command(
-        &mut manager,
-        Id::new(),
-        CommandCall::StandingWorkRun { work },
-    )
-    .await;
+    let manual = command(&mut manager, Id::new(), CommandCall::AutomationRun { work }).await;
     assert!(
         matches!(manual["outcome"]["reason"].as_str(), Some("active")),
         "{manual}"
@@ -3238,9 +3226,9 @@ async fn a_reconnected_computer_runs_the_latest_queued_occurrence() {
         .wait_for("the latest queued occurrence", || {
             let state = fixture.state();
             state.runs.values().any(|run| {
-                run.standing_work == Some(work)
+                run.automation == Some(work)
                     && run.status == RunStatus::Queued
-                    && run.standing_scheduled_at
+                    && run.automation_scheduled_at
                         == Some(
                             neha::time::Timestamp::from_microseconds(
                                 first.as_microseconds() + 600_000_000,
@@ -3260,9 +3248,9 @@ async fn a_reconnected_computer_runs_the_latest_queued_occurrence() {
     fixture
         .wait_for_full("the latest occurrence to run", |state| {
             state.all_runs().any(|run| {
-                run.standing_work == Some(work)
+                run.automation == Some(work)
                     && run.status == RunStatus::Succeeded
-                    && run.standing_scheduled_at
+                    && run.automation_scheduled_at
                         == Some(
                             neha::time::Timestamp::from_microseconds(
                                 first.as_microseconds() + 600_000_000,
@@ -3316,27 +3304,27 @@ async fn removing_queued_work_cancels_it_and_releases_its_slot() {
                 .state()
                 .runs
                 .values()
-                .any(|run| run.standing_work == Some(work) && run.status == RunStatus::Queued)
+                .any(|run| run.automation == Some(work) && run.status == RunStatus::Queued)
         })
         .await;
     let run = fixture
         .state()
         .runs
         .values()
-        .find(|run| run.standing_work == Some(work) && run.status == RunStatus::Queued)
+        .find(|run| run.automation == Some(work) && run.status == RunStatus::Queued)
         .unwrap()
         .id;
     let mut manager = open_socket_with(&fixture.running, &fixture.local.token, &[]).await;
     command(
         &mut manager,
         Id::new(),
-        CommandCall::StandingWorkRemove { work },
+        CommandCall::AutomationRemove { work },
     )
     .await;
     let full = fixture.full_state().await;
     assert_eq!(full.run_record(run).unwrap().status, RunStatus::Cancelled);
-    assert!(!fixture.state().standing_work.contains_key(&work));
-    assert_eq!(fixture.state().standing_active_count(), 0);
+    assert!(!fixture.state().automation.contains_key(&work));
+    assert_eq!(fixture.state().automation_active_count(), 0);
     assert!(full.cold_snapshot().messages.iter().any(|message| {
         message.run == Some(run) && message.text.contains("removed before the run started")
     }));
@@ -3407,18 +3395,18 @@ async fn a_queued_run_that_stays_offline_for_a_day_is_cancelled_once() {
         .wait_for_full("the offline queue entry", |state| {
             state
                 .cold()
-                .standing_firing_history(&work)
+                .automation_firing_history(&work)
                 .is_some_and(|history| history.len() == 1)
                 && state
                     .all_runs()
-                    .any(|run| run.standing_work == Some(work) && run.status == RunStatus::Queued)
+                    .any(|run| run.automation == Some(work) && run.status == RunStatus::Queued)
         })
         .await;
     let run = fixture
         .state()
         .runs
         .values()
-        .find(|run| run.standing_work == Some(work) && run.status == RunStatus::Queued)
+        .find(|run| run.automation == Some(work) && run.status == RunStatus::Queued)
         .unwrap()
         .id;
     let mut fixture = fixture
@@ -3433,7 +3421,7 @@ async fn a_queued_run_that_stays_offline_for_a_day_is_cancelled_once() {
         .await;
     {
         let state = fixture.full_state().await;
-        let history = state.standing_history(work, 20);
+        let history = state.automation_history(work, 20);
         assert_eq!(history.len(), 1);
         assert_eq!(history[0].run_status, Some(RunStatus::Cancelled));
         assert_eq!(
@@ -3468,7 +3456,7 @@ async fn a_queued_run_that_stays_offline_for_a_day_is_cancelled_once() {
     let refused = try_command(
         &mut fixture.local.socket,
         Id::new(),
-        CommandCall::StandingWorkUpdate(neha::record::StandingWorkUpdate {
+        CommandCall::AutomationUpdate(neha::record::AutomationUpdate {
             work,
             name: None,
             trigger: None,
@@ -3578,7 +3566,7 @@ async fn an_unattended_management_write_asks() {
 }
 
 /// Runs a watch once to record its baseline and once to change its output, so
-/// the standing work starts its prompt Run.
+/// the automation starts its prompt Run.
 async fn watch_twice(fixture: &mut Fixture, work: Id) {
     fixture.clock.advance(Duration::from_secs(300));
     let check = allow_first_check(fixture, work).await;
@@ -3587,7 +3575,7 @@ async fn watch_twice(fixture: &mut Fixture, work: Id) {
         .wait_for_full("the baseline firing", |state| {
             state
                 .cold()
-                .standing_firing_history(&work)
+                .automation_firing_history(&work)
                 .is_some_and(|history| history.len() == 1)
                 && state
                     .run_record(check)
@@ -3600,11 +3588,11 @@ async fn watch_twice(fixture: &mut Fixture, work: Id) {
         .wait_for_full("the changed firing", |state| {
             state
                 .cold()
-                .standing_firing_history(&work)
+                .automation_firing_history(&work)
                 .is_some_and(|history| {
                     history
                         .iter()
-                        .any(|firing| matches!(firing.outcome, StandingOutcome::Started { .. }))
+                        .any(|firing| matches!(firing.outcome, AutomationOutcome::Started { .. }))
                 })
         })
         .await;
@@ -3619,7 +3607,7 @@ async fn allow_first_check(fixture: &mut Fixture, work: Id) -> Id {
             let state = fixture.state();
             state.runs.values().any(|run| {
                 run.quiet
-                    && run.standing_work == Some(work)
+                    && run.automation == Some(work)
                     && (run.approval.is_some() || !run.actions.is_empty())
             })
         })
@@ -3629,7 +3617,7 @@ async fn allow_first_check(fixture: &mut Fixture, work: Id) -> Id {
         let run = state
             .runs
             .values()
-            .find(|run| run.quiet && run.standing_work == Some(work))
+            .find(|run| run.quiet && run.automation == Some(work))
             .unwrap();
         (run.id, run.approval)
     };
@@ -3773,12 +3761,7 @@ async fn never_ask_asks_an_automations_local_use_with_a_narrowed_rule() {
     .await;
     let (_created, work, _) = create_work(&mut fixture).await;
     let mut worker = open_socket_with(&fixture.running, &fixture.local.token, &[]).await;
-    let triggered = command(
-        &mut worker,
-        Id::new(),
-        CommandCall::StandingWorkRun { work },
-    )
-    .await;
+    let triggered = command(&mut worker, Id::new(), CommandCall::AutomationRun { work }).await;
     let run: Id = serde_json::from_value(triggered["outcome"]["run"].clone())
         .expect("the automation run names its Run");
     wait_status(&mut fixture.local.socket, run, "waiting").await;
@@ -3829,18 +3812,18 @@ async fn every_automation_tool_runs_end_to_end_under_its_new_name() {
     let run = send(
         &mut fixture.local.socket,
         fixture.local.chat,
-        "manage standing work",
+        "manage automation",
     )
     .await;
 
     // The create call records the Automation; the next requests are held
     // until the test fills in the identifier it learned from the record.
     fixture
-        .wait_for_full("the Automation", |state| state.standing_work.len() == 1)
+        .wait_for_full("the Automation", |state| state.automation.len() == 1)
         .await;
     let work = *fixture
         .state()
-        .standing_work
+        .automation
         .keys()
         .next()
         .expect("the created Automation");
@@ -3858,7 +3841,7 @@ async fn every_automation_tool_runs_end_to_end_under_its_new_name() {
 
     fixture
         .wait_for_full("the Automation to be deleted", |state| {
-            state.standing_work.is_empty()
+            state.automation.is_empty()
         })
         .await;
     fixture
@@ -3938,10 +3921,10 @@ async fn a_watcher_trigger_run_is_tainted_from_its_first_step() {
     // The changed-output Run's Automation write asks under Minimal prompts:
     // without the taint Minimal prompts would run it without a card.
     fixture
-        .wait_for_full("the tainted standing work card", |state| {
+        .wait_for_full("the tainted automation card", |state| {
             state.approvals().any(|approval| {
                 state.runs.get(&approval.run).is_some_and(|run| {
-                    run.standing_work == Some(work)
+                    run.automation == Some(work)
                         && !run.quiet
                         && approval.reason == neha::record::ApprovalReason::Review
                 })
@@ -3953,7 +3936,7 @@ async fn a_watcher_trigger_run_is_tainted_from_its_first_step() {
         let run = state
             .runs
             .values()
-            .find(|run| run.standing_work == Some(work) && !run.quiet && run.approval.is_some())
+            .find(|run| run.automation == Some(work) && !run.quiet && run.approval.is_some())
             .unwrap();
         (run.id, run.approval.unwrap())
     };
@@ -3966,7 +3949,7 @@ async fn a_watcher_trigger_run_is_tainted_from_its_first_step() {
     };
     // The trigger text carries the changed output, and the Run's history
     // begins tainted even before any of its own tools ran.
-    assert_eq!(spawned.origin, RunOrigin::StandingWork);
+    assert_eq!(spawned.origin, RunOrigin::Automation);
     assert!(!spawned.quiet);
     decide_approval(&mut fixture.local.socket, approval, false, false).await;
     fixture
@@ -3997,7 +3980,7 @@ async fn a_schedule_trigger_run_stays_clean() {
             json!({
                 "name": "daily check",
                 "when": schedule_every(300),
-                "prompt": "Report the standing work result."
+                "prompt": "Report the automation result."
             }),
         ),
         text("created"),
@@ -4026,12 +4009,12 @@ async fn a_schedule_trigger_run_stays_clean() {
         .wait_for_full("the scheduled run to finish", |state| {
             state
                 .cold()
-                .standing_firing_history(&work)
+                .automation_firing_history(&work)
                 .is_some_and(|history| {
                     history.iter().any(|firing| {
                         matches!(
                             firing.outcome,
-                            StandingOutcome::Started { run, .. } if state.run_record(run)
+                            AutomationOutcome::Started { run, .. } if state.run_record(run)
                                 .is_some_and(|run| run.status == RunStatus::Succeeded)
                         )
                     })
@@ -4042,11 +4025,11 @@ async fn a_schedule_trigger_run_stays_clean() {
         let state = fixture.full_state().await;
         let run = state
             .cold()
-            .standing_firing_history(&work)
+            .automation_firing_history(&work)
             .unwrap()
             .iter()
             .find_map(|firing| match firing.outcome {
-                StandingOutcome::Started { run, .. } => Some(run),
+                AutomationOutcome::Started { run, .. } => Some(run),
                 _ => None,
             })
             .unwrap();
@@ -4119,20 +4102,20 @@ async fn a_waiting_watcher_run_stays_tainted_without_its_check_row() {
     assert_eq!(trigger.tainted, None, "a live Run has no end flag");
     assert!(
         trigger
-            .standing_instruction
+            .automation_instruction
             .as_deref()
             .is_some_and(|text| text.contains("Current output")),
         "the record still carries the output the trigger read"
     );
     let at = trigger
-        .standing_scheduled_at
+        .automation_scheduled_at
         .expect("the trigger names its occurrence");
     let check = replayed
         .all_runs()
         .find(|candidate| {
             candidate.quiet
-                && candidate.standing_work == Some(work)
-                && candidate.standing_scheduled_at == Some(at)
+                && candidate.automation == Some(work)
+                && candidate.automation_scheduled_at == Some(at)
         })
         .map(|candidate| candidate.id)
         .expect("the quiet check Run is in the replay");
@@ -4162,22 +4145,22 @@ async fn a_waiting_watcher_run_stays_tainted_without_its_check_row() {
     fixture.shutdown().await;
 }
 
-/// Creating Standing Work through `CommandCall::StandingWorkCreate` defaults to
+/// Creating Automation through `CommandCall::AutomationCreate` defaults to
 /// the caller's Chat with the Bot, returns the recorded creation result, and
 /// replays idempotently under the same command id.
 #[tokio::test(flavor = "multi_thread")]
-async fn standing_work_create_command_opens_chat_and_replays_idempotently() {
+async fn automation_create_command_opens_chat_and_replays_idempotently() {
     let fixture = fixture(vec![]).await;
     let mut socket = open_socket_with(&fixture.running, &fixture.local.token, &[]).await;
 
     let cmd_id = Id::new();
-    let call = CommandCall::StandingWorkCreate(neha::surface::StandingWorkCreate {
+    let call = CommandCall::AutomationCreate(neha::surface::AutomationCreate {
         bot: fixture.local.bot,
         conversation: None,
         name: "Daily brief".to_owned(),
-        trigger: neha::record::StandingTrigger::Schedule(neha::record::StandingSchedule {
+        trigger: neha::record::AutomationTrigger::Schedule(neha::record::AutomationSchedule {
             every_seconds: Some(3600),
-            ..neha::record::StandingSchedule::default()
+            ..neha::record::AutomationSchedule::default()
         }),
         prompt: "Summarize overnight activity.".to_owned(),
         time_zone: Some("UTC".to_owned()),
@@ -4193,7 +4176,7 @@ async fn standing_work_create_command_opens_chat_and_replays_idempotently() {
     let listed = command(
         &mut socket,
         Id::new(),
-        CommandCall::StandingWorkList {
+        CommandCall::AutomationList {
             bot: Some(fixture.local.bot),
         },
     )
@@ -4224,13 +4207,13 @@ async fn standing_work_create_command_opens_chat_and_replays_idempotently() {
     let member_created = command(
         &mut member_socket,
         Id::new(),
-        CommandCall::StandingWorkCreate(neha::surface::StandingWorkCreate {
+        CommandCall::AutomationCreate(neha::surface::AutomationCreate {
             bot: fixture.local.bot,
             conversation: None,
             name: "Member brief".to_owned(),
-            trigger: neha::record::StandingTrigger::Schedule(neha::record::StandingSchedule {
+            trigger: neha::record::AutomationTrigger::Schedule(neha::record::AutomationSchedule {
                 every_seconds: Some(3600),
-                ..neha::record::StandingSchedule::default()
+                ..neha::record::AutomationSchedule::default()
             }),
             prompt: "Summarize member updates.".to_owned(),
             time_zone: Some("UTC".to_owned()),
@@ -4241,7 +4224,7 @@ async fn standing_work_create_command_opens_chat_and_replays_idempotently() {
     let member_listed = command(
         &mut member_socket,
         Id::new(),
-        CommandCall::StandingWorkList {
+        CommandCall::AutomationList {
             bot: Some(fixture.local.bot),
         },
     )
@@ -4280,13 +4263,13 @@ async fn standing_work_create_command_opens_chat_and_replays_idempotently() {
     let (code, _) = try_command(
         &mut member_socket,
         Id::new(),
-        CommandCall::StandingWorkCreate(neha::surface::StandingWorkCreate {
+        CommandCall::AutomationCreate(neha::surface::AutomationCreate {
             bot: fixture.local.bot,
             conversation: Some(private_group),
             name: "Probe".to_owned(),
-            trigger: neha::record::StandingTrigger::Schedule(neha::record::StandingSchedule {
+            trigger: neha::record::AutomationTrigger::Schedule(neha::record::AutomationSchedule {
                 every_seconds: Some(3600),
-                ..neha::record::StandingSchedule::default()
+                ..neha::record::AutomationSchedule::default()
             }),
             prompt: "Should not reveal private Group.".to_owned(),
             time_zone: Some("UTC".to_owned()),

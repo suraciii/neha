@@ -72,7 +72,7 @@ where
         .or_else(|| process_wake_thread(&data));
     let attended = !matches!(
         data.origin,
-        neha::record::RunOrigin::StandingWork
+        neha::record::RunOrigin::Automation
             | neha::record::RunOrigin::Subagent
             | neha::record::RunOrigin::SubagentDelivery
             | neha::record::RunOrigin::ProcessEvent
@@ -95,91 +95,90 @@ where
     };
     // Watched origins are captured here so a parent that later leaves Hot
     // state cannot demote its child to unattended work.
-    let origin_attended = match data.origin {
-        neha::record::RunOrigin::User => attended,
-        neha::record::RunOrigin::BoardTask => true,
-        neha::record::RunOrigin::Subagent | neha::record::RunOrigin::SubagentDelivery => {
-            match &parent_run {
-                Some(parent) => match parent.origin {
-                    neha::record::RunOrigin::User => state.attended_run_contains(&parent.id),
-                    neha::record::RunOrigin::BoardTask => true,
-                    neha::record::RunOrigin::Subagent
-                    | neha::record::RunOrigin::SubagentDelivery => parent.origin_attended,
-                    neha::record::RunOrigin::StandingWork
-                    | neha::record::RunOrigin::ProcessEvent => false,
-                },
-                // An ordinary delivery names no parent Run; its anchor Message
-                // is the one its parent Run started from, so a User-authored
-                // Message still proves the watched conversation unless this
-                // delivery carries a Schedule Standing Work lineage.
-                None => {
-                    data.origin == neha::record::RunOrigin::SubagentDelivery
-                        && data.origin_standing_work.is_none()
-                        && source_message
-                            .is_some_and(|message| matches!(message.author, Author::User(_)))
+    let origin_attended =
+        match data.origin {
+            neha::record::RunOrigin::User => attended,
+            neha::record::RunOrigin::BoardTask => true,
+            neha::record::RunOrigin::Subagent | neha::record::RunOrigin::SubagentDelivery => {
+                match &parent_run {
+                    Some(parent) => match parent.origin {
+                        neha::record::RunOrigin::User => state.attended_run_contains(&parent.id),
+                        neha::record::RunOrigin::BoardTask => true,
+                        neha::record::RunOrigin::Subagent
+                        | neha::record::RunOrigin::SubagentDelivery => parent.origin_attended,
+                        neha::record::RunOrigin::Automation
+                        | neha::record::RunOrigin::ProcessEvent => false,
+                    },
+                    // An ordinary delivery names no parent Run; its anchor Message
+                    // is the one its parent Run started from, so a User-authored
+                    // Message still proves the watched conversation unless this
+                    // delivery carries a Schedule Automation lineage.
+                    None => {
+                        data.origin == neha::record::RunOrigin::SubagentDelivery
+                            && data.origin_automation.is_none()
+                            && source_message
+                                .is_some_and(|message| matches!(message.author, Author::User(_)))
+                    }
                 }
             }
-        }
-        neha::record::RunOrigin::ProcessEvent => {
-            data.external_taint == Some(false)
-                && data.origin_standing_work.is_none()
-                && match &parent_run {
-                    Some(parent) => match parent.origin {
-                        neha::record::RunOrigin::User => {
-                            state.attended_run_contains(&parent.id)
+            neha::record::RunOrigin::ProcessEvent => {
+                data.external_taint == Some(false)
+                    && data.origin_automation.is_none()
+                    && match &parent_run {
+                        Some(parent) => match parent.origin {
+                            neha::record::RunOrigin::User => state
+                                .attended_run_contains(&parent.id)
                                 || source_message.is_some_and(|message| {
                                     matches!(message.author, Author::User(user) if user == acting)
                                         && message.acting.is_none()
-                                })
-                        }
-                        neha::record::RunOrigin::BoardTask => true,
-                        neha::record::RunOrigin::Subagent
-                        | neha::record::RunOrigin::SubagentDelivery
-                        | neha::record::RunOrigin::ProcessEvent => parent.origin_attended,
-                        neha::record::RunOrigin::StandingWork => false,
-                    },
-                    None => source_message.is_some_and(|message| {
-                        matches!(message.author, Author::User(user) if user == acting)
-                            && message.acting.is_none()
-                    }),
-                }
-        }
-        neha::record::RunOrigin::StandingWork => false,
-    };
-    // Only a Schedule Standing Work grants scheduled trust: a Watcher, a quiet
+                                }),
+                            neha::record::RunOrigin::BoardTask => true,
+                            neha::record::RunOrigin::Subagent
+                            | neha::record::RunOrigin::SubagentDelivery
+                            | neha::record::RunOrigin::ProcessEvent => parent.origin_attended,
+                            neha::record::RunOrigin::Automation => false,
+                        },
+                        None => source_message.is_some_and(|message| {
+                            matches!(message.author, Author::User(user) if user == acting)
+                                && message.acting.is_none()
+                        }),
+                    }
+            }
+            neha::record::RunOrigin::Automation => false,
+        };
+    // Only a Schedule Automation grants scheduled trust: a Watcher, a quiet
     // check, or a derived child of one never carries it. The value is fixed at
     // enqueue and inherited by the Subagent chain and clean ProcessEvent wakes.
     let is_matching_schedule = |id: &Id| {
-        state.standing_work_item(id).is_some_and(|work| {
-            matches!(work.trigger, neha::record::StandingTrigger::Schedule(_))
+        state.automation_item(id).is_some_and(|work| {
+            matches!(work.trigger, neha::record::AutomationTrigger::Schedule(_))
                 && work.bot == data.bot
                 && work.conversation == data.chat
         })
     };
-    let origin_standing_work = match data.origin {
-        neha::record::RunOrigin::StandingWork => (!data.quiet)
-            .then_some(data.standing_work)
+    let origin_automation = match data.origin {
+        neha::record::RunOrigin::Automation => (!data.quiet)
+            .then_some(data.automation)
             .flatten()
             .filter(is_matching_schedule),
         neha::record::RunOrigin::Subagent | neha::record::RunOrigin::SubagentDelivery => data
-            .origin_standing_work
+            .origin_automation
             .filter(is_matching_schedule)
             .or_else(|| {
                 parent_run.as_ref().and_then(|parent| {
                     parent
-                        .origin_standing_work
+                        .origin_automation
                         .filter(is_matching_schedule)
                         .or_else(|| {
-                            (parent.origin == neha::record::RunOrigin::StandingWork
-                                && !parent.quiet)
-                                .then_some(parent.standing_work)
+                            (parent.origin == neha::record::RunOrigin::Automation && !parent.quiet)
+                                .then_some(parent.automation)
                                 .flatten()
                                 .filter(is_matching_schedule)
                         })
                 })
             }),
         neha::record::RunOrigin::ProcessEvent => {
-            data.origin_standing_work.filter(is_matching_schedule)
+            data.origin_automation.filter(is_matching_schedule)
         }
         _ => None,
     };
@@ -206,15 +205,15 @@ where
             allow_silent: data.allow_silent,
             origin: data.origin,
             origin_attended,
-            origin_standing_work,
-            standing_work: data.standing_work,
+            origin_automation,
+            automation: data.automation,
             quiet: data.quiet,
-            standing_command: data.standing_command,
-            standing_interval: data.standing_interval,
-            standing_generation: data.standing_generation,
-            standing_scheduled_at: data.standing_scheduled_at,
-            standing_manual: data.standing_manual,
-            standing_instruction: data.standing_instruction,
+            automation_command: data.automation_command,
+            automation_interval: data.automation_interval,
+            automation_generation: data.automation_generation,
+            automation_scheduled_at: data.automation_scheduled_at,
+            automation_manual: data.automation_manual,
+            automation_instruction: data.automation_instruction,
             session_time_zone: data.session_time_zone,
             locale: data.locale,
             message: data.message,
@@ -333,15 +332,15 @@ where
                 allow_silent: false,
                 origin: neha::record::RunOrigin::User,
                 origin_attended: attended,
-                origin_standing_work: None,
-                standing_work: None,
+                origin_automation: None,
+                automation: None,
                 quiet: false,
-                standing_command: None,
-                standing_interval: None,
-                standing_generation: None,
-                standing_scheduled_at: None,
-                standing_manual: false,
-                standing_instruction: None,
+                automation_command: None,
+                automation_interval: None,
+                automation_generation: None,
+                automation_scheduled_at: None,
+                automation_manual: false,
+                automation_instruction: None,
                 session_time_zone: None,
                 locale: None,
                 message: data.message,
@@ -519,7 +518,7 @@ where
         state.remove_screenshot_generation(action);
     }
     state.remove_resume_note(&data.run);
-    standing::apply_run_finished(state, cold, data.run, data.status, error.as_deref())?;
+    automation::apply_run_finished(state, cold, data.run, data.status, error.as_deref())?;
     state.remove_handoff_run(&data.run);
     state.remove_handoff_since(&data.run);
     state.remove_handoff_observed(&data.run);
@@ -1514,7 +1513,7 @@ impl State {
             // whole silence rule.
             && (matches!(
                 view.origin,
-                neha::record::RunOrigin::StandingWork | neha::record::RunOrigin::ProcessEvent
+                neha::record::RunOrigin::Automation | neha::record::RunOrigin::ProcessEvent
             ) || view.input.is_some()
                 || !self.run_has_visible_side_effect(view.id))
     }

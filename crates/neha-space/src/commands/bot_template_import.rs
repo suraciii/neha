@@ -6,7 +6,7 @@
 //! its skills become Bot-library Skills with their text stored in the File
 //! store, and the selected recommended plugins enable their existing or newly
 //! installed official components for it. A single append records the whole
-//! creation, and nothing grants Allow Rules, Standing Work, Vault access, or
+//! creation, and nothing grants Allow Rules, Automation, Vault access, or
 //! extra Computer access.
 
 use std::collections::HashSet;

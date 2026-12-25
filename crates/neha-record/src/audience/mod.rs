@@ -423,13 +423,13 @@ pub fn of(kind: EventKind) -> Kind {
         | EventKind::VaultUpdated
         | EventKind::VaultRequestGranted
         | EventKind::ScreenControl
-        | EventKind::StandingWorkAdded
-        | EventKind::StandingWorkUpdated
-        | EventKind::StandingWorkRemoved
-        | EventKind::StandingWorkFired
-        | EventKind::StandingWorkFingerprint
-        | EventKind::StandingWorkAutoPaused
-        | EventKind::StandingWorkStopped
+        | EventKind::AutomationAdded
+        | EventKind::AutomationUpdated
+        | EventKind::AutomationRemoved
+        | EventKind::AutomationFired
+        | EventKind::AutomationFingerprint
+        | EventKind::AutomationAutoPaused
+        | EventKind::AutomationStopped
         | EventKind::NotificationMuted
         | EventKind::UserInFlightMode
         | EventKind::UserApprovalMode

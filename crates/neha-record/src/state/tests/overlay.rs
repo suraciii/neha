@@ -301,9 +301,9 @@ fn apply_both_cold(
                 event.seq
             );
             assert_eq!(
-                planned_cold.standing_firings,
-                direct_cold.standing_firings,
-                "CommitPlan StandingFirings delta differs after {} at {}",
+                planned_cold.automation_firings,
+                direct_cold.automation_firings,
+                "CommitPlan AutomationFirings delta differs after {} at {}",
                 event.kind.as_str(),
                 event.seq
             );
@@ -454,9 +454,9 @@ fn apply_both_cold(
             event.seq
         );
         assert_eq!(
-            overlay_cold.standing_firings,
-            direct_cold.standing_firings,
-            "ColdDelta StandingFirings differs after {} at {}",
+            overlay_cold.automation_firings,
+            direct_cold.automation_firings,
+            "ColdDeltan AutomationFirings differs after {} at {}",
             event.kind.as_str(),
             event.seq
         );
@@ -659,7 +659,7 @@ fn cold_read_set_distinguishes_absent_from_unloaded_and_writes_copy_on_write() {
     assert!(matches!(loaded.page(&page), Lookup::Loaded(_)));
 
     overlay.user_mut(&owner).unwrap().display_name = "Changed".to_owned();
-    overlay.set_standing_work_paused(true);
+    overlay.set_automations_paused(true);
     overlay.push_user_order(Id::new());
     let mut cold = ColdStore::from_snapshot(snapshot.clone(), ReadSet::all());
     cold.begin_event(Seq::from_i64(6).unwrap());
@@ -671,12 +671,12 @@ fn cold_read_set_distinguishes_absent_from_unloaded_and_writes_copy_on_write() {
     let mut patched = snapshot.clone();
     cold.into_delta().apply_to(&mut patched);
     assert_eq!(base.users[&owner].display_name, "Ada");
-    assert!(!base.standing_work_paused);
+    assert!(!base.automations_paused);
     assert_eq!(snapshot.messages.len(), 1);
     assert!(patched.messages.is_empty());
     let materialized = overlay.materialize();
     assert_eq!(materialized.users[&owner].display_name, "Changed");
-    assert!(materialized.standing_work_paused);
+    assert!(materialized.automations_paused);
 }
 
 #[test]
@@ -980,7 +980,7 @@ fn representative_success_prefixes_match_including_cascades() {
     let work = Id::new();
     base
         .apply(&acted_event(
-            EventKind::StandingWorkAdded,
+            EventKind::AutomationAdded,
             Author::Bot(bot),
             owner,
             serde_json::json!({
@@ -1007,15 +1007,15 @@ fn representative_success_prefixes_match_including_cascades() {
             "bot": bot,
             "command": Id::new(),
             "message": Id::new(),
-            "origin": "standing_work",
-            "standing_work": work,
-            "standing_scheduled_at": Timestamp::from_microseconds(300_000_000).unwrap(),
+            "origin": "automation",
+            "automation": work,
+            "automation_scheduled_at": Timestamp::from_microseconds(300_000_000).unwrap(),
         }),
         8,
     ))
     .unwrap();
     base.apply(&acted_event(
-        EventKind::StandingWorkFired,
+        EventKind::AutomationFired,
         Author::Bot(bot),
         owner,
         serde_json::json!({
@@ -1194,7 +1194,7 @@ fn representative_success_prefixes_match_including_cascades() {
     for event in events {
         apply_both_cold_ok(&mut direct, &mut overlay, &mut cold, &event);
         if event.kind == EventKind::RunFinished {
-            assert_eq!(direct.standing_work[&work].failures, 1);
+            assert_eq!(direct.automation[&work].failures, 1);
         }
     }
     assert_eq!(direct.task(task).unwrap().state, TaskState::Failed);
@@ -1287,7 +1287,7 @@ fn a_seeded_two_hundred_event_sequence_matches_at_every_prefix() {
                 Author::User(owner),
                 serde_json::json!({
                     "welcome_bot": seed & 1 == 0,
-                    "standing_work_paused": seed & 2 == 0,
+                    "automations_paused": seed & 2 == 0,
                 }),
                 seq,
             ),
@@ -1699,7 +1699,7 @@ fn additional_success_variants_match_between_state_and_overlay() {
 
     let work = Id::new();
     push(
-        EventKind::StandingWorkAdded,
+        EventKind::AutomationAdded,
         Author::Bot(bot),
         serde_json::json!({
             "work": work,
@@ -1713,22 +1713,22 @@ fn additional_success_variants_match_between_state_and_overlay() {
         }),
     );
     push(
-        EventKind::StandingWorkUpdated,
+        EventKind::AutomationUpdated,
         Author::Bot(bot),
         serde_json::json!({"work": work, "name": "weekly"}),
     );
     push(
-        EventKind::StandingWorkFingerprint,
+        EventKind::AutomationFingerprint,
         Author::Bot(bot),
         serde_json::json!({"work": work, "fingerprint": "a".repeat(64)}),
     );
     push(
-        EventKind::StandingWorkAutoPaused,
+        EventKind::AutomationAutoPaused,
         Author::Bot(bot),
         serde_json::json!({"work": work, "failures": 5}),
     );
     push(
-        EventKind::StandingWorkRemoved,
+        EventKind::AutomationRemoved,
         Author::Bot(bot),
         serde_json::json!({"work": work}),
     );

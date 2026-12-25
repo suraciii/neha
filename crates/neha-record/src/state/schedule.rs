@@ -1,17 +1,19 @@
-//! Pure Standing Work schedule and wakeup calculations.
+//! Pure Automation schedule and wakeup calculations.
 //!
 //! One injected clock owns every deadline; the projection derives `next_due`,
 //! stale queued deadlines, and durable wakeups here without depending on the
 //! `bot` runtime or command layer.
 
-use neha::record::{RunOrigin, RunStatus, StandingSchedule, StandingTrigger, parse_standing_time};
+use neha::record::{
+    AutomationSchedule, AutomationTrigger, RunOrigin, RunStatus, parse_automation_time,
+};
 use neha::time::{Timestamp, time_zone};
 
 use crate::state::waits::ExpirableWait;
+use crate::state::{AutomationView, RunView};
 use crate::state::{ColdAccess, ColdStore, State};
-use crate::state::{RunView, StandingWorkView};
 
-/// A queued Standing Work Run older than 24 hours is treated as stale.
+/// A queued Automation Run older than 24 hours is treated as stale.
 pub const STALE_MICROS: i64 = 24 * 60 * 60 * 1_000_000;
 
 /// The most calendar days a workdays schedule searches for its next workday.
@@ -27,11 +29,11 @@ pub const WORKDAY_LOOKAHEAD_DAYS: u32 = 32;
 /// file, so replay trusts the committed firing log there instead of
 /// re-checking local calendar reachability.
 pub(crate) fn workday_occurrence_beyond_builtin(
-    trigger: &StandingTrigger,
+    trigger: &AutomationTrigger,
     scheduled_at: Timestamp,
     time_zone: &str,
 ) -> bool {
-    let StandingTrigger::Schedule(StandingSchedule {
+    let AutomationTrigger::Schedule(AutomationSchedule {
         workdays: Some(workdays),
         ..
     }) = trigger
@@ -61,15 +63,15 @@ fn local_date(at: Timestamp, time_zone_name: &str) -> Option<(u16, u8, u8)> {
 }
 
 /// Reports whether the active workday calendar knows the local year of a
-/// Standing Work's next due instant.
+/// Automation's next due instant.
 ///
 /// Returns `Some(true)` when a workday schedule's next due date falls in the
 /// built-in table or a loaded override year, `Some(false)` when that date
 /// falls back to Monday through Friday, and `None` when the schedule is not a
 /// workday schedule or has no next due instant.
 #[must_use]
-pub fn workday_calendar_known(work: &StandingWorkView) -> Option<bool> {
-    let StandingTrigger::Schedule(schedule) = &work.trigger else {
+pub fn workday_calendar_known(work: &AutomationView) -> Option<bool> {
+    let AutomationTrigger::Schedule(schedule) = &work.trigger else {
         return None;
     };
     let workdays = schedule.workdays.as_ref()?;
@@ -80,8 +82,8 @@ pub fn workday_calendar_known(work: &StandingWorkView) -> Option<bool> {
     )
 }
 
-/// Fills [`StandingWorkView::workday_calendar_known`] from the active calendar.
-pub fn fill_workday_calendar_known(work: &mut StandingWorkView) {
+/// Fills [`AutomationView::workday_calendar_known`] from the active calendar.
+pub fn fill_workday_calendar_known(work: &mut AutomationView) {
     work.workday_calendar_known = workday_calendar_known(work);
 }
 
@@ -132,14 +134,14 @@ pub(crate) fn with_workday_overrides<R>(
 /// strictly after `after` with the local `HH:MM` time, bounded to
 /// [`WORKDAY_LOOKAHEAD_DAYS`] calendar days.
 pub fn next_due(
-    trigger: &StandingTrigger,
+    trigger: &AutomationTrigger,
     after: Timestamp,
     time_zone_name: &str,
 ) -> Option<Timestamp> {
     let zone = time_zone(time_zone_name)?;
     let seconds = match trigger {
-        StandingTrigger::Watch(watch) => Some(watch.every_seconds),
-        StandingTrigger::Schedule(StandingSchedule {
+        AutomationTrigger::Watch(watch) => Some(watch.every_seconds),
+        AutomationTrigger::Schedule(AutomationSchedule {
             every_seconds: Some(seconds),
             ..
         }) => Some(*seconds),
@@ -149,38 +151,38 @@ pub fn next_due(
         let micros = i64::try_from(seconds.checked_mul(1_000_000)?).ok()?;
         return Timestamp::from_microseconds(after.as_microseconds().checked_add(micros)?);
     }
-    let StandingTrigger::Schedule(schedule) = trigger else {
+    let AutomationTrigger::Schedule(schedule) = trigger else {
         return None;
     };
     if let Some(at) = schedule.at {
         return (at > after).then_some(at);
     }
     let (hour, minute, month_day) = if let Some(daily) = &schedule.daily {
-        let (hour, minute) = parse_standing_time(&daily.time)?;
+        let (hour, minute) = parse_automation_time(&daily.time)?;
         (hour, minute, None)
     } else if let Some(weekly) = &schedule.weekly {
-        let (hour, minute) = parse_standing_time(&weekly.time)?;
+        let (hour, minute) = parse_automation_time(&weekly.time)?;
         return weekly
             .weekdays
             .iter()
             .filter_map(|day| {
                 let weekday = match day {
-                    neha::record::StandingWeekday::Mon => 1,
-                    neha::record::StandingWeekday::Tue => 2,
-                    neha::record::StandingWeekday::Wed => 3,
-                    neha::record::StandingWeekday::Thu => 4,
-                    neha::record::StandingWeekday::Fri => 5,
-                    neha::record::StandingWeekday::Sat => 6,
-                    neha::record::StandingWeekday::Sun => 7,
+                    neha::record::AutomationWeekday::Mon => 1,
+                    neha::record::AutomationWeekday::Tue => 2,
+                    neha::record::AutomationWeekday::Wed => 3,
+                    neha::record::AutomationWeekday::Thu => 4,
+                    neha::record::AutomationWeekday::Fri => 5,
+                    neha::record::AutomationWeekday::Sat => 6,
+                    neha::record::AutomationWeekday::Sun => 7,
                 };
                 neha::time::next_local_time(after, zone.clone(), Some(weekday), None, hour, minute)
             })
             .min();
     } else if let Some(monthly) = &schedule.monthly {
-        let (hour, minute) = parse_standing_time(&monthly.time)?;
+        let (hour, minute) = parse_automation_time(&monthly.time)?;
         (hour, minute, Some(monthly.day))
     } else if let Some(workdays) = &schedule.workdays {
-        let (hour, minute) = parse_standing_time(&workdays.time)?;
+        let (hour, minute) = parse_automation_time(&workdays.time)?;
         let calendar = workdays.calendar.as_str();
         return neha::time::next_local_time_on_day(
             after,
@@ -206,7 +208,7 @@ pub fn next_due(
 }
 
 /// The latest unhandled due instant at or before `now`.
-pub fn latest_due(state: &State, work: &StandingWorkView, now: Timestamp) -> Option<Timestamp> {
+pub fn latest_due(state: &State, work: &AutomationView, now: Timestamp) -> Option<Timestamp> {
     latest_due_with_cold(state, &ColdStore::complete(), work, now)
 }
 
@@ -215,12 +217,12 @@ pub fn latest_due(state: &State, work: &StandingWorkView, now: Timestamp) -> Opt
 pub fn latest_due_with_cold<C: ColdAccess>(
     state: &State,
     cold: &C,
-    work: &StandingWorkView,
+    work: &AutomationView,
     now: Timestamp,
 ) -> Option<Timestamp> {
     latest_due_with(work, now, |cursor| {
-        cold.standing_fired(work.work, cursor)
-            || state.standing_check_exists(work.work, cursor)
+        cold.automation_fired(work.work, cursor)
+            || state.automation_check_exists(work.work, cursor)
             || cold.quiet_check_seen(work.work, cursor)
     })
 }
@@ -228,7 +230,7 @@ pub fn latest_due_with_cold<C: ColdAccess>(
 /// The latest unhandled due instant at or before `now`, using a caller-supplied
 /// predicate for already-handled occurrences.
 pub fn latest_due_with(
-    work: &StandingWorkView,
+    work: &AutomationView,
     now: Timestamp,
     mut is_handled: impl FnMut(Timestamp) -> bool,
 ) -> Option<Timestamp> {
@@ -250,7 +252,7 @@ pub fn latest_due_with(
 }
 
 /// The next unhandled due instant, used to re-arm after a throttled occurrence.
-pub fn next_unhandled(state: &State, work: &StandingWorkView) -> Option<Timestamp> {
+pub fn next_unhandled(state: &State, work: &AutomationView) -> Option<Timestamp> {
     next_unhandled_with_cold(state, &ColdStore::complete(), work)
 }
 
@@ -259,12 +261,12 @@ pub fn next_unhandled(state: &State, work: &StandingWorkView) -> Option<Timestam
 pub fn next_unhandled_with_cold<C: ColdAccess>(
     state: &State,
     cold: &C,
-    work: &StandingWorkView,
+    work: &AutomationView,
 ) -> Option<Timestamp> {
     let mut cursor = work.next_due?;
     for _ in 0..200_000 {
-        if !cold.standing_fired(work.work, cursor)
-            && !state.standing_check_exists(work.work, cursor)
+        if !cold.automation_fired(work.work, cursor)
+            && !state.automation_check_exists(work.work, cursor)
             && !cold.quiet_check_seen(work.work, cursor)
         {
             return Some(cursor);
@@ -274,12 +276,12 @@ pub fn next_unhandled_with_cold<C: ColdAccess>(
     None
 }
 
-/// Returns the stale-run expiry deadline for an unstarted queued Standing Work Run.
+/// Returns the stale-run expiry deadline for an unstarted queued Automation Run.
 pub fn queued_stale_deadline(run: &RunView) -> Option<Timestamp> {
-    if run.origin == RunOrigin::StandingWork
+    if run.origin == RunOrigin::Automation
         && run.status == RunStatus::Queued
         && run.started.is_none()
-        && let Some(at) = run.standing_scheduled_at
+        && let Some(at) = run.automation_scheduled_at
     {
         Some(
             Timestamp::from_microseconds(at.as_microseconds().saturating_add(STALE_MICROS))
@@ -317,7 +319,7 @@ fn next_wakeup_at_with_pending<C: ColdAccess>(
     pending: impl IntoIterator<Item = (Timestamp, crate::state::waits::ExpirableWaitMeta)>,
 ) -> Option<Timestamp> {
     let mut next = state
-        .standing_work
+        .automation
         .values()
         .filter(|work| !work.paused && !work.done)
         .filter_map(|work| next_unhandled_with_cold(state, cold, work))
@@ -380,31 +382,33 @@ fn next_wakeup_at_including_overdue_with_pending(
 #[cfg(test)]
 mod tests {
     use neha::id::Id;
-    use neha::record::{StandingDaily, StandingSchedule, StandingTrigger, StandingWorkdays};
+    use neha::record::{
+        AutomationDaily, AutomationSchedule, AutomationTrigger, AutomationWorkdays,
+    };
     use neha::seq::Seq;
 
     use super::{
         fill_workday_calendar_known, next_due, with_workday_overrides, workday_calendar_known,
     };
-    use crate::state::StandingWorkView;
+    use crate::state::AutomationView;
     use neha::time::Timestamp;
 
     fn at(text: &str) -> Timestamp {
         text.parse().expect("a test instant")
     }
 
-    fn workdays(calendar: &str, time: &str) -> StandingTrigger {
-        StandingTrigger::Schedule(StandingSchedule {
-            workdays: Some(StandingWorkdays {
+    fn workdays(calendar: &str, time: &str) -> AutomationTrigger {
+        AutomationTrigger::Schedule(AutomationSchedule {
+            workdays: Some(AutomationWorkdays {
                 calendar: calendar.to_owned(),
                 time: time.to_owned(),
             }),
-            ..StandingSchedule::default()
+            ..AutomationSchedule::default()
         })
     }
 
-    fn work_view(trigger: StandingTrigger, next_due: Option<Timestamp>) -> StandingWorkView {
-        StandingWorkView {
+    fn work_view(trigger: AutomationTrigger, next_due: Option<Timestamp>) -> AutomationView {
+        AutomationView {
             work: Id::new(),
             bot: Id::new(),
             conversation: Id::new(),
@@ -575,11 +579,11 @@ mod tests {
         );
 
         let daily = work_view(
-            StandingTrigger::Schedule(StandingSchedule {
-                daily: Some(StandingDaily {
+            AutomationTrigger::Schedule(AutomationSchedule {
+                daily: Some(AutomationDaily {
                     time: "07:30".to_owned(),
                 }),
-                ..StandingSchedule::default()
+                ..AutomationSchedule::default()
             }),
             Some(at("2026-02-13T00:00:00Z")),
         );
@@ -591,14 +595,14 @@ mod tests {
     }
 
     #[test]
-    fn standing_work_view_serializes_calendar_known_and_accepts_old_payloads() {
+    fn automation_view_serializes_calendar_known_and_accepts_old_payloads() {
         let mut view = work_view(workdays("CN", "07:30"), Some(at("2026-02-13T00:00:00Z")));
-        let legacy = serde_json::to_value(&view).expect("a Standing Work serializes");
+        let legacy = serde_json::to_value(&view).expect("an Automation serializes");
         assert!(
             legacy.get("workday_calendar_known").is_none(),
             "an unfilled view omits the optional field: {legacy}"
         );
-        let old: StandingWorkView =
+        let old: AutomationView =
             serde_json::from_value(legacy).expect("an old payload without the field decodes");
         assert_eq!(old.workday_calendar_known, None);
         assert_eq!(old.work, view.work);
@@ -607,16 +611,16 @@ mod tests {
         assert_eq!(view.workday_calendar_known, Some(true));
         let filled = serde_json::to_value(&view).expect("a filled view serializes");
         assert_eq!(filled["workday_calendar_known"], serde_json::json!(true));
-        let decoded: StandingWorkView =
+        let decoded: AutomationView =
             serde_json::from_value(filled).expect("a filled view decodes");
         assert_eq!(decoded, view);
 
         let mut daily = work_view(
-            StandingTrigger::Schedule(StandingSchedule {
-                daily: Some(StandingDaily {
+            AutomationTrigger::Schedule(AutomationSchedule {
+                daily: Some(AutomationDaily {
                     time: "07:30".to_owned(),
                 }),
-                ..StandingSchedule::default()
+                ..AutomationSchedule::default()
             }),
             Some(at("2026-02-13T00:00:00Z")),
         );

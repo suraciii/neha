@@ -1,12 +1,12 @@
 import { cleanup, fireEvent, render } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { StandingWorkView } from "@/shared/api";
+import type { AutomationView } from "@/shared/api";
 import { setLocale, t } from "@/shared/i18n";
-import type { StandingWorkState } from "../model/standing";
+import type { AutomationState } from "../model/automation";
 import SidebarSchedule, { type SidebarScheduleProps } from "./SidebarSchedule";
 
-function work(overrides: Partial<StandingWorkView> = {}): StandingWorkView {
+function work(overrides: Partial<AutomationView> = {}): AutomationView {
   return {
     work: "w1",
     bot: "b1",
@@ -26,7 +26,7 @@ function work(overrides: Partial<StandingWorkView> = {}): StandingWorkView {
   };
 }
 
-function standing(overrides: Partial<StandingWorkState> = {}): StandingWorkState {
+function standing(overrides: Partial<AutomationState> = {}): AutomationState {
   return {
     supported: true,
     spacePaused: false,
@@ -70,7 +70,7 @@ afterEach(() => {
 });
 
 describe("SidebarSchedule", () => {
-  it("stays out of a Space with no Standing Work API", () => {
+  it("stays out of a Space with no Automation API", () => {
     const { container } = view({ standing: standing({ supported: false }) });
     expect(container.querySelector(".computer__schedule")).toBeNull();
   });
@@ -83,7 +83,7 @@ describe("SidebarSchedule", () => {
     ];
     expect(actions.map((action) => action.textContent?.trim())).toEqual([
       t("bot.sidebar.schedule.create"),
-      t("bot.standing.manage"),
+      t("bot.automation.manage"),
     ]);
     expect(container.querySelector(".computer__schedule-add")).toBeNull();
     expect(container.querySelector(".computer__schedule-summary")).toBeNull();
@@ -111,7 +111,7 @@ describe("SidebarSchedule", () => {
     expect(container.querySelector(".computer__schedule-add")).toBeTruthy();
     fireEvent.click(button(container, t("bot.sidebar.schedule.create")));
     expect(props.onCreate).toHaveBeenCalledTimes(1);
-    fireEvent.click(button(container, t("bot.standing.manage")));
+    fireEvent.click(button(container, t("bot.automation.manage")));
     expect(props.onManage).toHaveBeenCalledTimes(1);
   });
 
@@ -125,12 +125,12 @@ describe("SidebarSchedule", () => {
       standing: standing({
         loaded: false,
         loading: false,
-        error: "SQLSTATE 42P01 at standing_work_list",
+        error: "SQLSTATE 42P01 at automation_list",
       }),
     });
     expect(failed.container.textContent).toContain(t("bot.sidebar.schedule.error"));
     expect(failed.container.textContent).not.toContain("SQLSTATE");
-    fireEvent.click(button(failed.container, t("bot.standing.retry")));
+    fireEvent.click(button(failed.container, t("bot.automation.retry")));
     expect(failed.props.onLoad).toHaveBeenCalledTimes(1);
   });
 
@@ -142,13 +142,13 @@ describe("SidebarSchedule", () => {
     );
 
     const failed = view({
-      standing: standing({ rows: [work()], error: "standing_work_update failed" }),
+      standing: standing({ rows: [work()], error: "automation_update failed" }),
     });
     expect(failed.container.querySelector(".computer__schedule-summary")?.textContent).toBe(
       "1 active",
     );
     expect(failed.container.textContent).toContain(t("bot.sidebar.schedule.error"));
-    expect(failed.container.textContent).not.toContain("standing_work_update");
+    expect(failed.container.textContent).not.toContain("automation_update");
   });
 
   it("speaks in the personal voice when a personal Local Deployment pauses Automations", () => {

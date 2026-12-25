@@ -2527,7 +2527,7 @@ mod tests {
         sqlx::query(
             "INSERT INTO standing_works (work_id, bot_id, conversation_id, creator_id, name, \
              trigger_json, prompt, time_zone, paused, done, failures, seq, trigger_generation) \
-             VALUES ('standing-1', 'bot-1', 'chat-1', ?, 'Daily', '{}', 'Check things', 'UTC', \
+             VALUES ('automation-1', 'bot-1', 'chat-1', ?, 'Daily', '{}', 'Check things', 'UTC', \
              0, 0, 0, 1, 1)",
         )
         .bind(&owner_id)
@@ -3322,7 +3322,7 @@ mod tests {
             sqlx::query(
                 "INSERT INTO standing_firings (work_id, scheduled_at, fired_at, seq, outcome_json, \
                  run_id, run_status, run_error) VALUES \
-                 ('standing-1', ?, ?, 7, '{\"kind\":\"started\",\"run\":\"run-active\"}', ?, ?, ?)",
+                 ('automation-1', ?, ?, 7, '{\"kind\":\"started\",\"run\":\"run-active\"}', ?, ?, ?)",
             )
             .bind(scheduled)
             .bind(scheduled)

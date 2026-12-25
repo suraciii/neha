@@ -307,12 +307,12 @@ const ARGUMENT_COMMAND_NAMES = [
   "approval_exception_toggle",
   "space_review_model_set",
   "presence_report",
-  "standing_work_list",
-  "standing_work_create",
-  "standing_work_update",
-  "standing_work_remove",
-  "standing_work_run",
-  "standing_work_history",
+  "automation_list",
+  "automation_create",
+  "automation_update",
+  "automation_remove",
+  "automation_run",
+  "automation_history",
   "usage_summary",
   "space_quota_default_set",
   "space_quota_member_set",
@@ -501,7 +501,7 @@ export class Commands {
   private subscribeTail = false;
 
   /** Whether the Space's hello has landed, so it speaks this build's protocol. */
-  supportsStandingWork(): boolean {
+  supportsAutomations(): boolean {
     return this.serverVersion !== null;
   }
 

@@ -1633,7 +1633,7 @@ fn late_projection_batch(private: &PrivateIds, group: &GroupIds) -> Vec<EventDra
         EventDraft::new(EventKind::TaskUpdated, Author::User(group.owner), json!({
             "task":group.task,"tags":["late"],
         })),
-        EventDraft::new(EventKind::StandingWorkFired, Author::Bot(group.bot), json!({
+        EventDraft::new(EventKind::AutomationFired, Author::Bot(group.bot), json!({
             "work":group.work,
             "scheduled_at":Timestamp::from_microseconds(1_700_000_900_000_000).unwrap(),
             "outcome":{"kind":"started","run":group.run},
@@ -2841,7 +2841,7 @@ fn group_setup() -> (Vec<EventDraft>, GroupIds) {
     let target_computer = Id::new();
     let run = json!({
         "run":ids.run,"chat":ids.group,"bot":ids.bot,"command":Id::new(),
-        "message":ids.root,"origin":"standing_work","standing_work":ids.work,
+        "message":ids.root,"origin":"automation","automation":ids.work,
     });
     let drafts = vec![
         EventDraft::new(
@@ -2905,7 +2905,7 @@ fn group_setup() -> (Vec<EventDraft>, GroupIds) {
             json!({"message":Id::new(),"chat":ids.group,"text":"Reply","reply_to":ids.root}),
         ),
         EventDraft::new(
-            EventKind::StandingWorkAdded,
+            EventKind::AutomationAdded,
             Author::Bot(ids.bot),
             json!({
                 "work":ids.work,"bot":ids.bot,"creator":ids.owner,"conversation":ids.group,
@@ -2943,7 +2943,7 @@ async fn sqlite_standing_run_writer_roundtrips_baseline_identity() {
     projected
         .append(AppendRequest::new(
             Id::new(),
-            "projection:standing-writer-setup".to_owned(),
+            "projection:automation-writer-setup".to_owned(),
             setup,
         ))
         .await
@@ -2955,10 +2955,10 @@ async fn sqlite_standing_run_writer_roundtrips_baseline_identity() {
     let scheduled_at = Timestamp::from_microseconds(1_700_000_000_000_000).unwrap();
     let queued = json!({
         "run": run, "chat": ids.group, "bot": ids.bot, "command": command,
-        "message": ids.root, "origin": "standing_work", "standing_work": ids.work,
-        "quiet": true, "standing_command": "check", "standing_interval": 300,
-        "standing_generation": 0, "standing_scheduled_at": scheduled_at,
-        "standing_manual": false,
+        "message": ids.root, "origin": "automation", "automation": ids.work,
+        "quiet": true, "automation_command": "check", "automation_interval": 300,
+        "automation_generation": 0, "automation_scheduled_at": scheduled_at,
+        "automation_manual": false,
     });
     let events = vec![
         EventDraft::new(EventKind::RunQueued, Author::Bot(ids.bot), queued.clone())
@@ -3012,7 +3012,7 @@ async fn sqlite_standing_run_writer_roundtrips_baseline_identity() {
         )
         .acting(ids.owner),
         EventDraft::new(
-            EventKind::StandingWorkFired,
+            EventKind::AutomationFired,
             Author::Bot(ids.bot),
             json!({"work":ids.work,"scheduled_at":scheduled_at,"outcome":{"kind":"checked","run":run}}),
         )
@@ -3021,7 +3021,7 @@ async fn sqlite_standing_run_writer_roundtrips_baseline_identity() {
     projected
         .append(AppendRequest::new(
             Id::new(),
-            "projection:standing-writer".to_owned(),
+            "projection:automation-writer".to_owned(),
             events,
         ))
         .await
@@ -3042,10 +3042,10 @@ async fn sqlite_standing_run_writer_roundtrips_baseline_identity() {
         .await
         .unwrap()
         .expect("the projected quiet Run");
-    assert_eq!(stored.standing_command.as_deref(), Some("check"));
-    assert_eq!(stored.standing_interval, Some(300));
-    assert_eq!(stored.standing_generation, Some(0));
-    assert!(!stored.standing_manual);
+    assert_eq!(stored.automation_command.as_deref(), Some("check"));
+    assert_eq!(stored.automation_interval, Some(300));
+    assert_eq!(stored.automation_generation, Some(0));
+    assert!(!stored.automation_manual);
     assert_eq!(stored.actions.len(), 2);
     pool.close().await;
 }
@@ -3130,7 +3130,7 @@ async fn sqlite_group_delete_removes_threads_but_retains_history_and_activity() 
             "runs":[Id::new()],"mentions":[ids.target_bot],
             "handoff":{"root":ids.root,"hop":1,"path":[ids.bot,ids.target_bot],"command":Id::new()},
         })).acting(ids.owner),
-        EventDraft::new(EventKind::StandingWorkFired, Author::Bot(ids.bot), json!({
+        EventDraft::new(EventKind::AutomationFired, Author::Bot(ids.bot), json!({
             "work":ids.work,"scheduled_at":scheduled,"outcome":{"kind":"started","run":ids.run},
         })).acting(ids.owner),
         EventDraft::new(EventKind::ChatCompacted, Author::Bot(ids.bot), json!({
@@ -3689,7 +3689,7 @@ fn late_warmup_drafts(private: &PrivateIds, group: &GroupIds) -> Vec<EventDraft>
         )
         .acting(group.owner),
         EventDraft::new(
-            EventKind::StandingWorkFired,
+            EventKind::AutomationFired,
             Author::Bot(group.bot),
             json!({
                 "work":group.work,
@@ -4138,12 +4138,12 @@ fn run_row_with_origin(
         message_id: thread.to_string(),
         origin: origin.to_owned(),
         quiet: 0,
-        standing_work_id: None,
-        standing_scheduled_at: None,
-        standing_command: None,
-        standing_interval: None,
-        standing_generation: None,
-        standing_manual: 0,
+        automation_id: None,
+        automation_scheduled_at: None,
+        automation_command: None,
+        automation_interval: None,
+        automation_generation: None,
+        automation_manual: 0,
         status: status.to_owned(),
         started_at: Some(1),
         started_seq: Some(seq),

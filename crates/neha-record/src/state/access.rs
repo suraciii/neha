@@ -10,9 +10,9 @@ use neha::record::{GroupRole, NotificationScope, PlanState};
 use neha::seq::Seq;
 use std::collections::{BTreeSet, HashSet};
 
+use super::automation::AutomationView;
 use super::chats::ChatRuns;
 use super::container::{ContainerKind, HasGrants};
-use super::standing::StandingWorkView;
 use super::{
     BotView, ChatStatus, ChatView, ComputerView, GroupView, ModelView, PlanProgress, ProviderView,
     RunReply, RunUsage, RunView, State, Usage, UserView,
@@ -59,8 +59,8 @@ pub enum ReadEntity {
     TerminalRun(Id),
     /// A Question that left Hot state.
     Question(Id),
-    /// A Standing Work's firing history.
-    StandingFirings(Id),
+    /// An Automation's firing history.
+    AutomationFirings(Id),
     /// A compaction boundary.
     Compaction((Id, Option<Id>, Id)),
     /// One Group Thread.
@@ -159,9 +159,9 @@ impl ReadSet {
         self.entities.insert(ReadEntity::Approval(approval));
     }
 
-    /// Allows one Standing Work firing-history point read without replacing the set.
+    /// Allows one Automation firing-history point read without replacing the set.
     pub fn insert_standing_firings(&mut self, work: Id) {
-        self.entities.insert(ReadEntity::StandingFirings(work));
+        self.entities.insert(ReadEntity::AutomationFirings(work));
     }
 
     /// Allows one Compaction point read without replacing the set.
@@ -200,10 +200,10 @@ impl ReadSet {
         })
     }
 
-    /// Iterates the Standing Work firing-history point reads the set allows.
-    pub fn standing_firings(&self) -> impl Iterator<Item = Id> + '_ {
+    /// Iterates the Automation firing-history point reads the set allows.
+    pub fn automation_firings(&self) -> impl Iterator<Item = Id> + '_ {
         self.entities.iter().filter_map(|entity| match entity {
-            ReadEntity::StandingFirings(work) => Some(*work),
+            ReadEntity::AutomationFirings(work) => Some(*work),
             _ => None,
         })
     }
@@ -523,9 +523,9 @@ pub trait StateAccess: StateCollections {
         }
     }
 
-    /// Pauses Standing Work created or run by a removed Group principal.
+    /// Pauses Automation created or run by a removed Group principal.
     fn pause_group_work(&mut self, group: Id, principal: neha::record::GroupPrincipal) {
-        self.update_standing_work_where(
+        self.update_automation_where(
             |_, work| {
                 work.conversation == group
                     && match principal {
@@ -1337,11 +1337,11 @@ define_state_access! {
     map subagent_answers : SubagentAnswers, (Id, u32, String) => String {
         get subagent_answer; insert insert_subagent_answer; retain retain_subagent_answers;
     };
-    map standing_work : StandingWork, Id => StandingWorkView {
-        get standing_work_item; mut standing_work_item_mut;
-        iter standing_work; entries standing_work_entries;
-        insert insert_standing_work; remove remove_standing_work;
-        retain retain_standing_work; update_where update_standing_work_where;
+    map automation : Automation, Id => AutomationView {
+        get automation_item; mut automation_item_mut;
+        iter automation; entries automation_entries;
+        insert insert_automation; remove remove_automation;
+        retain retain_automations; update_where update_automation_where;
     };
     map vault_answers : VaultAnswers, (Id, u32, String) => String {
         insert insert_vault_answer; retain retain_vault_answers;
@@ -1473,7 +1473,7 @@ define_state_access! {
     scalar review_model : Option<Id> { set set_review_model; };
     scalar welcome_bot_setting : Option<bool> { set set_welcome_bot_setting; };
     scalar vault_redaction_epoch : u64 { set set_vault_redaction_epoch; };
-    scalar standing_work_paused : bool { set set_standing_work_paused; };
+    scalar automations_paused : bool { set set_automations_paused; };
     scalar allow_personal_providers_setting : Option<bool> { set set_allow_personal_providers_setting; };
     scalar space_web_search : Option<neha::surface::StoredWebSearchConfig> { set set_space_web_search; };
     scalar desktop_quotas : Option<(u32, u32)> { set set_desktop_quotas; };

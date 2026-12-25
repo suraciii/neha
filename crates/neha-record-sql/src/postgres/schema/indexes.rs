@@ -36,7 +36,7 @@ pub(crate) const V38_PENDING_DELIVERY_INDEX: &str = "CREATE INDEX IF NOT EXISTS 
 
 pub(crate) const V38_ACTIVE_SUBAGENT_INDEX: &str = "CREATE INDEX IF NOT EXISTS runs_active_subagent ON runs(space_id, bot_id, subagent, seq) WHERE subagent IS NOT NULL AND status IN ('queued', 'running', 'waiting')";
 
-pub(crate) const V38_STANDING_ACTIVE_INDEX: &str = "CREATE INDEX IF NOT EXISTS runs_standing_active ON runs(space_id, standing_work_id, seq) WHERE origin = 'standing_work' AND status IN ('queued', 'running', 'waiting')";
+pub(crate) const V38_STANDING_ACTIVE_INDEX: &str = "CREATE INDEX IF NOT EXISTS runs_standing_active ON runs(space_id, standing_work_id, seq) WHERE origin = 'automation' AND status IN ('queued', 'running', 'waiting')";
 
 pub(crate) const V38_STANDING_QUIET_INDEX: &str = "CREATE INDEX IF NOT EXISTS runs_standing_quiet ON runs(space_id, standing_work_id, standing_scheduled_at, seq) WHERE quiet = 1";
 

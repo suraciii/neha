@@ -280,7 +280,7 @@ export function createSettings(deps: SettingsDeps) {
       if (request !== policiesRequest) return false;
       patch({
         deployment,
-        standingWorkPaused: space.standing_work_paused,
+        automationsPaused: space.automations_paused,
         allowPersonalProviders: space.allow_personal_providers ?? true,
         spaceSettingsLoaded: true,
         policiesStatus: "ready",
@@ -1838,7 +1838,7 @@ export function createSettings(deps: SettingsDeps) {
     setUserRole,
     transferSpace,
     renameSpace,
-    setStandingWorkPaused: preferences.setStandingWorkPaused,
+    setAutomationsPaused: preferences.setAutomationsPaused,
     setAllowPersonalProviders: preferences.setAllowPersonalProviders,
     refreshQuotaStatus,
     refreshMyUsage,

@@ -23,11 +23,11 @@ mod runs;
 mod usage;
 
 pub use bots::{
-    BotComputer, BotCreate, BotPicture, BotPictureColour, BotResponseMode, BotSharing,
-    BotTemplateExport, BotTemplateImport, BotTemplatePreview, BotTemplatePublish,
+    AutomationCreate, BotComputer, BotCreate, BotPicture, BotPictureColour, BotResponseMode,
+    BotSharing, BotTemplateExport, BotTemplateImport, BotTemplatePreview, BotTemplatePublish,
     BotTemplateRevoke, BotTemplateStatus, BotUpdate, CatCoatsId, CatEarsId, DICE_MAX_VALUE,
     DICE_MIN_VALUE, GrokbotGaze, GrokbotShape, GummyMaterial, PixelGuildCompanion,
-    PixelGuildVariant, StandingWorkCreate,
+    PixelGuildVariant,
 };
 pub use commands::{CommandCall, QuestionAnswer};
 pub use computers::{
@@ -126,9 +126,9 @@ pub const MESSAGE_FILES_CAPABILITY: &str = "message_files_v1";
 /// outgoing draft values.
 pub const OUTGOING_DRAFT_CAPABILITY: &str = "outgoing_draft_v1";
 
-/// The capability a Space advertises when a Standing Work trigger may name a
+/// The capability a Space advertises when an Automation trigger may name a
 /// workday schedule.
-pub const STANDING_WORK_WORKDAYS_CAPABILITY: &str = "standing_work_workdays";
+pub const AUTOMATION_WORKDAYS_CAPABILITY: &str = "automation_workdays";
 
 /// The capability a Space advertises when it serves voice dictation
 /// (`GET /api/voice/config`, `POST /api/voice/transcribe`).

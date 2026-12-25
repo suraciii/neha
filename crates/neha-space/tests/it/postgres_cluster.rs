@@ -12,8 +12,8 @@ use axum::response::Response;
 use axum::routing::post;
 use neha::id::Id;
 use neha::record::{
-    Author, EventDraft, EventKind, StandingSchedule, StandingTrigger, StandingWorkAdded,
-    StandingWorkFired,
+    Author, AutomationAdded, AutomationFired, AutomationSchedule, AutomationTrigger, EventDraft,
+    EventKind,
 };
 use neha::role::Role;
 use neha::time::Timestamp;
@@ -697,7 +697,7 @@ async fn a_cold_space_keeps_its_due_wakeup_for_the_elected_scanner() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_crashed_owner_wakes_its_due_standing_work_after_takeover() {
+async fn a_crashed_owner_wakes_its_due_automation_after_takeover() {
     let Some(url) = neha_space::test_support::postgres::test_database_url() else {
         eprintln!("skipping PostgreSQL cold-wake test: NEHA_TEST_DATABASE_URL is not set");
         return;
@@ -760,15 +760,15 @@ async fn a_crashed_owner_wakes_its_due_standing_work_after_takeover() {
             serde_json::json!({"chat": chat, "owner": owner.id, "bot": bot}),
         ),
         EventDraft::new(
-            EventKind::StandingWorkAdded,
+            EventKind::AutomationAdded,
             Author::Bot(bot),
-            serde_json::to_value(StandingWorkAdded {
+            serde_json::to_value(AutomationAdded {
                 work,
                 bot,
                 conversation: chat,
                 creator: owner.id,
                 name: "cold wake".to_owned(),
-                trigger: StandingTrigger::Schedule(StandingSchedule {
+                trigger: AutomationTrigger::Schedule(AutomationSchedule {
                     at: Some(due),
                     ..Default::default()
                 }),
@@ -845,7 +845,7 @@ async fn a_crashed_owner_wakes_its_due_standing_work_after_takeover() {
             if page
                 .events
                 .iter()
-                .any(|event| event.kind == EventKind::StandingWorkFired)
+                .any(|event| event.kind == EventKind::AutomationFired)
             {
                 return page;
             }
@@ -853,14 +853,14 @@ async fn a_crashed_owner_wakes_its_due_standing_work_after_takeover() {
         }
     })
     .await
-    .expect("the cold Standing Work fires after activation");
+    .expect("the cold Automation fires after activation");
     standing.abort();
     let fired_event = page
         .events
         .iter()
-        .find(|event| event.kind == EventKind::StandingWorkFired)
+        .find(|event| event.kind == EventKind::AutomationFired)
         .unwrap();
-    let fired: StandingWorkFired = serde_json::from_value(fired_event.data.clone()).unwrap();
+    let fired: AutomationFired = serde_json::from_value(fired_event.data.clone()).unwrap();
     assert_eq!(fired.work, work);
     assert_eq!(fired.scheduled_at, due);
     assert!(

@@ -1,11 +1,11 @@
-//! Standing Work CLI output and command assembly through the built CLI.
+//! Automation CLI output and command assembly through the built CLI.
 
 use super::*;
 
 use neha::id::Id;
 
-/// A Standing Work view the fake Space answers with.
-fn standing_work_view(
+/// An Automation view the fake Space answers with.
+fn automation_view(
     work: Id,
     bot: Id,
     conversation: Id,
@@ -21,7 +21,7 @@ fn standing_work_view(
         "creator": owner,
         "name": name,
         "trigger": {"kind": "schedule", "every_seconds": 300},
-        "prompt": "Report the standing work result.",
+        "prompt": "Report the automation result.",
         "time_zone": "UTC",
         "paused": paused,
         "done": false,
@@ -50,7 +50,7 @@ fn firing(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn standing_work_commands_print_their_details_and_send_the_named_change() {
+async fn automation_commands_print_their_details_and_send_the_named_change() {
     use neha::surface::CommandCall;
 
     let owner = Id::new();
@@ -68,7 +68,7 @@ async fn standing_work_commands_print_their_details_and_send_the_named_change() 
             "computer": Id::new(),
             "chat": conversation,
         }])),
-        CommandCall::StandingWorkList { .. } => Ok(json!([standing_work_view(
+        CommandCall::AutomationList { .. } => Ok(json!([automation_view(
             work,
             bot,
             conversation,
@@ -77,7 +77,7 @@ async fn standing_work_commands_print_their_details_and_send_the_named_change() 
             false,
             Some("2026-12-15T02:05:00Z"),
         ),])),
-        CommandCall::StandingWorkHistory { work: asked, limit } if asked == work => {
+        CommandCall::AutomationHistory { work: asked, limit } if asked == work => {
             assert_eq!(limit, Some(20), "show reads the recent twenty Firings");
             Ok(json!([
                 firing(
@@ -103,7 +103,7 @@ async fn standing_work_commands_print_their_details_and_send_the_named_change() 
                 ),
             ]))
         }
-        CommandCall::StandingWorkUpdate(update) if update.work == work => {
+        CommandCall::AutomationUpdate(update) if update.work == work => {
             assert!(
                 update.name.is_none() && update.trigger.is_none() && update.prompt.is_none(),
                 "a pause or resume changes only the paused state: {update:?}"
@@ -111,7 +111,7 @@ async fn standing_work_commands_print_their_details_and_send_the_named_change() 
             let paused = update.paused.expect("a pause or resume names the state");
             Ok(json!({
                 "user": owner,
-                "work": standing_work_view(
+                "work": automation_view(
                     work,
                     bot,
                     conversation,
@@ -122,13 +122,13 @@ async fn standing_work_commands_print_their_details_and_send_the_named_change() 
                 ),
             }))
         }
-        CommandCall::StandingWorkRun { work: asked } if asked == work => Ok(json!({
+        CommandCall::AutomationRun { work: asked } if asked == work => Ok(json!({
             "user": owner,
             "work": work,
             "run": checked_run,
             "status": "checking",
         })),
-        CommandCall::StandingWorkRemove { work: asked } if asked == work => Ok(json!({
+        CommandCall::AutomationRemove { work: asked } if asked == work => Ok(json!({
             "user": owner,
             "work": work,
             "removed": true,
@@ -161,7 +161,7 @@ async fn standing_work_commands_print_their_details_and_send_the_named_change() 
         "{shown}"
     );
     assert!(
-        shown.contains("  prompt Report the standing work result."),
+        shown.contains("  prompt Report the automation result."),
         "{shown}"
     );
     assert!(shown.contains("  started  "), "{shown}");
@@ -212,14 +212,14 @@ async fn standing_work_commands_print_their_details_and_send_the_named_change() 
     assert!(
         commands.iter().any(|command| matches!(
             command,
-            CommandCall::StandingWorkList { bot: Some(asked) } if *asked == bot
+            CommandCall::AutomationList { bot: Some(asked) } if *asked == bot
         )),
         "the list filter reaches the Space: {commands:?}"
     );
     let paused_states = commands
         .iter()
         .filter_map(|command| match command {
-            CommandCall::StandingWorkUpdate(update) => update.paused,
+            CommandCall::AutomationUpdate(update) => update.paused,
             _ => None,
         })
         .collect::<Vec<_>>();
@@ -227,7 +227,7 @@ async fn standing_work_commands_print_their_details_and_send_the_named_change() 
     assert!(
         commands.iter().any(|command| matches!(
             command,
-            CommandCall::StandingWorkRemove { work: asked } if *asked == work
+            CommandCall::AutomationRemove { work: asked } if *asked == work
         )),
         "{commands:?}"
     );
@@ -236,9 +236,9 @@ async fn standing_work_commands_print_their_details_and_send_the_named_change() 
 
     // A refusal from the Space keeps its reason and the command context.
     let (url, _commands, space) = fake_space(move |command| match command {
-        CommandCall::StandingWorkUpdate(_) => Err((
+        CommandCall::AutomationUpdate(_) => Err((
             neha::error::ErrorCode::Forbidden,
-            "only the Standing Work creator or the Bot owner may change it".to_owned(),
+            "only the Automation creator or the Bot owner may change it".to_owned(),
         )),
         other => Err((
             neha::error::ErrorCode::InvalidArgument,
@@ -250,7 +250,7 @@ async fn standing_work_commands_print_their_details_and_send_the_named_change() 
     assert!(!refused.status.success());
     let stderr = String::from_utf8_lossy(&refused.stderr);
     assert!(
-        stderr.contains("only the Standing Work creator or the Bot owner"),
+        stderr.contains("only the Automation creator or the Bot owner"),
         "{stderr}"
     );
     space.abort();
@@ -274,9 +274,9 @@ async fn automation_is_the_command_and_standing_work_is_gone() {
             "computer": Id::new(),
             "chat": conversation,
         }])),
-        CommandCall::StandingWorkList { bot: asked } => {
+        CommandCall::AutomationList { bot: asked } => {
             assert_eq!(asked, None, "a bare list names no Bot");
-            Ok(json!([standing_work_view(
+            Ok(json!([automation_view(
                 work,
                 bot,
                 conversation,
@@ -323,7 +323,7 @@ async fn automation_is_the_command_and_standing_work_is_gone() {
     assert_eq!(
         commands
             .iter()
-            .filter(|command| matches!(command, CommandCall::StandingWorkList { .. }))
+            .filter(|command| matches!(command, CommandCall::AutomationList { .. }))
             .count(),
         1,
         "the entry is listed once: {commands:?}"

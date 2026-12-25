@@ -61,9 +61,9 @@ pub fn exceeded_budget(
     now: neha::time::Timestamp,
 ) -> Option<BudgetExceeded> {
     let (action_limit, wall_clock) = match origin {
-        neha::record::RunOrigin::StandingWork => (
-            limits.run_max_actions.min(limits.standing_work_max_actions),
-            limits.run_wall_clock.min(limits.standing_work_wall_clock),
+        neha::record::RunOrigin::Automation => (
+            limits.run_max_actions.min(limits.automation_max_actions),
+            limits.run_wall_clock.min(limits.automation_wall_clock),
         ),
         neha::record::RunOrigin::Subagent => (
             limits.run_max_actions.min(limits.subagent_max_actions),

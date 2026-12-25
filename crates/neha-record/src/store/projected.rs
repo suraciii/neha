@@ -856,9 +856,9 @@ impl ProjectedStore {
         self.checkpoint().await
     }
 
-    /// Returns the earliest Standing Work deadline from the incremental
+    /// Returns the earliest Automation deadline from the incremental
     /// `WakeupState` cache without scanning `State::runs` or
-    /// `State::standing_firings`.
+    /// `State::automation_firings`.
     pub fn next_standing_wake(&self, now: Timestamp) -> Result<Option<Timestamp>, StoreError> {
         let state = self
             .inner
@@ -1345,11 +1345,11 @@ impl ReadBackend for ProjectedStore {
     ) -> BoxFuture<'a, Result<Routing, StoreError>> {
         self.inner.record.routing_for(ids)
     }
-    fn standing_prompt_source(
+    fn automation_prompt_source(
         &self,
         _work: Id,
     ) -> BoxFuture<'_, Result<Option<(String, Id)>, StoreError>> {
-        self.inner.record.standing_prompt_source(_work)
+        self.inner.record.automation_prompt_source(_work)
     }
     fn task_created_origin(
         &self,

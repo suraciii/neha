@@ -1,4 +1,4 @@
-//! The neutral wall-clock seam used by expiry, billing, standing work, and tests.
+//! The neutral wall-clock seam used by expiry, billing, automation, and tests.
 //!
 //! Keeping this trait in a kernel module avoids coupling unrelated domains
 //! (such as billing and model metering) to the expiry scheduler.

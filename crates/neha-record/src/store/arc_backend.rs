@@ -43,11 +43,11 @@ impl ReadBackend for Arc<dyn RecordBackend> {
     ) -> BoxFuture<'a, Result<Routing, StoreError>> {
         (**self).routing_for(ids)
     }
-    fn standing_prompt_source(
+    fn automation_prompt_source(
         &self,
         _work: Id,
     ) -> BoxFuture<'_, Result<Option<(String, Id)>, StoreError>> {
-        (**self).standing_prompt_source(_work)
+        (**self).automation_prompt_source(_work)
     }
     fn task_created_origin(
         &self,

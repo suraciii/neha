@@ -797,7 +797,7 @@
     color: var(--ink-4);
   }
 
-  /* The Bot's scheduled tasks: the same Standing Work rows the Automations
+  /* The Bot's scheduled tasks: the same Automation rows the Automations
    settings read, each with its schedule, its next run, and an in-place switch.
    The plus writes a Chat draft; it never creates a task by itself. */
 

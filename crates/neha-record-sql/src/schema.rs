@@ -761,7 +761,7 @@ const BASELINE_V69_STATEMENTS: &[&str] = &[
     "CREATE INDEX runs_active_bot ON runs(bot_id, seq) WHERE subagent IS NULL AND status IN ('queued', 'running')",
     "CREATE INDEX runs_pending_delivery ON runs(bot_id, seq) WHERE subagent IS NOT NULL AND delivered = 0 AND status IN ('succeeded', 'failed', 'cancelled')",
     "CREATE INDEX runs_active_subagent ON runs(bot_id, subagent, seq) WHERE subagent IS NOT NULL AND status IN ('queued', 'running', 'waiting')",
-    "CREATE INDEX runs_standing_active ON runs(standing_work_id, seq) WHERE origin = 'standing_work' AND status IN ('queued', 'running', 'waiting')",
+    "CREATE INDEX runs_standing_active ON runs(standing_work_id, seq) WHERE origin = 'automation' AND status IN ('queued', 'running', 'waiting')",
     "CREATE INDEX runs_standing_quiet ON runs(standing_work_id, standing_scheduled_at, seq) WHERE quiet = 1",
     "CREATE INDEX runs_chat_thread_seq ON runs(chat_id, thread_id, seq DESC) WHERE subagent IS NULL",
     "CREATE INDEX runs_subagent_parent ON runs(subagent_parent) WHERE subagent IS NOT NULL",

@@ -10,6 +10,7 @@ import type {
   RecordEvent,
   SubscriptionHandlers,
 } from "@/shared/api";
+import { automationState, resetAutomations } from "./automations";
 import { boardState, resetBoardTask } from "./boards";
 import { botsState, resetBots } from "./bots";
 import { botTemplatesState, resetBotTemplates } from "./botTemplates";
@@ -43,7 +44,6 @@ import { refuseCommand } from "./protocol";
 import { providerState, resetProviders } from "./providers";
 import { resetRules, rulesState } from "./rules";
 import { resetRuns, runsState } from "./runs";
-import { resetStandingWork, standingWorkState } from "./standingWork";
 import { createVaultDomain, emptyVaultState, resetVault } from "./vault";
 import { resetWorkspace, workspaceState } from "./workspace";
 
@@ -51,7 +51,7 @@ export const space = {
   ...groupState(),
   ...boardState(),
   ...providerState(),
-  ...standingWorkState(),
+  ...automationState(),
   ...emptyVaultState(),
   ...computersState(),
   ...botsState(),
@@ -141,7 +141,7 @@ export const space = {
     resetVault(space);
     resetProviders(space);
     resetRules(space);
-    resetStandingWork(space);
+    resetAutomations(space);
     resetBotRegistry();
     resetWorkspace(space);
     space.refuse = {};

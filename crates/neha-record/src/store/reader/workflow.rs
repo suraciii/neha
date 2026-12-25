@@ -1,5 +1,5 @@
 //! Reader methods over the projection reads: conversation history,
-//! Standing Work, memory, Vault, approvals, and task lookups.
+//! Automation, memory, Vault, approvals, and task lookups.
 
 use std::collections::HashMap;
 
@@ -9,14 +9,14 @@ use neha::time::Timestamp;
 
 use super::StoreReader;
 use crate::state::{
-    CompactionView, FileView, MessageView, RunView, StandingWorkFireView, TaskView, ThreadView,
+    AutomationFireView, CompactionView, FileView, MessageView, RunView, TaskView, ThreadView,
 };
 use crate::store::StoreError;
 use crate::store::read::{
-    ActiveMainRun, ActiveSubagentRun, BotReplyQuery, DeliveryContext, DeliveryContextQuery,
-    HandoffBudgetRequest, HistoryRequest, HistorySearchRequest, HistorySnapshot,
-    HistoryWindowRequest, LaneRunQuery, LaneRuns, PageCursor, PageWindow, PendingDeliveryQuery,
-    QueuePlaceQuery, ReadRequest, StandingOccurrence, SteerMessages, TaskAssignment,
+    ActiveMainRun, ActiveSubagentRun, AutomationOccurrence, BotReplyQuery, DeliveryContext,
+    DeliveryContextQuery, HandoffBudgetRequest, HistoryRequest, HistorySearchRequest,
+    HistorySnapshot, HistoryWindowRequest, LaneRunQuery, LaneRuns, PageCursor, PageWindow,
+    PendingDeliveryQuery, QueuePlaceQuery, ReadRequest, SteerMessages, TaskAssignment,
     ThreadActivity, ThreadActivityRequest, WakeupHydration, WakeupHydrationRequest,
     sorted_unique_ids,
 };
@@ -38,19 +38,19 @@ impl StoreReader {
             .handoff_count()
     }
 
-    /// Reads one Standing Work's projected firings, newest first.
+    /// Reads one Automation's projected firings, newest first.
     ///
     /// `None` means at least one legacy row has no record sequence, so the
     /// caller must use Hot history rather than mix unknown and known ordering.
-    pub async fn standing_history(
+    pub async fn automation_history(
         &self,
         work: Id,
         limit: usize,
-    ) -> Result<Option<Vec<StandingWorkFireView>>, StoreError> {
+    ) -> Result<Option<Vec<AutomationFireView>>, StoreError> {
         self.backend
-            .projection_read(ReadRequest::StandingHistory { work, limit })
+            .projection_read(ReadRequest::AutomationHistory { work, limit })
             .await?
-            .standing_history()
+            .automation_history()
     }
 
     /// Reads every projected row one prompt or recovery history needs in a
@@ -197,49 +197,49 @@ impl StoreReader {
             .steer_messages()
     }
 
-    /// Reads active (`queued`, `running`, `waiting`) Standing Work Run IDs,
-    /// optionally scoped to one Standing Work, in `seq ASC` order.
-    pub async fn standing_active_runs(&self, work: Option<Id>) -> Result<Vec<Id>, StoreError> {
+    /// Reads active (`queued`, `running`, `waiting`) Automation Run IDs,
+    /// optionally scoped to one Automation, in `seq ASC` order.
+    pub async fn automation_active_runs(&self, work: Option<Id>) -> Result<Vec<Id>, StoreError> {
         self.backend
-            .projection_read(ReadRequest::StandingActiveRuns { work })
+            .projection_read(ReadRequest::AutomationActiveRuns { work })
             .await?
-            .standing_active_runs()
+            .automation_active_runs()
     }
 
-    /// Point-reads the firing and/or quiet check Run for one Standing Work
+    /// Point-reads the firing and/or quiet check Run for one Automation
     /// occurrence `(work, scheduled_at)`.
-    pub async fn standing_occurrence(
+    pub async fn automation_occurrence(
         &self,
         work: Id,
         scheduled_at: Timestamp,
-    ) -> Result<StandingOccurrence, StoreError> {
+    ) -> Result<AutomationOccurrence, StoreError> {
         self.backend
-            .projection_read(ReadRequest::StandingOccurrence { work, scheduled_at })
+            .projection_read(ReadRequest::AutomationOccurrence { work, scheduled_at })
             .await?
-            .standing_occurrence()
+            .automation_occurrence()
     }
 
     /// Reads the handled (fired or quiet-checked) occurrence instants of one
-    /// Standing Work in `[from, until]` (inclusive).
-    pub async fn standing_handled_occurrences(
+    /// Automation in `[from, until]` (inclusive).
+    pub async fn automation_handled_occurrences(
         &self,
         work: Id,
         from: Timestamp,
         until: Option<Timestamp>,
     ) -> Result<std::collections::BTreeSet<Timestamp>, StoreError> {
         self.backend
-            .projection_read(ReadRequest::StandingHandledOccurrences { work, from, until })
+            .projection_read(ReadRequest::AutomationHandledOccurrences { work, from, until })
             .await?
-            .standing_handled_occurrences()
+            .automation_handled_occurrences()
     }
 
     /// Reads terminal quiet check Runs whose `(work, scheduled_at)` has no
-    /// firing row in `standing_firings`, in `seq ASC` order.
-    pub async fn standing_unfired_checks(&self) -> Result<Vec<Id>, StoreError> {
+    /// firing row in `automation_firings`, in `seq ASC` order.
+    pub async fn automation_unfired_checks(&self) -> Result<Vec<Id>, StoreError> {
         self.backend
-            .projection_read(ReadRequest::StandingUnfiredChecks)
+            .projection_read(ReadRequest::AutomationUnfiredChecks)
             .await?
-            .standing_unfired_checks()
+            .automation_unfired_checks()
     }
 
     /// Reads the bounded projection rows needed to rebuild `WakeupState` from

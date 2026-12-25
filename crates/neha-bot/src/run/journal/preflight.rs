@@ -233,7 +233,7 @@ mod tests {
     use neha_loop::RecordedCall as LoopCall;
     use neha_record::locks::{LockGuard, Rank};
     use neha_record::state::{
-        BotView, ComputerView, RunView, StandingWorkView, State, StateRef, VaultRequestView,
+        AutomationView, BotView, ComputerView, RunView, State, StateRef, VaultRequestView,
         VaultView,
     };
     use neha_record::store::RecordBackend;
@@ -272,10 +272,10 @@ mod tests {
             Box::pin(async { Ok(()) })
         }
 
-        fn standing_quota_refusal<'a>(
+        fn automation_quota_refusal<'a>(
             &'a self,
             _state: StateRef<'a>,
-            _work: &'a StandingWorkView,
+            _work: &'a AutomationView,
             _in_group: bool,
             _now: Timestamp,
         ) -> BoxFuture<'a, Option<String>> {

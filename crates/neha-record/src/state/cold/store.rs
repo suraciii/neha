@@ -12,8 +12,8 @@ use neha::seq::Seq;
 use crate::state::access::{EntityKey, EntityKind, Lookup, ReadSet};
 use crate::state::overlay::{Change, GroupThreadsDelta, MapDelta, SetDelta, Touch};
 use crate::state::{
-    ApprovalView, CompactionView, FileView, MemoryView, MessageView, PageAcl, PageRecord,
-    QuestionView, RunView, StandingWorkFireView, TaskView, ThreadView, VaultRequestView,
+    ApprovalView, AutomationFireView, CompactionView, FileView, MemoryView, MessageView, PageAcl,
+    PageRecord, QuestionView, RunView, TaskView, ThreadView, VaultRequestView,
 };
 
 use super::log::{HistoryChange, HistoryEntity, HistoryLog, LogWrites};
@@ -52,7 +52,7 @@ pub(super) struct ColdWrites {
     pub(super) vault_uses: HashMap<(Id, Id), (bool, Seq)>,
     pub(super) approvals: HashMap<Id, Change<ApprovalView>>,
     pub(super) compactions: HashMap<(Id, Option<Id>, Id), Change<CompactionView>>,
-    pub(super) standing_firings: HashMap<Id, Change<Vec<StandingWorkFireView>>>,
+    pub(super) automation_firings: HashMap<Id, Change<Vec<AutomationFireView>>>,
     pub(super) messages: LogWrites<MessageView>,
     pub(super) files: LogWrites<FileView>,
     pub(super) group_threads: GroupWrites,
@@ -74,7 +74,7 @@ impl ColdWrites {
             && self.vault_uses.is_empty()
             && self.approvals.is_empty()
             && self.compactions.is_empty()
-            && self.standing_firings.is_empty()
+            && self.automation_firings.is_empty()
             && self.messages.is_empty()
             && self.files.is_empty()
             && self.group_threads.is_empty()
@@ -94,7 +94,7 @@ impl ColdWrites {
             vault_requests: map_delta(&self.vault_requests),
             approvals: map_delta(&self.approvals),
             compactions: map_delta(&self.compactions),
-            standing_firings: map_delta(&self.standing_firings),
+            automation_firings: map_delta(&self.automation_firings),
             messages: self.messages.into_delta(),
             files: self.files.into_delta(),
             group_threads,
@@ -242,13 +242,13 @@ impl ColdStore {
         map_value(&self.writes.compactions, &self.base.compactions, key)
     }
 
-    /// Returns a Standing Work firing history from the base snapshot or pending
+    /// Returns an Automation firing history from the base snapshot or pending
     /// writes without read-set gating.
     #[must_use]
-    pub fn standing_firing_history(&self, work: &Id) -> Option<&Vec<StandingWorkFireView>> {
+    pub fn automation_firing_history(&self, work: &Id) -> Option<&Vec<AutomationFireView>> {
         map_value(
-            &self.writes.standing_firings,
-            &self.base.standing_firings,
+            &self.writes.automation_firings,
+            &self.base.automation_firings,
             work,
         )
     }
@@ -505,8 +505,11 @@ impl ColdStore {
     }
 
     /// Iterates the loaded firing histories and current in-batch writes.
-    pub fn standing_firings_iter(&self) -> impl Iterator<Item = (&Id, &Vec<StandingWorkFireView>)> {
-        map_iter(&self.writes.standing_firings, &self.base.standing_firings)
+    pub fn automation_firings_iter(&self) -> impl Iterator<Item = (&Id, &Vec<AutomationFireView>)> {
+        map_iter(
+            &self.writes.automation_firings,
+            &self.base.automation_firings,
+        )
     }
 
     /// Consumes the overlay and exports one coalesced delta.

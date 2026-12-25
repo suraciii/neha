@@ -2152,7 +2152,7 @@ fn a_denied_mcp_call_keeps_its_complete_arguments() {
 #[test]
 fn local_trust_tier_matrix_covers_watched_shared_unattended_and_schedule() {
     use crate::state::LocalTrustTier;
-    use neha::record::StandingTrigger;
+    use neha::record::AutomationTrigger;
 
     let (mut state, owner, bot, chat) = replay_bot_state(1);
     a_user(&mut state, owner, 4);
@@ -2350,15 +2350,15 @@ fn local_trust_tier_matrix_covers_watched_shared_unattended_and_schedule() {
     // The owner's own Schedule is scheduled trust, never for a Watcher, a
     // quiet check, an externally tainted Run, or a prompt edited by another.
     let work = Id::new();
-    state.hot.standing_work.insert(
+    state.hot.automation.insert(
         work,
-        crate::state::StandingWorkView {
+        crate::state::AutomationView {
             work,
             bot,
             conversation: chat,
             creator: owner,
             name: "Daily".to_owned(),
-            trigger: StandingTrigger::Schedule(neha::record::StandingSchedule {
+            trigger: AutomationTrigger::Schedule(neha::record::AutomationSchedule {
                 at: None,
                 every_seconds: Some(300),
                 daily: None,
@@ -2383,8 +2383,8 @@ fn local_trust_tier_matrix_covers_watched_shared_unattended_and_schedule() {
     );
     let schedule_run = Id::new();
     let mut schedule_data = run_data(chat, bot, schedule_run);
-    schedule_data["origin"] = serde_json::json!("standing_work");
-    schedule_data["standing_work"] = serde_json::json!(work);
+    schedule_data["origin"] = serde_json::json!("automation");
+    schedule_data["automation"] = serde_json::json!(work);
     state
         .apply(&acted_event(
             EventKind::RunQueued,
@@ -2394,10 +2394,7 @@ fn local_trust_tier_matrix_covers_watched_shared_unattended_and_schedule() {
             20,
         ))
         .unwrap();
-    assert_eq!(
-        state.hot.runs[&schedule_run].origin_standing_work,
-        Some(work)
-    );
+    assert_eq!(state.hot.runs[&schedule_run].origin_automation, Some(work));
     assert_eq!(tier(&state, schedule_run), LocalTrustTier::OwnerSchedule);
 
     let derived = Id::new();
@@ -2415,7 +2412,7 @@ fn local_trust_tier_matrix_covers_watched_shared_unattended_and_schedule() {
         ))
         .unwrap();
     assert_eq!(
-        state.hot.runs[&derived].origin_standing_work,
+        state.hot.runs[&derived].origin_automation,
         Some(work),
         "a Subagent inherits its parent's Schedule"
     );
@@ -2444,24 +2441,14 @@ fn local_trust_tier_matrix_covers_watched_shared_unattended_and_schedule() {
         LocalTrustTier::UnattendedExternal
     );
     state.hot.runs.get_mut(&schedule_run).unwrap().quiet = false;
-    state
-        .hot
-        .standing_work
-        .get_mut(&work)
-        .unwrap()
-        .prompt_author = Some(other);
+    state.hot.automation.get_mut(&work).unwrap().prompt_author = Some(other);
     assert_eq!(
         tier(&state, schedule_run),
         LocalTrustTier::UnattendedExternal
     );
-    state
-        .hot
-        .standing_work
-        .get_mut(&work)
-        .unwrap()
-        .prompt_author = Some(owner);
-    state.hot.standing_work.get_mut(&work).unwrap().trigger =
-        StandingTrigger::Watch(neha::record::StandingWatch {
+    state.hot.automation.get_mut(&work).unwrap().prompt_author = Some(owner);
+    state.hot.automation.get_mut(&work).unwrap().trigger =
+        AutomationTrigger::Watch(neha::record::AutomationWatch {
             command: "true".to_owned(),
             every_seconds: 300,
         });
@@ -2474,21 +2461,21 @@ fn local_trust_tier_matrix_covers_watched_shared_unattended_and_schedule() {
 
 #[test]
 fn owner_schedule_first_use_answer_retires_the_bots_first_use() {
-    use neha::record::{RunOrigin, StandingTrigger};
+    use neha::record::{AutomationTrigger, RunOrigin};
 
     let (mut state, owner, bot, chat) = replay_bot_state(1);
     let computer = state.hot.bots[&bot].computer;
     state.hot.computers.get_mut(&computer).unwrap().kind = "local".to_owned();
     let work = Id::new();
-    state.hot.standing_work.insert(
+    state.hot.automation.insert(
         work,
-        crate::state::StandingWorkView {
+        crate::state::AutomationView {
             work,
             bot,
             conversation: chat,
             creator: owner,
             name: "Daily".to_owned(),
-            trigger: StandingTrigger::Schedule(neha::record::StandingSchedule {
+            trigger: AutomationTrigger::Schedule(neha::record::AutomationSchedule {
                 at: None,
                 every_seconds: Some(300),
                 daily: None,
@@ -2513,8 +2500,8 @@ fn owner_schedule_first_use_answer_retires_the_bots_first_use() {
     );
     let run = Id::new();
     let mut queued = run_data(chat, bot, run);
-    queued["origin"] = serde_json::json!("standing_work");
-    queued["standing_work"] = serde_json::json!(work);
+    queued["origin"] = serde_json::json!("automation");
+    queued["automation"] = serde_json::json!(work);
     state
         .apply(&acted_event(
             EventKind::RunQueued,
@@ -2561,7 +2548,7 @@ fn owner_schedule_first_use_answer_retires_the_bots_first_use() {
     );
     assert!(!state.hot.local_run_allowed(run));
     assert!(state.hot.owner_computer_allowed.is_empty());
-    assert_eq!(state.hot.runs[&run].origin, RunOrigin::StandingWork);
+    assert_eq!(state.hot.runs[&run].origin, RunOrigin::Automation);
 }
 
 #[test]
@@ -2630,7 +2617,7 @@ fn approval_review_unavailable_projects_and_old_records_default_false() {
 #[test]
 fn process_event_local_trust_tier_and_origin_lineage_matrix() {
     use crate::state::LocalTrustTier;
-    use neha::record::StandingTrigger;
+    use neha::record::AutomationTrigger;
 
     let (mut state, owner, bot, chat) = replay_bot_state(1);
     a_user(&mut state, owner, 4);
@@ -2721,15 +2708,15 @@ fn process_event_local_trust_tier_and_origin_lineage_matrix() {
 
     // 4. Clean owner Schedule ProcessEvent wake -> OwnerSchedule, Watcher -> UnattendedExternal.
     let schedule_work = Id::new();
-    state.hot.standing_work.insert(
+    state.hot.automation.insert(
         schedule_work,
-        crate::state::StandingWorkView {
+        crate::state::AutomationView {
             work: schedule_work,
             bot,
             conversation: chat,
             creator: owner,
             name: "Nightly".to_owned(),
-            trigger: StandingTrigger::Schedule(neha::record::StandingSchedule {
+            trigger: AutomationTrigger::Schedule(neha::record::AutomationSchedule {
                 at: None,
                 every_seconds: Some(300),
                 daily: None,
@@ -2756,7 +2743,7 @@ fn process_event_local_trust_tier_and_origin_lineage_matrix() {
     let mut data = run_data(chat, bot, schedule_wake);
     data["origin"] = serde_json::json!("process_event");
     data["external_taint"] = serde_json::json!(false);
-    data["origin_standing_work"] = serde_json::json!(schedule_work);
+    data["origin_automation"] = serde_json::json!(schedule_work);
     state
         .apply(&acted_event(
             EventKind::RunQueued,
@@ -2768,24 +2755,24 @@ fn process_event_local_trust_tier_and_origin_lineage_matrix() {
         .unwrap();
     assert!(!state.hot.runs[&schedule_wake].origin_attended);
     assert_eq!(
-        state.hot.runs[&schedule_wake].origin_standing_work,
+        state.hot.runs[&schedule_wake].origin_automation,
         Some(schedule_work)
     );
     assert_eq!(tier(&state, schedule_wake), LocalTrustTier::OwnerSchedule);
 
     let watcher_work = Id::new();
-    let mut watcher_view = state.hot.standing_work[&schedule_work].clone();
+    let mut watcher_view = state.hot.automation[&schedule_work].clone();
     watcher_view.work = watcher_work;
-    watcher_view.trigger = StandingTrigger::Watch(neha::record::StandingWatch {
+    watcher_view.trigger = AutomationTrigger::Watch(neha::record::AutomationWatch {
         command: "true".to_owned(),
         every_seconds: 60,
     });
-    state.hot.standing_work.insert(watcher_work, watcher_view);
+    state.hot.automation.insert(watcher_work, watcher_view);
     let watcher_wake = Id::new();
     let mut data = run_data(chat, bot, watcher_wake);
     data["origin"] = serde_json::json!("process_event");
     data["external_taint"] = serde_json::json!(false);
-    data["origin_standing_work"] = serde_json::json!(watcher_work);
+    data["origin_automation"] = serde_json::json!(watcher_work);
     state
         .apply(&acted_event(
             EventKind::RunQueued,
@@ -2795,7 +2782,7 @@ fn process_event_local_trust_tier_and_origin_lineage_matrix() {
             17,
         ))
         .unwrap();
-    assert_eq!(state.hot.runs[&watcher_wake].origin_standing_work, None);
+    assert_eq!(state.hot.runs[&watcher_wake].origin_automation, None);
     assert_eq!(
         tier(&state, watcher_wake),
         LocalTrustTier::UnattendedExternal

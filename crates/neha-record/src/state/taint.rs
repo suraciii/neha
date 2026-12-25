@@ -5,7 +5,7 @@
 //!
 //! Two levels answer different questions. The aggregate `tainted` flag says a
 //! Run read text it did not write, own Computer reads included; it keeps
-//! driving durable Space writes (memory, Standing Work, Space MCP, Space
+//! driving durable Space writes (memory, Automation, Space MCP, Space
 //! management, Note flush) and Subagent inheritance. The `external` flag says
 //! the Run read content from outside the Space's own machines: a Space MCP
 //! answer, an open-web read, a Library Page, an `externalRead` script, an SSH
@@ -31,11 +31,11 @@ use crate::store::{ProjectedStore, StoreReader};
 /// prompt.
 #[must_use]
 pub fn watcher_trigger_command(work: Id, at: Timestamp) -> Id {
-    command_for_check(crate::state::standing::standing_check_run_id(work, at))
+    command_for_check(crate::state::automation::automation_check_run_id(work, at))
 }
 
 fn command_for_check(check: Id) -> Id {
-    Id::from_deterministic(0, &[b"standing-check-work", check.as_uuid().as_bytes()])
+    Id::from_deterministic(0, &[b"automation-check-work", check.as_uuid().as_bytes()])
 }
 
 /// Returns whether one built-in tool reads the Run's own Computer.
@@ -901,10 +901,10 @@ fn scan_hot_taint_inner<C: ColdAccess>(
 
 /// Returns whether one Run's own record proves a Watcher trigger.
 pub fn watcher_trigger(run: &RunView) -> bool {
-    if run.quiet || run.origin != neha::record::RunOrigin::StandingWork {
+    if run.quiet || run.origin != neha::record::RunOrigin::Automation {
         return false;
     }
-    let (Some(work), Some(at)) = (run.standing_work, run.standing_scheduled_at) else {
+    let (Some(work), Some(at)) = (run.automation, run.automation_scheduled_at) else {
         return false;
     };
 
@@ -1377,15 +1377,15 @@ mod tests {
             allow_silent: true,
             origin: neha::record::RunOrigin::ProcessEvent,
             origin_attended: external_taint == Some(false),
-            origin_standing_work: None,
-            standing_work: None,
+            origin_automation: None,
+            automation: None,
             quiet: false,
-            standing_command: None,
-            standing_interval: None,
-            standing_generation: None,
-            standing_scheduled_at: None,
-            standing_manual: false,
-            standing_instruction: None,
+            automation_command: None,
+            automation_interval: None,
+            automation_generation: None,
+            automation_scheduled_at: None,
+            automation_manual: false,
+            automation_instruction: None,
             session_time_zone: None,
             locale: None,
             message: Id::new(),
@@ -1475,15 +1475,15 @@ mod tests {
             allow_silent: true,
             origin: neha::record::RunOrigin::ProcessEvent,
             origin_attended: true,
-            origin_standing_work: None,
-            standing_work: None,
+            origin_automation: None,
+            automation: None,
             quiet: false,
-            standing_command: None,
-            standing_interval: None,
-            standing_generation: None,
-            standing_scheduled_at: None,
-            standing_manual: false,
-            standing_instruction: None,
+            automation_command: None,
+            automation_interval: None,
+            automation_generation: None,
+            automation_scheduled_at: None,
+            automation_manual: false,
+            automation_instruction: None,
             session_time_zone: None,
             locale: None,
             message: Id::new(),

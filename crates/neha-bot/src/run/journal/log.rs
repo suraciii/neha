@@ -100,7 +100,7 @@ impl<'a> RunLog<'a> {
         &self.plane.runs
     }
 
-    /// The live Computer channels used by Standing Work admission.
+    /// The live Computer channels used by Automation admission.
     pub fn links(&self) -> &'a dyn BotLinksPort {
         self.plane.links.as_ref()
     }
@@ -133,8 +133,8 @@ impl<'a> RunLog<'a> {
         &self.plane.expiry
     }
 
-    /// Standing Work limits and serialized firing decisions.
-    pub fn standing(&self) -> &'a crate::automation::StandingControl {
+    /// Automation limits and serialized firing decisions.
+    pub fn standing(&self) -> &'a crate::automation::AutomationControl {
         &self.plane.standing
     }
 

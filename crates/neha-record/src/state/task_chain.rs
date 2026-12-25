@@ -11,7 +11,7 @@
 //! Subagent names the Run that spawned it in the same field. Walking those
 //! links back from `task.active_run` reaches the Run that started this claim,
 //! and nothing outside that walk is part of the Task: another Bot's Run in the
-//! same Thread, a User Run, a Handoff, or a Standing Work check never blocks,
+//! same Thread, a User Run, a Handoff, or an Automation check never blocks,
 //! settles, or consumes with it.
 //!
 //! This module is the one place that decides membership. Hot state answers it

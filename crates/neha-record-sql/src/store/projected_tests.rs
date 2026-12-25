@@ -6,7 +6,7 @@ use std::sync::Arc;
 use sqlx::Row;
 
 use neha::id::Id;
-use neha::record::{Author, Event, EventDraft, EventKind, StandingTrigger, StandingWorkAdded};
+use neha::record::{Author, AutomationAdded, AutomationTrigger, Event, EventDraft, EventKind};
 use neha::seq::Seq;
 use neha::time::Timestamp;
 use neha_record::state::{BotView, ChatView, State, UserView};
@@ -1126,13 +1126,13 @@ async fn postgres_passivation_checkpoints_the_latest_state_and_wakeup() {
     let work = Id::new();
     let now = Timestamp::UNIX_EPOCH;
     let due = Timestamp::from_microseconds(now.as_microseconds() + 86_400_000_000).unwrap();
-    let added = StandingWorkAdded {
+    let added = AutomationAdded {
         work,
         bot,
         conversation: chat,
         creator: user,
         name: "daily".to_owned(),
-        trigger: StandingTrigger::Schedule(neha::record::StandingSchedule {
+        trigger: AutomationTrigger::Schedule(neha::record::AutomationSchedule {
             at: Some(due),
             ..Default::default()
         }),
@@ -1178,7 +1178,7 @@ async fn postgres_passivation_checkpoints_the_latest_state_and_wakeup() {
                         }),
                     ),
                     EventDraft::new(
-                        EventKind::StandingWorkAdded,
+                        EventKind::AutomationAdded,
                         Author::Bot(bot),
                         serde_json::to_value(added).unwrap(),
                     )
@@ -1210,7 +1210,7 @@ async fn postgres_passivation_checkpoints_the_latest_state_and_wakeup() {
     .await
     .unwrap();
     assert_eq!(
-        reopened.shared_state().read().unwrap().standing_work[&work].next_due,
+        reopened.shared_state().read().unwrap().automation[&work].next_due,
         Some(due)
     );
     reopened.checkpoint().await.unwrap();
@@ -1218,7 +1218,7 @@ async fn postgres_passivation_checkpoints_the_latest_state_and_wakeup() {
         .await
         .unwrap();
     assert_eq!(seq, Seq::from_i64(5).unwrap());
-    assert_eq!(state.standing_work[&work].next_due, Some(due));
+    assert_eq!(state.automation[&work].next_due, Some(due));
 }
 
 #[tokio::test]
@@ -1486,7 +1486,7 @@ async fn cancelling_the_caller_does_not_cancel_the_owned_commit() {
 }
 
 #[tokio::test]
-async fn standing_wakeup_from_the_plan_matches_the_full_state() {
+async fn automation_wakeup_from_the_plan_matches_the_full_state() {
     let (_directory, record, _projected) = sqlite_store().await;
     drop(_projected);
     let user = Id::new();
@@ -1552,13 +1552,13 @@ async fn standing_wakeup_from_the_plan_matches_the_full_state() {
     let projected = ProjectedStore::from_state(record, base.clone(), Seq::ZERO).unwrap();
     let now = Timestamp::UNIX_EPOCH;
     let due = Timestamp::from_microseconds(now.as_microseconds() + 86_400_000_000).unwrap();
-    let added = StandingWorkAdded {
+    let added = AutomationAdded {
         work,
         bot,
         conversation: chat,
         creator: user,
         name: "daily".to_owned(),
-        trigger: StandingTrigger::Schedule(neha::record::StandingSchedule {
+        trigger: AutomationTrigger::Schedule(neha::record::AutomationSchedule {
             at: Some(due),
             ..Default::default()
         }),
@@ -1572,7 +1572,7 @@ async fn standing_wakeup_from_the_plan_matches_the_full_state() {
                 "standing:add".to_owned(),
                 vec![
                     EventDraft::new(
-                        EventKind::StandingWorkAdded,
+                        EventKind::AutomationAdded,
                         Author::Bot(bot),
                         serde_json::to_value(added).unwrap(),
                     )
@@ -1894,13 +1894,13 @@ async fn watcher_escalation_transfers_quota_slot_after_quiet_check_eviction() {
     let t1 = Timestamp::from_microseconds(2_000_000).unwrap();
     let t2 = Timestamp::from_microseconds(3_000_000).unwrap();
 
-    let added = StandingWorkAdded {
+    let added = AutomationAdded {
         work,
         bot,
         conversation: chat,
         creator: owner,
         name: "watcher".to_owned(),
-        trigger: StandingTrigger::Watch(neha::record::StandingWatch {
+        trigger: AutomationTrigger::Watch(neha::record::AutomationWatch {
             command: "echo ok".to_owned(),
             every_seconds: 300,
         }),
@@ -1946,7 +1946,7 @@ async fn watcher_escalation_transfers_quota_slot_after_quiet_check_eviction() {
                         }),
                     ),
                     EventDraft::new(
-                        EventKind::StandingWorkAdded,
+                        EventKind::AutomationAdded,
                         Author::Bot(bot),
                         serde_json::to_value(added).unwrap(),
                     )
@@ -1960,10 +1960,10 @@ async fn watcher_escalation_transfers_quota_slot_after_quiet_check_eviction() {
                             "bot": bot,
                             "command": Id::new(),
                             "message": check_msg,
-                            "origin": "standing_work",
-                            "standing_work": work,
+                            "origin": "automation",
+                            "automation": work,
                             "quiet": true,
-                            "standing_scheduled_at": scheduled_at,
+                            "automation_scheduled_at": scheduled_at,
                         }),
                     )
                     .acting(owner),
@@ -2010,7 +2010,7 @@ async fn watcher_escalation_transfers_quota_slot_after_quiet_check_eviction() {
         projected
             .record()
             .reader()
-            .standing_admissions_in_window(window_start, t1, None)
+            .automation_admissions_in_window(window_start, t1, None)
             .await
             .unwrap(),
         1
@@ -2019,13 +2019,13 @@ async fn watcher_escalation_transfers_quota_slot_after_quiet_check_eviction() {
         projected
             .record()
             .reader()
-            .standing_admissions_in_window(window_start, t1, Some(check_run))
+            .automation_admissions_in_window(window_start, t1, Some(check_run))
             .await
             .unwrap(),
         0
     );
 
-    // Watcher escalation queues the non-quiet Run and writes StandingWorkFired
+    // Watcher escalation queues the non-quiet Run and writes AutomationFired
     // for the same (work, scheduled_at) after check eviction; SQL standing
     // admissions must count the occurrence once rather than double-counting it.
     projected
@@ -2043,21 +2043,21 @@ async fn watcher_escalation_transfers_quota_slot_after_quiet_check_eviction() {
                             "bot": bot,
                             "command": Id::new(),
                             "message": check_msg,
-                            "origin": "standing_work",
-                            "standing_work": work,
+                            "origin": "automation",
+                            "automation": work,
                             "quiet": false,
-                            "standing_scheduled_at": scheduled_at,
+                            "automation_scheduled_at": scheduled_at,
                         }),
                     )
                     .acting(owner),
                     EventDraft::new(
-                        EventKind::StandingWorkFired,
+                        EventKind::AutomationFired,
                         Author::Bot(bot),
-                        serde_json::to_value(neha::record::StandingWorkFired {
+                        serde_json::to_value(neha::record::AutomationFired {
                             work,
                             scheduled_at,
                             manual: false,
-                            outcome: neha::record::StandingOutcome::Started {
+                            outcome: neha::record::AutomationOutcome::Started {
                                 run: escalated_run,
                                 check: Some(check_run),
                             },
@@ -2076,7 +2076,7 @@ async fn watcher_escalation_transfers_quota_slot_after_quiet_check_eviction() {
         projected
             .record()
             .reader()
-            .standing_admissions_in_window(window_start, t2, None)
+            .automation_admissions_in_window(window_start, t2, None)
             .await
             .unwrap(),
         1,
@@ -2093,7 +2093,7 @@ async fn watcher_escalation_transfers_quota_slot_after_quiet_check_eviction() {
         reopened
             .record()
             .reader()
-            .standing_admissions_in_window(window_start, t2, None)
+            .automation_admissions_in_window(window_start, t2, None)
             .await
             .unwrap(),
         1

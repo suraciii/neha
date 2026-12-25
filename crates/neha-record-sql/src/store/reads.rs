@@ -1,6 +1,6 @@
 //! Unified SQLite + PostgreSQL Space Store read implementations.
 //!
-//! Every projection snapshot read, routing lookup, Standing Work prompt lookup,
+//! Every projection snapshot read, routing lookup, Automation prompt lookup,
 //! raw/decoded event page scan, and commit-batch cold read runs through
 //! [`DbExec`] and [`Sql`], keeping dialect differences isolated to the few SQL
 //! constructs that genuinely diverge between SQLite and PostgreSQL.
@@ -29,14 +29,15 @@ use neha_record::entities::ApprovalCardDto;
 use neha_record::state::waits::ExpirableWait;
 use neha_record::state::wakeup::PendingWaitExpiry;
 use neha_record::state::{
-    ApprovalView, BotUsage, ColdSnapshot, CompactionView, FileLog, FileView, LastMessagePreview,
-    MemoryView, MessageLog, MessageView, PageAcl, PageRecord, QuestionView, RunView,
-    StandingWorkFireView, TaskView, ThreadView, VaultRequestView,
+    ApprovalView, AutomationFireView, BotUsage, ColdSnapshot, CompactionView, FileLog, FileView,
+    LastMessagePreview, MemoryView, MessageLog, MessageView, PageAcl, PageRecord, QuestionView,
+    RunView, TaskView, ThreadView, VaultRequestView,
 };
 
 use super::read::FromDbRow;
 use super::read::{
     ACTION_COLUMNS, ACTIVE_RUN_STATUSES, ActionImageRow, ActiveMainRun, ActiveSubagentRun,
+    AutomationBaselineRequest, AutomationHistoryRow, AutomationOccurrence,
     BOT_TEMPLATE_LINK_COLUMNS, BotReplyQuery, BotTemplateLinkRow, DeliveryContext,
     DeliveryContextQuery, FILE_COLUMNS, FileSearch, FileSearchMatch, HandoffBudgetRequest,
     HistoryRequest, HistorySearchRequest, HistorySnapshot, HistoryWindowRequest, LaneRunQuery,
@@ -46,12 +47,11 @@ use super::read::{
     PushMessage, PushNotificationRequest, PushNotifications, PushRun, QUESTION_COLUMNS,
     QuestionReadRow, QueuePlaceQuery, ReadRequest, ReadResponse, RunActionTool, RunIdentityRow,
     RunListQuery, RunReadRequest, RunReadRow, RunSnapshot, RunSnapshotBatch, RunStatusCounts,
-    StandingBaselineRequest, StandingHistoryRow, StandingOccurrence, SteerMessages, SubagentBatch,
-    SubagentQuery, SubagentReadRow, TASK_COLUMNS, TERMINAL_RUN_STATUSES, THREAD_COLUMNS,
-    TaskAssignment, ThreadActivity, ThreadActivityRequest, VAULT_REQUEST_COLUMNS, WakeupHydration,
-    WakeupHydrationRequest, WakeupQuietRun, history_list_limit, optional_id, ordered_events,
-    read_limit, run_status_count_from_row, scalar, search_like_pattern, sorted_unique_ids,
-    sqlite_fts_query, total, truncate_preview_text,
+    SteerMessages, SubagentBatch, SubagentQuery, SubagentReadRow, TASK_COLUMNS,
+    TERMINAL_RUN_STATUSES, THREAD_COLUMNS, TaskAssignment, ThreadActivity, ThreadActivityRequest,
+    VAULT_REQUEST_COLUMNS, WakeupHydration, WakeupHydrationRequest, WakeupQuietRun,
+    history_list_limit, optional_id, ordered_events, read_limit, run_status_count_from_row, scalar,
+    search_like_pattern, sorted_unique_ids, sqlite_fts_query, total, truncate_preview_text,
 };
 use super::rows::event_from_row;
 use super::sql_error::SqlError;
@@ -65,14 +65,15 @@ use neha_record::state::cold_read::{
     projection_snapshot, requested_pairs,
 };
 
+mod automation;
 mod cold;
 mod detail;
 mod history;
 mod route;
 mod runs;
 mod snapshot;
-mod standing;
 
+pub(crate) use self::automation::read_wakeup_hydration;
 pub use self::cold::{read_cold, read_cold_unchecked};
 pub use self::history::read_history_snapshot;
 pub use self::route::{
@@ -80,7 +81,6 @@ pub use self::route::{
     read_standing_prompt_source, read_task_created_origin,
 };
 pub use self::snapshot::read_projection_snapshot;
-pub(crate) use self::standing::read_wakeup_hydration;
 
 /// Sums distinct File bytes in the active Space scope.
 ///
@@ -111,6 +111,11 @@ pub(crate) async fn total_file_bytes(exec: &mut DbExec<'_>) -> Result<u64, Store
     )
 }
 
+use self::automation::{
+    read_standing_active_runs, read_standing_admissions_in_window, read_standing_baseline,
+    read_standing_handled_occurrences, read_standing_history, read_standing_occurrence,
+    read_standing_unfired_checks,
+};
 use self::detail::{
     decode_approval_card, read_approval, read_bot_affected_groups, read_compaction,
     read_files_in_scope, read_question, read_questions_in, read_thread, read_waiting_dependents,
@@ -124,11 +129,6 @@ use self::runs::{
     read_bot_replied_since, read_delivery_context, read_handoff_count, read_lane_runs,
     read_metrics, read_pending_deliveries, read_push_notifications, read_queue_place,
     read_run_status_counts, read_runs, read_steer_messages, read_subagents,
-};
-use self::standing::{
-    read_standing_active_runs, read_standing_admissions_in_window, read_standing_baseline,
-    read_standing_handled_occurrences, read_standing_history, read_standing_occurrence,
-    read_standing_unfired_checks,
 };
 
 const EVENTS: &str = "SELECT seq, kind, class, version, at, author, acting, command, data \

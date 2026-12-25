@@ -187,12 +187,19 @@ pub struct RunRow {
     pub message_id: String,
     pub origin: String,
     pub quiet: i64,
-    pub standing_work_id: Option<String>,
-    pub standing_scheduled_at: Option<i64>,
-    pub standing_command: Option<String>,
-    pub standing_interval: Option<i64>,
-    pub standing_generation: Option<i64>,
-    pub standing_manual: i64,
+    /// Physical SQL column names stay `standing_*` for N-1 schema compatibility.
+    #[serde(rename = "standing_work_id")]
+    pub automation_id: Option<String>,
+    #[serde(rename = "standing_scheduled_at")]
+    pub automation_scheduled_at: Option<i64>,
+    #[serde(rename = "standing_command")]
+    pub automation_command: Option<String>,
+    #[serde(rename = "standing_interval")]
+    pub automation_interval: Option<i64>,
+    #[serde(rename = "standing_generation")]
+    pub automation_generation: Option<i64>,
+    #[serde(rename = "standing_manual")]
+    pub automation_manual: i64,
     pub status: String,
     pub started_at: Option<i64>,
     pub started_seq: Option<i64>,
@@ -246,12 +253,12 @@ projection_row!(
         message_id,
         origin,
         quiet,
-        standing_work_id,
-        standing_scheduled_at,
-        standing_command,
-        standing_interval,
-        standing_generation,
-        standing_manual,
+        standing_work_id as automation_id,
+        standing_scheduled_at as automation_scheduled_at,
+        standing_command as automation_command,
+        standing_interval as automation_interval,
+        standing_generation as automation_generation,
+        standing_manual as automation_manual,
         status,
         started_at,
         started_seq,
@@ -613,7 +620,7 @@ projection_row!(
 );
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct StandingFiringRow {
+pub struct AutomationFiringRow {
     pub work_id: String,
     pub scheduled_at: i64,
     pub fired_at: i64,
@@ -624,9 +631,9 @@ pub struct StandingFiringRow {
     pub run_error: Option<String>,
 }
 projection_row!(
-    StandingFiringRow,
-    StandingFirings,
-    StandingFiringUpsert,
+    AutomationFiringRow,
+    AutomationFirings,
+    AutomationFiringUpsert,
     [
         work_id,
         scheduled_at,

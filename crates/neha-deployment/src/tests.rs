@@ -1206,7 +1206,7 @@ async fn authenticated_space_socket(fixture: &Fixture, host: &str, cookie: &str)
                 neha::surface::SUBSCRIBE_TAIL_CAPABILITY.to_owned(),
                 neha::surface::MESSAGE_FILES_CAPABILITY.to_owned(),
                 neha::surface::OUTGOING_DRAFT_CAPABILITY.to_owned(),
-                neha::surface::STANDING_WORK_WORKDAYS_CAPABILITY.to_owned(),
+                neha::surface::AUTOMATION_WORKDAYS_CAPABILITY.to_owned(),
                 neha::surface::FEATURE_FLAGS_CAPABILITY.to_owned(),
                 neha::surface::LABS_CAPABILITY.to_owned(),
                 neha::surface::VOICE_INPUT_CAPABILITY.to_owned(),
@@ -1267,15 +1267,15 @@ fn running_run(bot: Id, run_id: Id) -> neha_record::state::RunView {
         allow_silent: false,
         origin: neha::record::RunOrigin::User,
         origin_attended: false,
-        origin_standing_work: None,
-        standing_work: None,
+        origin_automation: None,
+        automation: None,
         quiet: false,
-        standing_command: None,
-        standing_interval: None,
-        standing_generation: None,
-        standing_scheduled_at: None,
-        standing_manual: false,
-        standing_instruction: None,
+        automation_command: None,
+        automation_interval: None,
+        automation_generation: None,
+        automation_scheduled_at: None,
+        automation_manual: false,
+        automation_instruction: None,
         session_time_zone: None,
         budget_deadline: None,
         message: Id::new(),
@@ -2168,15 +2168,15 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
             .await
             .expect("the personal credential");
 
-        let standing = neha_space::server::test_support::create_standing_work_for_test(
+        let standing = neha_space::server::test_support::create_automation_for_test(
             server,
             Id::new(),
-            "test-standing-create".to_owned(),
+            "test-automation-create".to_owned(),
             bot_id,
             chat_id,
             member_local.id,
             "Daily".to_owned(),
-            neha::record::StandingTrigger::Schedule(neha::record::StandingSchedule {
+            neha::record::AutomationTrigger::Schedule(neha::record::AutomationSchedule {
                 every_seconds: Some(3600),
                 ..Default::default()
             }),
@@ -2184,7 +2184,7 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
             "UTC".to_owned(),
         )
         .await
-        .expect("the Standing Work");
+        .expect("the Automation");
 
         let shared_page = Id::new();
         append_test_page(
@@ -2299,7 +2299,7 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
                 .state
                 .read()
                 .unwrap()
-                .standing_work
+                .automation
                 .contains_key(&standing)
         );
         assert!(server.state.read().unwrap().bots.contains_key(&bot_id));
@@ -2546,7 +2546,7 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
             assert!(!state.computers.contains_key(&local_id));
             assert!(!state.computers.contains_key(&hosted_id));
             assert!(!state.computers.contains_key(&space_computer));
-            assert!(!state.standing_work.contains_key(&standing));
+            assert!(!state.automation.contains_key(&standing));
             assert_eq!(shared_acl.owner, owner_local.id);
             assert!(shared_acl.read_only);
             assert_eq!(shared_acl.access, neha::record::PageAccess::Space);
@@ -3066,7 +3066,7 @@ async fn a_draining_space_closes_with_1012_without_sending_unavailable_to_a_comm
         id: command_id,
         command: CommandCall::SpaceUpdate {
             welcome_bot: Some(false),
-            standing_work_paused: Some(false),
+            automations_paused: Some(false),
             allow_personal_providers: None,
         },
     })

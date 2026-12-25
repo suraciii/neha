@@ -648,7 +648,7 @@ describe("Settings Members and Invitations", () => {
     const impact = {
       owned_bots: 2,
       shared_bots: 1,
-      affected_other_standing_work: 1,
+      affected_other_automations: 1,
       shared_pages_to_archive: 3,
       private_pages_deleted: 2,
       groups_needing_successor: 1,
@@ -691,7 +691,7 @@ describe("Settings Members and Invitations", () => {
     const impact = {
       owned_bots: 1,
       shared_bots: 0,
-      affected_other_standing_work: 0,
+      affected_other_automations: 0,
       shared_pages_to_archive: 0,
       private_pages_deleted: 0,
       groups_needing_successor: 0,
@@ -736,7 +736,7 @@ describe("Settings Members and Invitations", () => {
     vi.spyOn(api, "memberRemoveImpact").mockResolvedValue({
       owned_bots: 0,
       shared_bots: 0,
-      affected_other_standing_work: 0,
+      affected_other_automations: 0,
       shared_pages_to_archive: 0,
       private_pages_deleted: 0,
       groups_needing_successor: 0,
@@ -787,7 +787,7 @@ describe("Settings Members and Invitations", () => {
     vi.spyOn(api, "leaveImpact").mockResolvedValue({
       owned_bots: 0,
       shared_bots: 0,
-      affected_other_standing_work: 0,
+      affected_other_automations: 0,
       shared_pages_to_archive: 0,
       private_pages_deleted: 0,
       groups_needing_successor: 0,

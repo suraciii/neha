@@ -10,8 +10,8 @@ use neha::time::Timestamp;
 use crate::state::access::{EntityKey, Lookup};
 use crate::state::overlay::{Change, Touch};
 use crate::state::{
-    ApprovalView, CompactionView, FileView, MemoryView, MessageView, PageAcl, PageRecord,
-    QuestionView, RunScope, RunView, StandingWorkFireView, TaskView, ThreadView, VaultRequestView,
+    ApprovalView, AutomationFireView, CompactionView, FileView, MemoryView, MessageView, PageAcl,
+    PageRecord, QuestionView, RunScope, RunView, TaskView, ThreadView, VaultRequestView,
 };
 
 use super::log::{HistoryError, HistoryKey};
@@ -20,8 +20,8 @@ use super::store::{
 };
 
 use super::{
-    Approvals, Compactions, Files, GroupThreads, HistoricalQuestions, Memories, Messages, PageAcls,
-    Pages, StandingFirings, Tasks, TerminalRuns, VaultRequests,
+    Approvals, AutomationFirings, Compactions, Files, GroupThreads, HistoricalQuestions, Memories,
+    Messages, PageAcls, Pages, Tasks, TerminalRuns, VaultRequests,
 };
 
 /// The single cold-state surface reducers read and write.
@@ -139,29 +139,30 @@ pub trait ColdAccess: Sized {
         }
     }
 
-    /// Reads one Standing Work's firing history after the batch read set.
-    fn standing_firing(&self, work: &Id) -> Lookup<&Vec<StandingWorkFireView>, StandingFirings>;
+    /// Reads one Automation's firing history after the batch read set.
+    fn automation_firing(&self, work: &Id) -> Lookup<&Vec<AutomationFireView>, AutomationFirings>;
     /// Reads one firing history for an in-place update.
-    fn standing_firing_mut(
+    fn automation_firing_mut(
         &mut self,
         work: &Id,
-    ) -> Lookup<&mut Vec<StandingWorkFireView>, StandingFirings>;
+    ) -> Lookup<&mut Vec<AutomationFireView>, AutomationFirings>;
     /// Reads or creates one firing history for an append.
-    fn standing_firing_entry(
+    fn automation_firing_entry(
         &mut self,
         work: &Id,
-    ) -> Lookup<&mut Vec<StandingWorkFireView>, StandingFirings>;
+    ) -> Lookup<&mut Vec<AutomationFireView>, AutomationFirings>;
     /// Iterates the loaded firing histories and current in-batch writes.
-    fn standing_firings(&self) -> impl Iterator<Item = (&Id, &Vec<StandingWorkFireView>)>;
+    fn automation_firings(&self) -> impl Iterator<Item = (&Id, &Vec<AutomationFireView>)>;
     /// Reads one firing history without read-set gating.
-    fn standing_firing_history(&self, work: &Id) -> Option<&Vec<StandingWorkFireView>>;
+    fn automation_firing_history(&self, work: &Id) -> Option<&Vec<AutomationFireView>>;
     /// Returns whether one occurrence already has a firing.
-    fn standing_fired(&self, work: Id, scheduled_at: Timestamp) -> bool {
-        self.standing_firing_history(&work).is_some_and(|history| {
-            history
-                .iter()
-                .any(|firing| firing.scheduled_at == scheduled_at)
-        })
+    fn automation_fired(&self, work: Id, scheduled_at: Timestamp) -> bool {
+        self.automation_firing_history(&work)
+            .is_some_and(|history| {
+                history
+                    .iter()
+                    .any(|firing| firing.scheduled_at == scheduled_at)
+            })
     }
 
     /// Reads one Message by identifier and Conversation, returning the
@@ -280,12 +281,12 @@ pub trait ColdAccess: Sized {
         None
     }
 
-    /// Returns whether a quiet check Run already owns one Standing Work occurrence.
+    /// Returns whether a quiet check Run already owns one Automation occurrence.
     fn quiet_check_seen(&self, work: Id, scheduled_at: Timestamp) -> bool {
         self.terminal_runs().any(|run| {
             run.quiet
-                && run.standing_work == Some(work)
-                && run.standing_scheduled_at == Some(scheduled_at)
+                && run.automation == Some(work)
+                && run.automation_scheduled_at == Some(scheduled_at)
         })
     }
 
@@ -577,37 +578,37 @@ impl ColdAccess for ColdStore {
         ColdStore::compaction_value(self, key)
     }
 
-    fn standing_firing(&self, work: &Id) -> Lookup<&Vec<StandingWorkFireView>, StandingFirings> {
+    fn automation_firing(&self, work: &Id) -> Lookup<&Vec<AutomationFireView>, AutomationFirings> {
         lookup_map(
-            &self.writes.standing_firings,
-            &self.base.standing_firings,
+            &self.writes.automation_firings,
+            &self.base.automation_firings,
             &self.read_set,
             work,
         )
     }
 
-    fn standing_firing_mut(
+    fn automation_firing_mut(
         &mut self,
         work: &Id,
-    ) -> Lookup<&mut Vec<StandingWorkFireView>, StandingFirings> {
+    ) -> Lookup<&mut Vec<AutomationFireView>, AutomationFirings> {
         mutate_map(
-            &mut self.writes.standing_firings,
-            &self.base.standing_firings,
+            &mut self.writes.automation_firings,
+            &self.base.automation_firings,
             &self.read_set,
             work,
             self.current_seq,
         )
     }
 
-    fn standing_firing_entry(
+    fn automation_firing_entry(
         &mut self,
         work: &Id,
-    ) -> Lookup<&mut Vec<StandingWorkFireView>, StandingFirings> {
+    ) -> Lookup<&mut Vec<AutomationFireView>, AutomationFirings> {
         if matches!(
-            self.writes.standing_firings.get(work),
+            self.writes.automation_firings.get(work),
             Some(Change::Delete { .. } | Change::Evict(_))
         ) {
-            self.writes.standing_firings.insert(
+            self.writes.automation_firings.insert(
                 *work,
                 Change::Upsert(Touch {
                     value: Vec::new(),
@@ -615,38 +616,38 @@ impl ColdAccess for ColdStore {
                 }),
             );
         }
-        if !self.writes.standing_firings.contains_key(work) {
-            if !self.read_set.contains::<StandingFirings>(work) {
+        if !self.writes.automation_firings.contains_key(work) {
+            if !self.read_set.contains::<AutomationFirings>(work) {
                 return Lookup::NotLoaded(EntityKey { key: *work });
             }
             let value = self
                 .base
-                .standing_firings
+                .automation_firings
                 .get(work)
                 .cloned()
                 .unwrap_or_default();
-            self.writes.standing_firings.insert(
+            self.writes.automation_firings.insert(
                 *work,
                 Change::Upsert(Touch {
                     value,
                     seq: self.current_seq,
                 }),
             );
-        } else if let Some(Change::Upsert(touch)) = self.writes.standing_firings.get_mut(work) {
+        } else if let Some(Change::Upsert(touch)) = self.writes.automation_firings.get_mut(work) {
             touch.seq = self.current_seq;
         }
-        match self.writes.standing_firings.get_mut(work) {
+        match self.writes.automation_firings.get_mut(work) {
             Some(Change::Upsert(touch)) => Lookup::Loaded(&mut touch.value),
             Some(Change::Delete { .. } | Change::Evict(_)) | None => Lookup::Absent,
         }
     }
 
-    fn standing_firings(&self) -> impl Iterator<Item = (&Id, &Vec<StandingWorkFireView>)> {
-        self.standing_firings_iter()
+    fn automation_firings(&self) -> impl Iterator<Item = (&Id, &Vec<AutomationFireView>)> {
+        self.automation_firings_iter()
     }
 
-    fn standing_firing_history(&self, work: &Id) -> Option<&Vec<StandingWorkFireView>> {
-        ColdStore::standing_firing_history(self, work)
+    fn automation_firing_history(&self, work: &Id) -> Option<&Vec<AutomationFireView>> {
+        ColdStore::automation_firing_history(self, work)
     }
 
     fn message(&self, id: Id, chat: Id) -> Lookup<&MessageView, Messages> {

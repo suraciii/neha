@@ -1550,7 +1550,7 @@ mod tests {
                 Arc::new(neha_record::clock::SystemClock),
                 Duration::from_secs(30 * 60),
             ),
-            standing: Arc::new(neha_bot::automation::StandingControl::new(
+            standing: Arc::new(neha_bot::automation::AutomationControl::new(
                 crate::config::LimitsConfig::default(),
             )),
             events,

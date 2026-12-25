@@ -150,12 +150,12 @@ mod provider_metadata;
 mod providers;
 pub(crate) mod questions;
 pub(crate) use providers::{effective_space_default_model_id, load_deployment_catalog};
+pub(crate) mod automation;
+pub(crate) mod automation_loop;
 mod search;
 mod skill;
 pub(crate) mod skill_save;
 pub(crate) mod space_info;
-pub(crate) mod standing;
-pub(crate) mod standing_loop;
 pub(crate) mod subagents;
 pub(crate) mod suggestions;
 mod takeover;
@@ -163,6 +163,10 @@ mod vault;
 mod web_search;
 use crate::commands::approvals::{
     RuleInput, approval_cards_in, approval_decide, rule_add, rule_remove,
+};
+use crate::commands::automation::{
+    create as automation_create, history as automation_history, list as automation_list,
+    remove as automation_remove, run_now as automation_run, update as automation_update,
 };
 pub(crate) use crate::commands::bots::ensure_primary_bot;
 use crate::commands::bots::{
@@ -229,10 +233,6 @@ use crate::commands::runs::{lasting_rule_path_at, path_covers, persistable_grant
 use crate::commands::runs::{load_resume_continuation, verify_recovered_action};
 #[cfg(test)]
 use crate::commands::runs::{record_recovered_action, run_access, unrecoverable_action_reply};
-use crate::commands::standing::{
-    create as standing_create, history as standing_history, list as standing_list,
-    remove as standing_remove, run_now as standing_run, update as standing_update,
-};
 #[cfg(test)]
 use crate::plugins::PackageView;
 use accounts::{
@@ -451,8 +451,8 @@ pub struct CommandContext<'a> {
     pub(crate) run_wake: Option<Arc<neha_bot::run::RunDeps>>,
     /// The clock and limit for unattended waiting requests.
     pub(crate) expiry: neha_bot::expiry::Expiry,
-    /// Standing Work limits and serialized firing decisions.
-    pub(crate) standing: &'a neha_bot::automation::StandingControl,
+    /// Automation limits and serialized firing decisions.
+    pub(crate) standing: &'a neha_bot::automation::AutomationControl,
     /// The live event stream a command may broadcast on.
     pub events: &'a tokio::sync::broadcast::Sender<Event>,
     /// Tells the sockets a command ended their session.
@@ -708,7 +708,7 @@ async fn execute_inner(
             active,
             conversation,
         } => presence_report(context, account, active, conversation),
-        CommandCall::StandingWorkList { bot } => standing_list(context, account.id, bot),
+        CommandCall::AutomationList { bot } => automation_list(context, account.id, bot),
         CommandCall::SubagentList { chat, limit } => {
             crate::commands::subagents::list(context, account, chat, limit).await
         }
@@ -719,20 +719,20 @@ async fn execute_inner(
             crate::commands::subagents::stop(context, account, command_id, fingerprint, subagent)
                 .await
         }
-        CommandCall::StandingWorkCreate(arguments) => {
-            standing_create(context, account, command_id, fingerprint, arguments).await
+        CommandCall::AutomationCreate(arguments) => {
+            automation_create(context, account, command_id, fingerprint, arguments).await
         }
-        CommandCall::StandingWorkUpdate(arguments) => {
-            standing_update(context, account, command_id, fingerprint, arguments).await
+        CommandCall::AutomationUpdate(arguments) => {
+            automation_update(context, account, command_id, fingerprint, arguments).await
         }
-        CommandCall::StandingWorkRemove { work } => {
-            standing_remove(context, account, command_id, fingerprint, work).await
+        CommandCall::AutomationRemove { work } => {
+            automation_remove(context, account, command_id, fingerprint, work).await
         }
-        CommandCall::StandingWorkRun { work } => {
-            standing_run(context, account, command_id, fingerprint, work).await
+        CommandCall::AutomationRun { work } => {
+            automation_run(context, account, command_id, fingerprint, work).await
         }
-        CommandCall::StandingWorkHistory { work, limit } => {
-            standing_history(context, account.id, work, limit).await
+        CommandCall::AutomationHistory { work, limit } => {
+            automation_history(context, account.id, work, limit).await
         }
         CommandCall::ProviderAdd(arguments) => {
             provider_add(context, account, command_id, fingerprint, arguments).await
@@ -1947,7 +1947,7 @@ async fn execute_inner(
         }
         CommandCall::SpaceUpdate {
             welcome_bot,
-            standing_work_paused,
+            automations_paused,
             allow_personal_providers,
         } => {
             space_update(
@@ -1956,7 +1956,7 @@ async fn execute_inner(
                 command_id,
                 fingerprint,
                 welcome_bot,
-                standing_work_paused,
+                automations_paused,
                 allow_personal_providers,
             )
             .await

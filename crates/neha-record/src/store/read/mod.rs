@@ -5,8 +5,8 @@
 //! answering, so a deletion that won the race fails closed.
 
 use crate::state::{
-    BotUsage, CompactionView, FileView, LastMessagePreview, MessageView, RunView,
-    StandingWorkFireView, TaskView, ThreadView,
+    AutomationFireView, BotUsage, CompactionView, FileView, LastMessagePreview, MessageView,
+    RunView, TaskView, ThreadView,
 };
 use crate::store::StoreError;
 use neha::id::Id;
@@ -22,15 +22,14 @@ mod queries;
 
 pub use crate::state::wakeup::{PendingWaitExpiry, WakeupHydration, WakeupQuietRun};
 pub use decode::{
-    ActionImageRow, PageVersionReadRow, QuestionReadRow, RunIdentityRow, RunReadRow,
-    StandingHistoryRow, SubagentReadRow, boolean, bytes, corrupt, count, id, json, optional_id,
-    optional_seq, optional_timestamp, ordered_events, page_summary, read_limit, scalar,
-    search_like_pattern, seq, sorted_unique_ids, sqlite_fts_query, standing_baseline_runs,
-    timestamp, total,
+    ActionImageRow, AutomationHistoryRow, PageVersionReadRow, QuestionReadRow, RunIdentityRow,
+    RunReadRow, SubagentReadRow, automation_baseline_runs, boolean, bytes, corrupt, count, id,
+    json, optional_id, optional_seq, optional_timestamp, ordered_events, page_summary, read_limit,
+    scalar, search_like_pattern, seq, sorted_unique_ids, sqlite_fts_query, timestamp, total,
 };
 pub use history::{
-    BotReplyQuery, HandoffBudgetRequest, HistoryAuthor, HistoryRequest, HistorySearchRequest,
-    HistorySnapshot, HistoryWindowRequest, StandingBaselineRequest, StandingOccurrence,
+    AutomationBaselineRequest, AutomationOccurrence, BotReplyQuery, HandoffBudgetRequest,
+    HistoryAuthor, HistoryRequest, HistorySearchRequest, HistorySnapshot, HistoryWindowRequest,
     SteerMessages, WakeupHydrationRequest, user_message_cutoff_for_run,
 };
 #[cfg(any(test, feature = "test-support"))]
@@ -177,11 +176,11 @@ pub enum ReadRequest {
     HistorySnapshot(HistoryRequest),
     BotReplied(BotReplyQuery),
     HandoffCount(HandoffBudgetRequest),
-    StandingHistory {
+    AutomationHistory {
         work: Id,
         limit: usize,
     },
-    StandingBaseline(StandingBaselineRequest),
+    AutomationBaseline(AutomationBaselineRequest),
     PushNotifications(PushNotificationRequest),
     PendingDeliveries(PendingDeliveryQuery),
     LaneRuns(LaneRunQuery),
@@ -205,20 +204,20 @@ pub enum ReadRequest {
         chat: Id,
         message_ids: Vec<Id>,
     },
-    StandingActiveRuns {
+    AutomationActiveRuns {
         work: Option<Id>,
     },
-    StandingOccurrence {
+    AutomationOccurrence {
         work: Id,
         scheduled_at: Timestamp,
     },
-    StandingHandledOccurrences {
+    AutomationHandledOccurrences {
         work: Id,
         from: Timestamp,
         until: Option<Timestamp>,
     },
-    StandingUnfiredChecks,
-    StandingAdmissionsInWindow {
+    AutomationUnfiredChecks,
+    AutomationAdmissionsInWindow {
         since: Timestamp,
         until: Timestamp,
         excluded: Option<Id>,
@@ -417,8 +416,8 @@ pub enum ReadResponse {
     HistorySnapshot(HistorySnapshot),
     BotReplied(bool),
     HandoffCount(u64),
-    StandingHistory(Option<Vec<StandingWorkFireView>>),
-    StandingBaseline(Option<neha::computer::ShellOutput>),
+    AutomationHistory(Option<Vec<AutomationFireView>>),
+    AutomationBaseline(Option<neha::computer::ShellOutput>),
     PushNotifications(PushNotifications),
     PendingDeliveries(Vec<RunView>),
     LaneRuns(LaneRuns),
@@ -428,11 +427,11 @@ pub enum ReadResponse {
     QueuePlace(u32),
     ActiveTaskForRun(Option<Id>),
     SteerMessages(SteerMessages),
-    StandingActiveRuns(Vec<Id>),
-    StandingOccurrence(Box<StandingOccurrence>),
-    StandingHandledOccurrences(std::collections::BTreeSet<Timestamp>),
-    StandingUnfiredChecks(Vec<Id>),
-    StandingAdmissions(u64),
+    AutomationActiveRuns(Vec<Id>),
+    AutomationOccurrence(Box<AutomationOccurrence>),
+    AutomationHandledOccurrences(std::collections::BTreeSet<Timestamp>),
+    AutomationUnfiredChecks(Vec<Id>),
+    AutomationAdmissions(u64),
     WakeupHydration(Box<WakeupHydration>),
     Thread(Box<Option<ThreadView>>),
     FilesInScope(HashMap<Id, FileView>),
@@ -522,9 +521,9 @@ impl ReadResponse {
             (history_snapshot, HistorySnapshot, HistorySnapshot, "history snapshot"),
             (bot_replied_since, BotReplied, bool, "Bot reply"),
             (handoff_count, HandoffCount, u64, "handoff count"),
-            (standing_history, StandingHistory, Option<Vec<StandingWorkFireView>>, "Standing Work history"),
-            (standing_baseline, StandingBaseline, Option<neha::computer::ShellOutput>, "Standing Work baseline"),
-            (standing_admissions, StandingAdmissions, u64, "Standing Work admissions"),
+            (automation_history, AutomationHistory, Option<Vec<AutomationFireView>>, "Automation history"),
+            (automation_baseline, AutomationBaseline, Option<neha::computer::ShellOutput>, "Automation baseline"),
+            (automation_admissions, AutomationAdmissions, u64, "Automation admissions"),
             (push_notifications, PushNotifications, PushNotifications, "push notifications"),
             (pending_deliveries, PendingDeliveries, Vec<RunView>, "pending deliveries"),
             (lane_runs, LaneRuns, LaneRuns, "lane Runs"),
@@ -534,9 +533,9 @@ impl ReadResponse {
             (queue_place, QueuePlace, u32, "queue place"),
             (active_task_for_run, ActiveTaskForRun, Option<Id>, "active Task for Run"),
             (steer_messages, SteerMessages, SteerMessages, "steer Messages"),
-            (standing_active_runs, StandingActiveRuns, Vec<Id>, "active Standing Work Runs"),
-            (standing_handled_occurrences, StandingHandledOccurrences, std::collections::BTreeSet<Timestamp>, "handled Standing Work occurrences"),
-            (standing_unfired_checks, StandingUnfiredChecks, Vec<Id>, "unfired Standing Work checks"),
+            (automation_active_runs, AutomationActiveRuns, Vec<Id>, "active Automation Runs"),
+            (automation_handled_occurrences, AutomationHandledOccurrences, std::collections::BTreeSet<Timestamp>, "handled Automation occurrences"),
+            (automation_unfired_checks, AutomationUnfiredChecks, Vec<Id>, "unfired Automation checks"),
             (files_in_scope, FilesInScope, HashMap<Id, FileView>, "Files in scope"),
             (questions, Questions, Vec<crate::state::QuestionView>, "Questions"),
             (bot_affected_groups, BotAffectedGroups, Vec<Id>, "Bot affected Groups"),
@@ -560,7 +559,7 @@ impl ReadResponse {
             (message, Message, Option<MessageView>, "message"),
             (run, Run, Option<RunView>, "run"),
             (run_identity, RunIdentity, Option<RunIdentity>, "Run identity"),
-            (standing_occurrence, StandingOccurrence, StandingOccurrence, "Standing Work occurrence"),
+            (automation_occurrence, AutomationOccurrence, AutomationOccurrence, "Automation occurrence"),
             (wakeup_hydration, WakeupHydration, WakeupHydration, "WakeupState hydration"),
             (thread, Thread, Option<ThreadView>, "Thread"),
             (compaction, Compaction, Option<CompactionView>, "Compaction"),

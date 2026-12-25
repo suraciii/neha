@@ -214,7 +214,7 @@ pub(super) fn pending(state: &State, bot: Id, chat: Id, acting: Id) -> PendingRu
         allow_silent: false,
         origin: neha::record::RunOrigin::User,
         quiet: false,
-        standing_command: None,
+        automation_command: None,
         cwd: None,
         cwd_configured: false,
         access: AccessView {

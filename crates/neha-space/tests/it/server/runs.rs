@@ -2854,9 +2854,9 @@ async fn a_subagent_lane_with_unstartable_work_parks_and_retires() {
                         "command": child,
                         "message": message,
                         "settles_command": false,
-                        // Standing Work on the offline Local Computer is the
+                        // Automation on the offline Local Computer is the
                         // one remaining head the queue holds.
-                        "origin": "standing_work",
+                        "origin": "automation",
                         "subagent": subagent,
                         "subagent_title": "Research",
                         "subagent_parent": Id::new(),

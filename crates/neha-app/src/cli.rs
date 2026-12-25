@@ -19,6 +19,7 @@ mod account;
 mod approvals;
 mod attention;
 mod audio;
+mod automation;
 mod board;
 mod bot;
 mod bridge;
@@ -50,7 +51,6 @@ mod search;
 mod skill;
 mod space;
 mod spaces;
-mod standing_work;
 mod subagents;
 mod supervisor;
 mod update;
@@ -388,7 +388,7 @@ enum Top {
     #[command(name = "automation")]
     Automation {
         #[command(subcommand)]
-        command: standing_work::StandingWorkCommand,
+        command: automation::AutomationCommand,
     },
     /// Manage approval rules.
     Rule {
@@ -562,7 +562,7 @@ async fn run_command_inner(cli: Cli) -> Result<()> {
         Top::Digest { command } => attention::digest(command).await,
         Top::Takeover { command } => run::takeover(command).await,
         Top::Question { command } => approvals::question(command).await,
-        Top::Automation { command } => standing_work::standing_work(command).await,
+        Top::Automation { command } => automation::automation(command).await,
         Top::Rule { command } => approvals::rule(command).await,
         Top::Skill { command } => skill::run(command).await,
         Top::Guide(command) => guide::run(command),

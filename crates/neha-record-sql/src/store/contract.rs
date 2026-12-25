@@ -20,8 +20,8 @@ use tempfile::TempDir;
 use crate::store::archive::{ARCHIVE_RESUME_MICROS, WorkspaceArchiveRow, WorkspaceArchiveState};
 use crate::store::background::{BackgroundProcessRow, BackgroundProcessStatus};
 use crate::store::read::{
-    BotReplyQuery, HandoffBudgetRequest, HistoryAuthor, HistoryRequest, HistorySearchRequest,
-    HistoryWindowRequest, PushNotificationRequest, RunListQuery, StandingBaselineRequest,
+    AutomationBaselineRequest, BotReplyQuery, HandoffBudgetRequest, HistoryAuthor, HistoryRequest,
+    HistorySearchRequest, HistoryWindowRequest, PushNotificationRequest, RunListQuery,
     SubagentQuery, WakeupHydrationRequest,
 };
 use crate::store::{
@@ -7075,7 +7075,7 @@ async fn search_messages_and_files_respect_escapes_and_filters<F: ContractFixtur
 }
 
 /// Unified JSON-extracting projection reads (`Runs`, `Subagents`,
-/// `PushNotifications`, `StandingBaseline`, and `standing_prompt_source`) behave
+/// `PushNotifications`, `AutomationBaseline`, and `automation_prompt_source`) behave
 /// identically across SQLite (`json_*`) and PostgreSQL (`jsonb*` / `json_array_elements_text`).
 async fn runs_subagents_tasks_notifications_and_prompt_source<F: ContractFixture>() {
     let fixture = F::open().await;
@@ -7295,7 +7295,7 @@ async fn runs_subagents_tasks_notifications_and_prompt_source<F: ContractFixture
         .await
         .unwrap();
 
-    // Standing Work Watcher baseline + prompt updates (including a prompt-less pause).
+    // Automation Watcher baseline + prompt updates (including a prompt-less pause).
     let baseline_cmd = Id::new();
     fixture
         .store
@@ -7305,7 +7305,7 @@ async fn runs_subagents_tasks_notifications_and_prompt_source<F: ContractFixture
                 "runs-contract:standing",
                 vec![
                     EventDraft::new(
-                        EventKind::StandingWorkAdded,
+                        EventKind::AutomationAdded,
                         Author::Bot(bot),
                         json!({
                             "work": work,
@@ -7320,13 +7320,13 @@ async fn runs_subagents_tasks_notifications_and_prompt_source<F: ContractFixture
                     )
                     .acting(owner),
                     EventDraft::new(
-                        EventKind::StandingWorkUpdated,
+                        EventKind::AutomationUpdated,
                         Author::Bot(bot),
                         json!({"work": work, "prompt": "updated prompt"}),
                     )
                     .acting(editor),
                     EventDraft::new(
-                        EventKind::StandingWorkUpdated,
+                        EventKind::AutomationUpdated,
                         Author::Bot(bot),
                         json!({"work": work, "paused": true}),
                     )
@@ -7340,14 +7340,14 @@ async fn runs_subagents_tasks_notifications_and_prompt_source<F: ContractFixture
                             "bot": bot,
                             "command": baseline_cmd,
                             "message": root_msg,
-                            "origin": "standing_work",
-                            "standing_work": work,
+                            "origin": "automation",
+                            "automation": work,
                             "quiet": true,
-                            "standing_command": "echo ok",
-                            "standing_interval": 300,
-                            "standing_generation": 0,
-                            "standing_scheduled_at": sched_1,
-                            "standing_manual": false,
+                            "automation_command": "echo ok",
+                            "automation_interval": 300,
+                            "automation_generation": 0,
+                            "automation_scheduled_at": sched_1,
+                            "automation_manual": false,
                         }),
                     )
                     .acting(owner),
@@ -7396,7 +7396,7 @@ async fn runs_subagents_tasks_notifications_and_prompt_source<F: ContractFixture
                     )
                     .acting(owner),
                     EventDraft::new(
-                        EventKind::StandingWorkFired,
+                        EventKind::AutomationFired,
                         Author::Bot(bot),
                         json!({
                             "work": work,
@@ -7754,9 +7754,9 @@ async fn runs_subagents_tasks_notifications_and_prompt_source<F: ContractFixture
     assert_eq!(push.messages[&reply_msg].mentions, vec![owner]);
     assert_eq!(push.bot_names.get(&bot).map(String::as_str), Some("Scout"));
 
-    // 4. ReadRequest::StandingBaseline.
+    // 4. ReadRequest::AutomationBaseline.
     let baseline = reader
-        .standing_baseline(StandingBaselineRequest {
+        .automation_baseline(AutomationBaselineRequest {
             work,
             current_run: Id::new(),
             command: Some("echo ok".to_owned()),
@@ -7773,7 +7773,7 @@ async fn runs_subagents_tasks_notifications_and_prompt_source<F: ContractFixture
     assert_eq!(baseline.stdout, "ok\n");
     assert!(
         reader
-            .standing_baseline(StandingBaselineRequest {
+            .automation_baseline(AutomationBaselineRequest {
                 work,
                 current_run: Id::new(),
                 command: Some("echo ok".to_owned()),
@@ -7788,13 +7788,13 @@ async fn runs_subagents_tasks_notifications_and_prompt_source<F: ContractFixture
             .is_none()
     );
 
-    // 5. standing_prompt_source (`json_extract` vs `jsonb ->>`, skipping prompt-less updates).
+    // 5. automation_prompt_source (`json_extract` vs `jsonb ->>`, skipping prompt-less updates).
     assert_eq!(
-        reader.standing_prompt_source(work).await.unwrap(),
+        reader.automation_prompt_source(work).await.unwrap(),
         Some(("updated prompt".to_owned(), editor))
     );
     assert_eq!(
-        reader.standing_prompt_source(Id::new()).await.unwrap(),
+        reader.automation_prompt_source(Id::new()).await.unwrap(),
         None
     );
 
@@ -8183,7 +8183,7 @@ async fn int4_projections_cold_read_metadata_and_aux_parity<F: ContractFixture>(
                         json!({"plugin": plugin_id}),
                     ),
                     EventDraft::new(
-                        EventKind::StandingWorkAdded,
+                        EventKind::AutomationAdded,
                         Author::Bot(bot),
                         json!({
                             "work": work,
@@ -8256,7 +8256,7 @@ async fn int4_projections_cold_read_metadata_and_aux_parity<F: ContractFixture>(
                         }),
                     )
                     .acting(owner),
-                    // 2. Quiet Standing Work check Run + firing row.
+                    // 2. Quiet Automation check Run + firing row.
                     EventDraft::new(
                         EventKind::RunQueued,
                         Author::Bot(bot),
@@ -8266,14 +8266,14 @@ async fn int4_projections_cold_read_metadata_and_aux_parity<F: ContractFixture>(
                             "bot": bot,
                             "command": quiet_cmd,
                             "message": root_msg,
-                            "origin": "standing_work",
-                            "standing_work": work,
+                            "origin": "automation",
+                            "automation": work,
                             "quiet": true,
-                            "standing_command": "echo ok",
-                            "standing_interval": 300,
-                            "standing_generation": 0,
-                            "standing_scheduled_at": sched_1,
-                            "standing_manual": false,
+                            "automation_command": "echo ok",
+                            "automation_interval": 300,
+                            "automation_generation": 0,
+                            "automation_scheduled_at": sched_1,
+                            "automation_manual": false,
                         }),
                     )
                     .acting(owner),
@@ -8290,7 +8290,7 @@ async fn int4_projections_cold_read_metadata_and_aux_parity<F: ContractFixture>(
                     )
                     .acting(owner),
                     EventDraft::new(
-                        EventKind::StandingWorkFired,
+                        EventKind::AutomationFired,
                         Author::Bot(bot),
                         json!({"work": work, "scheduled_at": sched_1, "outcome": {"kind": "checked", "run": quiet_run}}),
                     )
@@ -8554,9 +8554,9 @@ async fn int4_projections_cold_read_metadata_and_aux_parity<F: ContractFixture>(
         1
     );
 
-    let standing_history = reader.standing_history(work, 10).await.unwrap().unwrap();
-    assert_eq!(standing_history.len(), 1);
-    assert_eq!(standing_history[0].scheduled_at, sched_1);
+    let automation_history = reader.automation_history(work, 10).await.unwrap().unwrap();
+    assert_eq!(automation_history.len(), 1);
+    assert_eq!(automation_history[0].scheduled_at, sched_1);
 
     let wakeup = reader
         .wakeup_hydration(WakeupHydrationRequest {
@@ -8564,7 +8564,7 @@ async fn int4_projections_cold_read_metadata_and_aux_parity<F: ContractFixture>(
         })
         .await
         .unwrap();
-    assert_eq!(wakeup.standing_firings.get(&work), Some(&vec![sched_1]));
+    assert_eq!(wakeup.automation_firings.get(&work), Some(&vec![sched_1]));
     assert!(
         wakeup
             .quiet_runs
@@ -8579,9 +8579,9 @@ async fn int4_projections_cold_read_metadata_and_aux_parity<F: ContractFixture>(
         })
         .await
         .unwrap();
-    assert!(skipped.standing_firings.is_empty());
+    assert!(skipped.automation_firings.is_empty());
     assert!(skipped.quiet_runs.is_empty());
-    // A paused recurring work (`None` anchor) keeps its standing_firings while
+    // A paused recurring work (`None` anchor) keeps its automation_firings while
     // skipping quiet_runs.
     let paused = reader
         .wakeup_hydration(WakeupHydrationRequest {
@@ -8589,14 +8589,14 @@ async fn int4_projections_cold_read_metadata_and_aux_parity<F: ContractFixture>(
         })
         .await
         .unwrap();
-    assert_eq!(paused.standing_firings.get(&work), Some(&vec![sched_1]));
+    assert_eq!(paused.automation_firings.get(&work), Some(&vec![sched_1]));
     assert!(paused.quiet_runs.is_empty());
-    // Empty work list (e.g., after StandingWorkRemoved) returns zero quiet runs.
+    // Empty work list (e.g., after AutomationRemoved) returns zero quiet runs.
     let removed = reader
         .wakeup_hydration(WakeupHydrationRequest { works: vec![] })
         .await
         .unwrap();
-    assert!(removed.standing_firings.is_empty());
+    assert!(removed.automation_firings.is_empty());
     assert!(removed.quiet_runs.is_empty());
 
     let scoped_files = reader.files_in_scope(group, vec![file_id]).await.unwrap();
@@ -8710,7 +8710,7 @@ async fn int4_projections_cold_read_metadata_and_aux_parity<F: ContractFixture>(
     assert_eq!(batch.cold.terminal_runs[&finished_run].actions.len(), 1);
     assert!(batch.cold.questions.contains_key(&question));
     assert_eq!(
-        batch.cold.standing_firings.get(&work).map(Vec::len),
+        batch.cold.automation_firings.get(&work).map(Vec::len),
         Some(1)
     );
     assert!(

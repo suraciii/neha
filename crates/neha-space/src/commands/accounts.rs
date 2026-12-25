@@ -270,7 +270,7 @@ pub(super) async fn space_update(
     command_id: Id,
     fingerprint: String,
     _welcome_bot: Option<bool>,
-    standing_work_paused: Option<bool>,
+    automations_paused: Option<bool>,
     allow_personal_providers: Option<bool>,
 ) -> Result<Outcome, ApiError> {
     // Role changes take this lock too, so an Admin's demotion cannot land
@@ -292,19 +292,19 @@ pub(super) async fn space_update(
     // The role lock covers both the state read and the append, so two Admins
     // patching different settings cannot each read the old value and lose one
     // change.
-    let (standing_work_paused, allow_personal) = {
+    let (automations_paused, allow_personal) = {
         let state = context
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         (
-            standing_work_paused.unwrap_or(state.standing_work_paused),
+            automations_paused.unwrap_or(state.automations_paused),
             allow_personal_providers.unwrap_or(state.allow_personal_providers()),
         )
     };
     let mut payload = json!({
         "welcome_bot": true,
-        "standing_work_paused": standing_work_paused,
+        "automations_paused": automations_paused,
     });
     if allow_personal_providers.is_some() {
         payload["allow_personal_providers"] = json!(allow_personal);
@@ -312,7 +312,7 @@ pub(super) async fn space_update(
     let draft = EventDraft::new(EventKind::SpaceUpdated, Author::User(account.id), payload);
     let result = json!({
         "welcome_bot": true,
-        "standing_work_paused": standing_work_paused,
+        "automations_paused": automations_paused,
         "allow_personal_providers": allow_personal,
         "user": account.id
     });
@@ -471,7 +471,7 @@ pub(super) async fn space_settings(context: &CommandContext<'_>) -> Result<Outco
             });
         serde_json::to_value(SpaceSettings {
             welcome_bot: state.welcome_bot(),
-            standing_work_paused: state.standing_work_paused,
+            automations_paused: state.automations_paused,
             allow_personal_providers: state.allow_personal_providers(),
             default_thinking,
             default_thinking_preference: state.default_thinking,

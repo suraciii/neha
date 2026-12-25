@@ -16,12 +16,11 @@ use std::time::Duration;
 use neha::id::Id;
 use neha::record::{
     ACTION_CARD_KIND, APP_CARD_KIND, ActionCardInput, ActionTarget, ApprovalReason,
-    ApprovalRequested, Author, Caution, Event, EventKind, INVITATION_CARD_KIND,
+    ApprovalRequested, Author, AutomationTrigger, Caution, Event, EventKind, INVITATION_CARD_KIND,
     InvitationCardReference, MAX_MESSAGE_FILES, MessageAdded, NotificationScope, PAGE_CARD_KIND,
     PageCardReference, QuestionRequested, RunFinished, RunOrigin, RunStatus, RunWaitReason,
     RunWaiting, SKILL_SAVE_CARD_KIND, SkillLibrary, SkillSaveCardReference, SkillSaveCardState,
-    SkillSaveReason, StandingTrigger, TaskState, TaskStateChanged, VIEW_CARD_KIND, VaultRequested,
-    ViewCardInput,
+    SkillSaveReason, TaskState, TaskStateChanged, VIEW_CARD_KIND, VaultRequested, ViewCardInput,
 };
 use neha::seq::Seq;
 use neha::time::Timestamp;

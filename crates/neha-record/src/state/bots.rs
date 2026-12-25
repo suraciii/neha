@@ -468,7 +468,7 @@ where
     }
     cold.retain_compactions(|(chat, _, bot), _| !chats.contains(chat) && *bot != data.bot);
     // The commit observer purges this Bot's process-local credentials.
-    state.retain_standing_work(|_, work| work.bot != data.bot);
+    state.retain_automations(|_, work| work.bot != data.bot);
     state.remove_screen_moved_from(&data.bot);
     // A deleted Bot leaves no pointer. The init event that gave it stays in
     // the record, so the Space does not offer another one; the resolver can

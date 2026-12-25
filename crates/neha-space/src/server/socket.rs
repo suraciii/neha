@@ -11,12 +11,11 @@ use axum::response::Response;
 use futures_util::{SinkExt, StreamExt};
 use neha::error::ErrorCode;
 use neha::surface::{
-    BACKGROUND_PROCESSES_CAPABILITY, COMPUTER_CHANGES_CAPABILITY, ClientFrame,
-    FEATURE_FLAGS_CAPABILITY, LABS_CAPABILITY, MAX_FRAME_BYTES, MESSAGE_FILES_CAPABILITY,
-    MIN_PROTOCOL_VERSION, OUTGOING_DRAFT_CAPABILITY, PROTOCOL_VERSION,
-    STANDING_WORK_WORKDAYS_CAPABILITY, SUBSCRIBE_TAIL_CAPABILITY, ServerFrame,
-    VOICE_INPUT_CAPABILITY, VOICE_SESSION_CAPABILITY, VOICE_SPEECH_CAPABILITY, parse_client_frame,
-    protocol_version_supported,
+    AUTOMATION_WORKDAYS_CAPABILITY, BACKGROUND_PROCESSES_CAPABILITY, COMPUTER_CHANGES_CAPABILITY,
+    ClientFrame, FEATURE_FLAGS_CAPABILITY, LABS_CAPABILITY, MAX_FRAME_BYTES,
+    MESSAGE_FILES_CAPABILITY, MIN_PROTOCOL_VERSION, OUTGOING_DRAFT_CAPABILITY, PROTOCOL_VERSION,
+    SUBSCRIBE_TAIL_CAPABILITY, ServerFrame, VOICE_INPUT_CAPABILITY, VOICE_SESSION_CAPABILITY,
+    VOICE_SPEECH_CAPABILITY, parse_client_frame, protocol_version_supported,
 };
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -838,7 +837,7 @@ fn negotiate_hello(
             SUBSCRIBE_TAIL_CAPABILITY.to_owned(),
             MESSAGE_FILES_CAPABILITY.to_owned(),
             OUTGOING_DRAFT_CAPABILITY.to_owned(),
-            STANDING_WORK_WORKDAYS_CAPABILITY.to_owned(),
+            AUTOMATION_WORKDAYS_CAPABILITY.to_owned(),
             FEATURE_FLAGS_CAPABILITY.to_owned(),
             LABS_CAPABILITY.to_owned(),
             VOICE_INPUT_CAPABILITY.to_owned(),
@@ -928,8 +927,8 @@ fn background_change_is_readable(
 #[cfg(test)]
 mod tests {
     use super::{
-        ErrorCode, PROTOCOL_VERSION, SERVICE_RESTART, STANDING_WORK_WORKDAYS_CAPABILITY,
-        ServerFrame, background_change_is_readable, negotiate_hello, stopping_close,
+        AUTOMATION_WORKDAYS_CAPABILITY, ErrorCode, PROTOCOL_VERSION, SERVICE_RESTART, ServerFrame,
+        background_change_is_readable, negotiate_hello, stopping_close,
     };
     use axum::extract::ws::Message;
     use neha::record::{Author, EventDraft, EventKind};
@@ -1071,7 +1070,7 @@ mod tests {
                 super::SUBSCRIBE_TAIL_CAPABILITY.to_owned(),
                 super::MESSAGE_FILES_CAPABILITY.to_owned(),
                 super::OUTGOING_DRAFT_CAPABILITY.to_owned(),
-                STANDING_WORK_WORKDAYS_CAPABILITY.to_owned(),
+                AUTOMATION_WORKDAYS_CAPABILITY.to_owned(),
                 super::FEATURE_FLAGS_CAPABILITY.to_owned(),
                 super::LABS_CAPABILITY.to_owned(),
                 super::VOICE_INPUT_CAPABILITY.to_owned(),
@@ -1081,7 +1080,7 @@ mod tests {
             "the hello advertises the protocol-44 capabilities, including the voice conversation"
         );
         assert!(
-            capabilities.contains(&STANDING_WORK_WORKDAYS_CAPABILITY.to_owned()),
+            capabilities.contains(&AUTOMATION_WORKDAYS_CAPABILITY.to_owned()),
             "the hello advertises the workday-schedule capability: {capabilities:?}"
         );
 

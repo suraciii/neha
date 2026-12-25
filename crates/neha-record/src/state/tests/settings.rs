@@ -68,12 +68,12 @@ fn a_space_updated_record_missing_welcome_bot_still_replays() {
         .apply(&event(
             EventKind::SpaceUpdated,
             Author::User(owner),
-            serde_json::json!({"standing_work_paused": true}),
+            serde_json::json!({"automations_paused": true}),
             1,
         ))
         .unwrap();
     assert!(state.welcome_bot());
-    assert!(state.standing_work_paused);
+    assert!(state.automations_paused);
 
     // An old payload that names every boolean still replays.
     state
@@ -82,7 +82,7 @@ fn a_space_updated_record_missing_welcome_bot_still_replays() {
             Author::User(owner),
             serde_json::json!({
                 "welcome_bot": false,
-                "standing_work_paused": false,
+                "automations_paused": false,
                 "allow_personal_providers": false,
             }),
             2,
@@ -90,7 +90,7 @@ fn a_space_updated_record_missing_welcome_bot_still_replays() {
         .unwrap();
     assert_eq!(state.welcome_bot_setting, Some(false));
     assert!(state.welcome_bot());
-    assert!(!state.standing_work_paused);
+    assert!(!state.automations_paused);
     assert!(!state.allow_personal_providers());
 }
 

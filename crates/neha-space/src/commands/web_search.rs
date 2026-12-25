@@ -287,12 +287,12 @@ pub(super) async fn space_web_search_set(
     config.validate(false).map_err(ApiError::invalid_argument)?;
     ensure_provider_supported(&config)?;
     reject_searxng_key(&config, api_key.as_ref())?;
-    let (standing_work_paused, previous) = {
+    let (automations_paused, previous) = {
         let state = context
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        (state.standing_work_paused, state.space_web_search())
+        (state.automations_paused, state.space_web_search())
     };
     let has_stored_key = context
         .secrets
@@ -316,7 +316,7 @@ pub(super) async fn space_web_search_set(
         Author::User(account.id),
         json!({
             "welcome_bot": true,
-            "standing_work_paused": standing_work_paused,
+            "automations_paused": automations_paused,
             "web_search": config,
         }),
     );

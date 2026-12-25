@@ -37,7 +37,7 @@ use neha_bot::run::auto_review::{
 use neha_bot::run::ssh_plan::{SshCreatePlan, SshCreateTarget};
 use neha_model_client::{ChatMessage, ChatRequest, ChatRole, ModelClient, SpaceModel};
 use neha_record::state::{
-    BotView, ModelView, ProviderView, SharedState, StandingWorkView, State, StateAccess as _,
+    AutomationView, BotView, ModelView, ProviderView, SharedState, State, StateAccess as _,
     StateCollections as _, StateRef,
 };
 use neha_record_sql::store::{ProjectedStore, RecordBackend};
@@ -225,8 +225,8 @@ impl BotProcessManagerFactory for SpaceProcessManagers {
     }
 }
 
-/// Builds a weak host handle for [`StandingControl::install_host`] so
-/// `CommandPlane -> StandingControl -> BotHost` forms no `Arc` cycle.
+/// Builds a weak host handle for [`AutomationControl::install_host`] so
+/// `CommandPlane -> AutomationControl -> BotHost` forms no `Arc` cycle.
 pub(crate) fn weak_plane_host(plane: &Arc<CommandPlane>) -> Arc<dyn BotHost> {
     Arc::new(WeakPlaneHost(Arc::downgrade(plane)))
 }
@@ -249,8 +249,8 @@ pub(crate) fn run_deps(
     }
 }
 
-/// Weak host adapter used solely by `StandingControl::install_host` to avoid
-/// an `Arc` cycle between `CommandPlane` and `StandingControl`.
+/// Weak host adapter used solely by `AutomationControl::install_host` to avoid
+/// an `Arc` cycle between `CommandPlane` and `AutomationControl`.
 struct WeakPlaneHost(Weak<CommandPlane>);
 
 impl BotHost for WeakPlaneHost {
@@ -1246,10 +1246,10 @@ impl QuotaSeams<'_> {
         Ok(())
     }
 
-    async fn standing_quota_refusal(
+    async fn automation_quota_refusal(
         &self,
         state: StateRef<'_>,
-        work: &StandingWorkView,
+        work: &AutomationView,
         in_group: bool,
         now: Timestamp,
     ) -> Option<String> {
@@ -1489,16 +1489,16 @@ impl BotQuotaPort for CommandPlane {
         })
     }
 
-    fn standing_quota_refusal<'a>(
+    fn automation_quota_refusal<'a>(
         &'a self,
         state: StateRef<'a>,
-        work: &'a StandingWorkView,
+        work: &'a AutomationView,
         in_group: bool,
         now: Timestamp,
     ) -> BoxFuture<'a, Option<String>> {
         Box::pin(async move {
             self.quota_seams()
-                .standing_quota_refusal(state, work, in_group, now)
+                .automation_quota_refusal(state, work, in_group, now)
                 .await
         })
     }
@@ -1539,16 +1539,16 @@ impl BotQuotaPort for crate::commands::CommandContext<'_> {
         })
     }
 
-    fn standing_quota_refusal<'a>(
+    fn automation_quota_refusal<'a>(
         &'a self,
         state: StateRef<'a>,
-        work: &'a StandingWorkView,
+        work: &'a AutomationView,
         in_group: bool,
         now: Timestamp,
     ) -> BoxFuture<'a, Option<String>> {
         Box::pin(async move {
             self.quota_seams()
-                .standing_quota_refusal(state, work, in_group, now)
+                .automation_quota_refusal(state, work, in_group, now)
                 .await
         })
     }

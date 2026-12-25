@@ -113,7 +113,7 @@ function setup(account: Account = adminAccount) {
         return {
           your_spaces_url: null,
           welcome_bot: true,
-          standing_work_paused: true,
+          automations_paused: true,
           allow_personal_providers: false,
           default_thinking: "medium",
         };
@@ -198,7 +198,7 @@ describe("createAppReads shared settings reads", () => {
 
     expect(settingsState.usersStatus).toBe("error");
     expect(settingsState.policiesStatus).toBe("ready");
-    expect(settingsState.standingWorkPaused).toBe(true);
+    expect(settingsState.automationsPaused).toBe(true);
     expect(settingsState.allowPersonalProviders).toBe(false);
     expect(settingsState.computersCapability).toEqual(sampleCapability);
     expect(spaceInvitations).toHaveBeenCalledTimes(1);
@@ -290,7 +290,7 @@ describe("createAppReads shared settings reads", () => {
         return {
           your_spaces_url: null,
           welcome_bot: true,
-          standing_work_paused: false,
+          automations_paused: false,
           allow_personal_providers: true,
           default_thinking: "medium",
           hosted: false,

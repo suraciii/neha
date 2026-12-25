@@ -1710,8 +1710,8 @@ async fn upsert_rows(
             if index > 0 {
                 q.push(", ");
             }
-            if table == ProjectionTable::StandingFirings && *column == "seq" {
-                // Status-only updates do not repeat StandingWorkFired.
+            if table == ProjectionTable::AutomationFirings && *column == "seq" {
+                // Status-only updates do not repeat AutomationFired.
                 q.push("seq = COALESCE(excluded.seq, standing_firings.seq)");
             } else if table == ProjectionTable::Actions && *column == "seq" {
                 // Preserve `ActionStarted.seq` on `ActionFinished` updates so

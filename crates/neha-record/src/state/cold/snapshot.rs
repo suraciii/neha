@@ -19,8 +19,8 @@ pub struct BotWorkspaceDirReservationWrite {
     pub preserve_existing: bool,
 }
 use crate::state::{
-    ApprovalView, CompactionView, FileView, MemoryView, MessageView, PageAcl, PageRecord,
-    QuestionView, RunScope, RunView, StandingWorkFireView, TaskView, ThreadView, VaultRequestView,
+    ApprovalView, AutomationFireView, CompactionView, FileView, MemoryView, MessageView, PageAcl,
+    PageRecord, QuestionView, RunScope, RunView, TaskView, ThreadView, VaultRequestView,
 };
 
 use super::log::{FileLog, HistoryDelta, MessageLog};
@@ -28,7 +28,7 @@ use super::log::{FileLog, HistoryDelta, MessageLog};
 /// The cold snapshot one commit batch reads from the projection.
 ///
 /// M1.2a populated `memories`, `vault_requests`, and `vault_uses`; M1.2b added
-/// `approvals`, `compactions`, and `standing_firings`; M1.2c added `messages`,
+/// `approvals`, `compactions`, and `automation_firings`; M1.2c added `messages`,
 /// `files`, and `group_threads`; M1.2d added `pages`, `page_acls`, and `tasks`;
 /// M1.2e completes the cold state with `terminal_runs`, `questions`, and the
 /// cascade Run id sets.
@@ -46,8 +46,8 @@ pub struct ColdSnapshot {
     pub approvals: HashMap<Id, ApprovalView>,
     /// Compaction boundaries loaded for this batch.
     pub compactions: HashMap<(Id, Option<Id>, Id), CompactionView>,
-    /// Standing Work firing histories loaded for this batch.
-    pub standing_firings: HashMap<Id, Vec<StandingWorkFireView>>,
+    /// Automation firing histories loaded for this batch.
+    pub automation_firings: HashMap<Id, Vec<AutomationFireView>>,
     /// Messages loaded for this batch, indexed by ID, cursor, and Conversation.
     pub messages: MessageLog,
     /// Files loaded for this batch, indexed by ID and Conversation.
@@ -84,7 +84,7 @@ impl Default for ColdSnapshot {
             vault_uses: HashSet::new(),
             approvals: HashMap::new(),
             compactions: HashMap::new(),
-            standing_firings: HashMap::new(),
+            automation_firings: HashMap::new(),
             messages: MessageLog::default(),
             files: FileLog::default(),
             group_threads: HashMap::new(),
@@ -124,8 +124,8 @@ pub struct ColdDelta {
     pub approvals: MapDelta<Id, ApprovalView>,
     /// Final changes to Compaction boundaries.
     pub compactions: MapDelta<(Id, Option<Id>, Id), CompactionView>,
-    /// Final changes to Standing Work firing histories.
-    pub standing_firings: MapDelta<Id, Vec<StandingWorkFireView>>,
+    /// Final changes to Automation firing histories.
+    pub automation_firings: MapDelta<Id, Vec<AutomationFireView>>,
     /// Final changes and projection log for Message history.
     pub messages: HistoryDelta<MessageView>,
     /// Final changes and projection log for File history.
@@ -157,7 +157,7 @@ impl ColdDelta {
             && self.vault_uses.changes.is_empty()
             && self.approvals.changes.is_empty()
             && self.compactions.changes.is_empty()
-            && self.standing_firings.changes.is_empty()
+            && self.automation_firings.changes.is_empty()
             && self.messages.is_empty()
             && self.files.is_empty()
             && self.group_threads.threads.is_empty()
@@ -178,7 +178,7 @@ impl ColdDelta {
         self.vault_uses.apply_to(&mut snapshot.vault_uses);
         apply_map_delta(&self.approvals, &mut snapshot.approvals);
         apply_map_delta(&self.compactions, &mut snapshot.compactions);
-        apply_map_delta(&self.standing_firings, &mut snapshot.standing_firings);
+        apply_map_delta(&self.automation_firings, &mut snapshot.automation_firings);
         self.messages.apply_to(&mut snapshot.messages);
         self.files.apply_to(&mut snapshot.files);
         self.group_threads.apply_to(&mut snapshot.group_threads);

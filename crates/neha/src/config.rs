@@ -69,24 +69,24 @@ pub struct LimitsConfig {
     pub max_space_file_bytes: Option<u64>,
     /// How long an unattended Approval, credential request, or Question waits.
     pub unattended_expiry: Duration,
-    /// The global wall-clock budget of one Run; Standing Work uses the stricter
+    /// The global wall-clock budget of one Run; Automation uses the stricter
     /// of this and its own limit.
     pub run_wall_clock: Duration,
-    /// The global Action budget of one Run; Standing Work uses the stricter of
+    /// The global Action budget of one Run; Automation uses the stricter of
     /// this and its own limit.
     pub run_max_actions: u32,
-    /// How many Standing Work items one Bot may hold.
-    pub standing_work_per_bot: u32,
-    /// How many Standing Work runs one Space may run at once.
-    pub standing_work_concurrent: u32,
-    /// How many Standing Work firings one Space may record per hour.
-    pub standing_work_per_hour: u32,
-    /// The Standing Work wall-clock budget, capped by the global Run budget.
-    pub standing_work_wall_clock: Duration,
-    /// The Standing Work Action budget, capped by the global Run budget.
-    pub standing_work_max_actions: u32,
-    /// How many consecutive failed normal runs pause Standing Work.
-    pub standing_work_auto_pause_failures: u32,
+    /// How many Automations one Bot may hold.
+    pub automations_per_bot: u32,
+    /// How many Automation runs one Space may run at once.
+    pub automations_concurrent: u32,
+    /// How many Automation firings one Space may record per hour.
+    pub automations_per_hour: u32,
+    /// The Automation wall-clock budget, capped by the global Run budget.
+    pub automation_wall_clock: Duration,
+    /// The Automation Action budget, capped by the global Run budget.
+    pub automation_max_actions: u32,
+    /// How many consecutive failed normal runs pause Automation.
+    pub automation_auto_pause_failures: u32,
     /// How many automatic Thread handoffs may follow one human Message.
     pub max_thread_handoffs: u32,
     /// How many Main-lane Runs one Bot may execute concurrently across
@@ -112,12 +112,12 @@ impl Default for LimitsConfig {
             unattended_expiry: Duration::from_secs(30 * 60),
             run_wall_clock: Duration::from_secs(24 * 60 * 60),
             run_max_actions: 2_000,
-            standing_work_per_bot: 50,
-            standing_work_concurrent: 3,
-            standing_work_per_hour: 60,
-            standing_work_wall_clock: Duration::from_secs(60 * 60),
-            standing_work_max_actions: 200,
-            standing_work_auto_pause_failures: 5,
+            automations_per_bot: 50,
+            automations_concurrent: 3,
+            automations_per_hour: 60,
+            automation_wall_clock: Duration::from_secs(60 * 60),
+            automation_max_actions: 200,
+            automation_auto_pause_failures: 5,
             max_thread_handoffs: 8,
             max_concurrent_runs_per_bot: 3,
             max_concurrent_subagents: 4,

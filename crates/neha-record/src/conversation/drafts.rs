@@ -316,7 +316,7 @@ impl MessageDraft {
         self
     }
 
-    /// Names the Automation a Standing Work Run's Message came from.
+    /// Names the Automation an Automation Run's Message came from.
     pub fn automation(mut self, automation: Option<AutomationRef>) -> Self {
         self.automation = automation;
 

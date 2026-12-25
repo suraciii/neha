@@ -177,7 +177,7 @@ describe("App Run details", () => {
     space.runList = [
       runListItem({ run: "r1", duration_ms: 1_000 }),
       runListItem({ run: "r2", chat: "g1", origin: "user", duration_ms: 65_000 }),
-      runListItem({ run: "r3", origin: "standing_work", action_count: 4 }),
+      runListItem({ run: "r3", origin: "automation", action_count: 4 }),
     ];
     space.runTraces.r1 = runTraceResult(runListItem());
     const view = await openChat();

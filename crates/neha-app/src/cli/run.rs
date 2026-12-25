@@ -15,7 +15,7 @@ use neha::usage::Usage;
 use neha_space::commands::responses::{RunShowResult, RunStopResult, TakeoverDecision};
 use serde_json::json;
 
-use super::standing_work::standing_local_time;
+use super::automation::automation_local_time;
 use super::visible_text;
 use crate::client::{self, Credential};
 
@@ -273,7 +273,7 @@ fn write_list(out: &mut impl Write, result: &RunListResult) -> Result<()> {
     for run in &result.runs {
         let started = run
             .started_at
-            .map(|instant| standing_local_time(&instant.to_string(), "UTC"))
+            .map(|instant| automation_local_time(&instant.to_string(), "UTC"))
             .transpose()?
             .unwrap_or_default();
         let duration = duration_text(run.duration_ms);

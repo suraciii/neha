@@ -516,7 +516,7 @@ describe("i18n", () => {
       expect(chinese[key], key).not.toContain("定时任务");
     }
     // A scheduled time still names the time, not an Automation.
-    expect(chinese["bot.standing.skip.stale"]).toContain("原定时间");
+    expect(chinese["bot.automation.skip.stale"]).toContain("原定时间");
     expect(chinese["automations.spacePausedPersonal"]).not.toContain("Space");
   });
 

@@ -19,7 +19,7 @@ use crate::seq::Seq;
 
 /// Counts of a Member's Space-side resources that leaving or removal disposes.
 ///
-/// The preview names no Bot, Page, Group, or Standing Work: the caller only
+/// The preview names no Bot, Page, Group, or Automation: the caller only
 /// learns how much will change.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "host.ts")]
@@ -28,8 +28,8 @@ pub struct DepartureImpact {
     pub owned_bots: usize,
     /// Owned Bots other Members may use.
     pub shared_bots: usize,
-    /// Standing Work other Members created on those Bots.
-    pub affected_other_standing_work: usize,
+    /// Automation other Members created on those Bots.
+    pub affected_other_automations: usize,
     /// Shared Pages that move to the Space Owner as read-only.
     pub shared_pages_to_archive: usize,
     /// Private Pages that will be deleted.

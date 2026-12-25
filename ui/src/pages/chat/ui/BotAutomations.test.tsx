@@ -1,13 +1,13 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Bot, StandingWorkView } from "@/shared/api";
+import type { AutomationView, Bot } from "@/shared/api";
 import { setLocale, t } from "@/shared/i18n";
-import type { StandingWorkState } from "../model/standing";
-import BotStandingWork from "./BotStandingWork";
+import type { AutomationState } from "../model/automation";
+import BotAutomations from "./BotAutomations";
 
 const bot = { id: "b1", owner: "u1", name: "Scout" } as Bot;
 
-function work(overrides: Partial<StandingWorkView> = {}): StandingWorkView {
+function work(overrides: Partial<AutomationView> = {}): AutomationView {
   return {
     work: "w1",
     bot: "b1",
@@ -27,7 +27,7 @@ function work(overrides: Partial<StandingWorkView> = {}): StandingWorkView {
   };
 }
 
-function standing(overrides: Partial<StandingWorkState> = {}): StandingWorkState {
+function standing(overrides: Partial<AutomationState> = {}): AutomationState {
   return {
     supported: true,
     spacePaused: false,
@@ -44,20 +44,20 @@ function standing(overrides: Partial<StandingWorkState> = {}): StandingWorkState
   };
 }
 
-function renderStanding(
+function renderAutomations(
   options: {
     soloLocal?: boolean;
-    rows?: StandingWorkView[];
+    rows?: AutomationView[];
     spacePaused?: boolean;
     onLoad?: () => void;
     onManage?: () => void;
-    overrides?: Partial<StandingWorkState>;
+    overrides?: Partial<AutomationState>;
   } = {},
 ) {
   const onLoad = options.onLoad ?? vi.fn();
   const onManage = options.onManage ?? vi.fn();
   const view = render(() => (
-    <BotStandingWork
+    <BotAutomations
       bot={bot}
       soloLocal={options.soloLocal}
       standing={standing({
@@ -77,20 +77,20 @@ afterEach(() => {
   setLocale("en-US");
 });
 
-describe("BotStandingWork preview", () => {
+describe("BotAutomations preview", () => {
   it("reads the Bot's Automations when it opens", () => {
-    const view = renderStanding();
+    const view = renderAutomations();
     expect(view.onLoad).toHaveBeenCalledTimes(1);
   });
 
   it("speaks in the personal voice in a personal Local Deployment", () => {
-    const solo = renderStanding({ soloLocal: true, spacePaused: true });
+    const solo = renderAutomations({ soloLocal: true, spacePaused: true });
     expect(solo.container.textContent).toContain("All Automations are paused.");
     expect(solo.container.textContent).not.toContain("An admin has paused all Automations");
     solo.unmount();
 
     // A Hosted or multi-member Local Space keeps naming the admin who paused.
-    const shared = renderStanding({ spacePaused: true });
+    const shared = renderAutomations({ spacePaused: true });
     expect(shared.container.textContent).toContain("An admin has paused all Automations");
   });
 
@@ -100,13 +100,11 @@ describe("BotStandingWork preview", () => {
       work({ work: "w2", name: "Weekly review", paused: true, next_due: null }),
       work({ work: "w3", name: "Old check", done: true, next_due: null }),
     ];
-    const view = renderStanding({ rows });
-    expect(view.container.querySelector(".standing-work__summary")?.textContent).toBe(
+    const view = renderAutomations({ rows });
+    expect(view.container.querySelector(".automation__summary")?.textContent).toBe(
       "1 active · 1 paused · 1 completed",
     );
-    const preview = [
-      ...view.container.querySelectorAll<HTMLElement>(".standing-work__preview-row"),
-    ];
+    const preview = [...view.container.querySelectorAll<HTMLElement>(".automation__preview-row")];
     expect(preview.map((row) => row.textContent?.trim())).toEqual([
       "Morning reportActive",
       "Weekly reviewPaused",
@@ -116,27 +114,27 @@ describe("BotStandingWork preview", () => {
     expect(view.container.querySelector("input[role='switch']")).toBeNull();
     expect(
       [...view.container.querySelectorAll("button")].map((button) => button.textContent?.trim()),
-    ).toEqual([t("bot.standing.manage")]);
+    ).toEqual([t("bot.automation.manage")]);
 
-    fireEvent.click(view.getByRole("button", { name: t("bot.standing.manage") }));
+    fireEvent.click(view.getByRole("button", { name: t("bot.automation.manage") }));
     expect(view.onManage).toHaveBeenCalledTimes(1);
   });
 
   it("shows the empty explanation and still leads to Automations", () => {
-    const view = renderStanding();
-    expect(view.container.textContent).toContain(t("bot.standing.empty.title"));
-    expect(view.container.textContent).toContain(t("bot.standing.empty.text"));
-    expect(view.getByRole("button", { name: t("bot.standing.manage") })).toBeTruthy();
+    const view = renderAutomations();
+    expect(view.container.textContent).toContain(t("bot.automation.empty.title"));
+    expect(view.container.textContent).toContain(t("bot.automation.empty.text"));
+    expect(view.getByRole("button", { name: t("bot.automation.manage") })).toBeTruthy();
   });
 
   it("retries a failed read without printing its error", async () => {
     const onLoad = vi.fn();
-    const view = renderStanding({
+    const view = renderAutomations({
       onLoad,
-      overrides: { loaded: false, loading: false, error: "standing_work_list failed" },
+      overrides: { loaded: false, loading: false, error: "automation_list failed" },
     });
-    expect(view.container.textContent).toContain("standing_work_list failed");
-    fireEvent.click(view.getByRole("button", { name: t("bot.standing.retry") }));
+    expect(view.container.textContent).toContain("automation_list failed");
+    fireEvent.click(view.getByRole("button", { name: t("bot.automation.retry") }));
     await waitFor(() => expect(onLoad).toHaveBeenCalledTimes(2));
   });
 });

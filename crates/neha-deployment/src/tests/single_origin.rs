@@ -309,7 +309,7 @@ impl SingleFixture {
                     neha::surface::SUBSCRIBE_TAIL_CAPABILITY.to_owned(),
                     neha::surface::MESSAGE_FILES_CAPABILITY.to_owned(),
                     neha::surface::OUTGOING_DRAFT_CAPABILITY.to_owned(),
-                    neha::surface::STANDING_WORK_WORKDAYS_CAPABILITY.to_owned(),
+                    neha::surface::AUTOMATION_WORKDAYS_CAPABILITY.to_owned(),
                     neha::surface::FEATURE_FLAGS_CAPABILITY.to_owned(),
                     neha::surface::LABS_CAPABILITY.to_owned(),
                     neha::surface::VOICE_INPUT_CAPABILITY.to_owned(),

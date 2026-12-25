@@ -14,7 +14,7 @@ import {
   untrack,
 } from "solid-js";
 import { BotAvatar } from "@/entities/bot";
-import type { Account, Bot, Commands, StandingWorkFireView, StandingWorkView } from "@/shared/api";
+import type { Account, AutomationFireView, AutomationView, Bot, Commands } from "@/shared/api";
 import { locale, t } from "@/shared/i18n";
 import { messageFor } from "@/shared/lib/errors";
 import { compareSeq } from "@/shared/lib/primitives";
@@ -32,11 +32,11 @@ import { LoadingState } from "@/shared/ui/Spinner";
 import Switch from "@/shared/ui/Switch";
 import Tooltip from "@/shared/ui/Tooltip";
 import {
-  standingAbsolute,
-  standingNext,
-  standingWhen,
-  standingWorkdayHint,
-} from "../model/standing";
+  automationAbsolute,
+  automationNext,
+  automationWhen,
+  automationWorkdayHint,
+} from "../model/automation";
 import "./AutomationsPage.css";
 
 interface AutomationsPageProps {
@@ -61,18 +61,18 @@ interface AutomationsPageProps {
 }
 
 function stateOf(
-  work: StandingWorkView,
+  work: AutomationView,
   spacePaused: boolean,
   soloLocal = false,
 ): { label: string; kind: string } {
-  if (work.done) return { label: t("bot.standing.status.done"), kind: "done" };
-  if (work.paused) return { label: t("bot.standing.status.paused"), kind: "paused" };
+  if (work.done) return { label: t("bot.automation.status.done"), kind: "done" };
+  if (work.paused) return { label: t("bot.automation.status.paused"), kind: "paused" };
   if (work.failures > 0) {
     return {
       label:
         work.failures === 1
-          ? t("bot.standing.status.failureOne")
-          : t("bot.standing.status.failures", { count: work.failures }),
+          ? t("bot.automation.status.failureOne")
+          : t("bot.automation.status.failures", { count: work.failures }),
       kind: "failed",
     };
   }
@@ -88,47 +88,47 @@ function stateOf(
 }
 
 // The switch names the change it applies, with the Automation it belongs to.
-function pauseLabel(work: StandingWorkView): string {
+function pauseLabel(work: AutomationView): string {
   const action = work.paused ? t("automations.resume") : t("automations.pause");
   return `${action} ${work.name}`;
 }
 
-function outcomeOf(firing: StandingWorkFireView): { label: string; kind: string } {
+function outcomeOf(firing: AutomationFireView): { label: string; kind: string } {
   const outcome = firing.outcome;
   if (outcome.kind === "started") {
     return {
       label: t(
-        outcome.check ? "bot.standing.outcome.startedChanged" : "bot.standing.outcome.started",
+        outcome.check ? "bot.automation.outcome.startedChanged" : "bot.automation.outcome.started",
       ),
       kind: "started",
     };
   }
   if (outcome.kind === "checked") {
-    return { label: t("bot.standing.outcome.checked"), kind: "checked" };
+    return { label: t("bot.automation.outcome.checked"), kind: "checked" };
   }
-  return { label: t(`bot.standing.skip.${outcome.reason}`), kind: "skipped" };
+  return { label: t(`bot.automation.skip.${outcome.reason}`), kind: "skipped" };
 }
 
-function runResult(firing: StandingWorkFireView): string | null {
+function runResult(firing: AutomationFireView): string | null {
   switch (firing.run_status) {
     case "failed":
-      return t("bot.standing.run.failed");
+      return t("bot.automation.run.failed");
     case "cancelled":
-      return t("bot.standing.run.cancelled");
+      return t("bot.automation.run.cancelled");
     case "succeeded":
-      return t("bot.standing.run.succeeded");
+      return t("bot.automation.run.succeeded");
     case "running":
-      return t("bot.standing.run.running");
+      return t("bot.automation.run.running");
     case "waiting":
-      return t("bot.standing.run.waiting");
+      return t("bot.automation.run.waiting");
     case "queued":
-      return t("bot.standing.run.queued");
+      return t("bot.automation.run.queued");
     default:
       return null;
   }
 }
 
-function StandingFiring(props: { firing: StandingWorkFireView; timeZone: string }) {
+function AutomationFiring(props: { firing: AutomationFireView; timeZone: string }) {
   const outcome = () => outcomeOf(props.firing);
   const skipDetail = () =>
     props.firing.outcome.kind === "skipped" ? props.firing.outcome.detail || null : null;
@@ -141,7 +141,7 @@ function StandingFiring(props: { firing: StandingWorkFireView; timeZone: string 
           {outcome().label}
         </Badge>
         <time datetime={props.firing.fired_at}>
-          {standingAbsolute(props.firing.fired_at, props.timeZone, locale())}
+          {automationAbsolute(props.firing.fired_at, props.timeZone, locale())}
         </time>
       </div>
       <Show when={skipDetail()}>
@@ -168,7 +168,7 @@ function StandingFiring(props: { firing: StandingWorkFireView; timeZone: string 
 }
 
 interface AutomationRowProps {
-  work: StandingWorkView;
+  work: AutomationView;
   bot: Bot | undefined;
   spacePaused: boolean;
   soloLocal: boolean;
@@ -176,9 +176,9 @@ interface AutomationRowProps {
   pendingPaused: boolean | undefined;
   armedDelete: boolean;
   expanded: boolean;
-  history: StandingWorkFireView[] | undefined;
+  history: AutomationFireView[] | undefined;
   historyError: string | null;
-  onPause: (work: StandingWorkView, paused: boolean) => void;
+  onPause: (work: AutomationView, paused: boolean) => void;
   onRun: (work: string) => void;
   onOpenBot: (bot: Bot) => void;
   onChangeInChat: () => void;
@@ -198,13 +198,13 @@ function AutomationRow(props: AutomationRowProps) {
       <div class="automations-page__text">
         <span class="automations-page__name">{props.work.name}</span>
         <span class="automations-page__meta">
-          {standingWhen(props.work.trigger, props.work.time_zone, locale())}
+          {automationWhen(props.work.trigger, props.work.time_zone, locale())}
         </span>
         <span class="automations-page__meta">
-          {standingNext(props.work.next_due, props.work.time_zone, locale())}
+          {automationNext(props.work.next_due, props.work.time_zone, locale())}
         </span>
         <Show
-          when={standingWorkdayHint(
+          when={automationWorkdayHint(
             props.work.trigger,
             props.work.next_due,
             props.work.time_zone,
@@ -215,7 +215,7 @@ function AutomationRow(props: AutomationRowProps) {
           {(hint) => <span class="automations-page__hint">{hint()}</span>}
         </Show>
         <Show when={props.work.trigger.kind === "watch"}>
-          <span class="automations-page__hint">{t("bot.standing.watcherHint")}</span>
+          <span class="automations-page__hint">{t("bot.automation.watcherHint")}</span>
         </Show>
       </div>
       <span class={`automations-page__state automations-page__state--${state().kind}`}>
@@ -258,8 +258,8 @@ function AutomationRow(props: AutomationRowProps) {
           items={[
             {
               label: props.expanded
-                ? t("bot.standing.action.hideHistory")
-                : t("bot.standing.action.history"),
+                ? t("bot.automation.action.hideHistory")
+                : t("bot.automation.action.history"),
               icon: "clock",
               onSelect: props.onToggleHistory,
             },
@@ -271,7 +271,7 @@ function AutomationRow(props: AutomationRowProps) {
             ...(canManage()
               ? [
                   {
-                    label: t("bot.standing.action.delete"),
+                    label: t("bot.automation.action.delete"),
                     icon: "trash" as const,
                     danger: true,
                     disabled: props.busy,
@@ -284,9 +284,9 @@ function AutomationRow(props: AutomationRowProps) {
         <Show when={canManage()}>
           <InlineConfirm
             armed={props.armedDelete}
-            label={t("bot.standing.action.delete")}
-            confirmLabel={t("bot.standing.action.confirmDelete")}
-            hint={t("bot.standing.delete.confirm", { name: props.work.name })}
+            label={t("bot.automation.action.delete")}
+            confirmLabel={t("bot.automation.action.confirmDelete")}
+            hint={t("bot.automation.delete.confirm", { name: props.work.name })}
             disabled={props.busy}
             hiddenTrigger
             fallback={() => menuTrigger}
@@ -299,11 +299,11 @@ function AutomationRow(props: AutomationRowProps) {
       <Show when={props.expanded}>
         <div class="automations-page__history" data-automations-history={props.work.work}>
           <div class="automations-page__history-head">
-            <h3>{t("bot.standing.history.title")}</h3>
+            <h3>{t("bot.automation.history.title")}</h3>
             <Show when={props.history}>
               {(rows) => (
                 <span class="automations-page__history-count">
-                  {t("bot.standing.history.count", { count: rows().length })}
+                  {t("bot.automation.history.count", { count: rows().length })}
                 </span>
               )}
             </Show>
@@ -316,7 +316,7 @@ function AutomationRow(props: AutomationRowProps) {
                 fallback={
                   <LoadingState
                     class="automations-page__history-note"
-                    label={t("bot.standing.history.loading")}
+                    label={t("bot.automation.history.loading")}
                   />
                 }
               >
@@ -324,7 +324,7 @@ function AutomationRow(props: AutomationRowProps) {
                   <div class="automations-page__history-failed" role="alert">
                     <p>{error()}</p>
                     <Button variant="quiet" onClick={props.onRetryHistory}>
-                      {t("bot.standing.retry")}
+                      {t("bot.automation.retry")}
                     </Button>
                   </div>
                 )}
@@ -336,13 +336,15 @@ function AutomationRow(props: AutomationRowProps) {
                 when={rows().length > 0}
                 fallback={
                   <p class="automations-page__history-note" role="status">
-                    {t("bot.standing.history.empty")}
+                    {t("bot.automation.history.empty")}
                   </p>
                 }
               >
                 <ol class="automations-page__firings">
                   <For each={rows()}>
-                    {(firing) => <StandingFiring firing={firing} timeZone={props.work.time_zone} />}
+                    {(firing) => (
+                      <AutomationFiring firing={firing} timeZone={props.work.time_zone} />
+                    )}
                   </For>
                 </ol>
               </Show>
@@ -355,7 +357,7 @@ function AutomationRow(props: AutomationRowProps) {
 }
 
 export default function AutomationsPage(props: AutomationsPageProps) {
-  const [rows, setRows] = createSignal<StandingWorkView[]>([]);
+  const [rows, setRows] = createSignal<AutomationView[]>([]);
   const [spacePaused, setSpacePaused] = createSignal(false);
   const [armingPauseAll, setArmingPauseAll] = createSignal(false);
   const [savingPauseAll, setSavingPauseAll] = createSignal(false);
@@ -373,7 +375,7 @@ export default function AutomationsPage(props: AutomationsPageProps) {
   const [botFilter, setBotFilter] = createSignal<string | null>(null);
   // One row's recent firings, read on demand and kept while the page stays open.
   const [expanded, setExpanded] = createSignal<Record<string, boolean>>({});
-  const [histories, setHistories] = createSignal<Record<string, StandingWorkFireView[]>>({});
+  const [histories, setHistories] = createSignal<Record<string, AutomationFireView[]>>({});
   const [historyErrors, setHistoryErrors] = createSignal<Record<string, string | null>>({});
   const [armedDelete, setArmedDelete] = createSignal<string | null>(null);
   const [newBotMenu, setNewBotMenu] = createSignal(false);
@@ -405,13 +407,13 @@ export default function AutomationsPage(props: AutomationsPageProps) {
     setReadError(null);
     try {
       const [works, space] = await Promise.all([
-        props.commands.command("standing_work_list", {}),
+        props.commands.command("automation_list", {}),
         props.commands.command("space_settings"),
       ]);
       if (read !== reads) return;
       setRows(Array.isArray(works) ? works : []);
       if (policyAtRead === policyVersion) {
-        setSpacePaused(space.standing_work_paused === true);
+        setSpacePaused(space.automations_paused === true);
       }
       setLoaded(true);
     } catch {
@@ -466,7 +468,7 @@ export default function AutomationsPage(props: AutomationsPageProps) {
   );
 
   const groups = createMemo(() => {
-    const byBot = new Map<string, StandingWorkView[]>();
+    const byBot = new Map<string, AutomationView[]>();
     for (const row of rows()) {
       const known = byBot.get(row.bot);
       if (known) known.push(row);
@@ -498,13 +500,13 @@ export default function AutomationsPage(props: AutomationsPageProps) {
     return filter === null ? groups() : groups().filter((group) => group.bot?.id === filter);
   };
 
-  async function setPaused(work: StandingWorkView, paused: boolean): Promise<void> {
+  async function setPaused(work: AutomationView, paused: boolean): Promise<void> {
     if (busy() !== null) return;
     setBusy(work.work);
     setPendingPause({ work: work.work, paused });
     setActionError(null);
     try {
-      await props.commands.command("standing_work_update", { work: work.work, paused });
+      await props.commands.command("automation_update", { work: work.work, paused });
       await load();
     } catch (reason) {
       setActionError(messageFor(reason));
@@ -519,7 +521,7 @@ export default function AutomationsPage(props: AutomationsPageProps) {
     setBusy(work);
     setActionError(null);
     try {
-      await props.commands.command("standing_work_run", { work });
+      await props.commands.command("automation_run", { work });
       await load();
     } catch (reason) {
       setActionError(messageFor(reason));
@@ -528,12 +530,12 @@ export default function AutomationsPage(props: AutomationsPageProps) {
     }
   }
 
-  async function remove(work: StandingWorkView): Promise<void> {
+  async function remove(work: AutomationView): Promise<void> {
     if (busy() !== null) return;
     setBusy(work.work);
     setActionError(null);
     try {
-      await props.commands.command("standing_work_remove", { work: work.work });
+      await props.commands.command("automation_remove", { work: work.work });
       setArmedDelete(null);
       await load();
     } catch (reason) {
@@ -549,7 +551,7 @@ export default function AutomationsPage(props: AutomationsPageProps) {
     historyReads[work] = read;
     setHistoryErrors((current) => ({ ...current, [work]: null }));
     try {
-      const history = await props.commands.command("standing_work_history", {
+      const history = await props.commands.command("automation_history", {
         work,
         limit: 20,
       });
@@ -575,7 +577,7 @@ export default function AutomationsPage(props: AutomationsPageProps) {
     props.onCompose(bot, t("chat.sidebar.scheduleDraft"));
   }
 
-  function composeEdit(bot: Bot, work: StandingWorkView): void {
+  function composeEdit(bot: Bot, work: AutomationView): void {
     props.onCompose(bot, t("automations.draft.edit", { name: work.name }));
   }
 
@@ -585,11 +587,11 @@ export default function AutomationsPage(props: AutomationsPageProps) {
     setActionError(null);
     try {
       const answer = await props.commands.command("space_update", {
-        standing_work_paused: paused,
+        automations_paused: paused,
       });
       policyVersion += 1;
       const next =
-        typeof answer?.standing_work_paused === "boolean" ? answer.standing_work_paused : paused;
+        typeof answer?.automations_paused === "boolean" ? answer.automations_paused : paused;
       setSpacePaused(next);
       setArmingPauseAll(false);
     } catch (reason) {

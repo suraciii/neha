@@ -95,7 +95,7 @@ function actionHost() {
     notifications: { applyEvent: () => false },
     desktop: { notify: vi.fn() },
     groupEvents: {},
-    standingWork: { applyEvent: () => false },
+    automation: { applyEvent: () => false },
     run: { keepsRun: () => true, settleRacedWait: vi.fn() },
     activity: {
       startAction,
@@ -442,7 +442,7 @@ function subagentHost() {
     notifications: { applyEvent: () => false },
     desktop: { notify: vi.fn() },
     groupEvents: {},
-    standingWork: { applyEvent: () => false, loadHistory: vi.fn() },
+    automation: { applyEvent: () => false, loadHistory: vi.fn() },
     registry: {
       noteRun,
       noteSubagent,
@@ -520,7 +520,7 @@ function messageHost() {
   const host = {
     notifications: { applyEvent: () => false },
     desktop: { notify: vi.fn() },
-    standingWork: { applyEvent: () => false },
+    automation: { applyEvent: () => false },
     accountId: () => "u1",
     chat: state,
     setChatState,
@@ -913,7 +913,7 @@ describe("Outgoing draft approvals", () => {
     const host = {
       notifications: { applyEvent: () => false },
       desktop: { notify: vi.fn() },
-      standingWork: { applyEvent: () => false },
+      automation: { applyEvent: () => false },
       attention,
       accountId: () => "u1",
       chat: state,
@@ -1037,7 +1037,7 @@ describe("Space policy events", () => {
         desktop: { notify: vi.fn() },
         updateSpacePolicy,
         updateSettings,
-        standingWork: { applySpacePaused },
+        automation: { applySpacePaused },
         setPeopleEvents,
       } as unknown as RecordHost,
       updateSpacePolicy,
@@ -1051,25 +1051,25 @@ describe("Space policy events", () => {
     const world = policyHost();
     handleRecordEvent(
       world.host,
-      policyEvent({ allow_personal_providers: false, standing_work_paused: true }),
+      policyEvent({ allow_personal_providers: false, automations_paused: true }),
     );
     expect(world.updateSpacePolicy).toHaveBeenCalledWith({
       allowPersonalProviders: false,
-      standingWorkPaused: true,
+      automationsPaused: true,
     });
     expect(world.applySpacePaused).toHaveBeenCalledWith(true);
     expect(world.updateSettings).toHaveBeenCalledWith({
       allowPersonalProviders: false,
-      standingWorkPaused: true,
+      automationsPaused: true,
     });
     expect(world.setPeopleEvents).toHaveBeenCalledTimes(1);
   });
 
   it("patches only the fields a later Space update names", () => {
     const world = policyHost();
-    handleRecordEvent(world.host, policyEvent({ standing_work_paused: true }));
-    expect(world.updateSpacePolicy).toHaveBeenCalledWith({ standingWorkPaused: true });
+    handleRecordEvent(world.host, policyEvent({ automations_paused: true }));
+    expect(world.updateSpacePolicy).toHaveBeenCalledWith({ automationsPaused: true });
     expect(world.applySpacePaused).toHaveBeenCalledWith(true);
-    expect(world.updateSettings).toHaveBeenCalledWith({ standingWorkPaused: true });
+    expect(world.updateSettings).toHaveBeenCalledWith({ automationsPaused: true });
   });
 });

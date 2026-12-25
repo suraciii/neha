@@ -234,7 +234,7 @@ async fn subagent_of(running: &Running, child: Id) -> Id {
         .expect("the child Run names its Subagent")
 }
 
-/// An externally tainted Run's Standing Work creation under Standard, as the
+/// An externally tainted Run's Automation creation under Standard, as the
 /// data a card carries when the taint is the reason it asks.
 fn draft_automation() -> Value {
     json!({
@@ -300,7 +300,7 @@ async fn a_subagent_detail_read_taints_the_parent_run_across_a_restart() {
         json!({"subagent": subagent}),
     );
 
-    // Run B reads the Subagent's detail, so its later Standing Work write is a
+    // Run B reads the Subagent's detail, so its later Automation write is a
     // Review card under Standard: the detail carries the child's external
     // read. A clean Run's same write runs without one.
     let tainted = run_of(
@@ -339,7 +339,7 @@ async fn a_subagent_detail_read_taints_the_parent_run_across_a_restart() {
     assert_eq!(wait_run(&mut socket, tainted).await["status"], "succeeded");
 
     // Run C lists the Subagents without naming one: a plain list has no
-    // detail answer, so its Standing Work write runs without a card.
+    // detail answer, so its Automation write runs without a card.
     let clean = run_of(
         &submit(
             &mut socket,
@@ -467,14 +467,14 @@ async fn a_restart_before_a_subagent_detail_answer_keeps_the_parent_tainted() {
     release.notify_one();
 
     // The detail read has no recorded answer, so recovery runs it, records the
-    // answer, and taints the Run: the Standing Work write asks under Standard.
+    // answer, and taints the Run: the Automation write asks under Standard.
     let restarted = crate::start(test_home(&root), 0).await.unwrap();
     let mut socket = open_socket(&restarted, &token).await;
     wait_status(&mut socket, run, "waiting").await;
     let approval = approval_for_run(&mut socket, run).await;
     assert_eq!(
         approval["reason"], "review",
-        "the recovered detail read taints the Run before its Standing Work write"
+        "the recovered detail read taints the Run before its Automation write"
     );
 
     let events = restarted
@@ -529,7 +529,7 @@ async fn a_restart_before_a_plain_subagent_list_answer_keeps_the_parent_clean() 
     release.notify_one();
 
     // A plain list has no detail answer, so recovery records it without
-    // tainting the Run: the Standing Work write runs without a card.
+    // tainting the Run: the Automation write runs without a card.
     let restarted = crate::start(test_home(&root), 0).await.unwrap();
     let mut socket = open_socket(&restarted, &token).await;
     assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");

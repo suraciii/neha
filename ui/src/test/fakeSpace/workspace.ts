@@ -273,7 +273,7 @@ export function workspaceCommand(ctx: FakeContext, name: string, args: unknown):
         your_spaces_url: space.yourSpacesUrl,
         space_name: space.spaceName,
         welcome_bot: true,
-        standing_work_paused: space.standingWorkPaused,
+        automations_paused: space.automationsPaused,
         allow_personal_providers: space.allowPersonalProviders,
         default_thinking: space.defaultThinking,
         default_thinking_preference: space.defaultThinking,
@@ -346,23 +346,23 @@ export function workspaceCommand(ctx: FakeContext, name: string, args: unknown):
       // retired, so any value for it is ignored.
       const asked = (args ?? {}) as {
         welcome_bot?: boolean;
-        standing_work_paused?: boolean;
+        automations_paused?: boolean;
         allow_personal_providers?: boolean | null;
       };
-      if (typeof asked.standing_work_paused === "boolean") {
-        space.standingWorkPaused = asked.standing_work_paused;
+      if (typeof asked.automations_paused === "boolean") {
+        space.automationsPaused = asked.automations_paused;
       }
       if (typeof asked.allow_personal_providers === "boolean") {
         space.allowPersonalProviders = asked.allow_personal_providers;
       }
       emit("neha.space.updated", {
         welcome_bot: true,
-        standing_work_paused: space.standingWorkPaused,
+        automations_paused: space.automationsPaused,
         allow_personal_providers: space.allowPersonalProviders,
       });
       return {
         welcome_bot: true,
-        standing_work_paused: space.standingWorkPaused,
+        automations_paused: space.automationsPaused,
         allow_personal_providers: space.allowPersonalProviders,
         user: account.id,
       } satisfies CommandResultMap["space_update"];

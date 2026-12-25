@@ -97,7 +97,7 @@ async fn web_search_settings_enforce_authority_and_never_expose_a_key() {
         &admin,
         CommandCall::SpaceUpdate {
             welcome_bot: None,
-            standing_work_paused: None,
+            automations_paused: None,
             allow_personal_providers: Some(false),
         },
     )
@@ -150,7 +150,7 @@ async fn web_search_settings_enforce_authority_and_never_expose_a_key() {
         &admin,
         CommandCall::SpaceUpdate {
             welcome_bot: None,
-            standing_work_paused: None,
+            automations_paused: None,
             allow_personal_providers: Some(true),
         },
     )
@@ -380,7 +380,7 @@ async fn switching_provider_without_a_new_key_clears_the_bound_key() {
         &admin,
         CommandCall::SpaceUpdate {
             welcome_bot: None,
-            standing_work_paused: None,
+            automations_paused: None,
             allow_personal_providers: Some(true),
         },
     )
@@ -735,7 +735,7 @@ async fn web_search_test_reports_missing_sources_without_recording_usage() {
         &admin,
         CommandCall::SpaceUpdate {
             welcome_bot: None,
-            standing_work_paused: None,
+            automations_paused: None,
             allow_personal_providers: Some(false),
         },
     )
@@ -789,7 +789,7 @@ async fn web_search_test_reports_missing_sources_without_recording_usage() {
         &admin,
         CommandCall::SpaceUpdate {
             welcome_bot: None,
-            standing_work_paused: None,
+            automations_paused: None,
             allow_personal_providers: Some(true),
         },
     )

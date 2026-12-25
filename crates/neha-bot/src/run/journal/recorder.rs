@@ -72,7 +72,7 @@ fn delivery_owes_the_user_an_answer(state: &State, run: Id) -> bool {
     // Only a delivery to a private Chat answers one User turn nobody else
     // reads; a Group or Board Thread shows the child's work itself.
     if view.origin != neha::record::RunOrigin::SubagentDelivery
-        || view.origin_standing_work.is_some()
+        || view.origin_automation.is_some()
         || neha_record::state::StateAccess::container_kind(state, view.chat)
             != Some(neha_record::state::ContainerKind::Chat)
     {
@@ -1261,7 +1261,7 @@ impl Recorder for RunRecorder<'_, '_> {
                 neha_loop::Dispatched::default(),
             ));
         }
-        // Standing Work is a record operation authorized at its entry point.
+        // Automation is a record operation authorized at its entry point.
         if neha_loop::tools::is_automation(&call.tool) {
             // A Run that read untrusted text asks before it can plant work the
             // User did not ask for. A listing changes nothing and asks nobody.
@@ -2981,10 +2981,10 @@ mod tests {
     #[test]
     fn a_scheduled_delivery_run_keeps_its_quiet_end() {
         let (mut state, run) = delivery_state();
-        state.runs.get_mut(&run.id).unwrap().origin_standing_work = Some(Id::new());
+        state.runs.get_mut(&run.id).unwrap().origin_automation = Some(Id::new());
         assert!(
             !delivery_owes_the_user_an_answer(&state, run.id),
-            "Standing Work decides for itself whether it speaks"
+            "Automation decides for itself whether it speaks"
         );
     }
 

@@ -25,6 +25,13 @@ import type {
   UrlPreviewRequest,
 } from "@/shared/api";
 import { compareSeq } from "@/shared/lib/primitives";
+import {
+  automationHistory,
+  automationList,
+  automationRemove,
+  automationRun,
+  automationUpdate,
+} from "./automations";
 import { boardTaskCommand } from "./boards";
 import { botsCommand } from "./bots";
 import { botTemplatesCommand } from "./botTemplates";
@@ -87,13 +94,6 @@ import { checkCommandShape, refuseCommand } from "./protocol";
 import { providerCommand } from "./providers";
 import { rulesCommand } from "./rules";
 import { runsCommand } from "./runs";
-import {
-  standingWorkHistory,
-  standingWorkList,
-  standingWorkRemove,
-  standingWorkRun,
-  standingWorkUpdate,
-} from "./standingWork";
 import { emit, space, vault } from "./state";
 import { workspaceCommand } from "./workspace";
 
@@ -181,8 +181,8 @@ export class FakeCommands {
     this.onConnectionState?.(connected);
   }
 
-  supportsStandingWork(): boolean {
-    return space.standingWorkSupported;
+  supportsAutomations(): boolean {
+    return space.automationSupported;
   }
 
   supportsChatSuggestions(): boolean {
@@ -334,16 +334,16 @@ export class FakeCommands {
         space.presenceReports.push(asked);
         return {} satisfies CommandResultMap["presence_report"];
       }
-      case "standing_work_list":
-        return standingWorkList(space, args);
-      case "standing_work_history":
-        return standingWorkHistory(space, args);
-      case "standing_work_update":
-        return standingWorkUpdate(space, account.id, emit, refuseCommand, args);
-      case "standing_work_remove":
-        return standingWorkRemove(space, account.id, emit, args);
-      case "standing_work_run":
-        return standingWorkRun(space, account.id, emit, args);
+      case "automation_list":
+        return automationList(space, args);
+      case "automation_history":
+        return automationHistory(space, args);
+      case "automation_update":
+        return automationUpdate(space, account.id, emit, refuseCommand, args);
+      case "automation_remove":
+        return automationRemove(space, account.id, emit, args);
+      case "automation_run":
+        return automationRun(space, account.id, emit, args);
       case "board_create":
       case "board_update":
       case "board_delete":
@@ -1363,7 +1363,7 @@ export class FakeCommands {
           | "process_session_list"
           | "process_session_inspect"
           | "process_session_stop"
-          | "standing_work_create"
+          | "automation_create"
           | "subagent_show"
           | "subagent_stop"
           | "skill_draft_show"

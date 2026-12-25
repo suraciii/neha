@@ -344,10 +344,10 @@ async fn an_import_creates_the_bot_with_guidelines_skills_and_no_extra_authority
         assert_eq!(bot_view.skills, skill_ids);
         assert!(bot_view.mcps.is_empty());
 
-        // Nothing the template cannot ask for: no Allow Rules, Standing Work,
+        // Nothing the template cannot ask for: no Allow Rules, Automation,
         // Vault entries or grants, extra Computer access, or full access.
         assert!(state.rules.is_empty());
-        assert!(state.standing_work.is_empty());
+        assert!(state.automation.is_empty());
         assert!(state.vault.is_empty());
         assert!(state.vault_run_grants.is_empty());
         assert!(state.computer_grants.is_empty());
@@ -769,7 +769,7 @@ async fn an_admin_installs_a_missing_official_package_in_the_same_append() {
         assert_eq!(state.bots[&bot].skills, vec![skill_id]);
         assert!(state.rules.is_empty());
         assert!(state.vault.is_empty());
-        assert!(state.standing_work.is_empty());
+        assert!(state.automation.is_empty());
         (plugin_view.plugin, server_id, skill_id)
     };
     let events = command_events(&space, command).await;
@@ -1076,7 +1076,7 @@ async fn an_import_from_a_public_template_link_creates_the_bot_without_storing_a
         assert_eq!(bot_view.starter_prompts, vec!["Find a laptop".to_owned()]);
         assert_eq!(bot_view.skills.len(), 1);
         assert!(state.rules.is_empty());
-        assert!(state.standing_work.is_empty());
+        assert!(state.automation.is_empty());
         assert!(state.vault.is_empty());
     }
     let memories = space

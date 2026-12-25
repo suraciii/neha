@@ -5,6 +5,7 @@ import type {
   Approval,
   ApprovalAudienceView,
   ApprovalMode,
+  AutomationView,
   Bot,
   BotPicture,
   CatalogVendor,
@@ -20,7 +21,6 @@ import type {
   RecordEvent,
   ResponseMode,
   RunStatus,
-  StandingWorkView,
   TakeoverDecision,
   VaultEntry,
   SubagentListItem as WireSubagentListItem,
@@ -34,6 +34,7 @@ import { providerWriteError } from "@/shared/lib/errors";
 import type { CustomProviderInput, ProviderConnectInput } from "@/widgets/provider-connect";
 import { customProviderArguments, vendorConnectArguments } from "@/widgets/provider-connect";
 import { createAttentionRuntime } from "./attentionRuntime";
+import { createAutomationRuntime } from "./automationRuntime";
 import { createBackgroundProjection } from "./backgroundProjection";
 import { createBotActions } from "./botActions";
 import { createBotPage } from "./botPage";
@@ -60,7 +61,6 @@ import { createRunRuntime } from "./runRuntime";
 import { createRuntimeEpochs } from "./runtimeEpochs";
 import { createRunUsage } from "./runUsage";
 import { createChatSelectors } from "./selectors";
-import { createStandingWorkRuntime } from "./standingRuntime";
 import type { AttentionIdentities, ChatState, DigestTrigger, SpacePolicyState } from "./store";
 import { compareTimestamps, setDraft, setPreview, setWait } from "./store";
 import { createTakeoverRuntime } from "./takeoverRuntime";
@@ -207,7 +207,7 @@ export interface ChatRuntimeDeps {
     approvalMode?: ApprovalMode;
     vaultStatus?: "loading" | Exclude<VaultRefreshResult, "superseded">;
     allowPersonalProviders?: boolean;
-    standingWorkPaused?: boolean;
+    automationsPaused?: boolean;
   }) => void;
   updateShell: (patch: {
     busy?: boolean;
@@ -398,7 +398,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // moves, so a File the Bot delivers while the Library is open appears
   // without polling; the open Chat keeps refreshing as it always did.
   const [fileEvents, setFileEvents] = createSignal(0);
-  const standingWork = createStandingWorkRuntime({
+  const automation = createAutomationRuntime({
     commands,
     chatState,
     setChatState,
@@ -1455,16 +1455,16 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // shows in the roster and in the Chat already open.
 
   // Edit is a Chat request, never a form in the panel. The draft names the
-  // Standing Work by its display name so the Bot can find it without an id.
-  async function editStandingWork(
-    work: StandingWorkView,
-    field: "schedule" | "prompt",
-  ): Promise<void> {
+  // Automation by its display name so the Bot can find it without an id.
+  async function editAutomation(work: AutomationView, field: "schedule" | "prompt"): Promise<void> {
     const bot = chatState.pageBot;
     if (!bot) return;
-    const text = t(field === "prompt" ? "bot.standing.edit.prompt" : "bot.standing.edit.schedule", {
-      name: work.name,
-    });
+    const text = t(
+      field === "prompt" ? "bot.automation.edit.prompt" : "bot.automation.edit.schedule",
+      {
+        name: work.name,
+      },
+    );
     await openBotChat(bot, {
       leaveSettingsTo: (chat) => setDraft(setChatState, chat.id, text, true),
     });
@@ -1475,11 +1475,11 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     );
   }
 
-  // Opens one Bot's page through main's Bot page boundary. Standing Work is a
+  // Opens one Bot's page through main's Bot page boundary. Automation is a
   // separate tab with its own read generation, so each opening starts it empty
   // and rejects answers from the Bot page the User left.
   async function selectPageBot(bot: Bot) {
-    standingWork.reset();
+    automation.reset();
     await botPage.selectPageBot(bot);
   }
 
@@ -1742,7 +1742,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
 
   function invalidateBotReads(): void {
     botPage.invalidateBotReads();
-    standingWork.invalidate();
+    automation.invalidate();
   }
 
   // Applies the fields a live SpaceUpdated event named. The Chat keeps these
@@ -1756,7 +1756,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
 
   function closeBotPage(): void {
     botPage.closeBotPage();
-    standingWork.reset();
+    automation.reset();
   }
 
   function dispose(): void {
@@ -1809,7 +1809,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     computers,
     bots,
     botPage,
-    standingWork,
+    automation,
     activity: runActivity,
     desktop,
     forgetGroup: (group) => forgetGroup(group),
@@ -1851,7 +1851,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       presence.start();
       digestRuntime?.start();
     },
-    setStandingSupported: (supported: boolean) => {
+    setAutomationsSupported: (supported: boolean) => {
       setChatState((draft) => {
         draft.standing.supported = supported;
       });
@@ -1912,7 +1912,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     dispose,
     dropGrant,
     dropReadGrant,
-    editStandingWork,
+    editAutomation,
     beginInitialOpen,
     finishChatRetire: paneHandoff.finishChatRetire,
     finishInitialOpen,
@@ -1935,9 +1935,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     leavingChat: paneHandoff.leavingChat,
     loadWorkspace: (selectTarget?: boolean) => record().loadWorkspace(selectTarget),
     recheckWorkspace,
-    loadStandingHistory: standingWork.loadHistory,
-    loadStandingWork: standingWork.load,
-    previewStandingWork: standingWork.preview,
+    loadAutomationHistory: automation.loadHistory,
+    loadAutomations: automation.load,
+    previewAutomation: automation.preview,
     loadMutes: notifications.loadMutes,
     moveBotTo: botPage.moveBotTo,
     setBotTools: botPage.setBotTools,
@@ -1960,7 +1960,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     saveMemory: botPage.saveMemory,
     removeMemory: botPage.removeMemory,
     removeRules: botPage.removeRules,
-    removeStandingWork: standingWork.remove,
+    removeAutomation: automation.remove,
     renameBot,
     saveBotDescription,
     saveBotInstructions,
@@ -1969,7 +1969,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     resetWorkspace,
     saveBotModel,
     saveCredential,
-    runStandingWork: standingWork.run,
+    runAutomation: automation.run,
     screenOpen,
     selectChat,
     selectGroup,
@@ -1983,7 +1983,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     setFullAccess,
     setPageBotId: botPage.setPageBotId,
     setResponseMode,
-    setStandingPaused: standingWork.setPaused,
+    setAutomationsPaused: automation.setPaused,
     setScreenOpen,
     setTakeoverClaim,
     subagentShow: (subagent: string) => readSubagent(commands, subagent),

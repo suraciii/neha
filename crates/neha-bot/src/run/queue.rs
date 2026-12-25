@@ -7,7 +7,7 @@
 //! Losing a wake-up or replacing a pump therefore never strands a run: the next
 //! wake, and the next start of the Space, read the backlog from the record.
 //!
-//! Only a reset, Local Standing Work whose machine is offline, or a Local
+//! Only a reset, Local Automation whose machine is offline, or a Local
 //! resume that would verify an approved Computer Action or unfinished
 //! `write_file` holds the queue. An offline Home no longer blocks a textual
 //! Run; the first Computer tool answers with the lazy-bind refusal.
@@ -1042,7 +1042,7 @@ impl RunQueue {
     }
 
     /// Returns the Run this Bot's pump is actively executing in `(chat, thread)`,
-    /// also matching a Group `StandingWork` Run that started on `(bot, chat, None)`
+    /// also matching a Group `Automation` Run that started on `(bot, chat, None)`
     /// and backfilled its `run.thread_id` to `Some(thread)` mid-run.
     ///
     /// Lock order: caller holds `state`, this acquires `bots`.
@@ -4037,7 +4037,7 @@ pub fn computer_ready_with_reset(
 
 /// Whether the earliest queued Run of a Bot may start now.
 ///
-/// Only a reset, Local Standing Work whose machine is offline, or a Local
+/// Only a reset, Local Automation whose machine is offline, or a Local
 /// resume that would verify an approved Computer Action / unfinished
 /// `write_file` holds the queue. Every other interactive Run starts its Model
 /// turn without a Computer.
@@ -4056,7 +4056,7 @@ fn queued_run_can_start(
     if links.computer_resetting(home) {
         return false;
     }
-    run.origin != neha::record::RunOrigin::StandingWork || computer_ready(state, links, home)
+    run.origin != neha::record::RunOrigin::Automation || computer_ready(state, links, home)
 }
 
 /// Whether a resumable Run must wait for its offline Local Computer.
@@ -4096,7 +4096,7 @@ fn resumable_can_start_with(
     if links.computer_resetting(home) {
         return false;
     }
-    if run.origin == neha::record::RunOrigin::StandingWork
+    if run.origin == neha::record::RunOrigin::Automation
         && state
             .computers
             .get(&home)
@@ -4177,7 +4177,7 @@ fn resumable_can_start_with(
 
 /// Returns whether the earliest queued run may start now.
 ///
-/// Only a reset, Local Standing Work whose computer is offline, or a Local
+/// Only a reset, Local Automation whose computer is offline, or a Local
 /// resume that would verify an approved Computer Action / unfinished
 /// `write_file` holds the queue. Every other interactive Run starts its Model
 /// turn without a Computer.
@@ -4549,7 +4549,7 @@ pub async fn enqueue_delivery_for_test(
     enqueue_delivery(deps, bot, child).await
 }
 
-async fn read_queued_origin_standing_work(
+async fn read_queued_origin_automation(
     deps: &RunDeps,
     run_id: Id,
     queued_seq: neha::seq::Seq,
@@ -4575,26 +4575,26 @@ async fn read_queued_origin_standing_work(
     Ok(serde_json::from_value::<RunQueued>(event.data)
         .ok()
         .filter(|queued| queued.run == run_id)
-        .and_then(|queued| queued.origin_standing_work))
+        .and_then(|queued| queued.origin_automation))
 }
 
-async fn resolve_delivery_origin_standing_work(
+async fn resolve_delivery_origin_automation(
     deps: &RunDeps,
     carried: Option<Id>,
     current: &RunView,
     current_from_hot: bool,
     parent_run: Option<(&RunView, bool)>,
 ) -> Result<Option<Id>, BotError> {
-    let mut work = carried.or(current.origin_standing_work);
+    let mut work = carried.or(current.origin_automation);
     if work.is_none() && !current_from_hot {
-        work = read_queued_origin_standing_work(deps, current.id, current.seq).await?;
+        work = read_queued_origin_automation(deps, current.id, current.seq).await?;
     }
     if work.is_none()
         && let Some((parent_run, parent_from_hot)) = parent_run
     {
-        work = parent_run.origin_standing_work.or_else(|| {
-            (parent_run.origin == RunOrigin::StandingWork && !parent_run.quiet)
-                .then_some(parent_run.standing_work)
+        work = parent_run.origin_automation.or_else(|| {
+            (parent_run.origin == RunOrigin::Automation && !parent_run.quiet)
+                .then_some(parent_run.automation)
                 .flatten()
         });
         if work.is_none()
@@ -4604,13 +4604,13 @@ async fn resolve_delivery_origin_standing_work(
                 RunOrigin::Subagent | RunOrigin::SubagentDelivery
             )
         {
-            work = read_queued_origin_standing_work(deps, parent_run.id, parent_run.seq).await?;
+            work = read_queued_origin_automation(deps, parent_run.id, parent_run.seq).await?;
         }
     }
     Ok(work.filter(|work| {
         deps.plane.state.read().ok().is_some_and(|state| {
-            state.standing_work.get(work).is_some_and(|view| {
-                matches!(view.trigger, neha::record::StandingTrigger::Schedule(_))
+            state.automation.get(work).is_some_and(|view| {
+                matches!(view.trigger, neha::record::AutomationTrigger::Schedule(_))
                     && view.bot == current.bot
                     && view.conversation == current.chat
             })
@@ -4619,13 +4619,13 @@ async fn resolve_delivery_origin_standing_work(
 }
 
 async fn enqueue_delivery(deps: &RunDeps, bot: Id, child: &RunView) -> Result<(), BotError> {
-    let carried_origin_standing_work = child.origin_standing_work;
+    let carried_origin_automation = child.origin_automation;
     // The pump selected this Run before it worked it, so its local view still
     // says what it said then. The record holds how it ended.
     let Some((child, _)) = load_delivery_child_raw(deps, child.id).await? else {
         return Ok(());
     };
-    let carried_origin_standing_work = carried_origin_standing_work.or(child.origin_standing_work);
+    let carried_origin_automation = carried_origin_automation.or(child.origin_automation);
     let child = &child;
     if child.subagent.is_none() || !child.status.is_terminal() {
         return Ok(());
@@ -4702,12 +4702,12 @@ async fn enqueue_delivery(deps: &RunDeps, bot: Id, child: &RunView) -> Result<()
     // An ordinary delivery inherits the Schedule its finished child came
     // from across single or chained Subagent hops, even after both the child
     // and its parent left Hot state.
-    let origin_standing_work = if parent.is_some() {
+    let origin_automation = if parent.is_some() {
         None
     } else {
-        resolve_delivery_origin_standing_work(
+        resolve_delivery_origin_automation(
             deps,
-            carried_origin_standing_work,
+            carried_origin_automation,
             &current,
             current_from_hot,
             origin_parent_run
@@ -4725,15 +4725,15 @@ async fn enqueue_delivery(deps: &RunDeps, bot: Id, child: &RunView) -> Result<()
         settles_command: false,
         allow_silent: true,
         origin: RunOrigin::SubagentDelivery,
-        standing_work: None,
-        origin_standing_work,
+        automation: None,
+        origin_automation,
         quiet: false,
-        standing_command: None,
-        standing_interval: None,
-        standing_generation: None,
-        standing_scheduled_at: None,
-        standing_manual: false,
-        standing_instruction: None,
+        automation_command: None,
+        automation_interval: None,
+        automation_generation: None,
+        automation_scheduled_at: None,
+        automation_manual: false,
+        automation_instruction: None,
         session_time_zone: None,
         locale,
         subagent: None,
@@ -6647,16 +6647,16 @@ mod delivery_guard_tests {
     }
 
     #[tokio::test]
-    async fn active_run_for_thread_matches_mid_run_backfilled_standing_work_lane() {
+    async fn active_run_for_thread_matches_mid_run_backfilled_automation_lane() {
         let queue = RunQueue::new();
         let bot = Id::new();
         let group = Id::new();
         let thread = Id::new();
         let sibling_thread = Id::new();
-        let standing_run = Id::new();
+        let automation_run = Id::new();
 
-        // Simulate a live Group StandingWork Run that started on `(bot, group, None)`
-        // and later backfilled `state.runs[&standing_run].thread_id = Some(thread)`.
+        // Simulate a live Group Automation Run that started on `(bot, group, None)`
+        // and later backfilled `state.runs[&automation_run].thread_id = Some(thread)`.
         let live_worker = tokio::spawn(std::future::pending::<()>());
         {
             let mut bots = queue.bots.lock().expect("run queue lock");
@@ -6666,23 +6666,23 @@ mod delivery_guard_tests {
                     wake: Arc::new(Notify::new()),
                     worker: Some((1, live_worker)),
                     wake_pending: false,
-                    active_run: Some(standing_run),
+                    active_run: Some(automation_run),
                 },
             );
         }
 
-        let mut run = view(standing_run, None, RunStatus::Running);
+        let mut run = view(automation_run, None, RunStatus::Running);
         run.bot = bot;
         run.chat = group;
         run.thread_id = Some(thread);
-        run.origin = RunOrigin::StandingWork;
+        run.origin = RunOrigin::Automation;
         let mut state = neha_record::state::State::default();
-        state.runs.insert(standing_run, run);
+        state.runs.insert(automation_run, run);
 
         assert_eq!(
             queue.active_run_for_thread(&state, bot, group, Some(thread)),
-            Some(standing_run),
-            "mid-run backfilled StandingWork Run is recognized in its new Thread"
+            Some(automation_run),
+            "mid-run backfilled Automation Run is recognized in its new Thread"
         );
         assert_eq!(
             queue.active_run_for_thread(&state, bot, group, Some(sibling_thread)),
@@ -6691,7 +6691,7 @@ mod delivery_guard_tests {
         );
         assert_eq!(
             queue.active_run_for_thread(&state, bot, group, None),
-            Some(standing_run)
+            Some(automation_run)
         );
 
         queue.shutdown().await;

@@ -4,7 +4,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import type { Commands, VaultEntry } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { FakeCommands, space } from "@/test/fakeSpace";
-import { emptyStandingWork } from "../../model/standing";
+import { emptyAutomations } from "../../model/automation";
 import BotPanel from "../BotPanel";
 
 function entry(overrides: Partial<VaultEntry> = {}): VaultEntry {
@@ -69,13 +69,13 @@ function renderPanel() {
       onRulesRemove={() => {}}
       onMemoryRemove={() => {}}
       onMemorySave={answer}
-      standing={emptyStandingWork()}
-      onStandingLoad={() => {}}
-      onStandingHistory={() => {}}
-      onStandingPause={() => {}}
-      onStandingRun={() => {}}
-      onStandingRemove={async () => {}}
-      onStandingEdit={() => {}}
+      standing={emptyAutomations()}
+      onAutomationLoad={() => {}}
+      onAutomationHistory={() => {}}
+      onAutomationPause={() => {}}
+      onAutomationRun={() => {}}
+      onAutomationRemove={async () => {}}
+      onAutomationEdit={() => {}}
       notificationBusy={() => false}
       notificationMuted={() => false}
       onNotificationMute={answer}

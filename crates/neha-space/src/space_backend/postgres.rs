@@ -14,8 +14,8 @@ use sqlx::Row;
 use sqlx::postgres::{PgConnection, PgRow};
 
 use super::{
-    DepartureBoardRow, DepartureBotRow, DepartureGroupRow, DepartureImpact, DeparturePageRow,
-    DepartureStandingWorkRow, DepartureTaskRow,
+    DepartureAutomationRow, DepartureBoardRow, DepartureBotRow, DepartureGroupRow, DepartureImpact,
+    DeparturePageRow, DepartureTaskRow,
 };
 use crate::identity::Identity;
 use neha::record::{EventDraft, EventKind};
@@ -312,7 +312,7 @@ impl PgSpaceBackend {
                 everyone: Option<GroupRole>,
             }
             let mut bots: Vec<(Id, Id, BotAccess)> = Vec::new();
-            let mut standing_works: Vec<(Id, Id)> = Vec::new();
+            let mut automations: Vec<(Id, Id)> = Vec::new();
             let mut groups: Vec<(
                 Id,
                 Id,
@@ -361,7 +361,7 @@ impl PgSpaceBackend {
                 .fetch_all(tx.conn_mut())
                 .await
                 .map_err(crate::space_backend::database)?;
-                standing_works.reserve(work_rows.len());
+                automations.reserve(work_rows.len());
                 for row in work_rows {
                     let Ok(bot) = row
                         .try_get::<String, _>("bot_id")
@@ -377,7 +377,7 @@ impl PgSpaceBackend {
                     else {
                         return Ok(None);
                     };
-                    standing_works.push((bot, creator));
+                    automations.push((bot, creator));
                 }
 
                 let group_rows = sqlx::query(
@@ -765,9 +765,9 @@ impl PgSpaceBackend {
                     owner: *owner,
                     access,
                 }),
-                standing_works
+                automations
                     .iter()
-                    .map(|(bot, creator)| DepartureStandingWorkRow {
+                    .map(|(bot, creator)| DepartureAutomationRow {
                         bot: *bot,
                         creator: *creator,
                     }),
@@ -1495,7 +1495,7 @@ mod tests {
                 json!({"group":solo_group,"owner":member,"name":"Solo Group"}),
             ),
             EventDraft::new(
-                EventKind::StandingWorkAdded,
+                EventKind::AutomationAdded,
                 Author::Bot(shared_bot),
                 json!({
                     "work":Id::new(),"bot":shared_bot,"creator":owner,"conversation":group,
@@ -1505,7 +1505,7 @@ mod tests {
             )
             .acting(owner),
             EventDraft::new(
-                EventKind::StandingWorkAdded,
+                EventKind::AutomationAdded,
                 Author::Bot(shared_bot),
                 json!({
                     "work":Id::new(),"bot":shared_bot,"creator":member,"conversation":group,
@@ -1515,7 +1515,7 @@ mod tests {
             )
             .acting(member),
             EventDraft::new(
-                EventKind::StandingWorkAdded,
+                EventKind::AutomationAdded,
                 Author::Bot(owner_bot),
                 json!({
                     "work":Id::new(),"bot":owner_bot,"creator":owner,"conversation":owner_chat,
@@ -1745,7 +1745,7 @@ mod tests {
             default_thinking,
             review_model_id,
             welcome_bot_setting,
-            standing_work_paused,
+            automations_paused,
             allow_personal_providers_setting,
             desktop_quotas_json,
             user_order_json,
@@ -1767,7 +1767,7 @@ mod tests {
             .bind(default_thinking.clone())
             .bind(review_model_id.clone())
             .bind(*welcome_bot_setting)
-            .bind(*standing_work_paused)
+            .bind(*automations_paused)
             .bind(*allow_personal_providers_setting)
             .bind(desktop_quotas_json.clone())
             .bind(user_order_json.clone())
@@ -1834,7 +1834,7 @@ mod tests {
         let expected = DepartureImpact {
             owned_bots: 2,
             shared_bots: 1,
-            affected_other_standing_work: 1,
+            affected_other_automations: 1,
             shared_pages_to_archive: 3,
             private_pages_deleted: 1,
             groups_needing_successor: 1,
@@ -2283,7 +2283,7 @@ mod tests {
         let expected = DepartureImpact {
             owned_bots: 2,
             shared_bots: 1,
-            affected_other_standing_work: 1,
+            affected_other_automations: 1,
             shared_pages_to_archive: 3,
             private_pages_deleted: 1,
             groups_needing_successor: 1,
@@ -2415,7 +2415,7 @@ mod tests {
         let expected = DepartureImpact {
             owned_bots: 2,
             shared_bots: 1,
-            affected_other_standing_work: 1,
+            affected_other_automations: 1,
             shared_pages_to_archive: 3,
             private_pages_deleted: 1,
             groups_needing_successor: 1,
@@ -2474,7 +2474,7 @@ mod tests {
         let expected = DepartureImpact {
             owned_bots: 2,
             shared_bots: 1,
-            affected_other_standing_work: 1,
+            affected_other_automations: 1,
             shared_pages_to_archive: 3,
             private_pages_deleted: 1,
             groups_needing_successor: 1,

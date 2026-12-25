@@ -1,20 +1,20 @@
-//! Standing Work command and Bot-tool entry points.
+//! Automation command and Bot-tool entry points.
 
 use neha::id::Id;
-use neha::record::{GroupRole, StandingWorkUpdate};
-use neha::surface::StandingWorkCreate;
+use neha::record::{AutomationUpdate, GroupRole};
+use neha::surface::AutomationCreate;
 use serde_json::{Value, json};
 
 use crate::error::ApiError;
 use crate::identity::Account;
-use neha_bot::automation::{StandingOps, next_due_text};
+use neha_bot::automation::{AutomationOps, next_due_text};
 use neha_record::state::State;
 
 use crate::commands::{CommandContext, Outcome, json_error, read, replay_owned, store_error};
 use neha_bot::run::RunLog;
 
-fn ops<'a>(context: &'a CommandContext<'a>) -> StandingOps<'a> {
-    StandingOps {
+fn ops<'a>(context: &'a CommandContext<'a>) -> AutomationOps<'a> {
+    AutomationOps {
         store: context.store,
         state: context.state,
         events: context.events,
@@ -27,7 +27,7 @@ fn ops<'a>(context: &'a CommandContext<'a>) -> StandingOps<'a> {
     }
 }
 
-/// Lists the caller's manageable Standing Work for one Bot, or for every Bot
+/// Lists the caller's manageable Automation for one Bot, or for every Bot
 /// the caller may use.
 pub(crate) fn list(
     context: &CommandContext<'_>,
@@ -41,7 +41,7 @@ pub(crate) fn list(
             return Err(ApiError::not_found("no such Bot"));
         }
         let mut work: Vec<_> = state
-            .standing_work
+            .automation
             .values()
             .filter(|work| bot.is_none_or(|bot| work.bot == bot))
             .filter(|work| state.can_use_bot(work.bot, account).is_some())
@@ -73,13 +73,13 @@ pub(crate) fn list(
     })
 }
 
-/// Creates Standing Work for a Bot the caller may use.
+/// Creates Automation for a Bot the caller may use.
 pub(crate) async fn create(
     context: &CommandContext<'_>,
     account: &Account,
     command: Id,
     fingerprint: String,
-    arguments: StandingWorkCreate,
+    arguments: AutomationCreate,
 ) -> Result<Outcome, ApiError> {
     if let Some(outcome) = replay_owned(context.store, command, &fingerprint, account).await? {
         return Ok(outcome);
@@ -130,9 +130,11 @@ pub(crate) async fn create(
     let conversation = match resolved_conversation {
         Some(conversation) => conversation,
         None => {
-            let chat_cmd =
-                Id::from_deterministic(0, &[b"standing-create-chat", command.as_uuid().as_bytes()]);
-            let chat_fp = format!("standing-create-chat:{command}");
+            let chat_cmd = Id::from_deterministic(
+                0,
+                &[b"automation-create-chat", command.as_uuid().as_bytes()],
+            );
+            let chat_fp = format!("automation-create-chat:{command}");
             let opened = crate::commands::chats::chat_open(
                 context,
                 account,
@@ -171,7 +173,7 @@ pub(crate) async fn create(
         .await
         .map_err(crate::commands::store_error)?
         .and_then(|record| record.result)
-        .ok_or_else(|| ApiError::internal("the Standing Work create has no recorded result"))?;
+        .ok_or_else(|| ApiError::internal("the Automation create has no recorded result"))?;
     Ok(Outcome {
         committed: None,
         result,
@@ -180,13 +182,13 @@ pub(crate) async fn create(
     })
 }
 
-/// Updates Standing Work for its creator or the Bot owner.
+/// Updates Automation for its creator or the Bot owner.
 pub(crate) async fn update(
     context: &CommandContext<'_>,
     account: &Account,
     command: Id,
     fingerprint: String,
-    arguments: StandingWorkUpdate,
+    arguments: AutomationUpdate,
 ) -> Result<Outcome, ApiError> {
     if let Some(outcome) = replay_owned(context.store, command, &fingerprint, account).await? {
         return Ok(outcome);
@@ -200,7 +202,7 @@ pub(crate) async fn update(
         .await
         .map_err(crate::commands::store_error)?
         .and_then(|record| record.result)
-        .ok_or_else(|| ApiError::internal("the Standing Work update has no recorded result"))?;
+        .ok_or_else(|| ApiError::internal("the Automation update has no recorded result"))?;
     Ok(Outcome {
         committed: None,
         result,
@@ -209,7 +211,7 @@ pub(crate) async fn update(
     })
 }
 
-/// Removes Standing Work for its creator or the Bot owner.
+/// Removes Automation for its creator or the Bot owner.
 pub(crate) async fn remove(
     context: &CommandContext<'_>,
     account: &Account,
@@ -248,9 +250,9 @@ pub(crate) async fn run_now(
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let view = state
-            .standing_work
+            .automation
             .get(&work)
-            .ok_or_else(|| ApiError::not_found("no such Standing Work"))?;
+            .ok_or_else(|| ApiError::not_found("no such Automation"))?;
         (view.creator, view.bot)
     };
     let bot_owner = context
@@ -270,7 +272,7 @@ pub(crate) async fn run_now(
         .await?
         {
             return Err(ApiError::forbidden(
-                "the standing work owner is no longer active in this Space",
+                "the automation owner is no longer active in this Space",
             ));
         }
     }
@@ -307,7 +309,7 @@ pub(crate) async fn history(
     let projected = context
         .store
         .reader()
-        .standing_history(work, limit)
+        .automation_history(work, limit)
         .await
         .map_err(store_error)?;
     read(context.state, |state| {
@@ -315,7 +317,7 @@ pub(crate) async fn history(
         // Hot State retains no firing history; legacy rows without a firing
         // cursor read as an empty history here.
         let mut history = projected.unwrap_or_default();
-        let view = state.standing_work.get(&work).expect("readable above");
+        let view = state.automation.get(&work).expect("readable above");
         if account != view.creator
             && state
                 .bots
@@ -337,9 +339,9 @@ pub(crate) async fn history(
 /// A skipped occurrence's detail can carry the creator's Model spend or the
 /// Computer owner's monthly amounts. Only the creator and the Bot's owner may
 /// read them, so another reader keeps the outcome and loses the detail.
-fn conceal_quota_detail(firing: &mut neha_record::state::StandingWorkFireView) {
-    if let neha::record::StandingOutcome::Skipped {
-        reason: neha::record::StandingSkipReason::QuotaExceeded,
+fn conceal_quota_detail(firing: &mut neha_record::state::AutomationFireView) {
+    if let neha::record::AutomationOutcome::Skipped {
+        reason: neha::record::AutomationSkipReason::QuotaExceeded,
         detail,
     } = &mut firing.outcome
     {
@@ -350,9 +352,9 @@ fn conceal_quota_detail(firing: &mut neha_record::state::StandingWorkFireView) {
 /// The creator, Bot owner, or a reader of the source Conversation may read it.
 pub(crate) fn readable(state: &State, account: Id, work: Id) -> Result<(), ApiError> {
     let view = state
-        .standing_work
+        .automation
         .get(&work)
-        .ok_or_else(|| ApiError::not_found("no such Standing Work"))?;
+        .ok_or_else(|| ApiError::not_found("no such Automation"))?;
     if view.creator == account
         || state
             .bots
@@ -363,18 +365,18 @@ pub(crate) fn readable(state: &State, account: Id, work: Id) -> Result<(), ApiEr
     {
         Ok(())
     } else {
-        Err(ApiError::not_found("no such Standing Work"))
+        Err(ApiError::not_found("no such Automation"))
     }
 }
 
-/// Serves one Standing Work Bot tool from the run that called it.
+/// Serves one Automation Bot tool from the run that called it.
 pub(crate) async fn tool(
     log: &RunLog<'_>,
     action: Id,
-    call: neha_loop::tools::StandingWorkCall,
+    call: neha_loop::tools::AutomationCall,
 ) -> Result<Value, ApiError> {
     let plane = log.plane;
-    let operations = StandingOps {
+    let operations = AutomationOps {
         store: plane.store.as_ref(),
         state: log.state(),
         events: log.events(),
@@ -385,8 +387,8 @@ pub(crate) async fn tool(
         server: None,
         quota: Some(plane.quota.as_ref()),
     };
-    let command = Id::from_deterministic(0, &[b"standing-tool", action.as_uuid().as_bytes()]);
-    let fingerprint = format!("standing-tool:{command}");
+    let command = Id::from_deterministic(0, &[b"automation-tool", action.as_uuid().as_bytes()]);
+    let fingerprint = format!("automation-tool:{command}");
     if let Some(record) = log
         .store()
         .command(command)
@@ -395,7 +397,7 @@ pub(crate) async fn tool(
     {
         return record
             .result
-            .ok_or_else(|| ApiError::internal("the Standing Work command has no recorded result"));
+            .ok_or_else(|| ApiError::internal("the Automation command has no recorded result"));
     }
     let (bot, conversation, time_zone) = {
         let state = log
@@ -415,7 +417,7 @@ pub(crate) async fn tool(
         )
     };
     match call {
-        neha_loop::tools::StandingWorkCall::Create { name, when, prompt } => {
+        neha_loop::tools::AutomationCall::Create { name, when, prompt } => {
             operations
                 .create(
                     command,
@@ -430,14 +432,14 @@ pub(crate) async fn tool(
                 )
                 .await?;
         }
-        neha_loop::tools::StandingWorkCall::List => {
+        neha_loop::tools::AutomationCall::List => {
             let (mut work, space_paused) = {
                 let state = log
                     .state()
                     .read()
                     .map_err(|_| ApiError::internal("state lock"))?;
                 let work: Vec<_> = state
-                    .standing_work
+                    .automation
                     .values()
                     .filter(|work| work.bot == bot)
                     .filter(|work| {
@@ -455,7 +457,7 @@ pub(crate) async fn tool(
                         work
                     })
                     .collect();
-                (work, state.standing_work_paused)
+                (work, state.automations_paused)
             };
             work.sort_by_key(|work| work.seq);
             let mut values = Vec::with_capacity(work.len());
@@ -477,13 +479,13 @@ pub(crate) async fn tool(
             }
             return Ok(result);
         }
-        neha_loop::tools::StandingWorkCall::Update(arguments) => {
+        neha_loop::tools::AutomationCall::Update(arguments) => {
             operations
                 .update(log.acting, command, fingerprint, arguments)
                 .await?;
         }
-        neha_loop::tools::StandingWorkCall::Pause { work } => {
-            let arguments = StandingWorkUpdate {
+        neha_loop::tools::AutomationCall::Pause { work } => {
+            let arguments = AutomationUpdate {
                 work,
                 name: None,
                 trigger: None,
@@ -494,12 +496,12 @@ pub(crate) async fn tool(
                 .update(log.acting, command, fingerprint, arguments)
                 .await?;
         }
-        neha_loop::tools::StandingWorkCall::Remove { work } => {
+        neha_loop::tools::AutomationCall::Remove { work } => {
             operations
                 .remove(log.acting, command, fingerprint, work)
                 .await?;
         }
-        neha_loop::tools::StandingWorkCall::Run { work } => {
+        neha_loop::tools::AutomationCall::Run { work } => {
             // A Bot tool call can arrive after the creator was frozen; the
             // record must not gain a RunQueued event that the pump will refuse.
             let (creator, bot) = {
@@ -508,9 +510,9 @@ pub(crate) async fn tool(
                     .read()
                     .map_err(|_| ApiError::internal("state lock"))?;
                 let view = state
-                    .standing_work
+                    .automation
                     .get(&work)
-                    .ok_or_else(|| ApiError::not_found("no such Standing Work"))?;
+                    .ok_or_else(|| ApiError::not_found("no such Automation"))?;
                 (view.creator, view.bot)
             };
             let owner = log
@@ -528,14 +530,14 @@ pub(crate) async fn tool(
                     .map_err(ApiError::from)?
                 {
                     return Err(ApiError::forbidden(
-                        "the standing work owner is no longer active in this Space",
+                        "the automation owner is no longer active in this Space",
                     ));
                 }
             }
             operations
                 .run_now(log.acting, command, fingerprint, work)
                 .await?;
-            // A Watcher Run queues a quiet check without a StandingWorkFired
+            // A Watcher Run queues a quiet check without an AutomationFired
             // event or a tick; wake the target Bot's pump here instead of
             // depending on the asynchronous RunQueued broadcast.
             log.runs().enqueue_deps(log.deps, bot);
@@ -546,19 +548,19 @@ pub(crate) async fn tool(
         .await
         .map_err(crate::commands::store_error)?
         .and_then(|record| record.result)
-        .ok_or_else(|| ApiError::internal("the Standing Work command has no recorded result"))
+        .ok_or_else(|| ApiError::internal("the Automation command has no recorded result"))
 }
 
 #[cfg(test)]
 mod tests {
-    use neha::record::{StandingOutcome, StandingSkipReason};
+    use neha::record::{AutomationOutcome, AutomationSkipReason};
     use neha::time::Timestamp;
 
     use super::conceal_quota_detail;
-    use neha_record::state::StandingWorkFireView;
+    use neha_record::state::AutomationFireView;
 
-    fn firing(outcome: StandingOutcome) -> StandingWorkFireView {
-        StandingWorkFireView {
+    fn firing(outcome: AutomationOutcome) -> AutomationFireView {
+        AutomationFireView {
             scheduled_at: Timestamp::UNIX_EPOCH,
             fired_at: Timestamp::UNIX_EPOCH,
             outcome,
@@ -571,28 +573,28 @@ mod tests {
     /// outcome but never the amounts a quota skip named.
     #[test]
     fn a_quota_skip_loses_its_amounts_for_another_reader() {
-        let mut skipped = firing(StandingOutcome::Skipped {
-            reason: StandingSkipReason::QuotaExceeded,
+        let mut skipped = firing(AutomationOutcome::Skipped {
+            reason: AutomationSkipReason::QuotaExceeded,
             detail: Some("$12.34 / $20.00, resets 2026-01-01".to_owned()),
         });
         conceal_quota_detail(&mut skipped);
         assert_eq!(
             skipped.outcome,
-            StandingOutcome::Skipped {
-                reason: StandingSkipReason::QuotaExceeded,
+            AutomationOutcome::Skipped {
+                reason: AutomationSkipReason::QuotaExceeded,
                 detail: None,
             }
         );
 
-        let mut paused = firing(StandingOutcome::Skipped {
-            reason: StandingSkipReason::Paused,
+        let mut paused = firing(AutomationOutcome::Skipped {
+            reason: AutomationSkipReason::Paused,
             detail: Some("the work is paused".to_owned()),
         });
         conceal_quota_detail(&mut paused);
         assert_eq!(
             paused.outcome,
-            StandingOutcome::Skipped {
-                reason: StandingSkipReason::Paused,
+            AutomationOutcome::Skipped {
+                reason: AutomationSkipReason::Paused,
                 detail: Some("the work is paused".to_owned()),
             },
             "a skip that names no amounts keeps its explanation"

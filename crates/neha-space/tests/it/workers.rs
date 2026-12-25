@@ -5899,11 +5899,7 @@ async fn a_hosted_watcher_wakes_its_asleep_worker_for_the_quiet_check() {
         "a textual Automation run woke the Worker"
     );
 
-    let works = command(
-        &mut socket,
-        CommandCall::StandingWorkList { bot: Some(bot) },
-    )
-    .await;
+    let works = command(&mut socket, CommandCall::AutomationList { bot: Some(bot) }).await;
     let work_row = works
         .as_array()
         .and_then(|rows| {
@@ -5915,7 +5911,7 @@ async fn a_hosted_watcher_wakes_its_asleep_worker_for_the_quiet_check() {
 
     // A manual check needs the machine; the quiet Run's first Action is what
     // wakes the asleep Worker.
-    let checking = command(&mut socket, CommandCall::StandingWorkRun { work }).await;
+    let checking = command(&mut socket, CommandCall::AutomationRun { work }).await;
     assert_eq!(checking["status"], "checking", "{checking}");
     let check_run: Id = serde_json::from_value(checking["run"].clone()).unwrap();
     wait_for_actions(&calls, computer, "start", 1).await;
@@ -5947,7 +5943,7 @@ async fn a_hosted_watcher_wakes_its_asleep_worker_for_the_quiet_check() {
     let firing = loop {
         let history = command(
             &mut socket,
-            CommandCall::StandingWorkHistory {
+            CommandCall::AutomationHistory {
                 work,
                 limit: Some(10),
             },
@@ -5975,7 +5971,7 @@ async fn a_hosted_watcher_wakes_its_asleep_worker_for_the_quiet_check() {
     let reason = "the Deployment Hosted Compute credit is exhausted";
     worker.mark_draining(computer, reason);
     worker.notify_demand();
-    let second = command(&mut socket, CommandCall::StandingWorkRun { work }).await;
+    let second = command(&mut socket, CommandCall::AutomationRun { work }).await;
     let second_run: Id = serde_json::from_value(second["run"].clone()).unwrap();
     let failed = wait_for_run(&mut socket, second_run, "failed").await;
     assert!(

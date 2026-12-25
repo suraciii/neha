@@ -262,7 +262,7 @@ async fn settings(command: Option<SpaceSettingsCommand>) -> Result<()> {
         write_space_settings(
             &mut output,
             space.allow_personal_providers,
-            space.standing_work_paused,
+            space.automations_paused,
         )?;
         return write_review_model(&mut output, &review, "  ");
     };
@@ -271,7 +271,7 @@ async fn settings(command: Option<SpaceSettingsCommand>) -> Result<()> {
         CommandCall::SpaceUpdate {
             // Retired on the wire; an absent field keeps the recorded true.
             welcome_bot: None,
-            standing_work_paused: pause_automations,
+            automations_paused: pause_automations,
             allow_personal_providers,
         },
     )
@@ -280,7 +280,7 @@ async fn settings(command: Option<SpaceSettingsCommand>) -> Result<()> {
     write_space_settings(
         &mut output,
         result.allow_personal_providers,
-        result.standing_work_paused,
+        result.automations_paused,
     )
 }
 
@@ -288,7 +288,7 @@ async fn settings(command: Option<SpaceSettingsCommand>) -> Result<()> {
 pub(super) fn write_space_settings(
     output: &mut impl Write,
     allow_personal_providers: bool,
-    standing_work_paused: bool,
+    automations_paused: bool,
 ) -> Result<()> {
     writeln!(output, "Space settings:")?;
     writeln!(
@@ -299,7 +299,7 @@ pub(super) fn write_space_settings(
     writeln!(
         output,
         "  automations paused: {}",
-        yes_no(standing_work_paused)
+        yes_no(automations_paused)
     )?;
 
     Ok(())
@@ -1001,7 +1001,7 @@ pub(super) fn write_departure_impact(
     )?;
     write_departure_count(
         output,
-        impact.affected_other_standing_work,
+        impact.affected_other_automations,
         "Automation other Members created on those Bots affected",
         "Automations other Members created on those Bots affected",
     )?;
@@ -1380,7 +1380,7 @@ mod tests {
         let impact = crate::host::DepartureImpact {
             owned_bots: 1,
             shared_bots: 2,
-            affected_other_standing_work: 0,
+            affected_other_automations: 0,
             shared_pages_to_archive: 1,
             private_pages_deleted: 3,
             groups_needing_successor: 1,

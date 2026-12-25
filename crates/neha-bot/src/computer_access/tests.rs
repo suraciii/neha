@@ -69,15 +69,15 @@ fn run_view(access: Option<AccessView>) -> RunView {
         settles_command: true,
         origin: RunOrigin::User,
         origin_attended: false,
-        origin_standing_work: None,
-        standing_work: None,
+        origin_automation: None,
+        automation: None,
         quiet: false,
-        standing_command: None,
-        standing_interval: None,
-        standing_generation: None,
-        standing_scheduled_at: None,
-        standing_manual: false,
-        standing_instruction: None,
+        automation_command: None,
+        automation_interval: None,
+        automation_generation: None,
+        automation_scheduled_at: None,
+        automation_manual: false,
+        automation_instruction: None,
         session_time_zone: None,
         budget_deadline: None,
         message: Id::new(),
@@ -320,12 +320,12 @@ fn a_grant_needs_the_five_conditions() {
 
     // Nor does an unattended origin.
     let mut standing = run.clone();
-    standing.origin = RunOrigin::StandingWork;
+    standing.origin = RunOrigin::Automation;
     assert_eq!(
         resolve_run_computer_use(&state, &standing, &bot, other),
         Err(ComputerUseError::RequiresPrivateAttendedChat)
     );
-    for origin in [RunOrigin::Subagent, RunOrigin::StandingWork] {
+    for origin in [RunOrigin::Subagent, RunOrigin::Automation] {
         let mut refused = run.clone();
         refused.origin = origin;
         assert_eq!(
@@ -503,7 +503,7 @@ fn eligible_computers_follow_the_origin_and_solo_container_rules() {
             "{origin:?} in a solo owner container"
         );
     }
-    for origin in [RunOrigin::Subagent, RunOrigin::StandingWork] {
+    for origin in [RunOrigin::Subagent, RunOrigin::Automation] {
         let mut refused = run.clone();
         refused.origin = origin;
         assert!(
@@ -579,7 +579,7 @@ fn computer_mcp_is_owner_watched_then_only_for_user_attended_board_and_delivery(
 
     // Other origins and shared containers never reach Computer MCP.
     for origin in [
-        RunOrigin::StandingWork,
+        RunOrigin::Automation,
         RunOrigin::ProcessEvent,
         RunOrigin::Subagent,
     ] {
@@ -1101,9 +1101,9 @@ fn outside_taint_reads_subagent_deliveries_detail_reads_and_watcher_triggers() {
     let at = neha::time::Timestamp::UNIX_EPOCH;
     let mut watcher = run.clone();
     watcher.id = Id::new();
-    watcher.origin = RunOrigin::StandingWork;
-    watcher.standing_work = Some(work);
-    watcher.standing_scheduled_at = Some(at);
+    watcher.origin = RunOrigin::Automation;
+    watcher.automation = Some(work);
+    watcher.automation_scheduled_at = Some(at);
     watcher.command = neha_record::state::taint::watcher_trigger_command(work, at);
     state.runs.insert(watcher.id, watcher.clone());
     assert!(

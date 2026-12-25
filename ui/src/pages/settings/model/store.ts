@@ -75,8 +75,8 @@ export interface SettingsState {
   members: SpaceMember[];
   users: User[];
   invitations: SpaceInvitation[];
-  // Whether an Admin paused all Standing Work for every User in this Space.
-  standingWorkPaused: boolean;
+  // Whether an Admin paused all Automation for every User in this Space.
+  automationsPaused: boolean;
   // Whether the Space allows Members to configure Personal Providers.
   allowPersonalProviders: boolean;
   // The level a Bot that follows the Space default runs at, as the Space
@@ -153,7 +153,7 @@ export function emptySettingsState(): SettingsState {
     members: [],
     users: [],
     invitations: [],
-    standingWorkPaused: false,
+    automationsPaused: false,
     allowPersonalProviders: true,
     defaultThinking: null,
     lastProviderDefault: null,

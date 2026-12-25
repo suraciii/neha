@@ -1172,7 +1172,7 @@ fn pending_meta<S: StateCollections>(
 #[must_use]
 pub fn run_is_attended(state: &State, run: &RunView) -> bool {
     match run.origin {
-        RunOrigin::StandingWork
+        RunOrigin::Automation
         | RunOrigin::Subagent
         | RunOrigin::SubagentDelivery
         | RunOrigin::ProcessEvent => false,
@@ -1187,7 +1187,7 @@ pub fn run_is_attended(state: &State, run: &RunView) -> bool {
 ///   Task's claim never expire: the Task's request waits for a person like
 ///   the Task itself. The claim is the one the caller resolved from the
 ///   record, so a parent that already ended and left Hot state still counts.
-/// - `RunOrigin::StandingWork`, and Subagent Runs outside a Board Task claim,
+/// - `RunOrigin::Automation`, and Subagent Runs outside a Board Task claim,
 ///   are unattended and carry the Space's unattended expiry deadline.
 /// - `RunOrigin::User` expires only when its initiating Message was not written
 ///   by a User (for example, a Bot handoff).
@@ -1211,7 +1211,7 @@ impl WaitExpiryPolicy {
     ) -> Self {
         match run.origin {
             RunOrigin::BoardTask => Self::NoExpiry,
-            RunOrigin::StandingWork => Self::Unattended,
+            RunOrigin::Automation => Self::Unattended,
             RunOrigin::ProcessEvent => Self::Unattended,
             RunOrigin::Subagent | RunOrigin::SubagentDelivery => {
                 if board_task_thread_with_task(state, run, task, chain) {
@@ -1335,15 +1335,15 @@ mod tests {
             allow_silent: false,
             origin: RunOrigin::User,
             origin_attended: false,
-            origin_standing_work: None,
-            standing_work: None,
+            origin_automation: None,
+            automation: None,
             quiet: false,
-            standing_command: None,
-            standing_interval: None,
-            standing_generation: None,
-            standing_scheduled_at: None,
-            standing_manual: false,
-            standing_instruction: None,
+            automation_command: None,
+            automation_interval: None,
+            automation_generation: None,
+            automation_scheduled_at: None,
+            automation_manual: false,
+            automation_instruction: None,
             session_time_zone: None,
             budget_deadline: None,
             message: Id::new(),
@@ -1865,7 +1865,7 @@ mod tests {
             WaitExpiryPolicy::NoExpiry
         );
         for origin in [
-            RunOrigin::StandingWork,
+            RunOrigin::Automation,
             RunOrigin::Subagent,
             RunOrigin::SubagentDelivery,
         ] {

@@ -625,17 +625,17 @@ async fn deleted_space_model_in_automation_is_not_misclassified_as_quota_exceede
     let bot_id: Id = serde_json::from_value(bot_res["bot"]["id"].clone()).unwrap();
     let chat_id: Id = serde_json::from_value(bot_res["chat"]["id"].clone()).unwrap();
 
-    let work = neha_space::server::test_support::create_standing_work_for_test(
+    let work = neha_space::server::test_support::create_automation_for_test(
         &server,
         Id::new(),
-        format!("standing-create:{}", Id::new()),
+        format!("automation-create:{}", Id::new()),
         bot_id,
         chat_id,
         owner_local.id,
         "Deleted model schedule".to_owned(),
-        neha::record::StandingTrigger::Schedule(neha::record::StandingSchedule {
+        neha::record::AutomationTrigger::Schedule(neha::record::AutomationSchedule {
             every_seconds: Some(300),
-            ..neha::record::StandingSchedule::default()
+            ..neha::record::AutomationSchedule::default()
         }),
         "do work".to_owned(),
         "UTC".to_owned(),
@@ -656,7 +656,7 @@ async fn deleted_space_model_in_automation_is_not_misclassified_as_quota_exceede
 
     // Firing the Automation must NOT falsely skip as `QuotaExceeded` (which used to
     // happen when any unknown bot model ID defaulted to ProviderScope::Deployment).
-    let fired = neha_space::server::test_support::fire_standing_work_for_test(
+    let fired = neha_space::server::test_support::fire_automation_for_test(
         &server,
         work,
         neha::time::Timestamp::now(),
@@ -665,7 +665,7 @@ async fn deleted_space_model_in_automation_is_not_misclassified_as_quota_exceede
     .await
     .expect("fire Automation");
     assert!(
-        matches!(fired, Some(neha::record::StandingOutcome::Started { .. })),
+        matches!(fired, Some(neha::record::AutomationOutcome::Started { .. })),
         "deleted Space Model must queue and fail with missing-model semantics, not QuotaExceeded: {fired:?}"
     );
 }

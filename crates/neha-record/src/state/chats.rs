@@ -329,7 +329,7 @@ where
                     && run.thread_id.is_none()
                     && (run.message == message.id
                         || (message.run == Some(run_id)
-                            && run.origin == neha::record::RunOrigin::StandingWork
+                            && run.origin == neha::record::RunOrigin::Automation
                             && run.status.is_active()))
             });
             if needs_thread {
@@ -680,7 +680,7 @@ mod tests {
     }
 
     #[test]
-    fn standing_work_group_view_cards_and_prose_share_one_thread() {
+    fn automation_group_view_cards_and_prose_share_one_thread() {
         use crate::state::{State, apply_event};
         use neha::record::{Event, EventKind, KIND_VERSION};
 
@@ -764,7 +764,7 @@ mod tests {
                     "bot": bot,
                     "command": command_id,
                     "message": synthetic_trigger,
-                    "origin": "standing_work",
+                    "origin": "automation",
                 }),
             ),
             (
@@ -819,7 +819,7 @@ mod tests {
                 .active_runs
                 .iter()
                 .any(|summary| summary.run == run_id && summary.thread_id == Some(card1_msg)),
-            "GroupView.active_runs refreshes thread_id when StandingWork backfills it mid-run"
+            "GroupView.active_runs refreshes thread_id when Automation backfills it mid-run"
         );
 
         apply_event(

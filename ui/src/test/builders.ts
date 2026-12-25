@@ -7,6 +7,8 @@ import { type Commands, PROTOCOL_VERSION } from "@/shared/api";
 
 export {
   accountOf,
+  automationFiringsOf,
+  automationsOf,
   boardOf,
   botOf,
   botUsageOf,
@@ -24,8 +26,6 @@ export {
   pageOf,
   runListItem,
   runTraceResult,
-  standingFireOf,
-  standingWorkOf,
   urlPluginPreview,
   usageOf,
 } from "./fakeSpace/fixtures";
@@ -64,7 +64,7 @@ export function commandsOf(overrides: CommandHandler | CommandsStubOverrides = {
     onComputerChanged: null,
     onBackgroundProcessesChanged: null,
     onOutdated: null,
-    supportsStandingWork: () => true,
+    supportsAutomations: () => true,
     supportsBackgroundProcesses: () => true,
     supportsChatSuggestions: () => true,
     serverProtocolVersion: () => PROTOCOL_VERSION,

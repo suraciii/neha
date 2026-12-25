@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use neha::id::Id;
 use neha::record::{
-    ActionFinished, ActionStarted, BoardDeleted, Compacted, Event, GroupCreated, RunFinished,
-    StandingWorkFired,
+    ActionFinished, ActionStarted, AutomationFired, BoardDeleted, Compacted, Event, GroupCreated,
+    RunFinished,
 };
 use neha::seq::Seq;
 use serde::Serialize;
@@ -240,8 +240,8 @@ impl EventRows {
                     let data: ActionFinished = decode(event)?;
                     rows.action_seqs.entry(data.action).or_insert(event.seq);
                 }
-                neha::record::EventKind::StandingWorkFired => {
-                    let data: StandingWorkFired = decode(event)?;
+                neha::record::EventKind::AutomationFired => {
+                    let data: AutomationFired = decode(event)?;
                     rows.fired.insert(
                         (data.work, data.scheduled_at.as_microseconds()),
                         event.clone(),

@@ -1104,7 +1104,7 @@ async fn an_attended_question_has_no_deadline_and_does_not_expire() {
         Id::new(),
         CommandCall::SpaceUpdate {
             welcome_bot: Some(true),
-            standing_work_paused: Some(false),
+            automations_paused: Some(false),
             allow_personal_providers: None,
         },
     )

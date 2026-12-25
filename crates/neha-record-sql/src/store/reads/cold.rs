@@ -240,7 +240,7 @@ async fn read_cold_rows(
 
     // Load requested terminal Runs (and every Run a chase needs) in the same
     // repeatable-read snapshot. Replay and catch-up may legally chase an
-    // active Run's anchor Message, Standing Work, or steer Message, so resolve
+    // active Run's anchor Message, Automation, or steer Message, so resolve
     // those chases before dropping active Runs from the terminal snapshot.
     all_sql_runs.extend(request.chase_run_messages.iter().copied());
     all_sql_runs.extend(request.chase_run_standing.iter().copied());
@@ -263,7 +263,7 @@ async fn read_cold_rows(
     }
 
     let mut message_pairs = request.sql_messages.clone();
-    let mut standing_firing_runs = request.sql_standing_firing_runs.clone();
+    let mut automation_firing_runs = request.sql_standing_firing_runs.clone();
     let mut group_threads_to_load = request.sql_group_threads.clone();
     let mut chase_group_thread_messages = request.chase_group_thread_messages.clone();
     for run_id in &request.chase_run_messages {
@@ -279,9 +279,9 @@ async fn read_cold_rows(
     }
     for run_id in &request.chase_run_standing {
         if let Some(run) = runs.get(run_id)
-            && let Some(work) = run.standing_work
+            && let Some(work) = run.automation
         {
-            standing_firing_runs.insert((work, run.id));
+            automation_firing_runs.insert((work, run.id));
             request.read_set.insert_standing_firings(work);
         }
     }
@@ -692,10 +692,10 @@ async fn read_cold_rows(
         }
     }
 
-    // Load targeted Standing Work firing rows (1-row PK lookup per occurrence
+    // Load targeted Automation firing rows (1-row PK lookup per occurrence
     // and 1-row index lookup per finished Run, instead of loading the entire
-    // firing history of a Standing Work).
-    let mut standing_firings: HashMap<Id, Vec<StandingWorkFireView>> = HashMap::new();
+    // firing history of an Automation).
+    let mut automation_firings: HashMap<Id, Vec<AutomationFireView>> = HashMap::new();
     let mut seen_firings: HashSet<(Id, i64)> = HashSet::new();
     for (work, scheduled_at) in &request.sql_standing_firing_occurrences {
         let mut q = exec.sql();
@@ -709,13 +709,13 @@ async fn read_cold_rows(
         .push(" AND scheduled_at = ")
         .bind(scheduled_at.as_microseconds());
         if let Some(row) = exec.fetch_optional(q).await? {
-            let view = StandingHistoryRow::from_db_row(&row)?.into_view()?;
+            let view = AutomationHistoryRow::from_db_row(&row)?.into_view()?;
             if seen_firings.insert((*work, view.scheduled_at.as_microseconds())) {
-                standing_firings.entry(*work).or_default().push(view);
+                automation_firings.entry(*work).or_default().push(view);
             }
         }
     }
-    for (work, run_id) in standing_firing_runs {
+    for (work, run_id) in automation_firing_runs {
         let mut q = exec.sql();
         q.push(
             "SELECT scheduled_at, fired_at, outcome_json, run_status, run_error \
@@ -727,9 +727,9 @@ async fn read_cold_rows(
         .push(" AND run_id = ")
         .bind(run_id);
         for row in exec.fetch_all(q).await? {
-            let view = StandingHistoryRow::from_db_row(&row)?.into_view()?;
+            let view = AutomationHistoryRow::from_db_row(&row)?.into_view()?;
             if seen_firings.insert((work, view.scheduled_at.as_microseconds())) {
-                standing_firings.entry(work).or_default().push(view);
+                automation_firings.entry(work).or_default().push(view);
             }
         }
     }
@@ -744,7 +744,7 @@ async fn read_cold_rows(
             compactions.insert((view.chat, view.thread, view.bot), view);
         }
     }
-    for work in standing_firings.keys() {
+    for work in automation_firings.keys() {
         request.read_set.insert_standing_firings(*work);
     }
 
@@ -816,7 +816,7 @@ async fn read_cold_rows(
         vault_requests,
         approvals,
         compactions,
-        standing_firings,
+        automation_firings,
         messages,
         files: FileLog::from_cold_read(files.into_values(), std::iter::empty::<(Id, Seq)>()),
         group_threads,

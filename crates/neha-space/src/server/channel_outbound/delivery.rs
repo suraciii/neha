@@ -11,7 +11,7 @@ pub(crate) enum DeliveryKind {
     Result {
         /// The Run took longer than two minutes.
         long_run: bool,
-        /// Standing Work or Automation started the Run.
+        /// Automation or Automation started the Run.
         automation: bool,
     },
     /// A card that waits for the User's answer.
@@ -56,7 +56,7 @@ pub(crate) struct DeliveryInput {
 /// A Run this channel started always answers. A desktop or Automation notice
 /// needs the smart mode, polling, an open 24-hour window, no presence lease,
 /// and no mute. A desktop result also needs a Run longer than two minutes; an
-/// Automation or Standing Work result is pushed however short it ran, because
+/// Automation or Automation result is pushed however short it ran, because
 /// the User was not at the desk when it started. A waiting card needs no
 /// duration: the User must answer it.
 pub(crate) fn delivery_decision(input: DeliveryInput) -> Delivery {

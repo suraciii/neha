@@ -63,7 +63,7 @@ async fn model_default_listing_and_bot_resets_print_the_recorded_choice() {
         ])),
         CommandCall::SpaceSettings => Ok(json!({
             "welcome_bot": true,
-            "standing_work_paused": false,
+            "automations_paused": false,
             "allow_personal_providers": true,
             "default_thinking": "medium",
             "default_thinking_preference": null,

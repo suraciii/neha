@@ -35,7 +35,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use neha::id::Id;
 use neha::record::{
-    EventData, EventDraft, EventKind, PAGE_CARD_KIND, PageCardReference, StandingOutcome,
+    AutomationOutcome, EventData, EventDraft, EventKind, PAGE_CARD_KIND, PageCardReference,
 };
 use neha::seq::Seq;
 use neha::time::Timestamp;
@@ -129,9 +129,9 @@ pub struct ColdReadRequest {
     pub sql_runs: BTreeSet<Id>,
     /// Question IDs not present in Hot `base.questions` to fetch from `questions`.
     pub sql_questions: BTreeSet<Id>,
-    /// Targeted `(work_id, scheduled_at)` firing keys to fetch from `standing_firings`.
+    /// Targeted `(work_id, scheduled_at)` firing keys to fetch from `automation_firings`.
     pub sql_standing_firing_occurrences: BTreeSet<(Id, Timestamp)>,
-    /// Targeted `(work_id, run_id)` firing keys to fetch from `standing_firings`.
+    /// Targeted `(work_id, run_id)` firing keys to fetch from `automation_firings`.
     pub sql_standing_firing_runs: BTreeSet<(Id, Id)>,
     /// Compaction keys `(chat, thread, bot)` to fetch from `compactions`.
     pub sql_compactions: BTreeSet<(Id, Option<Id>, Id)>,
@@ -140,7 +140,7 @@ pub struct ColdReadRequest {
     /// Run IDs (not in Hot `base.runs`) whose anchor `run.message` (and Group
     /// Thread, if any) must be chased inside the same repeatable-read snapshot.
     pub chase_run_messages: BTreeSet<Id>,
-    /// Run IDs (not in Hot `base.runs`) whose `standing_work_id` firing row
+    /// Run IDs (not in Hot `base.runs`) whose `automation_id` firing row
     /// must be chased on `RunFinished`.
     pub chase_run_standing: BTreeSet<Id>,
     /// `(run, message)` pairs for `RunSteered` whose Run was not in Hot `base.runs`.
@@ -274,7 +274,7 @@ impl ColdReadRequest {
         };
         let mut file_scopes = BTreeSet::new();
         let mut batch_groups: HashSet<Id> = HashSet::new();
-        // Tracks Runs created earlier in the same batch: (chat, message, standing_work).
+        // Tracks Runs created earlier in the same batch: (chat, message, automation).
         let mut batch_runs: HashMap<Id, (Id, Id, Option<Id>)> = HashMap::new();
         // Tracks Messages created earlier in the same batch so later events in
         // the same batch still add them to `read_set` without paying a SQL read.
@@ -427,10 +427,7 @@ impl ColdReadRequest {
                     if let Some(parent) = queued.subagent_parent {
                         request.run(base, &batch_runs, parent);
                     }
-                    batch_runs.insert(
-                        queued.run,
-                        (queued.chat, queued.message, queued.standing_work),
-                    );
+                    batch_runs.insert(queued.run, (queued.chat, queued.message, queued.automation));
                 }
                 EventData::RunStarted(started) => {
                     request.run(base, &batch_runs, started.run);
@@ -446,10 +443,10 @@ impl ColdReadRequest {
                     if let Some(work) = base
                         .runs
                         .get(&finished.run)
-                        .and_then(|run| run.standing_work)
+                        .and_then(|run| run.automation)
                         .or_else(|| batch_runs.get(&finished.run).and_then(|(_, _, work)| *work))
                     {
-                        request.standing_firing_run(work, finished.run);
+                        request.automation_firing_run(work, finished.run);
                     } else if !base.runs.contains_key(&finished.run)
                         && !batch_runs.contains_key(&finished.run)
                     {
@@ -592,13 +589,14 @@ impl ColdReadRequest {
                     request.vault_request(base, &batch_vault_requests, data.request);
                     request.task_by_active_run(base, &batch_runs, &batch_groups, data.run);
                 }
-                EventData::StandingWorkFired(fired) => {
-                    request.standing_firing_occurrence(fired.work, fired.scheduled_at);
+                EventData::AutomationFired(fired) => {
+                    request.automation_firing_occurrence(fired.work, fired.scheduled_at);
                     match fired.outcome {
-                        StandingOutcome::Started { run, .. } | StandingOutcome::Checked { run } => {
+                        AutomationOutcome::Started { run, .. }
+                        | AutomationOutcome::Checked { run } => {
                             request.run(base, &batch_runs, run);
                         }
-                        StandingOutcome::Skipped { .. } => {}
+                        AutomationOutcome::Skipped { .. } => {}
                     }
                 }
                 EventData::BotCreated(created) => {
@@ -692,13 +690,13 @@ impl ColdReadRequest {
         }
     }
 
-    fn standing_firing_occurrence(&mut self, work: Id, scheduled_at: Timestamp) {
+    fn automation_firing_occurrence(&mut self, work: Id, scheduled_at: Timestamp) {
         self.read_set.insert_standing_firings(work);
         self.sql_standing_firing_occurrences
             .insert((work, scheduled_at));
     }
 
-    fn standing_firing_run(&mut self, work: Id, run: Id) {
+    fn automation_firing_run(&mut self, work: Id, run: Id) {
         self.read_set.insert_standing_firings(work);
         self.sql_standing_firing_runs.insert((work, run));
     }

@@ -4,6 +4,7 @@
 import type { Setter, StoreSetter } from "solid-js";
 import type { ApprovalMode, Commands, InFlightMode, RecordEvent } from "@/shared/api";
 import type { AttentionRuntime } from "./attentionRuntime";
+import type { Automation } from "./automationRuntime";
 import type { BackgroundProjection } from "./backgroundProjection";
 import type { BotActions } from "./botActions";
 import type { BotPage } from "./botPage";
@@ -19,7 +20,6 @@ import type { RunRuntime } from "./runRuntime";
 import type { ChatView, RecordPort } from "./runtime";
 import type { RuntimeEpochs } from "./runtimeEpochs";
 import type { RunUsage } from "./runUsage";
-import type { StandingWork } from "./standingRuntime";
 import type { AttentionIdentities, ChatState, SpacePolicyState } from "./store";
 import type { TakeoverRuntime } from "./takeoverRuntime";
 import type { VaultRefreshResult, VaultRuntime } from "./vaultRuntime";
@@ -36,7 +36,7 @@ export interface RecordHost {
     approvalMode?: ApprovalMode;
     vaultStatus?: "loading" | Exclude<VaultRefreshResult, "superseded">;
     allowPersonalProviders?: boolean;
-    standingWorkPaused?: boolean;
+    automationsPaused?: boolean;
   }): void;
   // Applies the fields a live Space policy change named to the Chat's own
   // policy state, independent of a read or a default Model change.
@@ -69,7 +69,7 @@ export interface RecordHost {
   computers: ComputerInventory;
   bots: BotActions;
   botPage: BotPage;
-  standingWork: StandingWork;
+  automation: Automation;
   activity: RunActivityRuntime;
   desktop: DesktopNotifications;
 

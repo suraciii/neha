@@ -367,7 +367,7 @@ export function createAppReads(inputs: AppReadsInputs) {
       acceptSpaceSettings(space);
       updateSettings({
         deployment: resolved,
-        standingWorkPaused: space.standing_work_paused,
+        automationsPaused: space.automations_paused,
         allowPersonalProviders: space.allow_personal_providers ?? true,
         spaceSettingsLoaded: true,
         policiesStatus: "ready",

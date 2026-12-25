@@ -116,7 +116,7 @@ export default function ChatPage(props: ChatPageProps) {
     muted: notificationMuted,
     setMuted: onNotificationMute,
   } = page.notifications;
-  const { preview: previewStandingWork, load: onStandingLoad } = page.standing;
+  const { preview: previewAutomation, load: onAutomationLoad } = page.standing;
   const {
     busy: providerBusy,
     connectVendor: onConnectVendor,
@@ -366,7 +366,7 @@ export default function ChatPage(props: ChatPageProps) {
       sidebarTab() === "activity"
         ? (sidebarBot()?.id ?? null)
         : null,
-    (bot) => previewStandingWork(bot),
+    (bot) => previewAutomation(bot),
   );
 
   function focusChat(selector: string) {
@@ -1028,7 +1028,7 @@ export default function ChatPage(props: ChatPageProps) {
                   return chat.standing;
                 },
                 onManage: onAutomations,
-                onLoad: () => onStandingLoad(bot().id),
+                onLoad: () => onAutomationLoad(bot().id),
                 onCreate: createSchedule,
                 onBot: (tab) => openBotPanel(bot(), tab),
               }}

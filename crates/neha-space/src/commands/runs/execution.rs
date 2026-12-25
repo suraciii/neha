@@ -78,7 +78,7 @@ fn lazy_connector(
         plane.runs.stop_changes(),
         budget,
     )
-    // A Schedule Standing Work Run is unattended even when it is not a quiet
+    // A Schedule Automation Run is unattended even when it is not a quiet
     // check: it queues and idles at Watcher priority, not the User's.
     // Only a foreground User Chat Run's Home Hosted Computer may yield its
     // initial queued bind to a newer Chat message.
@@ -166,7 +166,7 @@ pub(crate) async fn finish_quiet_run(
     let locks: &crate::commands::Locks = &plane.locks;
     let runs: &RunQueue = &plane.runs;
     let expiry: &Expiry = &plane.expiry;
-    let standing: &neha_bot::automation::StandingControl = &plane.standing;
+    let standing: &neha_bot::automation::AutomationControl = &plane.standing;
     // A stop records the Run's end and then signals this channel. The one
     // Action of a quiet check listens for it, instead of holding the Bot's
     // lane until the shell ends on its own.
@@ -176,7 +176,7 @@ pub(crate) async fn finish_quiet_run(
         return Err(ApiError::internal("a quiet finish needs a quiet run"));
     }
     let command = pending
-        .standing_command
+        .automation_command
         .clone()
         .ok_or_else(|| ApiError::internal("the quiet check has no recorded command"))?;
     let approval = store
@@ -444,7 +444,7 @@ pub(crate) async fn finish_quiet_run(
     let parsed = neha_loop::tools::action(neha_loop::tools::SHELL, &arguments.to_string())
         .map_err(ApiError::internal)?;
     let call = LoopCall {
-        call: "standing-check".to_owned(),
+        call: "automation-check".to_owned(),
         tool: neha_loop::tools::SHELL.to_owned(),
         server: None,
         tool_name: None,
@@ -641,7 +641,7 @@ pub(crate) async fn finish_quiet_run(
 }
 
 fn quiet_action_id(run: Id) -> Id {
-    Id::from_deterministic(0, &[b"standing-check-action", run.as_uuid().as_bytes()])
+    Id::from_deterministic(0, &[b"automation-check-action", run.as_uuid().as_bytes()])
 }
 
 fn quiet_error(error: LoopError) -> ApiError {

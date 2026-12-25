@@ -2215,7 +2215,7 @@ pub const LOCAL_APP_CONTROL_REFUSAL: &str =
 /// platform's active Worker queue is full or the wait for a slot ran out.
 ///
 /// The UI matches this exact sentence to word the refusal and offer a retry,
-/// so the Space, push notifications, and the Standing Work reducer all read
+/// so the Space, push notifications, and the Automation reducer all read
 /// it from here instead of copying the wording.
 pub const HOSTED_COMPUTER_BUSY_REFUSAL: &str =
     "the Hosted Computer is busy and could not start right now";

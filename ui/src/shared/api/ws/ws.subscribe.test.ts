@@ -45,7 +45,7 @@ class FakeSocket {
     "subscribe_tail",
     "message_files_v1",
     "outgoing_draft_v1",
-    "standing_work_workdays",
+    "automation_workdays",
     "feature_flags",
     "labs",
     "voice_input",
@@ -242,7 +242,7 @@ afterEach(() => {
     "subscribe_tail",
     "message_files_v1",
     "outgoing_draft_v1",
-    "standing_work_workdays",
+    "automation_workdays",
     "feature_flags",
     "labs",
     "voice_input",
@@ -272,7 +272,7 @@ describe("record subscription", () => {
     const handlers: SubscriptionHandlers = { onSnapshot: vi.fn() };
     const commands = new Commands();
 
-    expect(commands.supportsStandingWork()).toBe(false);
+    expect(commands.supportsAutomations()).toBe(false);
     // The Space's version is unknown before the hello: a process surface waits
     // for the greeting instead of asking a Space that may predate the command.
     expect(commands.supportsBackgroundProcesses()).toBe(false);
@@ -289,7 +289,7 @@ describe("record subscription", () => {
     const socket = FakeSocket.instances[0];
     if (!socket) throw new Error("no Space socket");
     expect(PROTOCOL_VERSION).toBe(SERVER_PROTOCOL_VERSION);
-    expect(commands.supportsStandingWork()).toBe(true);
+    expect(commands.supportsAutomations()).toBe(true);
     expect(commands.supportsBackgroundProcesses()).toBe(true);
     expect(commands.supportsChatSuggestions()).toBe(true);
     expect(commands.supportsMessageFiles()).toBe(true);

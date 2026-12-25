@@ -1,32 +1,32 @@
 @layer pages {
-  /* Standing Work stays in the panel's row language: hairlines and quiet
+  /* Automation stays in the panel's row language: hairlines and quiet
      status marks, with no card inside the details surface. */
 
-  .standing-work {
+  .automation {
     display: grid;
     gap: var(--sp-3);
     min-width: 0;
   }
 
-  .standing-work__space-paused {
+  .automation__space-paused {
     margin-bottom: var(--sp-1);
   }
 
-  .standing-work__run-paused {
+  .automation__run-paused {
     margin: 0;
     color: var(--ink-4);
     font-size: var(--text-sm);
     line-height: 1.5;
   }
 
-  .standing-work__summary {
+  .automation__summary {
     margin: 0;
     color: var(--ink-4);
     font-size: var(--text-sm);
     line-height: 1.5;
   }
 
-  .standing-work__preview {
+  .automation__preview {
     display: grid;
     margin: 0;
     padding: 0;
@@ -34,7 +34,7 @@
     list-style: none;
   }
 
-  .standing-work__preview-row {
+  .automation__preview-row {
     display: flex;
     align-items: center;
     gap: var(--sp-3);
@@ -42,40 +42,40 @@
     padding: var(--sp-2) 0;
   }
 
-  .standing-work__preview-row + .standing-work__preview-row {
+  .automation__preview-row + .automation__preview-row {
     border-top: 1px solid var(--line-soft);
   }
 
-  .standing-work__preview-name {
+  .automation__preview-name {
     flex: 1;
     min-width: 0;
     overflow-wrap: anywhere;
     font-size: var(--text-md);
   }
 
-  .standing-work__status {
+  .automation__status {
     width: fit-content;
     flex: none;
     line-height: 1.35;
   }
 
-  .standing-work__status--failed {
+  .automation__status--failed {
     border-color: var(--danger-line);
     color: var(--danger);
   }
 
-  .standing-work__status--done {
+  .automation__status--done {
     border-color: var(--line-strong);
     color: var(--success);
   }
 
-  .standing-work__actions {
+  .automation__actions {
     display: flex;
     flex-wrap: wrap;
     gap: var(--sp-2);
   }
 
-  .standing-work__empty {
+  .automation__empty {
     padding-top: var(--sp-2);
   }
 }

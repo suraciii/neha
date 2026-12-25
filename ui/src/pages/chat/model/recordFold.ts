@@ -227,15 +227,15 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
   ) {
     if (event.kind === "neha.space.updated") {
       const allow = event.data.allow_personal_providers;
-      const paused = event.data.standing_work_paused;
+      const paused = event.data.automations_paused;
       const policy: Partial<SpacePolicyState> = {};
       if (typeof allow === "boolean") policy.allowPersonalProviders = allow;
-      if (typeof paused === "boolean") policy.standingWorkPaused = paused;
+      if (typeof paused === "boolean") policy.automationsPaused = paused;
       if (Object.keys(policy).length > 0) host.updateSpacePolicy(policy);
-      if (typeof paused === "boolean") host.standingWork.applySpacePaused(paused);
+      if (typeof paused === "boolean") host.automation.applySpacePaused(paused);
       host.updateSettings({
         ...(typeof allow === "boolean" ? { allowPersonalProviders: allow } : {}),
-        ...(typeof paused === "boolean" ? { standingWorkPaused: paused } : {}),
+        ...(typeof paused === "boolean" ? { automationsPaused: paused } : {}),
       });
     }
     if (event.kind === "neha.user.updated" || event.kind === "neha.user.transferred") {
@@ -391,7 +391,7 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     host.botPage.memoryChanged(changed);
     return;
   }
-  if (host.standingWork.applyEvent(event)) return;
+  if (host.automation.applyEvent(event)) return;
   if (event.kind === "neha.provider.models_updated" || event.kind === "neha.provider.updated") {
     host.setProviderEvents((count) => count + 1);
     return;
@@ -811,7 +811,7 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
       return;
     }
     host.groups.reconcileGroupAudience(run);
-    // A Standing Work history row keeps its Run's later result. Refresh any
+    // An Automation history row keeps its Run's later result. Refresh any
     // loaded history that contains this Run, including a quiet Watcher check.
     for (const [work, history] of Object.entries(host.chat.standing.history)) {
       if (
@@ -821,7 +821,7 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
             entry.outcome.run === run,
         )
       ) {
-        void host.standingWork.loadHistory(work, true);
+        void host.automation.loadHistory(work, true);
       }
     }
     if (retiredField("quiet", isBoolean) === true || host.run.isQuiet(run)) {

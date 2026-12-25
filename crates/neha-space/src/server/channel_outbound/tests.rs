@@ -119,7 +119,7 @@ fn the_delivery_matrix_answers_every_row() {
 
 #[test]
 fn a_short_automation_result_reaches_the_phone() {
-    // Standing Work may finish in seconds; the User was not at the desk,
+    // Automation may finish in seconds; the User was not at the desk,
     // so it is pushed without the two-minute rule.
     assert_eq!(delivery_decision(short_result(true)), Delivery::Proactive);
     // The other smart rules still decide it.
@@ -788,13 +788,13 @@ fn keepalive_has_work_includes_active_watchers() {
     let mut state = neha_record::state::State::default();
     let user = Id::new();
     let work_id = Id::new();
-    let watch = neha_record::state::StandingWorkView {
+    let watch = neha_record::state::AutomationView {
         work: work_id,
         bot: Id::new(),
         conversation: Id::new(),
         creator: user,
         name: "PR Watcher".to_owned(),
-        trigger: StandingTrigger::Watch(neha::record::StandingWatch {
+        trigger: AutomationTrigger::Watch(neha::record::AutomationWatch {
             command: "gh pr list".to_owned(),
             every_seconds: 300,
         }),
@@ -812,9 +812,9 @@ fn keepalive_has_work_includes_active_watchers() {
         can_manage: None,
         workday_calendar_known: None,
     };
-    state.standing_work.insert(work_id, watch);
+    state.automation.insert(work_id, watch);
     assert!(keepalive::keepalive_has_work(&state, user, 1_000_000));
-    state.standing_work.get_mut(&work_id).unwrap().paused = true;
+    state.automation.get_mut(&work_id).unwrap().paused = true;
     assert!(!keepalive::keepalive_has_work(&state, user, 1_000_000));
 }
 
@@ -3051,7 +3051,7 @@ async fn append_finished_standing_run(
                 "bot": bot,
                 "command": command,
                 "message": trigger,
-                "origin": RunOrigin::StandingWork,
+                "origin": RunOrigin::Automation,
                 "allow_silent": true,
             }),
         )
@@ -3106,7 +3106,7 @@ async fn append_finished_standing_run(
 }
 
 #[tokio::test]
-async fn a_silent_standing_work_run_sends_no_channel_message() {
+async fn a_silent_automation_run_sends_no_channel_message() {
     use neha::record::{Author, EventDraft, EventKind, RunFinished};
     use neha_record_sql::store::AppendRequest;
 
@@ -3130,7 +3130,7 @@ async fn a_silent_standing_work_run_sends_no_channel_message() {
         .store
         .append(AppendRequest::new(
             Id::new(),
-            "channel-silent-standing-setup".to_owned(),
+            "channel-silent-automation-setup".to_owned(),
             vec![
                 EventDraft::new(
                     EventKind::UserJoined,
@@ -3193,7 +3193,7 @@ async fn a_silent_standing_work_run_sends_no_channel_message() {
             .unwrap();
     assert!(
         finished_run(server, &silent, None).await.is_none(),
-        "a silent Standing Work Run has nothing to send to the phone"
+        "a silent Automation Run has nothing to send to the phone"
     );
 
     let failed_run = Id::new();
@@ -3217,7 +3217,7 @@ async fn a_silent_standing_work_run_sends_no_channel_message() {
     .unwrap();
     let failed = finished_run(server, &failed, None)
         .await
-        .expect("a failed Standing Work Run still reaches the phone");
+        .expect("a failed Automation Run still reaches the phone");
     assert_eq!((failed.chat, failed.bot), (chat, bot));
 
     let answered_run = Id::new();
@@ -3242,7 +3242,7 @@ async fn a_silent_standing_work_run_sends_no_channel_message() {
     .unwrap();
     let answered = finished_run(server, &answered, None)
         .await
-        .expect("an answered Standing Work Run reaches the phone");
+        .expect("an answered Automation Run reaches the phone");
     assert_eq!((answered.chat, answered.bot), (chat, bot));
 
     running.shutdown().await;

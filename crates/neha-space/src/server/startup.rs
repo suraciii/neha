@@ -1167,7 +1167,7 @@ impl SpaceServer {
                     clock,
                     space_config.limits.unattended_expiry,
                 ),
-                standing: std::sync::Arc::new(neha_bot::automation::StandingControl::new(
+                standing: std::sync::Arc::new(neha_bot::automation::AutomationControl::new(
                     space_config.limits,
                 )),
                 package_indexes: crate::package_index::PackageIndexCache::default(),

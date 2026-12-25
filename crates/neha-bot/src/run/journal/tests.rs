@@ -194,16 +194,16 @@ fn an_ordinary_run_stops_at_its_action_limit_not_one_action_earlier() {
 }
 
 #[test]
-fn standing_work_uses_the_stricter_action_limit() {
-    for (run_limit, standing_limit) in [(2, 3), (3, 2)] {
+fn automation_uses_the_stricter_action_limit() {
+    for (run_limit, automation_limit) in [(2, 3), (3, 2)] {
         let limits = LimitsConfig {
             run_max_actions: run_limit,
-            standing_work_max_actions: standing_limit,
+            automation_max_actions: automation_limit,
             ..LimitsConfig::default()
         };
         assert!(
             exceeded_budget(
-                RunOrigin::StandingWork,
+                RunOrigin::Automation,
                 1,
                 None,
                 None,
@@ -214,7 +214,7 @@ fn standing_work_uses_the_stricter_action_limit() {
         );
         assert_eq!(
             exceeded_budget(
-                RunOrigin::StandingWork,
+                RunOrigin::Automation,
                 2,
                 None,
                 None,
@@ -2222,22 +2222,22 @@ fn minimal_prompts_never_skip_a_tainted_automation_write() {
     );
     assert!(
         !skips(&state, &run_view, "remember", ApprovalMode::Standard),
-        "Standard never skips a tainted Standing Work write"
+        "Standard never skips a tainted Automation write"
     );
     // A clean OwnerSchedule never takes the generic Minimal skip: its Local
     // machine actions are handled by the local planner under the Allow policy
     // only, and unattended Space MCP, management, or Automation writes keep
     // their cards.
     let work = neha::id::Id::new();
-    state.standing_work.insert(
+    state.automation.insert(
         work,
-        neha_record::state::StandingWorkView {
+        neha_record::state::AutomationView {
             work,
             bot,
             conversation: chat,
             creator: owner,
             name: "Daily".to_owned(),
-            trigger: neha::record::StandingTrigger::Schedule(neha::record::StandingSchedule {
+            trigger: neha::record::AutomationTrigger::Schedule(neha::record::AutomationSchedule {
                 at: None,
                 every_seconds: Some(300),
                 daily: None,
@@ -2262,9 +2262,9 @@ fn minimal_prompts_never_skip_a_tainted_automation_write() {
     );
     let mut schedule = run_view.clone();
     schedule.id = neha::id::Id::new();
-    schedule.origin = neha::record::RunOrigin::StandingWork;
-    schedule.standing_work = Some(work);
-    schedule.origin_standing_work = Some(work);
+    schedule.origin = neha::record::RunOrigin::Automation;
+    schedule.automation = Some(work);
+    schedule.origin_automation = Some(work);
     assert!(
         !super::approval::minimal_prompts_may_skip_with_taint(&state, &schedule, false),
         "a clean OwnerSchedule never takes the generic Minimal skip"

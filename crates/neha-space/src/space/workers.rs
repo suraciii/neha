@@ -2427,7 +2427,7 @@ fn live_interactive_demand(server: &SpaceServer, runtime: &WorkerRuntime, comput
 ///
 /// Interactive work (a running interactive Run, a managed background process,
 /// a watched or held screen) or a live manual hold is P0; `always_on` and
-/// unattended Standing Work without interactive demand are P1. A background
+/// unattended Automation without interactive demand are P1. A background
 /// queue seat is P0 too: it carries the queue place a User's Run had already
 /// earned, so the Supervisor must not demote it while the Chat talks in the
 /// foreground. This mirrors the priority the tick sends on `start`, so a

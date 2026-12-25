@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex};
 
 use neha::id::Id;
 use neha::record::{
-    ApprovalMode, ApprovalReason, ApprovalScope, Author, ComputerSharing, EventDraft, EventKind,
-    LocalExecutionPolicy, RunOrigin, StandingSchedule, StandingTrigger, TaskState,
+    ApprovalMode, ApprovalReason, ApprovalScope, Author, AutomationSchedule, AutomationTrigger,
+    ComputerSharing, EventDraft, EventKind, LocalExecutionPolicy, RunOrigin, TaskState,
 };
 use neha_loop::tools::{
     BoardTaskArguments, CreateBoardArguments, RouteToBoardArguments, SpaceManagementCall,
@@ -20,7 +20,7 @@ use crate::commands::tests::test_support::{primary_bot_fixture, run_log_for};
 use neha_bot::run::journal::{
     ApprovalPlan, PromptParts, RunLog, plan_approval_async, plan_approval_bound,
 };
-use neha_record::state::{AccessView, BotView, ChatView, RunStatus, RunView, StandingWorkView};
+use neha_record::state::{AccessView, AutomationView, BotView, ChatView, RunStatus, RunView};
 
 struct Panel {
     space: TestSpace,
@@ -90,15 +90,15 @@ async fn panel(kind: &str, policy: Option<LocalExecutionPolicy>) -> Panel {
         state.bots.insert(bot.id, bot.clone());
         state.runs.insert(run.id, run.clone());
         state.attended_runs.insert(run.id);
-        state.standing_work.insert(
+        state.automation.insert(
             work,
-            StandingWorkView {
+            AutomationView {
                 work,
                 bot: bot.id,
                 conversation: bot.chat,
                 creator: owner,
                 name: "Daily".to_owned(),
-                trigger: StandingTrigger::Schedule(StandingSchedule {
+                trigger: AutomationTrigger::Schedule(AutomationSchedule {
                     at: None,
                     every_seconds: Some(300),
                     daily: None,
@@ -185,10 +185,10 @@ impl Panel {
             .expect("the Computer")
             .execution_policy = Some(policy);
         let run = state.runs.get_mut(&self.run.id).expect("the Run");
-        run.origin = RunOrigin::StandingWork;
+        run.origin = RunOrigin::Automation;
         run.origin_attended = false;
-        run.origin_standing_work = Some(self.work);
-        run.standing_work = Some(self.work);
+        run.origin_automation = Some(self.work);
+        run.automation = Some(self.work);
         run.computer = Some(self.computer);
         state.attended_runs.remove(&self.run.id);
     }

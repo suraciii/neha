@@ -4,7 +4,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import type { Bot, Commands, Computer, MemoryList, Rule } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { FakeCommands, space } from "@/test/fakeSpace";
-import { emptyStandingWork } from "../../model/standing";
+import { emptyAutomations } from "../../model/automation";
 import BotPanel from "../BotPanel";
 
 const memories = (): MemoryList => ({ entries: [], used: {}, limits: {} });
@@ -70,13 +70,13 @@ function renderPanel(options: PanelOptions = {}) {
       onMemoryRemove={() => {}}
       onMemorySave={async () => true}
       onOpenApprovals={onOpenApprovals}
-      standing={emptyStandingWork()}
-      onStandingLoad={() => {}}
-      onStandingHistory={() => {}}
-      onStandingPause={() => {}}
-      onStandingRun={() => {}}
-      onStandingRemove={async () => {}}
-      onStandingEdit={() => {}}
+      standing={emptyAutomations()}
+      onAutomationLoad={() => {}}
+      onAutomationHistory={() => {}}
+      onAutomationPause={() => {}}
+      onAutomationRun={() => {}}
+      onAutomationRemove={async () => {}}
+      onAutomationEdit={() => {}}
       notificationBusy={() => false}
       notificationMuted={() => false}
       onNotificationMute={async () => true}

@@ -1102,7 +1102,7 @@ pub const SOFT_HANDOFF_WARN_HOP: u8 = 3;
 
 /// The trigger input a Run's first User Message carries.
 ///
-/// A Standing Work instruction, a Board Task's completed prerequisites, and a
+/// An Automation instruction, a Board Task's completed prerequisites, and a
 /// loop notice describe why this Run exists, not who the Bot is, so they
 /// travel with the Run's trigger instead of its system prompt: consecutive
 /// Runs in one Conversation then share a byte-identical prompt prefix. The
@@ -1116,7 +1116,7 @@ pub fn run_trigger_prompt(
     current_bot: Id,
 ) -> Option<String> {
     let mut sections = Vec::new();
-    if let Some(instruction) = state.standing_instruction(run) {
+    if let Some(instruction) = state.automation_instruction(run) {
         sections.push(instruction.to_owned());
     }
     if let Some(needs) = needs_prompt(prerequisite_evidence) {
@@ -2450,12 +2450,8 @@ fn trigger_date_note(
         .runs
         .get(&run_id)
         .or_else(|| snapshot.runs.get(&run_id));
-    if run.is_some_and(|run| {
-        matches!(
-            run.origin,
-            RunOrigin::StandingWork | RunOrigin::ProcessEvent
-        )
-    }) {
+    if run.is_some_and(|run| matches!(run.origin, RunOrigin::Automation | RunOrigin::ProcessEvent))
+    {
         return None;
     }
     if let Some(tz) = run.and_then(|run| run.session_time_zone.as_deref())
@@ -2569,7 +2565,7 @@ pub fn history_messages_from_snapshot(
     }
     // The Run's trigger input rides its first User Message: the system prompt
     // stays byte-identical across consecutive Runs in one Conversation. A Run
-    // without a recorded trigger Message (Standing Work) reads the same
+    // without a recorded trigger Message (Automation) reads the same
     // sections as a final User turn instead.
     if run_message.is_some()
         && !process_event
@@ -8259,7 +8255,7 @@ mod tests {
             .runs
             .get_mut(&fixture.run)
             .unwrap()
-            .standing_instruction = Some("Standing Work parser-check was triggered.".to_owned());
+            .automation_instruction = Some("Automation parser-check was triggered.".to_owned());
         let completed = Id::new();
         let evidence = HashMap::from([(
             root,
@@ -8277,7 +8273,7 @@ mod tests {
                 message
                     .content
                     .as_deref()
-                    .is_some_and(|text| text.contains("Standing Work parser-check was triggered."))
+                    .is_some_and(|text| text.contains("Automation parser-check was triggered."))
             })
             .expect("the trigger Message carries the Run's input");
         assert_eq!(trigger.role, LoopRole::User);
@@ -8289,7 +8285,7 @@ mod tests {
             "both trigger sections ride the same Message: {trigger:?}"
         );
         assert!(
-            !prompt(&fixture).contains("Standing Work parser-check"),
+            !prompt(&fixture).contains("Automation parser-check"),
             "the trigger input stays out of the system prompt"
         );
     }
@@ -9378,16 +9374,16 @@ mod tests {
             Some("What day is today?\n\n[Current date: 2026-12-22 (Tuesday), timezone: UTC]")
         );
 
-        // StandingWork already carries its own scheduled/current timestamp cue.
-        fixture.state.runs.get_mut(&run_id).unwrap().origin = RunOrigin::StandingWork;
-        let standing_history = history_messages_from_snapshot(
+        // Automation already carries its own scheduled/current timestamp cue.
+        fixture.state.runs.get_mut(&run_id).unwrap().origin = RunOrigin::Automation;
+        let automation_history = history_messages_from_snapshot(
             &snapshot,
             fixture.state.hot(),
             Some(message_id),
             &HashMap::new(),
         );
         assert_eq!(
-            standing_history[0].content.as_deref(),
+            automation_history[0].content.as_deref(),
             Some("What day is today?")
         );
 

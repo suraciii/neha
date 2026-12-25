@@ -14,12 +14,12 @@ use serde::Serialize;
 
 use crate::db::DbExec;
 use crate::projection::{
-    ActiveRunEntryRow, ActiveRunRow, ApprovalExceptionRow, ApprovalRuleRow, BoardGrantRow,
-    BoardRow, BotRow, ChatRow, ComputerGrantRow, ComputerRow, FirstUseConsentRow, GroupMemberRow,
-    GroupRow, HotProjectionRows, HydratedProjectionTrust, LabsOverrideRow, McpRow, ModelRow,
-    NotificationMuteRow, OwnerComputerConsentRow, PluginRow, ProjectionMetadata,
+    ActiveRunEntryRow, ActiveRunRow, ApprovalExceptionRow, ApprovalRuleRow, AutomationRow,
+    BoardGrantRow, BoardRow, BotRow, ChatRow, ComputerGrantRow, ComputerRow, FirstUseConsentRow,
+    GroupMemberRow, GroupRow, HotProjectionRows, HydratedProjectionTrust, LabsOverrideRow, McpRow,
+    ModelRow, NotificationMuteRow, OwnerComputerConsentRow, PluginRow, ProjectionMetadata,
     ProjectionMutation, ProjectionTable, ProviderRow, QuestionRow, ScreenGenerationRow,
-    ScreenMoveRow, ScriptRunConsentRow, SkillRow, SpaceSettingsRow, SpaceUserRow, StandingWorkRow,
+    ScreenMoveRow, ScriptRunConsentRow, SkillRow, SpaceSettingsRow, SpaceUserRow,
     StoredActiveRunChildrenRow, StoredVaultRunGrantRow, UserPreferenceRow, VaultEntryRow, writer,
 };
 use neha_record::commit::CommitPlan;
@@ -592,8 +592,8 @@ async fn load_hot_runtime_entities(
         })
         .collect::<Result<Vec<_>, sqlx::Error>>()?;
 
-    let mut standing_works_q = exec.sql();
-    standing_works_q
+    let mut automations_q = exec.sql();
+    automations_q
         .push(
             "SELECT work_id, bot_id, conversation_id, creator_id, name, trigger_json, prompt, \
              prompt_author_id, time_zone, paused, done, next_due, failures, seq, \
@@ -601,12 +601,12 @@ async fn load_hot_runtime_entities(
         )
         .where_space_only()
         .push(" ORDER BY work_id ASC");
-    let standing_works = exec
-        .fetch_all(standing_works_q)
+    let automations = exec
+        .fetch_all(automations_q)
         .await?
         .into_iter()
         .map(|row| {
-            Ok(StandingWorkRow {
+            Ok(AutomationRow {
                 work_id: row.get_str("work_id")?,
                 bot_id: row.get_str("bot_id")?,
                 conversation_id: row.get_str("conversation_id")?,
@@ -635,7 +635,7 @@ async fn load_hot_runtime_entities(
     rows.group_members = group_members;
     rows.boards = boards;
     rows.board_grants = board_grants;
-    rows.standing_works = standing_works;
+    rows.automations = automations;
     Ok(())
 }
 
@@ -669,7 +669,7 @@ async fn load_hot_config_entities(
                 default_thinking: row.get_opt_str("default_thinking")?,
                 review_model_id: row.get_opt_str("review_model_id")?,
                 welcome_bot_setting: row.get_opt_int("welcome_bot_setting")?,
-                standing_work_paused: row.get_int("standing_work_paused")?,
+                automations_paused: row.get_int("standing_work_paused")?,
                 allow_personal_providers_setting: row
                     .get_opt_int("allow_personal_providers_setting")?,
                 desktop_quotas_json: row.get_opt_str("desktop_quotas_json")?,

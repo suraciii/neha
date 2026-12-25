@@ -152,7 +152,7 @@ async fn space_policy_quota_and_review_model_commands_read_and_send_the_named_ch
     let (url, commands, space) = fake_space(move |command| match command {
         CommandCall::SpaceSettings => Ok(json!({
             "welcome_bot": true,
-            "standing_work_paused": false,
+            "automations_paused": false,
             "allow_personal_providers": true,
             "default_thinking": null,
             "default_thinking_preference": null,
@@ -179,14 +179,14 @@ async fn space_policy_quota_and_review_model_commands_read_and_send_the_named_ch
         })),
         CommandCall::SpaceUpdate {
             welcome_bot,
-            standing_work_paused,
+            automations_paused,
             allow_personal_providers,
         } => {
             // Only the named policy travels; the retired flag stays absent.
             assert!(welcome_bot.is_none(), "the retired flag stays absent");
             Ok(json!({
                 "welcome_bot": true,
-                "standing_work_paused": standing_work_paused.unwrap_or(false),
+                "automations_paused": automations_paused.unwrap_or(false),
                 "allow_personal_providers": allow_personal_providers.unwrap_or(true),
                 "user": Id::new(),
             }))
@@ -325,13 +325,9 @@ async fn space_policy_quota_and_review_model_commands_read_and_send_the_named_ch
         .filter_map(|command| match command {
             CommandCall::SpaceUpdate {
                 welcome_bot,
-                standing_work_paused,
+                automations_paused,
                 allow_personal_providers,
-            } => Some((
-                *welcome_bot,
-                *standing_work_paused,
-                *allow_personal_providers,
-            )),
+            } => Some((*welcome_bot, *automations_paused, *allow_personal_providers)),
             _ => None,
         })
         .collect::<Vec<_>>();

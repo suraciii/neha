@@ -1741,9 +1741,9 @@ async fn import_sqlite_archive_round_trip_sanitizes_and_verifies() {
                 .values()
                 .all(|bot| bot.computer == new_computer_id)
         );
-        assert_eq!(state.standing_work.len(), 1);
-        assert!(state.standing_work[&fixture.ids.work].paused);
-        assert!(!state.standing_work[&fixture.ids.work].done);
+        assert_eq!(state.automation.len(), 1);
+        assert!(state.automation[&fixture.ids.work].paused);
+        assert!(!state.automation[&fixture.ids.work].done);
         assert_eq!(state.plugins.len(), 1);
         assert_eq!(state.plugins[0].digest, fixture.plugin_digest);
     }
@@ -2897,8 +2897,8 @@ mod postgres {
                     .values()
                     .all(|bot| bot.computer == new_computer_id)
             );
-            assert_eq!(state.standing_work.len(), 1);
-            assert!(state.standing_work[&fixture.ids.work].paused);
+            assert_eq!(state.automation.len(), 1);
+            assert!(state.automation[&fixture.ids.work].paused);
         }
         drop(projected);
         let record = Arc::try_unwrap(record).ok().expect("single record handle");

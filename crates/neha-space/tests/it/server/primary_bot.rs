@@ -330,7 +330,7 @@ async fn a_historical_welcome_bot_off_does_not_suppress_a_joining_members_primar
         vec![EventDraft::new(
             EventKind::SpaceUpdated,
             Author::User(owner_id),
-            json!({"welcome_bot": false, "standing_work_paused": false}),
+            json!({"welcome_bot": false, "automations_paused": false}),
         )],
     )
     .await;

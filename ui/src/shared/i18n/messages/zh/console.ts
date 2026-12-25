@@ -342,7 +342,7 @@ const console: Record<ConsoleKey, string> = {
   "console.create.start": "创建并开始",
   "console.create.title": "创建 Space",
   "console.create.unavailable": "暂时无法创建 Space，请稍后重试。",
-  "console.departure_impact.affected_other_standing_work":
+  "console.departure_impact.affected_other_automations":
     "受影响的其他成员在这些 Bot 上创建的自动化：{count}",
   "console.departure_impact.empty": "不会影响任何 Bot、页面、群组或任务。",
   "console.departure_impact.groups_needing_successor": "需要在群组内选择继任者的群组：{count}",
