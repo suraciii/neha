@@ -288,10 +288,23 @@ test("root views, the local start, and a failed open report stable codes beside 
     message: "this app has no deployment root",
   });
 
-  // A view that fails while opening a known root keeps the raw message and
-  // carries the operation-level code.
+  // Opening a known root from either the Space or the picker targets /console explicitly.
+  const openedRoots = [];
   ctx.rootForSender = () => ({ key: "local", root: "https://deploy.example" });
   ctx.pickerRoot = () => ({ key: "local", root: "https://deploy.example" });
+  ctx.openRoot = async (...args) => {
+    openedRoots.push(args);
+  };
+  ctx.closePicker = () => {};
+  assert.deepEqual(await app.ipc.get(CHANNELS.openYourSpaces)(event), { ok: true });
+  assert.deepEqual(await app.ipc.get(CHANNELS.spacesOpenRoot)(pickerEvent), { ok: true });
+  assert.deepEqual(openedRoots, [
+    ["https://deploy.example", "https://deploy.example/console", "local"],
+    ["https://deploy.example", "https://deploy.example/console", "local"],
+  ]);
+
+  // A view that fails while opening a known root keeps the raw message and
+  // carries the operation-level code.
   ctx.openRoot = async () => {
     throw new Error("view failed");
   };

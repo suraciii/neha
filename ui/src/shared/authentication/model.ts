@@ -5,6 +5,17 @@ import { browserLocation } from "@/shared/lib/navigation";
 
 export type EntryMode = "login" | "setup" | "space-invite" | "register" | "reset";
 
+/**
+ * The home target an entry or Console fallback links to.
+ *
+ * A multi-Space (subdomain) Deployment may serve a custom homepage at `/` from
+ * its reverse proxy, so Neha's own links stay on `/console`. Single-origin and
+ * Local Deployments serve the Space at `/`.
+ */
+export function authHomeHref(config: { address_mode?: string | null } | null | undefined): string {
+  return config?.address_mode === "subdomain" ? "/console" : "/";
+}
+
 export function fragmentToken(): string {
   const raw = window.location.hash.slice(1);
   if (raw === "") return "";

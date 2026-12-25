@@ -264,4 +264,42 @@ describe("JoinView external sign-in", () => {
     flush(() => fireEvent.click(errored.getByRole("button", { name: "Try again" })));
     expect(retry).toHaveBeenCalledTimes(1);
   });
+
+  it("links back to /console on subdomain deployments and / on single-origin deployments", () => {
+    const missingSubdomain = render(() => (
+      <JoinView
+        {...joinProps()}
+        inviteToken=""
+        config={{ email_delivery: true, address_mode: "subdomain" }}
+      />
+    ));
+    expect(
+      missingSubdomain.getByRole("link", { name: "Back to Your Spaces" }).getAttribute("href"),
+    ).toBe("/console");
+    cleanup();
+
+    const invalidSubdomain = render(() => (
+      <JoinView
+        {...joinProps()}
+        inviteQuota={null}
+        inviteLookupStatus="invalid"
+        config={{ email_delivery: true, address_mode: "subdomain" }}
+      />
+    ));
+    expect(
+      invalidSubdomain.getByRole("link", { name: "Back to Your Spaces" }).getAttribute("href"),
+    ).toBe("/console");
+    cleanup();
+
+    const missingSingleOrigin = render(() => (
+      <JoinView
+        {...joinProps()}
+        inviteToken=""
+        config={{ email_delivery: true, address_mode: "single_origin" }}
+      />
+    ));
+    expect(
+      missingSingleOrigin.getByRole("link", { name: "Back to Your Spaces" }).getAttribute("href"),
+    ).toBe("/");
+  });
 });

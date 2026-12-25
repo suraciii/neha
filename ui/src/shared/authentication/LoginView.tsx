@@ -31,6 +31,7 @@ import { createResendCooldown } from "./cooldown";
 import ExternalProviders from "./ExternalProviders";
 import { clearOAuthError, oauthErrorCode, oauthErrorText } from "./external";
 import {
+  authHomeHref,
   clearFragment,
   entryError,
   formatDeviceCode,
@@ -397,7 +398,7 @@ export default function LoginView(props: LoginViewProps) {
   };
 
   return (
-    <AuthShell title={title()} hint={hint()}>
+    <AuthShell title={title()} hint={hint()} homeHref={authHomeHref(props.config)}>
       <Show when={props.deviceCode}>
         {(code) => (
           <Banner tone="info" class="auth__banner">

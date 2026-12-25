@@ -825,4 +825,38 @@ describe("Space invitation external sign-in", () => {
       else Reflect.deleteProperty(window, "matchMedia");
     }
   });
+
+  it("links Brand and failure recovery to /console on subdomain deployments and / on single-origin", async () => {
+    vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(answer({ code: "invitation_expired" }, 410))
+      .mockResolvedValueOnce(answer({ code: "invitation_expired" }, 410));
+
+    const subdomainView = render(() => (
+      <SpaceInviteView
+        config={{ ...config, ux_mode: "multi", address_mode: "subdomain" }}
+        token="expired-secret"
+      />
+    ));
+    await waitFor(() =>
+      expect(subdomainView.getByRole("link", { name: "Back to Neha" }).getAttribute("href")).toBe(
+        "/console",
+      ),
+    );
+    expect(within(subdomainView.getByRole("banner")).getByRole("link").getAttribute("href")).toBe(
+      "/console",
+    );
+    cleanup();
+
+    const singleOriginView = render(() => (
+      <SpaceInviteView config={config} token="expired-secret" />
+    ));
+    await waitFor(() =>
+      expect(
+        singleOriginView.getByRole("link", { name: "Back to Neha" }).getAttribute("href"),
+      ).toBe("/"),
+    );
+    expect(
+      within(singleOriginView.getByRole("banner")).getByRole("link").getAttribute("href"),
+    ).toBe("/");
+  });
 });

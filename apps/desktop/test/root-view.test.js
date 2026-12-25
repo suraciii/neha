@@ -372,6 +372,7 @@ test("a pre-PR5 Space lazily bootstraps, signs in via an independent root view, 
   shell.advanceNow(1_000);
   const opened = await shell.ipc.get("desktop:open-your-spaces")({ sender: spaceView.webContents });
   assert.equal(opened.ok, true);
+  assert.equal(rootView.webContents.url, `${ROOT}/console`);
   const back = menuItem(shell.menu(), "Back to acme.example.com");
   assert.ok(back, "the native menu offers a way back to the source Space");
   back.click();
@@ -422,6 +423,14 @@ test("a pre-PR5 Space lazily bootstraps, signs in via an independent root view, 
   await shell.ipc.get("desktop:spaces-open")({ sender: launcherView.webContents }, SPACE);
   await flush();
   assert.equal(bootstrapProbes().length, 1, "persisted bootstrap metadata is not re-probed");
+
+  const yourSpacesItem = menuItem(shell.menu(), "Your Spaces");
+  assert.ok(yourSpacesItem, "the native menu offers Your Spaces from a Space view");
+  yourSpacesItem.click();
+  await flush();
+  assert.equal(rootView.webContents.url, `${ROOT}/console`);
+  menuItem(shell.menu(), "Back to acme.example.com").click();
+  await flush();
 
   // A brand-new Space opened through a root handoff stamps subdomain metadata directly.
   await shell.ipc.get("desktop:open-your-spaces")({ sender: spaceView.webContents });
@@ -946,7 +955,7 @@ test("adding a Subdomain deployment's bare root by address opens bridge-less and
     view.options.webPreferences.additionalArguments.includes("--neha-root"),
   );
   assert.ok(rootView, "the bare root opens in the bridge-less root view");
-  assert.equal(rootView.webContents.url, `${root}/`);
+  assert.equal(rootView.webContents.url, `${root}/console`);
   assert.equal(
     shell.views.some(
       (view) =>

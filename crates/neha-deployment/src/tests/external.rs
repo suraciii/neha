@@ -70,6 +70,10 @@ async fn fixture_with_operator(auth: AuthConfig) -> (Fixture, String) {
 /// Only the tests that exercise what a deployment does before Operator setup
 /// use this; everywhere else [`fixture_with`] is the starting state.
 async fn uninitialized_fixture_with(auth: AuthConfig) -> Fixture {
+    uninitialized_fixture_with_mode(auth, false).await
+}
+
+async fn uninitialized_fixture_with_mode(auth: AuthConfig, multi_space: bool) -> Fixture {
     let directory = tempfile::tempdir().expect("a temporary directory");
     let ui = directory.path().join("ui");
     std::fs::create_dir_all(ui.join("assets")).expect("the client assets directory");
@@ -85,18 +89,29 @@ async fn uninitialized_fixture_with(auth: AuthConfig) -> Fixture {
         origin: ORIGIN.to_owned(),
         external_origin: None,
         ui: Some(ui),
-        multi_space: false,
+        multi_space,
         worker_config: None,
         mailer: None,
     };
-    let running = Hosting::start_for_test_with_auth(
-        config,
-        listener,
-        neha_space::config::DeploymentMode::Standalone,
-        auth,
-    )
-    .await
-    .expect("the deployment starts");
+    let running = if multi_space {
+        Hosting::start_for_test_with_auth_and_private_endpoints(
+            config,
+            listener,
+            neha_space::config::DeploymentMode::Standalone,
+            auth,
+        )
+        .await
+        .expect("the multi-Space deployment starts")
+    } else {
+        Hosting::start_for_test_with_auth(
+            config,
+            listener,
+            neha_space::config::DeploymentMode::Standalone,
+            auth,
+        )
+        .await
+        .expect("the deployment starts")
+    };
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .tls_certs_only(std::iter::empty())
@@ -2501,4 +2516,89 @@ async fn removing_another_accounts_identity_is_not_found() {
             .len(),
         1
     );
+}
+
+#[tokio::test]
+async fn multi_space_external_sign_in_defaults_to_console_and_preserves_return_to() {
+    let idp = MockIdp::start().await;
+    let mut external = provider(&idp);
+    external.allow_sign_up = Some(true);
+    let fixture = uninitialized_fixture_with_mode(auth(external), true).await;
+    let token = std::fs::read_to_string(fixture._directory.path().join("host/operator-token"))
+        .expect("the multi-Space operator token")
+        .trim()
+        .to_owned();
+    let setup = fixture
+        .post(
+            "/api/host/setup",
+            DOMAIN,
+            None,
+            json!({
+                "token": token,
+                "email": "owner@example.com",
+                "display_name": "Owner",
+                "password": "correct horse battery",
+            }),
+        )
+        .await;
+    assert_eq!(setup.status(), StatusCode::OK);
+    // Keep default_space_quota at 0 so a new Account signs in without starter
+    // Space onboarding and falls through to the default post-sign-in location.
+    let store = &fixture._running.hosting.cp.store;
+    let mut config = store
+        .deployment_config()
+        .await
+        .expect("the deployment configuration");
+    config.registration_mode = Some(neha_host::RegistrationMode::Open);
+    config.default_space_quota = Some(0);
+    config.updated_at = neha::time::Timestamp::now().as_microseconds();
+    store
+        .set_deployment_config(&config)
+        .await
+        .expect("update admission");
+
+    // 1. New Account with no return_to and no onboarding Space lands on /console.
+    let first = begin(&fixture, &idp).await;
+    idp.issue_identity(&first.nonce, Some(MEMBER_EMAIL), Some(true));
+    let response = callback(
+        &fixture,
+        &first,
+        Some(TEST_CODE),
+        None,
+        Some(&first.binding),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::FOUND);
+    assert_eq!(location(&response), "/console");
+    let _ = signed_in_cookie(&response);
+
+    // 2. Existing Account with no return_to also lands on /console.
+    let second = begin(&fixture, &idp).await;
+    idp.issue_identity(&second.nonce, Some(MEMBER_EMAIL), Some(true));
+    let response = callback(
+        &fixture,
+        &second,
+        Some(TEST_CODE),
+        None,
+        Some(&second.binding),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::FOUND);
+    assert_eq!(location(&response), "/console");
+    let _ = signed_in_cookie(&response);
+
+    // 3. Explicit safe return_to is preserved verbatim.
+    let explicit = begin_with(&fixture, &idp, "?return_to=%2Fdevice%3Fcode%3DABCD-2345").await;
+    idp.issue_identity(&explicit.nonce, Some(MEMBER_EMAIL), Some(true));
+    let response = callback(
+        &fixture,
+        &explicit,
+        Some(TEST_CODE),
+        None,
+        Some(&explicit.binding),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::FOUND);
+    assert_eq!(location(&response), "/device?code=ABCD-2345");
+    let _ = signed_in_cookie(&response);
 }

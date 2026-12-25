@@ -717,12 +717,12 @@ export default function ConsoleApp() {
     void ensureAdminTabLoaded(resolved, configValue);
   }
 
-  // A failed Space return that started at `/` or `/login` leaves the reader on
-  // a bare entry path; open the Deployment's default Console section instead.
-  function settleBarePath(): void {
+  // A signed-in visitor left on a bare entry path (`/`, `/login`, or `/setup`)
+  // opens the Deployment's default Console section instead of an empty page.
+  function settleBarePath(value: Config | null = config()): void {
     const path = window.location.pathname.replace(/\/+$/, "") || "/";
-    if (path !== "/" && path !== "/login") return;
-    replaceConsoleHistory(consoleHref(defaultSection()));
+    if (path !== "/" && path !== "/login" && path !== "/setup") return;
+    replaceConsoleHistory(consoleHref(defaultSection(value)));
     syncRoute();
   }
 
@@ -782,7 +782,7 @@ export default function ConsoleApp() {
       }
       if (value.account && !spaceJoining() && !resetting() && !device()) {
         await enterReturnSpace();
-        settleBarePath();
+        settleBarePath(value);
       } else {
         clearConsoleData();
       }
@@ -993,7 +993,7 @@ export default function ConsoleApp() {
       setReturnSpaceId(spaceId);
       setReturnFailed(failed);
       await enterReturnSpace(spaceId, failed);
-      settleBarePath();
+      settleBarePath(next);
       return;
     }
     if (next === null) return;
@@ -1003,6 +1003,7 @@ export default function ConsoleApp() {
       routeSettled = false;
     }
     if (!routeSettled) syncRoute();
+    settleBarePath(next);
     await loadAccountData();
   }
 
@@ -1015,6 +1016,7 @@ export default function ConsoleApp() {
     const entry = consoleEntryTarget(next);
     if (entry !== null) replaceConsoleHistory(entry);
     syncRoute();
+    settleBarePath(next);
     await loadAccountData();
   }
 
@@ -1612,7 +1614,24 @@ export default function ConsoleApp() {
                       <section class="host__card">
                         <h1>{t("console.admin.forbidden.title")}</h1>
                         <p class="host__muted">{t("console.admin.forbidden.hint")}</p>
-                        <Button variant="quiet" href="/">
+                        <Button
+                          variant="quiet"
+                          href={singleOrigin() ? "/" : consoleHref(defaultSection())}
+                          onClick={(event) => {
+                            if (
+                              singleOrigin() ||
+                              event.button !== 0 ||
+                              event.metaKey ||
+                              event.ctrlKey ||
+                              event.altKey ||
+                              event.shiftKey
+                            ) {
+                              return;
+                            }
+                            event.preventDefault();
+                            navigate(consoleHref(defaultSection()));
+                          }}
+                        >
                           {t(singleOrigin() ? "console.admin.backToSpace" : "console.admin.back")}
                         </Button>
                       </section>

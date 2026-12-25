@@ -546,7 +546,7 @@ function createTrayShell({ ctx, electron, lib }) {
           click: () => {
             ctx.showMainWindow();
             void ctx
-              .openRoot(root, `${root}/`, ctx.activeKey)
+              .openRoot(root, `${root}/console`, ctx.activeKey)
               .catch((error) => ctx.logLoadError("cannot open Your Spaces", root, error));
           },
         };
