@@ -119,8 +119,8 @@ Select a Bot's name in the Chat header to open its overview sidebar:
 
 - **Activity** shows live progress, the Bot's Computer status, and scheduled Automations. When the owner gave the Bot a description, **About** shows those words under four lines with an in-place expand; an empty description shows no About block. For recent work, look for the title or the request that started it. Select the entry for details.
 - **Library** collects Pages and Files the Bot sends you. Pinned items appear first. To find a File you uploaded, use [Search](#search-the-record).
-- The Bot's picture, name, and description are the reading entry: select the picture to change it, or the pencil beside the name to edit the name and description in place. A long name stays cut inside the row, and the full name is always readable in Bot settings.
-- **Bot settings** lets the Bot's owner edit the same name and description, **Working instructions**, **Memory**, **Automations**, **Model**, **Voice**, **Who can use it** (a reader the Bot is shared with sees this read-only), **Notifications from** the Bot, the Group response mode, and **Tools & permissions** (Computer, MCP tools, credentials, and Approval rules). The Share entry sits at the end of the identity row. **Voice** is this browser's read-aloud preference for the Bot, not a Bot setting: it stays on this device.
+- The Bot's picture, name, and description are the reading entry: select the picture to open the picture chooser in Bot settings, or the pencil beside the name to open Bot settings with the name and description ready to edit. A long name stays cut inside the row, and the full name is always readable in Bot settings.
+- **Bot settings** lets the Bot's owner edit the same name and description, **Working instructions**, **Memory**, **Automations**, **Model**, **Voice**, **Notifications from** the Bot, the Group response mode, and **Tools & permissions** (Computer, MCP tools, credentials, and Approval rules). The owner's **Share** entry sits at the end of the identity row, while a reader the Bot is shared with sees a read-only **Who can use it** row. **Voice** is this browser's read-aloud preference for the Bot, not a Bot setting: it stays on this device.
 
 You can also share a Bot's setup offline as a `.neha-bot` template (excluding credentials and private notes) from **Share → Send a copy** in Bot settings or via `neha bot template export` and `neha bot import`.
 
@@ -189,7 +189,7 @@ When you want to collaborate in a Space:
 
 1. Create an invitation in **Settings → Members & invitations** (or run `neha invitation create --for "Alice"` from the CLI).
 2. Share the one-time invitation link or QR code (valid for 7 days).
-3. To share a Bot you own, open **Bot settings → Who can use it** or run `neha bot share "$BOT_ID" --everyone`. Each Member gets their own Chat with the shared Bot.
+3. To share a Bot you own, open **Bot settings** and select **Share** beside the Bot's name, or run `neha bot share "$BOT_ID" --everyone`. Each Member gets their own Chat with the shared Bot.
 
 See [Share a Space with other people](users.md), [Chat in a Group](groups.md), and [Boards and Tasks](boards.md).
 

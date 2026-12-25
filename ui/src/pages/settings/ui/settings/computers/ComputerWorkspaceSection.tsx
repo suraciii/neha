@@ -74,7 +74,7 @@ export default function ComputerWorkspaceSection(props: ComputerWorkspaceSection
   }
 
   async function saveWorkspace(computer: Computer): Promise<void> {
-    if (props.busy || workspaceSaving()) return;
+    if (props.busy || workspaceSaving() || missingWorkspace() || computer.online !== true) return;
     // Capture the path the User saw before the write, so a list update or an
     // in-place Computer object cannot turn the old directory into the new one.
     const previous = computer.workspace;
@@ -88,8 +88,12 @@ export default function ComputerWorkspaceSection(props: ComputerWorkspaceSection
       outcome = await props.onSetWorkspace(computer, next);
     } catch (reason) {
       outcome = { ok: false, error: reason };
+    } finally {
+      // Clear the detail-owned saving flag even if the Advanced fold collapsed
+      // while the write was in flight, so reopening Advanced is never wedged.
+      setWorkspaceSaving(false);
     }
-    setWorkspaceSaving(false);
+    if (props.selectedId() !== computer.id) return;
     if (!outcome.ok) {
       setWorkspaceError(
         invalidArgumentReason(outcome.error) ?? t("settings.computers.workspace.error"),
@@ -194,6 +198,9 @@ export default function ComputerWorkspaceSection(props: ComputerWorkspaceSection
               void saveWorkspace(computer());
             }}
           >
+            <label class="computer-advanced__label" for={`computer-workspace-${computer().id}`}>
+              {t("settings.computers.workspace.title")}
+            </label>
             <FolderField
               id={`computer-workspace-${computer().id}`}
               name="computer_workspace"
@@ -217,6 +224,8 @@ export default function ComputerWorkspaceSection(props: ComputerWorkspaceSection
                 disabled={
                   props.busy ||
                   workspaceSaving() ||
+                  missingWorkspace() ||
+                  computer().online !== true ||
                   workspaceDraftOf(computer()).trim() === "" ||
                   workspaceDraftOf(computer()).trim() === computer().workspace
                 }

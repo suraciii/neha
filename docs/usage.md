@@ -22,7 +22,7 @@ Check the total against its sources. The price already reflects cache savings; d
 
 When Providers offer Models with the same name, check the source in the Model picker. The usage report keeps separate charges for each Provider, even if their display names match. Each charge keeps the Provider name recorded at the time of the call, so an older name can still appear after a rename or removal.
 
-For both cost and token counts, open [Run details](#run-activity) or **Advanced settings → Usage & runs** in the Bot's settings. In Run details, open **Model and usage** below the steps to see the five counters.
+For both cost and token counts, open [Run details](#run-activity) or **Usage & runs** in the Bot's settings. In Run details, open **Model and usage** below the steps to see the five counters.
 
 Costs for Personal and Space Providers are estimates derived from the built-in Catalog price table, explicit Model overrides, or native cost values reported by compatible gateways. Deployment hosted Model and hosted web search charges are authoritative debits against the Space's credit balance.
 

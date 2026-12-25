@@ -216,6 +216,16 @@ describe("App computer management", () => {
     );
     expect(element(view, ".computers-detail__name").textContent).toBe("Workstation");
     expect(element(view, ".settings")).toBeTruthy();
+    // Plain Back steps back to the Computers list inside Settings rather than
+    // closing the entire Settings dialog.
+    const back = sheetBack(view);
+    expect(back.getAttribute("aria-label")).toBe("Back to Computers");
+    await waitFor(() => expect(back.disabled).toBe(false));
+    flush(() => fireEvent.click(back));
+    await waitFor(() => expect(view.baseElement.querySelector(".computers-detail")).toBeNull());
+    expect(element(view, ".settings")).toBeTruthy();
+    expect(element(view, ".settings__heading").textContent).toBe("Computers");
+    // Closing Settings still returns to the Bot's Tools page.
     flush(() => fireEvent.click(element(view, ".dialog__close")));
     await waitFor(() => expect(view.baseElement.querySelector(".settings")).toBeNull());
     expect(element(view, ".bot-panel").getAttribute("data-bot-section")).toBe("tools");

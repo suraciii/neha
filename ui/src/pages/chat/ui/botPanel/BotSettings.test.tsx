@@ -27,9 +27,13 @@ const memories = (): MemoryList => ({ entries: [], used: {}, limits: {} });
 
 interface Options {
   bot?: Bot;
+  busy?: boolean;
+  getBusy?: () => boolean;
   intent?: { bot: string; kind: "identity" | "picture" | "instructions" } | null;
   onIntentHandled?: () => void;
   onDescription?: (text: string) => Promise<boolean>;
+  notificationMuted?: () => boolean;
+  onNotificationMute?: (muted: boolean) => Promise<boolean>;
   getBot?: () => Bot;
   getUsers?: () => User[];
   users?: User[];
@@ -130,7 +134,7 @@ function renderPanel(options: Options = {}) {
       mcps={[]}
       status="idle"
       activity={null}
-      busy={false}
+      busy={options.getBusy ? options.getBusy() : (options.busy ?? false)}
       error={null}
       onClose={() => {}}
       onRename={options.onRename ?? answer}
@@ -168,8 +172,10 @@ function renderPanel(options: Options = {}) {
       onStandingRemove={async () => {}}
       onStandingEdit={() => {}}
       notificationBusy={() => false}
-      notificationMuted={() => false}
-      onNotificationMute={answer}
+      notificationMuted={() => (options.notificationMuted ? options.notificationMuted() : false)}
+      onNotificationMute={async (_scope, muted) =>
+        options.onNotificationMute ? options.onNotificationMute(muted) : answer()
+      }
       groupIds={[]}
     />
   ));
@@ -2435,5 +2441,111 @@ describe("a profile request that arrives with the Bot's own read", () => {
     const reopened = renderPanel({ intent: null });
     expect(reopened.container.querySelector("[data-bot-identity-fields]")).toBeNull();
     expect(reopened.container.querySelector(".bot-settings__name-text")?.textContent).toBe("Scout");
+  });
+
+  it("syncs external description updates, clears description errors on Escape, and respects IME composition", async () => {
+    const [bot, setBot] = createSignal<Bot>({ ...space.bot, description: "Old notes" });
+    const onDescription = vi.fn(async () => false);
+    const view = renderPanel({ getBot: bot, onDescription });
+
+    // An external update arrives before the owner edits the description.
+    flush(() => setBot({ ...space.bot, description: "Fresh notes" }));
+    openIdentity(view);
+    const desc = field(view, "bot_description") as HTMLInputElement;
+    expect(desc.value).toBe("Fresh notes");
+    // Blurring the untouched synced field writes nothing over the newer value.
+    flush(() => fireEvent.blur(desc));
+    expect(onDescription).not.toHaveBeenCalled();
+
+    // IME composition keys do not prematurely blur or revert.
+    flush(() => fireEvent.input(desc, { target: { value: "Draft notes" } }));
+    const imeEnter = new KeyboardEvent("keydown", { key: "Enter", cancelable: true });
+    Object.defineProperty(imeEnter, "isComposing", { value: true });
+    desc.dispatchEvent(imeEnter);
+    expect(imeEnter.defaultPrevented).toBe(false);
+    expect(desc.value).toBe("Draft notes");
+
+    // A refused save keeps the draft and shows an inline error; Escape reverts
+    // and clears that error.
+    flush(() => fireEvent.blur(desc));
+    await waitFor(() =>
+      expect(view.container.querySelector("[data-bot-description-error]")).toBeTruthy(),
+    );
+    expect(desc.value).toBe("Draft notes");
+    flush(() => fireEvent.keyDown(desc, { key: "Escape" }));
+    expect(desc.value).toBe("Fresh notes");
+    expect(view.container.querySelector("[data-bot-description-error]")).toBeNull();
+  });
+
+  it("keeps Share and picture clicks alive while an inline save marks the panel busy", async () => {
+    const [busy, setBusy] = createSignal(false);
+    let resolveRename!: (saved: boolean) => void;
+    const onRename = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          setBusy(true);
+          resolveRename = (saved) => {
+            setBusy(false);
+            resolve(saved);
+          };
+        }),
+    );
+    const view = renderPanel({ getBusy: busy, onRename });
+    const pictureBtn = view.container.querySelector<HTMLButtonElement>("[data-bot-picture]");
+    expect(pictureBtn?.classList.contains("bot-settings__avatar-button--editing")).toBe(false);
+
+    openIdentity(view);
+    expect(pictureBtn?.classList.contains("bot-settings__avatar-button--editing")).toBe(true);
+
+    const name = field(view, "bot_name") as HTMLInputElement;
+    flush(() => fireEvent.input(name, { target: { value: "Scout Two" } }));
+    flush(() => fireEvent.blur(name));
+    expect(onRename).toHaveBeenCalledWith("Scout Two");
+
+    // Inline save toggled busy, yet Share stays clickable and waits in afterSave.
+    const share = shareButton(view);
+    expect(share.disabled).toBe(false);
+    flush(() => fireEvent.click(share));
+    expect(document.querySelector(".dialog")).toBeNull();
+
+    resolveRename(true);
+    await waitFor(() => expect(document.querySelector(".dialog")).toBeTruthy());
+  });
+
+  it("resets a Bot notification mute error and ignores an in-flight failure from the previous Bot", async () => {
+    const second: Bot = { ...space.bot, id: "b-other", name: "Nova" };
+    const [current, setCurrent] = createSignal<Bot>(space.bot);
+    const [muted, setMuted] = createSignal(false);
+    let finishFirst!: (saved: boolean) => void;
+    const view = renderPanel({
+      getBot: current,
+      notificationMuted: muted,
+      onNotificationMute: (next) =>
+        new Promise<boolean>((resolve) => {
+          setMuted(next);
+          finishFirst = (saved) => {
+            if (!saved) setMuted(!next);
+            resolve(saved);
+          };
+        }),
+    });
+    const toggle = field(view, "bot_notifications");
+    flush(() => fireEvent.click(toggle));
+
+    // Switch Bots while Bot A's mute write is still pending, then fail Bot A.
+    flush(() => setCurrent(second));
+    finishFirst(false);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(view.container.querySelector('[role="alert"]')).toBeNull();
+
+    // A failure on Bot B itself still shows an alert, and clears on switching back.
+    flush(() => fireEvent.click(field(view, "bot_notifications")));
+    finishFirst(false);
+    await waitFor(() =>
+      expect(view.container.querySelector('[role="alert"]')?.textContent).toBeTruthy(),
+    );
+    flush(() => setCurrent(space.bot));
+    await waitFor(() => expect(view.container.querySelector('[role="alert"]')).toBeNull());
   });
 });

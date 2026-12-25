@@ -395,9 +395,17 @@
     width: 100%;
     min-height: 48px;
     padding: var(--sp-2) 0;
-    color: var(--ink-2);
+    border-radius: 0;
+    color: var(--ink);
     font-size: var(--text-md);
+    font-weight: 500;
     text-align: left;
+    transition: background-color var(--dur-fast) var(--ease-soft);
+  }
+
+  :where(html:not([data-touch])) .computer-device__permission:hover,
+  .computer-device__permission[data-touch-press] {
+    background: var(--ink-hover-soft);
   }
 
   .computer-device__permission > .icon {
@@ -1052,7 +1060,7 @@
     margin: 0;
     color: var(--ink);
     font-size: var(--text-md);
-    font-weight: 500;
+    font-weight: 600;
     line-height: 1.35;
   }
 
@@ -1063,7 +1071,6 @@
   /* Rows keep the card's own inset, so a full-width row's hover and focus stay
      inside the group surface. */
   .computer-group__body > .computer-policy > .disclosure__trigger,
-  .computer-group__body > .computer-policy > .disclosure__content,
   .computer-group__body .computer-device__permission,
   .computer-group__body .computer-screen {
     padding-inline: var(--sp-4);
@@ -1074,7 +1081,10 @@
     border-start-end-radius: var(--r-xl);
   }
 
-  .computer-group__body > .computer-policy:last-child:not([open]) > .disclosure__trigger {
+  .computer-group__body > .computer-policy:last-child:not([open]) > .disclosure__trigger,
+  .computer-group__body
+    > .computer-device__permission-block:last-child
+    > .computer-device__permission[aria-expanded="false"] {
     border-end-start-radius: var(--r-xl);
     border-end-end-radius: var(--r-xl);
   }

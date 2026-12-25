@@ -217,12 +217,19 @@ export function createNotificationMuteToggle(input: {
 }) {
   const [error, setError] = createSignal(false);
   const busy = input.busy ?? (() => false);
+  let generation = 0;
 
   async function toggle(): Promise<void> {
     if (busy()) return;
+    const current = ++generation;
     setError(false);
     const saved = await input.change(!input.muted());
-    if (!saved) setError(true);
+    if (!saved && current === generation) setError(true);
+  }
+
+  function resetError(): void {
+    generation += 1;
+    setError(false);
   }
 
   return {
@@ -230,6 +237,7 @@ export function createNotificationMuteToggle(input: {
     busy,
     error,
     toggle,
+    resetError,
     errorText: () => (error() ? t("notify.error") : null),
   };
 }

@@ -175,6 +175,7 @@
       padding: 0;
       background: transparent;
       color: var(--ink);
+      opacity: 1;
     }
 
     .computer__avatar-veil .icon {

@@ -1,3 +1,4 @@
+import type { JSX } from "@solidjs/web";
 import {
   createEffect,
   createMemo,
@@ -135,7 +136,14 @@ function entrySection(
   return requested;
 }
 
-function PictureEditButton(props: { label: string; disabled?: boolean; onClick: () => void }) {
+function BotPictureButton(props: {
+  name: string;
+  picture?: Bot["picture"];
+  label: string;
+  editing?: boolean;
+  disabled?: boolean;
+  onClick: () => void;
+}) {
   const [anchor, setAnchor] = createSignal<HTMLButtonElement>();
   const tip = useTooltip({
     content: () => props.label,
@@ -149,7 +157,9 @@ function PictureEditButton(props: { label: string; disabled?: boolean; onClick: 
     <>
       <button
         ref={setAnchor}
-        class="bot-settings__edit-picture"
+        class={`bot-settings__avatar-button${
+          props.editing ? " bot-settings__avatar-button--editing" : ""
+        }`}
         type="button"
         data-bot-picture
         aria-label={props.label}
@@ -161,13 +171,68 @@ function PictureEditButton(props: { label: string; disabled?: boolean; onClick: 
         onBlur={tip.onFocusOut}
         onClick={props.onClick}
       >
-        <Icon name="edit" size="sm" />
+        <BotAvatar
+          name={props.name}
+          size="xl"
+          picture={props.picture}
+          class="bot-settings__avatar"
+        />
+        <span class="bot-settings__avatar-veil" aria-hidden="true">
+          <Icon name="edit" size="sm" />
+        </span>
       </button>
       <TooltipPopover
         anchor={anchor()}
         open={tip.open()}
         tooltipId={tip.tooltipId}
         content={props.label}
+        onClose={tip.hide}
+      />
+    </>
+  );
+}
+
+function ShareButton(props: {
+  class: string;
+  ariaLabel: string;
+  tooltip: string;
+  disabled?: boolean;
+  onClick: () => void;
+  children: JSX.Element;
+}) {
+  const [anchor, setAnchor] = createSignal<HTMLButtonElement>();
+  const tip = useTooltip({
+    content: () => props.tooltip,
+    anchor,
+    disabled: () => Boolean(props.disabled),
+    describe: () => false,
+    keyboardFocusOnly: true,
+  });
+
+  return (
+    <>
+      <button
+        ref={setAnchor}
+        class={props.class}
+        type="button"
+        data-bot-share
+        aria-haspopup="dialog"
+        aria-label={props.ariaLabel}
+        disabled={props.disabled}
+        onMouseEnter={tip.onMouseEnter}
+        onMouseLeave={tip.onMouseLeave}
+        onPointerDown={tip.onPointerDown}
+        onFocus={tip.onFocusIn}
+        onBlur={tip.onFocusOut}
+        onClick={props.onClick}
+      >
+        {props.children}
+      </button>
+      <TooltipPopover
+        anchor={anchor()}
+        open={tip.open()}
+        tooltipId={tip.tooltipId}
+        content={props.tooltip}
         onClose={tip.hide}
       />
     </>
@@ -564,7 +629,12 @@ export default function BotPanel(props: BotPanelProps) {
   const [descriptionError, setDescriptionError] = createSignal(false);
   const [saving, setSaving] = createSignal<Promise<boolean> | null>(null);
   const editingBusy = () => props.busy || saving() !== null;
+  // External busy states (moving, resetting, deleting) disable secondary
+  // controls, whereas an in-flight inline field save lets a click on Share or
+  // the picture wait in `afterSave` instead of swallowing the click on blur.
+  const externalBusy = () => props.busy && saving() === null;
   let nameBaseline = untrack(() => props.bot?.name ?? "");
+  let descriptionBaseline = untrack(() => props.bot?.description ?? "");
   let savedTimer: ReturnType<typeof setTimeout> | undefined;
   const stopSavedTimer = () => {
     if (savedTimer !== undefined) {
@@ -635,6 +705,7 @@ export default function BotPanel(props: BotPanelProps) {
     setRevokeError(null);
     responseBaseline = props.bot?.response_mode ?? "mentions";
     nameBaseline = props.bot?.name ?? "";
+    descriptionBaseline = props.bot?.description ?? "";
     setDraft(draftOf(props.bot));
     setSection(untrack(entryValue));
     setAdvanced(false);
@@ -647,6 +718,7 @@ export default function BotPanel(props: BotPanelProps) {
     setInstructionFlash(false);
     setInstructionError(false);
     setDescriptionError(false);
+    botNotifications.resetError();
     stopSavedTimer();
     honouredProfileRequest = null;
     // The page has just reset for this Bot, so a profile request that names it
@@ -729,15 +801,25 @@ export default function BotPanel(props: BotPanelProps) {
 
   const patch = (write: Partial<Draft>) => setDraft((current) => ({ ...current, ...write }));
   // A projection from another client updates clean fields. Untouched text must
-  // never be written back over a newer name or instructions on a later blur.
+  // never be written back over a newer name, description, or instructions on a
+  // later blur.
   createEffect(
-    () => ({ id: props.bot?.id, name: props.bot?.name ?? "", text: props.bot?.instructions ?? "" }),
-    ({ id, name, text }) => {
+    () => ({
+      id: props.bot?.id,
+      name: props.bot?.name ?? "",
+      description: props.bot?.description ?? "",
+      text: props.bot?.instructions ?? "",
+    }),
+    ({ id, name, description, text }) => {
       if (!id || id !== shown) return;
       const current = untrack(draft);
       const saved = untrack(instructionSaved);
       if (current.name === nameBaseline && name !== current.name) patch({ name });
       nameBaseline = name;
+      if (current.description === descriptionBaseline && description !== current.description) {
+        patch({ description });
+      }
+      descriptionBaseline = description;
       if (current.instructions === saved && text !== saved) {
         patch({ instructions: text });
         setInstructionSaved(text);
@@ -1171,6 +1253,7 @@ export default function BotPanel(props: BotPanelProps) {
       return false;
     }
     setDescriptionError(false);
+    descriptionBaseline = text;
     patch({ description: text });
     return true;
   }
@@ -1523,22 +1606,29 @@ export default function BotPanel(props: BotPanelProps) {
                       without the controls. */}
                   <div class="bot-settings__who" data-bot-identity>
                     <div class="bot-settings__photo">
-                      <BotAvatar
-                        name={bot().name}
-                        size="xl"
-                        picture={bot().picture}
-                        class="bot-settings__avatar"
-                      />
+                      <Show
+                        when={isOwner()}
+                        fallback={
+                          <BotAvatar
+                            name={bot().name}
+                            size="xl"
+                            picture={bot().picture}
+                            class="bot-settings__avatar"
+                          />
+                        }
+                      >
+                        <BotPictureButton
+                          name={bot().name}
+                          picture={bot().picture}
+                          label={t("bot.settings.picture")}
+                          editing={identityOpen()}
+                          disabled={externalBusy()}
+                          onClick={() => afterSave(() => setEditingPicture(true))}
+                        />
+                      </Show>
                       <span class="sr-only" role="status" data-bot-picture-status>
                         {describePicture(bot().picture, bot().name)}
                       </span>
-                      <Show when={isOwner()}>
-                        <PictureEditButton
-                          label={t("bot.settings.picture")}
-                          disabled={props.busy}
-                          onClick={() => setEditingPicture(true)}
-                        />
-                      </Show>
                     </div>
                     <div class="bot-settings__identity">
                       <h2 class="bot-settings__name-text" title={bot().name}>
@@ -1568,15 +1658,13 @@ export default function BotPanel(props: BotPanelProps) {
                         (!props.soloLocal || props.onShareAsTemplate !== undefined)
                       }
                     >
-                      <button
+                      <ShareButton
                         class={`bot-settings__share${
                           bot().access.kind === "owner_only" ? "" : " bot-settings__share--badged"
                         }`}
-                        type="button"
-                        data-bot-share
-                        aria-haspopup="dialog"
-                        aria-label={t("bot.share.action.aria", { name: bot().name })}
-                        disabled={props.busy}
+                        ariaLabel={t("bot.share.action.aria", { name: bot().name })}
+                        tooltip={t("bot.share.action")}
+                        disabled={externalBusy()}
                         onClick={() => afterSave(() => setShareOpen(true))}
                       >
                         <Icon name="share" size="sm" />
@@ -1607,7 +1695,7 @@ export default function BotPanel(props: BotPanelProps) {
                             </Show>
                           </span>
                         </Show>
-                      </button>
+                      </ShareButton>
                     </Show>
                   </div>
 
@@ -1668,7 +1756,7 @@ export default function BotPanel(props: BotPanelProps) {
                             setDescriptionError(false);
                           }}
                           onBlur={() => {
-                            if (draft().description.trim() !== (bot().description ?? "")) {
+                            if (draft().description.trim() !== descriptionBaseline) {
                               saveInline(saveDescription);
                             }
                           }}
@@ -1679,7 +1767,8 @@ export default function BotPanel(props: BotPanelProps) {
                               event.currentTarget.blur();
                             } else if (event.key === "Escape") {
                               event.preventDefault();
-                              patch({ description: bot().description ?? "" });
+                              setDescriptionError(false);
+                              patch({ description: descriptionBaseline });
                               event.currentTarget.blur();
                             }
                           }}

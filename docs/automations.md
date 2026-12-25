@@ -85,7 +85,7 @@ An Automation never starts a second Run while its earlier Run is active. The lat
 
 At the Space's concurrency or hourly limit, the Firing is `skipped` with the reason and starts no Run. Its next run time does not change.
 
-An Admin can pause all Automations from the Automations page, with **Pause all Automations**, or with `neha space settings set --pause-automations true`; `neha space settings` shows the current state. No Firing starts and none is recorded as skipped while that pause applies. **Run now** is off meanwhile, on the Automations page and in the Bot's **Advanced settings → Automations**, and an Automation the Bot creates while paused is saved but runs only after you resume. Resuming (`--pause-automations false`) schedules future Firings from the resume time and does not replay missed Firings in a burst.
+An Admin can pause all Automations from the Automations page, with **Pause all Automations**, or with `neha space settings set --pause-automations true`; `neha space settings` shows the current state. No Firing starts and none is recorded as skipped while that pause applies. **Run now** is off meanwhile, on the Automations page and in the Bot's **Automations** settings, and an Automation the Bot creates while paused is saved but runs only after you resume. Resuming (`--pause-automations false`) schedules future Firings from the resume time and does not replay missed Firings in a burst.
 
 ## Use the CLI
 

@@ -4,7 +4,7 @@
 // stays on the row and the relation sits under the Bot's name. The section owns
 // the grant flow, its inline confirmations, and the focus those controls
 // return to the section's menus.
-import { createSignal, For, Show, untrack } from "solid-js";
+import { createSignal, For, onCleanup, Show, untrack } from "solid-js";
 import { BotAvatar } from "@/entities/bot";
 import { type Bot, type Computer, computerOffersScreen } from "@/shared/api";
 import { t } from "@/shared/i18n";
@@ -39,6 +39,10 @@ export default function ComputerBotsSection(props: {
   const botRows = new Map<string, HTMLButtonElement>();
   const grantTriggers = new Map<string, HTMLButtonElement>();
   let firstGrant: HTMLButtonElement | undefined;
+  let alive = true;
+  onCleanup(() => {
+    alive = false;
+  });
 
   function beginGrant(computer: string) {
     firstGrant = undefined;
@@ -67,6 +71,7 @@ export default function ComputerBotsSection(props: {
     if (sectionProps.busy) return;
     sectionProps.onNote(null);
     if (await sectionProps.onGrantBot(computer, bot)) {
+      if (!alive || props.computer().id !== computer) return;
       setGrantComputer(null);
       sectionProps.onNote("settingsGrants.grant.done");
       // The granted Bot now has a row of its own; its row is the best place
@@ -84,6 +89,7 @@ export default function ComputerBotsSection(props: {
     sectionProps.onNote(null);
     setRevokeError(null);
     if (await sectionProps.onRevokeBotGrant(computer, bot)) {
+      if (!alive || props.computer().id !== computer) return;
       setArmedBotGrantRevoke(null);
       sectionProps.onNote("settingsGrants.revoke.done");
       // The granted row is gone; the Computer's menu is the stable control the
@@ -95,6 +101,7 @@ export default function ComputerBotsSection(props: {
       });
       return;
     }
+    if (!alive || props.computer().id !== computer) return;
     // A refused write leaves the access in place; keep the confirmation and
     // show the refusal where the reader acted.
     setRevokeError(t("settingsGrants.revoke.failed"));
