@@ -1683,49 +1683,14 @@ async fn fake_mcp_server_many_tools() -> (String, tokio::task::JoinHandle<()>) {
 
 /// Runs a fake MCP server that lists `tools` and answers any call with text.
 async fn fake_mcp_server_listing(tools: Vec<Value>) -> (String, tokio::task::JoinHandle<()>) {
-    use axum::Router;
-    use axum::body::{Body, Bytes};
-    use axum::http::{HeaderMap, header::CONTENT_TYPE};
-    use axum::response::Response;
-    use axum::routing::post;
-
-    let listed = std::sync::Arc::new(tools);
-    let answer = listed.clone();
-    let app = Router::new().route(
-        "/",
-        post(move |_headers: HeaderMap, body: Bytes| {
-            let answer = answer.clone();
-            async move {
-                let message: Value = serde_json::from_slice(&body).unwrap();
-                let result = match message["method"].as_str() {
-                    Some("initialize") => json!({
-                        "protocolVersion": neha_space::mcp::PROTOCOL_VERSION,
-                        "capabilities": {"tools": {}},
-                        "serverInfo": {"name": "many", "version": "1"},
-                    }),
-                    Some("tools/list") => json!({"tools": answer.as_slice()}),
-                    Some("tools/call") => json!({
-                        "content": [{"type": "text", "text": "the tool answer"}],
-                    }),
-                    _ => return Response::builder().status(202).body(Body::empty()).unwrap(),
-                };
-                Response::builder()
-                    .header(CONTENT_TYPE, "application/json")
-                    .body(Body::from(
-                        json!({"jsonrpc": "2.0", "id": message["id"], "result": result})
-                            .to_string(),
-                    ))
-                    .unwrap()
-            }
-        }),
-    );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    let task = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
-
-    (url, task)
+    let server = neha_mcp::test_support::FakeMcpServer::builder()
+        .server_name("many")
+        .session_id(None)
+        .tools(tools)
+        .on_tool_call(|_| json!({"content": [{"type": "text", "text": "the tool answer"}]}))
+        .start()
+        .await;
+    (server.url().to_owned(), server.into_task())
 }
 
 #[tokio::test(flavor = "multi_thread")]

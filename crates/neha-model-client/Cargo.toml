@@ -10,11 +10,12 @@ publish.workspace = true
 layer = "infra"
 
 [features]
-# Compiles the test-only helpers (fast retry client, HTTP pool handles, and
-# loopback endpoint hatch) used by Space tests.
-test-support = []
+# Compiles the test-only helpers (fast retry client, HTTP pool handles,
+# loopback endpoint hatch, and in-process scripted Model server) used by tests.
+test-support = ["dep:axum"]
 
 [dependencies]
+axum = { workspace = true, features = ["http1", "json", "tokio"], optional = true }
 base64.workspace = true
 eventsource-stream = "0.2"
 flate2.workspace = true

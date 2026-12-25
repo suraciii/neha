@@ -29,7 +29,11 @@ fn distribution_with(directory: &std::path::Path, files: &[(&str, &[u8])]) -> Cl
 async fn fixture_with_downloads(files: &[(&str, &[u8])]) -> (Fixture, tempfile::TempDir) {
     let downloads = tempfile::tempdir().expect("a downloads directory");
     let distribution = distribution_with(downloads.path(), files);
-    let fixture = Fixture::start_with_downloads(distribution).await;
+    let fixture = Fixture::builder()
+        .single_space()
+        .client_downloads(distribution)
+        .start()
+        .await;
     (fixture, downloads)
 }
 
@@ -40,7 +44,10 @@ async fn multi_space_fixture_with_downloads(
 ) -> (Fixture, tempfile::TempDir) {
     let downloads = tempfile::tempdir().expect("a downloads directory");
     let distribution = distribution_with(downloads.path(), files);
-    let fixture = Fixture::start_multi_with_downloads(distribution).await;
+    let fixture = Fixture::builder()
+        .client_downloads(distribution)
+        .start()
+        .await;
     (fixture, downloads)
 }
 
@@ -411,9 +418,10 @@ async fn a_subdomain_space_bootstrap_reports_the_same_distribution() {
 
 #[tokio::test]
 async fn a_subdomain_space_bootstrap_obeys_the_off_switch() {
-    let fixture =
-        Fixture::start_multi_with_downloads(ClientDownloads::from_plan(ClientDownloadsPlan::Off))
-            .await;
+    let fixture = Fixture::builder()
+        .client_downloads(ClientDownloads::from_plan(ClientDownloadsPlan::Off))
+        .start()
+        .await;
     let root_cookie = fixture.set_up().await;
     let space = fixture.create_space(&root_cookie, "Team").await;
     let space_host = format!(
@@ -432,8 +440,11 @@ async fn a_subdomain_space_bootstrap_obeys_the_off_switch() {
 
 #[tokio::test]
 async fn an_off_distribution_hides_every_native_download_in_the_config() {
-    let fixture =
-        Fixture::start_with_downloads(ClientDownloads::from_plan(ClientDownloadsPlan::Off)).await;
+    let fixture = Fixture::builder()
+        .single_space()
+        .client_downloads(ClientDownloads::from_plan(ClientDownloadsPlan::Off))
+        .start()
+        .await;
     let response = fixture.get("/api/host/config", DOMAIN, None).await;
     let config: serde_json::Value = response.json().await.expect("the config");
     assert!(

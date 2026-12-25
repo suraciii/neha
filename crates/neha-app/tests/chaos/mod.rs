@@ -1556,62 +1556,7 @@ fn cluster_env(
     ]
 }
 
-struct LoopbackForwarder {
-    tasks: Vec<tokio::task::JoinHandle<()>>,
-}
-
-impl LoopbackForwarder {
-    fn start(listeners: Vec<tokio::net::TcpListener>, target: SocketAddr) -> Self {
-        let tasks = listeners
-            .into_iter()
-            .map(|listener| {
-                tokio::spawn(async move {
-                    loop {
-                        let Ok((mut client, _)) = listener.accept().await else {
-                            break;
-                        };
-                        tokio::spawn(async move {
-                            if let Ok(mut backend) = tokio::net::TcpStream::connect(target).await {
-                                let _ =
-                                    tokio::io::copy_bidirectional(&mut client, &mut backend).await;
-                            }
-                        });
-                    }
-                })
-            })
-            .collect();
-        Self { tasks }
-    }
-}
-
-impl Drop for LoopbackForwarder {
-    fn drop(&mut self) {
-        for task in &self.tasks {
-            task.abort();
-        }
-    }
-}
-
-async fn bind_loopback_listeners() -> (u16, Vec<tokio::net::TcpListener>) {
-    for _ in 0..128 {
-        match tokio::net::TcpListener::bind("[::1]:0").await {
-            Ok(ipv6) => {
-                let port = ipv6.local_addr().expect("a local IPv6 address").port();
-                if let Ok(ipv4) = tokio::net::TcpListener::bind(("127.0.0.1", port)).await {
-                    return (port, vec![ipv6, ipv4]);
-                }
-            }
-            Err(_) => {
-                let ipv4 = tokio::net::TcpListener::bind("127.0.0.1:0")
-                    .await
-                    .expect("a local IPv4 listener");
-                let port = ipv4.local_addr().expect("a local IPv4 address").port();
-                return (port, vec![ipv4]);
-            }
-        }
-    }
-    panic!("no port is free on both loopback address families")
-}
+use neha_net::test_support::{LoopbackForwarder, bind_loopback_listeners};
 
 fn set_env(env: &mut Vec<(String, String)>, name: &str, value: String) {
     env.retain(|(key, _)| key != name);

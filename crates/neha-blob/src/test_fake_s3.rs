@@ -26,6 +26,8 @@ pub struct FakeStore {
     pub unsupported_copy: Arc<std::sync::atomic::AtomicBool>,
     /// How many `DELETE` requests reached the fake.
     pub delete_attempts: Arc<std::sync::atomic::AtomicUsize>,
+    /// Object keys deleted via `DELETE`, in arrival order.
+    pub deleted_keys: Arc<Mutex<Vec<String>>>,
     /// Per-object LastModified override: `Some(iso)` replaces the default old
     /// timestamp, `None` omits the element (missing metadata).
     pub last_modified: Arc<Mutex<std::collections::HashMap<String, Option<String>>>>,
@@ -70,6 +72,11 @@ impl FakeStore {
     pub fn delete_attempts(&self) -> usize {
         self.delete_attempts
             .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Returns the object keys deleted via `DELETE`, in arrival order.
+    pub fn deleted_keys(&self) -> Vec<String> {
+        self.deleted_keys.lock().unwrap().clone()
     }
 
     /// Overrides one listed object's `LastModified`; `None` omits the element.
@@ -173,10 +180,13 @@ async fn fake_s3_handler(
     let body = axum::body::to_bytes(request.into_body(), usize::MAX)
         .await
         .unwrap_or_default();
-    let key = path
-        .strip_prefix("/neha/")
-        .unwrap_or_else(|| path.trim_start_matches('/'))
-        .to_owned();
+    let trimmed = path.trim_start_matches('/');
+    let (bucket, raw_key) = match trimmed.split_once('/') {
+        Some((bucket, key)) => (bucket, key),
+        None => (trimmed, ""),
+    };
+    let bucket = if bucket.is_empty() { "neha" } else { bucket };
+    let key = raw_key.to_owned();
     let response = |status: StatusCode, headers: &[(&str, String)], body: Vec<u8>| {
         let mut builder = Response::builder().status(status);
         for (name, value) in headers {
@@ -206,7 +216,7 @@ async fn fake_s3_handler(
         let body = format!(
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
              <InitiateMultipartUploadResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">\
-             <Bucket>neha</Bucket><Key>{key}</Key><UploadId>{upload_id}</UploadId>\
+             <Bucket>{bucket}</Bucket><Key>{key}</Key><UploadId>{upload_id}</UploadId>\
              </InitiateMultipartUploadResult>"
         );
         return response(
@@ -238,15 +248,17 @@ async fn fake_s3_handler(
             }
             objects.insert(key, assembled);
         }
-        let body = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
+        let body = format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
              <CompleteMultipartUploadResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">\
-             <Location>http://fake/neha</Location><Bucket>neha</Bucket>\
+             <Location>http://fake/{bucket}</Location><Bucket>{bucket}</Bucket>\
              <Key>object</Key><ETag>\"fake\"</ETag>\
-             </CompleteMultipartUploadResult>";
+             </CompleteMultipartUploadResult>"
+        );
         return response(
             StatusCode::OK,
             &[(header::CONTENT_TYPE.as_str(), "application/xml".to_owned())],
-            body.as_bytes().to_vec(),
+            body.into_bytes(),
         );
     }
     if method == Method::DELETE
@@ -289,7 +301,7 @@ async fn fake_s3_handler(
         let body = format!(
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
              <ListBucketResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">\
-             <Name>neha</Name><Prefix>{prefix}</Prefix><KeyCount>{}</KeyCount>\
+             <Name>{bucket}</Name><Prefix>{prefix}</Prefix><KeyCount>{}</KeyCount>\
              <MaxKeys>1000</MaxKeys><IsTruncated>false</IsTruncated>{contents}</ListBucketResult>",
             entries.len()
         );
@@ -341,7 +353,11 @@ async fn fake_s3_handler(
                             .to_vec(),
                     );
                 }
-                let source = percent_decode(source.strip_prefix("neha/").unwrap_or(&source));
+                let source_trimmed = source.trim_start_matches('/');
+                let source_key = source_trimmed
+                    .strip_prefix(&format!("{bucket}/"))
+                    .unwrap_or(source_trimmed);
+                let source = percent_decode(source_key);
                 let Some(copied) = objects.get(&source).cloned() else {
                     return response(StatusCode::NOT_FOUND, &[], Vec::new());
                 };
@@ -366,6 +382,21 @@ async fn fake_s3_handler(
             &[(header::ETAG.as_str(), "\"fake\"".to_owned())],
             Vec::new(),
         );
+    }
+    if method == Method::DELETE {
+        store
+            .delete_attempts
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if store.fail_delete.load(std::sync::atomic::Ordering::SeqCst) {
+            return response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &[],
+                b"s3 delete failed".to_vec(),
+            );
+        }
+        store.objects.lock().unwrap().remove(&key);
+        store.deleted_keys.lock().unwrap().push(key);
+        return response(StatusCode::NO_CONTENT, &[], Vec::new());
     }
     let Some(object) = object else {
         return response(StatusCode::NOT_FOUND, &[], Vec::new());
@@ -411,35 +442,82 @@ async fn fake_s3_handler(
         }
         return response(StatusCode::OK, &headers, object);
     }
-    if method == Method::DELETE {
-        store
-            .delete_attempts
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        if store.fail_delete.load(std::sync::atomic::Ordering::SeqCst) {
-            return response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                &[],
-                b"s3 delete failed".to_vec(),
-            );
-        }
-        store.objects.lock().unwrap().remove(&key);
-        return response(StatusCode::NO_CONTENT, &[], Vec::new());
-    }
     response(StatusCode::METHOD_NOT_ALLOWED, &[], Vec::new())
 }
 
-/// Starts the fake S3 server on an ephemeral loopback port.
-pub async fn fake_s3() -> (String, FakeStore) {
-    let store = FakeStore::default();
-    let app = Router::new()
-        .fallback(axum::routing::any(fake_s3_handler))
-        .with_state(store.clone());
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
-    (format!("http://{address}"), store)
+/// A running fake S3 server whose background task is aborted on drop.
+pub struct FakeS3 {
+    endpoint: String,
+    store: FakeStore,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl FakeS3 {
+    /// Starts the fake S3 server on an ephemeral loopback port.
+    pub async fn start() -> Self {
+        let store = FakeStore::default();
+        let app = Router::new()
+            .fallback(axum::routing::any(fake_s3_handler))
+            .with_state(store.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        Self {
+            endpoint: format!("http://{address}"),
+            store,
+            task,
+        }
+    }
+
+    /// Returns the server's loopback base URL.
+    pub fn endpoint(&self) -> &str {
+        &self.endpoint
+    }
+
+    /// Returns the shared fake object store handle.
+    pub fn store(&self) -> &FakeStore {
+        &self.store
+    }
+
+    /// Registers process-scoped test S3 credentials for this server's endpoint.
+    pub fn register_credentials(&self, access_key: &str, secret_key: &str) {
+        crate::blobs::set_test_s3_credentials_for_endpoint(&self.endpoint, access_key, secret_key);
+    }
+
+    /// Builds a path-style `S3Storage` pointing at this server.
+    pub fn s3_storage(
+        &self,
+        bucket: impl Into<String>,
+        prefix: impl Into<String>,
+    ) -> neha::config::S3Storage {
+        neha::config::S3Storage {
+            bucket: bucket.into(),
+            region: "us-east-1".to_owned(),
+            prefix: prefix.into(),
+            endpoint: self.endpoint.clone(),
+            profile: None,
+            virtual_host: false,
+            sse_kms_key_id: None,
+        }
+    }
+
+    /// Builds a `Storage::S3` pointing at this server.
+    pub fn storage(
+        &self,
+        bucket: impl Into<String>,
+        prefix: impl Into<String>,
+    ) -> neha::config::Storage {
+        neha::config::Storage::S3(self.s3_storage(bucket, prefix))
+    }
+}
+
+impl Drop for FakeS3 {
+    fn drop(&mut self) {
+        self.task.abort();
+        crate::blobs::clear_test_s3_overrides_for_endpoint(&self.endpoint);
+    }
 }
 
 fn percent_decode(value: &str) -> String {
@@ -459,4 +537,74 @@ fn percent_decode(value: &str) -> String {
         i += 1;
     }
     String::from_utf8_lossy(&out).into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::FakeS3;
+    use crate::blobs::Blobs;
+
+    #[tokio::test]
+    async fn strips_arbitrary_bucket_reflects_name_and_deletes_absent_keys_idempotently() {
+        let s3 = FakeS3::start().await;
+        s3.register_credentials("test", "test");
+        let dir = tempfile::tempdir().unwrap();
+        let blobs =
+            Blobs::open(&dir.path().join("blobs"), &s3.storage("custom-bucket", "p")).unwrap();
+
+        let digest = blobs.put_slice(b"hello").await.unwrap();
+        let stored_key = format!("p/{}/{digest}", &digest[..2]);
+        assert_eq!(s3.store().len(&stored_key), Some(5));
+
+        let client = reqwest::Client::builder()
+            .tls_certs_only(std::iter::empty())
+            .build()
+            .unwrap();
+        let list_xml = client
+            .get(format!(
+                "{}/custom-bucket?list-type=2&prefix=p/",
+                s3.endpoint()
+            ))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(
+            list_xml.contains("<Name>custom-bucket</Name>"),
+            "{list_xml}"
+        );
+        assert!(list_xml.contains(&stored_key), "{list_xml}");
+
+        let absent_delete = client
+            .delete(format!("{}/custom-bucket/p/missing-key", s3.endpoint()))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(absent_delete.status(), reqwest::StatusCode::NO_CONTENT);
+        assert_eq!(s3.store().deleted_keys(), vec!["p/missing-key".to_owned()]);
+        assert_eq!(s3.store().delete_attempts(), 1);
+
+        let endpoint = s3.endpoint().to_owned();
+        crate::blobs::set_test_s3_timeout_for_endpoint(
+            &endpoint,
+            std::time::Duration::from_secs(1),
+        );
+        assert!(crate::blobs::has_test_s3_overrides_for_endpoint(&endpoint));
+        drop(s3);
+        assert!(
+            !crate::blobs::has_test_s3_overrides_for_endpoint(&endpoint),
+            "dropping FakeS3 clears credential and timeout overrides for its endpoint"
+        );
+        tokio::task::yield_now().await;
+        assert!(
+            client
+                .get(format!("{endpoint}/custom-bucket?list-type=2"))
+                .send()
+                .await
+                .is_err(),
+            "dropping FakeS3 stops its server task"
+        );
+    }
 }

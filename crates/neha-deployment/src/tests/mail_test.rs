@@ -47,7 +47,7 @@ async fn post_mail_test(
 #[tokio::test]
 async fn a_member_cannot_send_a_test_message() {
     let mail = MailServer::start().await;
-    let fixture = Fixture::start_with_mailer(mailer(mail.url())).await;
+    let fixture = Fixture::builder().mailer(mailer(mail.url())).start().await;
     let _root_cookie = fixture.set_up().await;
     let (member, _member_cookie) = fixture.account_cookie("member@example.com", 1).await;
     let member_token = fixture
@@ -66,7 +66,7 @@ async fn a_member_cannot_send_a_test_message() {
 #[tokio::test]
 async fn a_test_without_the_deployment_origin_is_refused() {
     let mail = MailServer::start().await;
-    let fixture = Fixture::start_with_mailer(mailer(mail.url())).await;
+    let fixture = Fixture::builder().mailer(mailer(mail.url())).start().await;
     let root_cookie = fixture.set_up().await;
     let token = operator_token(&fixture, &root_cookie).await;
 
@@ -99,7 +99,7 @@ async fn an_unconfigured_mailer_keeps_the_unavailable_answer() {
 #[tokio::test]
 async fn a_configured_mailer_delivers_one_test_message() {
     let mail = MailServer::start().await;
-    let fixture = Fixture::start_with_mailer(mailer(mail.url())).await;
+    let fixture = Fixture::builder().mailer(mailer(mail.url())).start().await;
     let root_cookie = fixture.set_up().await;
     let token = operator_token(&fixture, &root_cookie).await;
 
@@ -121,7 +121,7 @@ async fn a_configured_mailer_delivers_one_test_message() {
 #[tokio::test]
 async fn a_gateway_refusal_becomes_a_sanitized_bad_gateway() {
     let mail = MailServer::start_with(vec![StatusCode::FORBIDDEN]).await;
-    let fixture = Fixture::start_with_mailer(mailer(mail.url())).await;
+    let fixture = Fixture::builder().mailer(mailer(mail.url())).start().await;
     let root_cookie = fixture.set_up().await;
     let token = operator_token(&fixture, &root_cookie).await;
 
@@ -136,7 +136,7 @@ async fn a_gateway_refusal_becomes_a_sanitized_bad_gateway() {
 #[tokio::test]
 async fn an_invalid_address_is_refused_before_delivery() {
     let mail = MailServer::start().await;
-    let fixture = Fixture::start_with_mailer(mailer(mail.url())).await;
+    let fixture = Fixture::builder().mailer(mailer(mail.url())).start().await;
     let root_cookie = fixture.set_up().await;
     let token = operator_token(&fixture, &root_cookie).await;
 

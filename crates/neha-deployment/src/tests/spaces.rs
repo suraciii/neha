@@ -6,7 +6,10 @@ fn multi_space_s3_uploads_are_isolated_by_space_prefix() {
         let Some(storage) = neha_blob::blobs::test_s3::storage() else {
             return;
         };
-        let fixture = Fixture::start_with_options(None, None, Storage::S3(storage.clone())).await;
+        let fixture = Fixture::builder()
+            .storage(Storage::S3(storage.clone()))
+            .start()
+            .await;
         let root_cookie = fixture.set_up().await;
         let bytes = b"the same bytes in both Spaces";
         let digest = neha::blob::digest(bytes);
@@ -110,11 +113,12 @@ async fn hosted_spaces_share_only_their_http_pools() {
         false,
         Duration::from_secs(1),
     );
-    let fixture = Fixture::start_with_deployment(
-        Some(worker_config),
-        neha_space::config::DeploymentMode::Local,
-    )
-    .await;
+    let fixture = Fixture::builder()
+        .worker_config(worker_config)
+        .single_space()
+        .deployment(neha_space::config::DeploymentMode::Local)
+        .start()
+        .await;
     let hosting = Arc::clone(&fixture._running.hosting);
     let account = hosting
         .cp
@@ -643,7 +647,7 @@ async fn a_hosted_space_creates_its_worker_with_its_own_authority() {
         false,
         Duration::from_millis(100),
     );
-    let fixture = Fixture::start_with(Some(config)).await;
+    let fixture = Fixture::builder().worker_config(config).start().await;
     let account = fixture
         ._running
         .hosting
@@ -2290,7 +2294,10 @@ fn expired_space_purge_removes_only_its_s3_objects() {
         let Some(storage) = neha_blob::blobs::test_s3::storage() else {
             return;
         };
-        let fixture = Fixture::start_with_options(None, None, Storage::S3(storage.clone())).await;
+        let fixture = Fixture::builder()
+            .storage(Storage::S3(storage.clone()))
+            .start()
+            .await;
         let root_cookie = fixture.set_up().await;
         let bytes = b"the same bytes in both Spaces";
         let digest = neha::blob::digest(bytes);
@@ -2469,7 +2476,10 @@ fn s3_purge_failure_retains_the_row_and_recovers_after_restart() {
         };
         let mut unavailable = storage.clone();
         unavailable.endpoint = "http://127.0.0.1:1".to_owned();
-        let fixture = Fixture::start_with_options(None, None, Storage::S3(unavailable)).await;
+        let fixture = Fixture::builder()
+            .storage(Storage::S3(unavailable))
+            .start()
+            .await;
         let root_cookie = fixture.set_up().await;
         let space = fixture.create_space(&root_cookie, "Retry Purge").await;
         let id: Id = serde_json::from_value(space["id"].clone()).unwrap();
@@ -2805,7 +2815,7 @@ async fn a_standalone_drain_stops_hosted_workers_and_a_handoff_leaves_them() {
         false,
         Duration::from_millis(100),
     );
-    let fixture = Fixture::start_with(Some(config)).await;
+    let fixture = Fixture::builder().worker_config(config).start().await;
     let account = fixture
         ._running
         .hosting

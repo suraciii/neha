@@ -377,57 +377,17 @@ async fn a_postgres_deployment_with_a_valid_kek_enforces_master_key_rls() {
     admin.close().await;
 }
 
-/// Records the Supervisor create request for one Hosted Computer.
-async fn record_worker_request(
-    axum::extract::State(requests): axum::extract::State<Arc<Mutex<Vec<serde_json::Value>>>>,
-    headers: axum::http::HeaderMap,
-    body: String,
-) -> axum::http::StatusCode {
-    requests
-        .lock()
-        .expect("the supervisor probe")
-        .push(serde_json::json!({
-            "path": "/v1/workers",
-            "authorization": headers
-                .get("authorization")
-                .and_then(|value| value.to_str().ok()),
-            "body": serde_json::from_str::<serde_json::Value>(&body)
-                .unwrap_or(serde_json::Value::Null),
-        }));
-    axum::http::StatusCode::OK
-}
-
-/// Starts a fake Supervisor that records every worker create request.
-async fn fake_supervisor() -> (
-    String,
-    Arc<Mutex<Vec<serde_json::Value>>>,
-    tokio::task::JoinHandle<()>,
-) {
-    let requests = Arc::new(Mutex::new(Vec::new()));
-    let app = Router::new()
-        .route("/v1/workers", post(record_worker_request))
-        .with_state(Arc::clone(&requests));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("the fake Supervisor listens");
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    let task = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
-    (url, requests, task)
-}
-
 /// A Space started from the CLI must use the Supervisor its deployment names.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_hosted_computer_asks_the_configured_supervisor() {
     let directory = tempfile::tempdir().unwrap();
     let home = directory.path().join("home");
     let credential = directory.path().join("session").join("credential.json");
-    let (supervisor_url, requests, supervisor_task) = fake_supervisor().await;
+    let supervisor = neha_supervisor_client::test_support::FakeSupervisor::start().await;
     let (server, _url, invite) = serve_with_environment(
         &home,
         &[
-            ("NEHA_WORKER_SUPERVISOR_URL", supervisor_url.as_str()),
+            ("NEHA_WORKER_SUPERVISOR_URL", supervisor.url()),
             ("NEHA_WORKER_SUPERVISOR_TOKEN", "test-supervisor-token"),
         ],
     );
@@ -446,26 +406,19 @@ async fn a_hosted_computer_asks_the_configured_supervisor() {
         .expect("the create answer names the Computer");
     run(&home, &credential, &["computer", "wake", computer]);
 
-    let deadline = Instant::now() + Duration::from_secs(15);
-    loop {
-        if !requests.lock().expect("the supervisor probe").is_empty() {
-            break;
-        }
-        if Instant::now() >= deadline {
-            panic!("the Space never asked the Supervisor named by its environment");
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    supervisor.wait_for_calls(1, Duration::from_secs(15)).await;
 
-    let request = requests.lock().expect("the supervisor probe").remove(0);
-    assert_eq!(request["path"], "/v1/workers");
-    assert_eq!(request["authorization"], "Bearer test-supervisor-token");
+    let request = supervisor.calls().remove(0);
+    assert_eq!(request.path, "/v1/workers");
+    assert_eq!(request.authorization, "Bearer test-supervisor-token");
     assert!(
-        request["body"]["computer"].is_string(),
-        "the create request names no Computer: {request}"
+        request
+            .body
+            .as_ref()
+            .is_some_and(|body| body["computer"].is_string()),
+        "the create request names no Computer: {request:?}"
     );
     drop(server);
-    supervisor_task.abort();
 }
 
 /// Starts `neha serve` with one loopback port and extra environment.

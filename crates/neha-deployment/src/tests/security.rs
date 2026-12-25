@@ -356,7 +356,7 @@ async fn local_setup_identifier_login_and_single_origin_config_use_usernames() {
 
 #[tokio::test]
 async fn hosted_config_and_identifier_login_keep_email_accounts() {
-    let fixture = Fixture::start_multi().await;
+    let fixture = Fixture::start().await;
     let config = fixture
         .get("/api/host/config", DOMAIN, None)
         .await

@@ -11,9 +11,10 @@ layer = "infra"
 
 [features]
 # What tests need from inside the crate; production builds leave it off.
-test-support = ["neha/test-support"]
+test-support = ["neha/test-support", "dep:axum"]
 
 [dependencies]
+axum = { workspace = true, features = ["http1", "json", "tokio"], optional = true }
 base64.workspace = true
 flate2.workspace = true
 futures-util.workspace = true

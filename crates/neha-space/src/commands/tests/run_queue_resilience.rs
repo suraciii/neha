@@ -145,7 +145,7 @@ impl RunSpace {
         provider_task: tokio::task::JoinHandle<()>,
         limits: neha::config::LimitsConfig,
     ) -> Self {
-        let space = TestSpace::open_with_limits(limits).await;
+        let space = TestSpace::builder().limits(limits).open().await;
         let owner = Id::new();
         let computer = Id::new();
         let bot = Id::new();

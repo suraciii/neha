@@ -85,35 +85,21 @@ use neha_space::{
 };
 
 use crate::next_frame;
-
-/// One process-wide loopback HTTP client for test helpers.
-///
-/// Using an empty root cert store skips loading and parsing `/etc/ssl/certs`
-/// (~150 root CAs) on Linux while still failing closed on any HTTPS request.
-pub(crate) fn http_client() -> &'static reqwest::Client {
-    static CLIENT: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock::new(|| {
-        reqwest::Client::builder()
-            .tls_certs_only(std::iter::empty())
-            .build()
-            .expect("loopback HTTP client")
-    });
-    &CLIENT
-}
-
-pub(crate) async fn running() -> (tempfile::TempDir, Running, String) {
-    let dir = tempfile::tempdir().unwrap();
-    let home = test_home(dir.path());
-    let running = crate::start(home, 0).await.unwrap();
-    (dir, running, String::new())
-}
-
-/// Starts a fresh Space whose `config.toml` is written first.
-async fn running_with_config(config: &str) -> (tempfile::TempDir, Running, String) {
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("config.toml"), config).unwrap();
-    let running = crate::start(test_home(dir.path()), 0).await.unwrap();
-    (dir, running, String::new())
-}
+pub(crate) use crate::support::model::{
+    Gate, ScriptedReply, failing_provider, fake_provider, gated_protocol_provider, gated_provider,
+    gated_provider_with_script, hold, hold_stream_error, hold_tool, hold_tools, huge_provider,
+    protocol_provider, raw_tool, recording_provider, scripted_provider,
+    scripted_provider_recording, sse, subagent_gated_provider, subagent_gated_provider_with_script,
+    text, tool, tool_with_id, tools, truncated_tool,
+};
+pub(crate) use crate::support::ws::{
+    Socket, open_silent_socket, open_socket_with, open_socket_with_zone, send_view,
+};
+pub(crate) use crate::support::{
+    PullingSupervisor, WorkerTokens, http_client, pulling_worker_supervisor, running,
+    running_with_config, test_home, test_home_in, worker_running, worker_running_with_supervisor,
+    worker_supervisor,
+};
 
 /// Returns the `config.toml` that points a Space at one S3 test prefix.
 fn s3_config(storage: &S3Storage) -> String {
@@ -149,880 +135,14 @@ use neha::vault::{VaultBots, VaultKind};
 use serde_json::Value;
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Message;
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
-
-type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
-
-async fn fake_provider() -> (String, tokio::task::JoinHandle<()>) {
-    use axum::Router;
-    use axum::body::Body;
-    use axum::http::header::CONTENT_TYPE;
-    use axum::response::Response;
-    use axum::routing::post;
-
-    let body = concat!(
-        "data: {\"choices\":[{\"delta\":{\"content\":\"Hello from fake\"}}]}\n\n",
-        "data: {\"choices\":[{\"delta\":{}}],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":3}}\n\n",
-        "data: [DONE]\n\n",
-    );
-    let app = Router::new().route(
-        "/v1/chat/completions",
-        post(move |_request: axum::body::Bytes| async move {
-            Response::builder()
-                .header(CONTENT_TYPE, "text/event-stream")
-                .body(Body::from(body))
-                .unwrap()
-        }),
-    );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let task = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
-
-    (format!("http://{addr}/v1"), task)
-}
-
-/// Holds a scripted reply until the test opens its gate.
-#[derive(Debug, Clone)]
-struct Gate(std::sync::Arc<tokio::sync::watch::Sender<bool>>);
-
-impl Gate {
-    fn open(&self) {
-        let _ = self.0.send(true);
-    }
-}
-
-async fn wait_for_gate(mut gate: tokio::sync::watch::Receiver<bool>) {
-    loop {
-        if *gate.borrow_and_update() {
-            break;
-        }
-        if gate.changed().await.is_err() {
-            break;
-        }
-    }
-}
-
-#[derive(Clone)]
-enum ScriptedReply {
-    Text(String),
-    Hold {
-        text: String,
-    },
-    /// A tool call the Provider sends only once the test opens the gate.
-    HoldTool {
-        name: String,
-        arguments: Value,
-    },
-    /// A refusal inside a data frame the Provider sends once the test opens
-    /// the gate.
-    HoldStreamError {
-        code: String,
-        message: String,
-    },
-    /// Tool calls the Provider sends only once the test opens the gate.
-    HoldTools(Vec<(String, Value)>),
-    Tool {
-        name: String,
-        arguments: Value,
-    },
-    ToolWithUsage {
-        name: String,
-        arguments: Value,
-        prompt: u64,
-        completion: u64,
-    },
-    ToolWithId {
-        id: String,
-        name: String,
-        arguments: Value,
-    },
-    Tools(Vec<(String, Value)>),
-    RawTool {
-        name: String,
-        arguments: String,
-    },
-    TruncatedTool {
-        name: String,
-        arguments: Value,
-    },
-    TruncatedToolWithUsage {
-        name: String,
-        arguments: Value,
-        prompt: u64,
-        completion: u64,
-    },
-    StreamEndedUsage {
-        text: String,
-    },
-    TextWithUsage {
-        text: String,
-        prompt: u64,
-        completion: u64,
-    },
-    /// The Provider refuses the request as larger than its context.
-    TooLarge,
-    /// The Provider rejects the request as malformed, with this body.
-    BadRequest(String),
-    /// The Provider reports this error inside a plain data frame.
-    StreamError {
-        code: String,
-        message: String,
-    },
-}
-
-/// Whether one scripted reply calls an Automation tool.
-fn reply_calls_automation_tool(reply: &ScriptedReply) -> bool {
-    let is_automation = neha_loop::tools::is_automation;
-    match reply {
-        ScriptedReply::Tool { name, .. }
-        | ScriptedReply::ToolWithUsage { name, .. }
-        | ScriptedReply::ToolWithId { name, .. }
-        | ScriptedReply::HoldTool { name, .. }
-        | ScriptedReply::RawTool { name, .. }
-        | ScriptedReply::TruncatedTool { name, .. }
-        | ScriptedReply::TruncatedToolWithUsage { name, .. } => is_automation(name),
-        ScriptedReply::Tools(calls) | ScriptedReply::HoldTools(calls) => {
-            calls.iter().any(|(name, _)| is_automation(name))
-        }
-        _ => false,
-    }
-}
-
-/// Inserts the loader step that loads the Automation tools before each
-/// scripted Automation call.
-///
-/// An ordinary conversation opens without the `automation_*` tools and loads
-/// them through `load_tools`. A fresh Run after another Run needs its own
-/// load, so the step sits before each Automation call, as its own Model turn:
-/// a reply's calls are all checked against the offer it started with.
-fn with_automation_loader_step(script: Vec<ScriptedReply>) -> Vec<ScriptedReply> {
-    let names = neha_loop::tools::AUTOMATION_NAMES;
-    let mut loaded = Vec::with_capacity(script.len() + 1);
-    for reply in script {
-        if reply_calls_automation_tool(&reply) {
-            loaded.push(tools(&[("load_tools", json!({"tools": names}))]));
-        }
-        loaded.push(reply);
-    }
-    loaded
-}
-
-/// A scripted Provider whose replies run in order; a `Hold` reply waits
-/// for the test to open the returned gate, so a test can keep a run in
-/// flight without sleeping.
-async fn gated_provider(
-    script: Vec<ScriptedReply>,
-) -> (
-    String,
-    tokio::task::JoinHandle<()>,
-    Vec<Gate>,
-    std::sync::Arc<std::sync::Mutex<Vec<Value>>>,
-) {
-    let (base, task, gates, recorded, _script) = gated_provider_with_script(script).await;
-
-    (base, task, gates, recorded)
-}
-
-fn build_script_gates(
-    script: &[ScriptedReply],
-) -> (Vec<Gate>, Vec<Option<tokio::sync::watch::Receiver<bool>>>) {
-    let mut gates = Vec::new();
-    let mut waits = Vec::new();
-    for reply in script {
-        if matches!(
-            reply,
-            ScriptedReply::Hold { .. }
-                | ScriptedReply::HoldTool { .. }
-                | ScriptedReply::HoldStreamError { .. }
-                | ScriptedReply::HoldTools(_)
-        ) {
-            let (sender, receiver) = tokio::sync::watch::channel(false);
-            gates.push(Gate(std::sync::Arc::new(sender)));
-            waits.push(Some(receiver));
-        } else {
-            waits.push(None);
-        }
-    }
-    (gates, waits)
-}
-
-async fn render_scripted_reply(
-    reply: ScriptedReply,
-    index: usize,
-    wait: Option<tokio::sync::watch::Receiver<bool>>,
-) -> axum::response::Response {
-    use axum::body::Body;
-    use axum::http::header::CONTENT_TYPE;
-    use axum::response::Response;
-
-    let body = match reply {
-        ScriptedReply::TooLarge => {
-            return Response::builder()
-                .status(axum::http::StatusCode::PAYLOAD_TOO_LARGE)
-                .header(CONTENT_TYPE, "application/json")
-                .body(Body::from("{\"error\":\"context length exceeded\"}"))
-                .unwrap();
-        }
-        ScriptedReply::BadRequest(body) => {
-            return Response::builder()
-                .status(axum::http::StatusCode::BAD_REQUEST)
-                .header(CONTENT_TYPE, "application/json")
-                .body(Body::from(body))
-                .unwrap();
-        }
-        ScriptedReply::StreamError { code, message } => {
-            let error = json!({"error": {"code": code, "message": message}});
-            format!("data: {error}\n\ndata: [DONE]\n\n")
-        }
-        ScriptedReply::Text(text) => {
-            let chunk = json!({"choices":[{"delta":{"content":text}}]});
-            format!("data: {chunk}\n\ndata: [DONE]\n\n")
-        }
-        ScriptedReply::Hold { text } => {
-            let gate = wait.expect("a Hold reply has a gate");
-            wait_for_gate(gate).await;
-            let chunk = json!({"choices":[{"delta":{"content":text}}]});
-            format!("data: {chunk}\n\ndata: [DONE]\n\n")
-        }
-        ScriptedReply::HoldStreamError { code, message } => {
-            let gate = wait.expect("a Hold reply has a gate");
-            wait_for_gate(gate).await;
-            let error = json!({"error": {"code": code, "message": message}});
-            format!("data: {error}\n\ndata: [DONE]\n\n")
-        }
-        ScriptedReply::HoldTool { name, arguments } => {
-            let gate = wait.expect("a Hold reply has a gate");
-            wait_for_gate(gate).await;
-            let chunk = json!({"choices":[{"delta":{"tool_calls":[{
-                "index": 0,
-                "id": format!("call-{index}"),
-                "type": "function",
-                "function": {
-                    "name": name,
-                    "arguments": serde_json::to_string(&arguments).unwrap(),
-                }
-            }]}}]});
-            format!("data: {chunk}\n\ndata: [DONE]\n\n")
-        }
-        ScriptedReply::HoldTools(calls) => {
-            let gate = wait.expect("a Hold reply has a gate");
-            wait_for_gate(gate).await;
-            let tool_calls: Vec<Value> = calls
-                .iter()
-                .enumerate()
-                .map(|(position, (name, arguments))| {
-                    json!({
-                        "index": position,
-                        "id": format!("call-{index}-{position}"),
-                        "type": "function",
-                        "function": {
-                            "name": name,
-                            "arguments": serde_json::to_string(arguments).unwrap(),
-                        }
-                    })
-                })
-                .collect();
-            let chunk = json!({"choices":[{"delta":{"tool_calls": tool_calls}}]});
-            format!("data: {chunk}\n\ndata: [DONE]\n\n")
-        }
-        ScriptedReply::Tool { name, arguments } => {
-            let chunk = json!({"choices":[{"delta":{"tool_calls":[{
-                "index": 0,
-                "id": format!("call-{index}"),
-                "type": "function",
-                "function": {
-                    "name": name,
-                    "arguments": serde_json::to_string(&arguments).unwrap(),
-                }
-            }]}}]});
-            format!("data: {chunk}\n\ndata: [DONE]\n\n")
-        }
-        ScriptedReply::ToolWithUsage {
-            name,
-            arguments,
-            prompt,
-            completion,
-        } => {
-            let chunk = json!({"choices":[{"delta":{"tool_calls":[{
-                "index": 0,
-                "id": format!("call-{index}"),
-                "type": "function",
-                "function": {
-                    "name": name,
-                    "arguments": serde_json::to_string(&arguments).unwrap(),
-                }
-            }]}}]});
-            let usage = json!({"choices":[],"usage":{
-                "prompt_tokens": prompt,
-                "completion_tokens": completion
-            }});
-            format!("data: {chunk}\n\ndata: {usage}\n\ndata: [DONE]\n\n")
-        }
-        ScriptedReply::ToolWithId {
-            id,
-            name,
-            arguments,
-        } => {
-            let chunk = json!({"choices":[{"delta":{"tool_calls":[{
-                "index": 0,
-                "id": id,
-                "type": "function",
-                "function": {
-                    "name": name,
-                    "arguments": serde_json::to_string(&arguments).unwrap(),
-                }
-            }]}}]});
-            format!("data: {chunk}\n\ndata: [DONE]\n\n")
-        }
-        ScriptedReply::Tools(calls) => {
-            let tool_calls: Vec<Value> = calls
-                .iter()
-                .enumerate()
-                .map(|(position, (name, arguments))| {
-                    json!({
-                        "index": position,
-                        "id": format!("call-{index}-{position}"),
-                        "type": "function",
-                        "function": {
-                            "name": name,
-                            "arguments": serde_json::to_string(arguments).unwrap(),
-                        }
-                    })
-                })
-                .collect();
-            let chunk = json!({"choices":[{"delta":{"tool_calls": tool_calls}}]});
-            format!("data: {chunk}\n\ndata: [DONE]\n\n")
-        }
-        ScriptedReply::RawTool { name, arguments } => {
-            let chunk = json!({"choices":[{"delta":{"tool_calls":[{
-                "index": 0,
-                "id": format!("call-{index}"),
-                "type": "function",
-                "function": {"name": name, "arguments": arguments},
-            }]}}]});
-            format!("data: {chunk}\n\ndata: [DONE]\n\n")
-        }
-        ScriptedReply::TruncatedToolWithUsage {
-            name,
-            arguments,
-            prompt,
-            completion,
-        } => {
-            let chunk = json!({"choices":[{
-                "delta": {"tool_calls":[{
-                    "index": 0,
-                    "id": format!("call-{index}"),
-                    "type": "function",
-                    "function": {
-                        "name": name,
-                        "arguments": serde_json::to_string(&arguments).unwrap(),
-                    },
-                }]},
-                "finish_reason": "length",
-            }]});
-            let usage = json!({"choices":[],"usage":{
-                "prompt_tokens": prompt,
-                "completion_tokens": completion,
-            }});
-            format!("data: {chunk}\n\ndata: {usage}\n\ndata: [DONE]\n\n")
-        }
-        ScriptedReply::StreamEndedUsage { text } => {
-            let chunk = json!({"choices":[{"delta":{"content":text}}]});
-            let usage = json!({"choices":[],"usage":{
-                "prompt_tokens": 40,
-                "completion_tokens": 12,
-            }});
-            format!("data: {chunk}\n\ndata: {usage}\n\n")
-        }
-        ScriptedReply::TextWithUsage {
-            text,
-            prompt,
-            completion,
-        } => {
-            let chunk = json!({"choices":[{"delta":{"content":text}}]});
-            let usage = json!({"choices":[],"usage":{
-                "prompt_tokens": prompt,
-                "completion_tokens": completion,
-            }});
-            format!("data: {chunk}\n\ndata: {usage}\n\ndata: [DONE]\n\n")
-        }
-        ScriptedReply::TruncatedTool { name, arguments } => {
-            let chunk = json!({"choices":[{
-                "delta": {"tool_calls":[{
-                    "index": 0,
-                    "id": format!("call-{index}"),
-                    "type": "function",
-                    "function": {
-                        "name": name,
-                        "arguments": serde_json::to_string(&arguments).unwrap(),
-                    },
-                }]},
-                "finish_reason": "length",
-            }]});
-            let usage = json!({"choices":[],"usage":{
-                "prompt_tokens": 40,
-                "completion_tokens": 12,
-            }});
-            format!("data: {chunk}\n\ndata: {usage}\n\ndata: [DONE]\n\n")
-        }
-    };
-    Response::builder()
-        .header(CONTENT_TYPE, "text/event-stream")
-        .body(Body::from(body))
-        .unwrap()
-}
-
-fn is_subagent_request(body: &Value) -> bool {
-    body.get("messages")
-        .and_then(Value::as_array)
-        .and_then(|messages| messages.first())
-        .and_then(|message| message.get("content"))
-        .and_then(Value::as_str)
-        .is_some_and(|content| content.contains("You work in the background for the parent Bot."))
-}
-
-/// A scripted Provider that keeps parent and Subagent replies on independent
-/// queues, so concurrent child turns can never steal a parent's gate or reply.
-async fn subagent_gated_provider(
-    parent_script: Vec<ScriptedReply>,
-    child_script: Vec<ScriptedReply>,
-) -> (
-    String,
-    tokio::task::JoinHandle<()>,
-    Vec<Gate>,
-    Vec<Gate>,
-    std::sync::Arc<std::sync::Mutex<Vec<Value>>>,
-) {
-    let (base, task, parent_gates, child_gates, recorded, _parent_script) =
-        subagent_gated_provider_with_script(parent_script, child_script).await;
-    (base, task, parent_gates, child_gates, recorded)
-}
-
-/// Like [`subagent_gated_provider`], also exposing the mutable parent script
-/// for tests that fill in a spawned Subagent id after the first turn.
-async fn subagent_gated_provider_with_script(
-    parent_script: Vec<ScriptedReply>,
-    child_script: Vec<ScriptedReply>,
-) -> (
-    String,
-    tokio::task::JoinHandle<()>,
-    Vec<Gate>,
-    Vec<Gate>,
-    std::sync::Arc<std::sync::Mutex<Vec<Value>>>,
-    std::sync::Arc<std::sync::Mutex<Vec<ScriptedReply>>>,
-) {
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    use axum::Json;
-    use axum::Router;
-    use axum::routing::post;
-
-    // Only a main Run may load the Automation group; a Subagent's script is
-    // never given a loader step.
-    let parent_script = with_automation_loader_step(parent_script);
-    let (parent_gates, parent_waits) = build_script_gates(&parent_script);
-    let (child_gates, child_waits) = build_script_gates(&child_script);
-    let parent_waits = Arc::new(parent_waits);
-    let child_waits = Arc::new(child_waits);
-    let parent_script = Arc::new(std::sync::Mutex::new(parent_script));
-    let returned_parent_script = Arc::clone(&parent_script);
-    let child_script = Arc::new(std::sync::Mutex::new(child_script));
-    let parent_requests = Arc::new(AtomicUsize::new(0));
-    let child_requests = Arc::new(AtomicUsize::new(0));
-    let total_requests = Arc::new(AtomicUsize::new(0));
-    let recorded = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let seen = Arc::clone(&recorded);
-    let app = Router::new().route(
-        "/v1/chat/completions",
-        post(move |Json(body): Json<Value>| {
-            let parent_script = Arc::clone(&parent_script);
-            let child_script = Arc::clone(&child_script);
-            let parent_waits = Arc::clone(&parent_waits);
-            let child_waits = Arc::clone(&child_waits);
-            let parent_requests = Arc::clone(&parent_requests);
-            let child_requests = Arc::clone(&child_requests);
-            let total_requests = Arc::clone(&total_requests);
-            let seen = Arc::clone(&seen);
-            async move {
-                let subagent = is_subagent_request(&body);
-                seen.lock().unwrap().push(body);
-                let call_index = total_requests.fetch_add(1, Ordering::SeqCst);
-                let (reply, wait) = if subagent {
-                    let index = child_requests.fetch_add(1, Ordering::SeqCst);
-                    let guard = child_script.lock().unwrap();
-                    let chosen = index.min(guard.len().saturating_sub(1));
-                    (
-                        guard.get(chosen).cloned().expect("a child scripted reply"),
-                        child_waits.get(chosen).cloned().flatten(),
-                    )
-                } else {
-                    let index = parent_requests.fetch_add(1, Ordering::SeqCst);
-                    let guard = parent_script.lock().unwrap();
-                    let chosen = index.min(guard.len().saturating_sub(1));
-                    (
-                        guard.get(chosen).cloned().expect("a parent scripted reply"),
-                        parent_waits.get(chosen).cloned().flatten(),
-                    )
-                };
-                render_scripted_reply(reply, call_index, wait).await
-            }
-        }),
-    );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let task = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
-
-    (
-        format!("http://{addr}/v1"),
-        task,
-        parent_gates,
-        child_gates,
-        recorded,
-        returned_parent_script,
-    )
-}
-
-/// A scripted Provider that also hands back its reply script.
-///
-/// A test that learns an identifier from a tool result rewrites a later
-/// `HoldTool` reply before opening its gate.
-async fn gated_provider_with_script(
-    script: Vec<ScriptedReply>,
-) -> (
-    String,
-    tokio::task::JoinHandle<()>,
-    Vec<Gate>,
-    std::sync::Arc<std::sync::Mutex<Vec<Value>>>,
-    std::sync::Arc<std::sync::Mutex<Vec<ScriptedReply>>>,
-) {
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    use axum::Json;
-    use axum::Router;
-    use axum::routing::post;
-
-    let script = with_automation_loader_step(script);
-    let (gates, waits) = build_script_gates(&script);
-    let waits = Arc::new(waits);
-    let script = Arc::new(std::sync::Mutex::new(script));
-    let returned_script = Arc::clone(&script);
-    let requests = Arc::new(AtomicUsize::new(0));
-    let recorded = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let seen = Arc::clone(&recorded);
-    let app = Router::new().route(
-        "/v1/chat/completions",
-        post(move |Json(body): Json<Value>| {
-            let script = Arc::clone(&script);
-            let requests = Arc::clone(&requests);
-            let waits = Arc::clone(&waits);
-            let seen = Arc::clone(&seen);
-            async move {
-                seen.lock().unwrap().push(body);
-                let index = requests.fetch_add(1, Ordering::SeqCst);
-                let chosen = index.min(script.lock().unwrap().len().saturating_sub(1));
-                let reply = script
-                    .lock()
-                    .unwrap()
-                    .get(chosen)
-                    .cloned()
-                    .expect("a scripted reply");
-                render_scripted_reply(reply, index, waits.get(chosen).cloned().flatten()).await
-            }
-        }),
-    );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let task = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
-
-    (
-        format!("http://{addr}/v1"),
-        task,
-        gates,
-        recorded,
-        returned_script,
-    )
-}
-
-async fn scripted_provider(script: Vec<ScriptedReply>) -> (String, tokio::task::JoinHandle<()>) {
-    let (base, task, _gates, _recorded) = gated_provider(script).await;
-
-    (base, task)
-}
-
-fn hold(text: &str) -> ScriptedReply {
-    ScriptedReply::Hold {
-        text: text.to_owned(),
-    }
-}
-
-/// A tool call the scripted Provider sends when the test opens its gate.
-fn hold_tool(name: &str, arguments: Value) -> ScriptedReply {
-    ScriptedReply::HoldTool {
-        name: name.to_owned(),
-        arguments,
-    }
-}
-
-/// A refused request the scripted Provider answers when the test opens its
-/// gate.
-fn hold_stream_error(code: &str, message: &str) -> ScriptedReply {
-    ScriptedReply::HoldStreamError {
-        code: code.to_owned(),
-        message: message.to_owned(),
-    }
-}
-
-/// Tool calls the scripted Provider sends when the test opens its gate.
-fn hold_tools(calls: &[(&str, Value)]) -> ScriptedReply {
-    ScriptedReply::HoldTools(
-        calls
-            .iter()
-            .map(|(name, arguments)| ((*name).to_owned(), arguments.clone()))
-            .collect(),
-    )
-}
-
-fn tool(name: &str, arguments: Value) -> ScriptedReply {
-    ScriptedReply::Tool {
-        name: name.to_owned(),
-        arguments,
-    }
-}
 
 /// A `screen_act` call that runs one action without a trailing picture.
 fn act(action: Value) -> Value {
     json!({"actions": [action], "observe": false})
 }
 
-fn text(text: &str) -> ScriptedReply {
-    ScriptedReply::Text(text.to_owned())
-}
-
-fn tools(calls: &[(&str, Value)]) -> ScriptedReply {
-    ScriptedReply::Tools(
-        calls
-            .iter()
-            .map(|(name, arguments)| ((*name).to_owned(), arguments.clone()))
-            .collect(),
-    )
-}
-
-fn tool_with_id(id: &str, name: &str, arguments: Value) -> ScriptedReply {
-    ScriptedReply::ToolWithId {
-        id: id.to_owned(),
-        name: name.to_owned(),
-        arguments,
-    }
-}
-
-fn raw_tool(name: &str, arguments: String) -> ScriptedReply {
-    ScriptedReply::RawTool {
-        name: name.to_owned(),
-        arguments,
-    }
-}
-
-fn truncated_tool(name: &str, arguments: Value) -> ScriptedReply {
-    ScriptedReply::TruncatedTool {
-        name: name.to_owned(),
-        arguments,
-    }
-}
-
-/// Renders one SSE event carrying JSON data.
-fn sse(event: &str, data: Value) -> String {
-    format!("event: {event}\ndata: {data}\n\n")
-}
-
-/// The script and the requests one [`protocol_provider`] serves.
-#[derive(Clone, Default)]
-struct ProtocolProvider {
-    /// The raw SSE replies, in order.
-    replies: std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<String>>>,
-    /// Every JSON request body, in order.
-    recorded: std::sync::Arc<std::sync::Mutex<Vec<Value>>>,
-}
-
-impl ProtocolProvider {
-    /// Returns the next scripted SSE reply.
-    fn next_reply(&self) -> String {
-        self.replies.lock().unwrap().pop_front().unwrap_or_default()
-    }
-}
-
-async fn protocol_reply(
-    axum::extract::State(provider): axum::extract::State<ProtocolProvider>,
-    axum::Json(body): axum::Json<Value>,
-) -> axum::response::Response {
-    provider.recorded.lock().unwrap().push(body);
-    axum::response::Response::builder()
-        .header(axum::http::header::CONTENT_TYPE, "text/event-stream")
-        .body(axum::body::Body::from(provider.next_reply()))
-        .unwrap()
-}
-
-/// A scripted Provider speaking one wire protocol, and the requests it saw.
-///
-/// Every call pops the next raw SSE reply, so a test drives one run step
-/// per reply without sleeping or reaching the network.
-async fn protocol_provider(
-    protocol: ProviderProtocol,
-    replies: Vec<String>,
-) -> (
-    String,
-    tokio::task::JoinHandle<()>,
-    std::sync::Arc<std::sync::Mutex<Vec<Value>>>,
-) {
-    use axum::Router;
-    use axum::routing::post;
-
-    let route = match protocol {
-        ProviderProtocol::ChatCompletions => "/v1/chat/completions",
-        ProviderProtocol::OpenAiResponses => "/v1/responses",
-        ProviderProtocol::AnthropicMessages => "/v1/messages",
-    };
-    let provider = ProtocolProvider {
-        replies: std::sync::Arc::new(std::sync::Mutex::new(replies.into())),
-        recorded: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
-    };
-    let recorded = std::sync::Arc::clone(&provider.recorded);
-    let app = Router::new()
-        .route(route, post(protocol_reply))
-        .with_state(provider);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let task = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
-
-    (format!("http://{addr}/v1"), task, recorded)
-}
-
-type GatedReply = (String, Option<Gate>);
-type GatedReplies = std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<GatedReply>>>;
-
-/// A scripted protocol Provider where each reply may wait on its gate.
-#[derive(Clone, Default)]
-struct GatedProtocolProvider {
-    replies: GatedReplies,
-    recorded: std::sync::Arc<std::sync::Mutex<Vec<Value>>>,
-}
-
-async fn gated_protocol_reply(
-    axum::extract::State(provider): axum::extract::State<GatedProtocolProvider>,
-    axum::Json(body): axum::Json<Value>,
-) -> axum::response::Response {
-    provider.recorded.lock().unwrap().push(body);
-    let (body, gate) = provider
-        .replies
-        .lock()
-        .unwrap()
-        .pop_front()
-        .unwrap_or_default();
-    if let Some(gate) = gate {
-        let mut receiver = gate.0.subscribe();
-        wait_for_gate(receiver.clone()).await;
-        let _ = receiver.borrow_and_update();
-    }
-    axum::response::Response::builder()
-        .header(axum::http::header::CONTENT_TYPE, "text/event-stream")
-        .body(axum::body::Body::from(body))
-        .unwrap()
-}
-
-async fn gated_protocol_provider(
-    protocol: ProviderProtocol,
-    replies: Vec<(String, Option<Gate>)>,
-) -> (
-    String,
-    tokio::task::JoinHandle<()>,
-    std::sync::Arc<std::sync::Mutex<Vec<Value>>>,
-) {
-    use axum::Router;
-    use axum::routing::post;
-
-    let route = match protocol {
-        ProviderProtocol::ChatCompletions => "/v1/chat/completions",
-        ProviderProtocol::OpenAiResponses => "/v1/responses",
-        ProviderProtocol::AnthropicMessages => "/v1/messages",
-    };
-    let provider = GatedProtocolProvider {
-        replies: std::sync::Arc::new(std::sync::Mutex::new(replies.into())),
-        recorded: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
-    };
-    let recorded = std::sync::Arc::clone(&provider.recorded);
-    let app = Router::new()
-        .route(route, post(gated_protocol_reply))
-        .with_state(provider);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let task = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
-
-    (format!("http://{addr}/v1"), task, recorded)
-}
-
 pub(crate) async fn open_socket(running: &Running, token: &str) -> Socket {
-    open_socket_with(running, token, &[neha::surface::MESSAGE_FILES_CAPABILITY]).await
-}
-
-/// Opens an authenticated socket without greeting the Space, as a client that
-/// connected and then stalled does.
-async fn open_silent_socket(running: &Running, token: &str) -> Socket {
-    let mut request = format!("ws://{}/api/socket", running.addr)
-        .into_client_request()
-        .unwrap();
-    request
-        .headers_mut()
-        .insert("authorization", format!("Bearer {token}").parse().unwrap());
-    let (socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
-    socket
-}
-
-async fn open_socket_with(running: &Running, token: &str, capabilities: &[&str]) -> Socket {
-    open_socket_with_zone(running, token, capabilities, None).await
-}
-
-async fn open_socket_with_zone(
-    running: &Running,
-    token: &str,
-    capabilities: &[&str],
-    time_zone: Option<&str>,
-) -> Socket {
-    let mut request = format!("ws://{}/api/socket", running.addr)
-        .into_client_request()
-        .unwrap();
-    request
-        .headers_mut()
-        .insert("authorization", format!("Bearer {token}").parse().unwrap());
-    let (mut socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
-    socket
-        .send(Message::Text(
-            serde_json::to_string(&ClientFrame::Hello {
-                version: PROTOCOL_VERSION,
-                capabilities: capabilities
-                    .iter()
-                    .map(|capability| (*capability).to_owned())
-                    .collect(),
-                time_zone: time_zone.map(str::to_owned),
-                release: None,
-            })
-            .unwrap()
-            .into(),
-        ))
-        .await
-        .unwrap();
-    let _hello = next_frame(&mut socket, None).await;
-    socket
+    crate::support::ws::open_socket_with_files(running, token).await
 }
 
 async fn try_command(
@@ -1031,29 +151,9 @@ async fn try_command(
     command: CommandCall,
 ) -> Result<(Option<Seq>, Value), (ErrorCode, String)> {
     let is_send = matches!(command, CommandCall::MessageSend(_));
-    socket
-        .send(Message::Text(
-            serde_json::to_string(&ClientFrame::Command { id, command })
-                .unwrap()
-                .into(),
-        ))
-        .await
-        .unwrap();
-    let mut committed = None;
-    loop {
-        match next_frame(socket, None).await {
-            ServerFrame::Accepted { .. } => {}
-            ServerFrame::Committed { seq, .. } => committed = Some(seq),
-            ServerFrame::Confirmed { result, .. } => {
-                return Ok((committed, if is_send { send_view(&result) } else { result }));
-            }
-            ServerFrame::Error { code, message, .. } => return Err((code, message)),
-            ServerFrame::Heartbeat { .. }
-            | ServerFrame::Event { .. }
-            | ServerFrame::Snapshot { .. } => {}
-            other => panic!("unexpected frame {other:?}"),
-        }
-    }
+    let (committed, result) =
+        crate::support::ws::try_command_raw(socket, id, command, None).await?;
+    Ok((committed, if is_send { send_view(&result) } else { result }))
 }
 
 async fn command(socket: &mut Socket, id: Id, command: CommandCall) -> Value {
@@ -1100,28 +200,7 @@ async fn plugin_preview_digest(socket: &mut Socket, source: &str) -> String {
 /// Sends a command and returns the raw wire result, before the test helpers
 /// project it into the pre-receipt shape.
 async fn command_wire(socket: &mut Socket, id: Id, command: CommandCall) -> Value {
-    socket
-        .send(Message::Text(
-            serde_json::to_string(&ClientFrame::Command { id, command })
-                .unwrap()
-                .into(),
-        ))
-        .await
-        .unwrap();
-    loop {
-        match next_frame(socket, None).await {
-            ServerFrame::Accepted { .. }
-            | ServerFrame::Committed { .. }
-            | ServerFrame::Heartbeat { .. }
-            | ServerFrame::Event { .. }
-            | ServerFrame::Snapshot { .. } => {}
-            ServerFrame::Confirmed { result, .. } => return result,
-            ServerFrame::Error { code, message, .. } => {
-                panic!("command failed: {code:?}: {message}")
-            }
-            other => panic!("unexpected frame {other:?}"),
-        }
-    }
+    crate::support::ws::send_command_raw(socket, id, command, None).await
 }
 
 async fn command_with_events(
@@ -1426,14 +505,7 @@ async fn admin_socket(running: &Running, invite: &str) -> Socket {
 }
 
 async fn raw_socket(running: &Running, token: &str) -> Socket {
-    let mut request = format!("ws://{}/api/socket", running.addr)
-        .into_client_request()
-        .unwrap();
-    request
-        .headers_mut()
-        .insert("authorization", format!("Bearer {token}").parse().unwrap());
-    let (socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
-    socket
+    open_silent_socket(running, token).await
 }
 
 async fn raw_http(addr: std::net::SocketAddr, request: &str) -> String {
@@ -1446,105 +518,8 @@ async fn raw_http(addr: std::net::SocketAddr, request: &str) -> String {
     response
 }
 
-async fn recording_provider() -> (
-    String,
-    tokio::task::JoinHandle<()>,
-    std::sync::Arc<std::sync::Mutex<Vec<Value>>>,
-) {
-    use std::sync::Arc;
-    use std::sync::Mutex;
-
-    use axum::Json;
-    use axum::Router;
-    use axum::body::Body;
-    use axum::http::header::CONTENT_TYPE;
-    use axum::response::Response;
-    use axum::routing::post;
-
-    let seen = Arc::new(Mutex::new(Vec::new()));
-    let recorded = Arc::clone(&seen);
-    let body = concat!(
-        "data: {\"choices\":[{\"delta\":{\"content\":\"Hello from fake\"}}]}\n\n",
-        "data: {\"choices\":[{\"delta\":{}}],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":3}}\n\n",
-        "data: [DONE]\n\n",
-    );
-    let app = Router::new().route(
-        "/v1/chat/completions",
-        post(move |Json(request): Json<Value>| {
-            let recorded = Arc::clone(&recorded);
-            async move {
-                recorded.lock().unwrap().push(request);
-                Response::builder()
-                    .header(CONTENT_TYPE, "text/event-stream")
-                    .body(Body::from(body))
-                    .unwrap()
-            }
-        }),
-    );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let task = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
-
-    (format!("http://{addr}/v1"), task, seen)
-}
-
 fn provider_base(base_url: String) -> CommandCall {
     provider_add(base_url)
-}
-
-async fn failing_provider() -> (String, tokio::task::JoinHandle<()>) {
-    use axum::Router;
-    use axum::routing::post;
-
-    let app = Router::new().route(
-        "/v1/chat/completions",
-        post(|_request: axum::body::Bytes| async { (axum::http::StatusCode::UNAUTHORIZED, "no") }),
-    );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let task = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
-
-    (format!("http://{addr}/v1"), task)
-}
-
-async fn huge_provider() -> (String, tokio::task::JoinHandle<()>) {
-    use axum::Router;
-    use axum::body::Body;
-    use axum::http::header::CONTENT_TYPE;
-    use axum::response::Response;
-    use axum::routing::post;
-
-    let content = "x".repeat(neha::surface::MAX_FRAME_BYTES + 1024);
-    let body = format!(
-        "data: {{\"choices\":[{{\"delta\":{{\"content\":\"{content}\"}}}}]}}\n\n\
-             data: [DONE]\n\n"
-    );
-    let app = Router::new().route(
-        "/v1/chat/completions",
-        // Drain the full request body before closing the connection; leaving
-        // unread request bytes in the loopback receive buffer causes Linux to
-        // emit TCP RST on close and abort the client's 1 MiB SSE read.
-        post(move |_request: axum::body::Bytes| {
-            let body = body.clone();
-            async move {
-                Response::builder()
-                    .header(CONTENT_TYPE, "text/event-stream")
-                    .body(Body::from(body))
-                    .unwrap()
-            }
-        }),
-    );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let task = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
-
-    (format!("http://{addr}/v1"), task)
 }
 
 async fn tool_bot(socket: &mut Socket, base: String) -> (Id, Id, Id) {
@@ -1660,48 +635,6 @@ async fn submit_mode(
         }),
     )
     .await
-}
-
-/// The pre-receipt view of a Message result, for tests that predate it.
-///
-/// The wire result is the `targets` receipt; these tests read the old single
-/// Run and Group fields, so keep both projections in one place until they are
-/// rewritten.
-fn send_view(result: &Value) -> Value {
-    let Some(targets) = result["targets"].as_array() else {
-        return result.clone();
-    };
-    let first = targets.first();
-    let runs = targets
-        .iter()
-        .map(|target| {
-            json!({
-                "bot": target["bot"],
-                "run": target["run"],
-                "position": target["position"].as_u64().unwrap_or(1),
-            })
-        })
-        .collect::<Vec<_>>();
-    let mut view = json!({
-        "message": result["message"],
-        "sender": result["sender"],
-        "status": first.and_then(|target| target["kind"].as_str()).unwrap_or("sent"),
-        "runs": runs,
-        "settled": true,
-    });
-    if let Some(first) = first {
-        view["run"] = first["run"].clone();
-        if let Some(position) = first["position"].as_u64() {
-            view["position"] = json!(position);
-        }
-        if let Some(cwd) = first["cwd"].as_str() {
-            view["cwd"] = json!(cwd);
-        }
-        if matches!(first["kind"].as_str(), Some("answered" | "expired")) {
-            view["question"] = first["question"].clone();
-        }
-    }
-    view
 }
 
 /// Sends a Message that names the directory the run works in.
@@ -2945,16 +1878,6 @@ async fn expect_answer(socket: &mut Socket, id: Id) -> Result<Value, (ErrorCode,
             other => panic!("expected an answer for {id}, got {other:?}"),
         }
     }
-}
-
-/// Opens a home whose local ticket stays inside this test's directory.
-pub(crate) fn test_home(root: &std::path::Path) -> Home {
-    test_home_in(root, &root.join("config"))
-}
-
-/// Opens a test home that shares `config` with other test Spaces.
-fn test_home_in(root: &std::path::Path, config: &std::path::Path) -> Home {
-    neha_space::test_support::server::open_home_with_ticket_directory(root, config).unwrap()
 }
 
 fn add_bot(name: &str, computer: Option<Id>) -> CommandCall {
@@ -4412,239 +3335,6 @@ async fn subscribe(socket: &mut Socket) {
 
 // ---- Screen tools and the first use of a screen (PR B) ----
 
-/// The worker token a fake Supervisor receives, by Computer.
-type WorkerTokens = std::sync::Arc<std::sync::Mutex<Vec<(Id, String)>>>;
-
-/// A fake Supervisor: it records each worker's token and starts nothing.
-///
-/// The test connects the worker's own channel, so a screen action reaches a
-/// fake worker the test answers instead of a container.
-async fn worker_supervisor() -> (String, WorkerTokens, tokio::task::JoinHandle<()>) {
-    use axum::Json;
-    use axum::Router;
-    use axum::routing::post;
-
-    let tokens: WorkerTokens = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    let recorded = std::sync::Arc::clone(&tokens);
-    let app = Router::new()
-        .route(
-            "/v1/workers",
-            post(move |Json(body): Json<Value>| {
-                let recorded = std::sync::Arc::clone(&recorded);
-                async move {
-                    let computer: Id = serde_json::from_value(body["computer"].clone()).unwrap();
-                    let token = body["token"].as_str().unwrap().to_owned();
-                    recorded.lock().unwrap().push((computer, token));
-                    Json(json!({"container": "fake-worker"}))
-                }
-            }),
-        )
-        .route(
-            "/v1/workers/{computer}/{action}",
-            post(|| async { axum::http::StatusCode::NO_CONTENT }),
-        );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let task = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
-
-    (format!("http://{addr}"), tokens, task)
-}
-
-/// A fake Supervisor whose Worker image pull the test scripts.
-///
-/// Mode `0` answers the Local Supervisor's `503 image_pulling` wait, mode `1`
-/// answers the failed pull's coded `502`, mode `2` accepts the create, and
-/// mode `3` answers an ordinary create failure with no image code. Mode `4`
-/// holds the create until the test releases it, then accepts it; mode `5`
-/// answers the coded failure once and then holds the next create the same way.
-/// Every create records its Worker token, so the test can connect the worker's
-/// own channel and answer a screen action without a container.
-struct PullingSupervisor {
-    url: String,
-    tokens: WorkerTokens,
-    mode: std::sync::Arc<std::sync::atomic::AtomicU16>,
-    create_held: std::sync::Arc<tokio::sync::Notify>,
-    release_create: std::sync::Arc<tokio::sync::Notify>,
-    task: tokio::task::JoinHandle<()>,
-}
-
-async fn pulling_worker_supervisor() -> PullingSupervisor {
-    use std::sync::atomic::{AtomicU16, Ordering};
-
-    use axum::Json;
-    use axum::Router;
-    use axum::response::IntoResponse as _;
-    use axum::routing::post;
-
-    let tokens: WorkerTokens = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    let recorded = std::sync::Arc::clone(&tokens);
-    let mode = std::sync::Arc::new(AtomicU16::new(0));
-    let served = std::sync::Arc::clone(&mode);
-    let create_held = std::sync::Arc::new(tokio::sync::Notify::new());
-    let held = std::sync::Arc::clone(&create_held);
-    let release_create = std::sync::Arc::new(tokio::sync::Notify::new());
-    let release = std::sync::Arc::clone(&release_create);
-    let failed_once = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let failed_once_for_create = std::sync::Arc::clone(&failed_once);
-    let app = Router::new()
-        .route(
-            "/v1/workers",
-            post(move |Json(body): Json<Value>| {
-                let recorded = std::sync::Arc::clone(&recorded);
-                let served = std::sync::Arc::clone(&served);
-                let held = std::sync::Arc::clone(&held);
-                let release = std::sync::Arc::clone(&release);
-                let failed_once = std::sync::Arc::clone(&failed_once_for_create);
-                async move {
-                    let computer: Id = serde_json::from_value(body["computer"].clone()).unwrap();
-                    let token = body["token"].as_str().unwrap().to_owned();
-                    recorded.lock().unwrap().push((computer, token));
-                    match served.load(Ordering::SeqCst) {
-                        0 => (
-                            axum::http::StatusCode::SERVICE_UNAVAILABLE,
-                            [(axum::http::header::RETRY_AFTER, "2")],
-                            Json(json!({
-                                "error": "the Worker image is being pulled; retry in a moment",
-                                "code": "image_pulling",
-                            })),
-                        )
-                            .into_response(),
-                        1 => (
-                            axum::http::StatusCode::BAD_GATEWAY,
-                            Json(json!({
-                                "error": "the registry refused the image",
-                                "code": "image_pull_failed",
-                            })),
-                        )
-                            .into_response(),
-                        2 => (
-                            axum::http::StatusCode::CREATED,
-                            Json(json!({"container": "fake-worker"})),
-                        )
-                            .into_response(),
-                        4 => {
-                            held.notify_one();
-                            release.notified().await;
-                            (
-                                axum::http::StatusCode::CREATED,
-                                Json(json!({"container": "fake-worker"})),
-                            )
-                                .into_response()
-                        }
-                        5 => {
-                            if !failed_once.swap(true, Ordering::SeqCst) {
-                                (
-                                    axum::http::StatusCode::BAD_GATEWAY,
-                                    Json(json!({
-                                        "error": "the registry refused the image",
-                                        "code": "image_pull_failed",
-                                    })),
-                                )
-                                    .into_response()
-                            } else {
-                                held.notify_one();
-                                release.notified().await;
-                                (
-                                    axum::http::StatusCode::CREATED,
-                                    Json(json!({"container": "fake-worker"})),
-                                )
-                                    .into_response()
-                            }
-                        }
-                        _ => (
-                            axum::http::StatusCode::BAD_GATEWAY,
-                            Json(json!({"error": "the Supervisor is not ready"})),
-                        )
-                            .into_response(),
-                    }
-                }
-            }),
-        )
-        .route(
-            "/v1/workers/{computer}/{action}",
-            post(|| async { axum::http::StatusCode::NO_CONTENT }),
-        );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let task = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
-
-    PullingSupervisor {
-        url: format!("http://{addr}"),
-        tokens,
-        mode,
-        create_held,
-        release_create,
-        task,
-    }
-}
-
-/// Starts a Space whose Hosted Computers run in workers.
-async fn worker_running() -> (
-    tempfile::TempDir,
-    Running,
-    String,
-    WorkerTokens,
-    tokio::task::JoinHandle<()>,
-) {
-    let directory = tempfile::tempdir().unwrap();
-    let (supervisor, tokens, task) = worker_supervisor().await;
-    let running = start_with_worker_config(
-        test_home(directory.path()),
-        0,
-        Some(
-            neha_space::workers::WorkerConfig::for_test(
-                supervisor,
-                "supervisor-secret",
-                false,
-                std::time::Duration::from_secs(3600),
-            )
-            // The screen fixtures observe the manager's first decision; the
-            // production one-second floor only adds latency to each of them.
-            .with_reconcile_interval(std::time::Duration::from_millis(20)),
-        ),
-    )
-    .await
-    .unwrap();
-    (directory, running, String::new(), tokens, task)
-}
-
-/// Starts a worker-backed Space around an already running fake Supervisor.
-async fn worker_running_with_supervisor(
-    supervisor: String,
-    tokens: WorkerTokens,
-    task: tokio::task::JoinHandle<()>,
-) -> (
-    tempfile::TempDir,
-    Running,
-    String,
-    WorkerTokens,
-    tokio::task::JoinHandle<()>,
-) {
-    let directory = tempfile::tempdir().unwrap();
-    let running = start_with_worker_config(
-        test_home(directory.path()),
-        0,
-        Some(
-            neha_space::workers::WorkerConfig::for_test(
-                supervisor,
-                "supervisor-secret",
-                false,
-                std::time::Duration::from_secs(3600),
-            )
-            // The screen fixtures observe the manager's first decision; the
-            // production one-second floor only adds latency to each of them.
-            .with_reconcile_interval(std::time::Duration::from_millis(20)),
-        ),
-    )
-    .await
-    .unwrap();
-    (directory, running, String::new(), tokens, task)
-}
-
 /// Connects a Hosted Computer's worker channel.
 async fn connect_worker(running: &Running, tokens: &WorkerTokens, computer: Id) -> Socket {
     connect_worker_with_screen(running, tokens, computer, None).await
@@ -4989,20 +3679,6 @@ impl TokenDelay {
     }
 }
 
-/// A scripted Provider that keeps the requests it saw, for a test that
-/// asserts what reached the Model.
-async fn scripted_provider_recording(
-    script: Vec<ScriptedReply>,
-) -> (
-    String,
-    tokio::task::JoinHandle<()>,
-    std::sync::Arc<std::sync::Mutex<Vec<Value>>>,
-) {
-    let (base, task, _gates, recorded) = gated_provider(script).await;
-
-    (base, task, recorded)
-}
-
 fn add_script_rule(
     bot: Id,
     effect: neha::record::RuleEffect,
@@ -5189,69 +3865,16 @@ async fn fake_mcp_server_declaring_tool(
     annotations: Value,
     tool_answer: impl Fn(&Value) -> Value + Send + Sync + 'static,
 ) -> (String, McpLog, tokio::task::JoinHandle<()>) {
-    use axum::Router;
-    use axum::body::{Body, Bytes};
-    use axum::http::{HeaderMap, header::CONTENT_TYPE};
-    use axum::response::Response;
-    use axum::routing::post;
-
-    let log: McpLog = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    let seen = log.clone();
-    let answer = std::sync::Arc::new(tool_answer);
-    let annotations = std::sync::Arc::new(annotations);
-    let app = Router::new().route(
-        "/",
-        post(move |_headers: HeaderMap, body: Bytes| {
-            let log = seen.clone();
-            let answer = answer.clone();
-            let annotations = std::sync::Arc::clone(&annotations);
-            async move {
-                let message: Value = serde_json::from_slice(&body).unwrap();
-                log.lock().unwrap().push(message.clone());
-                let id = message.get("id").cloned().unwrap_or(Value::Null);
-                let result = match message["method"].as_str() {
-                    Some("initialize") => serde_json::json!({
-                        "protocolVersion": "2025-06-18",
-                        "capabilities": {"tools": {}},
-                        "serverInfo": {"name": "docs", "version": "1"},
-                    }),
-                    Some("notifications/initialized") => return Response::new(Body::empty()),
-                    Some("tools/list") => serde_json::json!({
-                        "tools": [{
-                            "name": tool,
-                            "description": "A tool the test names.",
-                            "inputSchema": {"type": "object"},
-                            "annotations": *annotations,
-                        }],
-                    }),
-                    Some("tools/call") => answer(&message),
-                    _ => Value::Null,
-                };
-                // A test answer that wraps an error block makes the server
-                // answer with a JSON-RPC error instead of a result, so the
-                // server's own error text can be followed into the record.
-                let error = result.get("error").cloned();
-                let body = match error {
-                    Some(error) => {
-                        serde_json::json!({"jsonrpc": "2.0", "id": id, "error": error})
-                    }
-                    None => serde_json::json!({"jsonrpc": "2.0", "id": id, "result": result}),
-                };
-                Response::builder()
-                    .header(CONTENT_TYPE, "application/json")
-                    .header("mcp-session-id", "session-1")
-                    .body(Body::from(body.to_string()))
-                    .unwrap()
-            }
-        }),
-    );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let task = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
-
-    (format!("http://{address}"), log, task)
+    let server = neha_mcp::test_support::FakeMcpServer::builder()
+        .server_name("docs")
+        .protocol_version("2025-06-18")
+        .tool(tool, annotations)
+        .on_tool_call(tool_answer)
+        .start()
+        .await;
+    let url = server.url().to_owned();
+    let log = server.messages_arc();
+    (url, log, server.into_task())
 }
 
 /// Starts a read-only Space MCP server whose answer is external text, and
@@ -5282,67 +3905,31 @@ struct GatedMcpServer {
 /// Runs a fake MCP server that lists one named tool, holding its `tools/list`
 /// answer until `release` is notified.
 async fn fake_mcp_server_tool_gated(tool: &'static str) -> GatedMcpServer {
-    use axum::Router;
-    use axum::body::{Body, Bytes};
-    use axum::http::{HeaderMap, header::CONTENT_TYPE};
-    use axum::response::Response;
-    use axum::routing::post;
-
-    let log: McpLog = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    let seen = log.clone();
     let release = std::sync::Arc::new(tokio::sync::Notify::new());
     let gate = release.clone();
-    let app = Router::new().route(
-        "/",
-        post(move |_headers: HeaderMap, body: Bytes| {
-            let log = seen.clone();
+    let server = neha_mcp::test_support::FakeMcpServer::builder()
+        .server_name("docs")
+        .protocol_version("2025-06-18")
+        .on_tools_list_async(move || {
             let gate = gate.clone();
             async move {
-                let message: Value = serde_json::from_slice(&body).unwrap();
-                log.lock().unwrap().push(message.clone());
-                let id = message.get("id").cloned().unwrap_or(Value::Null);
-                let result = match message["method"].as_str() {
-                    Some("initialize") => serde_json::json!({
-                        "protocolVersion": "2025-06-18",
-                        "capabilities": {"tools": {}},
-                        "serverInfo": {"name": "docs", "version": "1"},
-                    }),
-                    Some("notifications/initialized") => return Response::new(Body::empty()),
-                    Some("tools/list") => {
-                        gate.notified().await;
-                        serde_json::json!({
-                            "tools": [{
-                                "name": tool,
-                                "description": "A tool the test names.",
-                                "inputSchema": {"type": "object"},
-                                "annotations": {"readOnlyHint": false},
-                            }],
-                        })
-                    }
-                    _ => Value::Null,
-                };
-                Response::builder()
-                    .header(CONTENT_TYPE, "application/json")
-                    .header("mcp-session-id", "session-1")
-                    .body(Body::from(
-                        serde_json::json!({"jsonrpc": "2.0", "id": id, "result": result})
-                            .to_string(),
-                    ))
-                    .unwrap()
+                gate.notified().await;
+                vec![json!({
+                    "name": tool,
+                    "description": "A tool the test names.",
+                    "inputSchema": {"type": "object"},
+                    "annotations": {"readOnlyHint": false},
+                })]
             }
-        }),
-    );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let task = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+        })
+        .start()
+        .await;
 
     GatedMcpServer {
-        url: format!("http://{address}"),
-        log,
+        url: server.url().to_owned(),
+        log: server.messages_arc(),
         release,
-        task,
+        task: server.into_task(),
     }
 }
 
@@ -5410,84 +3997,24 @@ async fn fake_mcp_app_server(
     resource: Value,
     call_result: Value,
 ) -> (String, McpLog, tokio::task::JoinHandle<()>) {
-    use axum::Router;
-    use axum::body::{Body, Bytes};
-    use axum::http::{HeaderMap, header::CONTENT_TYPE};
-    use axum::response::Response;
-    use axum::routing::post;
-
-    let log: McpLog = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    let seen = log.clone();
-    let resource = std::sync::Arc::new(resource);
-    let meta = std::sync::Arc::new(meta);
-    let call_result = std::sync::Arc::new(call_result);
-    let app = Router::new().route(
-        "/",
-        post(move |_headers: HeaderMap, body: Bytes| {
-            let log = seen.clone();
-            let resource = resource.clone();
-            let meta = meta.clone();
-            let call_result = call_result.clone();
-            async move {
-                let message: Value = serde_json::from_slice(&body).unwrap();
-                log.lock().unwrap().push(message.clone());
-                let id = message.get("id").cloned().unwrap_or(Value::Null);
-                let result = match message["method"].as_str() {
-                    Some("initialize") => serde_json::json!({
-                        "protocolVersion": "2025-06-18",
-                        "capabilities": {"tools": {}, "resources": {}},
-                        "serverInfo": {"name": "docs", "version": "1"},
-                    }),
-                    Some("notifications/initialized") => return Response::new(Body::empty()),
-                    Some("tools/list") => serde_json::json!({
-                        "tools": [{
-                            "name": "search",
-                            "description": "Search the docs.",
-                            "inputSchema": {"type": "object"},
-                            "annotations": {"readOnlyHint": false},
-                            "_meta": *meta,
-                        }],
-                    }),
-                    Some("tools/call") => (*call_result).clone(),
-                    Some("resources/read") => {
-                        // A test that wraps an error block here makes the app
-                        // read fail with a server-named reason, so it can prove
-                        // the report the Space records is scrubbed like every
-                        // other answer.
-                        if let Some(error) = resource.get("error") {
-                            let body = serde_json::json!({
-                                "jsonrpc": "2.0",
-                                "id": id,
-                                "error": error.clone(),
-                            });
-                            return Response::builder()
-                                .header(CONTENT_TYPE, "application/json")
-                                .header("mcp-session-id", "session-1")
-                                .body(Body::from(body.to_string()))
-                                .unwrap();
-                        }
-                        (*resource).clone()
-                    }
-                    _ => Value::Null,
-                };
-                Response::builder()
-                    .header(CONTENT_TYPE, "application/json")
-                    .header("mcp-session-id", "session-1")
-                    .body(Body::from(
-                        serde_json::json!({"jsonrpc": "2.0", "id": id, "result": result})
-                            .to_string(),
-                    ))
-                    .unwrap()
-            }
-        }),
-    );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let task = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
-
-    (format!("http://{address}"), log, task)
+    let server = neha_mcp::test_support::FakeMcpServer::builder()
+        .server_name("docs")
+        .protocol_version("2025-06-18")
+        .capabilities(json!({"tools": {}, "resources": {}}))
+        .tools(vec![json!({
+            "name": "search",
+            "description": "Search the docs.",
+            "inputSchema": {"type": "object"},
+            "annotations": {"readOnlyHint": false},
+            "_meta": meta,
+        })])
+        .on_tool_call(move |_| call_result.clone())
+        .on_resource_read(move |_| resource.clone())
+        .start()
+        .await;
+    let url = server.url().to_owned();
+    let log = server.messages_arc();
+    (url, log, server.into_task())
 }
 
 /// Runs one MCP app call through the socket and returns what the record,
@@ -5666,55 +4193,17 @@ async fn fake_mcp_server_with_headers() -> (
     std::sync::Arc<std::sync::Mutex<Vec<axum::http::HeaderMap>>>,
     tokio::task::JoinHandle<()>,
 ) {
-    use axum::Router;
-    use axum::body::{Body, Bytes};
-    use axum::http::{HeaderMap, header::CONTENT_TYPE};
-    use axum::response::Response;
-    use axum::routing::post;
-
-    let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    let seen = log.clone();
-    let app = Router::new().route(
-        "/",
-        post(move |headers: HeaderMap, body: Bytes| {
-            let log = seen.clone();
-            async move {
-                let message: Value = serde_json::from_slice(&body).unwrap();
-                log.lock().unwrap().push(headers);
-                let id = message.get("id").cloned().unwrap_or(Value::Null);
-                let result = match message["method"].as_str() {
-                    Some("initialize") => json!({
-                        "protocolVersion": "2025-06-18",
-                        "capabilities": {"tools": {}},
-                        "serverInfo": {"name": "docs", "version": "1"},
-                    }),
-                    Some("notifications/initialized") => return Response::new(Body::empty()),
-                    Some("tools/list") => json!({
-                        "tools": [{
-                            "name": "search",
-                            "description": "Search the docs.",
-                            "inputSchema": {"type": "object"},
-                            "annotations": {"readOnlyHint": false},
-                        }],
-                    }),
-                    _ => json!({"content": [{"type": "text", "text": "found"}]}),
-                };
-                Response::builder()
-                    .header(CONTENT_TYPE, "application/json")
-                    .body(Body::from(
-                        json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string(),
-                    ))
-                    .unwrap()
-            }
-        }),
-    );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let task = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
-
-    (format!("http://{address}"), log, task)
+    let server = neha_mcp::test_support::FakeMcpServer::builder()
+        .server_name("docs")
+        .protocol_version("2025-06-18")
+        .session_id(None)
+        .tool("search", json!({"readOnlyHint": false}))
+        .on_tool_call(|_| json!({"content": [{"type": "text", "text": "found"}]}))
+        .start()
+        .await;
+    let url = server.url().to_owned();
+    let headers = server.headers_arc();
+    (url, headers, server.into_task())
 }
 
 /// Packs a package's files into GitHub's `<root>/...` tarball layout.
@@ -6279,77 +4768,37 @@ struct HeldMcpServer {
 /// test can change the Space's Vault while the run is between two calls of one
 /// step.
 async fn fake_mcp_server_holding_a_call() -> HeldMcpServer {
-    use axum::Router;
-    use axum::body::{Body, Bytes};
-    use axum::http::{HeaderMap, header::CONTENT_TYPE};
-    use axum::response::Response;
-    use axum::routing::post;
-
-    let log: McpLog = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    let seen = log.clone();
     let arrived = std::sync::Arc::new(tokio::sync::Notify::new());
     let release = std::sync::Arc::new(tokio::sync::Notify::new());
     let arrived_gate = arrived.clone();
     let release_gate = release.clone();
     let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let app = Router::new().route(
-        "/",
-        post(move |_headers: HeaderMap, body: Bytes| {
-            let log = seen.clone();
+    let server = neha_mcp::test_support::FakeMcpServer::builder()
+        .server_name("docs")
+        .protocol_version("2025-06-18")
+        .capabilities(json!({"tools": {}, "resources": {}}))
+        .tool("search", json!({"readOnlyHint": false}))
+        .on_tool_call_async(move |_| {
             let arrived = arrived_gate.clone();
             let release = release_gate.clone();
             let calls = calls.clone();
             async move {
-                let message: Value = serde_json::from_slice(&body).unwrap();
-                log.lock().unwrap().push(message.clone());
-                let id = message.get("id").cloned().unwrap_or(Value::Null);
-                let result = match message["method"].as_str() {
-                    Some("initialize") => serde_json::json!({
-                        "protocolVersion": "2025-06-18",
-                        "capabilities": {"tools": {}, "resources": {}},
-                        "serverInfo": {"name": "docs", "version": "1"},
-                    }),
-                    Some("notifications/initialized") => return Response::new(Body::empty()),
-                    Some("tools/list") => serde_json::json!({
-                        "tools": [{
-                            "name": "search",
-                            "description": "Search the docs.",
-                            "inputSchema": {"type": "object"},
-                            "annotations": {"readOnlyHint": false},
-                        }],
-                    }),
-                    Some("tools/call") => {
-                        if calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
-                            arrived.notify_one();
-                            release.notified().await;
-                        }
-                        json!({"content": [{"type": "text", "text": "the first answer"}]})
-                    }
-                    _ => Value::Null,
-                };
-                Response::builder()
-                    .header(CONTENT_TYPE, "application/json")
-                    .header("mcp-session-id", "session-1")
-                    .body(Body::from(
-                        serde_json::json!({"jsonrpc": "2.0", "id": id, "result": result})
-                            .to_string(),
-                    ))
-                    .unwrap()
+                if calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                    arrived.notify_one();
+                    release.notified().await;
+                }
+                json!({"content": [{"type": "text", "text": "the first answer"}]})
             }
-        }),
-    );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let task = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+        })
+        .start()
+        .await;
 
     HeldMcpServer {
-        url: format!("http://{address}"),
-        log,
+        url: server.url().to_owned(),
+        log: server.messages_arc(),
         arrived,
         release,
-        task,
+        task: server.into_task(),
     }
 }
 

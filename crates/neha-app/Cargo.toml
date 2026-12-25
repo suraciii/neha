@@ -15,6 +15,7 @@ layer = "app"
 test-support = [
     "neha-host/test-support",
     "neha-deployment/test-support",
+    "neha-net/test-support",
     "neha-space/test-support",
     "neha-computer/test-support",
     "neha-record/test-support",
@@ -91,6 +92,7 @@ url.workspace = true
 [dev-dependencies]
 data-encoding.workspace = true
 hmac.workspace = true
+neha-supervisor-client = { path = "../neha-supervisor-client", features = ["test-support"] }
 sha1.workspace = true
 # PostgreSQL integration and chaos tests are gated on the `postgres` feature;
 # that feature turns on sqlx/postgres and sqlx/uuid through the workspace

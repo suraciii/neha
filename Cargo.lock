@@ -3743,6 +3743,7 @@ dependencies = [
  "neha-relay",
  "neha-space",
  "neha-space-api",
+ "neha-supervisor-client",
  "neha-supervisor-docker",
  "qrcodegen",
  "rand 0.10.5",

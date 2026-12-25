@@ -43,6 +43,8 @@ mod loop_model;
 mod openai_chat;
 mod openai_responses;
 pub mod speech;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
 pub mod web;
 
 pub use catalog::{
@@ -2477,35 +2479,27 @@ mod tests {
 
     #[tokio::test]
     async fn deployment_provider_and_allowlisted_host_reach_loopback_under_strict_policy() {
-        let app = Router::new().route(
-            "/v1/chat/completions",
-            post(|| async {
-                event_stream(sse(&[
-                    json!({
-                        "choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]
-                    }),
-                    json!({
-                        "choices": [],
-                        "usage": {"prompt_tokens": 1, "completion_tokens": 1}
-                    }),
-                ]))
-            }),
-        );
-        let (base, server) = provider(app).await;
+        let server = crate::test_support::ScriptedModelServer::start(vec![
+            crate::test_support::ScriptedReply::text_with_usage("ok", 1, 1),
+        ])
+        .await;
 
         let strict = ModelClient::new(neha_net::net::SecurityPolicy {
             allow_private_endpoints: false,
             ..Default::default()
         })
         .unwrap();
-        let mut deployment_req = request(&base, "sk-operator");
+        let mut deployment_req = request(server.base_url(), "sk-operator");
         deployment_req.provider_scope = ProviderScope::Deployment;
         let reply = strict.chat(deployment_req).await.unwrap();
         assert_eq!(reply.text, "ok");
 
         // Space-scoped request against the same loopback literal stays blocked,
         // unless allowlisted by CIDR.
-        let space_err = strict.chat(request(&base, "sk-space")).await.unwrap_err();
+        let space_err = strict
+            .chat(request(server.base_url(), "sk-space"))
+            .await
+            .unwrap_err();
         assert_eq!(space_err.transport_kind(), Some("policy"));
 
         let allowlisted = ModelClient::new(neha_net::net::SecurityPolicy {
@@ -2516,10 +2510,11 @@ mod tests {
             ..Default::default()
         })
         .unwrap();
-        let reply = allowlisted.chat(request(&base, "sk-space")).await.unwrap();
+        let reply = allowlisted
+            .chat(request(server.base_url(), "sk-space"))
+            .await
+            .unwrap();
         assert_eq!(reply.text, "ok");
-
-        server.abort();
     }
 
     #[tokio::test]
@@ -2649,13 +2644,7 @@ mod tests {
     }
 
     pub(super) fn sse(events: &[serde_json::Value]) -> String {
-        let mut body = String::new();
-        for event in events {
-            body.push_str("data: ");
-            body.push_str(&event.to_string());
-            body.push_str("\n\n");
-        }
-        body
+        crate::test_support::sse_data(events)
     }
 
     pub(super) fn wire(protocol: ProviderProtocol) -> String {
@@ -2667,10 +2656,7 @@ mod tests {
     }
 
     pub(super) fn event_stream(body: impl Into<String>) -> Response {
-        Response::builder()
-            .header(CONTENT_TYPE, "text/event-stream")
-            .body(Body::from(body.into()))
-            .unwrap()
+        crate::test_support::event_stream(body)
     }
 
     // ModelClient owns retry and status mapping. These cases use the Chat

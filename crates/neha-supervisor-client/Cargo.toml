@@ -10,10 +10,17 @@ publish.workspace = true
 layer = "infra"
 
 [features]
-# Compiles the test-only configuration constructors and HTTP pool helpers.
-test-support = []
+# Compiles the test-only configuration constructors, HTTP pool helpers, and
+# in-process fake Supervisor.
+test-support = [
+    "dep:axum",
+    "tokio/net",
+    "tokio/rt",
+    "tokio/sync",
+]
 
 [dependencies]
+axum = { workspace = true, features = ["http1", "json", "tokio"], optional = true }
 neha = { path = "../neha", features = ["cluster"] }
 reqwest = { workspace = true, features = ["json", "query", "rustls"] }
 serde = { workspace = true, features = ["derive"] }

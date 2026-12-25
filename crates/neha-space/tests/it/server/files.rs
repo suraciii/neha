@@ -2102,12 +2102,10 @@ fn an_upload_to_a_store_that_is_down_answers_unavailable() {
 #[test]
 fn s3_uploads_and_downloads_always_stream_through_the_space() {
     test_s3::block_on(async {
-        let (endpoint, store) = neha_blob::test_fake_s3::fake_s3().await;
-        neha_blob::blobs::set_test_s3_credentials_for_endpoint(
-            &endpoint,
-            "test-key",
-            "test-secret",
-        );
+        let s3 = neha_blob::test_fake_s3::FakeS3::start().await;
+        let endpoint = s3.endpoint().to_owned();
+        let store = s3.store().clone();
+        s3.register_credentials("test-key", "test-secret");
         let prefix = format!("spaces/test-{}", Id::new());
         let config = format!(
             "[storage]\nbackend = \"s3\"\nbucket = \"neha\"\nregion = \"us-east-1\"\n\

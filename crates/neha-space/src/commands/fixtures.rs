@@ -6,7 +6,7 @@ use std::sync::Arc;
 use neha::id::Id;
 use neha::record::{Author, Event, EventDraft, EventKind, RuleEffect};
 use neha::seq::Seq;
-use serde_json::{Value, json};
+use serde_json::json;
 
 use super::{CommandContext, Locks, LoopCall, McpToolsCache};
 use crate::catalog::CatalogStore;
@@ -53,113 +53,84 @@ pub(crate) struct TestSpace {
     pub(crate) _directory: tempfile::TempDir,
 }
 
-impl TestSpace {
-    pub(crate) async fn open() -> Self {
-        Self::open_with(
-            None,
-            Arc::new(crate::seam::test_support::TestSessionAuthority),
-            None,
-            None,
-        )
-        .await
+/// Fluent builder for [`TestSpace`].
+pub(crate) struct TestSpaceBuilder {
+    authority: Arc<dyn crate::seam::SessionAuthority>,
+    assist_timeout: Option<std::time::Duration>,
+    delegated_models: Option<Arc<dyn crate::seam::DelegatedModels>>,
+    directory: Arc<dyn crate::seam::SpaceDirectory>,
+    deployment: DeploymentMode,
+    limits: LimitsConfig,
+}
+
+impl Default for TestSpaceBuilder {
+    fn default() -> Self {
+        Self {
+            authority: Arc::new(crate::seam::test_support::TestSessionAuthority),
+            assist_timeout: None,
+            delegated_models: None,
+            directory: Arc::new(crate::seam::test_support::TestSpaceDirectory),
+            deployment: DeploymentMode::Local,
+            limits: LimitsConfig::default(),
+        }
+    }
+}
+
+impl TestSpaceBuilder {
+    pub(crate) fn authority(mut self, authority: Arc<dyn crate::seam::SessionAuthority>) -> Self {
+        self.authority = authority;
+        self
     }
 
-    pub(crate) async fn open_with_authority(
-        authority: Arc<dyn crate::seam::SessionAuthority>,
-    ) -> Self {
-        Self::open_with(None, authority, None, None).await
-    }
-
-    /// Opens a Space whose shared assist helper uses a custom timeout, so a
-    /// command test can prove its silent fallback without waiting four seconds.
+    /// Sets a custom timeout on the shared assist helper so a test can prove
+    /// silent fallback without waiting four seconds.
     #[cfg(test)]
-    pub(crate) async fn open_with_assist_timeout(timeout: std::time::Duration) -> Self {
-        Self::open_with(
-            None,
-            Arc::new(crate::seam::test_support::TestSessionAuthority),
-            Some(timeout),
-            None,
-        )
-        .await
+    pub(crate) fn assist_timeout(mut self, timeout: std::time::Duration) -> Self {
+        self.assist_timeout = Some(timeout);
+        self
     }
 
-    /// Opens a Space under a Control Plane whose Deployment Models seam is
-    /// present, so a command reads the hosted Model catalog.
+    /// Installs the Control Plane's Deployment Models seam so commands read
+    /// the hosted Model catalog.
     #[cfg(test)]
-    pub(crate) async fn open_with_delegated_models(
+    pub(crate) fn delegated_models(
+        mut self,
         delegated: Arc<dyn crate::seam::DelegatedModels>,
     ) -> Self {
-        Self::open_with(
-            None,
-            Arc::new(crate::seam::test_support::TestSessionAuthority),
-            None,
-            Some(delegated),
-        )
-        .await
+        self.delegated_models = Some(delegated);
+        self
     }
 
-    /// Opens a Space in the given deployment with the given Control Plane
-    /// directory seam.
-    pub(crate) async fn open_with_directory(
-        deployment: DeploymentMode,
-        directory: Arc<dyn crate::seam::SpaceDirectory>,
-    ) -> Self {
-        Self::open_with_parts(
-            None,
-            Arc::new(crate::seam::test_support::TestSessionAuthority),
-            None,
-            None,
-            directory,
-            deployment,
-            LimitsConfig::default(),
-        )
-        .await
+    /// Installs a custom Control Plane Space directory seam.
+    pub(crate) fn directory(mut self, directory: Arc<dyn crate::seam::SpaceDirectory>) -> Self {
+        self.directory = directory;
+        self
     }
 
-    /// Opens a Space with custom [`LimitsConfig`] applied to both the Space
-    /// config and [`StandingControl`].
+    /// Sets the deployment mode (`Local`, `Standalone`, `Cluster`).
+    pub(crate) fn deployment(mut self, deployment: DeploymentMode) -> Self {
+        self.deployment = deployment;
+        self
+    }
+
+    /// Applies custom [`LimitsConfig`] to both the Space config and
+    /// [`StandingControl`].
     #[cfg(test)]
-    pub(crate) async fn open_with_limits(limits: LimitsConfig) -> Self {
-        Self::open_with_parts(
-            None,
-            Arc::new(crate::seam::test_support::TestSessionAuthority),
-            None,
-            None,
-            Arc::new(crate::seam::test_support::TestSpaceDirectory),
-            DeploymentMode::Local,
-            limits,
-        )
-        .await
+    pub(crate) fn limits(mut self, limits: LimitsConfig) -> Self {
+        self.limits = limits;
+        self
     }
 
-    async fn open_with(
-        worker_runtime: Option<Arc<crate::workers::WorkerRuntime>>,
-        authority: Arc<dyn crate::seam::SessionAuthority>,
-        assist_timeout: Option<std::time::Duration>,
-        delegated_models: Option<Arc<dyn crate::seam::DelegatedModels>>,
-    ) -> Self {
-        Self::open_with_parts(
-            worker_runtime,
+    /// Opens the configured [`TestSpace`] in a fresh temporary home.
+    pub(crate) async fn open(self) -> TestSpace {
+        let Self {
             authority,
             assist_timeout,
             delegated_models,
-            Arc::new(crate::seam::test_support::TestSpaceDirectory),
-            DeploymentMode::Local,
-            LimitsConfig::default(),
-        )
-        .await
-    }
-
-    async fn open_with_parts(
-        worker_runtime: Option<Arc<crate::workers::WorkerRuntime>>,
-        authority: Arc<dyn crate::seam::SessionAuthority>,
-        assist_timeout: Option<std::time::Duration>,
-        delegated_models: Option<Arc<dyn crate::seam::DelegatedModels>>,
-        directory_seam: Arc<dyn crate::seam::SpaceDirectory>,
-        deployment: DeploymentMode,
-        limits: LimitsConfig,
-    ) -> Self {
-        let hosted_workers = worker_runtime.is_some();
+            directory: directory_seam,
+            deployment,
+            limits,
+        } = self;
         let directory = tempfile::tempdir().unwrap();
         let home = Home::open(directory.path()).unwrap();
         let home_lock = Arc::new(HomeLock::acquire(&home).unwrap());
@@ -234,18 +205,14 @@ impl TestSpace {
             suggestions: crate::commands::suggestions::SuggestionCache::new(),
             digests: crate::commands::attention::DigestCache::new(),
             identity,
-            links: Arc::new(if hosted_workers {
-                ComputerLinks::with_hosted_workers()
-            } else {
-                ComputerLinks::new()
-            }),
+            links: Arc::new(ComputerLinks::new()),
             ssh,
             screens,
             presence: crate::presence::Presence::default(),
             pairings: tokio::sync::Mutex::new(PairingAttempts::default()),
             locks: Arc::new(Locks::default()),
             deployment,
-            worker_runtime,
+            worker_runtime: None,
             compute_meter: None,
             mcp_tools: McpToolsCache::default(),
             runs: Arc::new(RunQueue::new()),
@@ -284,7 +251,7 @@ impl TestSpace {
             home_lock,
             neha_computer::local::DEFAULT_TIMEOUT,
         );
-        Self {
+        TestSpace {
             home,
             state: plane.state.clone(),
             plane,
@@ -294,6 +261,16 @@ impl TestSpace {
             deployment_flags: None,
             _directory: directory,
         }
+    }
+}
+
+impl TestSpace {
+    pub(crate) fn builder() -> TestSpaceBuilder {
+        TestSpaceBuilder::default()
+    }
+
+    pub(crate) async fn open() -> Self {
+        Self::builder().open().await
     }
 
     async fn database(&self) -> sqlx::SqlitePool {
@@ -603,13 +580,7 @@ pub(crate) fn refused<T>(outcome: Result<T, super::ApiError>) -> super::ApiError
     }
 }
 
-/// One request the fake MCP server received: its JSON-RPC message and the
-/// headers it was sent with.
-#[derive(Clone)]
-pub(crate) struct Received {
-    pub(crate) message: Value,
-    pub(crate) headers: axum::http::HeaderMap,
-}
+pub(crate) use neha_mcp::test_support::ReceivedRequest as Received;
 
 /// The first value of one request header, under its canonical name.
 pub(crate) fn header<'a>(headers: &'a axum::http::HeaderMap, name: &str) -> Option<&'a str> {
@@ -640,73 +611,20 @@ pub(crate) async fn fake_mcp_server_with_delay(
     std::sync::Arc<std::sync::Mutex<Vec<Received>>>,
     tokio::task::JoinHandle<()>,
 ) {
-    use axum::Router;
-    use axum::body::{Body, Bytes};
-    use axum::http::{HeaderMap, header::CONTENT_TYPE};
-    use axum::response::Response;
-    use axum::routing::post;
-
-    let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    let seen = log.clone();
-    let app = Router::new().route(
-        "/",
-        post(move |headers: HeaderMap, body: Bytes| {
-            let log = seen.clone();
-            async move {
-                let message: Value = serde_json::from_slice(&body).unwrap();
-                log.lock().unwrap().push(Received {
-                    message: message.clone(),
-                    headers,
-                });
-                if let Some(delay) = delay {
-                    tokio::time::sleep(delay).await;
-                }
-                match message["method"].as_str() {
-                    Some("initialize") => Response::builder()
-                        .header(CONTENT_TYPE, "application/json")
-                        .header("mcp-session-id", "session-1")
-                        .body(Body::from(
-                            json!({
-                                "jsonrpc": "2.0",
-                                "id": message["id"],
-                                "result": {
-                                    "protocolVersion": crate::mcp::PROTOCOL_VERSION,
-                                    "capabilities": {"tools": {}},
-                                    "serverInfo": {"name": "fake", "version": "1"},
-                                },
-                            })
-                            .to_string(),
-                        ))
-                        .unwrap(),
-                    Some("tools/list") => Response::builder()
-                        .header(CONTENT_TYPE, "application/json")
-                        .body(Body::from(
-                            json!({
-                                "jsonrpc": "2.0",
-                                "id": message["id"],
-                                "result": {
-                                    "tools": [{
-                                        "name": "search",
-                                        "description": "Search.",
-                                        "inputSchema": {"type": "object"},
-                                    }],
-                                },
-                            })
-                            .to_string(),
-                        ))
-                        .unwrap(),
-                    _ => Response::builder().status(202).body(Body::empty()).unwrap(),
-                }
-            }
-        }),
-    );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let task = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
-
-    (format!("http://{address}"), log, task)
+    let mut builder = neha_mcp::test_support::FakeMcpServer::builder()
+        .server_name("fake")
+        .tools(vec![json!({
+            "name": "search",
+            "description": "Search.",
+            "inputSchema": {"type": "object"},
+        })]);
+    if let Some(delay) = delay {
+        builder = builder.delay(delay);
+    }
+    let server = builder.start().await;
+    let url = server.url().to_owned();
+    let log = server.requests_arc();
+    (url, log, server.into_task())
 }
 
 /// Runs a fake MCP server whose tool call reports `message` as an error.
@@ -717,84 +635,23 @@ pub(crate) async fn fake_mcp_error_server(
     std::sync::Arc<std::sync::Mutex<Vec<Received>>>,
     tokio::task::JoinHandle<()>,
 ) {
-    use axum::Router;
-    use axum::body::{Body, Bytes};
-    use axum::http::{HeaderMap, header::CONTENT_TYPE};
-    use axum::response::Response;
-    use axum::routing::post;
-
-    let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    let seen = log.clone();
-    let app = Router::new().route(
-        "/",
-        post(move |headers: HeaderMap, body: Bytes| {
-            let log = seen.clone();
-            let message = message.clone();
-            async move {
-                let request: Value = serde_json::from_slice(&body).unwrap();
-                log.lock().unwrap().push(Received {
-                    message: request.clone(),
-                    headers,
-                });
-                match request["method"].as_str() {
-                    Some("initialize") => Response::builder()
-                        .header(CONTENT_TYPE, "application/json")
-                        .header("mcp-session-id", "session-1")
-                        .body(Body::from(
-                            json!({
-                                "jsonrpc": "2.0",
-                                "id": request["id"],
-                                "result": {
-                                    "protocolVersion": crate::mcp::PROTOCOL_VERSION,
-                                    "capabilities": {"tools": {}},
-                                    "serverInfo": {"name": "fake", "version": "1"},
-                                },
-                            })
-                            .to_string(),
-                        ))
-                        .unwrap(),
-                    Some("tools/list") => Response::builder()
-                        .header(CONTENT_TYPE, "application/json")
-                        .body(Body::from(
-                            json!({
-                                "jsonrpc": "2.0",
-                                "id": request["id"],
-                                "result": {
-                                    "tools": [{
-                                        "name": "search",
-                                        "description": "Search.",
-                                        "inputSchema": {"type": "object"},
-                                    }],
-                                },
-                            })
-                            .to_string(),
-                        ))
-                        .unwrap(),
-                    // The server's own error text: it can echo a secret an
-                    // earlier action handed to the server.
-                    Some("tools/call") => Response::builder()
-                        .header(CONTENT_TYPE, "application/json")
-                        .body(Body::from(
-                            json!({
-                                "jsonrpc": "2.0",
-                                "id": request["id"],
-                                "error": {"code": -32000, "message": message},
-                            })
-                            .to_string(),
-                        ))
-                        .unwrap(),
-                    _ => Response::builder().status(202).body(Body::empty()).unwrap(),
-                }
-            }
-        }),
-    );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let task = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
-
-    (format!("http://{address}"), log, task)
+    let server = neha_mcp::test_support::FakeMcpServer::builder()
+        .server_name("fake")
+        .tools(vec![json!({
+            "name": "search",
+            "description": "Search.",
+            "inputSchema": {"type": "object"},
+        })])
+        .on_tool_call(move |_| {
+            json!({
+                "error": {"code": -32000, "message": message},
+            })
+        })
+        .start()
+        .await;
+    let url = server.url().to_owned();
+    let log = server.requests_arc();
+    (url, log, server.into_task())
 }
 
 /// Runs a fake authorization server token endpoint on a loopback port and

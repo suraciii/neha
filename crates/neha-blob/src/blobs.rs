@@ -1677,6 +1677,43 @@ pub fn set_test_s3_timeout_for_endpoint(endpoint: &str, timeout: Duration) {
         .insert(endpoint.trim_end_matches('/').to_owned(), timeout);
 }
 
+/// Clears test-only credentials and timeout overrides for one exact endpoint.
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub fn clear_test_s3_overrides_for_endpoint(endpoint: &str) {
+    let key = endpoint.trim_end_matches('/');
+    if let Some(map) = TEST_S3_CREDENTIALS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_mut()
+    {
+        map.remove(key);
+    }
+    if let Some(map) = TEST_S3_TIMEOUTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_mut()
+    {
+        map.remove(key);
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn has_test_s3_overrides_for_endpoint(endpoint: &str) -> bool {
+    let key = endpoint.trim_end_matches('/');
+    let has_creds = TEST_S3_CREDENTIALS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+        .is_some_and(|map| map.contains_key(key));
+    let has_timeout = TEST_S3_TIMEOUTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+        .is_some_and(|map| map.contains_key(key));
+    has_creds || has_timeout
+}
+
 /// Returns how long operations on one S3 store may take.
 fn s3_timeout(storage: &S3Storage) -> Duration {
     #[cfg(any(test, feature = "test-support"))]
@@ -2615,19 +2652,13 @@ mod tests {
     #[cfg(feature = "test-support")]
     #[test]
     fn workspace_archive_keys_presign_headers_head_and_delete() {
-        use crate::test_fake_s3::fake_s3;
+        use crate::test_fake_s3::FakeS3;
 
         test_s3::block_on(async {
-            let (endpoint, objects) = fake_s3().await;
-            let storage = S3Storage {
-                bucket: "neha".to_owned(),
-                region: "us-east-1".to_owned(),
-                prefix: "test".to_owned(),
-                endpoint,
-                profile: None,
-                virtual_host: false,
-                sse_kms_key_id: Some("alias/neha".to_owned()),
-            };
+            let s3 = FakeS3::start().await;
+            let objects = s3.store().clone();
+            let mut storage = s3.s3_storage("neha", "test");
+            storage.sse_kms_key_id = Some("alias/neha".to_owned());
             let blobs = Blobs::open_with_credentials(&storage, "test", "test").unwrap();
             let key = super::workspace_archive_key(Id::new(), 3, "00000000000a");
             assert!(key.starts_with("workspaces/"));
@@ -2694,7 +2725,7 @@ mod tests {
     fn a_suspended_s3_request_times_out_instead_of_hanging() {
         use std::time::Duration;
 
-        use crate::test_fake_s3::{FakeStore, fake_s3};
+        use crate::test_fake_s3::{FakeS3, FakeStore};
 
         async fn wait_for_request(store: &FakeStore, before: usize) {
             tokio::time::timeout(Duration::from_secs(5), async {
@@ -2707,18 +2738,11 @@ mod tests {
         }
 
         test_s3::block_on(async {
-            let (endpoint, store) = fake_s3().await;
-            super::set_test_s3_credentials_for_endpoint(&endpoint, "test", "test");
-            super::set_test_s3_timeout_for_endpoint(&endpoint, Duration::from_millis(500));
-            let storage = S3Storage {
-                bucket: "neha".to_owned(),
-                region: "us-east-1".to_owned(),
-                prefix: "timeout".to_owned(),
-                endpoint,
-                profile: None,
-                virtual_host: false,
-                sse_kms_key_id: None,
-            };
+            let s3 = FakeS3::start().await;
+            let store = s3.store().clone();
+            s3.register_credentials("test", "test");
+            super::set_test_s3_timeout_for_endpoint(s3.endpoint(), Duration::from_millis(500));
+            let storage = s3.s3_storage("neha", "timeout");
             let dir = tempfile::tempdir().unwrap();
             let blobs = Blobs::open(&local_blobs_dir(&dir), &Storage::S3(storage)).unwrap();
             store.set_stall(true);
@@ -2768,20 +2792,13 @@ mod tests {
     #[cfg(feature = "test-support")]
     #[test]
     fn a_large_s3_object_uploads_as_multipart_chunks_and_keeps_its_bytes() {
-        use crate::test_fake_s3::fake_s3;
+        use crate::test_fake_s3::FakeS3;
 
         test_s3::block_on(async {
-            let (endpoint, store) = fake_s3().await;
-            super::set_test_s3_credentials_for_endpoint(&endpoint, "test", "test");
-            let storage = S3Storage {
-                bucket: "neha".to_owned(),
-                region: "us-east-1".to_owned(),
-                prefix: "chunks".to_owned(),
-                endpoint,
-                profile: None,
-                virtual_host: false,
-                sse_kms_key_id: None,
-            };
+            let s3 = FakeS3::start().await;
+            let store = s3.store().clone();
+            s3.register_credentials("test", "test");
+            let storage = s3.s3_storage("neha", "chunks");
             let dir = tempfile::tempdir().unwrap();
             let blobs = Blobs::open(&local_blobs_dir(&dir), &Storage::S3(storage)).unwrap();
             let payload: Vec<u8> = (0..(super::S3_WRITE_CHUNK * 4 + 1234))
@@ -2831,21 +2848,14 @@ mod tests {
     fn a_stalled_s3_part_times_out_instead_of_waiting_for_the_whole_object() {
         use std::time::Duration;
 
-        use crate::test_fake_s3::fake_s3;
+        use crate::test_fake_s3::FakeS3;
 
         test_s3::block_on(async {
-            let (endpoint, store) = fake_s3().await;
-            super::set_test_s3_credentials_for_endpoint(&endpoint, "test", "test");
-            super::set_test_s3_timeout_for_endpoint(&endpoint, Duration::from_millis(300));
-            let storage = S3Storage {
-                bucket: "neha".to_owned(),
-                region: "us-east-1".to_owned(),
-                prefix: "stall-parts".to_owned(),
-                endpoint,
-                profile: None,
-                virtual_host: false,
-                sse_kms_key_id: None,
-            };
+            let s3 = FakeS3::start().await;
+            let store = s3.store().clone();
+            s3.register_credentials("test", "test");
+            super::set_test_s3_timeout_for_endpoint(s3.endpoint(), Duration::from_millis(300));
+            let storage = s3.s3_storage("neha", "stall-parts");
             let dir = tempfile::tempdir().unwrap();
             let blobs = Blobs::open(&local_blobs_dir(&dir), &Storage::S3(storage)).unwrap();
             store.set_part_stall(true);
@@ -3326,20 +3336,13 @@ mod tests {
     #[cfg(feature = "test-support")]
     #[test]
     fn s3_streamed_uploads_promote_through_staging_and_never_replace_content() {
-        use crate::test_fake_s3::fake_s3;
+        use crate::test_fake_s3::FakeS3;
 
         test_s3::block_on(async {
-            let (endpoint, store) = fake_s3().await;
-            super::set_test_s3_credentials_for_endpoint(&endpoint, "test", "test");
-            let storage = S3Storage {
-                bucket: "neha".to_owned(),
-                region: "us-east-1".to_owned(),
-                prefix: "stream".to_owned(),
-                endpoint,
-                profile: None,
-                virtual_host: false,
-                sse_kms_key_id: None,
-            };
+            let s3 = FakeS3::start().await;
+            let store = s3.store().clone();
+            s3.register_credentials("test", "test");
+            let storage = s3.s3_storage("neha", "stream");
             let dir = tempfile::tempdir().unwrap();
             let blobs = Blobs::open(&local_blobs_dir(&dir), &Storage::S3(storage)).unwrap();
             let payload: Vec<u8> = (0..3000).map(|index| (index % 251) as u8).collect();
@@ -3412,20 +3415,13 @@ mod tests {
     #[cfg(feature = "test-support")]
     #[test]
     fn s3_streamed_upload_removes_staging_when_the_copy_fails() {
-        use crate::test_fake_s3::fake_s3;
+        use crate::test_fake_s3::FakeS3;
 
         test_s3::block_on(async {
-            let (endpoint, store) = fake_s3().await;
-            super::set_test_s3_credentials_for_endpoint(&endpoint, "test", "test");
-            let storage = S3Storage {
-                bucket: "neha".to_owned(),
-                region: "us-east-1".to_owned(),
-                prefix: "copyfail".to_owned(),
-                endpoint,
-                profile: None,
-                virtual_host: false,
-                sse_kms_key_id: None,
-            };
+            let s3 = FakeS3::start().await;
+            let store = s3.store().clone();
+            s3.register_credentials("test", "test");
+            let storage = s3.s3_storage("neha", "copyfail");
             let dir = tempfile::tempdir().unwrap();
             let blobs = Blobs::open(&local_blobs_dir(&dir), &Storage::S3(storage)).unwrap();
             store.set_copy_failure(true);
@@ -3453,7 +3449,7 @@ mod tests {
         use std::time::Duration;
 
         test_s3::block_on(async {
-            let (_dir, blobs, store) = fake_s3_blobs("cancel-stream").await;
+            let (_dir, blobs, _s3, store) = fake_s3_blobs("cancel-stream").await;
             let blobs = Arc::new(blobs);
             store.set_part_stall(true);
             let payload = vec![7_u8; super::S3_WRITE_CHUNK + 1];
@@ -3501,7 +3497,7 @@ mod tests {
         use std::time::Duration;
 
         test_s3::block_on(async {
-            let (_dir, blobs, store) = fake_s3_blobs("cancel-copy-fallback").await;
+            let (_dir, blobs, _s3, store) = fake_s3_blobs("cancel-copy-fallback").await;
             let blobs = Arc::new(blobs);
             let staging = "staging/stream-fallback";
             blobs
@@ -3552,7 +3548,7 @@ mod tests {
         use std::time::Duration;
 
         test_s3::block_on(async {
-            let (_dir, blobs, store) = fake_s3_blobs("cancel-buffered-put").await;
+            let (_dir, blobs, _s3, store) = fake_s3_blobs("cancel-buffered-put").await;
             let blobs = Arc::new(blobs);
             store.set_part_stall(true);
             let payload = bytes::Bytes::from(vec![5_u8; super::S3_WRITE_CHUNK + 1]);
@@ -3607,20 +3603,13 @@ mod tests {
     #[cfg(feature = "test-support")]
     #[test]
     fn s3_ranges_and_derived_objects_round_trip() {
-        use crate::test_fake_s3::fake_s3;
+        use crate::test_fake_s3::FakeS3;
 
         test_s3::block_on(async {
-            let (endpoint, store) = fake_s3().await;
-            super::set_test_s3_credentials_for_endpoint(&endpoint, "test", "test");
-            let storage = S3Storage {
-                bucket: "neha".to_owned(),
-                region: "us-east-1".to_owned(),
-                prefix: "range".to_owned(),
-                endpoint,
-                profile: None,
-                virtual_host: false,
-                sse_kms_key_id: None,
-            };
+            let s3 = FakeS3::start().await;
+            let store = s3.store().clone();
+            s3.register_credentials("test", "test");
+            let storage = s3.s3_storage("neha", "range");
             let dir = tempfile::tempdir().unwrap();
             let blobs = Blobs::open(&local_blobs_dir(&dir), &Storage::S3(storage)).unwrap();
             let payload: Vec<u8> = (0..4096).map(|index| (index % 251) as u8).collect();
@@ -3901,7 +3890,7 @@ mod tests {
     #[test]
     fn s3_public_page_snapshots_round_trip_and_the_sweep_spares_other_objects() {
         test_s3::block_on(async {
-            let (_dir, blobs, store) = fake_s3_blobs("pages").await;
+            let (_dir, blobs, _s3, store) = fake_s3_blobs("pages").await;
             blobs.put_slice(b"abc").await.unwrap();
             assert_eq!(blobs.get_public_page(ABC).await.unwrap(), None);
             blobs
@@ -4107,7 +4096,7 @@ mod tests {
     #[test]
     fn s3_public_template_snapshots_round_trip_and_the_sweep_spares_other_objects() {
         test_s3::block_on(async {
-            let (_dir, blobs, store) = fake_s3_blobs("public-templates").await;
+            let (_dir, blobs, _s3, store) = fake_s3_blobs("public-templates").await;
             blobs.put_slice(b"abc").await.unwrap();
             assert_eq!(blobs.get_public_template(ABC).await.unwrap(), None);
             blobs.put_public_template(ABC, b"one").await.unwrap();
@@ -4315,7 +4304,7 @@ mod tests {
     #[test]
     fn s3_bot_template_files_round_trip_and_the_sweep_spares_other_objects() {
         test_s3::block_on(async {
-            let (_dir, blobs, store) = fake_s3_blobs("templates").await;
+            let (_dir, blobs, _s3, store) = fake_s3_blobs("templates").await;
             blobs.put_slice(b"abc").await.unwrap();
             assert_eq!(blobs.get_bot_template(ABC).await.unwrap(), None);
             assert!(matches!(
@@ -4371,24 +4360,22 @@ mod tests {
     #[cfg(feature = "test-support")]
     async fn fake_s3_blobs(
         prefix: &str,
-    ) -> (tempfile::TempDir, Blobs, crate::test_fake_s3::FakeStore) {
-        use crate::test_fake_s3::fake_s3;
+    ) -> (
+        tempfile::TempDir,
+        Blobs,
+        crate::test_fake_s3::FakeS3,
+        crate::test_fake_s3::FakeStore,
+    ) {
+        use crate::test_fake_s3::FakeS3;
 
-        let (endpoint, store) = fake_s3().await;
-        super::set_test_s3_credentials_for_endpoint(&endpoint, "test", "test");
-        let storage = S3Storage {
-            bucket: "neha".to_owned(),
-            region: "us-east-1".to_owned(),
-            prefix: prefix.to_owned(),
-            endpoint,
-            profile: None,
-            virtual_host: false,
-            sse_kms_key_id: None,
-        };
+        let s3 = FakeS3::start().await;
+        s3.register_credentials("test", "test");
+        let storage = s3.s3_storage("neha", prefix);
         let dir = tempfile::tempdir().unwrap();
         let blobs = Blobs::open(&local_blobs_dir(&dir), &Storage::S3(storage)).unwrap();
+        let store = s3.store().clone();
 
-        (dir, blobs, store)
+        (dir, blobs, s3, store)
     }
 
     /// Returns every object key of one fake store, sorted.

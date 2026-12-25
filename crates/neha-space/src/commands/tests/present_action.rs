@@ -151,11 +151,11 @@ async fn present_action_honours_the_solo_local_and_deployment_boundaries() {
 
     // A Hosted deployment refuses remote access but allows Space settings and
     // Board sharing.
-    let hosted = TestSpace::open_with_directory(
-        DeploymentMode::Standalone,
-        Arc::new(crate::server::test_support::TestSpaceDirectory),
-    )
-    .await;
+    let hosted = TestSpace::builder()
+        .deployment(DeploymentMode::Standalone)
+        .directory(Arc::new(crate::server::test_support::TestSpaceDirectory))
+        .open()
+        .await;
     let (owner, bot, chat, run, _) =
         primary_bot_fixture(&hosted, Id::new(), "Ada", true, &[("Grace", false)]).await;
     let board = seed_board(&hosted, owner, "Launch", &[]).await;

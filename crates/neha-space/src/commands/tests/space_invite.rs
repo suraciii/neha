@@ -285,7 +285,11 @@ async fn space_list_members_is_bounded_sorted_and_never_names_private_fields() {
 #[tokio::test]
 async fn space_create_invite_refuses_a_local_space_before_any_directory_call() {
     let directory = Arc::new(MockDirectory::default());
-    let space = TestSpace::open_with_directory(DeploymentMode::Local, directory.clone()).await;
+    let space = TestSpace::builder()
+        .deployment(DeploymentMode::Local)
+        .directory(directory.clone())
+        .open()
+        .await;
     let (owner, bot, chat, run, _) = primary_bot_fixture(&space, Id::new(), "Ada", true, &[]).await;
     let log = run_log_for(&space, (owner, bot, chat, run));
     let action = Id::new();
@@ -311,7 +315,11 @@ async fn space_create_invite_refuses_a_local_space_before_any_directory_call() {
 #[tokio::test]
 async fn space_create_invite_returns_secret_free_metadata_and_stages_the_card() {
     let directory = Arc::new(MockDirectory::default());
-    let space = TestSpace::open_with_directory(DeploymentMode::Standalone, directory.clone()).await;
+    let space = TestSpace::builder()
+        .deployment(DeploymentMode::Standalone)
+        .directory(directory.clone())
+        .open()
+        .await;
     let owner_account = space
         .plane
         .identity

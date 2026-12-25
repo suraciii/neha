@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use super::{ManagerSpawn, ManagerState, ManagerTask};
 use crate::workers::{WorkerConfig, WorkerRuntime};
-pub(crate) use neha_blob::test_fake_s3::{FakeStore, fake_s3};
+pub(crate) use neha_blob::test_fake_s3::{FakeS3, FakeStore};
 
 /// Closes a Space opened by [`manager_space`] without a background manager.
 pub(crate) async fn close_space(server: &crate::server::SpaceServer) {
@@ -758,47 +758,116 @@ async fn fake_reset_post() -> axum::http::StatusCode {
 
 /// Starts a scriptable fake Supervisor and returns its handle and URL.
 pub(crate) async fn fake_supervisor() -> (FakeSupervisor, tokio::task::JoinHandle<()>) {
+    use axum::response::IntoResponse as _;
+
     let calls = Arc::new(Mutex::new(Vec::new()));
     let state = Arc::new(Mutex::new(FakeSupervisorState {
         archive_supported: true,
         restore_supported: true,
         ..FakeSupervisorState::default()
     }));
-    // The router state carries the handle before its URL is known; a
-    // placeholder is replaced once the listener is bound.
     let supervisor = FakeSupervisor {
         url: String::new(),
         calls,
         state,
     };
-    let app = Router::new()
-        .route("/v1/workers", post(fake_create))
-        .route("/v1/workers/{computer}/start", post(fake_start))
-        .route("/v1/workers/{computer}/stop", post(fake_stop))
-        .route(
-            "/v1/workers/{computer}/archive",
-            get(fake_archive_get).post(fake_archive_post),
-        )
-        .route(
-            "/v1/workers/{computer}/restore",
-            get(fake_restore_get).post(fake_restore_post),
-        )
-        .route(
-            "/v1/workers/{computer}/reset",
-            get(fake_reset_get).post(fake_reset_post),
-        )
-        .route("/v1/workers/{computer}", axum::routing::delete(fake_delete))
-        .with_state(supervisor.clone());
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let task = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    let s_create = supervisor.clone();
+    let s_action = supervisor.clone();
+    let s_delete = supervisor.clone();
+    let s_archive_get = supervisor.clone();
+    let s_archive_post = supervisor.clone();
+    let s_restore_get = supervisor.clone();
+    let s_restore_post = supervisor.clone();
+    let fake = neha_supervisor_client::test_support::FakeSupervisor::builder()
+        .on_create(move |call| {
+            let sup = s_create.clone();
+            async move {
+                fake_create(axum::extract::State(sup), Json(call.body))
+                    .await
+                    .into_response()
+            }
+        })
+        .on_action(move |call| {
+            let sup = s_action.clone();
+            async move {
+                match call.action.as_str() {
+                    "start" => fake_start(
+                        axum::extract::Path(call.computer),
+                        axum::extract::State(sup),
+                    )
+                    .await
+                    .into_response(),
+                    "stop" => fake_stop(
+                        axum::extract::Path(call.computer),
+                        axum::extract::State(sup),
+                    )
+                    .await
+                    .into_response(),
+                    _ => axum::http::StatusCode::NO_CONTENT.into_response(),
+                }
+            }
+        })
+        .on_delete_worker(move |call| {
+            let sup = s_delete.clone();
+            async move {
+                fake_delete(
+                    axum::extract::Path(call.computer),
+                    axum::extract::State(sup),
+                )
+                .await
+            }
+        })
+        .on_archive_get(move |call| {
+            let sup = s_archive_get.clone();
+            async move {
+                fake_archive_get(
+                    axum::extract::Path(call.computer),
+                    axum::extract::State(sup),
+                )
+                .await
+            }
+        })
+        .on_archive_post(move |call| {
+            let sup = s_archive_post.clone();
+            async move {
+                fake_archive_post(
+                    axum::extract::Path(call.computer),
+                    axum::extract::State(sup),
+                    Json(call.body),
+                )
+                .await
+            }
+        })
+        .on_restore_get(move |call| {
+            let sup = s_restore_get.clone();
+            async move {
+                fake_restore_get(
+                    axum::extract::Path(call.computer),
+                    axum::extract::State(sup),
+                )
+                .await
+            }
+        })
+        .on_restore_post(move |call| {
+            let sup = s_restore_post.clone();
+            async move {
+                fake_restore_post(
+                    axum::extract::Path(call.computer),
+                    axum::extract::State(sup),
+                    Json(call.body),
+                )
+                .await
+            }
+        })
+        .on_reset_get(|_| async { fake_reset_get().await.into_response() })
+        .on_reset_post(|_| async { fake_reset_post().await.into_response() })
+        .start()
+        .await;
     let supervisor = FakeSupervisor {
-        url: format!("http://{address}"),
+        url: fake.url().to_owned(),
         ..supervisor
     };
-    (supervisor, task)
+    (supervisor, fake.into_task())
 }
 
 /// Opens a Space whose File store is the fake S3 and whose Worker is managed

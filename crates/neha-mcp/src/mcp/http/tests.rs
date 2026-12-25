@@ -1,31 +1,23 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use axum::Router;
-use axum::body::{Body, Bytes};
+use axum::body::Body;
 use axum::http::{HeaderMap, StatusCode, header::CONTENT_TYPE};
 use axum::response::Response;
-use axum::routing::post;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use serde_json::{Value, json};
-use tokio::net::TcpListener;
 
 use super::{McpClient, McpError};
 use crate::mcp::{
     APP_MIME_TYPE, DEFAULT_APP_CSP, MAX_ANSWER_BYTES, McpContent, PROTOCOL_VERSION,
     SUPPORTED_PROTOCOL_VERSIONS, UiCsp,
 };
-
-/// The session id the fake server names in its handshake.
-const SESSION: &str = "session-1";
-
-/// One request the fake server received.
-#[derive(Clone)]
-struct Received {
-    message: Value,
-    headers: HeaderMap,
-}
+use crate::test_support::{
+    DEFAULT_SESSION_ID as SESSION, FakeMcpServer, ReceivedRequest as Received,
+    empty_response as empty, event_stream, handshake_response as handshake, json_response,
+    rpc_result, sse_messages as sse,
+};
 
 type Log = Arc<Mutex<Vec<Received>>>;
 
@@ -51,95 +43,19 @@ fn values(headers: &HeaderMap, name: &str) -> usize {
 
 /// Runs a fake MCP server on a loopback port.
 async fn server(log: Log, answer: Answer) -> (String, tokio::task::JoinHandle<()>) {
-    let app = Router::new().route(
-        "/",
-        post(move |headers: HeaderMap, body: Bytes| {
-            let log = log.clone();
-            let answer = answer.clone();
-            async move {
-                let message: Value = serde_json::from_slice(&body).unwrap();
-                log.lock().unwrap().push(Received {
-                    message: message.clone(),
-                    headers: headers.clone(),
-                });
-                answer(&message, &headers)
-            }
-        }),
-    );
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let task = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
-
-    (format!("http://{address}"), task)
-}
-
-fn json_response(body: impl Into<String>) -> Response {
-    Response::builder()
-        .header(CONTENT_TYPE, "application/json")
-        .body(Body::from(body.into()))
-        .unwrap()
-}
-
-fn rpc_result(id: &Value, result: Value) -> Response {
-    json_response(json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string())
+    let fake = FakeMcpServer::with_handler(move |message, headers| {
+        log.lock().unwrap().push(Received {
+            message: message.clone(),
+            headers: headers.clone(),
+        });
+        answer(message, headers)
+    })
+    .await;
+    (fake.url().to_owned(), fake.into_task())
 }
 
 fn rpc_error(id: &Value, message: &str) -> Response {
-    json_response(
-        json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32603, "message": message}})
-            .to_string(),
-    )
-}
-
-fn empty(status: StatusCode) -> Response {
-    Response::builder()
-        .status(status)
-        .body(Body::empty())
-        .unwrap()
-}
-
-fn event_stream(body: String) -> Response {
-    Response::builder()
-        .header(CONTENT_TYPE, "text/event-stream")
-        .body(Body::from(body))
-        .unwrap()
-}
-
-fn sse(messages: &[Value]) -> String {
-    messages
-        .iter()
-        .map(|message| format!("data: {message}\n\n"))
-        .collect()
-}
-
-fn initialize(id: &Value) -> Response {
-    Response::builder()
-        .header(CONTENT_TYPE, "application/json")
-        .header("mcp-session-id", SESSION)
-        .body(Body::from(
-            json!({
-                "jsonrpc": "2.0",
-                "id": id,
-                "result": {
-                    "protocolVersion": PROTOCOL_VERSION,
-                    "capabilities": {},
-                    "serverInfo": {"name": "fake", "version": "1.0.0"},
-                },
-            })
-            .to_string(),
-        ))
-        .unwrap()
-}
-
-/// The handshake answers, when the message belongs to the handshake.
-fn handshake(message: &Value) -> Option<Response> {
-    match message.get("method").and_then(Value::as_str)? {
-        "initialize" => Some(initialize(&message["id"])),
-        "notifications/initialized" => Some(empty(StatusCode::ACCEPTED)),
-        _ => None,
-    }
+    crate::test_support::rpc_error(id, -32603, message)
 }
 
 #[tokio::test]
@@ -1802,26 +1718,16 @@ async fn the_shared_pool_never_follows_a_redirect() {
     )
     .await;
     let location = target.clone();
-    let app = Router::new().route(
-        "/",
-        post(move || {
-            let location = location.clone();
-            async move {
-                Response::builder()
-                    .status(StatusCode::FOUND)
-                    .header("location", location)
-                    .body(Body::empty())
-                    .unwrap()
-            }
-        }),
-    );
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let redirect_task = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    let redirect = FakeMcpServer::with_handler(move |_, _| {
+        Response::builder()
+            .status(StatusCode::FOUND)
+            .header("location", location.as_str())
+            .body(Body::empty())
+            .unwrap()
+    })
+    .await;
     let mut client = McpClient::new(
-        &format!("http://{address}"),
+        redirect.url(),
         Some("secret-token"),
         crate::SecurityPolicy::default(),
     )
@@ -1837,7 +1743,7 @@ async fn the_shared_pool_never_follows_a_redirect() {
         received(&target_log).is_empty(),
         "the redirect target was never called"
     );
-    redirect_task.abort();
+    drop(redirect);
     target_task.abort();
 }
 

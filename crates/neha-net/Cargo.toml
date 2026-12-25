@@ -14,8 +14,9 @@ base = true
 # Gateway-authenticated proxy policy and cluster authority helpers depend on
 # the shared cluster MAC contract in `neha`.
 cluster = ["neha/cluster"]
-# Builds the in-process proxy policies that integration tests reach for.
-test-support = []
+# Builds the in-process proxy policies and loopback TCP forwarder that
+# integration tests reach for.
+test-support = ["tokio/io-util", "tokio/rt"]
 
 [dependencies]
 http = { workspace = true }

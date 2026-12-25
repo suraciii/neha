@@ -2,11 +2,12 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::body::{Body, Bytes};
-use axum::http::{HeaderMap, header::CONTENT_TYPE};
+use axum::http::header::CONTENT_TYPE;
 use axum::response::Response;
 use axum::routing::post;
 
 use super::{image_data_url, tool_picture_text};
+use crate::test_support::{ScriptedModelServer, ScriptedReply, sse_data_done};
 use crate::{
     ChatMessage, ChatRole, ChatTool, ChatToolCall, ModelClient, ModelError, ThinkingApi,
     ThinkingLevel, Usage, bodies, event_stream, mapping, provider, record, recorder, request,
@@ -15,31 +16,25 @@ use crate::{
 
 #[tokio::test]
 async fn streams_a_reply_and_normalizes_usage() {
-    let sse = concat!(
+    let server = ScriptedModelServer::start(vec![ScriptedReply::sse(concat!(
         "data: {\"choices\":[{\"delta\":{\"content\":\"Hel\"}}]}\n\n",
         "data: {\"choices\":[{\"delta\":{\"content\":\"lo\"}}]}\n\n",
         "data: {\"choices\":[{\"delta\":{}}],\"usage\":{\"prompt_tokens\":10,",
         "\"completion_tokens\":2,\"prompt_tokens_details\":{\"cached_tokens\":4}}}\n\n",
         "data: [DONE]\n\n",
-    );
-    let app = Router::new().route(
-        "/v1/chat/completions",
-        post(move |headers: HeaderMap| async move {
-            assert_eq!(
-                headers.get("authorization").unwrap().to_str().unwrap(),
-                "Bearer sk-test"
-            );
-            Response::builder()
-                .header(CONTENT_TYPE, "text/event-stream")
-                .body(Body::from(sse))
-                .unwrap()
-        }),
-    );
-    let (base, task) = provider(app).await;
+    ))])
+    .await;
     let client = ModelClient::fast_retry().unwrap();
 
-    let reply = client.chat(request(&base, "sk-test")).await.unwrap();
+    let reply = client
+        .chat(request(server.base_url(), "sk-test"))
+        .await
+        .unwrap();
 
+    assert_eq!(
+        server.requests()[0].header("authorization"),
+        Some("Bearer sk-test")
+    );
     assert_eq!(reply.text, "Hello");
     assert!(reply.reasoning.is_none());
     assert_eq!(
@@ -55,12 +50,11 @@ async fn streams_a_reply_and_normalizes_usage() {
         }
     );
     assert_eq!(reply.usage.budgeted(), 12);
-    task.abort();
 }
 
 #[tokio::test]
 async fn streams_both_reasoning_fields_with_reasoning_content_taking_precedence() {
-    let stream = sse(&[
+    let stream = sse_data_done(&[
         serde_json::json!({"choices": [{"delta": {
             "reasoning_content": "think ",
             "reasoning": "ignored",
@@ -70,28 +64,23 @@ async fn streams_both_reasoning_fields_with_reasoning_content_taking_precedence(
         serde_json::json!({"choices": [{"delta": {"reasoning_content": "", "reasoning": " empty"}}]}),
         serde_json::json!({"choices": [{"delta": {"reasoning": " fallback"}}]}),
     ]);
-    let app = Router::new().route(
-        "/v1/chat/completions",
-        post(move || {
-            let stream = stream.clone();
-            async move { event_stream(format!("{stream}data: [DONE]\n\n")) }
-        }),
-    );
-    let (base, task) = provider(app).await;
+    let server = ScriptedModelServer::start(vec![ScriptedReply::sse(stream)]).await;
     let client = ModelClient::fast_retry().unwrap();
 
-    let reply = client.chat(request(&base, "sk-test")).await.unwrap();
+    let reply = client
+        .chat(request(server.base_url(), "sk-test"))
+        .await
+        .unwrap();
 
     assert_eq!(reply.text, "done");
     let reasoning = reply.reasoning.expect("reasoning is normalized");
     assert_eq!(reasoning.text.as_deref(), Some("think more empty fallback"));
     assert!(!reasoning.redacted);
-    task.abort();
 }
 
 #[tokio::test]
 async fn reasoning_tokens_without_plaintext_are_a_redacted_capture() {
-    let stream = sse(&[
+    let stream = sse_data_done(&[
         serde_json::json!({"choices": [{"delta": {"content": "done"}}]}),
         serde_json::json!({"choices": [], "usage": {
             "prompt_tokens": 3,
@@ -99,30 +88,23 @@ async fn reasoning_tokens_without_plaintext_are_a_redacted_capture() {
             "completion_tokens_details": {"reasoning_tokens": 4},
         }}),
     ]);
-    let app = Router::new().route(
-        "/v1/chat/completions",
-        post(move || {
-            let stream = stream.clone();
-            async move { event_stream(format!("{stream}data: [DONE]\n\n")) }
-        }),
-    );
-    let (base, task) = provider(app).await;
+    let server = ScriptedModelServer::start(vec![ScriptedReply::sse(stream)]).await;
     let client = ModelClient::fast_retry().unwrap();
 
-    let reply = client.chat(request(&base, "sk-test")).await.unwrap();
+    let reply = client
+        .chat(request(server.base_url(), "sk-test"))
+        .await
+        .unwrap();
 
     assert_eq!(reply.text, "done");
     let reasoning = reply.reasoning.expect("token-only reasoning is normalized");
     assert_eq!(reasoning.text, None);
     assert!(reasoning.redacted);
     assert_eq!(reply.usage.reasoning, 4);
-    task.abort();
 }
 
 #[tokio::test]
 async fn streams_a_tool_call_and_offers_tools() {
-    use axum::body::Bytes;
-
     let sse = concat!(
         "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,",
         "\"id\":\"call_1\",\"type\":\"function\",\"function\":",
@@ -131,44 +113,34 @@ async fn streams_a_tool_call_and_offers_tools() {
         "\"function\":{\"arguments\":\"\\\"a.txt\\\"}\"}}]}}]}\n\n",
         "data: [DONE]\n\n",
     );
-    let app = Router::new().route(
-        "/v1/chat/completions",
-        post(move |body: Bytes| async move {
-            let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
-            assert_eq!(body["tools"][0]["type"], "function");
-            assert_eq!(body["tools"][0]["function"]["name"], "read_file");
-            assert_eq!(
-                body["messages"][0]["role"], "system",
-                "the adapter sends roles"
-            );
-            assert!(
-                body["messages"][0].get("tool_calls").is_none(),
-                "a plain message must not carry an empty tool_calls field"
-            );
-            assert!(body["messages"][1].get("tool_calls").is_none());
-            Response::builder()
-                .header(CONTENT_TYPE, "text/event-stream")
-                .body(Body::from(sse))
-                .unwrap()
-        }),
-    );
-    let (base, task) = provider(app).await;
+    let server = ScriptedModelServer::start(vec![ScriptedReply::sse(sse)]).await;
     let client = ModelClient::fast_retry().unwrap();
-    let mut request = request(&base, "sk-test");
-    request.tools = vec![ChatTool {
+    let mut req = request(server.base_url(), "sk-test");
+    req.tools = vec![ChatTool {
         name: "read_file".to_owned(),
         description: "Read a file.".to_owned(),
         parameters: serde_json::json!({"type": "object"}),
     }];
 
-    let reply = client.chat(request).await.unwrap();
+    let reply = client.chat(req).await.unwrap();
 
+    let body = &server.bodies()[0];
+    assert_eq!(body["tools"][0]["type"], "function");
+    assert_eq!(body["tools"][0]["function"]["name"], "read_file");
+    assert_eq!(
+        body["messages"][0]["role"], "system",
+        "the adapter sends roles"
+    );
+    assert!(
+        body["messages"][0].get("tool_calls").is_none(),
+        "a plain message must not carry an empty tool_calls field"
+    );
+    assert!(body["messages"][1].get("tool_calls").is_none());
     assert_eq!(reply.tool_calls.len(), 1);
     assert_eq!(reply.tool_calls[0].id, "call_1");
     assert_eq!(reply.tool_calls[0].name, "read_file");
     assert_eq!(reply.tool_calls[0].arguments, "{\"path\":\"a.txt\"}");
     assert!(reply.text.is_empty());
-    task.abort();
 }
 
 #[tokio::test]
@@ -179,19 +151,13 @@ async fn parses_two_tool_calls_from_one_chunk() {
             {\"index\":1,\"id\":\"b\",\"type\":\"function\",\"function\":\
             {\"name\":\"list_files\",\"arguments\":\"{\\\"path\\\":\\\".\\\"}\"}}]}}]}\n\n\
             data: [DONE]\n\n";
-    let app = Router::new().route(
-        "/v1/chat/completions",
-        post(move || async move {
-            Response::builder()
-                .header(CONTENT_TYPE, "text/event-stream")
-                .body(Body::from(sse))
-                .unwrap()
-        }),
-    );
-    let (base, task) = provider(app).await;
+    let server = ScriptedModelServer::start(vec![ScriptedReply::sse(sse)]).await;
     let client = ModelClient::fast_retry().unwrap();
 
-    let reply = client.chat(request(&base, "sk-test")).await.unwrap();
+    let reply = client
+        .chat(request(server.base_url(), "sk-test"))
+        .await
+        .unwrap();
 
     assert_eq!(reply.tool_calls.len(), 2);
     assert_eq!(reply.tool_calls[0].id, "a");
@@ -199,44 +165,20 @@ async fn parses_two_tool_calls_from_one_chunk() {
     assert_eq!(reply.tool_calls[1].id, "b");
     assert_eq!(reply.tool_calls[1].name, "list_files");
     assert_eq!(reply.tool_calls[1].arguments, "{\"path\":\".\"}");
-    task.abort();
 }
 
 #[tokio::test]
 async fn a_length_finish_releases_no_tool_call() {
-    let chunk = serde_json::json!({"choices":[{
-        "delta": {"tool_calls":[{
-            "index": 0,
-            "id": "call-1",
-            "type": "function",
-            "function": {
-                "name": "write_file",
-                "arguments": "{\"path\":\"a.txt\",\"content\":\"a\"}",
-            },
-        }]},
-        "finish_reason": "length",
-    }]});
-    let usage = serde_json::json!({"choices":[],"usage":{
-        "prompt_tokens": 40,
-        "completion_tokens": 12,
-    }});
-    let sse = format!("data: {chunk}\n\ndata: {usage}\n\ndata: [DONE]\n\n");
-    let app = Router::new().route(
-        "/v1/chat/completions",
-        post(move || {
-            let sse = sse.clone();
-            async move {
-                Response::builder()
-                    .header(CONTENT_TYPE, "text/event-stream")
-                    .body(Body::from(sse))
-                    .unwrap()
-            }
-        }),
-    );
-    let (base, task) = provider(app).await;
+    let server = ScriptedModelServer::start(vec![ScriptedReply::truncated_tool(
+        "write_file",
+        serde_json::json!({"path": "a.txt", "content": "a"}),
+        40,
+        12,
+    )])
+    .await;
     let client = ModelClient::fast_retry().unwrap();
 
-    let error = client.chat(request(&base, "sk-test")).await;
+    let error = client.chat(request(server.base_url(), "sk-test")).await;
 
     match error {
         Err(ModelError::Truncated {
@@ -249,7 +191,6 @@ async fn a_length_finish_releases_no_tool_call() {
         }
         other => panic!("expected a truncated stream, got {other:?}"),
     }
-    task.abort();
 }
 
 #[tokio::test]

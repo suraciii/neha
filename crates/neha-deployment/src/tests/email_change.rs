@@ -72,7 +72,7 @@ fn assert_no_code(text: &str) {
 #[tokio::test]
 async fn an_unverified_account_changes_its_email_by_code_without_a_notice() {
     let mail = MailServer::start().await;
-    let fixture = Fixture::start_with_mailer(mailer(&mail)).await;
+    let fixture = Fixture::builder().mailer(mailer(&mail)).start().await;
     let root_cookie = fixture.set_up().await;
 
     let requested = fixture
@@ -129,7 +129,7 @@ async fn an_unverified_account_changes_its_email_by_code_without_a_notice() {
 #[tokio::test]
 async fn a_verified_account_changes_its_email_and_notifies_the_previous_address() {
     let mail = MailServer::start().await;
-    let fixture = Fixture::start_with_mailer(mailer(&mail)).await;
+    let fixture = Fixture::builder().mailer(mailer(&mail)).start().await;
     let root_cookie = fixture.set_up().await;
 
     // Prove the current address through the real verification flow.
@@ -279,7 +279,7 @@ async fn a_verified_account_changes_its_email_and_notifies_the_previous_address(
 #[tokio::test]
 async fn a_taken_address_is_refused_at_request_and_at_confirm() {
     let mail = MailServer::start().await;
-    let fixture = Fixture::start_with_mailer(mailer(&mail)).await;
+    let fixture = Fixture::builder().mailer(mailer(&mail)).start().await;
     let root_cookie = fixture.set_up().await;
     fixture.account_cookie("taken@example.com", 1).await;
 
@@ -487,14 +487,11 @@ async fn a_deployment_without_email_delivery_refuses_a_verified_address_change()
 
 #[tokio::test]
 async fn a_local_deployment_refuses_both_email_change_routes() {
-    let fixture = Fixture::start_with_options_and_multi_for_deployment(
-        None,
-        None,
-        Storage::Local,
-        false,
-        neha_space::config::DeploymentMode::Local,
-    )
-    .await;
+    let fixture = Fixture::builder()
+        .single_space()
+        .deployment(neha_space::config::DeploymentMode::Local)
+        .start()
+        .await;
     let setup_url = fixture
         ._running
         .setup_url()
