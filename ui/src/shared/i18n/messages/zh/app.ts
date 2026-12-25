@@ -3227,7 +3227,7 @@ const app: Record<AppKey, string> = {
   "settings.models.setDefault.done": "默认模型已保存",
   "settings.models.setDefault.noTools": "这个模型不能调用工具，不能设为默认。",
   "settings.models.thinking.off": "不发送",
-  "settings.models.thinking.value": "值",
+  "settings.models.thinking.value": "留空则不发送",
   "settings.models.thinking.valueFor": "{level} 的值",
   "settings.models.usage.link": "用量与费用",
   "settings.models.usage.back": "返回模型设置",
@@ -3340,6 +3340,10 @@ const app: Record<AppKey, string> = {
   "settings.providers.empty.title": "还没有模型提供商",
   "settings.providers.edit": "编辑提供商",
   "settings.providers.edit.hint": "留空密钥则保留已保存的密钥。",
+  "settings.providers.edit.protocolThinkingReset":
+    "切换为 {protocol} 后，{models} 自定义的思考参数将重置为新协议默认值，已选等级会保留。",
+  "settings.providers.edit.protocolThinkingResetMany":
+    "切换为 {protocol} 后，{models} 等 {count} 个模型自定义的思考参数将重置为新协议默认值，已选等级会保留。",
   "settings.providers.edit.savedAddress": "留空保留原地址",
   "settings.providers.edit.key": "新 API 密钥（可选）",
   "settings.providers.edited": "提供商已更新。",

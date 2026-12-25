@@ -563,6 +563,25 @@ pub enum ThinkingApi {
     Tokens(u32),
 }
 
+impl ThinkingApi {
+    /// Reports whether `protocol` can send this wire value.
+    #[must_use]
+    pub fn is_compatible_with(&self, protocol: ProviderProtocol) -> bool {
+        match self {
+            Self::Text(value) => {
+                !value.trim().is_empty()
+                    && matches!(
+                        protocol,
+                        ProviderProtocol::ChatCompletions | ProviderProtocol::OpenAiResponses
+                    )
+            }
+            Self::Tokens(tokens) => {
+                *tokens >= 1024 && protocol == ProviderProtocol::AnthropicMessages
+            }
+        }
+    }
+}
+
 /// One thinking level a Model offers and the value its Provider API receives.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "surface.ts")]
@@ -589,66 +608,114 @@ pub struct Thinking {
 }
 
 impl Thinking {
+    /// The default wire value a built-in protocol sends for one thinking level.
+    ///
+    /// `Off` always carries `None` (no reasoning control).
+    #[must_use]
+    pub fn default_api(level: ThinkingLevel, protocol: ProviderProtocol) -> Option<ThinkingApi> {
+        match (level, protocol) {
+            (ThinkingLevel::Off, _) => None,
+            (
+                ThinkingLevel::Minimal,
+                ProviderProtocol::ChatCompletions | ProviderProtocol::OpenAiResponses,
+            ) => Some(ThinkingApi::Text("minimal".to_owned())),
+            (
+                ThinkingLevel::Low,
+                ProviderProtocol::ChatCompletions | ProviderProtocol::OpenAiResponses,
+            ) => Some(ThinkingApi::Text("low".to_owned())),
+            (
+                ThinkingLevel::Medium,
+                ProviderProtocol::ChatCompletions | ProviderProtocol::OpenAiResponses,
+            ) => Some(ThinkingApi::Text("medium".to_owned())),
+            (
+                ThinkingLevel::High,
+                ProviderProtocol::ChatCompletions | ProviderProtocol::OpenAiResponses,
+            ) => Some(ThinkingApi::Text("high".to_owned())),
+            (
+                ThinkingLevel::Max,
+                ProviderProtocol::ChatCompletions | ProviderProtocol::OpenAiResponses,
+            ) => Some(ThinkingApi::Text("max".to_owned())),
+            (ThinkingLevel::Minimal, ProviderProtocol::AnthropicMessages) => {
+                Some(ThinkingApi::Tokens(1024))
+            }
+            (ThinkingLevel::Low, ProviderProtocol::AnthropicMessages) => {
+                Some(ThinkingApi::Tokens(2048))
+            }
+            (ThinkingLevel::Medium, ProviderProtocol::AnthropicMessages) => {
+                Some(ThinkingApi::Tokens(4096))
+            }
+            (ThinkingLevel::High, ProviderProtocol::AnthropicMessages) => {
+                Some(ThinkingApi::Tokens(8192))
+            }
+            (ThinkingLevel::Max, ProviderProtocol::AnthropicMessages) => {
+                Some(ThinkingApi::Tokens(16384))
+            }
+        }
+    }
+
     /// The default mapping of every built-in protocol.
     ///
     /// This is the one table a built-in adapter reads: a Bot's level resolves
     /// to the value beside it, and `null` sends no reasoning control.
     #[must_use]
     pub fn defaults(protocol: ProviderProtocol) -> Self {
-        let levels = match protocol {
-            ProviderProtocol::ChatCompletions | ProviderProtocol::OpenAiResponses => vec![
+        let levels = ThinkingLevel::ALL
+            .iter()
+            .copied()
+            .map(|level| ThinkingOption {
+                level,
+                api: Self::default_api(level, protocol),
+            })
+            .collect();
+
+        Self { levels }
+    }
+
+    /// Reports whether every entry in this mapping can be sent on `protocol`.
+    ///
+    /// `None` and blank/whitespace `Text` values normalize to "send nothing"
+    /// and are compatible with every protocol (including on `Off`).
+    #[must_use]
+    pub fn is_compatible_with(&self, protocol: ProviderProtocol) -> bool {
+        self.levels.iter().all(|option| match &option.api {
+            None => true,
+            Some(ThinkingApi::Text(value)) if value.trim().is_empty() => true,
+            Some(api) => option.level != ThinkingLevel::Off && api.is_compatible_with(protocol),
+        })
+    }
+
+    /// Adapts this mapping to speak `protocol`.
+    ///
+    /// Keeps the exact set of offered thinking levels (sorted cheapest-first)
+    /// as well as any entry that is already valid for `protocol` (including
+    /// `None` and blank text, which normalize to `None` / no reasoning
+    /// control). Replaces any value belonging to another protocol with
+    /// `protocol`'s default value for that level.
+    #[must_use]
+    pub fn adapt_to_protocol(&self, protocol: ProviderProtocol) -> Self {
+        let mut levels: Vec<ThinkingOption> = self
+            .levels
+            .iter()
+            .map(|option| {
+                let api = match &option.api {
+                    None => None,
+                    Some(ThinkingApi::Text(value)) if value.trim().is_empty() => None,
+                    Some(_) if option.level == ThinkingLevel::Off => None,
+                    Some(ThinkingApi::Text(value))
+                        if ThinkingApi::Text(value.clone()).is_compatible_with(protocol) =>
+                    {
+                        Some(ThinkingApi::Text(value.trim().to_owned()))
+                    }
+                    Some(api) if api.is_compatible_with(protocol) => Some(api.clone()),
+                    Some(_) => Self::default_api(option.level, protocol),
+                };
                 ThinkingOption {
-                    level: ThinkingLevel::Off,
-                    api: None,
-                },
-                ThinkingOption {
-                    level: ThinkingLevel::Minimal,
-                    api: Some(ThinkingApi::Text("minimal".to_owned())),
-                },
-                ThinkingOption {
-                    level: ThinkingLevel::Low,
-                    api: Some(ThinkingApi::Text("low".to_owned())),
-                },
-                ThinkingOption {
-                    level: ThinkingLevel::Medium,
-                    api: Some(ThinkingApi::Text("medium".to_owned())),
-                },
-                ThinkingOption {
-                    level: ThinkingLevel::High,
-                    api: Some(ThinkingApi::Text("high".to_owned())),
-                },
-                ThinkingOption {
-                    level: ThinkingLevel::Max,
-                    api: Some(ThinkingApi::Text("max".to_owned())),
-                },
-            ],
-            ProviderProtocol::AnthropicMessages => vec![
-                ThinkingOption {
-                    level: ThinkingLevel::Off,
-                    api: None,
-                },
-                ThinkingOption {
-                    level: ThinkingLevel::Minimal,
-                    api: Some(ThinkingApi::Tokens(1024)),
-                },
-                ThinkingOption {
-                    level: ThinkingLevel::Low,
-                    api: Some(ThinkingApi::Tokens(2048)),
-                },
-                ThinkingOption {
-                    level: ThinkingLevel::Medium,
-                    api: Some(ThinkingApi::Tokens(4096)),
-                },
-                ThinkingOption {
-                    level: ThinkingLevel::High,
-                    api: Some(ThinkingApi::Tokens(8192)),
-                },
-                ThinkingOption {
-                    level: ThinkingLevel::Max,
-                    api: Some(ThinkingApi::Tokens(16384)),
-                },
-            ],
-        };
+                    level: option.level,
+                    api,
+                }
+            })
+            .collect();
+        levels.sort_by_key(|option| option.level);
 
         Self { levels }
     }

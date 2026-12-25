@@ -987,51 +987,55 @@ async fn connecting_a_provider_ignores_an_unresolvable_deployment_default() {
 }
 
 #[tokio::test]
-async fn a_protocol_edit_refuses_a_thinking_mapping_it_cannot_read() {
+async fn a_protocol_edit_adapts_thinking_mappings_to_the_new_protocol() {
+    use neha::surface::{ThinkingApi, ThinkingLevel, ThinkingOption};
+
     let space = TestSpace::open().await;
     let (admin, _member) = seed_accounts(&space).await;
-    let (provider, _models) = add_provider_with_thinking(&space, &admin).await;
-    let error = error_of(
-        provider_edit(
-            &space.context(),
-            &admin,
-            Id::new(),
-            "provider-edit:protocol".to_owned(),
-            ProviderEdit {
-                api_key: None,
-                add_models: Vec::new(),
-                remove_models: Vec::new(),
-                provider,
-                name: None,
-                enabled: None,
-                base_url: None,
-                protocol: Some(ProviderProtocol::AnthropicMessages),
-                metadata_vendor: None,
-            },
-        )
-        .await,
-    );
-    assert_eq!(error.code(), ErrorCode::InvalidArgument);
-}
 
-/// Adds one thinking Model on the OpenAI Chat protocol, then returns its Provider.
-async fn add_provider_with_thinking(space: &TestSpace, admin: &Account) -> (Id, Vec<Id>) {
+    // 1. Custom thinking mapping (with unsorted levels and blank text -> `None`):
+    //    OpenAI Chat -> OpenAI Responses preserves custom effort spelling and blank
+    //    `None` entries with no redundant models-updated event; moving to Anthropic
+    //    adapts incompatible text values while preserving cheapest-first order,
+    //    explicit `None` entries, and the Space's default Model.
     let outcome = provider_add(
         &space.context(),
-        admin,
+        &admin,
         Id::new(),
-        "provider-add:thinking".to_owned(),
+        "provider-add:custom-thinking".to_owned(),
         ProviderAdd {
             name: None,
-            declarations: vec![ModelDeclaration {
-                name: "thinker".to_owned(),
-                overrides: ModelOverrides {
-                    thinking: Some(ThinkingOverride::Mapping(Thinking::defaults(
-                        ProviderProtocol::ChatCompletions,
-                    ))),
-                    ..ModelOverrides::default()
+            declarations: vec![
+                ModelDeclaration {
+                    name: "thinker".to_owned(),
+                    overrides: ModelOverrides {
+                        thinking: Some(ThinkingOverride::Mapping(Thinking {
+                            levels: vec![
+                                ThinkingOption {
+                                    level: ThinkingLevel::High,
+                                    api: Some(ThinkingApi::Text("xhigh".to_owned())),
+                                },
+                                ThinkingOption {
+                                    level: ThinkingLevel::Low,
+                                    api: Some(ThinkingApi::Text("   ".to_owned())),
+                                },
+                                ThinkingOption {
+                                    level: ThinkingLevel::Off,
+                                    api: Some(ThinkingApi::Text(String::new())),
+                                },
+                            ],
+                        })),
+                        ..ModelOverrides::default()
+                    },
                 },
-            }],
+                ModelDeclaration {
+                    name: "quiet".to_owned(),
+                    overrides: ModelOverrides {
+                        thinking: Some(ThinkingOverride::Disabled),
+                        ..ModelOverrides::default()
+                    },
+                },
+            ],
             metadata_vendor: None,
             protocol: ProviderProtocol::ChatCompletions,
             base_url: "http://127.0.0.1:9/v1".to_owned(),
@@ -1047,14 +1051,258 @@ async fn add_provider_with_thinking(space: &TestSpace, admin: &Account) -> (Id, 
     )
     .await
     .expect("the thinking Provider is recorded");
-    let provider = serde_json::from_value(outcome.result["provider"].clone()).unwrap();
-    let models = outcome.result["models"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|model| serde_json::from_value(model["id"].clone()).unwrap())
-        .collect();
-    (provider, models)
+    let provider: Id = serde_json::from_value(outcome.result["provider"].clone()).unwrap();
+    let model_id: Id = serde_json::from_value(outcome.result["models"][0]["id"].clone()).unwrap();
+    let quiet_id: Id = serde_json::from_value(outcome.result["models"][1]["id"].clone()).unwrap();
+
+    // Same-family protocol switch preserves custom effort text with no models event.
+    let same_family = provider_edit(
+        &space.context(),
+        &admin,
+        Id::new(),
+        "provider-edit:same-family".to_owned(),
+        ProviderEdit {
+            api_key: None,
+            add_models: Vec::new(),
+            remove_models: Vec::new(),
+            provider,
+            name: None,
+            enabled: None,
+            base_url: None,
+            protocol: Some(ProviderProtocol::OpenAiResponses),
+            metadata_vendor: None,
+        },
+    )
+    .await
+    .expect("same-family protocol switch succeeds");
+    assert_eq!(same_family.events.len(), 1);
+    assert_eq!(same_family.events[0].kind, EventKind::ProviderUpdated);
+    {
+        let state = space.state.read().unwrap();
+        let model = &state.models[&model_id];
+        assert_eq!(
+            model
+                .thinking
+                .as_ref()
+                .and_then(|t| t.api_for(ThinkingLevel::High)),
+            Some(Some(&ThinkingApi::Text("xhigh".to_owned())))
+        );
+    }
+
+    // Cross-family switch to Anthropic adapts text effort to budget tokens,
+    // keeps explicit `None` and offered levels, syncs overrides, and keeps default.
+    let to_anthropic = provider_edit(
+        &space.context(),
+        &admin,
+        Id::new(),
+        "provider-edit:to-anthropic".to_owned(),
+        ProviderEdit {
+            api_key: None,
+            add_models: Vec::new(),
+            remove_models: Vec::new(),
+            provider,
+            name: None,
+            enabled: None,
+            base_url: None,
+            protocol: Some(ProviderProtocol::AnthropicMessages),
+            metadata_vendor: None,
+        },
+    )
+    .await
+    .expect("switching to Anthropic adapts incompatible thinking values");
+    assert_eq!(to_anthropic.events.len(), 2);
+    assert_eq!(to_anthropic.events[0].kind, EventKind::ProviderUpdated);
+    assert_eq!(
+        to_anthropic.events[1].kind,
+        EventKind::ProviderModelsUpdated
+    );
+    {
+        let state = space.state.read().unwrap();
+        assert_eq!(state.providers[&provider].protocol, "anthropic_messages");
+        let model = &state.models[&model_id];
+        assert!(
+            model.is_default,
+            "protocol migration preserves the Space default"
+        );
+        let expected = Thinking {
+            levels: vec![
+                ThinkingOption {
+                    level: ThinkingLevel::Off,
+                    api: None,
+                },
+                ThinkingOption {
+                    level: ThinkingLevel::Low,
+                    api: None,
+                },
+                ThinkingOption {
+                    level: ThinkingLevel::High,
+                    api: Some(ThinkingApi::Tokens(8192)),
+                },
+            ],
+        };
+        assert_eq!(model.thinking.as_ref(), Some(&expected));
+        assert_eq!(
+            model.overrides.as_ref().and_then(|o| o.thinking.as_ref()),
+            Some(&ThinkingOverride::Mapping(expected)),
+            "custom thinking overrides stay synchronized with the new protocol"
+        );
+        let quiet = &state.models[&quiet_id];
+        assert_eq!(quiet.thinking, None);
+        assert_eq!(
+            quiet.overrides.as_ref().and_then(|o| o.thinking.as_ref()),
+            Some(&ThinkingOverride::Disabled),
+            "a disabled thinking override stays disabled across protocol switches"
+        );
+    }
+
+    // 3. Personal Provider protocol switch preserves owner scope and leaves the Space default untouched.
+    let personal_added = provider_add(
+        &space.context(),
+        &admin,
+        Id::new(),
+        "provider-add:personal-thinking".to_owned(),
+        ProviderAdd {
+            name: None,
+            declarations: vec![ModelDeclaration {
+                name: "personal-thinker".to_owned(),
+                overrides: ModelOverrides {
+                    thinking: Some(ThinkingOverride::Mapping(Thinking::defaults(
+                        ProviderProtocol::AnthropicMessages,
+                    ))),
+                    ..ModelOverrides::default()
+                },
+            }],
+            metadata_vendor: None,
+            protocol: ProviderProtocol::AnthropicMessages,
+            base_url: "http://127.0.0.1:10/v1".to_owned(),
+            api_key: "sk-personal".to_owned(),
+            default_model: None,
+            thinking: None,
+            vendor: None,
+            discover: false,
+            selected_models: Vec::new(),
+            enabled_models: Vec::new(),
+            personal: true,
+        },
+    )
+    .await
+    .expect("personal provider added");
+    let personal_provider: Id =
+        serde_json::from_value(personal_added.result["provider"].clone()).unwrap();
+    let personal_model: Id =
+        serde_json::from_value(personal_added.result["models"][0]["id"].clone()).unwrap();
+
+    let personal_switched = provider_edit(
+        &space.context(),
+        &admin,
+        Id::new(),
+        "provider-edit:personal-to-openai".to_owned(),
+        ProviderEdit {
+            api_key: None,
+            add_models: Vec::new(),
+            remove_models: Vec::new(),
+            provider: personal_provider,
+            name: None,
+            enabled: None,
+            base_url: None,
+            protocol: Some(ProviderProtocol::OpenAiResponses),
+            metadata_vendor: None,
+        },
+    )
+    .await
+    .expect("personal provider protocol switch succeeds");
+    assert_eq!(personal_switched.events.len(), 2);
+    assert_eq!(
+        personal_switched.events[1].data["owner"],
+        json!(admin.id),
+        "Personal ProviderModelsUpdated keeps its owner field"
+    );
+    {
+        let state = space.state.read().unwrap();
+        assert_eq!(
+            state.models[&personal_model].thinking.as_ref(),
+            Some(&Thinking::defaults(ProviderProtocol::OpenAiResponses))
+        );
+        assert!(state.models[&model_id].is_default);
+    }
+
+    // 2. Legacy (non-custom) Anthropic Model with system-generated token budgets
+    //    switches cleanly to OpenAI Responses without fabricating a custom override.
+    let legacy_provider = Id::new();
+    let legacy_model = Id::new();
+    space
+        .record(
+            Id::new(),
+            "seed:legacy-anthropic",
+            vec![EventDraft::new(
+                EventKind::ProviderAdded,
+                Author::User(admin.id),
+                json!({
+                    "provider": legacy_provider,
+                    "protocol": "anthropic_messages",
+                    "base_url": "http://127.0.0.1:17840/v1",
+                    "models": [{
+                        "id": legacy_model,
+                        "name": "deepseek-v4.1-flash",
+                        "context_limit": 800_000,
+                        "max_output": 12_800,
+                        "reads_images": true,
+                        "thinks": true,
+                        "tools": true,
+                        "thinking": Thinking::defaults(ProviderProtocol::AnthropicMessages),
+                        "thinking_levels": [],
+                        "source": { "kind": "legacy" },
+                        "overrides": { "context_limit": 800_000, "max_output": 12_800, "reads_images": true },
+                    }],
+                    "default_model": null,
+                }),
+            )],
+            json!({}),
+        )
+        .await;
+
+    provider_edit(
+        &space.context(),
+        &admin,
+        Id::new(),
+        "provider-edit:legacy-to-responses".to_owned(),
+        ProviderEdit {
+            api_key: None,
+            add_models: Vec::new(),
+            remove_models: Vec::new(),
+            provider: legacy_provider,
+            name: None,
+            enabled: None,
+            base_url: None,
+            protocol: Some(ProviderProtocol::OpenAiResponses),
+            metadata_vendor: None,
+        },
+    )
+    .await
+    .expect("legacy Anthropic model switches cleanly to OpenAI Responses");
+
+    let state = space.state.read().unwrap();
+    assert_eq!(
+        state.providers[&legacy_provider].protocol,
+        "openai_responses"
+    );
+    let migrated = &state.models[&legacy_model];
+    assert_eq!(
+        migrated.thinking.as_ref(),
+        Some(&Thinking::defaults(ProviderProtocol::OpenAiResponses))
+    );
+    assert_eq!(
+        migrated
+            .overrides
+            .as_ref()
+            .and_then(|o| o.thinking.as_ref()),
+        None,
+        "a non-custom legacy model stays non-custom after protocol migration"
+    );
+    assert!(
+        state.models[&model_id].is_default,
+        "editing a non-default Provider must not clear another Provider's default Model"
+    );
 }
 
 #[tokio::test]

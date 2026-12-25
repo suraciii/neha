@@ -2526,6 +2526,116 @@ describe("App management", () => {
     expect(space.frames.some((frame) => frame.name === "model_set")).toBe(false);
   });
 
+  it("prefills the protocol default when a thinking level is checked and warns only for custom resets on protocol switch", async () => {
+    space.providers = [
+      {
+        id: "v1",
+        protocol: "anthropic_messages",
+        base_url: "http://127.0.0.1:17840/v1",
+        vendor: null,
+      },
+    ];
+    space.models = [
+      {
+        ...plain,
+        id: "m1",
+        provider: "v1",
+        name: "deepseek-v4.1-flash",
+        display_name: undefined,
+        thinking: {
+          levels: [
+            { level: "off", api: null },
+            { level: "high", api: 8192 },
+          ],
+        },
+        overrides: { context_limit: 800_000 },
+      },
+      {
+        ...plain,
+        id: "m2",
+        provider: "v1",
+        name: "custom-thinker",
+        display_name: "Custom Thinker",
+        thinking: null,
+      },
+    ];
+    const view = await openSettings();
+    openProvider(view, "127.0.0.1:17840");
+    await waitFor(() =>
+      expect(element(view, ".provider-card").textContent).toContain("deepseek-v4.1-flash"),
+    );
+
+    // Checking a new thinking level on an Anthropic Provider prefills its
+    // default token budget rather than leaving a blank that sends nothing.
+    openModelConfig(view, "Custom Thinker");
+    flush(() => fireEvent.click(configButton("Reasoning")));
+    flush(() => fireEvent.click(configButton("Custom")));
+    await waitFor(() =>
+      expect(configField<HTMLInputElement>("thinking_offered_high")).toBeTruthy(),
+    );
+    flush(() => fireEvent.click(configField<HTMLInputElement>("thinking_offered_high")));
+    expect(configField<HTMLInputElement>("thinking_api_high").value).toBe("8192");
+    configType("thinking_api_high", "12000");
+    configSave();
+    await waitFor(() => expect(document.querySelector(".model-config")).toBeNull());
+    await waitFor(() =>
+      expect(space.models.find((m) => m.id === "m2")?.overrides?.thinking).toEqual({
+        mode: "mapping",
+        levels: [{ level: "high", api: 12000 }],
+      }),
+    );
+
+    // Switching protocol to OpenAI Responses warns only about the Model with a
+    // custom Anthropic budget (not the non-custom deepseek-v4.1-flash), and
+    // saving adapts both Models cleanly.
+    const menu = document.querySelector<HTMLButtonElement>('.provider-card [aria-haspopup="menu"]');
+    if (!menu) throw new Error("provider menu not found");
+    flush(() => fireEvent.click(menu));
+    await waitFor(() =>
+      expect(
+        Array.from(document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).find(
+          (item) => item.textContent?.includes("Edit") && !item.disabled,
+        ),
+      ).toBeTruthy(),
+    );
+    const editItem = Array.from(
+      document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'),
+    ).find((item) => item.textContent?.includes("Edit") && !item.disabled);
+    if (!editItem) throw new Error("edit menuitem not found");
+    flush(() => fireEvent.click(editItem));
+    await waitFor(() =>
+      expect(
+        document.querySelector<HTMLSelectElement>('select[name="provider_protocol"]'),
+      ).toBeTruthy(),
+    );
+    const select = document.querySelector<HTMLSelectElement>('select[name="provider_protocol"]');
+    if (!select) throw new Error("provider_protocol select not found");
+    flush(() => {
+      select.value = "openai_responses";
+      fireEvent.change(select);
+    });
+    await waitFor(() => {
+      const hint = document.querySelector('.provider-edit p.field__hint[role="status"]');
+      expect(hint?.textContent).toContain("Custom Thinker");
+      expect(hint?.textContent).not.toContain("deepseek-v4.1-flash");
+    });
+
+    const saveBtn = document.querySelector<HTMLButtonElement>(
+      '.provider-edit button[type="submit"]',
+    );
+    if (!saveBtn) throw new Error("provider edit save button not found");
+    flush(() => fireEvent.click(saveBtn));
+    await waitFor(() => expect(space.providers[0]?.protocol).toBe("openai_responses"));
+    expect(space.models.find((m) => m.id === "m1")?.thinking?.levels).toEqual([
+      { level: "off", api: null },
+      { level: "high", api: "high" },
+    ]);
+    expect(space.models.find((m) => m.id === "m2")?.overrides?.thinking).toEqual({
+      mode: "mapping",
+      levels: [{ level: "high", api: "high" }],
+    });
+  });
+
   it("sends no override when Advanced stays closed", async () => {
     space.providers = [];
     space.vendors = [
