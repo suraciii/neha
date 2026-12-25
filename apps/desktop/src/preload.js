@@ -62,6 +62,7 @@ const CHANNELS = Object.freeze({
   getPreferences: "desktop:get-preferences",
   setLocale: "desktop:set-locale",
   setTimeZone: "desktop:set-time-zone",
+  setTheme: "desktop:set-theme",
   preferencesChanged: "desktop:preferences-changed",
   companionState: "desktop:companion-state",
   companionChanged: "desktop:companion-changed",
@@ -117,6 +118,7 @@ const CHANNELS = Object.freeze({
  *   getPreferences: () => Promise<unknown>,
  *   setLocale: (locale: unknown, options?: LocaleOptions) => Promise<unknown>,
  *   setTimeZone: (timeZone: unknown) => Promise<unknown>,
+ *   setTheme: (theme: unknown) => Promise<unknown>,
  *   onPreferencesChanged: (callback: (preferences: unknown) => void) => () => void,
  *   platform: string,
  * }} TrustedDesktopBridge
@@ -176,6 +178,7 @@ const CHANNELS = Object.freeze({
  *   getPreferences: () => Promise<unknown>,
  *   setLocale: (locale: unknown, options?: LocaleOptions) => Promise<unknown>,
  *   setTimeZone: (timeZone: unknown) => Promise<unknown>,
+ *   setTheme: (theme: unknown) => Promise<unknown>,
  *   onPreferencesChanged: (callback: (preferences: unknown) => void) => () => void,
  *   reportCompanionSnapshot: (snapshot: unknown) => Promise<unknown>,
  *   onCompanionCommand: (callback: (command: unknown) => void) => () => void,
@@ -317,6 +320,11 @@ if (pageKind === "companion" && window.location.protocol === "neha:") {
       ipcRenderer.invoke(
         CHANNELS.setTimeZone,
         timeZone === null ? null : typeof timeZone === "string" ? timeZone : undefined,
+      ),
+    setTheme: (theme) =>
+      ipcRenderer.invoke(
+        CHANNELS.setTheme,
+        theme === null ? null : typeof theme === "string" ? theme : undefined,
       ),
     // A change from another view or the native menu re-renders this page
     // without another request.
@@ -546,6 +554,11 @@ if (pageKind === "companion" && window.location.protocol === "neha:") {
       ipcRenderer.invoke(
         CHANNELS.setTimeZone,
         timeZone === null ? null : typeof timeZone === "string" ? timeZone : undefined,
+      ),
+    setTheme: (theme) =>
+      ipcRenderer.invoke(
+        CHANNELS.setTheme,
+        theme === null ? null : typeof theme === "string" ? theme : undefined,
       ),
     onPreferencesChanged: (callback) => {
       const listener = channelListener(callback);

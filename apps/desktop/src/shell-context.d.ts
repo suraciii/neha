@@ -64,10 +64,11 @@ export interface SpaceBootstrap {
   deploymentMode?: "local" | "standalone" | "cluster";
 }
 
-/** This computer's saved language and time zone, plus the system values. */
+/** This computer's saved language, time zone, and theme, plus the system values. */
 export interface PreferencesView {
   locale: "en-US" | "zh-CN" | null;
   timeZone: string | null;
+  theme: "system" | "light" | "dark";
   systemLocale: "en-US" | "zh-CN";
   systemTimeZone: string | null;
 }
@@ -476,6 +477,12 @@ export interface ShellContext {
         ok: true;
         timeZone: string | null;
         systemTimeZone: string | null;
+      }
+    | { ok: false };
+  setTheme: (theme: unknown) =>
+    | {
+        ok: true;
+        theme: "system" | "light" | "dark";
       }
     | { ok: false };
   showAfterDrop: () => Promise<void>;

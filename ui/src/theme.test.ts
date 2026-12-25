@@ -637,7 +637,15 @@ describe("the theme's palette", () => {
     };
     expect(manifest.background_color).toBe(LIGHT_THEME_COLOR);
     expect(manifest.theme_color).toBe(LIGHT_THEME_COLOR);
-    for (const page of ["index.html", "desktop.html", "spaces.html", "console.html"]) {
+    for (const page of [
+      "index.html",
+      "desktop.html",
+      "spaces.html",
+      "console.html",
+      "companion-bar.html",
+      "companion-orb.html",
+      "companion-picker.html",
+    ]) {
       const html = read(page);
       expect(html, `${page} carries the launch colour`).toContain(
         `<meta name="theme-color" content="${LIGHT_THEME_COLOR}" />`,
@@ -651,8 +659,8 @@ describe("the theme's palette", () => {
     // launch colours: the OS theme picks the light or dark ground. The window
     // lives in the shell's window module; main.js composes it.
     const desktopWindows = readDesktop("src", "windows.js");
-    expect(desktopWindows).toContain(`const LIGHT_WINDOW_GROUND = "${LIGHT_THEME_COLOR}";`);
-    expect(desktopWindows).toContain(`const DARK_WINDOW_GROUND = "${DARK_THEME_COLOR}";`);
+    expect(desktopWindows).toContain(`const LIGHT_WINDOW_GROUND = "${light["--ground"]}";`);
+    expect(desktopWindows).toContain(`const DARK_WINDOW_GROUND = "${dark["--ground"]}";`);
     expect(desktopWindows).toContain(
       "backgroundColor: nativeTheme?.shouldUseDarkColors ? DARK_WINDOW_GROUND : LIGHT_WINDOW_GROUND",
     );
@@ -1507,7 +1515,15 @@ function prePaint(stored: string | null, prefersDark: boolean, storageBlocked = 
 
 describe("the theme before the first paint", () => {
   it("loads as a classic script before the module graph, on every page", () => {
-    for (const page of ["index.html", "desktop.html", "spaces.html", "console.html"]) {
+    for (const page of [
+      "index.html",
+      "desktop.html",
+      "spaces.html",
+      "console.html",
+      "companion-bar.html",
+      "companion-orb.html",
+      "companion-picker.html",
+    ]) {
       const html = read(page);
       const boot = html.indexOf('<script src="/theme-boot.js">');
       expect(boot, `${page} loads the pre-paint script`).toBeGreaterThan(-1);

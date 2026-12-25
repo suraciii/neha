@@ -316,11 +316,12 @@ module.exports = function createSpaceStore({ ctx, electron, lib }) {
     return resolveLocale(ctx.model?.locale, systemLocale());
   }
 
-  /** The saved language and time zone, plus this computer's own values. */
+  /** The saved language, time zone, and theme, plus this computer's own values. */
   function preferencesView() {
     return {
       locale: validLocale(ctx.model?.locale),
       timeZone: validTimeZone(ctx.model?.timeZone),
+      theme: selection.validTheme(ctx.model?.theme) ?? "system",
       systemLocale: systemLocale(),
       systemTimeZone: detectSystemTimeZone(),
     };
@@ -419,6 +420,30 @@ module.exports = function createSpaceStore({ ctx, electron, lib }) {
       ok: true,
       timeZone: ctx.model?.timeZone ?? null,
       systemTimeZone: detectSystemTimeZone(),
+    };
+  }
+
+  /**
+   * Saves the User's theme choice (`"system"`, `"light"`, or `"dark"`).
+   *
+   * `"system"` or `null` restores following the operating system; unsupported
+   * values are refused rather than persisted.
+   *
+   * @param {unknown} value
+   * @returns {{ ok: true, theme: "system" | "light" | "dark" } | { ok: false }}
+   */
+  function setTheme(value) {
+    if (value !== null && value !== "system" && selection.validTheme(value) === null) {
+      return { ok: false };
+    }
+    const safe = value === null || value === "system" ? null : selection.validTheme(value);
+    if ((selection.validTheme(ctx.model?.theme) ?? null) !== safe) {
+      ctx.writeModel(selection.setTheme(ctx.model, safe));
+    }
+    ctx.broadcastPreferencesChanged?.();
+    return {
+      ok: true,
+      theme: selection.validTheme(ctx.model?.theme) ?? "system",
     };
   }
 
@@ -996,6 +1021,7 @@ module.exports = function createSpaceStore({ ctx, electron, lib }) {
     selectionFile,
     setLocale,
     setTimeZone,
+    setTheme,
     showAfterDrop,
     spaceHome,
     standardConfigDirectory,

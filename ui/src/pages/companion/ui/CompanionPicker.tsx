@@ -1,7 +1,8 @@
-import { createEffect, createMemo, createSignal, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, onSettled, Show } from "solid-js";
 
 import { type CompanionRect, type CompanionState, companionBridge } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
+import { watchSystemTheme } from "@/shared/lib/interaction";
 import Icon from "@/shared/ui/Icon";
 import "./CompanionPicker.css";
 
@@ -48,6 +49,8 @@ export default function CompanionPicker() {
   const [state, setState] = createSignal<CompanionState | null>(null);
   const [dragBox, setDragBox] = createSignal<CompanionRect | null>(null);
   let pointerAnchor: { x: number; y: number } | null = null;
+
+  onSettled(() => watchSystemTheme());
 
   createEffect(
     () => bridge,

@@ -1,8 +1,9 @@
 import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { stubMatchMedia } from "@/test/browserEnv";
+import { stubDesktopBridge, stubMatchMedia } from "@/test/browserEnv";
 import {
+  applyDesktopTheme,
   DARK_THEME_COLOR,
   LIGHT_THEME_COLOR,
   parseThemePreference,
@@ -125,5 +126,20 @@ describe("the theme choice", () => {
     // stays what the first paint carried.
     expect(document.documentElement.dataset.theme).toBe("dark");
     expect(themeMeta()?.content).toBe(DARK_THEME_COLOR);
+  });
+
+  it("syncs explicit theme choices to the desktop shell without echoing desktop updates back", () => {
+    const setDesktopTheme = vi.fn();
+    stubDesktopBridge({ setTheme: setDesktopTheme });
+
+    flush(() => setTheme("dark"));
+    expect(setDesktopTheme).toHaveBeenCalledWith("dark");
+    expect(document.documentElement.dataset.theme).toBe("dark");
+
+    setDesktopTheme.mockClear();
+    flush(() => applyDesktopTheme("light"));
+    expect(setDesktopTheme).not.toHaveBeenCalled();
+    expect(themePreference()).toBe("light");
+    expect(document.documentElement.dataset.theme).toBe("light");
   });
 });

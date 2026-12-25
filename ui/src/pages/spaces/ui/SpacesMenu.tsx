@@ -15,6 +15,7 @@ import Button from "@/shared/ui/Button";
 import { Field, Input } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
+import Spinner from "@/shared/ui/Spinner";
 import { DesktopUpdateFooter, SpaceList } from "@/widgets/space-switcher";
 import "./SpacesMenu.css";
 // The spaces entry bundle writes raw primitive classes through SpaceList and
@@ -464,14 +465,17 @@ export default function SpacesMenu() {
           </Show>
           <div class="spaces__body">
             <Show when={loadError()}>
-              <p class="spaces__error" role="alert">
-                {loadError()}
-              </p>
+              {(message) => (
+                <Banner tone="error" class="spaces__error">
+                  {message()}
+                </Banner>
+              )}
             </Show>
             <Show when={loading()}>
-              <p class="spaces__note" role="status">
-                {t("common.loading")}
-              </p>
+              <div class="spaces__loading" role="status">
+                <Spinner size="sm" />
+                <span>{t("common.loading")}</span>
+              </div>
             </Show>
             <Show when={!loading() && spaces().length > 0}>
               <SpaceList
@@ -515,9 +519,11 @@ export default function SpacesMenu() {
               </button>
             </Show>
             <Show when={rowError()}>
-              <p class="spaces__error" role="alert">
-                {rowError()}
-              </p>
+              {(message) => (
+                <Banner tone="error" class="spaces__error">
+                  {message()}
+                </Banner>
+              )}
             </Show>
             <div class="spaces__add">
               <Show

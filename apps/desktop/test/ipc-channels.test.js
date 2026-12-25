@@ -23,6 +23,7 @@ test("every IPC channel is named once and the preload names exactly those", () =
     "remoteAccessChanged",
     "setLocale",
     "setTimeZone",
+    "setTheme",
     "preferencesChanged",
     "spaceOpenPhoneConnect",
     "spaceOpenRemoteAccess",

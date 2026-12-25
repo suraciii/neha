@@ -9,6 +9,7 @@
 // simply keeps the origin storage and device detection.
 import { applyDesktopLocale } from "@/shared/i18n";
 import { applyDesktopTimeZone, refreshSystemTimeZone } from "@/shared/lib/format";
+import { applyDesktopTheme } from "@/shared/lib/interaction";
 import type { CompanionBridge } from "./companion";
 import type { DesktopBridge, DesktopPreferences } from "./spaces";
 
@@ -80,6 +81,13 @@ function applyPreferences(preferences: DesktopPreferences | null) {
       : undefined;
   applyDesktopLocale(savedLocale, systemLocale);
   applyDesktopTimeZone(preferences.timeZone ?? null, preferences.systemTimeZone ?? null);
+  if (
+    preferences.theme === "system" ||
+    preferences.theme === "light" ||
+    preferences.theme === "dark"
+  ) {
+    applyDesktopTheme(preferences.theme);
+  }
 }
 
 // One listener per window, however many entries asked to hydrate.

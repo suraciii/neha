@@ -229,7 +229,7 @@ function makeWindows({
 
 test("the window's first frame follows the operating system's theme", () => {
   for (const [dark, expected] of [
-    [true, "#0d0d0d"],
+    [true, "#0a0a0a"],
     [false, "#ffffff"],
   ]) {
     const { windows, ctx } = makeWindows({ dark });
@@ -248,12 +248,12 @@ test("the window updates its background when the operating system theme changes 
 
   nativeTheme.shouldUseDarkColors = true;
   nativeTheme.emit("updated");
-  assert.equal(firstWindow.backgroundColor, "#0d0d0d");
+  assert.equal(firstWindow.backgroundColor, "#0a0a0a");
 
   nativeTheme.shouldUseDarkColors = false;
   nativeTheme.emit("updated");
   assert.equal(firstWindow.backgroundColor, "#ffffff");
-  assert.deepEqual(firstWindow.backgroundColors, ["#0d0d0d", "#ffffff"]);
+  assert.deepEqual(firstWindow.backgroundColors, ["#0a0a0a", "#ffffff"]);
 
   firstWindow.emit("closed");
   assert.equal(ctx.mainWindow, null);
@@ -263,12 +263,12 @@ test("the window updates its background when the operating system theme changes 
   nativeTheme.emit("updated");
   assert.deepEqual(
     firstWindow.backgroundColors,
-    ["#0d0d0d", "#ffffff"],
+    ["#0a0a0a", "#ffffff"],
     "closed windows stop receiving theme updates",
   );
 
   windows.createWindow();
-  assert.equal(ctx.mainWindow.backgroundColor, "#0d0d0d");
+  assert.equal(ctx.mainWindow.backgroundColor, "#0a0a0a");
   assert.equal(nativeTheme.listenerCount("updated"), 1, "recreating the window does not leak");
   ctx.mainWindow.emit("closed");
   assert.equal(nativeTheme.listenerCount("updated"), 0);
@@ -333,7 +333,7 @@ test("the fallback page follows the operating system's dark ground", () => {
   const html = decodeURIComponent(
     view.webContents.loads[0].slice("data:text/html;charset=utf-8,".length),
   );
-  assert.match(html, /--err-ground: #0d0d0d/);
+  assert.match(html, /--err-ground: #0a0a0a/);
   assert.match(html, /color-scheme: dark/);
 });
 

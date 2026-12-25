@@ -19,6 +19,16 @@
   }
 
   .companion-picker__hint {
+    --line: var(--card-line);
+    --line-soft: var(--card-line);
+    --line-strong: var(--control-line);
+    --sunken: var(--card-surface-subtle);
+    --raised: var(--card-surface-subtle);
+    --accent-wash: var(--card-surface-subtle);
+    --accent-soft: var(--card-pill-active);
+    --attention-soft: var(--card-pill-active);
+    --accent-line: var(--card-line);
+    --attention-line: var(--card-line);
     position: fixed;
     top: var(--sp-4);
     left: 50%;
@@ -55,6 +65,16 @@
   }
 
   .companion-picker__pill {
+    --line: var(--card-line);
+    --line-soft: var(--card-line);
+    --line-strong: var(--control-line);
+    --sunken: var(--card-surface-subtle);
+    --raised: var(--card-surface-subtle);
+    --accent-wash: var(--card-surface-subtle);
+    --accent-soft: var(--card-pill-active);
+    --attention-soft: var(--card-pill-active);
+    --accent-line: var(--card-line);
+    --attention-line: var(--card-line);
     position: absolute;
     left: 0;
     bottom: calc(100% + var(--sp-2));
@@ -102,5 +122,12 @@
     border-radius: var(--r-sm);
     background: color-mix(in srgb, var(--focus) 14%, transparent);
     pointer-events: none;
+  }
+
+  @media (forced-colors: active) {
+    .companion-picker__hint,
+    .companion-picker__pill {
+      outline: 1px solid CanvasText;
+    }
   }
 }

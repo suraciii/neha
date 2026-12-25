@@ -1,7 +1,10 @@
-import { fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
+import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { CompanionAction, CompanionBridge, CompanionState } from "@/shared/desktop";
+import { setTheme, THEME_MEDIA_QUERY } from "@/shared/lib/interaction";
+import { stubMatchMedia } from "@/test/browserEnv";
 import CompanionBar from "./CompanionBar";
 
 function sampleState(overrides: Partial<CompanionState> = {}): CompanionState {
@@ -59,7 +62,9 @@ function sampleState(overrides: Partial<CompanionState> = {}): CompanionState {
 
 describe("CompanionBar", () => {
   afterEach(() => {
+    cleanup();
     delete window.nehaCompanion;
+    flush(() => setTheme("system"));
   });
 
   it("cycles Bots with Tab, sends messages to the selected Bot, and displays streaming replies", async () => {
@@ -206,5 +211,68 @@ describe("CompanionBar", () => {
         ),
       ).toBe(true),
     );
+  });
+
+  it("switches Bots through the shared menu, renders reply errors as alerts, and tracks OS theme changes", async () => {
+    const device = stubMatchMedia({ theme: "light" });
+    try {
+      flush(() => setTheme("system"));
+      const actions: CompanionAction[] = [];
+      const bridge: CompanionBridge = {
+        getState: vi.fn(async () =>
+          sampleState({
+            reply: {
+              requestId: "r-err",
+              botId: "b1",
+              chatId: "c1",
+              messageId: null,
+              status: "error",
+              text: "",
+              activity: null,
+              pendingKind: null,
+              error: "The Space is offline.",
+            },
+          }),
+        ),
+        onState: () => () => {},
+        act: vi.fn(async (action) => {
+          actions.push(action);
+          return { ok: true };
+        }),
+        getPreferences: async () => null,
+        onPreferencesChanged: () => () => {},
+        platform: "darwin",
+      };
+      window.nehaCompanion = bridge;
+
+      const view = render(() => <CompanionBar />);
+      const alert = await view.findByRole("alert");
+      expect(alert.textContent).toContain("The Space is offline.");
+
+      const botTrigger = await view.findByRole("button", { name: /Switch Bot/ });
+      fireEvent.click(botTrigger);
+      await screen.findByRole("menuitemradio", { name: "Dev" });
+
+      // Escape unwinds the portaled menu via the shortcut layer and restores
+      // keyboard focus to the trigger without closing the Quick Ask bar.
+      fireEvent.keyDown(window, { key: "Escape" });
+      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+      expect(document.activeElement).toBe(botTrigger);
+      expect(actions).not.toContainEqual({ type: "closeBar" });
+
+      fireEvent.click(botTrigger);
+      const devItem = await screen.findByRole("menuitemradio", { name: "Dev" });
+      fireEvent.click(devItem);
+      expect(actions).toContainEqual({ type: "selectBot", botId: "b2" });
+
+      expect(document.documentElement.dataset.theme).toBe("light");
+      flush(() => device.setTheme("dark"));
+      expect(document.documentElement.dataset.theme).toBe("dark");
+
+      view.unmount();
+      expect(device.listenerCount(THEME_MEDIA_QUERY)).toBe(0);
+    } finally {
+      device.restore();
+    }
   });
 });

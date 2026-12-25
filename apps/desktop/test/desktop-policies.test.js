@@ -157,7 +157,7 @@ test("windows: escapeHtml, loadErrorPage, pickerBounds, and page URL builders st
   );
   assert.match(darkZh, /<html lang="zh-CN">/);
   assert.match(darkZh, /color-scheme: dark/);
-  assert.match(darkZh, /--err-ground: #0d0d0d/);
+  assert.match(darkZh, /--err-ground: #0a0a0a/);
   assert.match(darkZh, /<h1>A &lt; B<\/h1>/);
   assert.match(darkZh, /<p>Try &quot;again&quot; &amp; reload<\/p>/);
 

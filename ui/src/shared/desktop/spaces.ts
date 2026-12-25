@@ -15,12 +15,13 @@ import type {
   CompanionSnapshotPayload,
 } from "./companion";
 
-// What the desktop shell remembers about the reader's language and time zone.
-// `null` means "follow the device": the shell omits the save, and the page
-// falls back to the system value the shell reports beside it.
+// What the desktop shell remembers about the reader's language, time zone,
+// and theme. `null` means "follow the device" for language and time zone;
+// `"system"` means "follow the device" for theme. Older shells omit `theme`.
 export interface DesktopPreferences {
   locale: Locale | null;
   timeZone: string | null;
+  theme?: "system" | "light" | "dark";
   systemLocale: Locale;
   systemTimeZone: string | null;
 }
@@ -243,9 +244,10 @@ export interface LauncherBridge {
   // and tray. An older shell omits the method.
   setLocale?(locale: Locale | null, options?: { initial?: boolean }): Promise<unknown> | void;
   // The shell's saved preference, plus the system values it resolved. An older
-  // shell omits all three methods; a page then keeps using its own storage.
+  // shell omits these methods; a page then keeps using its own storage.
   getPreferences?(): Promise<DesktopPreferences | null>;
   setTimeZone?(timeZone: string | null): Promise<unknown> | void;
+  setTheme?(theme: "system" | "light" | "dark"): Promise<unknown> | void;
   // The shell pushes the new preference to every open trusted page and Space
   // view, so a change made in one window reaches the others without a reload.
   onPreferencesChanged?(callback: (preferences: DesktopPreferences) => void): () => void;
@@ -359,9 +361,10 @@ export interface SpacePageBridge {
   // and tray. An older shell omits the method.
   setLocale?(locale: Locale | null, options?: { initial?: boolean }): Promise<unknown> | void;
   // The shell's saved preference, plus the system values it resolved. An older
-  // shell omits all three methods; a page then keeps using its own storage.
+  // shell omits these methods; a page then keeps using its own storage.
   getPreferences?(): Promise<DesktopPreferences | null>;
   setTimeZone?(timeZone: string | null): Promise<unknown> | void;
+  setTheme?(theme: "system" | "light" | "dark"): Promise<unknown> | void;
   // The shell pushes the new preference to every open trusted page and Space
   // view, so a change made in one window reaches the others without a reload.
   onPreferencesChanged?(callback: (preferences: DesktopPreferences) => void): () => void;

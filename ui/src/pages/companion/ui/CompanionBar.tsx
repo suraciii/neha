@@ -8,9 +8,12 @@ import {
   companionBridge,
 } from "@/shared/desktop";
 import { type MessageKey, t } from "@/shared/i18n";
+import { closeShortcutLayer, watchSystemTheme } from "@/shared/lib/interaction";
+import Banner, { type BannerTone } from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
+import { MenuItem, MenuPanel } from "@/shared/ui/Menu";
 import Spinner from "@/shared/ui/Spinner";
 import "./CompanionBar.css";
 
@@ -55,10 +58,30 @@ export default function CompanionBar() {
 
   let shellRef: HTMLDivElement | undefined;
   let inputRef: HTMLTextAreaElement | undefined;
+  let botBtnRef: HTMLButtonElement | undefined;
+  let spaceBtnRef: HTMLButtonElement | undefined;
+  let botMenuPanelRef: HTMLDivElement | undefined;
+  let spaceMenuPanelRef: HTMLDivElement | undefined;
 
   function syncWindowHeight() {
     if (!bridge || !shellRef) return;
-    const measured = Math.ceil(shellRef.getBoundingClientRect().height) + 24;
+    let measured = Math.ceil(shellRef.getBoundingClientRect().height) + 24;
+    const activePanel = menuOpen()
+      ? botMenuPanelRef
+      : spaceMenuOpen()
+        ? spaceMenuPanelRef
+        : undefined;
+    const activeAnchor = menuOpen() ? botBtnRef : spaceMenuOpen() ? spaceBtnRef : undefined;
+    if (activePanel?.isConnected) {
+      const anchorBottom = activeAnchor
+        ? activeAnchor.getBoundingClientRect().bottom
+        : shellRef.getBoundingClientRect().bottom;
+      const menuHeight = Math.min(
+        240,
+        Math.max(activePanel.scrollHeight, activePanel.offsetHeight),
+      );
+      measured = Math.max(measured, Math.ceil(anchorBottom + 6 + menuHeight + 16));
+    }
     void bridge.act({ type: "resizeBar", height: measured });
   }
 
@@ -92,11 +115,13 @@ export default function CompanionBar() {
   );
 
   onSettled(() => {
+    const stopTheme = watchSystemTheme();
     inputRef?.focus();
     const onFocus = () => inputRef?.focus();
     const onGlobalKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
       event.preventDefault();
+      if (closeShortcutLayer()) return;
       if (menuOpen()) {
         setMenuOpen(false);
         return;
@@ -116,6 +141,7 @@ export default function CompanionBar() {
     }
     syncWindowHeight();
     return () => {
+      stopTheme();
       window.removeEventListener("focus", onFocus);
       window.removeEventListener("keydown", onGlobalKeyDown);
       observer?.disconnect();
@@ -142,21 +168,23 @@ export default function CompanionBar() {
   const pickerNotice = createMemo(
     (): {
       text: string;
+      tone: BannerTone;
       settingsKind?: "accessibility" | "screenRecording";
     } | null => {
       const picker = pickerState();
       if (!picker) return null;
       if (picker.error === "password_protected") {
-        return { text: t("companion.bar.pickerPassword") };
+        return { text: t("companion.bar.pickerPassword"), tone: "warning" };
       }
       if (picker.error === "screen_recording_denied") {
         return {
           text: t("companion.bar.pickerScreenRecording"),
+          tone: "error",
           settingsKind: state()?.platform === "darwin" ? "screenRecording" : undefined,
         };
       }
       if (picker.error === "capture_failed") {
-        return { text: t("companion.bar.pickerCaptureFailed") };
+        return { text: t("companion.bar.pickerCaptureFailed"), tone: "error" };
       }
       if (
         state()?.platform === "darwin" &&
@@ -166,6 +194,7 @@ export default function CompanionBar() {
       ) {
         return {
           text: t("companion.bar.pickerAccessibility"),
+          tone: "warning",
           settingsKind: "accessibility",
         };
       }
@@ -344,9 +373,11 @@ export default function CompanionBar() {
 
         <div class="companion-bar__pill">
           <button
+            ref={botBtnRef}
             type="button"
             class="companion-bar__bot-btn"
             aria-label={t("companion.bar.switchBot", { bot: activeBot()?.name ?? "Neha" })}
+            aria-haspopup="menu"
             aria-expanded={menuOpen() ? "true" : "false"}
             disabled={bots().length === 0}
             onClick={() => {
@@ -389,6 +420,8 @@ export default function CompanionBar() {
               <IconButton
                 icon="send"
                 label={t("companion.bar.send")}
+                shape="circle"
+                variant="primary"
                 class="companion-bar__send"
                 onClick={() => void submit()}
               />
@@ -406,6 +439,8 @@ export default function CompanionBar() {
               <IconButton
                 icon="voice"
                 label={t("companion.bar.voice")}
+                shape="circle"
+                variant="primary"
                 class="companion-bar__voice"
                 disabled={!activeBot() || state()?.voice?.canVoice === false}
                 onClick={() => {
@@ -419,28 +454,36 @@ export default function CompanionBar() {
 
         <Show when={pickerNotice()}>
           {(notice) => (
-            <div class="companion-bar__notice" role="status">
-              <span class="companion-bar__notice-text">{notice().text}</span>
-              <Show when={notice().settingsKind}>
-                {(kind) => (
-                  <Button
-                    size="sm"
-                    onClick={() => void bridge?.act({ type: "pickerOpenSettings", kind: kind() })}
-                  >
-                    {t("companion.bar.pickerOpenSettings")}
-                  </Button>
-                )}
-              </Show>
-            </div>
+            <Banner
+              tone={notice().tone}
+              class="companion-bar__notice"
+              action={
+                <Show when={notice().settingsKind}>
+                  {(kind) => (
+                    <Button
+                      size="sm"
+                      onClick={() => void bridge?.act({ type: "pickerOpenSettings", kind: kind() })}
+                    >
+                      {t("companion.bar.pickerOpenSettings")}
+                    </Button>
+                  )}
+                </Show>
+              }
+            >
+              {notice().text}
+            </Banner>
           )}
         </Show>
 
         <Show when={state()?.multiSpace && state()?.spaceLabel}>
           <div class="companion-bar__meta">
             <button
+              ref={spaceBtnRef}
               type="button"
               class="companion-bar__space-btn"
               aria-label={t("companion.bar.spaceSwitch")}
+              aria-haspopup="menu"
+              aria-expanded={spaceMenuOpen() ? "true" : "false"}
               onClick={() => {
                 setMenuOpen(false);
                 setSpaceMenuOpen((open) => !open);
@@ -452,17 +495,23 @@ export default function CompanionBar() {
           </div>
         </Show>
 
-        <Show when={menuOpen() && bots().length > 0}>
-          <div class="companion-bar__menu" role="menu">
-            <For each={bots()}>
-              {(bot) => (
-                <button
-                  type="button"
-                  role="menuitemradio"
-                  aria-checked={bot.id === activeBot()?.id ? "true" : "false"}
-                  class={`companion-bar__menu-item${bot.id === activeBot()?.id ? " is-active" : ""}`}
-                  onClick={() => selectBot(bot.id)}
-                >
+        <MenuPanel
+          anchor={botBtnRef}
+          open={menuOpen() && bots().length > 0}
+          label={t("companion.bar.switchBot", { bot: activeBot()?.name ?? "Neha" })}
+          onClose={() => setMenuOpen(false)}
+          align="start"
+          minWidth={220}
+          maxWidth={320}
+          panelRef={(element) => {
+            botMenuPanelRef = element;
+            queueMicrotask(() => syncWindowHeight());
+          }}
+        >
+          <For each={bots()}>
+            {(bot) => (
+              <MenuItem
+                start={
                   <BotAvatar
                     name={bot.name}
                     picture={bot.picture ?? null}
@@ -470,39 +519,43 @@ export default function CompanionBar() {
                     size="sm"
                     showDot={false}
                   />
-                  <span class="companion-bar__menu-name">{bot.name}</span>
-                  <Show when={bot.id === activeBot()?.id}>
-                    <Icon name="check" size="sm" />
-                  </Show>
-                </button>
-              )}
-            </For>
-          </div>
-        </Show>
+                }
+                label={bot.name}
+                checked={bot.id === activeBot()?.id}
+                iconEnd={bot.id === activeBot()?.id ? "check" : undefined}
+                onSelect={() => selectBot(bot.id)}
+              />
+            )}
+          </For>
+        </MenuPanel>
 
-        <Show when={spaceMenuOpen() && (state()?.spaces.length ?? 0) > 1}>
-          <div class="companion-bar__menu" role="menu">
-            <For each={state()?.spaces ?? []}>
-              {(space) => (
-                <button
-                  type="button"
-                  role="menuitemradio"
-                  aria-checked={space.active ? "true" : "false"}
-                  class={`companion-bar__menu-item${space.active ? " is-active" : ""}`}
-                  onClick={() => {
-                    setSpaceMenuOpen(false);
-                    void bridge?.act({ type: "switchSpace", key: space.key });
-                  }}
-                >
-                  <span class="companion-bar__menu-name">{space.label}</span>
-                  <Show when={space.active}>
-                    <Icon name="check" size="sm" />
-                  </Show>
-                </button>
-              )}
-            </For>
-          </div>
-        </Show>
+        <MenuPanel
+          anchor={spaceBtnRef}
+          open={spaceMenuOpen() && (state()?.spaces.length ?? 0) > 1}
+          label={t("companion.bar.spaceSwitch")}
+          onClose={() => setSpaceMenuOpen(false)}
+          align="end"
+          minWidth={200}
+          maxWidth={320}
+          panelRef={(element) => {
+            spaceMenuPanelRef = element;
+            queueMicrotask(() => syncWindowHeight());
+          }}
+        >
+          <For each={state()?.spaces ?? []}>
+            {(space) => (
+              <MenuItem
+                label={space.label}
+                checked={space.active}
+                iconEnd={space.active ? "check" : undefined}
+                onSelect={() => {
+                  setSpaceMenuOpen(false);
+                  void bridge?.act({ type: "switchSpace", key: space.key });
+                }}
+              />
+            )}
+          </For>
+        </MenuPanel>
 
         <Show when={state() !== null && bots().length === 0}>
           <div class="companion-bar__reply">
@@ -564,9 +617,7 @@ export default function CompanionBar() {
               </Show>
 
               <Show when={reply().error}>
-                <p class="companion-bar__reply-error" role="alert">
-                  {reply().error}
-                </p>
+                {(message) => <Banner tone="error">{message()}</Banner>}
               </Show>
 
               <Show when={reply().pendingKind}>

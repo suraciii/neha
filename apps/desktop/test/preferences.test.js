@@ -88,10 +88,12 @@ test("a cold start reads the system language list before app.getLocale()", (t) =
     "locale",
     "systemLocale",
     "systemTimeZone",
+    "theme",
     "timeZone",
   ]);
   assert.equal(zh.locale, null, "nothing is saved yet, so the shell follows the system");
   assert.equal(zh.timeZone, null);
+  assert.equal(zh.theme, "system");
   assert.equal(zh.systemLocale, "zh-CN", "the first supported entry in the list wins");
   assert.ok(zh.systemTimeZone === null || typeof zh.systemTimeZone === "string");
 
@@ -195,12 +197,26 @@ test("setLocale and setTimeZone persist and broadcast to every view but the root
   assert.equal(saved.locale, "zh-CN");
   assert.equal(saved.timeZone, "Asia/Shanghai");
 
-  // Selecting "follow the system" clears both keys from the file again.
+  assert.deepEqual(handlers.get(CHANNELS.setTheme)(pages.space, "dark"), {
+    ok: true,
+    theme: "dark",
+  });
+  assert.equal(savedFile(main).theme, "dark");
+  assert.equal(preferenceEvents(pages.sent.launcher).at(-1)[1].theme, "dark");
+  assert.equal(preferenceEvents(pages.sent.picker).at(-1)[1].theme, "dark");
+  assert.equal(preferenceEvents(pages.sent.space).at(-1)[1].theme, "dark");
+
+  // Selecting "follow the system" clears all three keys from the file again.
   assert.equal(handlers.get(CHANNELS.setLocale)(pages.space, null).ok, true);
   assert.equal(handlers.get(CHANNELS.setTimeZone)(pages.space, null).ok, true);
+  assert.deepEqual(handlers.get(CHANNELS.setTheme)(pages.space, "system"), {
+    ok: true,
+    theme: "system",
+  });
   const cleared = savedFile(main);
   assert.equal("locale" in cleared, false);
   assert.equal("timeZone" in cleared, false);
+  assert.equal("theme" in cleared, false);
 });
 
 test("saved preferences survive a restart on a new Local Space port", (t) => {
@@ -209,6 +225,7 @@ test("saved preferences survive a restart on a new Local Space port", (t) => {
   const firstPages = wire(first);
   firstHandlers.get(CHANNELS.setLocale)(firstPages.launcher, "zh-CN");
   firstHandlers.get(CHANNELS.setTimeZone)(firstPages.launcher, "Europe/Kyiv");
+  firstHandlers.get(CHANNELS.setTheme)(firstPages.launcher, "dark");
   const persisted = fs.readFileSync(path.join(first.home, "desktop-space.json"), "utf8");
 
   // A new launch keeps <userData> and gets a new random port, so its page
@@ -222,6 +239,7 @@ test("saved preferences survive a restart on a new Local Space port", (t) => {
   const preferences = secondHandlers.get(CHANNELS.getPreferences)(secondPages.space);
   assert.equal(preferences.locale, "zh-CN");
   assert.equal(preferences.timeZone, "Europe/Kyiv");
+  assert.equal(preferences.theme, "dark");
   assert.equal(preferences.systemLocale, "en-US");
 });
 
@@ -232,6 +250,7 @@ test("preference handlers refuse anything but a trusted page or a Space main fra
   const get = handlers.get(CHANNELS.getPreferences);
   const setLocale = handlers.get(CHANNELS.setLocale);
   const setTimeZone = handlers.get(CHANNELS.setTimeZone);
+  const setTheme = handlers.get(CHANNELS.setTheme);
   const file = path.join(main.home, "desktop-space.json");
 
   // A Space view whose webContents has no mainFrame is still one of ours.
@@ -273,6 +292,7 @@ test("preference handlers refuse anything but a trusted page or a Space main fra
     assert.equal(get(event), null, name);
     assert.deepEqual(setLocale(event, "en-US"), { ok: false }, name);
     assert.deepEqual(setTimeZone(event, "UTC"), { ok: false }, name);
+    assert.deepEqual(setTheme(event, "dark"), { ok: false }, name);
   }
   assert.equal(fs.readFileSync(file, "utf8"), before, "no refused call changes desktop-space.json");
 
@@ -281,6 +301,9 @@ test("preference handlers refuse anything but a trusted page or a Space main fra
   assert.deepEqual(setLocale(pages.space, 42), { ok: false });
   for (const invalid of ["+08:00", "-05:00", "SystemV/EST5", "Not/A_Zone", "", 42]) {
     assert.deepEqual(setTimeZone(pages.space, invalid), { ok: false }, String(invalid));
+  }
+  for (const invalid of ["auto", "blue", "", 42]) {
+    assert.deepEqual(setTheme(pages.space, invalid), { ok: false }, String(invalid));
   }
   assert.equal(fs.readFileSync(file, "utf8"), before, "invalid values write nothing either");
 });
@@ -395,8 +418,10 @@ test("a disk failure is a refusal, not an uncaught IPC rejection", (t) => {
   assert.deepEqual(handlers.get(CHANNELS.setTimeZone)(pages.launcher, "Asia/Shanghai"), {
     ok: false,
   });
+  assert.deepEqual(handlers.get(CHANNELS.setTheme)(pages.launcher, "dark"), { ok: false });
   assert.equal(main.ctx.model.locale, null);
   assert.equal(main.ctx.model.timeZone, null);
+  assert.equal(main.ctx.model.theme, null);
   assert.equal(fs.existsSync(path.join(main.home, "desktop-space.json")), false);
 });
 

@@ -1,3 +1,4 @@
+import type { JSX } from "@solidjs/web";
 import { Show } from "solid-js";
 
 import { dataAttrs } from "@/shared/lib/interaction";
@@ -16,6 +17,8 @@ export interface MenuItemProps {
   ariaKeyshortcuts?: string;
   /** Whether an inline disclosure owned by this menu item is expanded. */
   ariaExpanded?: boolean;
+  /** Optional leading element (such as an avatar) in place of `icon`. */
+  start?: JSX.Element;
   icon?: IconName;
   /** A trailing mark, such as the one an external link carries. */
   iconEnd?: IconName;
@@ -43,7 +46,7 @@ export interface MenuItemProps {
 function MenuItemContent(props: MenuItemProps) {
   return (
     <>
-      {props.icon ? <Icon name={props.icon} size="sm" /> : null}
+      {props.start ?? (props.icon ? <Icon name={props.icon} size="sm" /> : null)}
       {props.hint ? (
         <span class="action-menu__text">
           <span class="action-menu__label">{props.label}</span>
@@ -115,6 +118,7 @@ export default function MenuItem(props: MenuItemProps) {
             }}
           >
             <MenuItemContent
+              start={props.start}
               label={props.label}
               hint={props.hint}
               icon={props.icon}
@@ -150,6 +154,7 @@ export default function MenuItem(props: MenuItemProps) {
           }}
         >
           <MenuItemContent
+            start={props.start}
             label={props.label}
             hint={props.hint}
             icon={props.icon}
