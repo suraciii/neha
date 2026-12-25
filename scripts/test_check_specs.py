@@ -546,14 +546,14 @@ def test_localized_zh_cn_product_docs() -> None:
         write(
             root,
             "README.md",
-            "# Neha\n\n[English](README.md) | [简体中文](README.zh-CN.md)\n\n"
-            "Run `neha serve`.\n",
+            "# Neha\n\n**简体中文** · [English](README.en.md)\n\n"
+            "## 快速开始\n\n运行 `neha serve`，见 [安装指南](docs/zh-CN/install.md#开始安装)。\n",
         )
         write(
             root,
-            "README.zh-CN.md",
-            "# Neha\n\n[English](README.md) | [简体中文](README.zh-CN.md)\n\n"
-            "## 快速开始\n\n运行 `neha serve`，见 [安装指南](docs/zh-CN/install.md#开始安装)。\n",
+            "README.en.md",
+            "# Neha\n\n[简体中文](README.md) · **English**\n\n"
+            "Run `neha serve`.\n",
         )
         write(
             root,
@@ -588,16 +588,23 @@ def test_localized_zh_cn_product_docs() -> None:
         # Extra CJK prose alongside a valid switcher in an English doc, and switchers in specs/, still fail.
         write(
             root,
+            "README.en.md",
+            "# Neha\n\n[简体中文](README.md) · **English**\n\nExtra 中文 prose.\n",
+        )
+        write(
+            root,
             "docs/install.md",
             "# Install\n\n[English](install.md) | [简体中文](zh-CN/install.md)\n\nExtra 中文 prose.\n",
         )
         write(
             root,
             "specs/topic/spec.md",
-            "# Topic\n\n[简体中文](../../README.zh-CN.md)\n",
+            "# Topic\n\n[简体中文](../../README.md)\n",
         )
         leak = run(root, "--strict", "--all")
         assert leak.returncode == 1, leak.stdout
+        assert "README.en.md:5: write active prose in product docs in English" in leak.stdout
+        assert "README.en.md:3:" not in leak.stdout
         assert "docs/install.md:5: write active prose in product docs in English" in leak.stdout
         assert "specs/topic/spec.md:3: write active prose in specs in English" in leak.stdout
 

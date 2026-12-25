@@ -38,7 +38,7 @@ ROOT_DOCS = {
     "CONTRIBUTING.md",
     "LICENSE",
     "README.md",
-    "README.zh-CN.md",
+    "README.en.md",
     "SECURITY.md",
     "llms.txt",
 }

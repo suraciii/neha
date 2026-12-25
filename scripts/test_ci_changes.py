@@ -27,7 +27,7 @@ def active(domains: dict[str, bool]) -> set[str]:
 def test_pure_docs_skips_code_builds() -> None:
     paths = [
         "README.md",
-        "README.zh-CN.md",
+        "README.en.md",
         "CHANGELOG.md",
         "CODE_OF_CONDUCT.md",
         "SECURITY.md",

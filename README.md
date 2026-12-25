@@ -1,55 +1,72 @@
+<div align="center">
+
+<img src="ui/public/icons/icon-512.png" alt="Neha" width="72" />
+
 # Neha
 
-[English](README.md) | [简体中文](README.zh-CN.md)
+**有 Neha 在**
 
-[![CI](https://github.com/suraciii/neha/actions/workflows/ci.yml/badge.svg)](https://github.com/suraciii/neha/actions/workflows/ci.yml)
-[![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue.svg)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/suraciii/neha?include_prereleases&style=flat&label=Release&labelColor=525252&color=1f1f1f)](https://github.com/suraciii/neha/releases)
+[![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-1f1f1f?style=flat&labelColor=525252)](LICENSE)
+[![Clients](https://img.shields.io/badge/Clients-Web%20%C2%B7%20Desktop%20%C2%B7%20Android%20%C2%B7%20CLI-1f1f1f?style=flat&labelColor=525252)](#支持平台)
 
-*Neha is here.*
+**简体中文** · [English](README.en.md)
 
-An open-source alternative to Grok Bot. Run it local-only on your own computer or self-host it for a team—bring your own LLM providers and computers, continue your work from your phone or Telegram, and share your Bots with others.
+Neha 是开源、可自托管的 AI 助手，运行在你自己的电脑或服务器上，使用你自己的模型。它可以直接使用电脑、各类软件与 Coding Agent，帮你把事情做完。
 
-[Get started](#get-started) · [Why Neha](#why-neha) · [See it in action](#see-it-in-action) · [How it works](#how-it-works) · [Platforms](#platforms) · [Security & privacy](#privacy-and-security) · [Documentation](#documentation) · [Vision](specs/VISION.md)
+[快速开始](#快速开始) · [使用示例](#使用示例) · [工作原理](#工作原理) · [隐私与安全](#隐私与安全) · [文档](docs/zh-CN/README.md) · [愿景](specs/VISION.md)
 
-![Neha on mobile showing an interactive shopping comparison Card and a one-tap email reply Card](docs/assets/mobile-cards.webp)
+</div>
 
-## Why Neha
+![Neha 手机端画面：左侧为可切换对比的降噪耳机卡片，右侧为带选项的邮件回复草稿](docs/assets/zh-CN/mobile-cards.webp)
 
-- **Local-only or self-hosted**: Start on your own computer with zero server setup, or self-host for a team with Docker Compose or Kubernetes.
-- **Bring your own models and computers**: Connect major, custom, or local LLM providers, and let Bots work on isolated Hosted Computers, your own Local Computer, or SSH hosts—with live [Screen viewing and control](docs/screen.md).
-- **Continue on your phone**: Pair the [Android app](docs/android.md) directly over your local network or Tailscale, or reach your Space from the Android app or any mobile browser via Tailscale Serve, a self-hosted Relay, or your own domain.
-- **Chat on Telegram**: Talk to your Bots, receive deliverables, and answer Approvals directly in [Telegram](docs/channels.md).
-- **Share your Bots with others**: Start solo in a 1:1 Chat, expand to shared [Groups](docs/groups.md) and [Boards](docs/boards.md), or share stripped `.neha-bot` [Bot templates](docs/bot-templates.md) offline or via public links.
-- **Interactive Cards, Pages, and guardrails**: Bots reply with scannable Cards and versioned [Pages](docs/pages.md) instead of text walls, support [voice](docs/voice.md), Office documents, MCP servers, Skills, and Plugins, keep secrets in a [Vault](docs/vault.md) outside model context, and pause before irreversible actions.
-- **Full CLI parity & bilingual UI**: Every action in the web and desktop UI works from the `neha` CLI for scripting and automation; the interface supports English and Simplified Chinese out of the box.
+## 使用示例
 
-## See it in action
+### 卡片与页面
 
-| Inline Cards and interactive Pages | One-tap draft review and decisions |
-| --- | --- |
-| Scannable Cards with tabs and one-tap actions in Chat, plus full versioned [Pages](docs/pages.md) side by side. ![Neha desktop view with an inline headphone comparison Card alongside an interactive Amazon Headphone Picks Page](docs/assets/hero-desktop.webp) | Clean draft summaries and one-tap choices before sending mail or crossing a boundary ([Email](docs/email.md), [Approvals](docs/approvals.md)). ![Inbox Bot presenting a Reply to Sarah Chen draft Card and a two-option confirmation Card](docs/assets/email-card.webp) |
+对比选项或整理资料时，Bot 会在对话中生成结构化的卡片，方便切换查看与操作；需要进一步阅读时，可在侧边打开带版本记录的完整[页面](docs/zh-CN/pages.md)。
 
-| Humans and Bots in one Group | Shared four-lane Boards |
-| --- | --- |
-| Mention Bots in a shared [Group](docs/groups.md) to post structured research Cards in a focused Thread. ![Product Group conversation with a structured User Interviews Card inside the open Thread](docs/assets/team-group.webp) | Bots pick up ready Tasks on a [Board](docs/boards.md) and pause in **Needs attention** whenever a decision waits on you. ![Q2 Plan four-lane Board highlighting a Waiting on you decision Task](docs/assets/product-board.webp) |
+![Neha 桌面端画面：左侧对话中为降噪耳机对比卡片，右侧并排打开了对应的飞行降噪耳机精选页面](docs/assets/zh-CN/hero-desktop.webp)
 
-## Get started
+### 群组协作
 
-Download a published build from [GitHub Releases](https://github.com/suraciii/neha/releases), deploy a server with Docker Compose, build from source, or explore Neha with an AI agent.
+将同事和不同的 Bot 加入同一个[群组](docs/zh-CN/groups.md)，在话题中 `@` 指定的 Bot 查资料或起草内容，过程与上下文对群组成员可见。
 
-### Explore with an AI agent
+![产品讨论群组对话，右侧话题中展示了整理好的用户访谈要点卡片](docs/assets/zh-CN/team-group.webp)
 
-Paste this prompt into your AI agent:
+### 看板
 
-> Read `https://raw.githubusercontent.com/suraciii/neha/main/llms.txt` and introduce Neha to me.
+当事务拆分为多条并行主线时，可以使用四列[看板](docs/zh-CN/boards.md)管理。Bot 会自动认领就绪的任务，遇到需要确认的事项时停在 **需要处理** 列中等待处理。
 
-### Desktop and Android
+![Q2 计划四列看板，其中一项等待用户确认的任务高亮显示](docs/assets/zh-CN/product-board.webp)
 
-- **macOS** (Apple Silicon): download `Neha-<version>-mac-arm64.dmg` and choose **Start on this computer** for a Local Space, or **Connect to Neha remotely** to join an existing Space. See [Use Neha Desktop](docs/desktop.md).
-- **Windows**: download `Neha-Setup-<version>.exe` to run a Local Space or join an existing Space. See [Use Neha Desktop](docs/desktop.md).
-- **Android**: install `Neha-<version>-release.apk` and pair by scanning your Space's QR code. See [Use Neha on Android](docs/android.md).
+## 主要特性
 
-### Linux single binary
+- **卡片与页面**：除文本回复外，Bot 可在对话中输出包含指标、标签页与快捷操作的卡片，并生成可长期保存、带版本记录且支持分享的[页面](docs/zh-CN/pages.md)，支持[语音](docs/voice.md)与 Office 文档，适配手机与桌面阅读。
+- **真实电脑与屏幕接管**：Bot 可在隔离的托管电脑、本地电脑或 SSH 电脑上运行命令、读写文件、使用浏览器和桌面软件，并调用 Claude Code、Codex、`pi` 等 Coding Agent。你可以实时[观看并接管 Bot 的屏幕](docs/screen.md)。
+- **记忆、自动化与审批**：Bot 会在不同对话间保留记忆，支持后台定时自动化与命令监听；触及发送[邮件](docs/zh-CN/email.md)等边界操作时，会发起[审批](docs/approvals.md)、提问或凭证请求。
+- **凭证库隔离**：账号密码、API 密钥与个人资料保存在 Space [凭证库](docs/vault.md)中，仅在经允许的工具执行时注入，返回给模型前自动脱敏。
+- **个人与团队**：默认从与主 Bot 的一对一对话开始；需要多人协作或并行推进时，可扩展至[群组](docs/zh-CN/groups.md)、[看板](docs/zh-CN/boards.md)、任务与共享 Bot，或通过 `.neha-bot` [Bot 模板](docs/bot-templates.md)离线与公开链接分享。
+- **模型与扩展**：支持主流模型提供商、自定义 OpenAI 兼容或 Anthropic 接口及本地模型；可通过 MCP 服务器、技能与插件扩展能力。
+- **多端与远程访问**：提供 Web、桌面端、[Android](docs/zh-CN/android.md)、`neha` CLI（与界面能力对等）以及[微信与 Telegram](docs/zh-CN/channels.md) 接入；支持局域网与 Tailscale 加密直连、自建中继、Tailscale Serve 或自有 HTTPS 反代，界面原生支持简体中文与英文。
+
+## 快速开始
+
+本机体验可下载桌面端（目前为实验性版本）或 Linux 单文件二进制；需要常驻运行并从手机远程连接时，推荐使用 Docker Compose 部署。所有构建产物均发布在 [GitHub Releases](https://github.com/suraciii/neha/releases)。
+
+### 通过 AI Agent 了解 Neha
+
+将下面的提示词粘贴给你的 AI Agent：
+
+> 阅读 `https://raw.githubusercontent.com/suraciii/neha/main/llms.txt`，向我介绍 Neha。
+
+### 桌面端与 Android
+
+- **macOS**（Apple Silicon，实验性）：下载 `Neha-<version>-mac-arm64.dmg`。打开后选择 **在这台电脑上开始** 启动本地 Space，或选择 **连接到远程 Neha** 加入已有 Space。详见[桌面端使用指南](docs/zh-CN/desktop.md)。
+- **Windows**（实验性）：下载 `Neha-Setup-<version>.exe`，支持启动本地 Space 或连接已有 Space。详见[桌面端使用指南](docs/zh-CN/desktop.md)。
+- **Android**：安装 `Neha-<version>-release.apk`，扫描 Space 二维码即可连接。详见[Android 使用指南](docs/zh-CN/android.md)。
+
+### Linux 单文件二进制
 
 ```bash
 VERSION=2026.12.0
@@ -58,40 +75,27 @@ cd "neha-${VERSION}-linux-x86_64"
 NEHA_HOME="$HOME/.local/state/neha" ./neha serve
 ```
 
-Open the one-time `Setup:` link printed on startup to create your account and connect a model provider.
+ARM64 设备可下载对应的 `neha-v<version>-linux-aarch64.tar.gz`。打开启动时打印的一次性 `Setup:` 链接，创建账号并连接模型提供商后即可开始使用。
 
-### Self-hosted server (Docker Compose)
+### 自托管服务端（Docker Compose）
 
-Run an always-on Space with HTTPS (Caddy), PostgreSQL, and isolated Hosted Computers:
+在服务器上运行常驻 Space，包含 HTTPS（Caddy）、PostgreSQL 与隔离的托管电脑：
 
 ```bash
 git clone https://github.com/suraciii/neha.git
 cd neha/deploy
 cp .env.example .env
-# Set NEHA_DOMAIN, NEHA_HOST_DATA_DIR, NEHA_SUPERVISOR_TOKEN, and NEHA_POSTGRES_PASSWORD
+# 填写 NEHA_DOMAIN、NEHA_HOST_DATA_DIR、NEHA_SUPERVISOR_TOKEN 与 NEHA_POSTGRES_PASSWORD
 docker compose pull && docker compose up -d
 docker compose exec space neha deployment doctor --json
 docker compose exec space neha deployment setup-url
 ```
 
-Open the one-time Setup URL to create your Owner account and connect a model provider. If another reverse proxy or load balancer already owns ports 80 and 443, layer `deploy/compose.external-proxy.yml` instead of editing `compose.yml`. See [Install Neha](docs/install.md) for full instructions, release channels, and [Kubernetes deployment](docs/cluster.md).
+打开 `neha deployment setup-url` 返回的一次性初始化链接，创建账号并连接模型提供商。若宿主机已有其他反向代理或负载均衡占用 80/443 端口，请叠加 `deploy/compose.external-proxy.yml` 而非直接修改 `compose.yml`。完整安装说明、发布通道与 [Kubernetes 部署](docs/cluster.md)见[安装指南](docs/zh-CN/install.md)。
 
-### From source
+### 校验下载文件
 
-Build and install `neha` and its web client into `~/.local`:
-
-```bash
-git clone https://github.com/suraciii/neha.git
-cd neha
-just doctor && just install
-NEHA_HOME="$HOME/.local/state/neha" neha serve
-```
-
-See [Building and verification](docs/building.md) for toolchain requirements.
-
-### Verify downloads
-
-Every release archive, installer, and APK ships with a GitHub build provenance attestation (and `.sha256` checksums for Linux archives):
+每个发布压缩包、桌面安装程序与 APK 均附带 GitHub 构建来源证明（Linux 压缩包另附 `.sha256` 校验文件）：
 
 ```bash
 VERSION=2026.12.0
@@ -99,26 +103,26 @@ sha256sum -c "neha-v${VERSION}-linux-x86_64.tar.gz.sha256"
 gh attestation verify "neha-v${VERSION}-linux-x86_64.tar.gz" --repo suraciii/neha
 ```
 
-## How it works
+## 工作原理
 
 ```mermaid
 flowchart LR
-  subgraph Clients["Clients"]
-    Web["Web / Desktop / Android"]
+  subgraph Clients["客户端"]
+    Web["Web / 桌面端 / Android"]
     CLI["neha CLI"]
-    IM["Telegram / Channels"]
+    IM["微信 / Telegram"]
   end
 
-  subgraph Space["Neha Space (Local or Self-Hosted)"]
-    Core["Chats · Groups · Boards · Automations"]
-    Safety["Approvals · Memory · Vault · Pages"]
+  subgraph Space["Neha Space（本地或自托管）"]
+    Core["对话 · 群组 · 看板 · 自动化"]
+    Safety["审批 · 记忆 · 凭证库 · 页面"]
   end
 
-  subgraph Execution["Computers & Models"]
-    Hosted["Hosted Computer (Container / Sandbox)"]
-    Local["Local Computer (Your Machine)"]
-    SSH["SSH Computer"]
-    Models["Model Providers · MCP · Skills"]
+  subgraph Execution["电脑与模型"]
+    Hosted["托管电脑（容器 / 沙箱）"]
+    Local["本地电脑（你的设备）"]
+    SSH["SSH 电脑"]
+    Models["模型提供商 · MCP · 技能"]
   end
 
   Web --> Space
@@ -130,53 +134,61 @@ flowchart LR
   Space --> Models
 ```
 
-## Platforms
+## 支持平台
 
-| Platform | Distribution | Status | Best for |
+| 平台 | 分发形式 | 状态 | 适用场景 |
 | --- | --- | --- | --- |
-| Linux (`x86_64`, `aarch64`) | Docker images, `.tar.gz` archive, Kubernetes | Supported | Always-on servers, Local Spaces, CLI, and headless Local Computers |
-| Web (PWA) | Served directly by every Space | Supported | Desktop and mobile browsers, Web Push notifications |
-| CLI (`neha`) | Bundled in Linux archives and source builds | Supported | Scripting, terminal workflows, and remote machine pairing |
-| Android | Signed `.apk` with in-app updater | Supported | Connecting to Local or Hosted Spaces with UnifiedPush alerts |
-| macOS (`arm64`, `x64`) | `.dmg` / `.zip` desktop app | Experimental | Local Space, desktop client, and Local Computer |
-| Windows (`x64`) | `.exe` desktop installer | Experimental | Local Space, desktop client, and Local Computer |
+| Linux (`x86_64`, `aarch64`) | Docker 镜像、`.tar.gz` 压缩包、Kubernetes | 正式支持 | 常驻服务器、本地 Space、CLI 与无头本地电脑 |
+| Web (PWA) | 由每个 Space 直接提供 | 正式支持 | 桌面与手机浏览器、Web Push 通知 |
+| CLI (`neha`) | 随 Linux 压缩包与源码构建提供 | 正式支持 | 脚本自动化、终端工作流与远程机器配对 |
+| Android | 已签名的 `.apk`（含应用内更新） | 正式支持 | 连接本地或托管 Space，支持 UnifiedPush 推送 |
+| macOS (`arm64`) | `.dmg` / `.zip` 桌面应用 | 实验性 | 本地 Space、桌面客户端与本地电脑 |
+| Windows (`x64`) | `.exe` 桌面安装程序 | 实验性 | 本地 Space、桌面客户端与本地电脑 |
 
-Supported platforms are primary release targets; Experimental platforms ship in releases and build in CI, but may have platform-specific caveats noted in [Install Neha](docs/install.md).
+「正式支持」平台是主要发布目标；「实验性」平台同样随发布提供并在 CI 中构建，但可能存在特定平台的注意事项，详见[安装指南](docs/zh-CN/install.md)。
 
-## Privacy and security
+## 隐私与安全
 
-Neha collects no telemetry, no usage analytics, and no crash reports. It opens outbound network connections only for features you explicitly configure or enable. See [Privacy](docs/install.md#privacy) for every outbound connection and how to disable it.
+Neha 不收集任何遥测、使用分析或崩溃报告，仅在你明确配置或开启某项功能时发起相应的出站网络连接。所有出站连接清单及关闭方式见[隐私说明](docs/zh-CN/install.md#隐私说明)。
 
-We publish clear security boundaries rather than vague promises: Hosted Computers run in containers or sandboxes rather than VMs, Bots sharing one Computer share its working directory, a Local Computer runs as your OS user after explicit consent, and the Vault keeps secrets out of model context rather than defending against a compromised host. See [SECURITY.md](SECURITY.md) for the full threat model, internet hardening checklist, and private vulnerability reporting.
+Neha 的安全边界明确如下：托管电脑运行在容器或沙箱中而非虚拟机；共用同一台电脑的 Bot 会共享其工作目录；本地电脑在经你明确同意后以当前操作系统用户身份运行；凭证库用于防止密文进入模型上下文，并不能替代主机本身的安全防护。完整的威胁模型、公网加固清单与私密漏洞报告方式请阅读 [SECURITY.md](SECURITY.md)。
 
-## Documentation
+## 文档
 
-- [Install Neha](docs/install.md) — Compare deployment paths, release channels, download verification, privacy, and known limitations.
-- [Quick start](docs/quickstart.md) — Start a Space, connect a model provider, and work with your first Bot in minutes.
-- [Use Neha Desktop](docs/desktop.md) — Run a Local Space, switch Spaces, and configure remote access on macOS and Windows.
-- [Use Neha on Android](docs/android.md) — Install the APK, pair by QR or Direct Access, and set up UnifiedPush notifications.
-- [All guides](docs/README.md) — Complete user, integration, and operator documentation.
-- [Specs](specs/) and [domain language](CONTEXT.md) — Product vision, contracts, and shared terms.
+- [安装指南](docs/zh-CN/install.md) — 部署方式对比、发布通道、下载校验、隐私说明与已知限制。
+- [快速上手](docs/zh-CN/quickstart.md) — 启动 Space、接入模型提供商并开始使用你的第一个 Bot。
+- [桌面端使用指南](docs/zh-CN/desktop.md) — 在 macOS 与 Windows 上运行本地 Space、切换 Space 与配置远程访问。
+- [Android 使用指南](docs/zh-CN/android.md) — 安装 APK、通过二维码或直连访问配对以及配置 UnifiedPush 通知。
+- [全部文档索引](docs/zh-CN/README.md) — 完整的用户、集成与运维文档目录（含中英文索引）。
+- [产品规范](specs/)与[领域语言](CONTEXT.md) — 产品愿景、核心契约与统一术语（英文）。
 
-## Community and support
+## 社区与支持
 
-- **Questions & ideas**: open a [Feature request](https://github.com/suraciii/neha/issues/new?template=feature_request.yml) or browse [GitHub Issues](https://github.com/suraciii/neha/issues).
-- **Bug reports**: file a [Bug report](https://github.com/suraciii/neha/issues/new?template=bug_report.yml) (include `neha diagnostics` output when reporting server issues; it strips private content).
-- **Security vulnerabilities**: report privately through [GitHub Security Advisories](https://github.com/suraciii/neha/security/advisories/new).
-- **Release history**: see [CHANGELOG.md](CHANGELOG.md) and [GitHub Releases](https://github.com/suraciii/neha/releases).
-- **Code of conduct**: read [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
+- **问题与想法**：提交[功能建议](https://github.com/suraciii/neha/issues/new?template=feature_request.yml)或浏览 [GitHub Issues](https://github.com/suraciii/neha/issues)。
+- **缺陷反馈**：提交[问题报告](https://github.com/suraciii/neha/issues/new?template=bug_report.yml)（反馈服务端问题时可附上 `neha diagnostics` 输出，它会自动剔除隐私内容）。
+- **安全漏洞**：通过 [GitHub Security Advisories](https://github.com/suraciii/neha/security/advisories/new) 私密报告。
+- **更新记录**：查看 [CHANGELOG.md](CHANGELOG.md) 与 [GitHub Releases](https://github.com/suraciii/neha/releases)。
+- **行为准则**：阅读 [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)。
 
-## Development
+## 参与开发
 
-Repository layout:
+仓库结构：
 
-- `crates/` — Rust workspace (server, Bot runtime, Computer daemon, CLI, Relay, P2P bridge)
-- `ui/` — Web client (SolidJS, TypeScript) served directly by the Space
-- `apps/` — Desktop (Electron) and Android shells
-- `deploy/` — Docker Compose and Kubernetes manifests
+- `crates/` — Rust 工作区（服务端、Bot 运行时、电脑守护进程、CLI、中继、P2P 桥接）
+- `ui/` — Web 客户端（SolidJS、TypeScript），由 Space 直接提供服务
+- `apps/` — 桌面端（Electron）与 Android 客户端外壳
+- `deploy/` — Docker Compose 与 Kubernetes 部署清单
 
-Run `just ci` for the full verification suite. See [Building and verification](docs/building.md) and [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request.
+从源码构建并安装：
 
-## License
+```bash
+just doctor
+just install
+NEHA_HOME="$HOME/.local/state/neha" neha serve
+```
 
-Neha is licensed under the [GNU General Public License v3.0](LICENSE) (`GPL-3.0-only`).
+运行 `just ci` 执行完整验证套件。提交 Pull Request 前请先阅读[构建与验证（英文）](docs/building.md)及 [CONTRIBUTING.md](CONTRIBUTING.md)。
+
+## 许可证
+
+Neha 基于 [GNU General Public License v3.0](LICENSE)（`GPL-3.0-only`）开源。
