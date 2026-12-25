@@ -27,10 +27,10 @@ use super::support::{Process, cli, cli_stdout, process_log};
 use super::{BINARY, cluster_env, database_url};
 
 // The real old binary selected by NEHA_TEST_OLD_REF is the pinned Space schema
-// 71 baseline (eng/chaos-baseline.lock), which writes Host schema 19. It is one
-// Space release behind this build's Space schema 72; Host schema 19 is
-// unchanged in this rollout.
-const OLD_HOST_SCHEMA_VERSION: i64 = HOST_SCHEMA_VERSION;
+// 72 baseline (eng/chaos-baseline.lock), which writes Host schema 19. It is one
+// Space release and one Host release behind this build's Space schema 73 /
+// Host schema 20.
+const OLD_HOST_SCHEMA_VERSION: i64 = HOST_SCHEMA_VERSION - 1;
 const OLD_BINARY_SCHEMA_VERSION: i64 = SCHEMA_VERSION - 1;
 
 const CREATE_RETIRED_SPACE_ENTITIES_SQL: &str = "\
@@ -230,9 +230,24 @@ impl Rollout {
         sqlx::raw_sql(sqlx::AssertSqlSafe(setup_sql))
             .execute(&admin)
             .await?;
-        // The old binary is the pinned Space schema 71 / Host schema 19 baseline;
-        // Host schema 19 is unchanged by this rollout, so its web-search columns
-        // stay in place on the fixture.
+        // Rewind the Host schema 20 additive Account-credit objects so the
+        // fixture matches the pinned Host schema 19 baseline before expand.
+        for statement in [
+            "DROP TABLE IF EXISTS host_account_credit_grants",
+            "DROP TABLE IF EXISTS host_account_credits",
+            "DROP INDEX IF EXISTS host_deployment_usage_account_created",
+            "DROP INDEX IF EXISTS host_deployment_compute_usage_account_created",
+            "ALTER TABLE host_deployment_usage DROP COLUMN IF EXISTS account_id",
+            "ALTER TABLE host_deployment_compute_usage DROP COLUMN IF EXISTS account_id",
+        ] {
+            sqlx::query(sqlx::AssertSqlSafe(statement))
+                .execute(&admin)
+                .await?;
+        }
+        // The old binary is the pinned Space schema 72 / Host schema 19
+        // baseline; its Host 19 objects stay in place while the Host 20
+        // Account-credit tables and attribution columns were rewound above
+        // until expand installs them.
         sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
             .bind(space_version)
             .execute(&admin)
@@ -514,6 +529,30 @@ impl Rollout {
         Ok(neha_record_sql::postgres::v73_schema_present(&mut connection).await?)
     }
 
+    async fn host_v20_objects_present(&self) -> Result<bool> {
+        let tables: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM pg_catalog.pg_class c \
+             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+             WHERE n.nspname = current_schema() \
+               AND c.relname IN ('host_account_credits', 'host_account_credit_grants') \
+               AND c.relkind IN ('r', 'p')",
+        )
+        .fetch_one(&self.admin)
+        .await?;
+        if tables != 2 {
+            return Ok(false);
+        }
+        let columns: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM information_schema.columns \
+             WHERE table_schema = current_schema() \
+               AND table_name IN ('host_deployment_usage', 'host_deployment_compute_usage') \
+               AND column_name = 'account_id'",
+        )
+        .fetch_one(&self.admin)
+        .await?;
+        Ok(columns == 2)
+    }
+
     async fn v69_objects_present(&self) -> Result<bool> {
         let mut conn = self.admin.acquire().await?;
         Ok(
@@ -591,6 +630,10 @@ async fn expand_keeps_physical_n_minus_one_and_real_old_binary_starts() -> Resul
     assert!(
         !rollout.v73_objects_present().await?,
         "the unexpanded old-binary schema 72 fixture must not have the schema 73 task title or group archived columns"
+    );
+    assert!(
+        !rollout.host_v20_objects_present().await?,
+        "the unexpanded old-binary Host 19 fixture must not have the Host 20 Account-credit objects"
     );
     let output = cli_stdout(&rollout.migrate("--expand").await?)?;
     assert!(
@@ -672,6 +715,10 @@ async fn expand_keeps_physical_n_minus_one_and_real_old_binary_starts() -> Resul
     assert!(
         rollout.v73_objects_present().await?,
         "expand must install the schema 73 task title and group archived columns"
+    );
+    assert!(
+        rollout.host_v20_objects_present().await?,
+        "expand must install the Host 20 Account-credit objects"
     );
     let mut old = rollout
         .start_space(&rollout.old_binary, "old-after-expand")
@@ -1050,6 +1097,10 @@ async fn new_binary_completes_expand_and_contract_drops_retired_tables_and_block
     assert!(
         rollout.v73_objects_present().await?,
         "contract must keep the schema 73 task title and group archived columns"
+    );
+    assert!(
+        rollout.host_v20_objects_present().await?,
+        "contract must keep the Host 20 Account-credit objects"
     );
     for table in RETIRED_V39_TABLES
         .into_iter()
