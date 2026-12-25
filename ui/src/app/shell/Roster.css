@@ -1105,9 +1105,10 @@
     .roster__row.is-active .member-pictures {
       --mp-ground: var(--accent-soft);
     }
+    /* .app already owns --safe-bottom; keep only the footer's own padding. */
     .roster__foot {
       border-top: 1px solid var(--line-soft);
-      padding-bottom: calc(var(--sp-2) + var(--safe-bottom));
+      padding-bottom: var(--sp-2);
     }
   }
 
@@ -1153,7 +1154,6 @@
     align-items: center;
     justify-content: space-between;
     gap: var(--sp-2);
-    padding-inline: 2px;
   }
 
   .roster__boards-empty {
@@ -1163,9 +1163,16 @@
     font-size: var(--text-sm);
   }
 
+  /* Match Bot (36px) and Group avatar slot width so all three roster sections
+     share one vertical left text rail. */
   .roster__board-avatar {
     display: grid;
     place-items: center;
+    flex: none;
+    width: var(--h-ctl-md);
+    height: var(--h-ctl-md);
+    border-radius: var(--r-md);
+    background: var(--accent-wash);
     color: var(--ink-3);
   }
 
@@ -1287,7 +1294,8 @@
     }
 
     .roster--collapsed .roster__row-more,
-    .roster--collapsed .roster__group-heading {
+    .roster--collapsed .roster__group-heading,
+    .roster--collapsed .roster__boards-head {
       display: none;
     }
 

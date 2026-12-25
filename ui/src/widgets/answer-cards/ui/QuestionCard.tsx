@@ -676,6 +676,19 @@ export default function QuestionCard(props: QuestionCardProps) {
             </p>
           </Show>
           <div class="approval__actions">
+            {/* The row press is the answer here, so no Send stands beside it —
+                not even while the answer travels, so the control never blinks
+                back. It returns the moment a row is chosen, the field opens, or
+                the field holds words, which keeps a chosen row, a typed answer,
+                and a keyboard choice visible and sendable. */}
+            <Show when={!hidesSend()}>
+              <Button variant="primary" type="submit" disabled={busy() || !hasAnswer()}>
+                {props.embedded ? t("group.question.submit") : t("chat.question.send")}
+              </Button>
+            </Show>
+            <Button variant="ghost" disabled={busy()} onClick={() => answer({ kind: "skipped" })}>
+              {t("chat.question.skip")}
+            </Button>
             <Show when={showToggle()}>
               <Button
                 variant="ghost"
@@ -686,19 +699,6 @@ export default function QuestionCard(props: QuestionCardProps) {
               >
                 <Icon name={draftOpen() ? "chevron-up" : "edit"} size="sm" />
                 {toggleLabel()}
-              </Button>
-            </Show>
-            <Button variant="ghost" disabled={busy()} onClick={() => answer({ kind: "skipped" })}>
-              {t("chat.question.skip")}
-            </Button>
-            {/* The row press is the answer here, so no Send stands beside it —
-                not even while the answer travels, so the control never blinks
-                back. It returns the moment a row is chosen, the field opens, or
-                the field holds words, which keeps a chosen row, a typed answer,
-                and a keyboard choice visible and sendable. */}
-            <Show when={!hidesSend()}>
-              <Button variant="primary" type="submit" disabled={busy() || !hasAnswer()}>
-                {props.embedded ? t("group.question.submit") : t("chat.question.send")}
               </Button>
             </Show>
           </div>

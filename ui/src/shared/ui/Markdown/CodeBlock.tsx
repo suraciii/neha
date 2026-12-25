@@ -48,7 +48,7 @@ export default function CodeBlock(props: CodeBlockProps) {
         <span class="md-code__lang">{props.lang || t("chat.markdown.code")}</span>
         <CopyButton
           class="md-code__copy"
-          size="sm"
+          size="xs"
           value={props.code}
           label={t("chat.markdown.copyCode")}
           copiedLabel={t("chat.markdown.copied")}

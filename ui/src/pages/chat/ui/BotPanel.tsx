@@ -1484,7 +1484,7 @@ export default function BotPanel(props: BotPanelProps) {
                 label={t("bot.settings.more")}
                 items={moreItems()}
                 actionShape="circle"
-                actionVariant="outline"
+                actionVariant="quiet"
               />
             </div>
           </Show>

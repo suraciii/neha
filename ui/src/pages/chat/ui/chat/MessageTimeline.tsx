@@ -2054,7 +2054,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                             <IconButton
                               class="chat__reply"
                               icon="message"
-                              size="sm"
+                              size="xs"
                               label={t("group.reply.to", { name: author() })}
                               onClick={() => props.onReply(message)}
                             />
@@ -2068,7 +2068,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                           >
                             <IconButton
                               icon="kanban"
-                              size="sm"
+                              size="xs"
                               label={t("task.promote")}
                               onClick={() => props.onPromoteTask?.(message)}
                             />
@@ -2081,7 +2081,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                             <IconButton
                               class="chat__turn-copy"
                               icon={actions.copyIcon()}
-                              size="sm"
+                              size="xs"
                               label={actions.copyLabel()}
                               data-state={actions.copyState()}
                               onClick={actions.copy}

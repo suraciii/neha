@@ -33,6 +33,7 @@
     inset: 0 0 0 auto;
     z-index: var(--z-sticky);
     max-width: 100%;
+    border-left: 0;
     box-shadow: var(--elev-popover);
   }
 

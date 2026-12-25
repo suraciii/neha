@@ -2057,7 +2057,7 @@ export default function ChatView(props: ChatViewProps) {
                   </Show>
                   <IconButton
                     icon="x"
-                    size="sm"
+                    size="xs"
                     class="chat__quota-dismiss"
                     label={t("chat.quotaBanner.dismiss")}
                     onClick={() => setDismissedQuotaKey(banner().key)}

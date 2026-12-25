@@ -183,7 +183,7 @@ export default function ScreenOverlays(props: {
         <IconButton
           icon="chevron-left"
           label={t("screen.chrome.show")}
-          size="lg"
+          size="md"
           class="screen__handle"
           ariaExpanded={false}
           onClick={props.onExpandChrome}

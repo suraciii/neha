@@ -319,11 +319,19 @@
     .search__row {
       min-height: var(--h-ctl-lg);
     }
+
+    .search__foot {
+      padding-bottom: calc(var(--sp-2) + var(--safe-bottom));
+    }
   }
 
   @media (max-width: 560px) {
     .search__foot {
       display: none;
+    }
+
+    .search__body {
+      padding-bottom: calc(var(--sp-4) + var(--safe-bottom));
     }
   }
 

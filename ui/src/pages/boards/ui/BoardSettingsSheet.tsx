@@ -21,13 +21,13 @@ import Avatar from "@/shared/ui/Avatar";
 import Badge from "@/shared/ui/Badge";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
+import Checkbox from "@/shared/ui/Checkbox";
 import DialogShell from "@/shared/ui/DialogShell";
 import Disclosure from "@/shared/ui/Disclosure";
 import { Field, Input, Select } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import { MenuItem, MenuPanel, MenuSeparator } from "@/shared/ui/Menu";
-import Switch from "@/shared/ui/Switch";
 import TabBar, { Tab } from "@/shared/ui/TabBar";
 import { boardCommandError } from "../model/errors";
 import "./BoardSettingsSheet.css";
@@ -1158,7 +1158,7 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
                     return (
                       <div class="board-settings__choice">
                         <span class="board-settings__who">{botLabel(bot)}</span>
-                        <Switch
+                        <Checkbox
                           class="board-settings__claim-switch"
                           checked={claimants().includes(bot.id) || pending()}
                           disabled={busy() || archived() || pending()}
@@ -1166,7 +1166,7 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
                           onChange={(on) => setClaiming(bot.id, on)}
                         >
                           {t("boards.advanced.claim")}
-                        </Switch>
+                        </Checkbox>
                       </div>
                     );
                   }}

@@ -176,6 +176,11 @@
     line-height: 1.4;
   }
 
+  :root[data-theme="dark"] .board-lanes__lane-title,
+  :root[data-theme="dark"] .board-lanes__current {
+    background: var(--bg);
+  }
+
   .board-lanes__lane-title .icon {
     flex: none;
     color: var(--ink-4);
@@ -761,12 +766,12 @@
     }
 
     /* The compact stack clips its children, so the shared outer focus ring
-       disappears. Keep the same ink-and-halo ring, painted inside the row.
+       disappears. Paint the blue focus ring inside the row instead.
        Forced-colors keeps the native outline from the base focus rule. */
     @media (forced-colors: none) {
       .board-lanes__canceled .board-lanes__card:focus-visible,
       .board-lanes__lane[data-lane="done"] .board-lanes__card:focus-visible {
-        --focus-ring: inset 0 0 0 1px var(--ink), inset 0 0 0 4px var(--ink-hover);
+        --focus-ring: inset 0 0 0 2px var(--focus);
       }
     }
 

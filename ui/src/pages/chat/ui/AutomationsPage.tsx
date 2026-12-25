@@ -251,6 +251,7 @@ function AutomationRow(props: AutomationRowProps) {
         </Show>
         <ActionMenu
           label={t("notify.rowMenu", { name: props.work.name })}
+          actionSize="md"
           onTrigger={(element) => {
             menuTrigger = element;
           }}
@@ -603,7 +604,7 @@ export default function AutomationsPage(props: AutomationsPageProps) {
       <section class="automations-page" aria-label={t("automations.title")}>
         <PageHeader
           class="automations-page__head"
-          measure="full"
+          measure="wide"
           backClass="automations-page__back"
           backLabel={t("chat.back")}
           onBack={props.onBack}
@@ -762,15 +763,13 @@ export default function AutomationsPage(props: AutomationsPageProps) {
                           <BotAvatar name={bot().name} picture={bot().picture} size="sm" />
                           <span>{bot().name}</span>
                         </h2>
-                        <Button
-                          variant="quiet"
-                          size="sm"
+                        <IconButton
                           icon="plus"
-                          ariaLabel={t("automations.newFor", { name: bot().name })}
+                          variant="quiet"
+                          label={t("automations.newFor", { name: bot().name })}
+                          title={t("automations.new")}
                           onClick={() => composeCreate(bot())}
-                        >
-                          {t("automations.new")}
-                        </Button>
+                        />
                       </div>
                     )}
                   </Show>

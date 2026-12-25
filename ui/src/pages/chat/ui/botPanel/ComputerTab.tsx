@@ -525,7 +525,7 @@ export default function ComputerTab(props: ComputerTabProps) {
                       </span>
                       <IconButton
                         icon="x"
-                        tone="danger"
+                        tone="danger-hover"
                         label={t("botGrants.remove", { computer: name() })}
                         disabled={grantBusy()}
                         onClick={() => void removeGrant(granted.id)}
@@ -736,7 +736,7 @@ export default function ComputerTab(props: ComputerTabProps) {
                       <span class="row__text mono">{path}</span>
                       <IconButton
                         icon="x"
-                        tone="danger"
+                        tone="danger-hover"
                         label={t("bot.folders.remove", { path })}
                         disabled={props.busy()}
                         onClick={() => void props.onGrantRemove(path)}
@@ -790,7 +790,7 @@ export default function ComputerTab(props: ComputerTabProps) {
                       <span class="row__text mono">{path}</span>
                       <IconButton
                         icon="x"
-                        tone="danger"
+                        tone="danger-hover"
                         label={t("bot.folders.removeRead", { path })}
                         disabled={props.busy()}
                         onClick={() => void props.onReadGrantRemove(path)}

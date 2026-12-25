@@ -57,9 +57,9 @@ export default function ScreenHeader(props: {
         <IconButton
           icon="chevron-left"
           label={t("screen.back")}
-          size="lg"
+          size="md"
           shape="circle"
-          variant="outline"
+          variant="quiet"
           class="page__back screen__back"
           ref={(element) => props.setBackButton(element)}
           onClick={props.onDismiss}

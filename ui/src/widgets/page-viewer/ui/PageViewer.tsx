@@ -582,7 +582,6 @@ export default function PageViewer(props: PageViewerProps) {
               <Show when={owner()}>
                 <ActionMenu
                   label={t("page.more")}
-                  actionSize="sm"
                   actionClass="page-viewer__action"
                   items={[
                     { label: t("page.rename"), icon: "edit", onSelect: beginRename },
@@ -695,7 +694,7 @@ export default function PageViewer(props: PageViewerProps) {
             }}
             icon="collapse"
             label={t("chat.card.fullscreen.exit")}
-            variant="outline"
+            variant="quiet"
             shape="circle"
             class="page-viewer__present-exit"
             onClick={exitPresenting}

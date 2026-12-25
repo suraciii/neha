@@ -621,13 +621,10 @@
       white-space: normal;
     }
 
-    /* Back stays the borderless square the nested surfaces share; Close keeps
-       the DialogShell circle so Settings, Vault, Plugins, and Search draw the
-       same control in their top bar. */
+    /* Back and Close share the unified 44px raised circle phone header chrome
+       from PageHeader/DialogShell so both sides of the bar match. */
     .settings > .dialog__head .settings__back {
       margin-inline-start: 0;
-      border: 0;
-      border-radius: var(--r-sm);
     }
 
     .settings > .dialog__head .dialog__close {
@@ -654,7 +651,7 @@
     .settings__nav {
       border-right: 0;
       background: var(--raised);
-      padding: var(--sp-2) var(--sp-3) var(--sp-6);
+      padding: var(--sp-2) var(--sp-3) calc(var(--sp-6) + var(--safe-bottom));
     }
     .settings__item,
     .settings__nav-link {
@@ -662,7 +659,7 @@
       padding-inline: var(--sp-3);
     }
     .settings__pane {
-      padding: var(--sp-3) var(--sp-4) var(--sp-8);
+      padding: var(--sp-3) var(--sp-4) calc(var(--sp-8) + var(--safe-bottom));
     }
     /* A row's words take their own line before its action: side by side, a long
      Computer line and its button crowd each other on a phone. */

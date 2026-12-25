@@ -863,8 +863,8 @@
     justify-content: center;
     flex: none;
     gap: 5px;
-    height: var(--h-pill-bar);
-    min-height: var(--h-pill-bar);
+    height: var(--h-ctl-sm);
+    min-height: var(--h-ctl-sm);
     padding: 0 var(--sp-2);
     border-radius: var(--r-pill);
     font-size: var(--text-sm);
@@ -942,7 +942,7 @@
   }
 
   .chat__stop {
-    width: var(--h-pill-bar);
+    width: var(--h-ctl-sm);
     padding: 0;
   }
 
@@ -953,10 +953,10 @@
   }
 
   .chat__screen {
-    width: var(--h-ctl-md);
-    min-width: var(--h-ctl-md);
-    height: var(--h-ctl-md);
-    min-height: var(--h-ctl-md);
+    width: var(--h-ctl-sm);
+    min-width: var(--h-ctl-sm);
+    height: var(--h-ctl-sm);
+    min-height: var(--h-ctl-sm);
     padding: 0;
     cursor: pointer;
   }
@@ -1847,7 +1847,7 @@
   }
 
   .chat-row--card .chat__body {
-    gap: var(--gap-item);
+    gap: var(--gap-cluster);
   }
 
   .chat__body > .file-card {
@@ -2410,7 +2410,7 @@
   }
 
   .thread-view .composer {
-    margin-bottom: max(12px, var(--safe-bottom));
+    margin-bottom: var(--sp-3);
   }
 
   .composer__queue,
@@ -2926,7 +2926,6 @@
   .composer__dictation-time {
     flex: none;
     color: var(--ink-3);
-    font-family: var(--font-mono);
     font-size: var(--text-sm);
     font-variant-numeric: tabular-nums;
   }
@@ -3785,6 +3784,11 @@
       padding: 6px var(--chat-gutter) 4px;
     }
 
+    .chat__head--group {
+      flex-wrap: wrap;
+      row-gap: var(--gap-detail);
+    }
+
     .chat__head--group .chat__back,
     .chat__group-more {
       width: var(--h-ctl-md);
@@ -4413,13 +4417,12 @@
     flex: none;
   }
 
-  /* The icon-only reply stays on the author line. A finger still gets a
-     comfortable target without restoring a visible text label. */
+  /* The icon-only reply stays on the author line, matching sibling xs icon targets. */
   .chat__reply {
-    width: 26px;
-    min-width: 26px;
-    height: 26px;
-    min-height: 26px;
+    width: var(--h-pill-bar);
+    min-width: var(--h-pill-bar);
+    height: var(--h-pill-bar);
+    min-height: var(--h-pill-bar);
     padding: 0;
   }
 
@@ -4586,12 +4589,12 @@
     }
 
     .chat__composer-stub {
-      margin-bottom: max(12px, var(--safe-bottom));
+      margin-bottom: var(--sp-3);
     }
 
     .thread-view__question-wait {
       width: calc(100% - 24px);
-      margin-bottom: max(10px, var(--safe-bottom));
+      margin-bottom: var(--sp-3);
     }
 
     .chat__reply {

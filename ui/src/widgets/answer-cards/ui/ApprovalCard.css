@@ -217,8 +217,8 @@
    inside the card and grows downward with it. */
 
   .approval__scope {
-    margin: 9px 0 0;
-    padding: 4px 9px;
+    margin: var(--gap-cluster) 0 0;
+    padding: var(--sp-1) var(--sp-2);
     border-radius: var(--r-md);
     background: var(--sunken);
     color: var(--ink-3);
@@ -228,7 +228,7 @@
   }
 
   .approval__reason {
-    margin: 10px 0 0;
+    margin: var(--gap-cluster) 0 0;
     min-width: 0;
     color: var(--ink-2);
     font-size: var(--text-sm);
@@ -246,9 +246,9 @@
     display: flex;
     align-items: center;
     flex-wrap: wrap;
-    gap: 8px;
-    margin-top: 13px;
-    padding-top: 13px;
+    gap: var(--gap-cluster);
+    margin-top: var(--gap-item);
+    padding-top: var(--gap-item);
     border-top: 1px solid var(--line);
   }
 
@@ -260,7 +260,7 @@
     max-width: 100%;
     height: auto;
     min-height: var(--h-ctl-sm);
-    padding-block: var(--sp-2);
+    padding-block: var(--sp-1);
     white-space: normal;
     overflow-wrap: anywhere;
   }
@@ -270,10 +270,10 @@
   .approval__outcome {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: var(--gap-cluster);
     min-width: 0;
-    margin: 13px 0 0;
-    padding-top: 13px;
+    margin: var(--gap-item) 0 0;
+    padding-top: var(--gap-item);
     border-top: 1px solid var(--line);
     color: var(--accent-2);
     font-size: var(--text-sm);
@@ -488,19 +488,15 @@
   }
 
   .question__form .approval__actions {
-    justify-content: flex-end;
-    gap: var(--sp-1);
+    justify-content: flex-start;
+    gap: var(--gap-cluster);
     margin: 0;
-    padding-top: var(--sp-2);
-    border-color: var(--line-strong);
+    padding-top: var(--gap-item);
+    border-color: var(--line);
   }
 
   .question__form .btn--ghost {
     padding-inline: var(--sp-2);
-  }
-
-  .question__toggle {
-    margin-inline: calc(-1 * var(--sp-2)) auto;
   }
 
   /* In history the answer takes precedence over the original prompt. */
@@ -967,6 +963,15 @@
     border-radius: var(--r-xl);
     background: var(--card-surface);
     box-shadow: var(--elev-card);
+    --line: var(--card-line);
+    --line-soft: var(--card-line);
+    --line-strong: var(--control-line);
+    --sunken: var(--card-surface-subtle);
+    --raised: var(--card-surface-subtle);
+    --accent-soft: var(--card-pill-active);
+    --attention-soft: var(--card-pill-active);
+    --accent-line: var(--card-line);
+    --attention-line: var(--card-line);
   }
 
   @media (forced-colors: active) {

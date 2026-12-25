@@ -110,4 +110,10 @@
     margin-inline-start: auto;
     color: var(--ink-4);
   }
+
+  @media (max-width: 900px) {
+    .plan-peek__foot {
+      padding-bottom: calc(var(--sp-3) + var(--safe-bottom));
+    }
+  }
 }

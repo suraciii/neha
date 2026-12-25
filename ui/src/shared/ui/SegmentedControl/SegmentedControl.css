@@ -55,8 +55,10 @@
   }
 
   @media (max-width: 900px) {
+    /* 44px outer track with 2px inset keeps every inner segment at the full
+       40px touch target floor. */
     .segmented {
-      height: var(--h-ctl-md);
+      height: var(--h-ctl-lg);
     }
   }
 }

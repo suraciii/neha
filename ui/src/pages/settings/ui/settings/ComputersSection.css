@@ -639,6 +639,9 @@
   }
 
   .computer-device__permission-action {
+    display: inline-flex;
+    align-items: center;
+    min-height: var(--h-ctl-sm);
     padding: 0;
     border: 0;
     background: none;

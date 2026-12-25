@@ -1066,7 +1066,7 @@ export default function Composer(props: ComposerProps) {
             <IconButton
               class="attachment__remove"
               icon="x"
-              size="sm"
+              size="xs"
               shape="circle"
               label={t("group.reply.cancel")}
               onClick={() => composer.setReply(null)}
@@ -1135,7 +1135,7 @@ export default function Composer(props: ComposerProps) {
                   <IconButton
                     class="attachment__remove"
                     icon="x"
-                    size="sm"
+                    size="xs"
                     shape="circle"
                     label={t("chat.attachment.remove", { name: attachment.file.name })}
                     onClick={() => {

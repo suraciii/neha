@@ -5,6 +5,7 @@
   .dialog-layer {
     position: fixed;
     inset: 0;
+    top: var(--viewport-top, 0);
     height: var(--viewport-height, 100%);
     z-index: var(--z-dialog);
     display: grid;
@@ -76,11 +77,11 @@
   }
 
   .dialog__error {
-    margin: 0 var(--sp-6) var(--sp-3);
+    margin: 0 var(--inset-dialog-inline) var(--sp-3);
   }
 
   .dialog__note {
-    margin: 0 var(--sp-6) var(--sp-3);
+    margin: 0 var(--inset-dialog-inline) var(--sp-3);
     color: var(--accent-2);
     font-size: var(--text-sm);
   }
@@ -166,7 +167,7 @@
        title and bottom rule beside the close circle; a caller that owns its
        whole head (Search's field and Cancel) draws it in its own page sheet. */
     .dialog-layer {
-      padding: calc(var(--safe-top) + 8px) var(--safe-right) var(--safe-bottom) var(--safe-left);
+      padding: calc(var(--safe-top) + 8px) var(--safe-right) 0 var(--safe-left);
       background: var(--scrim);
     }
 
@@ -183,21 +184,24 @@
       padding: 8px var(--inset-dialog-inline);
     }
 
-    .dialog__close {
+    .dialog__close,
+    .dialog__expand {
       width: var(--h-ctl-lg);
       height: var(--h-ctl-lg);
       border: 1px solid var(--line);
-      border-radius: 50%;
+      border-radius: var(--r-pill);
       background: var(--raised);
       color: var(--ink);
     }
 
-    .dialog__close .icon {
+    .dialog__close .icon,
+    .dialog__expand .icon {
       width: 18px;
       height: 18px;
     }
 
-    .dialog__close:hover:not(:disabled) {
+    .dialog__close:hover:not(:disabled),
+    .dialog__expand:hover:not(:disabled) {
       border-color: var(--line-strong);
       background: var(--sunken);
       color: var(--ink);
@@ -226,6 +230,10 @@
 
     .dialog__body {
       padding: var(--sp-4) var(--inset-dialog-inline);
+    }
+
+    .dialog__body:last-child {
+      padding-bottom: calc(var(--sp-5) + var(--safe-bottom));
     }
 
     .dialog__foot {

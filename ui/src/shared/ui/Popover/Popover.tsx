@@ -60,11 +60,33 @@ export default function Popover(props: PopoverProps) {
   const [panel, setPanel] = createSignal<HTMLDivElement>();
   const gutter = 12;
 
+  function viewportBounds(): { left: number; top: number; width: number; height: number } {
+    if (typeof window === "undefined") {
+      return { left: 0, top: 0, width: Number.POSITIVE_INFINITY, height: Number.POSITIVE_INFINITY };
+    }
+    const vv = window.visualViewport;
+    if (vv && vv.width > 0 && vv.height > 0) {
+      return {
+        left: vv.offsetLeft,
+        top: vv.offsetTop,
+        width: vv.width,
+        height: vv.height,
+      };
+    }
+    return {
+      left: 0,
+      top: 0,
+      width: window.innerWidth,
+      height: window.innerHeight,
+    };
+  }
+
   function place(): void {
     const element = untrack(panel);
     const point = untrack(() => props.point ?? null);
     const anchor = untrack(() => props.anchor);
     if (!element || (!point && !anchor)) return;
+    const vp = viewportBounds();
     const box = point
       ? {
           left: point.x,
@@ -83,14 +105,16 @@ export default function Popover(props: PopoverProps) {
     // would otherwise flash at the wrong place and re-wrap one frame later.
     // A caller's min-width yields to the viewport, or the panel would spill
     // past the gutter on a phone.
-    const available = Math.max(0, window.innerWidth - gutter * 2);
+    const available = Math.max(0, vp.width - gutter * 2);
     const minWidth = untrack(() => props.minWidth);
     const maxWidth = untrack(() => props.maxWidth ?? Number.POSITIVE_INFINITY);
     if (minWidth) element.style.minWidth = `${Math.min(minWidth, available)}px`;
     else element.style.removeProperty("min-width");
     element.style.maxWidth = `${Math.min(maxWidth, available)}px`;
-    const belowSpace = Math.max(0, window.innerHeight - box.bottom - gap - gutter);
-    const aboveSpace = Math.max(0, box.top - gap - gutter);
+    const vpBottom = vp.top + vp.height;
+    const vpRight = vp.left + vp.width;
+    const belowSpace = Math.max(0, vpBottom - box.bottom - gap - gutter);
+    const aboveSpace = Math.max(0, box.top - vp.top - gap - gutter);
     // An above-anchored panel stays on the side with the room: over the
     // composer there is normally only room above, while an anchor near the top
     // of the viewport falls back below. Its content can size its own scroll
@@ -109,10 +133,9 @@ export default function Popover(props: PopoverProps) {
     // clamped (and in jsdom, where no layout exists, it is zero).
     const height = Math.max(element.scrollHeight || 0, rect.height || element.offsetHeight || 0);
     const lift = props.align === "end" ? box.right - width : box.left;
-    const left = Math.min(
-      Math.max(gutter, lift),
-      Math.max(gutter, window.innerWidth - width - gutter),
-    );
+    const minLeft = vp.left + gutter;
+    const maxLeft = Math.max(minLeft, vpRight - width - gutter);
+    const left = Math.min(Math.max(minLeft, lift), maxLeft);
     const below = box.bottom + gap;
     let top: number;
     let maxHeight: number | null = null;
@@ -158,8 +181,10 @@ export default function Popover(props: PopoverProps) {
       element.style.removeProperty("overflow-y");
     }
     const clampedHeight = maxHeight !== null ? Math.min(height, maxHeight) : height;
+    const minTop = vp.top + gutter;
+    const maxTop = Math.max(minTop, vpBottom - clampedHeight - gutter);
     element.style.left = `${left}px`;
-    element.style.top = `${Math.max(gutter, Math.min(top, window.innerHeight - clampedHeight - gutter))}px`;
+    element.style.top = `${Math.max(minTop, Math.min(top, maxTop))}px`;
   }
 
   createEffect(
@@ -224,10 +249,13 @@ export default function Popover(props: PopoverProps) {
         if (target instanceof Node && currentPanel.contains(target)) return;
         props.onClose("outside");
       };
+      const vv = window.visualViewport;
       document.addEventListener("pointerdown", dismiss, true);
       window.addEventListener("blur", dismissFromIframe);
       window.addEventListener("resize", place);
       window.addEventListener("scroll", onScroll, { capture: true, passive: true });
+      vv?.addEventListener("resize", place);
+      vv?.addEventListener("scroll", place);
       const release =
         escapeLayer === false
           ? () => {}
@@ -238,6 +266,8 @@ export default function Popover(props: PopoverProps) {
         window.removeEventListener("blur", dismissFromIframe);
         window.removeEventListener("resize", place);
         window.removeEventListener("scroll", onScroll, { capture: true });
+        vv?.removeEventListener("resize", place);
+        vv?.removeEventListener("scroll", place);
         release();
       };
     },
@@ -266,14 +296,14 @@ export default function Popover(props: PopoverProps) {
                   props.minWidth,
                   typeof window === "undefined"
                     ? props.minWidth
-                    : Math.max(0, window.innerWidth - gutter * 2),
+                    : Math.max(0, viewportBounds().width - gutter * 2),
                 )}px`
               : undefined,
             "max-width": `${Math.min(
               props.maxWidth ?? Number.POSITIVE_INFINITY,
               typeof window === "undefined"
                 ? Number.POSITIVE_INFINITY
-                : window.innerWidth - gutter * 2,
+                : Math.max(0, viewportBounds().width - gutter * 2),
             )}px`,
           }}
         >

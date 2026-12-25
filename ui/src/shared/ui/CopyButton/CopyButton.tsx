@@ -1,7 +1,7 @@
 import { createEffect, untrack } from "solid-js";
 
 import { createCopyFeedback } from "@/shared/lib/interaction";
-import IconButton from "@/shared/ui/IconButton";
+import IconButton, { type IconButtonSize } from "@/shared/ui/IconButton";
 import "./CopyButton.css";
 
 export type CopyResult = "copied" | "failed";
@@ -15,8 +15,8 @@ export interface CopyButtonProps {
   copiedLabel: string;
   /** Accessible name and tooltip after a failed copy. */
   failedLabel: string;
-  size?: "sm" | "md" | "lg";
-  variant?: "ghost" | "outline" | "quiet" | "soft";
+  size?: IconButtonSize;
+  variant?: "ghost" | "quiet" | "soft";
   disabled?: boolean;
   class?: string;
   /** Element to focus and select when the clipboard is unavailable. */

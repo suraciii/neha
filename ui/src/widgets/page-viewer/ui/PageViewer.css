@@ -248,11 +248,13 @@
   .app-card--fullscreen {
     position: fixed;
     inset: 0;
+    top: var(--viewport-top, 0);
     z-index: var(--z-overlay);
     height: var(--viewport-height, 100%);
     display: flex;
     flex-direction: column;
     margin: 0;
+    padding-bottom: var(--safe-bottom);
     border: 0;
     border-radius: 0;
     background: var(--bg);
@@ -379,8 +381,8 @@
     display: grid;
     place-items: center;
     flex: none;
-    width: 34px;
-    height: 34px;
+    width: var(--h-ctl-md);
+    height: var(--h-ctl-md);
     border-radius: var(--r-md);
     background: var(--sunken);
     color: var(--ink-2);
@@ -390,20 +392,14 @@
     display: flex;
     flex: 1;
     flex-direction: column;
-    gap: 1px;
+    gap: 2px;
     min-width: 0;
-  }
-
-  .page-card__kind {
-    color: var(--ink-4);
-    font-size: var(--text-sm);
-    font-weight: 600;
   }
 
   .page-card__title {
     overflow: hidden;
     font-size: var(--text-md);
-    font-weight: 500;
+    font-weight: 600;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
@@ -548,7 +544,7 @@
   }
 
   .page-viewer__error {
-    margin: var(--sp-2) var(--sp-5) 0;
+    margin: var(--sp-2) var(--gutter-page) 0;
   }
 
   .page-viewer__body {
@@ -557,7 +553,6 @@
     flex: 1;
     flex-direction: column;
     min-height: 0;
-    padding-bottom: var(--safe-bottom);
   }
 
   .page-viewer__frame {
@@ -603,6 +598,7 @@
   .page-viewer--presenting {
     position: fixed;
     inset: 0;
+    top: var(--viewport-top, 0);
     z-index: var(--z-dialog);
     height: var(--viewport-height, 100%);
     width: auto;
@@ -836,7 +832,12 @@
      to keep. */
     .page-viewer {
       position: fixed;
+      top: var(--viewport-top, 0);
       height: var(--viewport-height, 100%);
+    }
+
+    .page-viewer__body {
+      padding-bottom: var(--safe-bottom);
     }
 
     /* A fullscreen app keeps the same chrome-free viewport the Page viewer
@@ -905,6 +906,15 @@
     border-radius: var(--r-xl);
     background: var(--card-surface);
     box-shadow: var(--elev-card);
+    --line: var(--card-line);
+    --line-soft: var(--card-line);
+    --line-strong: var(--control-line);
+    --sunken: var(--card-surface-subtle);
+    --raised: var(--card-surface-subtle);
+    --accent-soft: var(--card-pill-active);
+    --attention-soft: var(--card-pill-active);
+    --accent-line: var(--card-line);
+    --attention-line: var(--card-line);
   }
 
   @media (forced-colors: active) {

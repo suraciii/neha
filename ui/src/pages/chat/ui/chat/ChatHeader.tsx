@@ -704,9 +704,9 @@ export default function ChatHeader(props: ChatHeaderProps) {
         icon="more"
         label={menuLabel()}
         ref={(element) => setMoreMenuTrigger(element)}
-        size="lg"
+        size="md"
         shape="circle"
-        variant={props.group ? "outline" : "ghost"}
+        variant={props.group ? "quiet" : "ghost"}
         ariaHasPopup="menu"
         ariaExpanded={moreMenu()}
         onClick={() => setMoreMenu((open) => !open)}
@@ -845,9 +845,9 @@ export default function ChatHeader(props: ChatHeaderProps) {
           class="chat__back"
           icon="chevron-left"
           label={t("chat.back")}
-          size="lg"
+          size="md"
           shape="circle"
-          variant={phoneViewport() && !props.group ? "ghost" : "outline"}
+          variant={phoneViewport() && !props.group ? "ghost" : "quiet"}
           onClick={props.onBack}
         />
       </div>
@@ -1029,7 +1029,7 @@ export default function ChatHeader(props: ChatHeaderProps) {
               icon="pause"
               label={pauseLabel()}
               title={pauseLabel()}
-              size="lg"
+              size="md"
               shape="circle"
               variant="primary"
               data-audio-topbar-pause="true"

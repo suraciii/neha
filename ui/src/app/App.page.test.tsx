@@ -95,8 +95,7 @@ describe("the Page Card", () => {
     const view = await openPageCard(page, 3);
 
     expect(element(view, ".page-card__title").textContent).toBe("Q3 report");
-    expect(element(view, ".page-card__kind").textContent).toBe("Page");
-    expect(element(view, ".page-card__version").textContent).toBe("Version 3");
+    expect(element(view, ".page-card__version").textContent).toBe("Page · Version 3");
     expect(view.container.querySelector(".page-card__updates")).toBeNull();
     // The Card is a control that opens the current version; the content route
     // is the viewer's alone.
@@ -107,7 +106,7 @@ describe("the Page Card", () => {
 
   it("says New updates available when the Page moved past the Card's version", async () => {
     const view = await openPageCard(pageOf({ current_version: 4 }), 2);
-    expect(element(view, ".page-card__version").textContent).toBe("Version 4");
+    expect(element(view, ".page-card__version").textContent).toBe("Page · Version 4");
     expect(element(view, ".page-card__updates").textContent).toBe("New updates available");
     // Opening it reads the current version, never the version the Card names.
     flush(() => fireEvent.click(element(view, "button.page-card")));
@@ -599,7 +598,7 @@ describe("a Page change from the record", () => {
   it("refreshes the Card and the open viewer, and closes it when access is lost", async () => {
     const page = pageOf({ current_version: 1 });
     const view = await openPageCard(page, 1);
-    expect(element(view, ".page-card__version").textContent).toBe("Version 1");
+    expect(element(view, ".page-card__version").textContent).toBe("Page · Version 1");
 
     flush(() => fireEvent.click(element(view, "button.page-card")));
     await waitFor(() => expect(element(view, ".page-viewer__frame")).toBeTruthy());
@@ -627,7 +626,9 @@ describe("a Page change from the record", () => {
         "/api/pages/pg1/content?v=2",
       ),
     );
-    await waitFor(() => expect(element(view, ".page-card__version").textContent).toBe("Version 2"));
+    await waitFor(() =>
+      expect(element(view, ".page-card__version").textContent).toBe("Page · Version 2"),
+    );
     expect(element(view, ".page-card__updates").textContent).toBe("New updates available");
 
     // A rename reaches the open viewer and the Card behind it.

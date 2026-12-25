@@ -668,6 +668,7 @@ export default function ComputerMcpSection(props: ComputerMcpSectionProps) {
                           icon="x"
                           label={t("settings.computers.mcp.form.env.remove")}
                           size="sm"
+                          tone="danger-hover"
                           disabled={saving()}
                           onClick={() => removeEnvRow(row().id)}
                         />

@@ -1370,7 +1370,7 @@ export default function TaskDialog(props: TaskDialogProps) {
             <IconButton
               icon="chevron-left"
               shape="circle"
-              variant="outline"
+              variant="quiet"
               class="task-dialog__back"
               label={backLabel()}
               onClick={popTrail}
@@ -1392,7 +1392,7 @@ export default function TaskDialog(props: TaskDialogProps) {
             }}
             icon="more"
             shape="circle"
-            variant="outline"
+            variant="quiet"
             class="task-dialog__more"
             label={moreLabel()}
             ariaHasPopup="menu"
@@ -1429,7 +1429,7 @@ export default function TaskDialog(props: TaskDialogProps) {
           <IconButton
             icon="x"
             shape="circle"
-            variant="outline"
+            variant="quiet"
             class="task-dialog__close"
             label={t("boards.dialog.close")}
             onClick={closeControl}

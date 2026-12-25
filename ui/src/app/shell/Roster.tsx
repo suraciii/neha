@@ -1529,7 +1529,7 @@ export default function Roster(props: RosterProps) {
                           <IconButton
                             icon="more"
                             label={t("notify.rowMenu", { name: bot.name })}
-                            size="sm"
+                            size="xs"
                             class="roster__row-more roster__peek-more"
                             data-bot-menu={bot.id}
                             ariaHasPopup="menu"
@@ -1545,7 +1545,7 @@ export default function Roster(props: RosterProps) {
                         <IconButton
                           icon="more"
                           label={t("notify.rowMenu", { name: bot.name })}
-                          size="sm"
+                          size="xs"
                           class={`roster__row-more${props.mobile ? " roster__row-more--always" : ""}`}
                           data-bot-menu={bot.id}
                           ariaHasPopup="menu"
@@ -1704,7 +1704,7 @@ export default function Roster(props: RosterProps) {
                       <IconButton
                         icon="more"
                         label={t("group.more", { name: group.name })}
-                        size="sm"
+                        size="xs"
                         class={`roster__row-more${props.mobile ? " roster__row-more--always" : ""}`}
                         data-group-menu={group.id}
                         ariaHasPopup="menu"

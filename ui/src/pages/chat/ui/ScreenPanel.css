@@ -72,7 +72,7 @@
     margin: 0;
     overflow: hidden;
     color: var(--ink);
-    font-size: 13px;
+    font-size: var(--text-sm);
     font-weight: 600;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -246,7 +246,7 @@
     margin: 0;
     padding: 6px 10px 10px;
     color: var(--screen-note);
-    font-size: 13px;
+    font-size: var(--text-sm);
   }
 
   .screen__overlay .screen__note {
@@ -1120,7 +1120,7 @@
     }
 
     .screen__mode {
-      height: var(--h-ctl-md);
+      height: var(--h-ctl-lg);
     }
 
     .screen__mode-btn,
@@ -1170,7 +1170,7 @@
     }
 
     .screen--room .screen__mode {
-      height: var(--h-ctl-md);
+      height: var(--h-ctl-lg);
     }
 
     /* The narrowest phone tightens the room's top bar and drops the redundant

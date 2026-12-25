@@ -165,7 +165,7 @@ export default function VaultPage(props: VaultPageProps) {
           icon="search"
           class="vault__search-toggle"
           shape="circle"
-          variant="outline"
+          variant="quiet"
           label={t("vault.search")}
           ariaExpanded={workspace.searchOpen()}
           onClick={() => (workspace.searchOpen() ? closeSearch() : workspace.openSearch())}

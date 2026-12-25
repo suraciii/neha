@@ -2354,7 +2354,7 @@ describe("a standalone Board", () => {
     const sageSwitch = () =>
       [...dialog().querySelectorAll<HTMLElement>(".board-settings__choice")]
         .find((row) => row.textContent?.includes("Sage"))
-        ?.querySelector<HTMLInputElement>('input[role="switch"]');
+        ?.querySelector<HTMLInputElement>('input[type="checkbox"]');
     await waitFor(() => expect(sageSwitch()?.checked).toBe(true));
     // Turning its claiming off in Advanced saves it without a claim.
     await waitFor(() => expect(sageSwitch()?.disabled).toBe(false));
@@ -2409,7 +2409,7 @@ describe("a standalone Board", () => {
     const sageSwitch = () =>
       [...dialog().querySelectorAll<HTMLElement>(".board-settings__choice")]
         .find((row) => row.textContent?.includes("Sage"))
-        ?.querySelector<HTMLInputElement>('input[role="switch"]');
+        ?.querySelector<HTMLInputElement>('input[type="checkbox"]');
     await waitFor(() => expect(sageSwitch()).toBeTruthy());
     await waitFor(() =>
       expect(within(dialog()).getByRole("button", { name: t("boards.save") })).toBeTruthy(),
