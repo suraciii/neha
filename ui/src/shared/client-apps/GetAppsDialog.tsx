@@ -60,17 +60,19 @@ export default function GetAppsDialog(props: GetAppsDialogProps) {
     }),
   );
   const downloads = () => guide().downloads;
-  // The desktop primary block shows the releases page itself when it has no
-  // installer to offer, so the quiet footer link would be the same control
-  // twice on one screen.
+  // The desktop primary block shows the releases page itself when the active
+  // platform has no installer to offer, so the quiet footer link would be the
+  // same control twice on one screen.
   const releasesIsPrimary = createMemo(() => {
     const value = guide();
-    return (
-      (value.branch === "macos" || value.branch === "windows") &&
-      macDownloadLinks(value.downloads, null) === null &&
-      windowsDownloadLink(value.downloads) === null &&
-      releasesLink(value.downloads) !== null
-    );
+    if (releasesLink(value.downloads) === null) return false;
+    if (value.branch === "macos") {
+      return macDownloadLinks(value.downloads, props.macArchitecture) === null;
+    }
+    if (value.branch === "windows") {
+      return windowsDownloadLink(value.downloads) === null;
+    }
+    return false;
   });
 
   return (
