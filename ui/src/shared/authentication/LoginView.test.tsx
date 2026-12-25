@@ -903,3 +903,73 @@ describe("LoginView Get the app entry", () => {
     expect(view.queryByRole("button", { name: "Add to Home Screen" })).toBeNull();
   });
 });
+
+describe("LoginView legacy totp_required compatibility", () => {
+  it("advances to the authenticator step on totp_required and falls back to /api/host/login/totp on 404", async () => {
+    const onAuthed = vi.fn();
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ totp_required: true, challenge: "legacy-challenge" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ code: "not_found", message: "no such endpoint" }), {
+          status: 404,
+          headers: { "content-type": "application/json" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            id: "0195a000-0000-7000-8000-000000000001",
+            email: "ada@example.test",
+            username: null,
+            email_verified: true,
+            display_name: "Ada",
+            is_operator: false,
+            space_quota: 1,
+            has_password: true,
+            has_authenticator: true,
+            passkey_count: 0,
+          }),
+          {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          },
+        ),
+      );
+    const view = render(() => <LoginView config={baseConfig} onAuthed={onAuthed} />);
+
+    flush(() =>
+      fireEvent.input(view.getByLabelText("Email"), { target: { value: "ada@example.test" } }),
+    );
+    const passwordInput = view.container.querySelector<HTMLInputElement>('input[name="password"]');
+    if (!passwordInput) throw new Error("missing password input");
+    flush(() => fireEvent.input(passwordInput, { target: { value: "correct horse battery" } }));
+    const form = view.container.querySelector("form");
+    if (!form) throw new Error("missing login form");
+    flush(() => fireEvent.submit(form));
+
+    await waitFor(() => expect(view.container.querySelector('input[name="totp"]')).toBeTruthy());
+    const totpInput = view.container.querySelector<HTMLInputElement>('input[name="totp"]');
+    if (!totpInput) throw new Error("missing totp input");
+    flush(() => fireEvent.input(totpInput, { target: { value: "123456" } }));
+    flush(() => fireEvent.submit(form));
+
+    await waitFor(() => expect(onAuthed).toHaveBeenCalledOnce());
+    expect(fetchSpy).toHaveBeenCalledWith(
+      "/api/host/login/authenticator",
+      expect.objectContaining({ method: "POST" }),
+    );
+    expect(fetchSpy).toHaveBeenCalledWith(
+      "/api/host/login/totp",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({ challenge: "legacy-challenge", code: "123456" }),
+      }),
+    );
+  });
+});

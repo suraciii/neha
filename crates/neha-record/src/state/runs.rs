@@ -1559,6 +1559,7 @@ impl State {
                 | neha::tool::LIST_CREDENTIALS
                 | neha::tool::ASK_USER
                 | neha::tool::REQUEST_CONTROL
+                | "request_takeover"
                 // A meta tool that only loads tool schemas from the Space.
                 | neha::tool::LOAD_TOOLS
                 // Reading a process adds no observable change; a ProcessEvent

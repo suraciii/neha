@@ -366,9 +366,20 @@ struct LoginChallenge {
     /// Whether the Account still needs a current Authenticator code.
     #[serde(default)]
     authenticator_required: bool,
+    /// Legacy alias emitted alongside or instead of `authenticator_required`
+    /// across rolling upgrades. Kept as a separate field because Serde rejects
+    /// a JSON object that contains both a field name and its `#[serde(alias)]`.
+    #[serde(default)]
+    totp_required: bool,
     /// The one-use challenge identifier.
     #[serde(default)]
     challenge: Option<String>,
+}
+
+impl LoginChallenge {
+    fn requires_authenticator(&self) -> bool {
+        self.authenticator_required || self.totp_required
+    }
 }
 
 /// The one-value answer of an invitation lookup.
@@ -480,7 +491,7 @@ pub async fn login(url: &str, identifier: &str, password: &str) -> Result<LoginO
         .context("the deployment did not answer with JSON")?;
     let challenge: LoginChallenge = serde_json::from_value(body.clone())
         .context("the deployment returned an invalid sign-in answer")?;
-    if challenge.authenticator_required {
+    if challenge.requires_authenticator() {
         return Ok(LoginOutcome::Authenticator {
             challenge: challenge
                 .challenge
@@ -497,14 +508,28 @@ pub async fn login(url: &str, identifier: &str, password: &str) -> Result<LoginO
 /// Completes a password sign-in with a current Authenticator code.
 pub async fn login_authenticator(url: &str, challenge: &str, code: &str) -> Result<HostCredential> {
     let url = crate::computer::normalized_any_space_url(url)?;
-    let response = client()
+    let origin_header = origin(&url)?;
+    let payload = serde_json::json!({"challenge": challenge, "code": code});
+    let mut response = client()
         .post(format!("{url}/api/host/login/authenticator"))
-        .header(ORIGIN, origin(&url)?)
-        .json(&serde_json::json!({"challenge": challenge, "code": code}))
+        .header(ORIGIN, &origin_header)
+        .json(&payload)
         .send()
         .await
         .map_err(reqwest::Error::without_url)
         .context("the deployment could not be reached")?;
+    // A pre-upgrade server only mounts the legacy `/api/host/login/totp`
+    // endpoint; a 404 route miss leaves the one-use challenge unconsumed.
+    if response.status() == reqwest::StatusCode::NOT_FOUND {
+        response = client()
+            .post(format!("{url}/api/host/login/totp"))
+            .header(ORIGIN, &origin_header)
+            .json(&payload)
+            .send()
+            .await
+            .map_err(reqwest::Error::without_url)
+            .context("the deployment could not be reached")?;
+    }
     let response = accepted(response).await?;
     let cookie = response_cookie(&response, cookie_name(&url));
     let account: HostAccount = response
@@ -582,7 +607,7 @@ pub async fn verify_email_otp(
         .context("the deployment did not answer with JSON")?;
     let challenge: LoginChallenge = serde_json::from_value(body.clone())
         .context("the deployment returned an invalid sign-in answer")?;
-    if challenge.authenticator_required {
+    if challenge.requires_authenticator() {
         return Ok(LoginOutcome::Authenticator {
             challenge: challenge
                 .challenge
@@ -2489,6 +2514,84 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn login_challenge_accepts_authenticator_and_legacy_totp_required() {
+        let canonical: LoginChallenge = serde_json::from_value(json!({
+            "authenticator_required": true,
+            "challenge": "ch-new",
+        }))
+        .unwrap();
+        assert!(canonical.requires_authenticator());
+        assert_eq!(canonical.challenge.as_deref(), Some("ch-new"));
+
+        let legacy: LoginChallenge = serde_json::from_value(json!({
+            "totp_required": true,
+            "challenge": "ch-old",
+        }))
+        .unwrap();
+        assert!(legacy.requires_authenticator());
+        assert_eq!(legacy.challenge.as_deref(), Some("ch-old"));
+
+        let dual: LoginChallenge = serde_json::from_value(json!({
+            "authenticator_required": true,
+            "totp_required": true,
+            "challenge": "ch-dual",
+        }))
+        .unwrap();
+        assert!(dual.requires_authenticator());
+        assert_eq!(dual.challenge.as_deref(), Some("ch-dual"));
+    }
+
+    #[tokio::test]
+    async fn login_authenticator_falls_back_to_legacy_totp_route_on_404() {
+        use axum::Router;
+        use axum::http::StatusCode;
+        use axum::response::IntoResponse;
+        use axum::routing::post;
+
+        let account = HostAccount {
+            id: Id::new(),
+            email: Some("ada@example.com".to_owned()),
+            username: None,
+            email_verified: true,
+            display_name: "Ada".to_owned(),
+            is_operator: false,
+            space_quota: 1,
+            status: "active".to_owned(),
+            created_at: 0,
+        };
+        let account_for_route = account.clone();
+        let app = Router::new().route(
+            "/api/host/login/totp",
+            post(move || {
+                let account = account_for_route.clone();
+                async move {
+                    (
+                        StatusCode::OK,
+                        [(
+                            axum::http::header::SET_COOKIE,
+                            "neha_host=legacy-session; Path=/; HttpOnly",
+                        )],
+                        axum::Json(account),
+                    )
+                        .into_response()
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let credential = login_authenticator(&format!("http://{addr}"), "ch-1", "123456")
+            .await
+            .expect("404 on /api/host/login/authenticator falls back to /api/host/login/totp");
+        assert_eq!(credential.token, "legacy-session");
+        assert_eq!(credential.account.id, account.id);
+        server.abort();
+    }
 
     #[test]
     fn legacy_hosted_account_without_username_still_deserializes() {

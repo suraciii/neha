@@ -102,6 +102,7 @@ pub fn router(hosting: Arc<ControlPlane>) -> Router {
         .route("/api/host/space-domain", get(verify_space_domain))
         .route("/api/host/login", post(login))
         .route("/api/host/login/authenticator", post(login_authenticator))
+        .route("/api/host/login/totp", post(login_authenticator))
         .route("/api/host/login/code/request", post(request_email_otp))
         .route("/api/host/login/code/verify", post(verify_email_otp))
         .route("/api/host/register", post(register_open))

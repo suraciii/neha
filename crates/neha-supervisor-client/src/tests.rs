@@ -982,6 +982,56 @@ async fn consecutive_not_found_after_running_fails_after_the_lost_window() {
     ));
 }
 
+#[test]
+fn legacy_desktop_quota_and_ceiling_env_fallbacks_work_and_canonical_wins() {
+    let from_pairs = |pairs: &[(&str, &str)]| {
+        WorkerConfig::from_env_lookup(|name| {
+            pairs
+                .iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| std::ffi::OsString::from(value))
+        })
+    };
+
+    let legacy = from_pairs(&[
+        ("NEHA_WORKER_SUPERVISOR_URL", "http://127.0.0.1:9000"),
+        ("NEHA_DESKTOPS_PER_USER", "2"),
+        ("NEHA_DESKTOPS_PER_SPACE", "6"),
+        ("NEHA_MAX_DESKTOPS_PER_USER", "4"),
+        ("NEHA_MAX_DESKTOPS_PER_SPACE", "12"),
+    ])
+    .unwrap()
+    .unwrap();
+    assert_eq!(legacy.desktop_limits(), (2, 6));
+    assert_eq!(legacy.desktop_limit_ceilings(), (Some(4), Some(12)));
+
+    let canonical_wins = from_pairs(&[
+        ("NEHA_WORKER_SUPERVISOR_URL", "http://127.0.0.1:9000"),
+        ("NEHA_HOSTED_COMPUTERS_PER_USER", "5"),
+        ("NEHA_DESKTOPS_PER_USER", "1"),
+        ("NEHA_HOSTED_COMPUTERS_PER_SPACE", "8"),
+        ("NEHA_DESKTOPS_PER_SPACE", "2"),
+        ("NEHA_MAX_HOSTED_COMPUTERS_PER_USER", "7"),
+        ("NEHA_MAX_DESKTOPS_PER_USER", "3"),
+        ("NEHA_MAX_HOSTED_COMPUTERS_PER_SPACE", "15"),
+        ("NEHA_MAX_DESKTOPS_PER_SPACE", "4"),
+    ])
+    .unwrap()
+    .unwrap();
+    assert_eq!(canonical_wins.desktop_limits(), (5, 8));
+    assert_eq!(canonical_wins.desktop_limit_ceilings(), (Some(7), Some(15)));
+
+    let bad_legacy = from_pairs(&[
+        ("NEHA_WORKER_SUPERVISOR_URL", "http://127.0.0.1:9000"),
+        ("NEHA_MAX_DESKTOPS_PER_USER", "not-a-number"),
+    ])
+    .unwrap_err();
+    assert!(
+        bad_legacy.contains("NEHA_MAX_DESKTOPS_PER_USER"),
+        "{bad_legacy}"
+    );
+}
+
 #[tokio::test]
 async fn a_conflicting_reset_post_is_a_definitive_rejection() {
     let computer = Id::new();

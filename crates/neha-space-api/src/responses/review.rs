@@ -32,6 +32,7 @@ pub enum AttentionKind {
     /// A credential request that waits for a saved value or a decline.
     Credential,
     /// A screen control request that waits for an answer.
+    #[serde(alias = "takeover")]
     ControlRequest,
 }
 

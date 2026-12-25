@@ -120,7 +120,7 @@ pub(in crate::cli) struct AddArgs {
     /// The default remote directory for relative paths; it must be an
     /// absolute path such as /srv/app. Leave it out to use the login
     /// directory.
-    #[arg(long = "working-dir", value_name = "PATH")]
+    #[arg(long = "working-dir", alias = "workspace", value_name = "PATH")]
     workspace: Option<String>,
     /// Refuse every action that runs or writes on the host.
     #[arg(long)]
@@ -172,7 +172,7 @@ pub(in crate::cli) struct UpdateArgs {
     /// The default remote directory for relative paths; it must be an
     /// absolute path such as /srv/app. Leave it out to keep it; an empty
     /// value uses the login directory.
-    #[arg(long = "working-dir", value_name = "PATH")]
+    #[arg(long = "working-dir", alias = "workspace", value_name = "PATH")]
     workspace: Option<String>,
     /// Refuse every action that runs or writes on the host.
     #[arg(long, value_name = "on|off")]

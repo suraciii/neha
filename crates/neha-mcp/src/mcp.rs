@@ -584,6 +584,8 @@ pub enum McpError {
     UpstreamUnavailable {
         /// The HTTP 5xx status the server answered.
         status: u16,
+        /// Parsed numeric `Retry-After` delay in seconds on HTTP 503, when provided.
+        retry_after_secs: Option<u64>,
         /// Fixed safe message (never carries URL, headers, or credentials).
         message: String,
     },

@@ -92,6 +92,9 @@ pub const XFER_MAX_BYTES_ENV: &str = "NEHA_XFER_MAX_BYTES";
 /// The Worker container's own Workspace override, honored as a fallback.
 #[cfg(any(test, feature = "test-support"))]
 const WORKER_WORKSPACE_ENV: &str = "NEHA_WORKER_WORKING_DIR";
+/// Legacy alias for [`WORKER_WORKSPACE_ENV`].
+#[cfg(any(test, feature = "test-support"))]
+const LEGACY_WORKER_WORKSPACE_ENV: &str = "NEHA_WORKER_WORKSPACE";
 
 /// How long opening a connection to the object store may take.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -1686,8 +1689,17 @@ fn xfer_directory() -> PathBuf {
 
 #[cfg(any(test, feature = "test-support"))]
 fn workspace_directory() -> PathBuf {
-    for name in [XFER_WORKSPACE_ENV, WORKER_WORKSPACE_ENV] {
-        if let Some(value) = std::env::var_os(name)
+    workspace_directory_from_lookup(|name| std::env::var_os(name))
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn workspace_directory_from_lookup(mut lookup: impl FnMut(&str) -> Option<OsString>) -> PathBuf {
+    for name in [
+        XFER_WORKSPACE_ENV,
+        WORKER_WORKSPACE_ENV,
+        LEGACY_WORKER_WORKSPACE_ENV,
+    ] {
+        if let Some(value) = lookup(name)
             && !value.is_empty()
         {
             return PathBuf::from(value);
@@ -2716,5 +2728,29 @@ mod tests {
             std::fs::read_link(target.path().join("docs/long-link")).unwrap(),
             PathBuf::from(&long_target)
         );
+    }
+
+    #[test]
+    fn workspace_directory_falls_back_to_legacy_worker_workspace() {
+        let lookup = |pairs: &[(&str, &str)]| {
+            workspace_directory_from_lookup(|name| {
+                pairs
+                    .iter()
+                    .find(|(key, _)| *key == name)
+                    .map(|(_, value)| OsString::from(value))
+            })
+        };
+        assert_eq!(
+            lookup(&[("NEHA_WORKER_WORKSPACE", "/legacy/ws")]),
+            PathBuf::from("/legacy/ws")
+        );
+        assert_eq!(
+            lookup(&[
+                ("NEHA_WORKER_WORKING_DIR", "/new/ws"),
+                ("NEHA_WORKER_WORKSPACE", "/legacy/ws"),
+            ]),
+            PathBuf::from("/new/ws")
+        );
+        assert_eq!(lookup(&[]), PathBuf::from(DEFAULT_WORKSPACE));
     }
 }

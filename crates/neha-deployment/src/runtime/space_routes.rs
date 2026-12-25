@@ -129,10 +129,12 @@ async fn setup(
         let (account, token) = match result {
             HostLogin::Session { account, token } => (account, token),
             HostLogin::Authenticator { challenge } => {
-                return Ok(
-                    Json(json!({"authenticator_required": true, "challenge": challenge}))
-                        .into_response(),
-                );
+                return Ok(Json(json!({
+                    "authenticator_required": true,
+                    "totp_required": true,
+                    "challenge": challenge,
+                }))
+                .into_response());
             }
         };
         hosting.ensure_default_space(&account).await?;

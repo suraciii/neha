@@ -249,7 +249,23 @@ pub fn workspace_archive_policy_from_env() -> Result<WorkspaceArchivePolicy, Con
 pub(crate) fn workspace_archive_policy_from_lookup(
     mut lookup: impl FnMut(&str) -> Option<std::ffi::OsString>,
 ) -> Result<WorkspaceArchivePolicy, ConfigError> {
-    let idle_days = match utf8_env(&mut lookup, "NEHA_WORKING_DIR_ARCHIVE_IDLE_DAYS")? {
+    const CANONICAL_ENV: &str = "NEHA_WORKING_DIR_ARCHIVE_IDLE_DAYS";
+    const LEGACY_ENV: &str = "NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS";
+    let (env_name, raw) = match utf8_env(&mut lookup, CANONICAL_ENV)? {
+        Some(value) => (CANONICAL_ENV, Some(value)),
+        None => match utf8_env(&mut lookup, LEGACY_ENV)? {
+            Some(value) => {
+                tracing::warn!(
+                    legacy_env = LEGACY_ENV,
+                    canonical_env = CANONICAL_ENV,
+                    "deprecated environment variable is set; migrate to {CANONICAL_ENV}"
+                );
+                (LEGACY_ENV, Some(value))
+            }
+            None => (CANONICAL_ENV, None),
+        },
+    };
+    let idle_days = match raw {
         None => DEFAULT_WORKSPACE_ARCHIVE_IDLE_DAYS,
         Some(value) => {
             let trimmed = value.trim();
@@ -258,12 +274,12 @@ pub(crate) fn workspace_archive_policy_from_lookup(
             } else {
                 let days = trimmed.parse::<u32>().map_err(|_| {
                     ConfigError::Invalid(format!(
-                        "NEHA_WORKING_DIR_ARCHIVE_IDLE_DAYS must be an integer from 0 through {MAX_WORKSPACE_ARCHIVE_IDLE_DAYS} days"
+                        "{env_name} must be an integer from 0 through {MAX_WORKSPACE_ARCHIVE_IDLE_DAYS} days"
                     ))
                 })?;
                 if days > MAX_WORKSPACE_ARCHIVE_IDLE_DAYS {
                     return Err(ConfigError::Invalid(format!(
-                        "NEHA_WORKING_DIR_ARCHIVE_IDLE_DAYS must be an integer from 0 through {MAX_WORKSPACE_ARCHIVE_IDLE_DAYS} days"
+                        "{env_name} must be an integer from 0 through {MAX_WORKSPACE_ARCHIVE_IDLE_DAYS} days"
                     )));
                 }
                 days

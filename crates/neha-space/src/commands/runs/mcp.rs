@@ -1175,7 +1175,7 @@ pub(crate) fn declaration_carries(
 #[derive(Debug)]
 pub(crate) struct DiscoveredMcpTools {
     /// The tools the server made public to the Model.
-    pub(crate) tools: Vec<crate::mcp::McpTool>,
+    pub(crate) tools: std::sync::Arc<[crate::mcp::McpTool]>,
     /// Whether the server listed more tools than the client's per-server cap.
     pub(crate) truncated: bool,
     /// The acting User's credential, or the Space's when they have none.
@@ -1346,14 +1346,15 @@ pub(crate) async fn discover_server_tools(
                 Ok(Err(error)) => return Err(classify(error)),
                 Err(_) => return Err(McpDiscoveryFailure::Unreachable),
             };
+            let tools: std::sync::Arc<[crate::mcp::McpTool]> = tools.into();
             if let (Some(cache), Some(generation)) = (cache, generation) {
                 cache.put_run_tools(
                     cache_key,
                     generation,
                     url.to_owned(),
                     server.headers.clone(),
-                    credential.token().map(str::to_owned),
-                    tools.clone(),
+                    credential.token(),
+                    std::sync::Arc::clone(&tools),
                     truncated,
                 );
             }
@@ -1453,21 +1454,20 @@ pub(crate) async fn discover_tools(
             truncated_servers.push(server.name.clone());
         }
         let secrets = server_secret_set(&discovered.credential, &server);
-        for tool in discovered.tools {
+        for tool in discovered.tools.iter() {
             // A server may hide a tool from the Model while an app still calls
             // it: only a tool the Model sees becomes part of the run's offer.
-            if !tool.model_visible || !mcp_tool_fits_run(&tool, &secrets) {
+            if !tool.model_visible || !mcp_tool_fits_run(tool, &secrets) {
                 continue;
             }
-            let description = tool.description.clone();
             found.push(ExposedMcpTool {
                 model_name: String::new(),
                 server: server.server,
                 server_name: server.name.clone(),
-                tool: tool.name,
-                description,
-                input_schema: tool.input_schema,
-                ui_resource: tool.ui_resource,
+                tool: tool.name.clone(),
+                description: tool.description.clone(),
+                input_schema: tool.input_schema.clone(),
+                ui_resource: tool.ui_resource.clone(),
                 read_only_hint: tool.read_only_hint,
                 destructive_hint: tool.destructive_hint,
                 computer: None,

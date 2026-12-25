@@ -202,10 +202,13 @@ pub enum CommandCall {
     /// Lists the caller's Computers.
     ComputerList,
     /// Lists the background processes the caller may see.
+    #[serde(alias = "process_session_list")]
     BackgroundProcessList(BackgroundProcessList),
     /// Reads one background process's terminal or stream.
+    #[serde(alias = "process_session_inspect")]
     BackgroundProcessInspect(BackgroundProcessInspect),
     /// Stops one background process.
+    #[serde(alias = "process_session_stop")]
     BackgroundProcessStop(BackgroundProcessStop),
     /// Creates a Hosted Computer.
     ComputerCreate(ComputerCreate),
@@ -996,6 +999,7 @@ pub enum CommandCall {
         conversation: Id,
     },
     /// Answers a run's takeover request.
+    #[serde(alias = "takeover_decide")]
     ControlDecide {
         /// The run that asked.
         run: Id,
@@ -1427,8 +1431,10 @@ pub enum CommandCall {
     /// may.
     SpaceQuotasUpdate {
         /// How many Hosted Computers one User may hold.
+        #[serde(alias = "desktops_per_user")]
         hosted_computers_per_user: u32,
         /// How many Hosted Computers the whole Space may hold.
+        #[serde(alias = "desktops_per_space")]
         hosted_computers_per_space: u32,
     },
     /// Changes a User's role.

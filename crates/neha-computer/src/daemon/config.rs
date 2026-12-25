@@ -233,9 +233,7 @@ impl Config {
         let computer =
             std::env::var("NEHA_WORKER_COMPUTER").context("NEHA_WORKER_COMPUTER is not set")?;
         let token = std::env::var("NEHA_WORKER_TOKEN").context("NEHA_WORKER_TOKEN is not set")?;
-        let workspace = std::env::var_os("NEHA_WORKER_WORKING_DIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("/workspace"));
+        let workspace = worker_workspace_from_lookup(|name| std::env::var_os(name));
         if token.trim().is_empty() {
             bail!("NEHA_WORKER_TOKEN is empty");
         }
@@ -276,6 +274,25 @@ impl Config {
         self.space_key = space_key_of(&self.space_url);
         Ok(self)
     }
+}
+
+/// Reads the Hosted Worker's working directory from `NEHA_WORKER_WORKING_DIR`,
+/// falling back to the legacy `NEHA_WORKER_WORKSPACE` variable or `/workspace`.
+fn worker_workspace_from_lookup(
+    mut lookup: impl FnMut(&str) -> Option<std::ffi::OsString>,
+) -> PathBuf {
+    if let Some(value) = lookup("NEHA_WORKER_WORKING_DIR").filter(|value| !value.is_empty()) {
+        return PathBuf::from(value);
+    }
+    if let Some(value) = lookup("NEHA_WORKER_WORKSPACE").filter(|value| !value.is_empty()) {
+        tracing::warn!(
+            legacy_env = "NEHA_WORKER_WORKSPACE",
+            canonical_env = "NEHA_WORKER_WORKING_DIR",
+            "deprecated environment variable is set; migrate to NEHA_WORKER_WORKING_DIR"
+        );
+        return PathBuf::from(value);
+    }
+    PathBuf::from("/workspace")
 }
 
 /// Returns a worker Space URL without a trailing slash.
@@ -942,5 +959,29 @@ mod tests {
             raw_request.to_ascii_lowercase().contains(&expected_host),
             "expected `{expected_host}` in request:\n{raw_request}"
         );
+    }
+
+    #[test]
+    fn worker_workspace_falls_back_to_legacy_env() {
+        let lookup = |pairs: &[(&str, &str)]| {
+            super::worker_workspace_from_lookup(|name| {
+                pairs
+                    .iter()
+                    .find(|(key, _)| *key == name)
+                    .map(|(_, value)| std::ffi::OsString::from(value))
+            })
+        };
+        assert_eq!(
+            lookup(&[("NEHA_WORKER_WORKSPACE", "/legacy/work")]),
+            std::path::PathBuf::from("/legacy/work")
+        );
+        assert_eq!(
+            lookup(&[
+                ("NEHA_WORKER_WORKING_DIR", "/new/work"),
+                ("NEHA_WORKER_WORKSPACE", "/legacy/work"),
+            ]),
+            std::path::PathBuf::from("/new/work")
+        );
+        assert_eq!(lookup(&[]), std::path::PathBuf::from("/workspace"));
     }
 }

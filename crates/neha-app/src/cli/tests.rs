@@ -4037,6 +4037,96 @@ fn working_folder_flags_are_gone_and_computer_update_takes_a_workspace() {
     assert_eq!(workspace.as_deref(), Some("/home/ada/project"));
     assert!(screen_geometry.is_none());
 
+    // Hidden `--workspace` alias stays accepted across all `neha computer`
+    // commands so existing systemd units and scripts survive upgrade.
+    assert!(matches!(
+        parse(&["computer", "pair", "--workspace", "/srv/work"]),
+        Top::Computer {
+            command: super::computer::ComputerCommand::Pair {
+                workspace: Some(path),
+                ..
+            },
+        } if path == std::path::Path::new("/srv/work")
+    ));
+    assert!(matches!(
+        parse(&["computer", "run", "--workspace", "/srv/work"]),
+        Top::Computer {
+            command: super::computer::ComputerCommand::Run {
+                workspace: Some(path),
+                ..
+            },
+        } if path == std::path::Path::new("/srv/work")
+    ));
+    assert!(matches!(
+        parse(&[
+            "computer",
+            "update",
+            &computer_text,
+            "--workspace",
+            "/srv/work",
+        ]),
+        Top::Computer {
+            command: super::computer::ComputerCommand::Update {
+                workspace: Some(path),
+                ..
+            },
+        } if path == "/srv/work"
+    ));
+    assert!(matches!(
+        parse(&[
+            "computer",
+            "pairings",
+            "apply",
+            "--operation",
+            "upsert",
+            "--space",
+            "https://space.example.com",
+            "--workspace",
+            "/srv/work",
+        ]),
+        Top::Computer {
+            command: super::computer::ComputerCommand::Pairings {
+                command: Some(super::computer::PairingsCommand::Apply {
+                    workspace: Some(path),
+                    ..
+                }),
+                ..
+            },
+        } if path == std::path::Path::new("/srv/work")
+    ));
+    assert!(matches!(
+        parse(&["computer", "service", "install", "--workspace", "/srv/work"]),
+        Top::Computer {
+            command: super::computer::ComputerCommand::Service { .. },
+        }
+    ));
+    assert!(
+        Cli::try_parse_from([
+            "neha",
+            "computer",
+            "ssh",
+            "add",
+            "ada@host.example.com",
+            "--name",
+            "Build",
+            "--workspace",
+            "/srv/app",
+        ])
+        .is_ok()
+    );
+    assert!(
+        Cli::try_parse_from([
+            "neha",
+            "computer",
+            "ssh",
+            "update",
+            &computer_text,
+            "--workspace",
+            "/srv/app",
+        ])
+        .is_ok()
+    );
+
     let Top::Computer {
         command:
             super::computer::ComputerCommand::Update {

@@ -950,6 +950,22 @@ fn every_command_variant_has_a_declared_result() {
 }
 
 #[test]
+fn attention_kind_accepts_legacy_takeover_alias() {
+    assert_eq!(
+        serde_json::from_value::<AttentionKind>(json!("control_request")).unwrap(),
+        AttentionKind::ControlRequest
+    );
+    assert_eq!(
+        serde_json::from_value::<AttentionKind>(json!("takeover")).unwrap(),
+        AttentionKind::ControlRequest
+    );
+    assert_eq!(
+        serde_json::to_value(AttentionKind::ControlRequest).unwrap(),
+        json!("control_request")
+    );
+}
+
+#[test]
 fn a_notification_list_keeps_its_nested_scope_and_mute() {
     let answer = NotificationListResult {
         mutes: vec![NotificationMuteEntry {

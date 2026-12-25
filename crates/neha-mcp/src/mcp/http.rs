@@ -309,7 +309,10 @@ impl McpClient {
             .get("capabilities")
             .and_then(Value::as_object)
             .is_some_and(|capabilities| capabilities.get("tools").is_some());
-        self.notify("notifications/initialized").await?;
+        if let Err(error) = self.notify("notifications/initialized").await {
+            self.reset_session();
+            return Err(error);
+        }
         self.opened = true;
         self.server_info = Some(server_info.clone());
         Ok(OpenDetails {
@@ -430,22 +433,40 @@ impl McpClient {
             && matches!(&outcome, Err(ExchangeError::SessionExpired))
         {
             self.reset_session();
-            // The handshake sends its own `initialize` through `rpc`, so box
-            // this rare re-handshake to keep the async future sized.
-            outcome = match Box::pin(self.open_details()).await {
-                Ok(_) => {
-                    let remaining = self.timeout.saturating_sub(started.elapsed());
-                    if remaining.is_zero() {
+            let remaining = self.timeout.saturating_sub(started.elapsed());
+            if remaining.is_zero() {
+                outcome = Err(ExchangeError::failed(unreachable_error(
+                    "the server did not answer in time",
+                )));
+            } else {
+                // The handshake sends its own `initialize` through `rpc`, so box
+                // this rare re-handshake to keep the async future sized and bound
+                // it to the caller's remaining timeout budget.
+                outcome = match tokio::time::timeout(remaining, Box::pin(self.open_details())).await
+                {
+                    Ok(Ok(_)) => {
+                        let remaining = self.timeout.saturating_sub(started.elapsed());
+                        if remaining.is_zero() {
+                            Err(ExchangeError::failed(unreachable_error(
+                                "the server did not answer in time",
+                            )))
+                        } else {
+                            self.rpc_attempt(method, params.as_ref(), &span, remaining)
+                                .await
+                        }
+                    }
+                    Ok(Err(error)) => {
+                        self.reset_session();
+                        Err(ExchangeError::failed(error))
+                    }
+                    Err(_) => {
+                        self.reset_session();
                         Err(ExchangeError::failed(unreachable_error(
                             "the server did not answer in time",
                         )))
-                    } else {
-                        self.rpc_attempt(method, params.as_ref(), &span, remaining)
-                            .await
                     }
-                }
-                Err(error) => Err(ExchangeError::failed(error)),
-            };
+                };
+            }
         } else if let Err(ExchangeError::Failed {
             ref error,
             retry_after_unparsed,
@@ -897,7 +918,16 @@ fn read_only_probe_retry_delay(method: &str, error: &McpError) -> Option<Duratio
             None => Some(Duration::from_millis(250)),
         },
         McpError::UpstreamUnavailable {
-            status: 502..=504, ..
+            status: 503,
+            retry_after_secs,
+            ..
+        } => match *retry_after_secs {
+            Some(secs) if secs <= 2 => Some(Duration::from_secs(secs)),
+            Some(_) => None,
+            None => Some(Duration::from_millis(250)),
+        },
+        McpError::UpstreamUnavailable {
+            status: 502 | 504, ..
         } => Some(Duration::from_millis(250)),
         _ => None,
     }
@@ -959,6 +989,7 @@ fn ensure_success(status: u16, retry_after_secs: Option<u64>) -> Result<(), McpE
     } else if (500..=599).contains(&status) {
         Err(McpError::UpstreamUnavailable {
             status,
+            retry_after_secs: (status == 503).then_some(retry_after_secs).flatten(),
             message: format!("the MCP server answered with HTTP {status}"),
         })
     } else {

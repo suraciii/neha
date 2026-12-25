@@ -88,7 +88,7 @@ pub(super) enum ComputerCommand {
         #[arg(long)]
         ticket_file: Option<std::path::PathBuf>,
         /// The working directory that holds one folder per Bot.
-        #[arg(long = "working-dir")]
+        #[arg(long = "working-dir", alias = "workspace")]
         workspace: Option<std::path::PathBuf>,
         /// Pair without asking for confirmation.
         #[arg(long)]
@@ -138,7 +138,7 @@ pub(super) enum ComputerCommand {
         space: Option<String>,
         /// The working directory that holds one folder per Bot; with several
         /// Spaces, pass --space to choose which one gets it.
-        #[arg(long = "working-dir")]
+        #[arg(long = "working-dir", alias = "workspace")]
         workspace: Option<std::path::PathBuf>,
     },
     /// Prepare the managed office Python runtime for `neha computer run`.
@@ -216,7 +216,7 @@ pub(super) enum ComputerCommand {
         exclusive: bool,
         /// The working directory that holds one folder per Bot on a Local
         /// Computer, or the default remote directory of an SSH Computer.
-        #[arg(long = "working-dir", value_name = "PATH")]
+        #[arg(long = "working-dir", alias = "workspace", value_name = "PATH")]
         workspace: Option<String>,
         /// Set a Hosted Computer's desktop resolution.
         #[arg(long, value_enum, value_name = "TIER")]
@@ -336,7 +336,7 @@ pub(super) enum PairingsCommand {
         #[arg(long)]
         computer: Option<Id>,
         /// The working directory an upsert records, or the old one a migrate moves.
-        #[arg(long = "working-dir")]
+        #[arg(long = "working-dir", alias = "workspace")]
         workspace: Option<std::path::PathBuf>,
         /// The old loopback key a migrate moves.
         #[arg(long)]

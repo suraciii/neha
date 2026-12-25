@@ -61,7 +61,8 @@ function notificationBody(kind, title, actor) {
     if (name === null) return COPY[language].computer_update;
     return language === "zh" ? `${name} 需要更新 Neha。` : `${name} needs a Neha update.`;
   }
-  return COPY[language][kind] || "";
+  const normalized = kind === "takeover" ? "control_request" : kind;
+  return COPY[language][normalized] || "";
 }
 
 // A Host root page belongs to a multi-Space Control Plane origin rather than a
