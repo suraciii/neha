@@ -361,7 +361,7 @@ const console = {
   "console.create.start": "Create and start",
   "console.create.title": "Create Space",
   "console.create.unavailable": "Space creation is temporarily unavailable. Try again.",
-  "console.departure_impact.affected_other_standing_work":
+  "console.departure_impact.affected_other_automations":
     "Automations other Members created on those Bots affected: {count}",
   "console.departure_impact.empty": "No Bots, Pages, Groups, or Tasks will be affected.",
   "console.departure_impact.groups_needing_successor":

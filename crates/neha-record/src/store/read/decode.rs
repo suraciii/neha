@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use neha::id::Id;
 #[cfg(test)]
 use neha::record::RunStatus;
-use neha::record::{Event, StandingOutcome};
+use neha::record::{AutomationOutcome, Event};
 use neha::seq::Seq;
 use neha::surface::{PageSummary, PageView};
 use neha::time::Timestamp;
@@ -24,7 +24,7 @@ use crate::projection::{
     VaultRequestRow,
 };
 use crate::state::{
-    ActionView, CompactionView, FileView, MemoryView, MessageView, RunView, StandingWorkFireView,
+    ActionView, AutomationFireView, CompactionView, FileView, MemoryView, MessageView, RunView,
     StepView, TaskView, ThreadView, VaultRequestView,
 };
 use crate::store::{StoreError, StoredRunMetadata, thinking_level_from_text};
@@ -247,24 +247,24 @@ fn optional_json<T: DeserializeOwned>(text: Option<String>) -> Result<Option<T>,
     text.map(|text| json(&text)).transpose()
 }
 
-/// Decodes the same Checked/Started proof that Hot `standing_check_is_baseline`
+/// Decodes the same Checked/Started proof that Hot `automation_check_is_baseline`
 /// uses. A malformed outcome makes the projection fall back rather than guess.
-pub fn standing_baseline_runs(outcomes: impl IntoIterator<Item = String>) -> Option<HashSet<Id>> {
+pub fn automation_baseline_runs(outcomes: impl IntoIterator<Item = String>) -> Option<HashSet<Id>> {
     let mut runs = HashSet::new();
     for outcome in outcomes {
-        let Ok(outcome) = serde_json::from_str::<StandingOutcome>(&outcome) else {
+        let Ok(outcome) = serde_json::from_str::<AutomationOutcome>(&outcome) else {
             return None;
         };
         match outcome {
-            StandingOutcome::Checked { run } => {
+            AutomationOutcome::Checked { run } => {
                 runs.insert(run);
             }
-            StandingOutcome::Started {
+            AutomationOutcome::Started {
                 check: Some(check), ..
             } => {
                 runs.insert(check);
             }
-            StandingOutcome::Started { check: None, .. } | StandingOutcome::Skipped { .. } => {}
+            AutomationOutcome::Started { check: None, .. } | AutomationOutcome::Skipped { .. } => {}
         }
     }
     Some(runs)
@@ -383,9 +383,9 @@ impl CompactionRow {
     }
 }
 
-impl StandingHistoryRow {
-    pub fn into_view(self) -> Result<StandingWorkFireView, StoreError> {
-        Ok(StandingWorkFireView {
+impl AutomationHistoryRow {
+    pub fn into_view(self) -> Result<AutomationFireView, StoreError> {
+        Ok(AutomationFireView {
             scheduled_at: timestamp(self.scheduled_at)?,
             fired_at: timestamp(self.fired_at)?,
             outcome: json(&self.outcome_json)?,
@@ -425,15 +425,15 @@ impl RunRow {
             allow_silent: false,
             origin: scalar(self.origin)?,
             origin_attended: false,
-            origin_standing_work: None,
-            standing_work: optional_id(self.standing_work_id)?,
+            origin_automation: None,
+            automation: optional_id(self.automation_id)?,
             quiet: boolean(self.quiet)?,
-            standing_command: self.standing_command,
-            standing_interval: self.standing_interval.map(bytes).transpose()?,
-            standing_generation: self.standing_generation.map(bytes).transpose()?,
-            standing_scheduled_at: optional_timestamp(self.standing_scheduled_at)?,
-            standing_manual: boolean(self.standing_manual)?,
-            standing_instruction: None,
+            automation_command: self.automation_command,
+            automation_interval: self.automation_interval.map(bytes).transpose()?,
+            automation_generation: self.automation_generation.map(bytes).transpose()?,
+            automation_scheduled_at: optional_timestamp(self.automation_scheduled_at)?,
+            automation_manual: boolean(self.automation_manual)?,
+            automation_instruction: None,
             session_time_zone: None,
             locale: None,
             budget_deadline: None,
@@ -630,9 +630,9 @@ pub fn page_summary(page: PageView, account: Id) -> PageSummary {
     }
 }
 
-/// The Standing Work firing columns needed to rebuild its public history view.
+/// The Automation firing columns needed to rebuild its public history view.
 #[derive(Debug)]
-pub struct StandingHistoryRow {
+pub struct AutomationHistoryRow {
     pub scheduled_at: i64,
     pub fired_at: i64,
     pub outcome_json: String,
@@ -753,12 +753,12 @@ mod tests {
             message_id: Id::new().to_string(),
             origin: "user".to_owned(),
             quiet: 0,
-            standing_work_id: None,
-            standing_scheduled_at: None,
-            standing_command: None,
-            standing_interval: None,
-            standing_generation: None,
-            standing_manual: 0,
+            automation_id: None,
+            automation_scheduled_at: None,
+            automation_command: None,
+            automation_interval: None,
+            automation_generation: None,
+            automation_manual: 0,
             status: "failed".to_owned(),
             started_at: Some(1),
             started_seq: Some(2),

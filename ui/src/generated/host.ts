@@ -879,7 +879,7 @@ export type CreatedSpaceResponse = { space: HostSpace, };
 /**
  * Counts of a Member's Space-side resources that leaving or removal disposes.
  *
- * The preview names no Bot, Page, Group, or Standing Work: the caller only
+ * The preview names no Bot, Page, Group, or Automation: the caller only
  * learns how much will change.
  */
 export type DepartureImpact = {
@@ -892,9 +892,9 @@ owned_bots: number,
  */
 shared_bots: number,
 /**
- * Standing Work other Members created on those Bots.
+ * Automation other Members created on those Bots.
  */
-affected_other_standing_work: number,
+affected_other_automations: number,
 /**
  * Shared Pages that move to the Space Owner as read-only.
  */

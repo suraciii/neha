@@ -126,10 +126,10 @@ fn set_order_and_scalar_deltas_coalesce_and_keep_the_last_touch_seq() {
     overlay.push_user_order(user);
     overlay.commit_event();
     overlay.begin_event(seq(9));
-    overlay.set_standing_work_paused(true);
+    overlay.set_automations_paused(true);
     overlay.commit_event();
     overlay.begin_event(seq(10));
-    overlay.set_standing_work_paused(false);
+    overlay.set_automations_paused(false);
     overlay.commit_event();
 
     let expected = overlay.materialize();
@@ -138,7 +138,7 @@ fn set_order_and_scalar_deltas_coalesce_and_keep_the_last_touch_seq() {
     assert_eq!(delta.user_order.removed, vec![(0, user)]);
     assert_eq!(delta.user_order.appended, vec![user, user]);
     assert_eq!(delta.user_order.seq, Some(seq(8)));
-    let paused = delta.standing_work_paused.value.as_ref().unwrap();
+    let paused = delta.automations_paused.value.as_ref().unwrap();
     assert!(!paused.value);
     assert_eq!(paused.seq, seq(10));
     assert_eq!(expected.user_order, vec![user, user]);
@@ -847,7 +847,7 @@ fn a_seeded_two_hundred_event_batch_materializes_to_the_direct_state() {
                 Author::User(owner),
                 serde_json::json!({
                     "welcome_bot": seed & 1 == 0,
-                    "standing_work_paused": seed & 2 == 0,
+                    "automations_paused": seed & 2 == 0,
                 }),
                 seq,
             ),
@@ -865,7 +865,7 @@ fn a_seeded_two_hundred_event_batch_materializes_to_the_direct_state() {
                 let work = Id::new();
                 latest_work = Some(work);
                 acted_event(
-                    EventKind::StandingWorkAdded,
+                    EventKind::AutomationAdded,
                     Author::Bot(bot),
                     owner,
                     serde_json::json!({
@@ -882,7 +882,7 @@ fn a_seeded_two_hundred_event_batch_materializes_to_the_direct_state() {
                 )
             }
             _ => acted_event(
-                EventKind::StandingWorkUpdated,
+                EventKind::AutomationUpdated,
                 Author::Bot(bot),
                 owner,
                 serde_json::json!({"work": latest_work.unwrap(), "name": format!("updated-{index}")}),
@@ -1411,7 +1411,7 @@ fn remaining_event_kinds_have_representative_successful_delta_paths() {
     );
     let work = Id::new();
     push(
-        EventKind::StandingWorkAdded,
+        EventKind::AutomationAdded,
         Author::Bot(bot),
         serde_json::json!({
             "work": work,
@@ -1425,7 +1425,7 @@ fn remaining_event_kinds_have_representative_successful_delta_paths() {
         }),
     );
     push(
-        EventKind::StandingWorkStopped,
+        EventKind::AutomationStopped,
         Author::Bot(bot),
         serde_json::json!({
             "work": work,
@@ -1673,7 +1673,7 @@ fn space_web_search_configuration_rides_the_space_settings_delta() {
             Author::User(owner),
             serde_json::json!({
                 "welcome_bot": true,
-                "standing_work_paused": false,
+                "automations_paused": false,
                 "web_search": {"mode": "auto", "provider": "deepseek"},
             }),
             4,
@@ -2935,18 +2935,18 @@ fn event_checkpoints_are_optional_but_remain_the_default_contract() {
         0,
         "a caller that discards the overlay pays no per-event checkpoint clone"
     );
-    overlay.set_standing_work_paused(true);
+    overlay.set_automations_paused(true);
     overlay.commit_event();
-    assert!(overlay.standing_work_paused());
+    assert!(overlay.automations_paused());
 
     probes::reset();
     let mut rollback = OverlayState::new(&base);
     rollback.begin_event(seq(4));
     assert_eq!(probes::checkpoint_calls(), 1);
-    rollback.set_standing_work_paused(true);
+    rollback.set_automations_paused(true);
     rollback.rollback_event();
     assert!(
-        !rollback.standing_work_paused(),
+        !rollback.automations_paused(),
         "the default checkpoint still rolls a rejected event back"
     );
     rollback.commit_event();

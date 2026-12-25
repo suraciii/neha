@@ -1226,7 +1226,7 @@ fn a_historical_bot_update_with_cli_bridges_replays_cleanly() {
 }
 
 #[test]
-fn deleting_a_bot_removes_its_standing_work() {
+fn deleting_a_bot_removes_its_automations() {
     let mut state = State::default();
     let owner = Id::new();
     a_user(&mut state, owner, 1);
@@ -1243,7 +1243,7 @@ fn deleting_a_bot_removes_its_standing_work() {
     let work = Id::new();
     state
         .apply(&acted_event(
-            EventKind::StandingWorkAdded,
+            EventKind::AutomationAdded,
             Author::Bot(bot),
             owner,
             serde_json::json!({
@@ -1267,7 +1267,7 @@ fn deleting_a_bot_removes_its_standing_work() {
             5,
         ))
         .unwrap();
-    assert!(!state.standing_work.contains_key(&work));
+    assert!(!state.automation.contains_key(&work));
     assert!(
         !state.chat_runs.contains_key(&chat),
         "a deleted Bot leaves no Chat Run guard behind"

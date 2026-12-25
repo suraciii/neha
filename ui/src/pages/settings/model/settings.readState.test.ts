@@ -190,7 +190,7 @@ function answer(name: string): unknown {
       return {
         your_spaces_url: null,
         welcome_bot: true,
-        standing_work_paused: false,
+        automations_paused: false,
         default_thinking: "low",
       };
     case "session_list":
@@ -248,7 +248,7 @@ function harness(
   const commands = {
     command,
     subscribe,
-    supportsStandingWork: () => true,
+    supportsAutomations: () => true,
   } as unknown as Commands;
   const refreshVault =
     options.refreshVault ?? vi.fn(async (): Promise<VaultRefreshResult> => "ready");

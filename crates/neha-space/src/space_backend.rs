@@ -734,7 +734,7 @@ pub(crate) struct DepartureBotRow<'a> {
     pub access: &'a neha::record::BotAccess,
 }
 
-pub(crate) struct DepartureStandingWorkRow {
+pub(crate) struct DepartureAutomationRow {
     pub bot: Id,
     pub creator: Id,
 }
@@ -1050,9 +1050,9 @@ where
             access: &bot.access,
         }),
         state
-            .standing_work
+            .automation
             .values()
-            .map(|work| DepartureStandingWorkRow {
+            .map(|work| DepartureAutomationRow {
                 bot: work.bot,
                 creator: work.creator,
             }),
@@ -1098,7 +1098,7 @@ pub(crate) fn departure_impact_for_state(state: &ReplayState, account: Id) -> De
 /// Counts departure effects from the same rows used by the replayed State.
 pub(crate) fn departure_impact_for_rows<'a, B, S, G, D, P, T>(
     bots: B,
-    standing_work: S,
+    automation: S,
     groups: G,
     boards: D,
     pages: P,
@@ -1107,7 +1107,7 @@ pub(crate) fn departure_impact_for_rows<'a, B, S, G, D, P, T>(
 ) -> DepartureImpact
 where
     B: IntoIterator<Item = DepartureBotRow<'a>>,
-    S: IntoIterator<Item = DepartureStandingWorkRow>,
+    S: IntoIterator<Item = DepartureAutomationRow>,
     G: IntoIterator<Item = DepartureGroupRow<'a>>,
     D: IntoIterator<Item = DepartureBoardRow<'a>>,
     P: IntoIterator<Item = DeparturePageRow<'a>>,
@@ -1123,7 +1123,7 @@ where
         .iter()
         .filter(|bot| bot.access != &BotAccess::OwnerOnly)
         .count();
-    let affected_other_standing_work = standing_work
+    let affected_other_automations = automation
         .into_iter()
         .filter(|work| work.creator != account && owned_bots.iter().any(|bot| bot.id == work.bot))
         .count();
@@ -1172,7 +1172,7 @@ where
     DepartureImpact {
         owned_bots: owned_bots.len(),
         shared_bots,
-        affected_other_standing_work,
+        affected_other_automations,
         shared_pages_to_archive,
         private_pages_deleted,
         groups_needing_successor,
@@ -1263,7 +1263,7 @@ mod tests {
         ];
         let impact = departure_impact_for_rows(
             std::iter::empty::<DepartureBotRow<'_>>(),
-            std::iter::empty::<DepartureStandingWorkRow>(),
+            std::iter::empty::<DepartureAutomationRow>(),
             groups,
             std::iter::empty::<DepartureBoardRow<'_>>(),
             std::iter::empty::<DeparturePageRow<'_>>(),
@@ -1995,7 +1995,7 @@ mod tests {
         assert_eq!(impact.shared_pages_to_archive, 1);
         assert_eq!(impact.private_pages_deleted, 1);
         assert_eq!(impact.owned_bots, 1);
-        assert_eq!(impact.affected_other_standing_work, 0);
+        assert_eq!(impact.affected_other_automations, 0);
         assert_eq!(impact.groups_needing_successor, 0);
     }
 }

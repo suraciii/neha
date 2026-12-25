@@ -6,11 +6,11 @@ use crate::record::BotAccess;
 
 use super::ThinkingLevel;
 
-/// The parameters of `standing_work_create`.
+/// The parameters of `automation_create`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "surface.ts")]
 #[serde(deny_unknown_fields)]
-pub struct StandingWorkCreate {
+pub struct AutomationCreate {
     /// The Bot that performs the Automation.
     pub bot: Id,
     /// The Chat or Group its results return to; absent uses or opens the
@@ -21,7 +21,7 @@ pub struct StandingWorkCreate {
     /// Its short display name.
     pub name: String,
     /// Its schedule or Watcher.
-    pub trigger: crate::record::StandingTrigger,
+    pub trigger: crate::record::AutomationTrigger,
     /// The instruction a normal run receives.
     pub prompt: String,
     /// The IANA time zone for schedule evaluation; absent defaults to `UTC`.

@@ -769,8 +769,8 @@ pub enum ServerError {
     /// The startup expiry scan cannot complete.
     #[error("expiry error: {0}")]
     Expiry(String),
-    /// The startup Standing Work scan cannot complete.
-    #[error("Standing Work error: {0}")]
+    /// The startup Automation scan cannot complete.
+    #[error("Automation error: {0}")]
     Standing(String),
     /// A listener beyond this machine has no TLS proxy in front.
     #[error("listener error: {0}")]
@@ -1132,12 +1132,12 @@ pub mod test_support {
         server.store.simulate_crash_for_test().await;
     }
 
-    /// Starts the real Standing Work scheduler for a cold runtime.
+    /// Starts the real Automation scheduler for a cold runtime.
     #[cfg(feature = "postgres")]
     pub async fn spawn_standing_for_test(
         server: Arc<SpaceServer>,
     ) -> Result<tokio::task::JoinHandle<()>, String> {
-        crate::commands::standing_loop::spawn(
+        crate::commands::automation_loop::spawn(
             Arc::clone(&server.plane),
             server.run_deps(),
             server.subscribe_stopping(),
@@ -1266,17 +1266,17 @@ pub mod test_support {
             command: neha::id::Id::new(),
             settles_command: false,
             allow_silent: false,
-            origin: neha::record::RunOrigin::StandingWork,
+            origin: neha::record::RunOrigin::Automation,
             origin_attended: false,
-            origin_standing_work: None,
-            standing_work: None,
+            origin_automation: None,
+            automation: None,
             quiet: false,
-            standing_command: None,
-            standing_interval: None,
-            standing_generation: None,
-            standing_scheduled_at: None,
-            standing_manual: false,
-            standing_instruction: None,
+            automation_command: None,
+            automation_interval: None,
+            automation_generation: None,
+            automation_scheduled_at: None,
+            automation_manual: false,
+            automation_instruction: None,
             session_time_zone: None,
             budget_deadline: None,
             message: neha::id::Id::new(),
@@ -1634,9 +1634,9 @@ pub mod test_support {
         server.push.clear_account_cleanup_failure_for_test();
     }
 
-    /// Creates one Standing Work item through the Space's production automation seam.
+    /// Creates one Automation through the Space's production automation seam.
     #[allow(clippy::too_many_arguments)]
-    pub async fn create_standing_work_for_test(
+    pub async fn create_automation_for_test(
         server: &SpaceServer,
         command: neha::id::Id,
         fingerprint: String,
@@ -1644,12 +1644,12 @@ pub mod test_support {
         conversation: neha::id::Id,
         creator: neha::id::Id,
         name: String,
-        trigger: neha::record::StandingTrigger,
+        trigger: neha::record::AutomationTrigger,
         prompt: String,
         time_zone: String,
     ) -> Result<neha::id::Id, ApiError> {
         Ok(server
-            .standing_ops()
+            .automation_ops()
             .create(
                 command,
                 fingerprint,
@@ -1665,16 +1665,16 @@ pub mod test_support {
             .work)
     }
 
-    /// Fires one Standing Work item and returns the recorded outcome (or `None`
+    /// Fires one Automation and returns the recorded outcome (or `None`
     /// when a quiet Watcher check was queued).
-    pub async fn fire_standing_work_for_test(
+    pub async fn fire_automation_for_test(
         server: &SpaceServer,
         work: neha::id::Id,
         now: neha::time::Timestamp,
         manual: bool,
-    ) -> Result<Option<neha::record::StandingOutcome>, ApiError> {
+    ) -> Result<Option<neha::record::AutomationOutcome>, ApiError> {
         match server
-            .standing_ops()
+            .automation_ops()
             .fire(work, now, manual, neha::id::Id::new(), None, None)
             .await?
         {
@@ -2246,15 +2246,15 @@ pub mod test_support {
                     settles_command: true,
                     origin: neha::record::RunOrigin::User,
                     origin_attended: false,
-                    origin_standing_work: None,
-                    standing_work: None,
+                    origin_automation: None,
+                    automation: None,
                     quiet: false,
-                    standing_command: None,
-                    standing_interval: None,
-                    standing_generation: None,
-                    standing_scheduled_at: None,
-                    standing_manual: false,
-                    standing_instruction: None,
+                    automation_command: None,
+                    automation_interval: None,
+                    automation_generation: None,
+                    automation_scheduled_at: None,
+                    automation_manual: false,
+                    automation_instruction: None,
                     session_time_zone: None,
                     budget_deadline: None,
                     allow_silent: false,

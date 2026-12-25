@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { create } from "fontkit";
 import { flush } from "solid-js";
 import { describe, expect, it } from "vitest";
-import { standingRelative } from "@/pages/chat/model/standing";
+import { automationRelative } from "@/pages/chat/model/automation";
 import { catalogs, setLocale } from "@/shared/i18n";
 import { ZH_VENDOR_DISPLAY_NAMES } from "@/shared/lib/domain";
 import { dateTimeLabel, dayLabel } from "@/shared/lib/format";
@@ -104,7 +104,7 @@ describe("bundled CJK font", () => {
       ...dateSamples.map((date) => dayLabel(date.toISOString(), "zh-CN")),
       ...dateSamples.map((date) => dateTimeLabel(date.toISOString(), "zh-CN", "Asia/Shanghai")),
       ...[-30_000, -300_000, -7_200_000, -86_400_000, 172_800_000].map((offset) =>
-        standingRelative(new Date(now + offset).toISOString(), now, "zh-CN"),
+        automationRelative(new Date(now + offset).toISOString(), now, "zh-CN"),
       ),
       new Intl.DateTimeFormat("zh-CN", {
         year: "numeric",

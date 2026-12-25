@@ -166,7 +166,7 @@ function harness(
         return {
           your_spaces_url: null,
           welcome_bot: true,
-          standing_work_paused: false,
+          automations_paused: false,
         };
       }
       if (name === "user_set_role" || name === "user_transfer") return { user: "u2", users: [] };
@@ -560,7 +560,7 @@ describe("Space Settings requests", () => {
     const impact: DepartureImpact = {
       owned_bots: 0,
       shared_bots: 0,
-      affected_other_standing_work: 0,
+      affected_other_automations: 0,
       shared_pages_to_archive: 0,
       private_pages_deleted: 0,
       groups_needing_successor: 0,
@@ -633,7 +633,7 @@ describe("Space Settings requests", () => {
             your_spaces_url: null,
             space_name: "Work",
             welcome_bot: true,
-            standing_work_paused: false,
+            automations_paused: false,
           };
         }
         return undefined;
@@ -662,25 +662,25 @@ describe("Space Settings requests", () => {
     // policy another admin may have changed in the meantime.
     const stored = {
       welcome_bot: true,
-      standing_work_paused: false,
+      automations_paused: false,
       allow_personal_providers: true,
     };
     const { settings, state, command } = harness(account, config, (name, args) => {
       if (name !== "space_update") return undefined;
       const changed = args as Partial<typeof stored>;
-      for (const key of ["standing_work_paused", "allow_personal_providers"] as const) {
+      for (const key of ["automations_paused", "allow_personal_providers"] as const) {
         if (changed[key] !== undefined) stored[key] = changed[key];
       }
       return { ...stored, user: "u1" };
     });
     await settings.refreshSpacePolicies();
 
-    expect(await settings.setStandingWorkPaused(true)).toBe(true);
-    expect(command).toHaveBeenCalledWith("space_update", { standing_work_paused: true });
+    expect(await settings.setAutomationsPaused(true)).toBe(true);
+    expect(command).toHaveBeenCalledWith("space_update", { automations_paused: true });
 
     expect(await settings.setAllowPersonalProviders(false)).toBe(true);
     expect(command).toHaveBeenCalledWith("space_update", { allow_personal_providers: false });
-    expect(state.standingWorkPaused).toBe(true);
+    expect(state.automationsPaused).toBe(true);
     expect(state.allowPersonalProviders).toBe(false);
   });
 

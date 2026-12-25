@@ -39,7 +39,7 @@ use neha_record::store::PruneEventsReport;
 
 use super::archive::WorkspaceArchiveRow;
 #[cfg(test)]
-use super::read::{HistoryRequest, MessageSearch, StandingBaselineRequest};
+use super::read::{AutomationBaselineRequest, HistoryRequest, MessageSearch};
 use super::read::{ReadRequest, ReadResponse};
 use super::rows::{
     BotCostTotals, ComputeUsageRecordRow, RunCostTotals, StoredMemberQuota, StoredQuotaPolicy,
@@ -155,7 +155,7 @@ impl ReadBackend for PostgresReader {
         })
     }
 
-    fn standing_prompt_source(
+    fn automation_prompt_source(
         &self,
         work: Id,
     ) -> BoxFuture<'_, Result<Option<(String, Id)>, StoreError>> {
@@ -238,7 +238,7 @@ impl ReadBackend for PostgresStore {
         })
     }
 
-    fn standing_prompt_source(
+    fn automation_prompt_source(
         &self,
         work: Id,
     ) -> BoxFuture<'_, Result<Option<(String, Id)>, StoreError>> {
@@ -1148,7 +1148,7 @@ impl PostgresStore {
             }
         }
         // Passivation must keep an archive deadline alive: a cold Space with
-        // no Standing Work or expiry would otherwise disappear from the wake
+        // no Automation or expiry would otherwise disappear from the wake
         // scanner before its silent Workspace is due.
         let (effective_wakeup, archive_rows) = self
             .effective_wakeup(&mut tx.exec(), next_wakeup_at, Timestamp::now())
@@ -2685,7 +2685,7 @@ mod tests {
             .unwrap()
     }
 
-    /// Appends a minimal valid Space with one far-future Standing Work.
+    /// Appends a minimal valid Space with one far-future Automation.
     async fn append_standing_setup(
         record: &dyn crate::store::RecordBackend,
         owner: Id,
@@ -2721,7 +2721,7 @@ mod tests {
                         json!({"chat": chat, "owner": owner, "bot": bot}),
                     ),
                     EventDraft::new(
-                        EventKind::StandingWorkAdded,
+                        EventKind::AutomationAdded,
                         Author::Bot(bot),
                         json!({
                             "work": work,
@@ -2745,7 +2745,7 @@ mod tests {
         pool: &PgPool,
         space: Id,
         work: Id,
-        seed: &crate::store::read::standing_baseline_fixture::Seed,
+        seed: &crate::store::read::automation_baseline_fixture::Seed,
     ) {
         let mut tx = ScopedPgTx::begin_space_tx(pool, space).await.unwrap();
         if seed.legacy {
@@ -2755,7 +2755,7 @@ mod tests {
                  quiet, standing_work_id, standing_scheduled_at, status, seq, usage_seq, \
                  cwd_writable, usage_uncached_input, usage_cache_read, usage_cache_write, \
                  usage_output, usage_reasoning, usage_web_search_requests, steps_json, plan_json\
-                 ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'standing_work', $8, $9, $10, $11, \
+                 ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'automation', $8, $9, $10, $11, \
                  $12, 0, 0, 0, 0, 0, 0, 0, 0, '[]', '[]')",
             )
             .bind(*space.as_uuid())
@@ -2782,7 +2782,7 @@ mod tests {
                  usage_seq, cwd_writable, usage_uncached_input, usage_cache_read, \
                  usage_cache_write, usage_output, usage_reasoning, usage_web_search_requests, steps_json, \
                  plan_json\
-                 ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'standing_work', $8, $9, $10, $11, \
+                 ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'automation', $8, $9, $10, $11, \
                  $12, $13, $14, $15, $16, 0, 0, 0, 0, 0, 0, 0, 0, '[]', '[]')",
             )
             .bind(*space.as_uuid())
@@ -2843,22 +2843,22 @@ mod tests {
     async fn insert_standing_fixture(
         pool: &PgPool,
         space: Id,
-        fixture: &crate::store::read::standing_baseline_fixture::Fixture,
+        fixture: &crate::store::read::automation_baseline_fixture::Fixture,
     ) {
         for seed in &fixture.seeds {
             insert_standing_seed(pool, space, fixture.work, seed).await;
         }
     }
 
-    async fn standing_stdout(
+    async fn automation_stdout(
         pool: &PgPool,
         space: Id,
-        request: StandingBaselineRequest,
+        request: AutomationBaselineRequest,
     ) -> Option<String> {
-        read_projection_snapshot(pool, space, ReadRequest::StandingBaseline(request))
+        read_projection_snapshot(pool, space, ReadRequest::AutomationBaseline(request))
             .await
             .unwrap()
-            .standing_baseline()
+            .automation_baseline()
             .unwrap()
             .map(|shell| shell.stdout)
     }
@@ -2871,23 +2871,23 @@ mod tests {
         let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
         let space = Id::new();
         let other_space = Id::new();
-        let fixture = crate::store::read::standing_baseline_fixture::contract_fixture();
+        let fixture = crate::store::read::automation_baseline_fixture::contract_fixture();
         insert_standing_fixture(&pool, other_space, &fixture).await;
         assert_eq!(
-            standing_stdout(&pool, space, fixture.request(100, false)).await,
+            automation_stdout(&pool, space, fixture.request(100, false)).await,
             None,
             "another Space's baseline is invisible through the runtime RLS role"
         );
 
         for fixture in [
-            crate::store::read::standing_baseline_fixture::legacy_fixture(),
-            crate::store::read::standing_baseline_fixture::mixed_legacy_fixture(),
-            crate::store::read::standing_baseline_fixture::malformed_fixture(false),
-            crate::store::read::standing_baseline_fixture::malformed_fixture(true),
+            crate::store::read::automation_baseline_fixture::legacy_fixture(),
+            crate::store::read::automation_baseline_fixture::mixed_legacy_fixture(),
+            crate::store::read::automation_baseline_fixture::malformed_fixture(false),
+            crate::store::read::automation_baseline_fixture::malformed_fixture(true),
         ] {
             insert_standing_fixture(&pool, space, &fixture).await;
             assert_eq!(
-                standing_stdout(&pool, space, fixture.request(100, false)).await,
+                automation_stdout(&pool, space, fixture.request(100, false)).await,
                 None
             );
         }
@@ -3197,7 +3197,7 @@ mod tests {
             ("runs_active_bot", "subagent IS NULL"),
             ("runs_pending_delivery", "delivered = 0"),
             ("runs_active_subagent", "subagent IS NOT NULL"),
-            ("runs_standing_active", "origin = 'standing_work'"),
+            ("runs_standing_active", "origin = 'automation'"),
             ("runs_standing_quiet", "quiet = 1"),
         ] {
             let definition: String = sqlx::query_scalar(
@@ -4196,7 +4196,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn standing_work_changes_update_the_wakeup_index_in_the_same_transaction() {
+    async fn automation_changes_update_the_wakeup_index_in_the_same_transaction() {
         let Some(url) = crate::postgres::test_database_url() else {
             eprintln!("skipping PostgreSQL wakeup test: NEHA_TEST_DATABASE_URL is not set");
             return;
@@ -4273,13 +4273,13 @@ mod tests {
         let scheduled_at =
             Timestamp::from_microseconds(now.as_microseconds() - 60 * 60 * 1_000_000).unwrap();
         let stale = Timestamp::from_microseconds(scheduled_at.as_microseconds() + day).unwrap();
-        let added = neha::record::StandingWorkAdded {
+        let added = neha::record::AutomationAdded {
             work,
             bot,
             conversation: chat,
             creator: user,
             name: "daily".to_owned(),
-            trigger: neha::record::StandingTrigger::Schedule(neha::record::StandingSchedule {
+            trigger: neha::record::AutomationTrigger::Schedule(neha::record::AutomationSchedule {
                 at: Some(due),
                 ..Default::default()
             }),
@@ -4292,7 +4292,7 @@ mod tests {
                 "wakeup:add",
                 vec![
                     EventDraft::new(
-                        EventKind::StandingWorkAdded,
+                        EventKind::AutomationAdded,
                         Author::Bot(bot),
                         serde_json::to_value(added).unwrap(),
                     )
@@ -4318,16 +4318,16 @@ mod tests {
             message,
             settles_command: true,
             allow_silent: false,
-            origin: neha::record::RunOrigin::StandingWork,
-            standing_work: Some(work),
-            origin_standing_work: None,
+            origin: neha::record::RunOrigin::Automation,
+            automation: Some(work),
+            origin_automation: None,
             quiet: false,
-            standing_command: None,
-            standing_interval: None,
-            standing_generation: None,
-            standing_scheduled_at: Some(scheduled_at),
-            standing_manual: false,
-            standing_instruction: None,
+            automation_command: None,
+            automation_interval: None,
+            automation_generation: None,
+            automation_scheduled_at: Some(scheduled_at),
+            automation_manual: false,
+            automation_instruction: None,
             session_time_zone: None,
             locale: None,
             external_taint: None,
@@ -4335,7 +4335,7 @@ mod tests {
         store
             .append(AppendRequest::new(
                 Id::new(),
-                "wakeup:queue-standing-run",
+                "wakeup:queue-automation-run",
                 vec![
                     EventDraft::new(
                         EventKind::RunQueued,
@@ -4355,7 +4355,7 @@ mod tests {
         store
             .append(AppendRequest::new(
                 Id::new(),
-                "wakeup:start-standing-run",
+                "wakeup:start-automation-run",
                 vec![
                     EventDraft::new(
                         EventKind::RunStarted,
@@ -4381,9 +4381,9 @@ mod tests {
                 "wakeup:remove",
                 vec![
                     EventDraft::new(
-                        EventKind::StandingWorkRemoved,
+                        EventKind::AutomationRemoved,
                         Author::Bot(bot),
-                        serde_json::to_value(neha::record::StandingWorkRemoved { work }).unwrap(),
+                        serde_json::to_value(neha::record::AutomationRemoved { work }).unwrap(),
                     )
                     .acting(user),
                 ],
@@ -4397,13 +4397,13 @@ mod tests {
     #[test]
     fn every_projection_change_refreshes_the_wakeup_index() {
         for kind in [
-            EventKind::StandingWorkAdded,
-            EventKind::StandingWorkUpdated,
-            EventKind::StandingWorkRemoved,
-            EventKind::StandingWorkFired,
-            EventKind::StandingWorkFingerprint,
-            EventKind::StandingWorkAutoPaused,
-            EventKind::StandingWorkStopped,
+            EventKind::AutomationAdded,
+            EventKind::AutomationUpdated,
+            EventKind::AutomationRemoved,
+            EventKind::AutomationFired,
+            EventKind::AutomationFingerprint,
+            EventKind::AutomationAutoPaused,
+            EventKind::AutomationStopped,
             EventKind::BotDeleted,
             EventKind::GroupDeleted,
             EventKind::GroupMemberRemoved,
@@ -4736,7 +4736,7 @@ mod tests {
         let day = 86_400_000_000_i64;
         let hour = 3_600_000_000_i64;
         let now = Timestamp::now().as_microseconds();
-        let standing_due = now + hour;
+        let automation_due = now + hour;
         let archive_due = now + 2 * hour;
         record
             .upsert_workspace_archive(WorkspaceArchiveRow {
@@ -4779,7 +4779,7 @@ mod tests {
                         json!({"chat": chat, "owner": owner, "bot": bot}),
                     ),
                     EventDraft::new(
-                        EventKind::StandingWorkAdded,
+                        EventKind::AutomationAdded,
                         Author::Bot(bot),
                         json!({
                             "work": work,
@@ -4788,7 +4788,7 @@ mod tests {
                             "creator": owner,
                             "name": "Later",
                             "prompt": "check",
-                            "trigger": {"kind": "schedule", "at": Timestamp::from_microseconds(standing_due).unwrap()},
+                            "trigger": {"kind": "schedule", "at": Timestamp::from_microseconds(automation_due).unwrap()},
                             "time_zone": "UTC",
                         }),
                     )
@@ -4802,11 +4802,11 @@ mod tests {
             crate::postgres::cluster::next_wakeup(&pool, space)
                 .await
                 .unwrap(),
-            Some(Timestamp::from_microseconds(standing_due).unwrap())
+            Some(Timestamp::from_microseconds(automation_due).unwrap())
         );
 
         // Removing the last Bot accelerates the archive deadline before the
-        // Standing Work one; a non-wakeup commit still refreshes the index.
+        // Automation one; a non-wakeup commit still refreshes the index.
         let unassigned = now + 5_000_000;
         record
             .record_computer_unassigned(computer, unassigned)
@@ -4903,7 +4903,7 @@ mod tests {
             })
             .await
             .unwrap();
-        // A cold Space has no Standing Work or expiry deadline of its own.
+        // A cold Space has no Automation or expiry deadline of its own.
         record
             .close_projected_releasing_lease(Seq::ZERO, None)
             .await
@@ -5325,7 +5325,7 @@ mod tests {
         let bot = Id::new();
         let chat = Id::new();
         let work = Id::new();
-        let standing_due = Timestamp::from_microseconds(4_102_444_800_000_000).unwrap();
+        let automation_due = Timestamp::from_microseconds(4_102_444_800_000_000).unwrap();
         let projected = ProjectedStore::open(record.clone()).await.unwrap();
         append_standing_setup(
             projected.as_ref(),
@@ -5334,12 +5334,12 @@ mod tests {
             bot,
             chat,
             work,
-            standing_due,
+            automation_due,
         )
         .await;
         assert_eq!(
             persisted_wakeup(&pool, space).await,
-            Some(standing_due),
+            Some(automation_due),
             "with archiving off the projection-only deadline is written"
         );
 
@@ -5362,13 +5362,13 @@ mod tests {
             .unwrap();
         assert_eq!(
             persisted_wakeup(&pool, space).await,
-            Some(standing_due),
+            Some(automation_due),
             "an active row contributes nothing while archiving is disabled"
         );
         projected.prepare_passivation().await.unwrap();
         assert_eq!(
             persisted_wakeup(&pool, space).await,
-            Some(standing_due),
+            Some(automation_due),
             "passivation keeps the projection-only deadline while archiving is off"
         );
         drop(projected);
@@ -7022,7 +7022,7 @@ mod runtime_read_tests {
                      usage_seq, cwd_writable, usage_uncached_input, usage_cache_read, \
                      usage_cache_write, usage_output, usage_reasoning, usage_web_search_requests, steps_json, \
                      plan_json, delivered\
-                 ) VALUES ($1, $2, $3, $4, $5, 'cmd', 'm', 'standing_work', $6, $7, $8, $9, $10, \
+                 ) VALUES ($1, $2, $3, $4, $5, 'cmd', 'm', 'automation', $6, $7, $8, $9, $10, \
                             0, 0, 0, 0, 0, 0, 0, 0, '[]', '[]', 0)",
             )
             .bind(*target_space.as_uuid())
@@ -7044,32 +7044,32 @@ mod runtime_read_tests {
             read_projection_snapshot(
                 &pool,
                 space,
-                ReadRequest::StandingActiveRuns { work: Some(work) }
+                ReadRequest::AutomationActiveRuns { work: Some(work) }
             )
             .await
             .unwrap()
-            .standing_active_runs()
+            .automation_active_runs()
             .unwrap(),
             [active_run]
         );
         let occ = read_projection_snapshot(
             &pool,
             space,
-            ReadRequest::StandingOccurrence {
+            ReadRequest::AutomationOccurrence {
                 work,
                 scheduled_at: t2,
             },
         )
         .await
         .unwrap()
-        .standing_occurrence()
+        .automation_occurrence()
         .unwrap();
         assert!(occ.firing.is_none());
         assert_eq!(occ.check_run, Some(unfired_check));
         let handled = read_projection_snapshot(
             &pool,
             space,
-            ReadRequest::StandingHandledOccurrences {
+            ReadRequest::AutomationHandledOccurrences {
                 work,
                 from: t1,
                 until: Some(t2),
@@ -7077,15 +7077,15 @@ mod runtime_read_tests {
         )
         .await
         .unwrap()
-        .standing_handled_occurrences()
+        .automation_handled_occurrences()
         .unwrap();
         assert!(handled.contains(&t2));
         assert!(!handled.contains(&t1));
         assert_eq!(
-            read_projection_snapshot(&pool, space, ReadRequest::StandingUnfiredChecks)
+            read_projection_snapshot(&pool, space, ReadRequest::AutomationUnfiredChecks)
                 .await
                 .unwrap()
-                .standing_unfired_checks()
+                .automation_unfired_checks()
                 .unwrap(),
             [unfired_check]
         );
@@ -7154,7 +7154,7 @@ mod runtime_read_tests {
         assert!(snapshot.message(boundary_msg).is_some());
         assert!(snapshot.message(live_msg).is_some());
 
-        // Forced plans prove both Standing Work partial indexes are chosen on PG.
+        // Forced plans prove both Automation partial indexes are chosen on PG.
         let mut tx = ScopedPgTx::begin_read(&pool, space).await.unwrap();
         sqlx::query("SET LOCAL enable_seqscan = off")
             .execute(tx.conn_mut())
@@ -7163,7 +7163,7 @@ mod runtime_read_tests {
         for (sql, expected_index) in [
             (
                 "EXPLAIN (FORMAT TEXT) SELECT run_id FROM runs \
-                 WHERE space_id = $1 AND origin = 'standing_work' \
+                 WHERE space_id = $1 AND origin = 'automation' \
                    AND status IN ('queued', 'running', 'waiting') \
                    AND standing_work_id = $2 ORDER BY seq ASC",
                 "runs_standing_active",
@@ -7351,7 +7351,7 @@ mod runtime_read_tests {
             "ActionStarted/ActionFinished/RunReply/RunStep must skip redundant space_next_wakeups writes"
         );
 
-        // Adding a scheduled Standing Work writes the new deadline to PostgreSQL.
+        // Adding a scheduled Automation writes the new deadline to PostgreSQL.
         let due = Timestamp::from_microseconds(Timestamp::now().as_microseconds() + 3_600_000_000)
             .unwrap();
         let work = Id::new();
@@ -7361,7 +7361,7 @@ mod runtime_read_tests {
                 "wakeup:standing".to_owned(),
                 vec![
                     EventDraft::new(
-                        EventKind::StandingWorkAdded,
+                        EventKind::AutomationAdded,
                         Author::Bot(bot),
                         json!({
                             "work": work,

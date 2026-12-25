@@ -8,9 +8,9 @@ use std::collections::HashMap;
 use neha::id::Id;
 use neha::memory::{MemoryKind, MemoryScope, MemorySourceKind};
 use neha::record::{
-    ActionStatus, ApprovalReason, ApprovalScope, Author, BotAccess, CardData, Caution,
-    ComputerSharing, GroupBotSubscription, GroupMemberRef, GroupRole, PlanEntry, QuestionDecision,
-    QuestionInput, RuleEffect, RunWaitReason, ScreenGeometry, StandingOutcome, StandingTrigger,
+    ActionStatus, ApprovalReason, ApprovalScope, Author, AutomationOutcome, AutomationTrigger,
+    BotAccess, CardData, Caution, ComputerSharing, GroupBotSubscription, GroupMemberRef, GroupRole,
+    PlanEntry, QuestionDecision, QuestionInput, RuleEffect, RunWaitReason, ScreenGeometry,
     TakeoverAnswer,
 };
 use neha::seq::Seq;
@@ -1270,7 +1270,7 @@ pub struct ActionView {
     pub status: ActionStatus,
     /// The text the Model reads.
     pub output: String,
-    /// Structured shell output, used by Standing Work fingerprints.
+    /// Structured shell output, used by Automation fingerprints.
     #[serde(skip)]
     pub shell: Option<Box<neha::record::ShellOutput>>,
     /// Whether the output dropped bytes.
@@ -1417,37 +1417,37 @@ pub struct RunView {
     /// child. It is not part of the wire view.
     #[serde(skip)]
     pub origin_attended: bool,
-    /// The Schedule Standing Work this Run derives from, when it does.
+    /// The Schedule Automation this Run derives from, when it does.
     ///
     /// Captured when the Run is queued and inherited across the Subagent and
     /// Delivery chain, so the owner's own Schedule keeps its trust after the
     /// starting Run leaves Hot state. It is not part of the wire view.
     #[serde(skip)]
-    pub origin_standing_work: Option<Id>,
-    /// The Standing Work that owns this run, when it has one.
+    pub origin_automation: Option<Id>,
+    /// The Automation that owns this run, when it has one.
     #[serde(skip)]
-    pub standing_work: Option<Id>,
+    pub automation: Option<Id>,
     /// Whether this is a quiet Watcher check, absent from Chat state and roster.
     #[serde(default)]
     pub quiet: bool,
     /// The exact Watcher command captured when this quiet check was queued.
     #[serde(skip)]
-    pub standing_command: Option<String>,
+    pub automation_command: Option<String>,
     /// The Watcher interval captured with that command.
     #[serde(skip)]
-    pub standing_interval: Option<u64>,
+    pub automation_interval: Option<u64>,
     /// The configuration generation that dispatched this check.
     #[serde(skip)]
-    pub standing_generation: Option<u64>,
-    /// The original Standing Work occurrence this run serves.
+    pub automation_generation: Option<u64>,
+    /// The original Automation occurrence this run serves.
     #[serde(skip)]
-    pub standing_scheduled_at: Option<Timestamp>,
+    pub automation_scheduled_at: Option<Timestamp>,
     /// Whether Run now requested this run.
     #[serde(skip)]
-    pub standing_manual: bool,
-    /// The Space-assembled Standing Work context, kept for replay.
+    pub automation_manual: bool,
+    /// The Space-assembled Automation context, kept for replay.
     #[serde(skip)]
-    pub standing_instruction: Option<String>,
+    pub automation_instruction: Option<String>,
     /// The creating session's IANA time zone.
     #[serde(skip)]
     pub session_time_zone: Option<String>,
@@ -2022,11 +2022,11 @@ impl QuestionView {
     }
 }
 
-/// A Standing Work item as a client reads it.
+/// An Automation as a client reads it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "state.ts")]
-pub struct StandingWorkView {
-    /// The Standing Work identifier.
+pub struct AutomationView {
+    /// The Automation identifier.
     pub work: Id,
     /// The Bot that performs it.
     pub bot: Id,
@@ -2037,7 +2037,7 @@ pub struct StandingWorkView {
     /// Its short display name.
     pub name: String,
     /// Its schedule or Watcher.
-    pub trigger: StandingTrigger,
+    pub trigger: AutomationTrigger,
     /// The instruction a normal run receives.
     pub prompt: String,
     /// The User who last wrote its prompt.
@@ -2084,16 +2084,16 @@ pub struct StandingWorkView {
     pub workday_calendar_known: Option<bool>,
 }
 
-/// One Standing Work occurrence in history.
+/// One Automation occurrence in history.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "state.ts")]
-pub struct StandingWorkFireView {
+pub struct AutomationFireView {
     /// The original scheduled instant.
     pub scheduled_at: Timestamp,
     /// When the Space recorded the outcome.
     pub fired_at: Timestamp,
     /// What the occurrence did.
-    pub outcome: StandingOutcome,
+    pub outcome: AutomationOutcome,
     /// The normal or quiet run's current status.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_status: Option<RunStatus>,

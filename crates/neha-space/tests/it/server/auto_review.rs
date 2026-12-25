@@ -615,7 +615,7 @@ async fn automation_reviews_with_its_user_prompt() {
     let work = {
         let state = running.test_fields().state.read().unwrap();
         state
-            .standing_work
+            .automation
             .values()
             .find(|work| work.prompt == "create the issue for the report")
             .map(|work| work.work)
@@ -623,12 +623,7 @@ async fn automation_reviews_with_its_user_prompt() {
     };
 
     let mut worker = open_socket_with(&running, &token, &[]).await;
-    let triggered = command(
-        &mut worker,
-        Id::new(),
-        CommandCall::StandingWorkRun { work },
-    )
-    .await;
+    let triggered = command(&mut worker, Id::new(), CommandCall::AutomationRun { work }).await;
     let run: Id = serde_json::from_value(triggered["outcome"]["run"].clone())
         .expect("the automation run names its Run");
     let synthetic = running
@@ -1344,16 +1339,11 @@ async fn never_ask_keeps_a_tainted_first_mcp_write_in_an_automation() {
     let works = command(
         &mut worker,
         Id::new(),
-        CommandCall::StandingWorkList { bot: Some(bot) },
+        CommandCall::AutomationList { bot: Some(bot) },
     )
     .await;
     let work: Id = serde_json::from_value(works[0]["work"].clone()).expect("the Automation id");
-    let triggered = command(
-        &mut worker,
-        Id::new(),
-        CommandCall::StandingWorkRun { work },
-    )
-    .await;
+    let triggered = command(&mut worker, Id::new(), CommandCall::AutomationRun { work }).await;
     let run: Id =
         serde_json::from_value(triggered["outcome"]["run"].clone()).expect("the Automation Run id");
 
@@ -1442,7 +1432,7 @@ fn draft_automation() -> Value {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn standard_asks_before_a_tainted_standing_work_create() {
+async fn standard_asks_before_a_tainted_automation_create() {
     let (_dir, running, invite) =
         running_with_config("[approvals]\nreview_model = \"review-model\"\n").await;
     let (mut socket, _token) = admin(&running, &invite).await;
@@ -1460,7 +1450,7 @@ async fn standard_asks_before_a_tainted_standing_work_create() {
     let approval = approval_for_run(&mut socket, run).await;
     assert_eq!(
         approval["reason"], "review",
-        "Standard asks the User before a tainted Standing Work write"
+        "Standard asks the User before a tainted Automation write"
     );
     assert!(
         approval.get("review_reason").is_none_or(Value::is_null),
@@ -1571,7 +1561,7 @@ async fn a_subagent_delivery_taints_the_run_that_reads_it() {
     let (mut socket, _token) = admin(&running, &invite).await;
     // The parent finishes its spawn turn before the child is released, so the
     // child's answer can only be read by the delivery Run, whose first step
-    // asks for Standing Work. A clean Run would run that write without a card.
+    // asks for Automation. A clean Run would run that write without a card.
     let (base, provider_task, _parent_gates, child_gates, _recorded) = subagent_gated_provider(
         vec![
             tool(
@@ -1606,10 +1596,10 @@ async fn a_subagent_delivery_taints_the_run_that_reads_it() {
         .await
         .into_iter()
         .find(|view| view["tool"] == json!("automation_create"))
-        .expect("the Run that read the delivery asks before it creates Standing Work");
+        .expect("the Run that read the delivery asks before it creates Automation");
     assert_eq!(
         approval["reason"], "review",
-        "a tainted Run's Standing Work write is a Review card under Standard"
+        "a tainted Run's Automation write is a Review card under Standard"
     );
     let delivery: Id = serde_json::from_value(approval["run"].clone()).unwrap();
     let (origin, consumed) = {

@@ -83,7 +83,7 @@ pub struct HotProjectionRows {
     pub group_members: Vec<crate::projection::GroupMemberRow>,
     pub boards: Vec<crate::projection::BoardRow>,
     pub board_grants: Vec<crate::projection::BoardGrantRow>,
-    pub standing_works: Vec<crate::projection::StandingWorkRow>,
+    pub automations: Vec<crate::projection::AutomationRow>,
     pub space_settings: Vec<crate::projection::SpaceSettingsRow>,
     pub space_users: Vec<crate::projection::SpaceUserRow>,
     pub providers: Vec<crate::projection::ProviderRow>,

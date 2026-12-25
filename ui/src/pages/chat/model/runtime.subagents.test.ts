@@ -43,7 +43,7 @@ function runtime() {
   const commands = {
     command,
     subscribe: vi.fn(async () => {}),
-    supportsStandingWork: () => true,
+    supportsAutomations: () => true,
   } as unknown as Commands;
   const [chatState, setChatState] = createStore(emptyChatState());
   let value!: ReturnType<typeof createChatRuntime>;

@@ -496,8 +496,8 @@ const BADGE_NAME = /(?:^|[-_])(?:badge|status|state|tag|pill|chip)(?:$|[-_])/i;
 // component that cannot rename them today still cannot re-invent their size.
 const PRIVATE_BADGE_NAMES = new Set([
   "host__badge",
-  "standing-work__status",
-  "standing-work__outcome",
+  "automation__status",
+  "automation__outcome",
   "task-card__state",
   "task-card__tag",
   "task-list__tag",

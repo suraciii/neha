@@ -80,30 +80,29 @@ fn every_command_variant_has_a_declared_result() {
                 result_type("presence_report").expect("the map answers presence_report");
                 "presence_report"
             }
-            CommandCall::StandingWorkList { .. } => {
-                result_type("standing_work_list").expect("the map answers standing_work_list");
-                "standing_work_list"
+            CommandCall::AutomationList { .. } => {
+                result_type("automation_list").expect("the map answers automation_list");
+                "automation_list"
             }
-            CommandCall::StandingWorkCreate(..) => {
-                result_type("standing_work_create").expect("the map answers standing_work_create");
-                "standing_work_create"
+            CommandCall::AutomationCreate(..) => {
+                result_type("automation_create").expect("the map answers automation_create");
+                "automation_create"
             }
-            CommandCall::StandingWorkUpdate(..) => {
-                result_type("standing_work_update").expect("the map answers standing_work_update");
-                "standing_work_update"
+            CommandCall::AutomationUpdate(..) => {
+                result_type("automation_update").expect("the map answers automation_update");
+                "automation_update"
             }
-            CommandCall::StandingWorkRemove { .. } => {
-                result_type("standing_work_remove").expect("the map answers standing_work_remove");
-                "standing_work_remove"
+            CommandCall::AutomationRemove { .. } => {
+                result_type("automation_remove").expect("the map answers automation_remove");
+                "automation_remove"
             }
-            CommandCall::StandingWorkRun { .. } => {
-                result_type("standing_work_run").expect("the map answers standing_work_run");
-                "standing_work_run"
+            CommandCall::AutomationRun { .. } => {
+                result_type("automation_run").expect("the map answers automation_run");
+                "automation_run"
             }
-            CommandCall::StandingWorkHistory { .. } => {
-                result_type("standing_work_history")
-                    .expect("the map answers standing_work_history");
-                "standing_work_history"
+            CommandCall::AutomationHistory { .. } => {
+                result_type("automation_history").expect("the map answers automation_history");
+                "automation_history"
             }
             CommandCall::ProviderAdd(..) => {
                 result_type("provider_add").expect("the map answers provider_add");
@@ -992,7 +991,7 @@ fn a_vault_entry_with_no_delivery_spells_its_use_as_null() {
 fn a_space_settings_answer_omits_optional_fields_it_does_not_know() {
     let answer = SpaceSettings {
         welcome_bot: true,
-        standing_work_paused: false,
+        automations_paused: false,
         allow_personal_providers: true,
         default_thinking: None,
         default_thinking_preference: None,
@@ -1007,7 +1006,7 @@ fn a_space_settings_answer_omits_optional_fields_it_does_not_know() {
         value,
         json!({
             "welcome_bot": true,
-            "standing_work_paused": false,
+            "automations_paused": false,
             "allow_personal_providers": true,
             "default_thinking": null,
             "default_thinking_preference": null,

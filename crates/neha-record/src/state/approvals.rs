@@ -6,8 +6,8 @@
 //! the Run state the record describes, including Group authority.
 
 use neha::record::{
-    ApprovalDecided, ApprovalExpired, ApprovalReason, ApprovalRequested, Author, Event, RuleAdded,
-    RuleRemoved, RunOrigin, StandingTrigger,
+    ApprovalDecided, ApprovalExpired, ApprovalReason, ApprovalRequested, Author, AutomationTrigger,
+    Event, RuleAdded, RuleRemoved, RunOrigin,
 };
 
 use super::waits::{self, WaitTransition};
@@ -24,7 +24,7 @@ pub enum LocalTrustTier {
     /// Board Task, a Subagent / `SubagentDelivery` derived from one, or a clean
     /// space-owned `ProcessEvent` wake derived from one.
     OwnerWatched,
-    /// The owner's own scheduled Standing Work (a Schedule, never a Watcher or
+    /// The owner's own scheduled Automation (a Schedule, never a Watcher or
     /// quiet check) and the Subagents or clean `ProcessEvent` wakes it derives,
     /// without external taint.
     OwnerSchedule,
@@ -328,14 +328,14 @@ where
     let owner_schedule = {
         let run = run_at(state, cold, data.run)?;
         run.is_some_and(|run| {
-            run.origin == RunOrigin::StandingWork
+            run.origin == RunOrigin::Automation
                 && run.external_taint != Some(true)
                 && run
-                    .origin_standing_work
-                    .or(run.standing_work)
-                    .and_then(|id| state.standing_work_item(&id))
+                    .origin_automation
+                    .or(run.automation)
+                    .and_then(|id| state.automation_item(&id))
                     .is_some_and(|work| {
-                        matches!(work.trigger, StandingTrigger::Schedule(_))
+                        matches!(work.trigger, AutomationTrigger::Schedule(_))
                             && !run.quiet
                             && work.bot == run.bot
                             && work.conversation == run.chat
@@ -369,7 +369,7 @@ where
             // owner's first-use card records the Bot-level first use.
             //
             // A quiet Watcher check is the one unattended exception: its
-            // first-use card is the standing-work admission gate and fires
+            // first-use card is the Automation admission gate and fires
             // every interval, so the owner's one-time answer retires the
             // Bot's first-use question for later checks. The card still
             // offers no lasting whole-machine scope, and no answer can set
@@ -849,7 +849,7 @@ impl State {
             RunOrigin::ProcessEvent if run.external_taint == Some(false) && run.origin_attended => {
                 LocalTrustTier::OwnerWatched
             }
-            RunOrigin::StandingWork
+            RunOrigin::Automation
             | RunOrigin::Subagent
             | RunOrigin::SubagentDelivery
             | RunOrigin::ProcessEvent => {
@@ -859,14 +859,14 @@ impl State {
                 if run.external_taint == Some(true) {
                     return LocalTrustTier::UnattendedExternal;
                 }
-                let work_id = run.origin_standing_work.or_else(|| {
-                    (run.origin == RunOrigin::StandingWork)
-                        .then_some(run.standing_work)
+                let work_id = run.origin_automation.or_else(|| {
+                    (run.origin == RunOrigin::Automation)
+                        .then_some(run.automation)
                         .flatten()
                 });
-                match work_id.and_then(|id| self.standing_work.get(&id)) {
+                match work_id.and_then(|id| self.automation.get(&id)) {
                     Some(work)
-                        if matches!(work.trigger, StandingTrigger::Schedule(_))
+                        if matches!(work.trigger, AutomationTrigger::Schedule(_))
                             && !run.quiet
                             && !crate::state::taint::watcher_trigger(run)
                             && work.bot == run.bot

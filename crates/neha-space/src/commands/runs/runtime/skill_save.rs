@@ -586,7 +586,7 @@ mod tests {
             state.runs.get_mut(&harness.run).unwrap().quiet = true;
         }));
         assert!(refused(&|state| {
-            state.runs.get_mut(&harness.run).unwrap().origin = RunOrigin::StandingWork;
+            state.runs.get_mut(&harness.run).unwrap().origin = RunOrigin::Automation;
         }));
         assert!(refused(&|state| {
             state.runs.get_mut(&harness.run).unwrap().origin = RunOrigin::BoardTask;

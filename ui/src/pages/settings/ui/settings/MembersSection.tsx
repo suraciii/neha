@@ -48,7 +48,7 @@ function impactRows(impact: DepartureImpact): string {
   return [
     `${t("settings.members.impact.ownedBots")}: ${ownedBotsLabel(impact)}`,
     `${t("settings.members.impact.otherWork")}: ${t("settings.members.impact.otherWork.count", {
-      count: impact.affected_other_standing_work,
+      count: impact.affected_other_automations,
     })}`,
     `${t("settings.members.impact.sharedPages")}: ${t("settings.members.impact.sharedPages.count", {
       count: impact.shared_pages_to_archive,

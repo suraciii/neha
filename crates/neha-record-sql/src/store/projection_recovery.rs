@@ -398,7 +398,7 @@ fn parity_corpus() -> (Vec<Vec<EventDraft>>, ParityIds) {
             }),
         ),
         EventDraft::new(
-            EventKind::StandingWorkAdded,
+            EventKind::AutomationAdded,
             Author::Bot(bot),
             json!({
                 "work":work,"bot":bot,"creator":owner,"conversation":group,
@@ -505,7 +505,7 @@ fn parity_corpus() -> (Vec<Vec<EventDraft>>, ParityIds) {
     let mut lifecycle = run_start(parent_run, group, bot, root, owner);
     lifecycle.extend([
         EventDraft::new(
-            EventKind::StandingWorkFired,
+            EventKind::AutomationFired,
             Author::Bot(bot),
             json!({
                 "work":work,
@@ -4220,7 +4220,7 @@ async fn postgres_untrusted_marker_fails_closed_then_offline_rebuild_recovers() 
 }
 
 /// Appends active-run metadata, decided active-run Approval/Question, answered
-/// VaultRequest on a finished run, and Standing Work / revivable-approval
+/// VaultRequest on a finished run, and Automation / revivable-approval
 /// wakeup fixtures on top of the parity corpus.
 async fn append_hot_hydration_edge_cases(projected: &ProjectedStore) -> (Id, Id, Id, Id) {
     let _ids = append_parity_corpus(projected).await;
@@ -7225,7 +7225,7 @@ fn orphan_quiet_standing_drafts(sched: Timestamp, quiet_count: usize) -> Vec<Eve
             json!({"message": root_msg, "chat": chat, "text": "watch"}),
         ),
         EventDraft::new(
-            EventKind::StandingWorkAdded,
+            EventKind::AutomationAdded,
             Author::Bot(bot),
             json!({
                 "work": work,
@@ -7255,14 +7255,14 @@ fn orphan_quiet_standing_drafts(sched: Timestamp, quiet_count: usize) -> Vec<Eve
                     "bot": bot,
                     "command": run_cmd,
                     "message": root_msg,
-                    "origin": "standing_work",
-                    "standing_work": work,
+                    "origin": "automation",
+                    "automation": work,
                     "quiet": true,
-                    "standing_command": "echo ok",
-                    "standing_interval": 300,
-                    "standing_generation": 0,
-                    "standing_scheduled_at": at,
-                    "standing_manual": false,
+                    "automation_command": "echo ok",
+                    "automation_interval": 300,
+                    "automation_generation": 0,
+                    "automation_scheduled_at": at,
+                    "automation_manual": false,
                 }),
             )
             .acting(owner),
@@ -7286,7 +7286,7 @@ fn orphan_quiet_standing_drafts(sched: Timestamp, quiet_count: usize) -> Vec<Eve
     }
     drafts.push(
         EventDraft::new(
-            EventKind::StandingWorkRemoved,
+            EventKind::AutomationRemoved,
             Author::Bot(bot),
             json!({"work": work}),
         )
@@ -7304,7 +7304,7 @@ async fn sqlite_cold_reopen_survives_orphaned_quiet_standing_runs_after_work_rem
 
     let sched = Timestamp::from_microseconds(1_700_000_000_000_000).unwrap();
     // Seed 270 (> MAX_ORPHAN_QUIET_OCCURRENCES = 256) quiet runs before removing
-    // the Standing Work so reverting the P0 fix deterministically fails reopen.
+    // the Automation so reverting the P0 fix deterministically fails reopen.
     projected
         .append(
             AppendRequest::new(
@@ -7320,14 +7320,14 @@ async fn sqlite_cold_reopen_survives_orphaned_quiet_standing_runs_after_work_rem
 
     let reopened_record = Arc::new(Store::open(&home).await.unwrap());
     let reopened = ProjectedStore::open(reopened_record.clone()).await.expect(
-        "cold reopen must succeed even when >256 quiet runs remain after StandingWorkRemoved",
+        "cold reopen must succeed even when >256 quiet runs remain after AutomationRemoved",
     );
     assert!(
         reopened
             .shared_state()
             .read()
             .unwrap()
-            .standing_work
+            .automation
             .is_empty()
     );
     assert_eq!(reopened.wakeup().orphan_quiet_count(), 0);
@@ -7384,7 +7384,7 @@ async fn postgres_non_monotonic_prune_and_orphan_quiet_cold_reopen() {
         .unwrap();
 
     // 2. 270 (> MAX_ORPHAN_QUIET_OCCURRENCES = 256) orphaned quiet runs after
-    //    StandingWorkRemoved survive cold reopen on PostgreSQL.
+    //    AutomationRemoved survive cold reopen on PostgreSQL.
     let space_quiet = Id::new();
     let rec_q = Arc::new(
         Store::open_postgres((*pool).clone(), space_quiet)
@@ -7417,15 +7417,15 @@ async fn postgres_non_monotonic_prune_and_orphan_quiet_cold_reopen() {
             .await
             .unwrap(),
     );
-    let reopened = ProjectedStore::open(reopened_rec.clone()).await.expect(
-        "PG cold reopen must succeed after >256 quiet runs remain for removed Standing Work",
-    );
+    let reopened = ProjectedStore::open(reopened_rec.clone())
+        .await
+        .expect("PG cold reopen must succeed after >256 quiet runs remain for removed Automation");
     assert!(
         reopened
             .shared_state()
             .read()
             .unwrap()
-            .standing_work
+            .automation
             .is_empty()
     );
     assert_eq!(reopened.wakeup().orphan_quiet_count(), 0);

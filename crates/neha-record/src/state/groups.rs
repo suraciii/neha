@@ -297,7 +297,7 @@ where
         group.members.retain(|member| member.member != data.member);
     }
     if !keeps_post {
-        state.update_standing_work_where(
+        state.update_automation_where(
             |_, work| {
                 work.conversation == data.group
                     && match data.member {
@@ -586,7 +586,7 @@ where
     });
     cold.remove_group_threads(data.group);
     state.remove_chat_runs(&data.group);
-    state.update_standing_work_where(
+    state.update_automation_where(
         |_, work| work.conversation == data.group,
         |_, work| {
             work.paused = true;

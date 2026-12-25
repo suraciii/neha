@@ -14,17 +14,16 @@ use crate::record::{
 use crate::seq::Seq;
 
 use super::{
-    BotCreate, BotSharing, BotTemplateExport, BotTemplateImport, BotTemplatePreview,
-    BotTemplatePublish, BotTemplateRevoke, BotTemplateStatus, BotUpdate, CatalogSearch,
-    ComputerCreate, ComputerSshCreate, ComputerSshProbe, ComputerSshUpdate, ComputerUpdate,
-    GroupCreate, GroupUpdate, LabsSet, LibraryPageCursor, LibraryPinKind, McpAdd, McpAppCall,
-    McpAppResource, McpSignInStart, MessageSend, ModelOverrideField, ModelSet, ModelSetEnabled,
-    ProcessSessionInspect, ProcessSessionList, ProcessSessionStop, ProviderAdd, ProviderConnect,
-    ProviderEdit, ProviderPreview, ProviderProtocol, ProviderTest, RunItemDetail, RunList,
-    RunTrace, Search, SkillAdd, SkillDraftConfirm, SkillDraftDismiss, SkillDraftShow,
-    SkillSaveUndo, SkillUpdate, SpaceQuotaDefaultSet, SpaceQuotaMemberSet, StandingWorkCreate,
-    StoredWebSearchConfig, UsageSummaryRequest, VaultSecret, VaultSet, VaultSubmission,
-    VaultUpdate,
+    AutomationCreate, BotCreate, BotSharing, BotTemplateExport, BotTemplateImport,
+    BotTemplatePreview, BotTemplatePublish, BotTemplateRevoke, BotTemplateStatus, BotUpdate,
+    CatalogSearch, ComputerCreate, ComputerSshCreate, ComputerSshProbe, ComputerSshUpdate,
+    ComputerUpdate, GroupCreate, GroupUpdate, LabsSet, LibraryPageCursor, LibraryPinKind, McpAdd,
+    McpAppCall, McpAppResource, McpSignInStart, MessageSend, ModelOverrideField, ModelSet,
+    ModelSetEnabled, ProcessSessionInspect, ProcessSessionList, ProcessSessionStop, ProviderAdd,
+    ProviderConnect, ProviderEdit, ProviderPreview, ProviderProtocol, ProviderTest, RunItemDetail,
+    RunList, RunTrace, Search, SkillAdd, SkillDraftConfirm, SkillDraftDismiss, SkillDraftShow,
+    SkillSaveUndo, SkillUpdate, SpaceQuotaDefaultSet, SpaceQuotaMemberSet, StoredWebSearchConfig,
+    UsageSummaryRequest, VaultSecret, VaultSet, VaultSubmission, VaultUpdate,
 };
 // The pagination limits `CommandCall`'s doc links name live in the
 // facade module; rustdoc resolves intra-doc links in this module's
@@ -91,31 +90,31 @@ pub enum CommandCall {
         /// The Conversation currently in view, when active.
         conversation: Option<Id>,
     },
-    /// Lists the Standing Work the caller may manage.
-    StandingWorkList {
-        /// The Bot whose Standing Work to list; absent lists every Automation
+    /// Lists the Automation the caller may manage.
+    AutomationList {
+        /// The Bot whose Automation to list; absent lists every Automation
         /// of the Bots the caller may use.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         bot: Option<Id>,
     },
-    /// Creates a Standing Work (Automation) for a Bot the caller may use.
-    StandingWorkCreate(StandingWorkCreate),
-    /// Changes a Standing Work. Only its creator or the Bot owner may.
-    StandingWorkUpdate(crate::record::StandingWorkUpdate),
-    /// Removes a Standing Work. Only its creator or the Bot owner may.
-    StandingWorkRemove {
-        /// The Standing Work to remove.
+    /// Creates an Automation for a Bot the caller may use.
+    AutomationCreate(AutomationCreate),
+    /// Changes an Automation. Only its creator or the Bot owner may.
+    AutomationUpdate(crate::record::AutomationUpdate),
+    /// Removes an Automation. Only its creator or the Bot owner may.
+    AutomationRemove {
+        /// The Automation to remove.
         work: Id,
     },
-    /// Runs a Standing Work once now, under the usual firing limits.
-    StandingWorkRun {
-        /// The Standing Work to run.
+    /// Runs an Automation once now, under the usual firing limits.
+    AutomationRun {
+        /// The Automation to run.
         work: Id,
     },
-    /// Lists a Standing Work's recent firings, newest first.
-    StandingWorkHistory {
-        /// The Standing Work whose history to read.
+    /// Lists an Automation's recent firings, newest first.
+    AutomationHistory {
+        /// The Automation whose history to read.
         work: Id,
         /// The maximum number of firings; absent means 20 and the cap is 20.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1408,9 +1407,9 @@ pub enum CommandCall {
         /// Bot. Old clients still send the boolean.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         welcome_bot: Option<bool>,
-        /// Whether all Standing Work is paused; absent keeps the current value.
+        /// Whether all Automation is paused; absent keeps the current value.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        standing_work_paused: Option<bool>,
+        automations_paused: Option<bool>,
         /// Whether Members may configure Personal Providers; absent keeps current value.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         allow_personal_providers: Option<bool>,

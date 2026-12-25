@@ -112,7 +112,7 @@ pub const fn call_kind_for_run(origin: RunOrigin, is_group: bool) -> UsageCallKi
                 UsageCallKind::Chat
             }
         }
-        RunOrigin::StandingWork => UsageCallKind::Automation,
+        RunOrigin::Automation => UsageCallKind::Automation,
         RunOrigin::BoardTask => UsageCallKind::BoardTask,
         RunOrigin::Subagent | RunOrigin::SubagentDelivery => UsageCallKind::Subagent,
     }

@@ -1024,7 +1024,7 @@ export default function ComputerPanel(props: ComputerPanelProps) {
       ? t("task.state.completed")
       : t(`runDetails.status.${entry.status}`);
   const recentOrigin = (entry: RunListItem): string => {
-    if (entry.origin === "standing_work" || entry.origin === "board_task") {
+    if (entry.origin === "automation" || entry.origin === "board_task") {
       return t("runDetails.origin.automatic");
     }
     if (entry.origin === "user" && (props.groupIds ?? []).includes(entry.chat)) {

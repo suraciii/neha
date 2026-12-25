@@ -397,7 +397,7 @@ pub async fn enqueue(
             }
         }
     }
-    let (external_taint, origin_standing_work) = resolve_wake_trust(
+    let (external_taint, origin_automation) = resolve_wake_trust(
         plane,
         &row,
         &anchor,
@@ -429,15 +429,15 @@ pub async fn enqueue(
         settles_command: false,
         allow_silent: true,
         origin: RunOrigin::ProcessEvent,
-        standing_work: None,
-        origin_standing_work,
+        automation: None,
+        origin_automation,
         quiet: false,
-        standing_command: None,
-        standing_interval: None,
-        standing_generation: None,
-        standing_scheduled_at: None,
-        standing_manual: false,
-        standing_instruction: None,
+        automation_command: None,
+        automation_interval: None,
+        automation_generation: None,
+        automation_scheduled_at: None,
+        automation_manual: false,
+        automation_instruction: None,
         session_time_zone: None,
         locale,
         subagent: None,
@@ -466,7 +466,7 @@ pub async fn enqueue(
     WakeOutcome::Queued(row.bot_id)
 }
 
-/// Resolves `(external_taint, origin_standing_work)` for a queued
+/// Resolves `(external_taint, origin_automation)` for a queued
 /// `ProcessEvent` wake.
 ///
 /// A wake starts external-clean (`Some(false)`) only when it runs on a
@@ -525,7 +525,7 @@ async fn resolve_wake_trust(
 
     // Load every projected Run anchored to `row.origin_message_id` for this
     // `(chat, bot, acting)` scope — including evicted ProcessEvent, Subagent,
-    // SubagentDelivery, StandingWork, User, and BoardTask Runs — so a retired
+    // SubagentDelivery, Automation, User, and BoardTask Runs — so a retired
     // intermediate wake or child cannot launder external taint.
     let mut cold_runs: std::collections::HashMap<Id, neha_record::state::RunView> = match plane
         .store
@@ -571,7 +571,7 @@ async fn resolve_wake_trust(
         return (Some(true), None);
     }
 
-    let mut origin_standing_work: Option<Id> = None;
+    let mut origin_automation: Option<Id> = None;
     let mut parent_trusted = false;
 
     if let Some(parent_id) = subagent_parent {
@@ -598,7 +598,7 @@ async fn resolve_wake_trust(
             return (Some(true), None);
         };
         if let Some(work_id) = verified_owner_schedule(&state, &parent, row) {
-            origin_standing_work = Some(work_id);
+            origin_automation = Some(work_id);
         } else {
             parent_trusted = match parent.origin {
                 RunOrigin::BoardTask => true,
@@ -612,7 +612,7 @@ async fn resolve_wake_trust(
                 RunOrigin::Subagent | RunOrigin::SubagentDelivery | RunOrigin::ProcessEvent => {
                     parent.origin_attended
                 }
-                RunOrigin::StandingWork => false,
+                RunOrigin::Automation => false,
             };
         }
     }
@@ -626,10 +626,10 @@ async fn resolve_wake_trust(
         {
             return (Some(true), None);
         }
-        if origin_standing_work.is_none()
+        if origin_automation.is_none()
             && let Ok(state) = plane.state.read()
         {
-            origin_standing_work = verified_owner_schedule(&state, origin, row);
+            origin_automation = verified_owner_schedule(&state, origin, row);
         }
     }
 
@@ -652,21 +652,21 @@ async fn resolve_wake_trust(
         if origin_tainted {
             return (Some(true), None);
         }
-        if origin_standing_work.is_none()
+        if origin_automation.is_none()
             && let Ok(state) = plane.state.read()
         {
-            origin_standing_work = verified_owner_schedule(&state, origin, row);
+            origin_automation = verified_owner_schedule(&state, origin, row);
         }
     }
 
-    if anchor_is_owner_user || parent_trusted || origin_standing_work.is_some() {
-        (Some(false), origin_standing_work)
+    if anchor_is_owner_user || parent_trusted || origin_automation.is_some() {
+        (Some(false), origin_automation)
     } else {
         (Some(true), None)
     }
 }
 
-/// Returns the verified owner Schedule Standing Work id carried by `run`, if
+/// Returns the verified owner Schedule Automation id carried by `run`, if
 /// any. Watchers, quiet checks, mismatched conversations, and prompts edited by
 /// another user return `None`.
 fn verified_owner_schedule(
@@ -677,16 +677,16 @@ fn verified_owner_schedule(
     if run.quiet || neha_record::state::taint::watcher_trigger(run) {
         return None;
     }
-    let work_id = run.origin_standing_work.or_else(|| {
-        (run.origin == RunOrigin::StandingWork)
-            .then_some(run.standing_work)
+    let work_id = run.origin_automation.or_else(|| {
+        (run.origin == RunOrigin::Automation)
+            .then_some(run.automation)
             .flatten()
     })?;
     state
-        .standing_work
+        .automation
         .get(&work_id)
         .is_some_and(|work| {
-            matches!(work.trigger, neha::record::StandingTrigger::Schedule(_))
+            matches!(work.trigger, neha::record::AutomationTrigger::Schedule(_))
                 && work.bot == row.bot_id
                 && work.conversation == row.chat_id
                 && work.creator == row.acting_user_id

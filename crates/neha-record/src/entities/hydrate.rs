@@ -5,7 +5,7 @@
 //! reading event history or CBOR snapshots. Historical and large collections
 //! (`messages`, `files`, `pages`, `page_acls`, `tasks`, `approvals`,
 //! `memories`, `vault_requests`, `vault_uses`, `group_threads`, `compactions`,
-//! `standing_firings`, and terminal `runs`) stay empty and are served directly
+//! `automation_firings`, and terminal `runs`) stay empty and are served directly
 //! from SQL.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -21,11 +21,10 @@ use neha::vault::VaultBots;
 
 use crate::projection::{ActiveRunEntryRow, HotProjectionRows};
 use crate::state::{
-    AccessView, ActionView, ApprovalExceptionView, BoardView, BotView, ChatStatus, ChatView,
-    ComputerView, GroupMemberView, GroupView, LabsOverrideRecord, McpServerView, ModelView,
-    PluginView, ProviderView, QuestionView, RuleView, RunUsage, RunView, SkillView,
-    StandingWorkView, State, StateCollections as _, StepView, UserView, VaultView,
-    recorded_protocol, speech_role_of,
+    AccessView, ActionView, ApprovalExceptionView, AutomationView, BoardView, BotView, ChatStatus,
+    ChatView, ComputerView, GroupMemberView, GroupView, LabsOverrideRecord, McpServerView,
+    ModelView, PluginView, ProviderView, QuestionView, RuleView, RunUsage, RunView, SkillView,
+    State, StateCollections as _, StepView, UserView, VaultView, recorded_protocol, speech_role_of,
 };
 
 use super::dto::{
@@ -296,15 +295,15 @@ fn hydrate_hot_projections(
             allow_silent: dto.allow_silent,
             origin: dto.origin,
             origin_attended: dto.origin_attended,
-            origin_standing_work: dto.origin_standing_work,
-            standing_work: dto.standing_work,
+            origin_automation: dto.origin_automation,
+            automation: dto.automation,
             quiet: dto.quiet,
-            standing_command: dto.standing_command,
-            standing_interval: dto.standing_interval,
-            standing_generation: dto.standing_generation,
-            standing_scheduled_at: dto.standing_scheduled_at,
-            standing_manual: dto.standing_manual,
-            standing_instruction: dto.standing_instruction,
+            automation_command: dto.automation_command,
+            automation_interval: dto.automation_interval,
+            automation_generation: dto.automation_generation,
+            automation_scheduled_at: dto.automation_scheduled_at,
+            automation_manual: dto.automation_manual,
+            automation_instruction: dto.automation_instruction,
             session_time_zone: dto.session_time_zone,
             locale: dto.locale,
             message: dto.message,
@@ -819,7 +818,7 @@ fn hydrate_hot_projections(
 
     // 3. Canonical core entities (`bots`, `computers`, `computer_grants`,
     //    `chats`, `groups`, `group_members`, `boards`, `board_grants`,
-    //    `standing_works`).
+    //    `automations`).
     for row in &hot_projections.bots {
         let id = parse_id("bots", &row.bot_id, "bot_id", &row.bot_id)?;
         let owner = parse_id("bots", &row.bot_id, "owner_id", &row.owner_id)?;
@@ -1317,24 +1316,19 @@ fn hydrate_hot_projections(
         ));
     }
 
-    for row in &hot_projections.standing_works {
-        let work = parse_id("standing_works", &row.work_id, "work_id", &row.work_id)?;
-        let bot = parse_id("standing_works", &row.work_id, "bot_id", &row.bot_id)?;
+    for row in &hot_projections.automations {
+        let work = parse_id("automations", &row.work_id, "work_id", &row.work_id)?;
+        let bot = parse_id("automations", &row.work_id, "bot_id", &row.bot_id)?;
         let conversation = parse_id(
-            "standing_works",
+            "automations",
             &row.work_id,
             "conversation_id",
             &row.conversation_id,
         )?;
-        let creator = parse_id(
-            "standing_works",
-            &row.work_id,
-            "creator_id",
-            &row.creator_id,
-        )?;
+        let creator = parse_id("automations", &row.work_id, "creator_id", &row.creator_id)?;
         let trigger = serde_json::from_str(&row.trigger_json).map_err(|error| {
             invalid(
-                "standing_works",
+                "automations",
                 &row.work_id,
                 format!("trigger_json: {error}"),
             )
@@ -1342,23 +1336,23 @@ fn hydrate_hot_projections(
         let prompt_author = row
             .prompt_author_id
             .as_deref()
-            .map(|text| parse_id("standing_works", &row.work_id, "prompt_author_id", text))
+            .map(|text| parse_id("automations", &row.work_id, "prompt_author_id", text))
             .transpose()?;
         let next_due = row
             .next_due
-            .map(|micros| parse_timestamp("standing_works", &row.work_id, "next_due", micros))
+            .map(|micros| parse_timestamp("automations", &row.work_id, "next_due", micros))
             .transpose()?;
         let failures = u32::try_from(row.failures).map_err(|_| {
             invalid(
-                "standing_works",
+                "automations",
                 &row.work_id,
                 format!("failures {} is out of range", row.failures),
             )
         })?;
-        let seq = check_seq("standing_works", &row.work_id, "seq", row.seq)?;
+        let seq = check_seq("automations", &row.work_id, "seq", row.seq)?;
         let trigger_generation = u64::try_from(row.trigger_generation).map_err(|_| {
             invalid(
-                "standing_works",
+                "automations",
                 &row.work_id,
                 format!(
                     "trigger_generation {} is out of range",
@@ -1369,9 +1363,9 @@ fn hydrate_hot_projections(
         let last_failed_run = row
             .last_failed_run_id
             .as_deref()
-            .map(|text| parse_id("standing_works", &row.work_id, "last_failed_run_id", text))
+            .map(|text| parse_id("automations", &row.work_id, "last_failed_run_id", text))
             .transpose()?;
-        let view = StandingWorkView {
+        let view = AutomationView {
             work,
             bot,
             conversation,
@@ -1381,8 +1375,8 @@ fn hydrate_hot_projections(
             prompt: row.prompt.clone(),
             prompt_author,
             time_zone: row.time_zone.clone(),
-            paused: parse_bool("standing_works", &row.work_id, "paused", row.paused)?,
-            done: parse_bool("standing_works", &row.work_id, "done", row.done)?,
+            paused: parse_bool("automations", &row.work_id, "paused", row.paused)?,
+            done: parse_bool("automations", &row.work_id, "done", row.done)?,
             next_due,
             failures,
             seq,
@@ -1392,9 +1386,9 @@ fn hydrate_hot_projections(
             can_manage: None,
             workday_calendar_known: None,
         };
-        if state.standing_work.insert(work, view).is_some() {
+        if state.automation.insert(work, view).is_some() {
             return Err(invalid(
-                "standing_works",
+                "automations",
                 &row.work_id,
                 "duplicate work_id".to_owned(),
             ));
@@ -1457,11 +1451,11 @@ fn hydrate_hot_projections(
             .welcome_bot_setting
             .map(|raw| parse_bool("space_settings", &row.singleton, "welcome_bot_setting", raw))
             .transpose()?;
-        state.standing_work_paused = parse_bool(
+        state.automations_paused = parse_bool(
             "space_settings",
             &row.singleton,
-            "standing_work_paused",
-            row.standing_work_paused,
+            "automations_paused",
+            row.automations_paused,
         )?;
         state.allow_personal_providers_setting = row
             .allow_personal_providers_setting
@@ -2657,9 +2651,9 @@ pub fn verify_hot_state_parity(hydrated: &State, replayed: &State) -> Result<(),
         replayed.welcome_bot_setting
     );
     check_eq!(
-        "standing_work_paused",
-        hydrated.standing_work_paused,
-        replayed.standing_work_paused
+        "automations_paused",
+        hydrated.automations_paused,
+        replayed.automations_paused
     );
     check_eq!(
         "allow_personal_providers_setting",
@@ -2835,11 +2829,7 @@ pub fn verify_hot_state_parity(hydrated: &State, replayed: &State) -> Result<(),
     check_eq!("mcps", hydrated.mcps, replayed.mcps);
     check_eq!("plugins", hydrated.plugins, replayed.plugins);
     check_eq!("vault", hydrated.vault, replayed.vault);
-    check_eq!(
-        "standing_work",
-        hydrated.standing_work,
-        replayed.standing_work
-    );
+    check_eq!("automation", hydrated.automation, replayed.automation);
     check_eq!(
         "vault_answers",
         hydrated.vault_answers,

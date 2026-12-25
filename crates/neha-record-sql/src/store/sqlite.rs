@@ -194,7 +194,7 @@ impl ReadBackend for SqliteReader {
         Box::pin(read_routing(&self.pool, ids))
     }
 
-    fn standing_prompt_source(
+    fn automation_prompt_source(
         &self,
         work: Id,
     ) -> BoxFuture<'_, Result<Option<(String, Id)>, StoreError>> {
@@ -249,7 +249,7 @@ impl ReadBackend for SqliteStore {
         Box::pin(read_routing(&self.reader, ids))
     }
 
-    fn standing_prompt_source(
+    fn automation_prompt_source(
         &self,
         work: Id,
     ) -> BoxFuture<'_, Result<Option<(String, Id)>, StoreError>> {
@@ -1710,13 +1710,13 @@ mod push_tests {
 }
 
 #[cfg(test)]
-mod standing_tests {
+mod automation_tests {
     use neha::id::Id;
 
     use super::{ReadRequest, read_projection};
     use crate::schema;
-    use crate::store::read::StandingBaselineRequest;
-    use crate::store::read::standing_baseline_fixture::{self, Fixture, Seed};
+    use crate::store::read::AutomationBaselineRequest;
+    use crate::store::read::automation_baseline_fixture::{self, Fixture, Seed};
     use sqlx::sqlite::SqlitePoolOptions;
 
     async fn pool() -> sqlx::SqlitePool {
@@ -1738,7 +1738,7 @@ mod standing_tests {
                  standing_work_id, standing_scheduled_at, status, seq, usage_seq, cwd_writable, \
                  usage_uncached_input, usage_cache_read, usage_cache_write, usage_output, \
                  usage_reasoning, usage_web_search_requests, steps_json, plan_json\
-                 ) VALUES (?, ?, ?, ?, ?, ?, 'standing_work', ?, ?, ?, ?, ?, 0, 0, \
+                 ) VALUES (?, ?, ?, ?, ?, ?, 'automation', ?, ?, ?, ?, ?, 0, 0, \
                   0, 0, 0, 0, 0, 0, '[]', '[]')",
             )
             .bind(seed.run.to_string())
@@ -1763,7 +1763,7 @@ mod standing_tests {
                  standing_generation, standing_manual, status, seq, usage_seq, cwd_writable, \
                  usage_uncached_input, usage_cache_read, usage_cache_write, usage_output, \
                  usage_reasoning, usage_web_search_requests, steps_json, plan_json\
-                 ) VALUES (?, ?, ?, ?, ?, ?, 'standing_work', ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, \
+                 ) VALUES (?, ?, ?, ?, ?, ?, 'automation', ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, \
                   0, 0, 0, 0, 0, 0, '[]', '[]')",
             )
             .bind(seed.run.to_string())
@@ -1823,27 +1823,30 @@ mod standing_tests {
         }
     }
 
-    async fn baseline(pool: &sqlx::SqlitePool, request: StandingBaselineRequest) -> Option<String> {
-        let response = read_projection(pool, ReadRequest::StandingBaseline(request))
+    async fn baseline(
+        pool: &sqlx::SqlitePool,
+        request: AutomationBaselineRequest,
+    ) -> Option<String> {
+        let response = read_projection(pool, ReadRequest::AutomationBaseline(request))
             .await
             .unwrap();
         response
-            .standing_baseline()
+            .automation_baseline()
             .unwrap()
             .map(|shell| shell.stdout)
     }
 
     #[tokio::test]
-    async fn standing_baseline_filters_identity_and_orders_by_schedule_then_seq() {
+    async fn automation_baseline_filters_identity_and_orders_by_schedule_then_seq() {
         let pool = pool().await;
-        let mut fixture = standing_baseline_fixture::contract_fixture();
+        let mut fixture = automation_baseline_fixture::contract_fixture();
         let mut current = fixture.seeds[0].clone();
         current.run = fixture.current_run;
         current.scheduled_at = 999;
         current.firing_scheduled_at = 3_000;
         current.legacy = true;
         current.outcome_json = Some(
-            serde_json::to_string(&neha::record::StandingOutcome::Checked {
+            serde_json::to_string(&neha::record::AutomationOutcome::Checked {
                 run: fixture.current_run,
             })
             .unwrap(),
@@ -1868,32 +1871,32 @@ mod standing_tests {
             Some("same-time"),
             "the same Work keeps its scheduled and manual baselines separate"
         );
-        let manual = standing_baseline_fixture::manual_fixture();
+        let manual = automation_baseline_fixture::manual_fixture();
         insert_fixture(&pool, &manual).await;
         assert_eq!(baseline(&pool, manual.request(100, false)).await, None);
         assert_eq!(
             baseline(&pool, manual.request(100, true)).await.as_deref(),
             Some("manual")
         );
-        let mut empty = standing_baseline_fixture::contract_fixture();
+        let mut empty = automation_baseline_fixture::contract_fixture();
         empty.work = Id::new();
         assert_eq!(baseline(&pool, empty.request(100, false)).await, None);
         pool.close().await;
     }
 
     #[tokio::test]
-    async fn standing_baseline_legacy_missing_and_malformed_rows_return_none() {
+    async fn automation_baseline_legacy_missing_and_malformed_rows_return_none() {
         let pool = pool().await;
         for fixture in [
-            standing_baseline_fixture::legacy_fixture(),
-            standing_baseline_fixture::mixed_legacy_fixture(),
-            standing_baseline_fixture::malformed_fixture(false),
-            standing_baseline_fixture::malformed_fixture(true),
+            automation_baseline_fixture::legacy_fixture(),
+            automation_baseline_fixture::mixed_legacy_fixture(),
+            automation_baseline_fixture::malformed_fixture(false),
+            automation_baseline_fixture::malformed_fixture(true),
         ] {
             insert_fixture(&pool, &fixture).await;
             assert_eq!(baseline(&pool, fixture.request(100, false)).await, None);
         }
-        let mut missing_firing = standing_baseline_fixture::contract_fixture();
+        let mut missing_firing = automation_baseline_fixture::contract_fixture();
         missing_firing
             .seeds
             .retain(|seed| seed.outcome_json.is_none());
@@ -4209,30 +4212,33 @@ mod runtime_read_tests {
             delivery_budget.contains("runs_chat_seq"),
             "{delivery_budget}"
         );
-        let standing_admitted = plan(
+        let automation_admitted = plan(
             &mut connection,
             "EXPLAIN QUERY PLAN SELECT COUNT(*) FROM standing_firings \
              WHERE run_id IS NOT NULL AND fired_at > 10 AND fired_at <= 20",
         )
         .await;
         assert!(
-            standing_admitted.contains("standing_firings_admitted"),
-            "{standing_admitted}"
+            automation_admitted.contains("standing_firings_admitted"),
+            "{automation_admitted}"
         );
-        let standing_bounds = plan(
+        let automation_bounds = plan(
             &mut connection,
             "EXPLAIN QUERY PLAN SELECT MIN(seq), MAX(seq) FROM events \
              WHERE at > 10 AND at <= 20",
         )
         .await;
-        assert!(standing_bounds.contains("events_at"), "{standing_bounds}");
-        let standing_unfired = plan(
+        assert!(
+            automation_bounds.contains("events_at"),
+            "{automation_bounds}"
+        );
+        let automation_unfired = plan(
             &mut connection,
             "EXPLAIN QUERY PLAN SELECT COUNT(*) FROM runs AS r \
              INDEXED BY runs_seq_desc \
              JOIN events AS e ON e.seq = r.seq \
              WHERE r.seq >= 1 AND r.seq <= 10 \
-               AND r.quiet = 1 AND r.origin = 'standing_work' \
+               AND r.quiet = 1 AND r.origin = 'automation' \
                AND r.standing_work_id IS NOT NULL AND r.standing_scheduled_at IS NOT NULL \
                AND e.at > 10 AND e.at <= 20 \
                AND NOT EXISTS (SELECT 1 FROM standing_firings AS f \
@@ -4241,8 +4247,8 @@ mod runtime_read_tests {
         )
         .await;
         assert!(
-            standing_unfired.contains("runs_seq_desc"),
-            "{standing_unfired}"
+            automation_unfired.contains("runs_seq_desc"),
+            "{automation_unfired}"
         );
         let place = plan(
             &mut connection,
@@ -4261,23 +4267,23 @@ mod runtime_read_tests {
         )
         .await;
         assert!(active_task.contains("tasks_active_run"), "{active_task}");
-        let standing_active = plan(
+        let automation_active = plan(
             &mut connection,
             "EXPLAIN QUERY PLAN SELECT run_id FROM runs \
              INDEXED BY runs_standing_active \
-             WHERE origin = 'standing_work' AND status IN ('queued', 'running', 'waiting') \
+             WHERE origin = 'automation' AND status IN ('queued', 'running', 'waiting') \
                AND standing_work_id = 'work' ORDER BY seq ASC",
         )
         .await;
         assert!(
-            standing_active.contains("runs_standing_active"),
-            "{standing_active}"
+            automation_active.contains("runs_standing_active"),
+            "{automation_active}"
         );
         assert!(
-            !standing_active.contains("TEMP B-TREE"),
-            "{standing_active}"
+            !automation_active.contains("TEMP B-TREE"),
+            "{automation_active}"
         );
-        let standing_quiet = plan(
+        let automation_quiet = plan(
             &mut connection,
             "EXPLAIN QUERY PLAN SELECT run_id FROM runs \
              INDEXED BY runs_standing_quiet \
@@ -4286,10 +4292,13 @@ mod runtime_read_tests {
         )
         .await;
         assert!(
-            standing_quiet.contains("runs_standing_quiet"),
-            "{standing_quiet}"
+            automation_quiet.contains("runs_standing_quiet"),
+            "{automation_quiet}"
         );
-        assert!(!standing_quiet.contains("TEMP B-TREE"), "{standing_quiet}");
+        assert!(
+            !automation_quiet.contains("TEMP B-TREE"),
+            "{automation_quiet}"
+        );
 
         let bot_messages = plan(
             &mut connection,
@@ -4433,7 +4442,7 @@ mod runtime_read_tests {
     }
 
     #[tokio::test]
-    async fn standing_reads_cover_active_occurrences_handled_and_unfired_under_noise() {
+    async fn automation_reads_cover_active_occurrences_handled_and_unfired_under_noise() {
         let pool = pool().await;
         let (chat, bot, acting) = (Id::new(), Id::new(), Id::new());
         let (work, other_work) = (Id::new(), Id::new());
@@ -4442,7 +4451,7 @@ mod runtime_read_tests {
         let t3 = neha::time::Timestamp::from_microseconds(3_000_000).unwrap();
         let t4 = neha::time::Timestamp::from_microseconds(4_000_000).unwrap();
 
-        // A few thousand completed Runs with no Standing Work dwarf the four
+        // A few thousand completed Runs with no Automation dwarf the four
         // relevant Runs, so a Standing read that drops its predicate returns
         // extra rows. The partial indexes these reads need are asserted in
         // `runtime_reads_use_their_partial_indexes`.
@@ -4495,7 +4504,7 @@ mod runtime_read_tests {
                      standing_work_id, quiet, standing_scheduled_at, status, seq, usage_seq, \
                      cwd_writable, usage_uncached_input, usage_cache_read, usage_cache_write, \
                      usage_output, usage_reasoning, usage_web_search_requests, steps_json, plan_json, delivered\
-                 ) VALUES (?, ?, ?, ?, 'cmd', 'm', 'standing_work', ?, ?, ?, ?, ?, 0, \
+                 ) VALUES (?, ?, ?, ?, 'cmd', 'm', 'automation', ?, ?, ?, ?, ?, 0, \
                             0, 0, 0, 0, 0, 0, 0, '[]', '[]', 0)",
             )
             .bind(run.to_string())
@@ -4520,7 +4529,7 @@ mod runtime_read_tests {
         .bind(t2.as_microseconds())
         .bind(t2.as_microseconds())
         .bind(
-            serde_json::to_string(&neha::record::StandingOutcome::Checked {
+            serde_json::to_string(&neha::record::AutomationOutcome::Checked {
                 run: quiet_fired_run,
             })
             .unwrap(),
@@ -4530,51 +4539,54 @@ mod runtime_read_tests {
         .unwrap();
 
         assert_eq!(
-            read_projection(&pool, ReadRequest::StandingActiveRuns { work: Some(work) })
-                .await
-                .unwrap()
-                .standing_active_runs()
-                .unwrap(),
+            read_projection(
+                &pool,
+                ReadRequest::AutomationActiveRuns { work: Some(work) }
+            )
+            .await
+            .unwrap()
+            .automation_active_runs()
+            .unwrap(),
             [active_work_run]
         );
         assert_eq!(
-            read_projection(&pool, ReadRequest::StandingActiveRuns { work: None })
+            read_projection(&pool, ReadRequest::AutomationActiveRuns { work: None })
                 .await
                 .unwrap()
-                .standing_active_runs()
+                .automation_active_runs()
                 .unwrap(),
             [active_work_run, active_other_run]
         );
         let occ_t2 = read_projection(
             &pool,
-            ReadRequest::StandingOccurrence {
+            ReadRequest::AutomationOccurrence {
                 work,
                 scheduled_at: t2,
             },
         )
         .await
         .unwrap()
-        .standing_occurrence()
+        .automation_occurrence()
         .unwrap();
         assert!(occ_t2.firing.is_some());
         assert_eq!(occ_t2.check_run, Some(quiet_fired_run));
         let occ_t4 = read_projection(
             &pool,
-            ReadRequest::StandingOccurrence {
+            ReadRequest::AutomationOccurrence {
                 work,
                 scheduled_at: t4,
             },
         )
         .await
         .unwrap()
-        .standing_occurrence()
+        .automation_occurrence()
         .unwrap();
         assert!(occ_t4.firing.is_none());
         assert!(occ_t4.check_run.is_none());
 
         let handled = read_projection(
             &pool,
-            ReadRequest::StandingHandledOccurrences {
+            ReadRequest::AutomationHandledOccurrences {
                 work,
                 from: t1,
                 until: Some(t3),
@@ -4582,17 +4594,17 @@ mod runtime_read_tests {
         )
         .await
         .unwrap()
-        .standing_handled_occurrences()
+        .automation_handled_occurrences()
         .unwrap();
         assert!(handled.contains(&t2));
         assert!(handled.contains(&t3));
         assert!(!handled.contains(&t1));
 
         assert_eq!(
-            read_projection(&pool, ReadRequest::StandingUnfiredChecks)
+            read_projection(&pool, ReadRequest::AutomationUnfiredChecks)
                 .await
                 .unwrap()
-                .standing_unfired_checks()
+                .automation_unfired_checks()
                 .unwrap(),
             [quiet_unfired_run]
         );

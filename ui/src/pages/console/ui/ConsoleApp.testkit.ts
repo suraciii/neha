@@ -196,7 +196,7 @@ export interface MockHostApiOptions {
 const emptyDepartureImpact = {
   owned_bots: 0,
   shared_bots: 0,
-  affected_other_standing_work: 0,
+  affected_other_automations: 0,
   shared_pages_to_archive: 0,
   private_pages_deleted: 0,
   groups_needing_successor: 0,

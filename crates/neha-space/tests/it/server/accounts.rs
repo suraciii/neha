@@ -150,7 +150,7 @@ async fn a_space_update_patches_settings_and_ignores_welcome_bot() {
     // Space is not a Hosted deployment.
     let settings = command(&mut owner, Id::new(), CommandCall::SpaceSettings).await;
     assert_eq!(settings["welcome_bot"], true);
-    assert_eq!(settings["standing_work_paused"], false);
+    assert_eq!(settings["automations_paused"], false);
     assert_eq!(settings["allow_personal_providers"], true);
     assert_eq!(settings["hosted"], false);
     assert_eq!(settings["your_spaces_url"], Value::Null);
@@ -161,7 +161,7 @@ async fn a_space_update_patches_settings_and_ignores_welcome_bot() {
         "name": "space_update",
         "args": {
             "welcome_bot": false,
-            "standing_work_paused": false,
+            "automations_paused": false,
             "allow_personal_providers": true,
         }
     }))
@@ -170,50 +170,50 @@ async fn a_space_update_patches_settings_and_ignores_welcome_bot() {
         old,
         CommandCall::SpaceUpdate {
             welcome_bot: Some(false),
-            standing_work_paused: Some(false),
+            automations_paused: Some(false),
             allow_personal_providers: Some(true),
         }
     );
     let changed = command(&mut owner, Id::new(), old).await;
     assert_eq!(changed["welcome_bot"], true);
-    assert_eq!(changed["standing_work_paused"], false);
+    assert_eq!(changed["automations_paused"], false);
     assert_eq!(changed["allow_personal_providers"], true);
 
     // A new client may omit unchanged fields entirely. Patching one setting
     // keeps the value an earlier patch set on another.
     let patch: CommandCall = serde_json::from_value(json!({
         "name": "space_update",
-        "args": {"standing_work_paused": true},
+        "args": {"automations_paused": true},
     }))
     .expect("a partial SpaceUpdate payload decodes");
     assert_eq!(
         patch,
         CommandCall::SpaceUpdate {
             welcome_bot: None,
-            standing_work_paused: Some(true),
+            automations_paused: Some(true),
             allow_personal_providers: None,
         }
     );
     let paused = command(&mut owner, Id::new(), patch).await;
     assert_eq!(paused["welcome_bot"], true);
-    assert_eq!(paused["standing_work_paused"], true);
+    assert_eq!(paused["automations_paused"], true);
     assert_eq!(paused["allow_personal_providers"], true);
     let restricted = command(
         &mut owner,
         Id::new(),
         CommandCall::SpaceUpdate {
             welcome_bot: Some(false),
-            standing_work_paused: None,
+            automations_paused: None,
             allow_personal_providers: Some(false),
         },
     )
     .await;
     assert_eq!(restricted["welcome_bot"], true);
-    assert_eq!(restricted["standing_work_paused"], true);
+    assert_eq!(restricted["automations_paused"], true);
     assert_eq!(restricted["allow_personal_providers"], false);
     let settings = command(&mut owner, Id::new(), CommandCall::SpaceSettings).await;
     assert_eq!(settings["welcome_bot"], true);
-    assert_eq!(settings["standing_work_paused"], true);
+    assert_eq!(settings["automations_paused"], true);
     assert_eq!(settings["allow_personal_providers"], false);
 
     // A joining Member still receives Neha after `welcome_bot: false`.
@@ -237,14 +237,14 @@ async fn a_space_update_patches_settings_and_ignores_welcome_bot() {
     // Every User reads the settings; only the Owner or an Admin changes them.
     let settings = command(&mut member, Id::new(), CommandCall::SpaceSettings).await;
     assert_eq!(settings["welcome_bot"], true);
-    assert_eq!(settings["standing_work_paused"], true);
+    assert_eq!(settings["automations_paused"], true);
     assert_eq!(settings["allow_personal_providers"], false);
     let refused = try_command(
         &mut member,
         Id::new(),
         CommandCall::SpaceUpdate {
             welcome_bot: Some(true),
-            standing_work_paused: Some(false),
+            automations_paused: Some(false),
             allow_personal_providers: Some(true),
         },
     )
@@ -263,7 +263,7 @@ async fn a_space_settings_update_replays_its_recorded_result() {
     let command_id = Id::new();
     let update = CommandCall::SpaceUpdate {
         welcome_bot: Some(false),
-        standing_work_paused: Some(false),
+        automations_paused: Some(false),
         allow_personal_providers: None,
     };
 
@@ -276,7 +276,7 @@ async fn a_space_settings_update_replays_its_recorded_result() {
     assert_eq!(first.0, second.0);
     assert_eq!(first.1, second.1);
     assert_eq!(first.1["welcome_bot"], true);
-    assert_eq!(first.1["standing_work_paused"], false);
+    assert_eq!(first.1["automations_paused"], false);
     assert_eq!(first.1["allow_personal_providers"], true);
     let owner_id = running
         .test_fields()
@@ -302,7 +302,7 @@ async fn a_space_settings_update_replays_its_recorded_result() {
     // the event.
     assert_eq!(
         updated[0].data,
-        json!({"welcome_bot": true, "standing_work_paused": false})
+        json!({"welcome_bot": true, "automations_paused": false})
     );
 
     owner.close(None).await.unwrap();
@@ -324,7 +324,7 @@ async fn a_member_sees_a_space_settings_change() {
         Id::new(),
         CommandCall::SpaceUpdate {
             welcome_bot: None,
-            standing_work_paused: Some(true),
+            automations_paused: Some(true),
             allow_personal_providers: None,
         },
     )
@@ -336,7 +336,7 @@ async fn a_member_sees_a_space_settings_change() {
         wait_for_event(&mut member, |event| event.kind == EventKind::SpaceUpdated).await;
     assert_eq!(
         member_event.data,
-        json!({"welcome_bot": true, "standing_work_paused": true})
+        json!({"welcome_bot": true, "automations_paused": true})
     );
     // The command answer can overtake its broadcast. Use the frames captured
     // before Confirmed first, and only then wait on the owner's socket.
@@ -350,7 +350,7 @@ async fn a_member_sees_a_space_settings_change() {
     };
     assert_eq!(
         owner_event.data,
-        json!({"welcome_bot": true, "standing_work_paused": true})
+        json!({"welcome_bot": true, "automations_paused": true})
     );
     assert_eq!(owner_event.seq, member_event.seq);
     if !owner_events

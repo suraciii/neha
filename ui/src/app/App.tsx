@@ -378,7 +378,7 @@ export default function App() {
     taskEvents,
   });
   const [newBoardOpen, setNewBoardOpen] = createSignal(false);
-  // A tick for the Automations page: Standing Work and Run events can change
+  // A tick for the Automations page: Automation and Run events can change
   // the rows and an open history without a manual reload.
   const [automationEvents, setAutomationEvents] = createSignal(0);
   // The Task form waiting for the Board it asked to create. It stays mounted
@@ -643,7 +643,7 @@ export default function App() {
     applyRecordEvent: (event) => {
       chatRuntime.recordHooks.applyRecordEvent(event);
       desktopCompanion?.onRecordEvent(event);
-      if (event.kind.startsWith("neha.standing_work.") || event.kind === "neha.run.finished") {
+      if (event.kind.startsWith("neha.automation.") || event.kind === "neha.run.finished") {
         setAutomationEvents((count) => count + 1);
       }
       // A link published or revoked on this or another client changes what
@@ -1976,10 +1976,10 @@ export default function App() {
                                   bots={chatState.bots}
                                   account={account()}
                                   soloLocal={soloLocal()}
-                                  spacePaused={chatState.spacePolicy.standingWorkPaused}
+                                  spacePaused={chatState.spacePolicy.automationsPaused}
                                   events={automationEvents}
                                   onCompose={(bot, prefill) => void composeAutomation(bot, prefill)}
-                                  onOpenBot={(bot) => void openBotDetails(bot, "standing")}
+                                  onOpenBot={(bot) => void openBotDetails(bot, "automations")}
                                   onBack={() => selectView("chats")}
                                 />
                               </Loading>
@@ -2076,20 +2076,20 @@ export default function App() {
                                   onMemorySave={(write) => saveMemory(write)}
                                   onMemoryRemove={(memory) => removeMemory(memory)}
                                   standing={chatState.standing}
-                                  onStandingLoad={() => {
+                                  onAutomationLoad={() => {
                                     const botId = untrack(() => chatState.pageBot?.id);
-                                    if (botId) void chatRuntime.loadStandingWork(botId);
+                                    if (botId) void chatRuntime.loadAutomations(botId);
                                   }}
-                                  onStandingHistory={(work) =>
-                                    void chatRuntime.loadStandingHistory(work)
+                                  onAutomationHistory={(work) =>
+                                    void chatRuntime.loadAutomationHistory(work)
                                   }
-                                  onStandingPause={(work, paused) =>
-                                    void chatRuntime.setStandingPaused(work, paused)
+                                  onAutomationPause={(work, paused) =>
+                                    void chatRuntime.setAutomationsPaused(work, paused)
                                   }
-                                  onStandingRun={(work) => void chatRuntime.runStandingWork(work)}
-                                  onStandingRemove={chatRuntime.removeStandingWork}
-                                  onStandingEdit={(work, field) =>
-                                    void chatRuntime.editStandingWork(work, field)
+                                  onAutomationRun={(work) => void chatRuntime.runAutomation(work)}
+                                  onAutomationRemove={chatRuntime.removeAutomation}
+                                  onAutomationEdit={(work, field) =>
+                                    void chatRuntime.editAutomation(work, field)
                                   }
                                   notificationMuted={notificationMuted}
                                   notificationBusy={notificationBusy}

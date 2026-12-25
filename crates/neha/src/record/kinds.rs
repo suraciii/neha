@@ -318,20 +318,20 @@ event_kinds! {
         QuestionDecided(super::QuestionDecided) => "neha.question.decided",
         /// An unattended run's Question expired without an answer.
         QuestionExpired(super::QuestionExpired) => "neha.question.expired",
-        /// A User created Standing Work.
-        StandingWorkAdded(super::StandingWorkAdded) => "neha.standing_work.added",
-        /// A User changed Standing Work.
-        StandingWorkUpdated(super::StandingWorkUpdate) => "neha.standing_work.updated",
-        /// A User removed Standing Work.
-        StandingWorkRemoved(super::StandingWorkRemoved) => "neha.standing_work.removed",
-        /// A Standing Work reached one of its scheduled times.
-        StandingWorkFired(super::StandingWorkFired) => "neha.standing_work.fired",
+        /// A User created Automation.
+        AutomationAdded(super::AutomationAdded) => "neha.automation.added",
+        /// A User changed Automation.
+        AutomationUpdated(super::AutomationUpdate) => "neha.automation.updated",
+        /// A User removed Automation.
+        AutomationRemoved(super::AutomationRemoved) => "neha.automation.removed",
+        /// An Automation reached one of its scheduled times.
+        AutomationFired(super::AutomationFired) => "neha.automation.fired",
         /// A Watcher recorded the output fingerprint it checked.
-        StandingWorkFingerprint(super::StandingWorkFingerprint) => "neha.standing_work.fingerprint",
-        /// Standing Work paused itself after consecutive failed runs.
-        StandingWorkAutoPaused(super::StandingWorkAutoPaused) => "neha.standing_work.auto_paused",
-        /// A Member's Standing Work stopped because its Bot owner left.
-        StandingWorkStopped(super::StandingWorkStopped) => "neha.standing_work.stopped",
+        AutomationFingerprint(super::AutomationFingerprint) => "neha.automation.fingerprint",
+        /// Automation paused itself after consecutive failed runs.
+        AutomationAutoPaused(super::AutomationAutoPaused) => "neha.automation.auto_paused",
+        /// A Member's Automation stopped because its Bot owner left.
+        AutomationStopped(super::AutomationStopped) => "neha.automation.stopped",
         /// A User changed a notification mute.
         NotificationMuted(super::NotificationMuted) => "neha.notification.muted",
         /// A User changed how a Message behaves while its Bot's Run works.

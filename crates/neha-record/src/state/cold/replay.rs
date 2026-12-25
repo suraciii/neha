@@ -8,10 +8,10 @@ use neha::time::Timestamp;
 
 use crate::state::access::ReadSet;
 use crate::state::{
-    ApprovalView, BotUsage, CompactionView, FileView, HistoryError, MemoryView, MessageView,
-    OverlayState, PageAcl, PageRecord, PageView, Projection, QuestionView, RunStatus, RunView,
-    StandingWorkFireView, State, StateAccess, TaskView, ThreadSummary, ThreadView,
-    VaultRequestView, apply_event,
+    ApprovalView, AutomationFireView, BotUsage, CompactionView, FileView, HistoryError, MemoryView,
+    MessageView, OverlayState, PageAcl, PageRecord, PageView, Projection, QuestionView, RunStatus,
+    RunView, State, StateAccess, TaskView, ThreadSummary, ThreadView, VaultRequestView,
+    apply_event,
 };
 
 use super::ColdAccess;
@@ -205,11 +205,11 @@ impl ReplayState {
         deliveries
     }
 
-    /// Returns whether a quiet check Run already owns one Standing Work
+    /// Returns whether a quiet check Run already owns one Automation
     /// occurrence, including a terminal Run that left Hot state.
     #[must_use]
-    pub fn standing_check_exists(&self, work: Id, scheduled_at: Timestamp) -> bool {
-        self.hot.standing_check_exists(work, scheduled_at)
+    pub fn automation_check_exists(&self, work: Id, scheduled_at: Timestamp) -> bool {
+        self.hot.automation_check_exists(work, scheduled_at)
             || self.cold.quiet_check_seen(work, scheduled_at)
     }
 
@@ -591,10 +591,10 @@ impl ReplayState {
 
     /// Returns recent firings, newest first.
     #[must_use]
-    pub fn standing_history(&self, work: Id, limit: usize) -> Vec<StandingWorkFireView> {
+    pub fn automation_history(&self, work: Id, limit: usize) -> Vec<AutomationFireView> {
         let mut history = self
             .cold
-            .standing_firing_history(&work)
+            .automation_firing_history(&work)
             .cloned()
             .unwrap_or_default();
         history.reverse();
@@ -604,19 +604,19 @@ impl ReplayState {
 
     /// Returns whether an occurrence already has a firing.
     #[must_use]
-    pub fn standing_fired(&self, work: Id, scheduled_at: Timestamp) -> bool {
-        self.cold.standing_fired(work, scheduled_at)
+    pub fn automation_fired(&self, work: Id, scheduled_at: Timestamp) -> bool {
+        self.cold.automation_fired(work, scheduled_at)
     }
 
     /// Returns whether a quiet check established a recorded fingerprint baseline.
     #[must_use]
-    pub fn standing_check_is_baseline(&self, work: Id, check_run: Id) -> bool {
+    pub fn automation_check_is_baseline(&self, work: Id, check_run: Id) -> bool {
         self.cold
-            .standing_firing_history(&work)
+            .automation_firing_history(&work)
             .is_some_and(|history| {
                 history.iter().any(|firing| match firing.outcome {
-                    neha::record::StandingOutcome::Checked { run } => run == check_run,
-                    neha::record::StandingOutcome::Started {
+                    neha::record::AutomationOutcome::Checked { run } => run == check_run,
+                    neha::record::AutomationOutcome::Started {
                         check: Some(check), ..
                     } => check == check_run,
                     _ => false,

@@ -3,16 +3,16 @@ use crate::ports::{
     BotDeliveryDecision, BotHost, BotToolFailureStatus, RunOriginCheck, RunOriginMessage,
 };
 use neha::record::{
-    StandingDaily, StandingMonthly, StandingSchedule, StandingWeekday, StandingWeekly,
+    AutomationDaily, AutomationMonthly, AutomationSchedule, AutomationWeekday, AutomationWeekly,
 };
 use neha::seq::Seq;
 use neha_record::state::schedule::{
     latest_due, latest_due_with_cold, next_unhandled_with_cold, next_wakeup_at_with_cold,
 };
-use neha_record::state::{ColdSnapshot, ReplayState, StandingWorkFireView, State};
+use neha_record::state::{AutomationFireView, ColdSnapshot, ReplayState, State};
 use std::time::Duration;
 
-/// An append seam that records the events a Standing Work operation writes.
+/// An append seam that records the events an Automation operation writes.
 struct RecordingStore {
     events: std::sync::Mutex<Vec<Event>>,
     next_seq: std::sync::atomic::AtomicI64,
@@ -31,7 +31,7 @@ impl RecordingStore {
     }
 }
 
-impl StandingAppend for RecordingStore {
+impl AutomationAppend for RecordingStore {
     fn append_for_standing(
         &self,
         request: AppendRequest,
@@ -81,20 +81,20 @@ impl StandingAppend for RecordingStore {
 }
 
 /// One Space with a real Hot State and a recording append seam.
-struct StandingHarness {
+struct AutomationHarness {
     state: neha_record::state::SharedState,
     store: RecordingStore,
     runs: crate::run::RunQueue,
     links: TestLinks,
     expiry: Expiry,
-    control: StandingControl,
+    control: AutomationControl,
     events: tokio::sync::broadcast::Sender<Event>,
     user: Id,
     bot: Id,
     chat: Id,
 }
 
-impl StandingHarness {
+impl AutomationHarness {
     fn new() -> Self {
         let (state, user, bot, chat) = base_state();
         let (events, _) = tokio::sync::broadcast::channel(256);
@@ -107,7 +107,7 @@ impl StandingHarness {
                 Arc::new(neha_record::clock::ManualClock::default()),
                 Duration::from_secs(30 * 60),
             ),
-            control: StandingControl::new(LimitsConfig::default()),
+            control: AutomationControl::new(LimitsConfig::default()),
             events,
             user,
             bot,
@@ -115,8 +115,8 @@ impl StandingHarness {
         }
     }
 
-    fn ops(&self) -> StandingOps<'_> {
-        StandingOps {
+    fn ops(&self) -> AutomationOps<'_> {
+        AutomationOps {
             store: &self.store,
             state: &self.state,
             events: &self.events,
@@ -129,7 +129,7 @@ impl StandingHarness {
         }
     }
 
-    fn insert_work(&self, trigger: StandingTrigger) -> StandingWorkView {
+    fn insert_work(&self, trigger: AutomationTrigger) -> AutomationView {
         let mut view = work(trigger, None);
         view.bot = self.bot;
         view.conversation = self.chat;
@@ -137,7 +137,7 @@ impl StandingHarness {
         self.state
             .write()
             .expect("state")
-            .standing_work
+            .automation
             .insert(view.work, view.clone());
         view
     }
@@ -147,17 +147,17 @@ fn at(text: &str) -> Timestamp {
     text.parse().unwrap()
 }
 
-fn daily(time: &str) -> StandingTrigger {
-    StandingTrigger::Schedule(StandingSchedule {
-        daily: Some(StandingDaily {
+fn daily(time: &str) -> AutomationTrigger {
+    AutomationTrigger::Schedule(AutomationSchedule {
+        daily: Some(AutomationDaily {
             time: time.to_owned(),
         }),
-        ..StandingSchedule::default()
+        ..AutomationSchedule::default()
     })
 }
 
-fn work(trigger: StandingTrigger, next_due: Option<Timestamp>) -> StandingWorkView {
-    StandingWorkView {
+fn work(trigger: AutomationTrigger, next_due: Option<Timestamp>) -> AutomationView {
+    AutomationView {
         work: Id::new(),
         bot: Id::new(),
         conversation: Id::new(),
@@ -273,17 +273,17 @@ fn run_view(
         command: Id::new(),
         settles_command: false,
         allow_silent: false,
-        origin: RunOrigin::StandingWork,
+        origin: RunOrigin::Automation,
         origin_attended: false,
-        origin_standing_work: None,
-        standing_work: Some(work),
+        origin_automation: None,
+        automation: Some(work),
         quiet: false,
-        standing_command: None,
-        standing_interval: None,
-        standing_generation: None,
-        standing_scheduled_at: None,
-        standing_manual: false,
-        standing_instruction: None,
+        automation_command: None,
+        automation_interval: None,
+        automation_generation: None,
+        automation_scheduled_at: None,
+        automation_manual: false,
+        automation_instruction: None,
         session_time_zone: None,
         budget_deadline: None,
         message: Id::new(),
@@ -326,10 +326,10 @@ fn quiet_shell_run(
 ) -> neha_record::state::RunView {
     let mut run = run_view(work, bot, chat, user, RunStatus::Succeeded);
     run.quiet = true;
-    run.standing_command = Some("check".to_owned());
-    run.standing_interval = Some(300);
-    run.standing_generation = Some(0);
-    run.standing_scheduled_at = Some(at);
+    run.automation_command = Some("check".to_owned());
+    run.automation_interval = Some(300);
+    run.automation_generation = Some(0);
+    run.automation_scheduled_at = Some(at);
     run.seq = Seq::from_i64(seq).unwrap();
     run.actions.push(neha_record::state::ActionView {
         id: Id::new(),
@@ -369,23 +369,23 @@ fn daily_weekly_and_monthly_due_times_follow_the_local_calendar() {
         next_due(&daily("09:00"), at("2025-01-01T09:00:00Z"), "UTC"),
         Some(at("2025-01-02T09:00:00Z"))
     );
-    let weekly = StandingTrigger::Schedule(StandingSchedule {
-        weekly: Some(StandingWeekly {
-            weekdays: vec![StandingWeekday::Mon, StandingWeekday::Wed],
+    let weekly = AutomationTrigger::Schedule(AutomationSchedule {
+        weekly: Some(AutomationWeekly {
+            weekdays: vec![AutomationWeekday::Mon, AutomationWeekday::Wed],
             time: "09:00".to_owned(),
         }),
-        ..StandingSchedule::default()
+        ..AutomationSchedule::default()
     });
     assert_eq!(
         next_due(&weekly, at("2025-01-07T10:00:00Z"), "UTC"),
         Some(at("2025-01-08T09:00:00Z"))
     );
-    let monthly = StandingTrigger::Schedule(StandingSchedule {
-        monthly: Some(StandingMonthly {
+    let monthly = AutomationTrigger::Schedule(AutomationSchedule {
+        monthly: Some(AutomationMonthly {
             day: 31,
             time: "09:00".to_owned(),
         }),
-        ..StandingSchedule::default()
+        ..AutomationSchedule::default()
     });
     assert_eq!(
         next_due(&monthly, at("2025-01-31T09:00:00Z"), "UTC"),
@@ -425,9 +425,9 @@ fn a_daily_time_skips_a_nonexistent_dst_wall_time() {
 
 #[test]
 fn a_fixed_interval_is_exact_and_the_firing_key_is_stable() {
-    let trigger = StandingTrigger::Schedule(StandingSchedule {
+    let trigger = AutomationTrigger::Schedule(AutomationSchedule {
         every_seconds: Some(300),
-        ..StandingSchedule::default()
+        ..AutomationSchedule::default()
     });
     let start = at("2025-01-01T00:00:00Z");
     assert_eq!(
@@ -443,7 +443,7 @@ fn a_fixed_interval_is_exact_and_the_firing_key_is_stable() {
     assert_ne!(fire_command(work, start), fire_command(Id::new(), start));
 }
 
-/// The no-op Computer channels a pure Standing Work test needs.
+/// The no-op Computer channels a pure Automation test needs.
 #[derive(Default)]
 struct TestLinks {
     revocations: tokio::sync::Mutex<()>,
@@ -590,7 +590,7 @@ impl BotHost for HostReset {
 }
 
 #[test]
-fn standing_fire_respects_the_host_reset_gate() {
+fn automation_fire_respects_the_host_reset_gate() {
     let (state, _user, bot, _chat) = base_state();
     let computer = state.read().unwrap().bots[&bot].computer;
     let (events, _) = tokio::sync::broadcast::channel(8);
@@ -600,11 +600,11 @@ fn standing_fire_respects_the_host_reset_gate() {
         Arc::new(neha_record::clock::ManualClock::default()),
         Duration::from_secs(30 * 60),
     );
-    let control = StandingControl::new(LimitsConfig::default());
+    let control = AutomationControl::new(LimitsConfig::default());
     let store = FailingBaselineStore;
     let open = HostReset(false);
     let resetting = HostReset(true);
-    let open_ops = StandingOps {
+    let open_ops = AutomationOps {
         store: &store,
         state: &state,
         events: &events,
@@ -615,7 +615,7 @@ fn standing_fire_respects_the_host_reset_gate() {
         server: Some(&open),
         quota: None,
     };
-    let resetting_ops = StandingOps {
+    let resetting_ops = AutomationOps {
         store: &store,
         state: &state,
         events: &events,
@@ -631,7 +631,7 @@ fn standing_fire_respects_the_host_reset_gate() {
     assert!(!resetting_ops.bot_online(&state_guard, computer));
 }
 
-impl StandingAppend for FailingBaselineStore {
+impl AutomationAppend for FailingBaselineStore {
     fn append_for_standing(
         &self,
         _request: AppendRequest,
@@ -639,9 +639,9 @@ impl StandingAppend for FailingBaselineStore {
         panic!("a baseline read failure must not append a firing")
     }
 
-    fn standing_baseline(
+    fn automation_baseline(
         &self,
-        _request: StandingBaselineRequest,
+        _request: AutomationBaselineRequest,
     ) -> BoxFuture<'_, Result<Option<neha::computer::ShellOutput>, StoreError>> {
         Box::pin(async {
             Err(StoreError::Corrupt(
@@ -655,7 +655,7 @@ impl StandingAppend for FailingBaselineStore {
 async fn complete_check_propagates_projection_read_errors_without_writing() {
     let (state, user, bot, chat) = base_state();
     let mut work = work(
-        StandingTrigger::Watch(neha::record::StandingWatch {
+        AutomationTrigger::Watch(neha::record::AutomationWatch {
             command: "check".to_owned(),
             every_seconds: 300,
         }),
@@ -669,7 +669,7 @@ async fn complete_check_propagates_projection_read_errors_without_writing() {
     state
         .write()
         .unwrap()
-        .standing_work
+        .automation
         .insert(work.work, work.clone());
     state
         .write()
@@ -683,9 +683,9 @@ async fn complete_check_propagates_projection_read_errors_without_writing() {
         Arc::new(neha_record::clock::ManualClock::default()),
         Duration::from_secs(30 * 60),
     );
-    let control = StandingControl::new(LimitsConfig::default());
+    let control = AutomationControl::new(LimitsConfig::default());
     let store = FailingBaselineStore;
-    let ops = StandingOps {
+    let ops = AutomationOps {
         store: &store,
         state: &state,
         events: &events,
@@ -711,9 +711,9 @@ fn the_stale_cutoff_includes_exactly_twenty_four_hours() {
 #[test]
 fn a_one_time_due_is_not_lost_when_it_has_no_successor() {
     let at = at("2025-01-01T00:00:00Z");
-    let trigger = StandingTrigger::Schedule(StandingSchedule {
+    let trigger = AutomationTrigger::Schedule(AutomationSchedule {
         at: Some(at),
-        ..StandingSchedule::default()
+        ..AutomationSchedule::default()
     });
     let view = work(trigger, Some(at));
     let state = State::default();
@@ -722,33 +722,33 @@ fn a_one_time_due_is_not_lost_when_it_has_no_successor() {
 
 #[test]
 fn latest_only_catchup_skips_handled_occurrences_and_throttling_rearms() {
-    let trigger = StandingTrigger::Schedule(StandingSchedule {
+    let trigger = AutomationTrigger::Schedule(AutomationSchedule {
         every_seconds: Some(300),
-        ..StandingSchedule::default()
+        ..AutomationSchedule::default()
     });
     let first = at("2025-01-01T00:00:00Z");
     let second = at("2025-01-01T00:05:00Z");
     let third = at("2025-01-01T00:10:00Z");
     let mut view = work(trigger, Some(first));
     let mut cold = ColdSnapshot::default();
-    cold.standing_firings.insert(
+    cold.automation_firings.insert(
         view.work,
         vec![
-            StandingWorkFireView {
+            AutomationFireView {
                 scheduled_at: first,
                 fired_at: first,
-                outcome: StandingOutcome::Skipped {
-                    reason: StandingSkipReason::Throttled,
+                outcome: AutomationOutcome::Skipped {
+                    reason: AutomationSkipReason::Throttled,
                     detail: None,
                 },
                 run_status: None,
                 run_error: None,
             },
-            StandingWorkFireView {
+            AutomationFireView {
                 scheduled_at: second,
                 fired_at: second,
-                outcome: StandingOutcome::Skipped {
-                    reason: StandingSkipReason::Throttled,
+                outcome: AutomationOutcome::Skipped {
+                    reason: AutomationSkipReason::Throttled,
                     detail: None,
                 },
                 run_status: None,
@@ -757,7 +757,7 @@ fn latest_only_catchup_skips_handled_occurrences_and_throttling_rearms() {
         ],
     );
     let mut state = ReplayState::from_snapshot(State::default(), cold);
-    state.standing_work.insert(view.work, view.clone());
+    state.automation.insert(view.work, view.clone());
     assert_eq!(
         latest_due_with_cold(state.hot(), state.cold(), &view, third),
         Some(third)
@@ -837,11 +837,11 @@ fn the_durable_wakeup_includes_a_waiting_requests_expiry() {
 }
 
 #[test]
-fn standing_instruction_uses_automation_copy_and_guides_no_reply() {
+fn automation_instruction_uses_automation_copy_and_guides_no_reply() {
     let view = work(daily("09:00"), None);
     let at = at("2026-01-01T09:00:00Z");
 
-    let normal = standing_instruction(&view, at, at, None, None, None, None, false);
+    let normal = automation_instruction(&view, at, at, None, None, None, None, false);
     assert!(
         normal.contains("Automation test was triggered."),
         "{normal}"
@@ -854,14 +854,14 @@ fn standing_instruction_uses_automation_copy_and_guides_no_reply() {
     assert!(normal.contains("end quietly"), "{normal}");
     assert!(!normal.contains("Standing Work"), "{normal}");
 
-    let quiet = standing_instruction(&view, at, at, None, None, None, None, true);
+    let quiet = automation_instruction(&view, at, at, None, None, None, None, true);
     assert!(
         quiet.contains("Automation Watcher check for test."),
         "{quiet}"
     );
     assert!(!quiet.contains("Standing Work"), "{quiet}");
 
-    let changed = standing_instruction(
+    let changed = automation_instruction(
         &view,
         at,
         at,
@@ -887,7 +887,7 @@ fn standing_instruction_uses_automation_copy_and_guides_no_reply() {
     assert!(changed.contains("NO_REPLY"), "{changed}");
 
     let first_failed =
-        standing_instruction(&view, at, at, None, Some("after"), None, Some(1), false);
+        automation_instruction(&view, at, at, None, Some("after"), None, Some(1), false);
     assert!(
         first_failed.contains("The first Watcher check failed."),
         "{first_failed}"
@@ -912,7 +912,7 @@ fn queued_runs(events: &[Event]) -> Vec<RunQueued> {
 #[tokio::test]
 async fn schedule_and_manual_runs_allow_silent_completion() {
     for manual in [false, true] {
-        let harness = StandingHarness::new();
+        let harness = AutomationHarness::new();
         let work = harness.insert_work(daily("09:00"));
         let at = harness.expiry.clock().now();
         let result = harness
@@ -928,18 +928,18 @@ async fn schedule_and_manual_runs_allow_silent_completion() {
             .await
             .expect("fire the schedule");
         let run = match result {
-            FireResult::Fired(StandingOutcome::Started { run, .. }) => run,
+            FireResult::Fired(AutomationOutcome::Started { run, .. }) => run,
             other => panic!("a Schedule must start a normal Run: {other:?}"),
         };
         let queued = queued_runs(&harness.store.recorded());
         assert_eq!(queued.len(), 1);
         assert_eq!(queued[0].run, run);
-        assert_eq!(queued[0].origin, RunOrigin::StandingWork);
+        assert_eq!(queued[0].origin, RunOrigin::Automation);
         assert!(!queued[0].quiet);
         assert!(queued[0].allow_silent, "manual={manual}");
-        assert_eq!(queued[0].standing_manual, manual);
+        assert_eq!(queued[0].automation_manual, manual);
         let instruction = queued[0]
-            .standing_instruction
+            .automation_instruction
             .as_deref()
             .expect("a Schedule run carries its instruction");
         assert!(instruction.contains("Automation"), "{instruction}");
@@ -948,8 +948,8 @@ async fn schedule_and_manual_runs_allow_silent_completion() {
 }
 
 async fn complete_first_watch_check(exit_code: Option<i32>, stdout: &str) -> (Id, Id, Vec<Event>) {
-    let harness = StandingHarness::new();
-    let view = harness.insert_work(StandingTrigger::Watch(neha::record::StandingWatch {
+    let harness = AutomationHarness::new();
+    let view = harness.insert_work(AutomationTrigger::Watch(neha::record::AutomationWatch {
         command: "check".to_owned(),
         every_seconds: 300,
     }));
@@ -986,11 +986,11 @@ async fn a_first_watch_check_that_exits_non_zero_wakes_a_normal_run() {
         let (_work, check, events) = complete_first_watch_check(Some(code), "disk full").await;
         let queued = queued_runs(&events);
         assert_eq!(queued.len(), 1, "exit code {code}");
-        assert_eq!(queued[0].origin, RunOrigin::StandingWork);
+        assert_eq!(queued[0].origin, RunOrigin::Automation);
         assert!(!queued[0].quiet);
         assert!(queued[0].allow_silent);
         let instruction = queued[0]
-            .standing_instruction
+            .automation_instruction
             .as_deref()
             .expect("a wake carries its instruction");
         assert!(
@@ -1009,18 +1009,17 @@ async fn a_first_watch_check_that_exits_non_zero_wakes_a_normal_run() {
         assert!(
             events
                 .iter()
-                .any(|event| event.kind == EventKind::StandingWorkFingerprint),
+                .any(|event| event.kind == EventKind::AutomationFingerprint),
             "the wake records the new fingerprint"
         );
         let fired = events
             .iter()
-            .find(|event| event.kind == EventKind::StandingWorkFired)
+            .find(|event| event.kind == EventKind::AutomationFired)
             .expect("the wake records its firing");
-        let fired: StandingWorkFired =
-            serde_json::from_value(fired.data.clone()).expect("a firing");
+        let fired: AutomationFired = serde_json::from_value(fired.data.clone()).expect("a firing");
         assert!(matches!(
             fired.outcome,
-            StandingOutcome::Started { run, check: Some(recorded) }
+            AutomationOutcome::Started { run, check: Some(recorded) }
                 if run == queued[0].run && recorded == check
         ));
     }
@@ -1037,22 +1036,19 @@ async fn a_first_watch_check_without_a_non_zero_exit_records_only_the_baseline()
         let kinds: Vec<EventKind> = events.iter().map(|event| event.kind).collect();
         assert_eq!(
             kinds,
-            vec![
-                EventKind::StandingWorkFingerprint,
-                EventKind::StandingWorkFired
-            ]
+            vec![EventKind::AutomationFingerprint, EventKind::AutomationFired]
         );
-        let fired: StandingWorkFired =
+        let fired: AutomationFired =
             serde_json::from_value(events[1].data.clone()).expect("a firing");
         assert!(matches!(
             fired.outcome,
-            StandingOutcome::Checked { run } if run == check
+            AutomationOutcome::Checked { run } if run == check
         ));
     }
 }
 
 #[test]
-fn a_standing_work_shell_check_can_end_silently_on_no_reply() {
+fn an_automation_shell_check_can_end_silently_on_no_reply() {
     let (state, user, bot, chat) = base_state();
     let work_id = Id::new();
     let mut run = run_view(work_id, bot, chat, user, RunStatus::Running);
@@ -1085,7 +1081,7 @@ fn a_standing_work_shell_check_can_end_silently_on_no_reply() {
     };
     assert!(
         may_end,
-        "a Standing Work Run's shell check must not force a visible reply"
+        "an Automation Run's shell check must not force a visible reply"
     );
     assert_eq!(
         neha_loop::silent::classify_final_reply(neha_loop::silent::NO_REPLY, may_end),
@@ -1099,6 +1095,6 @@ fn a_standing_work_shell_check_can_end_silently_on_no_reply() {
     let state = state.read().expect("state");
     assert!(
         !state.view_may_end_silently(&state.runs[&run_id]),
-        "a Standing Work Run addressed by a steer still answers"
+        "an Automation Run addressed by a steer still answers"
     );
 }

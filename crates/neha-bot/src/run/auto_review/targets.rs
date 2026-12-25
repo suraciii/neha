@@ -92,8 +92,8 @@ pub fn action_targets(args: &Value) -> Vec<Target> {
 /// Returns the targets of a call that outside content holds and the owner's
 /// own words do not.
 ///
-/// `owner_words` is the User's original request or an Automation's Standing
-/// Work prompt. `outside_text` is normalized, bounded text from content the
+/// `owner_words` is the User's original request or an Automation's prompt.
+/// `outside_text` is normalized, bounded text from content the
 /// Run read outside its Computer. Every target is checked: one left out would
 /// let an outside-chosen recipient hide behind owner-known ones.
 #[must_use]

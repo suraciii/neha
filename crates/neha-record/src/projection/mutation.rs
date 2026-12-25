@@ -7,15 +7,15 @@ use neha::usage::Usage;
 
 use super::{
     ActionRow, ActiveRunEntryRow, ActiveRunRow, ApprovalExceptionRow, ApprovalRow, ApprovalRuleRow,
-    BoardGrantRow, BoardRow, BotRow, BotTemplateLinkProjectionRow, ChatRow, CompactionRow,
-    ComputerGrantRow, ComputerRow, FileRow, FileScopeRow, FirstUseConsentRow, GroupBotActivityRow,
-    GroupMemberRow, GroupRow, LabsOverrideRow, McpRow, MemoryRow, MessageRow, ModelRow,
-    NotificationMuteRow, OwnerComputerConsentRow, PagePublicLinkProjectionRow, PageRow,
-    PageVersionRow, PluginRow, ProjectionKey, ProjectionRow, ProjectionRowKey, ProjectionTable,
-    ProviderRow, QuestionRow, RunRow, RunScope, ScreenGenerationRow, ScreenMoveRow,
-    ScriptRunConsentRow, SkillRow, SpaceSettingsRow, SpaceUserRow, StandingFiringRow,
-    StandingWorkRow, TaskRow, ThreadRow, UserPreferenceRow, VaultEntryRow, VaultRequestRow,
-    VaultUseRow,
+    AutomationFiringRow, AutomationRow, BoardGrantRow, BoardRow, BotRow,
+    BotTemplateLinkProjectionRow, ChatRow, CompactionRow, ComputerGrantRow, ComputerRow, FileRow,
+    FileScopeRow, FirstUseConsentRow, GroupBotActivityRow, GroupMemberRow, GroupRow,
+    LabsOverrideRow, McpRow, MemoryRow, MessageRow, ModelRow, NotificationMuteRow,
+    OwnerComputerConsentRow, PagePublicLinkProjectionRow, PageRow, PageVersionRow, PluginRow,
+    ProjectionKey, ProjectionRow, ProjectionRowKey, ProjectionTable, ProviderRow, QuestionRow,
+    RunRow, RunScope, ScreenGenerationRow, ScreenMoveRow, ScriptRunConsentRow, SkillRow,
+    SpaceSettingsRow, SpaceUserRow, TaskRow, ThreadRow, UserPreferenceRow, VaultEntryRow,
+    VaultRequestRow, VaultUseRow,
 };
 
 /// One coalesced backend-neutral projection change.
@@ -174,7 +174,7 @@ pub enum ProjectionMutation {
     TaskScopeDelete {
         group_id: Id,
     },
-    StandingFiringUpsert(Box<StandingFiringRow>),
+    AutomationFiringUpsert(Box<AutomationFiringRow>),
     GroupBotActivityUpsert(Box<GroupBotActivityRow>),
     MemoryUpsert(Box<MemoryRow>),
     MemoryDelete(Id),
@@ -220,8 +220,8 @@ pub enum ProjectionMutation {
     BoardGrantsDelete {
         board_id: Id,
     },
-    StandingWorkUpsert(Box<StandingWorkRow>),
-    StandingWorkDelete(Id),
+    AutomationUpsert(Box<AutomationRow>),
+    AutomationDelete(Id),
     SpaceSettingsUpsert(Box<SpaceSettingsRow>),
     SpaceUserUpsert(Box<SpaceUserRow>),
     SpaceUserDelete(Id),
@@ -359,7 +359,7 @@ impl ProjectionMutation {
                 | Self::GroupMembersDelete { .. }
                 | Self::BoardDelete(_)
                 | Self::BoardGrantsDelete { .. }
-                | Self::StandingWorkDelete(_)
+                | Self::AutomationDelete(_)
                 | Self::SpaceUserDelete(_)
                 | Self::ProviderDelete(_)
                 | Self::ModelDelete(_)
@@ -435,7 +435,7 @@ impl ProjectionMutation {
             Self::TaskUpsert(_) | Self::TaskDelete(_) | Self::TaskScopeDelete { .. } => {
                 ProjectionTable::Tasks
             }
-            Self::StandingFiringUpsert(_) => ProjectionTable::StandingFirings,
+            Self::AutomationFiringUpsert(_) => ProjectionTable::AutomationFirings,
             Self::GroupBotActivityUpsert(_) => ProjectionTable::GroupBotActivity,
             Self::MemoryUpsert(_) | Self::MemoryDelete(_) | Self::MemoryBotDelete { .. } => {
                 ProjectionTable::Memories
@@ -459,9 +459,7 @@ impl ProjectionMutation {
             Self::BoardGrantUpsert(_) | Self::BoardGrantsDelete { .. } => {
                 ProjectionTable::BoardGrants
             }
-            Self::StandingWorkUpsert(_) | Self::StandingWorkDelete(_) => {
-                ProjectionTable::StandingWorks
-            }
+            Self::AutomationUpsert(_) | Self::AutomationDelete(_) => ProjectionTable::Automations,
             Self::SpaceSettingsUpsert(_) => ProjectionTable::SpaceSettings,
             Self::SpaceUserUpsert(_) | Self::SpaceUserDelete(_) => ProjectionTable::SpaceUsers,
             Self::ProviderUpsert(_) | Self::ProviderDelete(_) => ProjectionTable::Providers,
@@ -641,7 +639,7 @@ impl ProjectionMutation {
                 table: ProjectionTable::Tasks,
                 parts: vec![ProjectionKey::Reconcile(format!("group:{group_id}"))],
             },
-            Self::StandingFiringUpsert(row) => row.key(),
+            Self::AutomationFiringUpsert(row) => row.key(),
             Self::GroupBotActivityUpsert(row) => row.key(),
             Self::MemoryUpsert(row) => row.key(),
             Self::MemoryDelete(id) => ProjectionRowKey::text(ProjectionTable::Memories, *id),
@@ -693,10 +691,8 @@ impl ProjectionMutation {
                 table: ProjectionTable::BoardGrants,
                 parts: vec![ProjectionKey::Reconcile(format!("board:{board_id}"))],
             },
-            Self::StandingWorkUpsert(row) => row.key(),
-            Self::StandingWorkDelete(id) => {
-                ProjectionRowKey::text(ProjectionTable::StandingWorks, *id)
-            }
+            Self::AutomationUpsert(row) => row.key(),
+            Self::AutomationDelete(id) => ProjectionRowKey::text(ProjectionTable::Automations, *id),
             Self::SpaceSettingsUpsert(row) => row.key(),
             Self::SpaceUserUpsert(row) => row.key(),
             Self::SpaceUserDelete(id) => ProjectionRowKey::text(ProjectionTable::SpaceUsers, *id),
@@ -867,7 +863,7 @@ impl ProjectionMutation {
             Self::PagePublicLinkUpsert(row) => Some(row.as_ref()),
             Self::CompactionUpsert(row) => Some(row.as_ref()),
             Self::TaskUpsert(row) => Some(row.as_ref()),
-            Self::StandingFiringUpsert(row) => Some(row.as_ref()),
+            Self::AutomationFiringUpsert(row) => Some(row.as_ref()),
             Self::GroupBotActivityUpsert(row) => Some(row.as_ref()),
             Self::MemoryUpsert(row) => Some(row.as_ref()),
             Self::VaultRequestUpsert(row) => Some(row.as_ref()),
@@ -880,7 +876,7 @@ impl ProjectionMutation {
             Self::GroupMemberUpsert(row) => Some(row.as_ref()),
             Self::BoardUpsert(row) => Some(row.as_ref()),
             Self::BoardGrantUpsert(row) => Some(row.as_ref()),
-            Self::StandingWorkUpsert(row) => Some(row.as_ref()),
+            Self::AutomationUpsert(row) => Some(row.as_ref()),
             Self::SpaceSettingsUpsert(row) => Some(row.as_ref()),
             Self::SpaceUserUpsert(row) => Some(row.as_ref()),
             Self::ProviderUpsert(row) => Some(row.as_ref()),

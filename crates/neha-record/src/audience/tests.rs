@@ -14,10 +14,9 @@ use crate::commit::{
     VaultRequestRoutingMeta,
 };
 use crate::state::{
-    ApprovalView, BoardView, BotView, ChatView, ColdAccess as _, ColdSnapshot, CompactionView,
-    FileLog, FileView, GroupView, MessageLog, MessageView, PageAcl, PageRecord, QuestionView,
-    ReplayState, RunView, StandingWorkFireView, State, TaskView, ThreadView, UserView,
-    VaultRequestView,
+    ApprovalView, AutomationFireView, BoardView, BotView, ChatView, ColdAccess as _, ColdSnapshot,
+    CompactionView, FileLog, FileView, GroupView, MessageLog, MessageView, PageAcl, PageRecord,
+    QuestionView, ReplayState, RunView, State, TaskView, ThreadView, UserView, VaultRequestView,
 };
 use crate::store::{ApprovalRouting, PageRouting, Routing, RunRouting, TaskRouting};
 
@@ -62,7 +61,7 @@ struct Fixture {
     board: Id,
     file: Id,
     vault_request: Id,
-    standing_work: Id,
+    automation: Id,
 }
 
 fn fixture() -> Fixture {
@@ -85,7 +84,7 @@ fn fixture() -> Fixture {
     let board = Id::new();
     let file = Id::new();
     let vault_request = Id::new();
-    let standing_work = Id::new();
+    let automation = Id::new();
     let mut state = State::default();
     for (id, role) in [
         (owner, "owner"),
@@ -366,12 +365,12 @@ fn fixture() -> Fixture {
             seq: Seq::from_i64(9).unwrap(),
         },
     );
-    cold.standing_firings.insert(
-        standing_work,
-        vec![StandingWorkFireView {
+    cold.automation_firings.insert(
+        automation,
+        vec![AutomationFireView {
             scheduled_at: Timestamp::UNIX_EPOCH,
             fired_at: Timestamp::UNIX_EPOCH,
-            outcome: neha::record::StandingOutcome::Started {
+            outcome: neha::record::AutomationOutcome::Started {
                 run: group_run,
                 check: None,
             },
@@ -429,7 +428,7 @@ fn fixture() -> Fixture {
         board,
         file,
         vault_request,
-        standing_work,
+        automation,
     }
 }
 
@@ -710,13 +709,13 @@ fn reference_rule(kind: EventKind) -> Kind {
         | EventKind::VaultUpdated
         | EventKind::VaultRequestGranted
         | EventKind::ScreenControl
-        | EventKind::StandingWorkAdded
-        | EventKind::StandingWorkUpdated
-        | EventKind::StandingWorkRemoved
-        | EventKind::StandingWorkFired
-        | EventKind::StandingWorkFingerprint
-        | EventKind::StandingWorkAutoPaused
-        | EventKind::StandingWorkStopped
+        | EventKind::AutomationAdded
+        | EventKind::AutomationUpdated
+        | EventKind::AutomationRemoved
+        | EventKind::AutomationFired
+        | EventKind::AutomationFingerprint
+        | EventKind::AutomationAutoPaused
+        | EventKind::AutomationStopped
         | EventKind::NotificationMuted
         | EventKind::UserInFlightMode
         | EventKind::UserApprovalMode
@@ -1049,9 +1048,9 @@ fn cold_eviction_reconstructs_run_and_approval_audiences() {
         ),
         (
             event(
-                EventKind::StandingWorkFired,
+                EventKind::AutomationFired,
                 Author::User(fixture.owner),
-                json!({"work": fixture.standing_work}),
+                json!({"work": fixture.automation}),
             ),
             None,
             vec![fixture.owner],
@@ -1139,9 +1138,9 @@ fn cold_eviction_reconstructs_run_and_approval_audiences() {
         ),
         (
             event(
-                EventKind::StandingWorkFired,
+                EventKind::AutomationFired,
                 Author::User(fixture.owner),
-                json!({"work": fixture.standing_work}),
+                json!({"work": fixture.automation}),
             ),
             fixture.owner,
         ),
@@ -2741,7 +2740,7 @@ fn only_untouched_events_are_unmodified_and_cropped_events_are_custom() {
     let space = event(
         EventKind::SpaceUpdated,
         Author::User(fixture.owner),
-        json!({"welcome_bot": false, "standing_work_paused": false}),
+        json!({"welcome_bot": false, "automations_paused": false}),
     );
     let view = full_view(&fixture.state, fixture.member, &space);
     assert_eq!(

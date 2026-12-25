@@ -57,7 +57,7 @@ const WAKE_HOLD: Duration = Duration::from_secs(10 * 60);
 /// Supervisor's active slot queue is full or the wait for a slot ran out.
 ///
 /// The shared wording lives in [`neha::computer::HOSTED_COMPUTER_BUSY_REFUSAL`]
-/// so push notifications and the Standing Work reducer match the same
+/// so push notifications and the Automation reducer match the same
 /// sentence the UI does.
 pub(crate) const QUEUE_EXHAUSTED_MESSAGE: &str = neha::computer::HOSTED_COMPUTER_BUSY_REFUSAL;
 

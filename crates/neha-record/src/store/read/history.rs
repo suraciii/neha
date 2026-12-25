@@ -1,4 +1,4 @@
-//! Conversation history snapshots, Standing Work occurrence reads, and
+//! Conversation history snapshots, Automation occurrence reads, and
 //! the test hook that pauses one history snapshot.
 
 use std::collections::HashMap;
@@ -17,7 +17,7 @@ use crate::state::{CompactionView, FileView, HistoryKey, MessageView, RunView, S
 /// Returns the highest User-Message sequence a queued Run may read from
 /// conversation history, or `None` when the Run reads up to `cutoff`.
 ///
-/// Unattended wake origins (`ProcessEvent`, `StandingWork`, `SubagentDelivery`)
+/// Unattended wake origins (`ProcessEvent`, `Automation`, `SubagentDelivery`)
 /// must not hijack a User Message queued after them—which already has its own
 /// attended `RunOrigin::User` Run waiting behind them—while still seeing prior
 /// Bot replies up to `cutoff` (`run.started`).
@@ -25,7 +25,7 @@ use crate::state::{CompactionView, FileView, HistoryKey, MessageView, RunView, S
 pub const fn user_message_cutoff_for_run(origin: RunOrigin, run_seq: Seq) -> Option<Seq> {
     match origin {
         RunOrigin::User | RunOrigin::BoardTask | RunOrigin::Subagent => None,
-        RunOrigin::ProcessEvent | RunOrigin::StandingWork | RunOrigin::SubagentDelivery => {
+        RunOrigin::ProcessEvent | RunOrigin::Automation | RunOrigin::SubagentDelivery => {
             Some(run_seq)
         }
     }
@@ -77,7 +77,7 @@ pub struct HandoffBudgetRequest {
 
 /// The Hot Run identity one projected Watcher baseline lookup compares against.
 #[derive(Clone, Debug)]
-pub struct StandingBaselineRequest {
+pub struct AutomationBaselineRequest {
     pub work: Id,
     pub current_run: Id,
     pub command: Option<String>,
@@ -88,16 +88,16 @@ pub struct StandingBaselineRequest {
     pub seq: Seq,
 }
 
-impl StandingBaselineRequest {
+impl AutomationBaselineRequest {
     pub fn for_run(work: Id, run: &RunView) -> Option<Self> {
         Some(Self {
             work,
             current_run: run.id,
-            command: run.standing_command.clone(),
-            interval: run.standing_interval,
-            generation: run.standing_generation,
-            manual: run.standing_manual,
-            scheduled_at: run.standing_scheduled_at?,
+            command: run.automation_command.clone(),
+            interval: run.automation_interval,
+            generation: run.automation_generation,
+            manual: run.automation_manual,
+            scheduled_at: run.automation_scheduled_at?,
             seq: run.seq,
         })
     }
@@ -311,7 +311,7 @@ impl HistorySnapshot {
 /// alongside an entities-hydrated Hot [`crate::state::State`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WakeupHydrationRequest {
-    /// Active non-done Standing Work IDs paired with their `effective_next_due`
+    /// Active non-done Automation IDs paired with their `effective_next_due`
     /// anchor (`None` for paused recurring works whose firing history must stay
     /// unbounded so resume preserves future occurrences).
     pub works: Vec<(Id, Option<Timestamp>)>,
@@ -322,7 +322,7 @@ impl WakeupHydrationRequest {
     /// `WakeupState` from a Hot-only `State`.
     pub fn from_hot_state(state: &crate::state::State) -> Self {
         let mut works: Vec<(Id, Option<Timestamp>)> = state
-            .standing_work
+            .automation
             .iter()
             .filter_map(|(id, work)| {
                 (!work.done).then_some((*id, crate::state::wakeup::effective_next_due(work)))
@@ -358,11 +358,11 @@ impl SteerMessages {
     }
 }
 
-/// The projected firing and/or quiet check for one Standing Work occurrence.
+/// The projected firing and/or quiet check for one Automation occurrence.
 #[derive(Clone, Debug, Default)]
-pub struct StandingOccurrence {
-    /// The recorded firing row from `standing_firings`, if any.
-    pub firing: Option<crate::state::StandingWorkFireView>,
+pub struct AutomationOccurrence {
+    /// The recorded firing row from `automation_firings`, if any.
+    pub firing: Option<crate::state::AutomationFireView>,
     /// The earliest quiet check Run for `(work, scheduled_at)`, if any.
     pub check_run: Option<Id>,
 }

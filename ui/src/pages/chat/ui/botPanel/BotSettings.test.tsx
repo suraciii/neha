@@ -23,7 +23,7 @@ import type { WriteOutcome } from "@/shared/lib/errors";
 import { dateTimeLabel } from "@/shared/lib/format";
 import { closeShortcutLayer, forgetShortcutLayers } from "@/shared/lib/interaction";
 import { FakeCommands, space } from "@/test/fakeSpace";
-import { emptyStandingWork } from "../../model/standing";
+import { emptyAutomations } from "../../model/automation";
 import BotPanel from "../BotPanel";
 
 const memories = (): MemoryList => ({ entries: [], used: {}, limits: {} });
@@ -59,7 +59,7 @@ interface Options {
   publicPagesEnabled?: boolean;
   templateLink?: BotTemplateStatusResult | null | (() => BotTemplateStatusResult | null);
   onTemplateLinkChanged?: (bot: string) => Promise<void> | void;
-  standingSupported?: boolean;
+  automationSupported?: boolean;
   channelsEnabled?: boolean;
   onOpenChannels?: () => void;
   packages?: InstalledPackage[];
@@ -113,8 +113,8 @@ function renderPanel(options: Options = {}) {
   const commands = new FakeCommands() as unknown as Commands;
   const answer = vi.fn(async () => true);
   const accessAnswer = vi.fn(async (): Promise<WriteOutcome> => ({ ok: true }));
-  const standing = emptyStandingWork();
-  standing.supported = options.standingSupported ?? true;
+  const standing = emptyAutomations();
+  standing.supported = options.automationSupported ?? true;
   const bot = () => (options.getBot ? options.getBot() : (options.bot ?? space.bot));
   const users = () => (options.getUsers ? options.getUsers() : (options.users ?? []));
   const sourceLink = options.templateLink;
@@ -176,12 +176,12 @@ function renderPanel(options: Options = {}) {
       onMemoryRemove={() => {}}
       onMemorySave={answer}
       standing={standing}
-      onStandingLoad={() => {}}
-      onStandingHistory={() => {}}
-      onStandingPause={() => {}}
-      onStandingRun={() => {}}
-      onStandingRemove={async () => {}}
-      onStandingEdit={() => {}}
+      onAutomationLoad={() => {}}
+      onAutomationHistory={() => {}}
+      onAutomationPause={() => {}}
+      onAutomationRun={() => {}}
+      onAutomationRemove={async () => {}}
+      onAutomationEdit={() => {}}
       notificationBusy={() => false}
       notificationMuted={() => (options.notificationMuted ? options.notificationMuted() : false)}
       onNotificationMute={async (_scope, muted) =>
@@ -407,7 +407,7 @@ describe("the Bot settings home", () => {
     expect(view.container.querySelector('[data-bot-tab="share"]')).toBeNull();
     expect(view.container.querySelector("[data-bot-share-template]")).toBeNull();
     expect(view.container.querySelector('[data-bot-row="response"]')).toBeTruthy();
-    expect(view.container.querySelector('[data-bot-tab="standing"]')).toBeTruthy();
+    expect(view.container.querySelector('[data-bot-tab="automations"]')).toBeTruthy();
     expect(view.container.textContent).toContain("Usage & runs");
     // Low-frequency tools and permissions stay folded until asked for.
     expect(view.container.querySelector("[data-bot-advanced-panel]")).toBeNull();
@@ -535,7 +535,7 @@ describe("the Bot settings home", () => {
     const view = renderPanel();
     expect(view.container.querySelector("[data-bot-advanced-panel]")).toBeNull();
 
-    for (const tab of ["activity", "standing"] as const) {
+    for (const tab of ["activity", "automations"] as const) {
       const row = view.container.querySelector<HTMLButtonElement>(`[data-bot-tab="${tab}"]`);
       if (!row) throw new Error(`no ${tab} row`);
       flush(() => fireEvent.click(row));
@@ -2599,7 +2599,7 @@ describe("the settings home's reading order", () => {
       "[data-bot-description]",
       "[data-bot-instructions]",
       '[data-bot-tab="memory"]',
-      '[data-bot-tab="standing"]',
+      '[data-bot-tab="automations"]',
       '[data-bot-row="model"]',
       '[data-bot-row="voice"]',
       '[name="bot_notifications"]',

@@ -1,6 +1,6 @@
 //! Offline Chinese statutory workday calendars.
 //!
-//! Standing Work `workdays` schedules need the State Council's official
+//! Automation `workdays` schedules need the State Council's official
 //! holiday days and adjusted working weekend days without network access or a
 //! lunar calendar. The built-in `CN` table covers 2025 through 2027 and is
 //! compiled in so every Space, `WakeupState`, and event replay derives the

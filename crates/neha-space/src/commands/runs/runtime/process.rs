@@ -199,9 +199,9 @@ pub(crate) fn background_start_refusal(
         | neha::record::RunOrigin::BoardTask
         | neha::record::RunOrigin::SubagentDelivery
         | neha::record::RunOrigin::ProcessEvent => {}
-        neha::record::RunOrigin::StandingWork => {
+        neha::record::RunOrigin::Automation => {
             return Some(
-                "Standing Work cannot start a background process: its standing Message is not a real Conversation anchor for a later wake"
+                "Automation cannot start a background process: its Automation Message is not a real Conversation anchor for a later wake"
                     .to_owned(),
             );
         }
@@ -706,7 +706,7 @@ impl RedactingRuntime<'_> {
     ///
     /// The rules close the ways a lasting process could escape the Run-level
     /// consent a single turn was given: a Subagent ends with its Run, a Granted
-    /// Computer is only reachable for a User-originated turn, Standing Work
+    /// Computer is only reachable for a User-originated turn, Automation
     /// holds a synthetic Message id that cannot anchor a Thread, and a Group's
     /// FirstUseLocal card covers only the Run that answered it.
     fn background_start_refusal(&self, target: Id) -> Option<String> {

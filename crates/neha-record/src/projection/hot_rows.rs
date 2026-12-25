@@ -447,7 +447,7 @@ impl BoardGrantRow {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct StandingWorkRow {
+pub struct AutomationRow {
     pub work_id: String,
     pub bot_id: String,
     pub conversation_id: String,
@@ -467,9 +467,9 @@ pub struct StandingWorkRow {
     pub fingerprint: Option<String>,
 }
 projection_row!(
-    StandingWorkRow,
-    StandingWorks,
-    StandingWorkUpsert,
+    AutomationRow,
+    Automations,
+    AutomationUpsert,
     [
         work_id,
         bot_id,
@@ -491,9 +491,9 @@ projection_row!(
     ]
 );
 
-impl StandingWorkRow {
+impl AutomationRow {
     pub fn from_view(
-        view: &crate::state::StandingWorkView,
+        view: &crate::state::AutomationView,
     ) -> Result<Self, ProjectionMaterializeError> {
         let trigger_generation = i64::try_from(view.trigger_generation).map_err(|_| {
             ProjectionMaterializeError::Integer {
@@ -528,7 +528,9 @@ pub struct SpaceSettingsRow {
     pub default_thinking: Option<String>,
     pub review_model_id: Option<String>,
     pub welcome_bot_setting: Option<i64>,
-    pub standing_work_paused: i64,
+    /// The SQL column name stays `standing_work_paused` for N-1 schema compatibility.
+    #[serde(rename = "standing_work_paused")]
+    pub automations_paused: i64,
     pub allow_personal_providers_setting: Option<i64>,
     pub web_search_json: Option<String>,
     pub desktop_quotas_json: Option<String>,
@@ -546,7 +548,7 @@ projection_row!(
         default_thinking,
         review_model_id,
         welcome_bot_setting,
-        standing_work_paused,
+        standing_work_paused as automations_paused,
         allow_personal_providers_setting,
         web_search_json,
         desktop_quotas_json,
@@ -571,7 +573,7 @@ impl SpaceSettingsRow {
                 .transpose()?,
             review_model_id: state.review_model.map(|id| id.to_string()),
             welcome_bot_setting: state.welcome_bot_setting.map(i64::from),
-            standing_work_paused: i64::from(state.standing_work_paused),
+            automations_paused: i64::from(state.automations_paused),
             allow_personal_providers_setting: state.allow_personal_providers_setting.map(i64::from),
             web_search_json: state
                 .space_web_search
@@ -595,7 +597,7 @@ impl SpaceSettingsRow {
             default_thinking: dto.default_thinking.as_ref().map(scalar_str).transpose()?,
             review_model_id: dto.review_model.map(|id| id.to_string()),
             welcome_bot_setting: dto.welcome_bot_setting.map(i64::from),
-            standing_work_paused: i64::from(dto.standing_work_paused),
+            automations_paused: i64::from(dto.automations_paused),
             allow_personal_providers_setting: dto.allow_personal_providers_setting.map(i64::from),
             web_search_json: dto.web_search.as_ref().map(encode_json).transpose()?,
             desktop_quotas_json: dto.desktop_quotas.as_ref().map(encode_json).transpose()?,

@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use neha::error::ErrorCode;
 use neha::id::Id;
-use neha::record::{BotAccess, StandingOutcome, StandingSkipReason, TaskState};
+use neha::record::{AutomationOutcome, AutomationSkipReason, BotAccess, TaskState};
 use neha::surface::{
     BotCreate, BotSharing, BotUpdate, CommandCall, GroupCreate, MemberQuotaMode, ModelDeclaration,
     ModelOverrides, ModelSet, ProviderAdd, ProviderEdit, ProviderProtocol, SpaceQuotaDefaultSet,
@@ -325,7 +325,7 @@ async fn personal_provider_is_isolated_private_only_and_bypasses_space_quotas() 
         Id::new(),
         CommandCall::SpaceUpdate {
             welcome_bot: Some(true),
-            standing_work_paused: Some(false),
+            automations_paused: Some(false),
             allow_personal_providers: Some(false),
         },
     )
@@ -1018,11 +1018,11 @@ async fn automation_quota_refusal_detail_and_quiet_watcher_exemption() {
     );
     let requests_before = recorded.lock().unwrap().len();
 
-    let mut standing_ws = open_socket_with(&running, &local.token, &[]).await;
+    let mut automation_ws = open_socket_with(&running, &local.token, &[]).await;
     let works = command(
-        &mut standing_ws,
+        &mut automation_ws,
         Id::new(),
-        CommandCall::StandingWorkList {
+        CommandCall::AutomationList {
             bot: Some(local.bot),
         },
     )
@@ -1062,16 +1062,16 @@ async fn automation_quota_refusal_detail_and_quiet_watcher_exemption() {
     //    naming both the triggered limit ($0.00) and the UTC reset date!
     let expected_reset = clock.now().utc_next_month_start().date();
     let sched_res = command(
-        &mut standing_ws,
+        &mut automation_ws,
         Id::new(),
-        CommandCall::StandingWorkRun { work: sched_work },
+        CommandCall::AutomationRun { work: sched_work },
     )
     .await;
-    let sched_outcome: StandingOutcome =
+    let sched_outcome: AutomationOutcome =
         serde_json::from_value(sched_res["outcome"].clone()).unwrap();
     match sched_outcome {
-        StandingOutcome::Skipped {
-            reason: StandingSkipReason::QuotaExceeded,
+        AutomationOutcome::Skipped {
+            reason: AutomationSkipReason::QuotaExceeded,
             detail: Some(detail),
         } => {
             assert!(
@@ -1085,9 +1085,9 @@ async fn automation_quota_refusal_detail_and_quiet_watcher_exemption() {
     // 2. Quiet Watcher check #1 (baseline) MUST still execute its shell command even
     //    while quota is exhausted, and record Checked (0 model calls)!
     let watch_run1 = command(
-        &mut standing_ws,
+        &mut automation_ws,
         Id::new(),
-        CommandCall::StandingWorkRun { work: watch_work },
+        CommandCall::AutomationRun { work: watch_work },
     )
     .await;
     assert_eq!(watch_run1["status"], json!("checking"));
@@ -1126,16 +1126,16 @@ async fn automation_quota_refusal_detail_and_quiet_watcher_exemption() {
     .expect("check1 approval or action");
     tokio::time::timeout(
         Duration::from_secs(10),
-        standing_work::answer_shell(&mut local.device, 0, "v1", ""),
+        automation::answer_shell(&mut local.device, 0, "v1", ""),
     )
     .await
     .expect("quiet check1 reaches computer");
     tokio::time::timeout(Duration::from_secs(15), async {
         loop {
             let history = command(
-                &mut standing_ws,
+                &mut automation_ws,
                 Id::new(),
-                CommandCall::StandingWorkHistory {
+                CommandCall::AutomationHistory {
                     work: watch_work,
                     limit: Some(20),
                 },
@@ -1150,9 +1150,9 @@ async fn automation_quota_refusal_detail_and_quiet_watcher_exemption() {
     .await
     .expect("baseline firing recorded");
     let baseline_history = command(
-        &mut standing_ws,
+        &mut automation_ws,
         Id::new(),
-        CommandCall::StandingWorkHistory {
+        CommandCall::AutomationHistory {
             work: watch_work,
             limit: Some(20),
         },
@@ -1164,9 +1164,9 @@ async fn automation_quota_refusal_detail_and_quiet_watcher_exemption() {
     //    quota before starting a Model Run and skips with QuotaExceeded + detail!
     clock.advance(Duration::from_secs(60));
     let watch_run2 = command(
-        &mut standing_ws,
+        &mut automation_ws,
         Id::new(),
-        CommandCall::StandingWorkRun { work: watch_work },
+        CommandCall::AutomationRun { work: watch_work },
     )
     .await;
     assert_eq!(watch_run2["status"], json!("checking"));
@@ -1205,7 +1205,7 @@ async fn automation_quota_refusal_detail_and_quiet_watcher_exemption() {
     .expect("check2 approval or action");
     tokio::time::timeout(
         Duration::from_secs(10),
-        standing_work::answer_shell(&mut local.device, 0, "v2", ""),
+        automation::answer_shell(&mut local.device, 0, "v2", ""),
     )
     .await
     .expect("quiet check2 reaches computer");
@@ -1220,7 +1220,7 @@ async fn automation_quota_refusal_detail_and_quiet_watcher_exemption() {
                 .unwrap();
             if replayed
                 .cold()
-                .standing_firing_history(&watch_work)
+                .automation_firing_history(&watch_work)
                 .is_some_and(|h| h.len() == 2)
             {
                 break;
@@ -1237,10 +1237,12 @@ async fn automation_quota_refusal_detail_and_quiet_watcher_exemption() {
         .replay(&mut replayed)
         .await
         .unwrap();
-    let latest = replayed.standing_history(watch_work, 20)[0].outcome.clone();
+    let latest = replayed.automation_history(watch_work, 20)[0]
+        .outcome
+        .clone();
     match latest {
-        StandingOutcome::Skipped {
-            reason: StandingSkipReason::QuotaExceeded,
+        AutomationOutcome::Skipped {
+            reason: AutomationSkipReason::QuotaExceeded,
             detail: Some(detail),
         } => {
             assert!(
@@ -1256,7 +1258,7 @@ async fn automation_quota_refusal_detail_and_quiet_watcher_exemption() {
         "quiet Watcher checks and quota-skipped handoff must make zero Model calls"
     );
 
-    let _ = standing_ws.close(None).await;
+    let _ = automation_ws.close(None).await;
     let _ = local.device.close(None).await;
     let _ = local.socket.close(None).await;
     local.provider_task.abort();

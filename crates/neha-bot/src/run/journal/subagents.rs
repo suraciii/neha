@@ -36,27 +36,27 @@ fn parent_is_attended(
         neha::record::RunOrigin::Subagent | neha::record::RunOrigin::SubagentDelivery => {
             run.origin_attended
         }
-        neha::record::RunOrigin::StandingWork | neha::record::RunOrigin::ProcessEvent => false,
+        neha::record::RunOrigin::Automation | neha::record::RunOrigin::ProcessEvent => false,
     }
 }
 
-/// Returns the Schedule Standing Work lineage a parent Run may pass to a
+/// Returns the Schedule Automation lineage a parent Run may pass to a
 /// derived Subagent turn. A Watcher, quiet check, or mismatched work never
 /// qualifies.
-fn schedule_origin_standing_work(
+fn schedule_origin_automation(
     state: &neha_record::state::State,
     run: &neha_record::state::RunView,
 ) -> Option<Id> {
-    let id = run.origin_standing_work.or_else(|| {
-        (run.origin == neha::record::RunOrigin::StandingWork && !run.quiet)
-            .then_some(run.standing_work)
+    let id = run.origin_automation.or_else(|| {
+        (run.origin == neha::record::RunOrigin::Automation && !run.quiet)
+            .then_some(run.automation)
             .flatten()
     })?;
     state
-        .standing_work
+        .automation
         .get(&id)
         .is_some_and(|work| {
-            matches!(work.trigger, neha::record::StandingTrigger::Schedule(_))
+            matches!(work.trigger, neha::record::AutomationTrigger::Schedule(_))
                 && work.bot == run.bot
                 && work.conversation == run.chat
         })
@@ -104,7 +104,7 @@ impl RunRecorder<'_, '_> {
             .task_for_thread(chat, thread)
             .await
             .map_err(|error| LoopError::Record(error.to_string()))?;
-        let (chat, bot, message, session_time_zone, locale, origin_standing_work) = {
+        let (chat, bot, message, session_time_zone, locale, origin_automation) = {
             let state = self
                 .log
                 .state()
@@ -136,14 +136,14 @@ impl RunRecorder<'_, '_> {
                     json!({"subagent": child.subagent, "status": child.status}).to_string(),
                 ));
             }
-            let origin_standing_work = schedule_origin_standing_work(&state, run);
+            let origin_automation = schedule_origin_automation(&state, run);
             (
                 run.chat,
                 run.bot,
                 run.message,
                 run.session_time_zone.clone(),
                 run.locale.clone(),
-                origin_standing_work,
+                origin_automation,
             )
         };
         if let Some(child) = self
@@ -168,7 +168,7 @@ impl RunRecorder<'_, '_> {
             subagent,
             title: title.to_owned(),
             parent,
-            origin_standing_work,
+            origin_automation,
             input: prompt.to_owned(),
         });
         let data =
@@ -285,7 +285,7 @@ impl RunRecorder<'_, '_> {
             parent_attended,
             parent_time_zone,
             parent_locale,
-            origin_standing_work,
+            origin_automation,
         ) = {
             let state = self
                 .log
@@ -314,7 +314,7 @@ impl RunRecorder<'_, '_> {
                     json!({"subagent": subagent, "status": existing.status}).to_string(),
                 ));
             }
-            let origin_standing_work = schedule_origin_standing_work(&state, run);
+            let origin_automation = schedule_origin_automation(&state, run);
             (
                 run.chat,
                 run.bot,
@@ -324,7 +324,7 @@ impl RunRecorder<'_, '_> {
                 parent_is_attended(&state, run),
                 run.session_time_zone.clone(),
                 run.locale.clone(),
-                origin_standing_work,
+                origin_automation,
             )
         };
         if let Some(existing) = self
@@ -419,7 +419,7 @@ impl RunRecorder<'_, '_> {
             subagent,
             title,
             parent,
-            origin_standing_work,
+            origin_automation,
             input: message.to_owned(),
         });
         let data =

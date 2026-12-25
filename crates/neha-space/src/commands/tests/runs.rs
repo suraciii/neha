@@ -4408,7 +4408,7 @@ async fn chained_schedule_subagent_deliveries_keep_schedule_lineage_across_evict
                 )
                 .acting(owner),
                 EventDraft::new(
-                    EventKind::StandingWorkAdded,
+                    EventKind::AutomationAdded,
                     Author::Bot(bot),
                     json!({
                         "work": work,
@@ -4431,8 +4431,8 @@ async fn chained_schedule_subagent_deliveries_keep_schedule_lineage_across_evict
                         "bot": bot,
                         "command": sched_run,
                         "message": Id::new(),
-                        "origin": neha::record::RunOrigin::StandingWork,
-                        "standing_work": work,
+                        "origin": neha::record::RunOrigin::Automation,
+                        "automation": work,
                     }),
                 )
                 .acting(owner),
@@ -4481,7 +4481,7 @@ async fn chained_schedule_subagent_deliveries_keep_schedule_lineage_across_evict
         .find(|view| view.subagent_parent == Some(sched_run))
         .expect("hop 1 child")
         .clone();
-    assert_eq!(child1.origin_standing_work, Some(work));
+    assert_eq!(child1.origin_automation, Some(work));
     assert!(!child1.origin_attended);
 
     space
@@ -4540,7 +4540,7 @@ async fn chained_schedule_subagent_deliveries_keep_schedule_lineage_across_evict
         .find(|view| view.origin == neha::record::RunOrigin::SubagentDelivery)
         .expect("hop 1 delivery")
         .clone();
-    assert_eq!(delivery1.origin_standing_work, Some(work));
+    assert_eq!(delivery1.origin_automation, Some(work));
     assert!(!delivery1.origin_attended);
 
     // Hop 2: Delivery 1 -> Subagent 2 -> Delivery 2 (with Hot runs evicted).
@@ -4579,7 +4579,7 @@ async fn chained_schedule_subagent_deliveries_keep_schedule_lineage_across_evict
         .find(|view| view.subagent_parent == Some(delivery1.id))
         .expect("hop 2 child")
         .clone();
-    assert_eq!(child2.origin_standing_work, Some(work));
+    assert_eq!(child2.origin_automation, Some(work));
     assert!(!child2.origin_attended);
 
     space
@@ -4641,9 +4641,9 @@ async fn chained_schedule_subagent_deliveries_keep_schedule_lineage_across_evict
         .expect("hop 2 delivery")
         .clone();
     assert_eq!(
-        delivery2.origin_standing_work,
+        delivery2.origin_automation,
         Some(work),
-        "chained Schedule delivery must preserve origin_standing_work even after Hot eviction"
+        "chained Schedule delivery must preserve origin_automation even after Hot eviction"
     );
     assert!(!delivery2.origin_attended);
 }
@@ -4696,7 +4696,7 @@ async fn watcher_subagent_spawn_and_send_stay_unattended_without_schedule_lineag
                 )
                 .acting(owner),
                 EventDraft::new(
-                    EventKind::StandingWorkAdded,
+                    EventKind::AutomationAdded,
                     Author::Bot(bot),
                     json!({
                         "work": watcher_work,
@@ -4793,8 +4793,8 @@ async fn watcher_subagent_spawn_and_send_stay_unattended_without_schedule_lineag
                         "bot": bot,
                         "command": watcher_run,
                         "message": watcher_message,
-                        "origin": neha::record::RunOrigin::StandingWork,
-                        "standing_work": watcher_work,
+                        "origin": neha::record::RunOrigin::Automation,
+                        "automation": watcher_work,
                         "quiet": false,
                     }),
                 )
@@ -4867,11 +4867,11 @@ async fn watcher_subagent_spawn_and_send_stay_unattended_without_schedule_lineag
             .clone();
         (spawned, sent)
     };
-    // Neither child may inherit a Watcher Standing Work as scheduled trust,
+    // Neither child may inherit a Watcher Automation as scheduled trust,
     // and subagent_send must anchor on the Watcher's own message, never the
     // prior User message.
-    assert_eq!(spawned_child.origin_standing_work, None);
-    assert_eq!(sent_child.origin_standing_work, None);
+    assert_eq!(spawned_child.origin_automation, None);
+    assert_eq!(sent_child.origin_automation, None);
     assert_eq!(sent_child.message, watcher_message);
     assert_ne!(sent_child.message, user_message);
     assert!(!sent_child.origin_attended);
@@ -4925,7 +4925,7 @@ async fn watcher_subagent_spawn_and_send_stay_unattended_without_schedule_lineag
         .values()
         .find(|view| view.origin == neha::record::RunOrigin::SubagentDelivery)
         .expect("watcher subagent delivery");
-    assert_eq!(delivery.origin_standing_work, None);
+    assert_eq!(delivery.origin_automation, None);
     assert!(!delivery.origin_attended);
     assert_eq!(
         state.local_trust_tier(delivery),
@@ -9615,7 +9615,7 @@ mod read_details {
     #[tokio::test]
     async fn a_message_keeps_the_attribution_after_the_automation_is_gone() {
         let details = Details::open().await;
-        // No Standing Work projection holds this id, as after a deletion: the
+        // No Automation projection holds this id, as after a deletion: the
         // Message's own event copy is the only source of its attribution.
         let automation = Id::new();
         let message = Id::new();

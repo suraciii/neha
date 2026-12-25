@@ -113,7 +113,7 @@ async fn a_local_space_exports_a_verified_redacted_archive_and_selects_its_space
     );
     assert!(sent.contains("Saved the report page."), "{sent}");
 
-    // A schedule creates Standing Work.
+    // A schedule creates Automation.
     script.call(
         "load_tools",
         serde_json::json!({"tools": ["automation_create"]}),

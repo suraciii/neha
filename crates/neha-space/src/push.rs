@@ -17,8 +17,8 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use futures_util::future::BoxFuture;
 use neha::id::Id;
 use neha::record::{
-    ApprovalRequested, Author, Event, EventKind, MessageAdded, NotificationScope,
-    QuestionRequested, RunFinished, RunOrigin, RunStatus, StandingWorkStopped, TaskState,
+    ApprovalRequested, Author, AutomationStopped, Event, EventKind, MessageAdded,
+    NotificationScope, QuestionRequested, RunFinished, RunOrigin, RunStatus, TaskState,
     TaskStateChanged, VaultRequested,
 };
 use neha::seq::Seq;
@@ -1370,7 +1370,7 @@ async fn process_notice(context: &PushContext, notice: &Notice) {
                 );
                 let bot_present = notice.bot.is_none_or(|bot| state.bots.contains_key(&bot));
                 let run_present = notice.run.is_none_or(|run| state.runs.contains_key(&run));
-                let allowed = notice.kind == "standing_stopped"
+                let allowed = notice.kind == "automation_stopped"
                     || (bot_present
                         && run_present
                         && state.reads_conversation(notice.conversation, notice.account)
@@ -1469,7 +1469,7 @@ fn event_notices(event: &Event, state: &State, projections: &PushNotifications) 
         EventKind::QuestionRequested => question(event, state, projections).into_iter().collect(),
         EventKind::MessageAdded => mentions(event, state, projections),
         EventKind::TaskStateChanged => task_notice(event, state, projections).into_iter().collect(),
-        EventKind::StandingWorkStopped => stopped(event, state).into_iter().collect(),
+        EventKind::AutomationStopped => stopped(event, state).into_iter().collect(),
         _ => Vec::new(),
     }
 }
@@ -1624,10 +1624,10 @@ fn finished(event: &Event, state: &State, projections: &PushNotifications) -> Op
     if run.quiet || run.subagent.is_some() {
         return None;
     }
-    // A Standing Work Run the Hosted Worker queue refused ends quietly: the
+    // An Automation Run the Hosted Worker queue refused ends quietly: the
     // platform was busy, so it waits for its next scheduled chance instead of
     // buzzing the User.
-    if run.origin == RunOrigin::StandingWork
+    if run.origin == RunOrigin::Automation
         && data.status == RunStatus::Failed
         && data.error.as_deref() == Some(neha::computer::HOSTED_COMPUTER_BUSY_REFUSAL)
     {
@@ -1635,7 +1635,7 @@ fn finished(event: &Event, state: &State, projections: &PushNotifications) -> Op
     }
     // A Run that succeeded without posting a reply or presenting a Card ended
     // silently: the Model chose NO_REPLY (a process wake that only renewed a
-    // watch, a Standing Work Run with nothing to say, or the automatic wake a
+    // watch, an Automation Run with nothing to say, or the automatic wake a
     // ready Hosted Computer queues), or a handoff Run whose target answers.
     // Nothing a notification could show was posted, so it must not buzz the
     // User. The cold push projection carries no `allow_silent` flag and the
@@ -1675,8 +1675,8 @@ fn finished(event: &Event, state: &State, projections: &PushNotifications) -> Op
     // The container kind decides the route and scope. A Board Thread is not a
     // Group: it has its own Grants, its own Mutes, and its own link.
     let container = state.container_kind(run.chat)?;
-    let account = if run.origin == RunOrigin::StandingWork {
-        state.standing_work_for_run(run.id)?.creator
+    let account = if run.origin == RunOrigin::Automation {
+        state.automation_for_run(run.id)?.creator
     } else if process_event {
         // The wake was delivered to the acting User's own Conversation, and
         // its reply may come long after the anchoring Message. It follows the
@@ -1907,7 +1907,7 @@ fn question(event: &Event, state: &State, projections: &PushNotifications) -> Op
 }
 
 fn stopped(event: &Event, state: &State) -> Option<Notice> {
-    let data: StandingWorkStopped = serde_json::from_value(event.data.clone()).ok()?;
+    let data: AutomationStopped = serde_json::from_value(event.data.clone()).ok()?;
     let group = state
         .groups
         .get(&data.conversation)
@@ -1927,10 +1927,10 @@ fn stopped(event: &Event, state: &State) -> Option<Notice> {
         conversation: data.conversation,
         scope,
         attention: crate::presence::NoticeKind::Address,
-        title: "Standing Work stopped".to_owned(),
-        kind: "standing_stopped",
+        title: "Automation stopped".to_owned(),
+        kind: "automation_stopped",
         url,
-        tag: format!("standing-stopped:{}", data.work),
+        tag: format!("automation-stopped:{}", data.work),
         run: None,
     })
 }

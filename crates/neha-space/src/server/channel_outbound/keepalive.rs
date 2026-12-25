@@ -27,7 +27,7 @@ pub(crate) fn keepalive_run_qualifies(
     standing || started_at_us.is_some_and(|started| now.saturating_sub(started) > LONG_RUN_US)
 }
 
-/// Whether one Standing Work item is an upcoming Schedule due in the next day.
+/// Whether one Automation is an upcoming Schedule due in the next day.
 pub(crate) fn keepalive_schedule_qualifies(
     owner_matches: bool,
     paused: bool,
@@ -53,7 +53,7 @@ pub(super) fn keepalive_has_work(state: &State, user: Id, now: i64) -> bool {
         if run.acting != user || run.quiet || run.subagent.is_some() {
             return false;
         }
-        let standing = run.origin == RunOrigin::StandingWork || run.standing_work.is_some();
+        let standing = run.origin == RunOrigin::Automation || run.automation.is_some();
         let started = run.started_at.map(Timestamp::as_microseconds).or_else(|| {
             state
                 .run_activity
@@ -65,12 +65,12 @@ pub(super) fn keepalive_has_work(state: &State, user: Id, now: i64) -> bool {
     if runs {
         return true;
     }
-    state.standing_work.values().any(|work| {
+    state.automation.values().any(|work| {
         if work.creator != user || work.paused || work.done {
             return false;
         }
         match work.trigger {
-            StandingTrigger::Schedule(_) => keepalive_schedule_qualifies(
+            AutomationTrigger::Schedule(_) => keepalive_schedule_qualifies(
                 true,
                 false,
                 false,
@@ -79,7 +79,7 @@ pub(super) fn keepalive_has_work(state: &State, user: Id, now: i64) -> bool {
                 now,
             ),
             // An active Watch can fire proactively at any time in the next 24h.
-            StandingTrigger::Watch(_) => true,
+            AutomationTrigger::Watch(_) => true,
         }
     })
 }

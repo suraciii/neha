@@ -1,4 +1,4 @@
-//! Standing Work ballooning reads: active runs, occurrences, admissions,
+//! Automation ballooning reads: active runs, occurrences, admissions,
 //! baseline, history, and wakeup hydration.
 
 use super::*;
@@ -12,7 +12,7 @@ pub(super) async fn read_standing_active_runs(
         .indexed_by("runs_standing_active")
         .push(" WHERE ")
         .where_space()
-        .push("origin = 'standing_work' AND status IN ('queued', 'running', 'waiting')");
+        .push("origin = 'automation' AND status IN ('queued', 'running', 'waiting')");
     if let Some(work) = work {
         q.push(" AND standing_work_id = ").bind(work);
     }
@@ -28,7 +28,7 @@ pub(super) async fn read_standing_occurrence(
     exec: &mut DbExec<'_>,
     work: Id,
     scheduled_at: Timestamp,
-) -> Result<StandingOccurrence, StoreError> {
+) -> Result<AutomationOccurrence, StoreError> {
     let mut firing_q = exec.sql();
     firing_q
         .push(
@@ -45,7 +45,7 @@ pub(super) async fn read_standing_occurrence(
         .fetch_optional(firing_q)
         .await?
         .as_ref()
-        .map(|row| StandingHistoryRow::from_db_row(row)?.into_view())
+        .map(|row| AutomationHistoryRow::from_db_row(row)?.into_view())
         .transpose()?;
 
     let mut check_q = exec.sql();
@@ -60,7 +60,7 @@ pub(super) async fn read_standing_occurrence(
         .bind(scheduled_at)
         .push(" ORDER BY seq ASC LIMIT 1");
     let check_id = exec.fetch_opt_str(check_q).await?;
-    Ok(StandingOccurrence {
+    Ok(AutomationOccurrence {
         firing,
         check_run: parse_id(check_id)?,
     })
@@ -104,7 +104,7 @@ pub(super) async fn read_standing_handled_occurrences(
     for row in fired.into_iter().chain(checked) {
         let micros = row.col_i64(0)?;
         let timestamp = Timestamp::from_microseconds(micros)
-            .ok_or_else(|| corrupt("Standing Work occurrence timestamp is out of range"))?;
+            .ok_or_else(|| corrupt("Automation occurrence timestamp is out of range"))?;
         handled.insert(timestamp);
     }
     Ok(handled)
@@ -159,9 +159,9 @@ pub(crate) async fn read_wakeup_hydration(
         q.push(" ORDER BY scheduled_at ASC");
         for row in exec.fetch_all(q).await? {
             let at = Timestamp::from_microseconds(row.col_i64(0)?)
-                .ok_or_else(|| corrupt("Standing Work firing scheduled_at is out of range"))?;
+                .ok_or_else(|| corrupt("Automation firing scheduled_at is out of range"))?;
             hydration
-                .standing_firings
+                .automation_firings
                 .entry(work_id)
                 .or_default()
                 .push(at);
@@ -188,10 +188,8 @@ pub(crate) async fn read_wakeup_hydration(
                 .bind(anchor.as_microseconds())
                 .push(" ORDER BY seq ASC");
             for row in exec.fetch_all(quiet_q).await? {
-                let scheduled_at =
-                    Timestamp::from_microseconds(row.col_i64(4)?).ok_or_else(|| {
-                        corrupt("Standing Work quiet run scheduled_at is out of range")
-                    })?;
+                let scheduled_at = Timestamp::from_microseconds(row.col_i64(4)?)
+                    .ok_or_else(|| corrupt("Automation quiet run scheduled_at is out of range"))?;
                 hydration.quiet_runs.push(WakeupQuietRun {
                     run: required_id(row.col_str(0)?)?,
                     work: required_id(row.col_str(1)?)?,
@@ -270,7 +268,7 @@ pub(super) async fn read_standing_history(
     exec: &mut DbExec<'_>,
     work: Id,
     limit: usize,
-) -> Result<Option<Vec<StandingWorkFireView>>, StoreError> {
+) -> Result<Option<Vec<AutomationFireView>>, StoreError> {
     let mut legacy_q = exec.sql();
     legacy_q
         .push("SELECT COUNT(*) FROM standing_firings WHERE ")
@@ -281,7 +279,7 @@ pub(super) async fn read_standing_history(
     if exec.fetch_i64(legacy_q).await? != 0 {
         return Ok(None);
     }
-    let limit = read_limit(Some(limit))?.expect("a Standing Work history limit");
+    let limit = read_limit(Some(limit))?.expect("an Automation history limit");
     let mut q = exec.sql();
     q.push(
         "SELECT scheduled_at, fired_at, outcome_json, run_status, run_error \
@@ -295,7 +293,7 @@ pub(super) async fn read_standing_history(
     exec.fetch_all(q)
         .await?
         .iter()
-        .map(|row| StandingHistoryRow::from_db_row(row)?.into_view())
+        .map(|row| AutomationHistoryRow::from_db_row(row)?.into_view())
         .collect::<Result<Vec<_>, _>>()
         .map_err(StoreError::from)
         .map(Some)
@@ -310,7 +308,7 @@ pub(super) async fn read_standing_admissions_in_window(
     let since_us = since.as_microseconds();
     let until_us = until.as_microseconds();
 
-    // 1. Admitted firings already recorded in `standing_firings`
+    // 1. Admitted firings already recorded in `automation_firings`
     //    (backed by partial index `standing_firings_admitted`).
     let mut fired_q = exec.sql();
     fired_q
@@ -326,7 +324,7 @@ pub(super) async fn read_standing_admissions_in_window(
     let fired = exec.fetch_i64(fired_q).await?;
 
     // 2. Plus in-flight / unfired quiet Watcher checks in the same window that
-    //    have not yet written `StandingWorkFired` (reserves the slot until the
+    //    have not yet written `AutomationFired` (reserves the slot until the
     //    check either stays quiet or transfers its slot on escalation).
     //    First bound the `(since, until]` window to `[min_seq, max_seq]` via
     //    `events_at` so `runs` scans only Runs from the last hour via
@@ -358,7 +356,7 @@ pub(super) async fn read_standing_admissions_in_window(
         .push(" AND r.seq <= ")
         .bind(max_seq)
         .push(
-            " AND r.quiet = 1 AND r.origin = 'standing_work' \
+            " AND r.quiet = 1 AND r.origin = 'automation' \
               AND r.standing_work_id IS NOT NULL AND r.standing_scheduled_at IS NOT NULL",
         );
     if let Some(excluded) = excluded {
@@ -378,7 +376,7 @@ pub(super) async fn read_standing_admissions_in_window(
 
 pub(super) async fn read_standing_baseline(
     exec: &mut DbExec<'_>,
-    request: StandingBaselineRequest,
+    request: AutomationBaselineRequest,
 ) -> Result<Option<neha::computer::ShellOutput>, StoreError> {
     let Some((command, interval, generation)) = request.comparable_identity() else {
         return Ok(None);
@@ -416,7 +414,7 @@ pub(super) async fn read_standing_baseline(
 
     // 2. Walk prior matching quiet Runs in bounded keyset pages (index-backed by
     //    `runs_standing_baseline`), verify firing proof via point lookups on
-    //    `standing_firings`, and point-read the last action's `shell_json`
+    //    `automation_firings`, and point-read the last action's `shell_json`
     //    directly from `run_actions` (zero `runs.actions_json` reads).
     const PAGE_LIMIT: i64 = 32;
     let mut cursor_scheduled_at = initial_scheduled_at;
@@ -480,7 +478,8 @@ pub(super) async fn read_standing_baseline(
                 .into_iter()
                 .map(|r| r.col_str(0))
                 .collect::<Result<Vec<_>, _>>()?;
-            let Some(baselines) = neha_record::store::read::standing_baseline_runs(outcomes) else {
+            let Some(baselines) = neha_record::store::read::automation_baseline_runs(outcomes)
+            else {
                 return Ok(None);
             };
             if !baselines.contains(&run_id) {

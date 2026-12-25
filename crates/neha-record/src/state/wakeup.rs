@@ -1,11 +1,11 @@
-//! Bounded Standing Work scheduling history evicted from Hot [`State`].
+//! Bounded Automation scheduling history evicted from Hot [`State`].
 //!
-//! Live Standing Works, active Runs, and pending expiries already live in Hot
+//! Live Automations, active Runs, and pending expiries already live in Hot
 //! [`State`] (and [`super::OverlayState`] during pre-commit planning). This
 //! companion cache holds only the small non-Hot scheduling history that cold
 //! open evicts:
 //! - `occurrences`: bounded interval-compressed firing and quiet-check
-//!   timestamps for active non-done Standing Works, with explicit capacity
+//!   timestamps for active non-done Automations, with explicit capacity
 //!   errors instead of silent truncation;
 //! - `orphan_quiet`: bounded legacy quiet Runs queued before their Standing
 //!   Work appeared, kept only until the Work is added or the Run's Bot/Chat is
@@ -14,17 +14,17 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use neha::id::Id;
-use neha::record::{Event, EventData, EventKind, StandingTrigger};
+use neha::record::{AutomationTrigger, Event, EventData, EventKind};
 use neha::time::Timestamp;
 
-use crate::state::schedule as standing;
+use crate::state::schedule as automation;
 use crate::state::waits::{ActiveWait, ExpirableWait, WaitSlots};
-use crate::state::{ColdAccess, RunStatus, StandingWorkView, State, StateCollections};
+use crate::state::{AutomationView, ColdAccess, RunStatus, State, StateCollections};
 
 const MAX_OCCURRENCE_INTERVALS: usize = 256;
 const MAX_ORPHAN_QUIET_OCCURRENCES: usize = 256;
 
-/// One quiet Standing Work check Run needed to seed `WakeupState` occurrence
+/// One quiet Automation check Run needed to seed `WakeupState` occurrence
 /// logs and orphan-quiet tracking.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WakeupQuietRun {
@@ -50,18 +50,18 @@ pub struct PendingWaitExpiry {
 /// Bounded projection rows used by [`WakeupState::from_hot_and_projections`].
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct WakeupHydration {
-    pub standing_firings: HashMap<Id, Vec<Timestamp>>,
+    pub automation_firings: HashMap<Id, Vec<Timestamp>>,
     pub quiet_runs: Vec<WakeupQuietRun>,
     pub pending_expiries: Vec<PendingWaitExpiry>,
     pub denied_waiting_runs: Vec<Id>,
 }
 
-/// Non-Hot Standing Work scheduling history and pending wait expiries paired
+/// Non-Hot Automation scheduling history and pending wait expiries paired
 /// with Hot [`State`].
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct WakeupState {
     occurrences: HashMap<Id, OccurrenceLog>,
-    /// Quiet Runs may be recorded before their Standing Work in legacy logs.
+    /// Quiet Runs may be recorded before their Automation in legacy logs.
     /// Keep only the small identity needed to backfill or cascade them.
     orphan_quiet: HashMap<Id, BTreeSet<OrphanQuiet>>,
     /// Pending Approval and Credential waits carrying an unattended `expires_at`.
@@ -91,7 +91,7 @@ impl OccurrenceLog {
     fn insert(
         &mut self,
         at: Timestamp,
-        trigger: &StandingTrigger,
+        trigger: &AutomationTrigger,
         time_zone: &str,
     ) -> Result<(), String> {
         if self.contains(at) {
@@ -103,12 +103,12 @@ impl OccurrenceLog {
         // compact without hiding any occurrence this node could visit.
         let predecessor = self.intervals.iter().position(|interval| {
             interval.end < at
-                && standing::next_due(trigger, interval.end, time_zone)
+                && automation::next_due(trigger, interval.end, time_zone)
                     .is_none_or(|next| next >= at)
         });
         let successor = self.intervals.iter().position(|interval| {
             interval.start > at
-                && standing::next_due(trigger, at, time_zone)
+                && automation::next_due(trigger, at, time_zone)
                     .is_none_or(|next| next >= interval.start)
         });
         if predecessor.is_none()
@@ -116,8 +116,7 @@ impl OccurrenceLog {
             && self.intervals.len() >= MAX_OCCURRENCE_INTERVALS
         {
             return Err(
-                "Standing Work occurrence metadata exceeds its bounded interval capacity"
-                    .to_owned(),
+                "Automation occurrence metadata exceeds its bounded interval capacity".to_owned(),
             );
         }
         let mut start = at;
@@ -163,7 +162,7 @@ impl WakeupState {
     }
 
     /// Builds the cache from an entities-hydrated Hot [`State`] and the bounded
-    /// projection rows for Standing Work firings and quiet check Runs.
+    /// projection rows for Automation firings and quiet check Runs.
     pub fn from_hot_and_projections(
         state: &State,
         hydration: &WakeupHydration,
@@ -181,14 +180,14 @@ impl WakeupState {
         hydration: Option<&WakeupHydration>,
     ) -> Result<Self, String> {
         let mut wakeup = Self::default();
-        for (id, work) in &state.standing_work {
+        for (id, work) in &state.automation {
             if work.done {
                 continue;
             }
             let anchor = effective_next_due(work);
             let mut occurrences = OccurrenceLog::default();
             let mut record_firing = |scheduled_at: Timestamp| -> Result<(), String> {
-                let committed_beyond_builtin = standing::workday_occurrence_beyond_builtin(
+                let committed_beyond_builtin = automation::workday_occurrence_beyond_builtin(
                     &work.trigger,
                     scheduled_at,
                     &work.time_zone,
@@ -209,12 +208,12 @@ impl WakeupState {
                 Ok(())
             };
             if let Some(hydration) = hydration {
-                if let Some(history) = hydration.standing_firings.get(id) {
+                if let Some(history) = hydration.automation_firings.get(id) {
                     for &scheduled_at in history {
                         record_firing(scheduled_at)?;
                     }
                 }
-            } else if let Some(history) = cold.standing_firing_history(id) {
+            } else if let Some(history) = cold.automation_firing_history(id) {
                 for firing in history {
                     record_firing(firing.scheduled_at)?;
                 }
@@ -224,21 +223,21 @@ impl WakeupState {
             }
         }
         if let Some(hydration) = hydration {
-            // Hydrated SQL snapshots already contain every live Standing Work
-            // in `state.standing_work`. Quiet Runs whose Standing Work was
-            // removed via `StandingWorkRemoved` cannot wake up again and must
+            // Hydrated SQL snapshots already contain every live Automation
+            // in `state.automation`. Quiet Runs whose Automation was
+            // removed via `AutomationRemoved` cannot wake up again and must
             // be ignored rather than overflowing the legacy `orphan_quiet` cap.
             for quiet in &hydration.quiet_runs {
-                if state.standing_work.contains_key(&quiet.work) {
+                if state.automation.contains_key(&quiet.work) {
                     wakeup.record_occurrence(state, quiet.work, quiet.scheduled_at)?;
                 }
             }
         } else {
             for run in state.runs.values().chain(cold.terminal_runs()) {
                 if run.quiet
-                    && let (Some(work), Some(at)) = (run.standing_work, run.standing_scheduled_at)
+                    && let (Some(work), Some(at)) = (run.automation, run.automation_scheduled_at)
                 {
-                    if state.standing_work.contains_key(&work) {
+                    if state.automation.contains_key(&work) {
                         wakeup.record_occurrence(state, work, at)?;
                     } else {
                         let chat = state.chats.get(&run.chat);
@@ -328,17 +327,17 @@ impl WakeupState {
     ///
     /// Callers skip cloning `WakeupState` for batches where no event satisfies
     /// this predicate; [`Self::next_wakeup_at`] still reads live Questions,
-    /// Runs, and Standing Works directly from the post-event `State` /
+    /// Runs, and Automations directly from the post-event `State` /
     /// `OverlayState`.
     #[must_use]
     pub fn affects_event(kind: EventKind) -> bool {
         matches!(
             kind,
             EventKind::SpaceUpdated
-                | EventKind::StandingWorkAdded
-                | EventKind::StandingWorkUpdated
-                | EventKind::StandingWorkRemoved
-                | EventKind::StandingWorkFired
+                | EventKind::AutomationAdded
+                | EventKind::AutomationUpdated
+                | EventKind::AutomationRemoved
+                | EventKind::AutomationFired
                 | EventKind::RunQueued
                 | EventKind::RunWaiting
                 | EventKind::RunResumed
@@ -384,7 +383,7 @@ impl WakeupState {
                     self.prune_occurrences(state, id);
                 }
             }
-            EventData::StandingWorkAdded(data) => {
+            EventData::AutomationAdded(data) => {
                 if let Some(orphaned) = self.orphan_quiet.remove(&data.work) {
                     for quiet in orphaned {
                         self.record_occurrence(state, data.work, quiet.at)?;
@@ -394,38 +393,38 @@ impl WakeupState {
                     .runs()
                     .filter(|run| {
                         run.quiet
-                            && run.standing_work == Some(data.work)
-                            && run.standing_scheduled_at.is_some()
+                            && run.automation == Some(data.work)
+                            && run.automation_scheduled_at.is_some()
                     })
-                    .map(|run| run.standing_scheduled_at.expect("checked above"))
+                    .map(|run| run.automation_scheduled_at.expect("checked above"))
                     .collect::<Vec<_>>();
                 for at in quiet_occurrences {
                     self.record_occurrence(state, data.work, at)?;
                 }
                 self.prune_occurrences(state, data.work);
             }
-            EventData::StandingWorkUpdated(data) => {
+            EventData::AutomationUpdated(data) => {
                 self.prune_occurrences(state, data.work);
             }
-            EventData::StandingWorkRemoved(data) => {
+            EventData::AutomationRemoved(data) => {
                 // Production creates IDs with `Id::new()` and never reuses
                 // them. Full State retains firing history after removal, but
                 // keeping unbounded removed history here would defeat this
                 // cache's bound.
                 self.occurrences.remove(&data.work);
             }
-            EventData::StandingWorkFired(data) => {
-                if state.standing_work_item(&data.work).is_none() {
-                    return Err("wakeup Standing Work firing names existing work".to_owned());
+            EventData::AutomationFired(data) => {
+                if state.automation_item(&data.work).is_none() {
+                    return Err("wakeup Automation firing names existing work".to_owned());
                 }
                 self.record_occurrence(state, data.work, data.scheduled_at)?;
                 self.prune_occurrences(state, data.work);
             }
             EventData::RunQueued(data) => {
                 if data.quiet
-                    && let (Some(work), Some(at)) = (data.standing_work, data.standing_scheduled_at)
+                    && let (Some(work), Some(at)) = (data.automation, data.automation_scheduled_at)
                 {
-                    if state.standing_work_item(&work).is_some() {
+                    if state.automation_item(&work).is_some() {
                         self.record_occurrence(state, work, at)?;
                     } else {
                         let chat = state.chat(&data.chat);
@@ -450,13 +449,13 @@ impl WakeupState {
                 if let Some(work_id) = state
                     .resident_run(&data.run)
                     .or_else(|| cold.terminal_run_value(&data.run))
-                    .and_then(|run| run.standing_work)
+                    .and_then(|run| run.automation)
                 {
                     self.prune_occurrences(state, work_id);
                 } else {
                     self.occurrences.retain(|work_id, _| {
                         state
-                            .standing_work_item(work_id)
+                            .automation_item(work_id)
                             .is_some_and(|work| !work.done)
                     });
                 }
@@ -541,7 +540,7 @@ impl WakeupState {
             }
             EventData::BotDeleted(data) => {
                 self.occurrences
-                    .retain(|work_id, _| state.standing_work_item(work_id).is_some());
+                    .retain(|work_id, _| state.automation_item(work_id).is_some());
                 self.orphan_quiet.retain(|_, entries| {
                     entries
                         .retain(|quiet| quiet.bot != data.bot && quiet.chat_bot != Some(data.bot));
@@ -570,23 +569,23 @@ impl WakeupState {
         Ok(())
     }
 
-    /// Returns the earliest Standing Work schedule or stale-run deadline.
+    /// Returns the earliest Automation schedule or stale-run deadline.
     ///
-    /// Reads live Standing Works and queued Runs directly from `state` while
+    /// Reads live Automations and queued Runs directly from `state` while
     /// consulting this cache's bounded occurrence log instead of scanning
-    /// `State::standing_firings`, and omits Approval/Question/Vault expiries.
+    /// `State::automation_firings`, and omits Approval/Question/Vault expiries.
     pub fn next_standing_wake<S: StateCollections>(
         &self,
         state: &S,
         now: Timestamp,
     ) -> Option<Timestamp> {
         let mut next = state
-            .standing_work()
+            .automation()
             .filter(|work| !work.paused && !work.done)
             .filter_map(|work| self.next_unhandled(work))
             .min();
         for run in state.runs() {
-            if let Some(stale) = standing::queued_stale_deadline(run)
+            if let Some(stale) = automation::queued_stale_deadline(run)
                 && stale > now
             {
                 next = Some(next.map_or(stale, |current| current.min(stale)));
@@ -628,7 +627,7 @@ impl WakeupState {
     /// Standing Runs.
     ///
     /// Mirrors [`crate::state::schedule::next_wakeup_at_including_overdue`]
-    /// using hydrated `WakeupState` instead of evicted `State::standing_firings`,
+    /// using hydrated `WakeupState` instead of evicted `State::automation_firings`,
     /// `State::approvals`, and `State::vault_requests`.
     pub fn next_wakeup_at_including_overdue(
         &self,
@@ -638,7 +637,7 @@ impl WakeupState {
         let mut next = self.next_wakeup_at(state, now);
         let mut overdue = false;
         for run in state.runs.values() {
-            if let Some(stale) = standing::queued_stale_deadline(run) {
+            if let Some(stale) = automation::queued_stale_deadline(run) {
                 overdue |= stale <= now;
                 next = Some(next.map_or(stale, |current| current.min(stale)));
             }
@@ -763,7 +762,7 @@ impl WakeupState {
         }
     }
 
-    fn next_unhandled(&self, work: &StandingWorkView) -> Option<Timestamp> {
+    fn next_unhandled(&self, work: &AutomationView) -> Option<Timestamp> {
         let mut cursor = work.next_due?;
         for _ in 0..200_000 {
             let handled = self
@@ -773,7 +772,7 @@ impl WakeupState {
             if !handled {
                 return Some(cursor);
             }
-            cursor = standing::next_due(&work.trigger, cursor, &work.time_zone)?;
+            cursor = automation::next_due(&work.trigger, cursor, &work.time_zone)?;
         }
         None
     }
@@ -784,7 +783,7 @@ impl WakeupState {
         work_id: Id,
         at: Timestamp,
     ) -> Result<(), String> {
-        let Some(work) = state.standing_work_item(&work_id) else {
+        let Some(work) = state.automation_item(&work_id) else {
             return Ok(());
         };
         let Some(next_due) = effective_next_due(work) else {
@@ -796,7 +795,7 @@ impl WakeupState {
         if at < next_due {
             return Ok(());
         }
-        if !standing::workday_occurrence_beyond_builtin(&work.trigger, at, &work.time_zone)
+        if !automation::workday_occurrence_beyond_builtin(&work.trigger, at, &work.time_zone)
             && !occurrence_reachable(&work.trigger, &work.time_zone, next_due, at)
         {
             // Manual Run now timestamps need not land on the schedule grid.
@@ -823,7 +822,7 @@ impl WakeupState {
     }
 
     fn prune_occurrences<S: StateCollections>(&mut self, state: &S, id: Id) {
-        let Some(work) = state.standing_work_item(&id) else {
+        let Some(work) = state.automation_item(&id) else {
             self.occurrences.remove(&id);
             return;
         };
@@ -841,7 +840,7 @@ impl WakeupState {
         }
     }
 
-    /// Returns the number of retained occurrence intervals for one Standing Work.
+    /// Returns the number of retained occurrence intervals for one Automation.
     #[cfg(any(test, feature = "test-support"))]
     pub fn occurrence_count(&self, work: Id) -> usize {
         self.occurrences
@@ -948,18 +947,18 @@ fn run_has_unfinished_work_with_cold<C: ColdAccess>(
 /// `next_due = None` (or that was paused before completion) still anchors at
 /// its scheduled `at` instant until `work.done` becomes true, so a later resume
 /// or Space unpause before `at` cannot re-fire the handled occurrence.
-pub(crate) fn effective_next_due(work: &StandingWorkView) -> Option<Timestamp> {
+pub(crate) fn effective_next_due(work: &AutomationView) -> Option<Timestamp> {
     if work.done {
         return None;
     }
     work.next_due.or(match &work.trigger {
-        StandingTrigger::Schedule(schedule) => schedule.at,
-        StandingTrigger::Watch(_) => None,
+        AutomationTrigger::Schedule(schedule) => schedule.at,
+        AutomationTrigger::Watch(_) => None,
     })
 }
 
 fn occurrence_reachable(
-    trigger: &StandingTrigger,
+    trigger: &AutomationTrigger,
     time_zone: &str,
     mut cursor: Timestamp,
     at: Timestamp,
@@ -971,7 +970,7 @@ fn occurrence_reachable(
         if cursor > at {
             return false;
         }
-        let Some(next) = standing::next_due(trigger, cursor, time_zone) else {
+        let Some(next) = automation::next_due(trigger, cursor, time_zone) else {
             return false;
         };
         cursor = next;
@@ -983,13 +982,13 @@ fn occurrence_reachable(
 pub fn event_affects_wakeup(kind: EventKind) -> bool {
     matches!(
         kind,
-        EventKind::StandingWorkAdded
-            | EventKind::StandingWorkUpdated
-            | EventKind::StandingWorkRemoved
-            | EventKind::StandingWorkFired
-            | EventKind::StandingWorkFingerprint
-            | EventKind::StandingWorkAutoPaused
-            | EventKind::StandingWorkStopped
+        EventKind::AutomationAdded
+            | EventKind::AutomationUpdated
+            | EventKind::AutomationRemoved
+            | EventKind::AutomationFired
+            | EventKind::AutomationFingerprint
+            | EventKind::AutomationAutoPaused
+            | EventKind::AutomationStopped
             | EventKind::BotDeleted
             | EventKind::BoardDeleted
             | EventKind::GroupDeleted
@@ -1021,7 +1020,7 @@ pub fn event_affects_wakeup(kind: EventKind) -> bool {
 mod tests {
     use serde_json::json;
 
-    use neha::record::{Author, Event, EventKind, StandingOutcome, StandingSkipReason};
+    use neha::record::{Author, AutomationOutcome, AutomationSkipReason, Event, EventKind};
 
     use super::{
         Id, Timestamp, WakeupState, has_passivation_blocking_runs,
@@ -1044,7 +1043,7 @@ mod tests {
         seq: i64,
     ) -> Event {
         let mut created = event(
-            EventKind::StandingWorkAdded,
+            EventKind::AutomationAdded,
             Author::Bot(bot),
             json!({
                 "work": work,
@@ -1069,13 +1068,13 @@ mod tests {
 
     fn throttled_firing(work: Id, owner: Id, bot: Id, scheduled_at: Timestamp, seq: i64) -> Event {
         let mut fired = event(
-            EventKind::StandingWorkFired,
+            EventKind::AutomationFired,
             Author::Bot(bot),
             json!({
                 "work": work,
                 "scheduled_at": scheduled_at,
-                "outcome": StandingOutcome::Skipped {
-                    reason: StandingSkipReason::Throttled,
+                "outcome": AutomationOutcome::Skipped {
+                    reason: AutomationSkipReason::Throttled,
                     detail: None,
                 },
             }),
@@ -1120,7 +1119,7 @@ mod tests {
         // 2026-02-13 08:00 in Asia/Shanghai: the next workday local 07:30 is
         // the adjusted Saturday 2026-02-14.
         let first = at("2026-02-13T23:30:00Z");
-        assert_eq!(state.standing_work[&work].next_due, Some(first));
+        assert_eq!(state.automation[&work].next_due, Some(first));
         assert_eq!(
             wakeup.next_wakeup_at(state.hot(), at("2026-02-13T00:00:00Z")),
             Some(first)
@@ -1135,7 +1134,7 @@ mod tests {
             .apply_event(&fired, state.hot(), state.cold())
             .unwrap();
         let after_holiday = at("2026-02-23T23:30:00Z");
-        assert_eq!(state.standing_work[&work].next_due, Some(first));
+        assert_eq!(state.automation[&work].next_due, Some(first));
         assert_eq!(wakeup.occurrence_count(work), 1);
         assert_eq!(
             wakeup.next_wakeup_at(state.hot(), first),
@@ -1159,7 +1158,7 @@ mod tests {
             .apply_event(&fired, state.hot(), state.cold())
             .unwrap();
         let next_day = at("2026-02-24T23:30:00Z");
-        assert_eq!(state.standing_work[&work].next_due, Some(first));
+        assert_eq!(state.automation[&work].next_due, Some(first));
         assert_eq!(wakeup.occurrence_count(work), 1);
         assert_eq!(
             wakeup.next_wakeup_at(state.hot(), after_holiday),
@@ -1193,7 +1192,7 @@ mod tests {
 
         // 2026-10-01..07 are holidays; Thursday 2026-10-08 is the next workday.
         let thursday = at("2026-10-07T23:30:00Z");
-        assert_eq!(state.standing_work[&work].next_due, Some(thursday));
+        assert_eq!(state.automation[&work].next_due, Some(thursday));
         assert_eq!(
             wakeup.next_wakeup_at(state.hot(), at("2026-10-01T00:00:00Z")),
             Some(thursday)
@@ -1261,7 +1260,7 @@ mod tests {
             );
             state.apply(&added).unwrap();
             assert_eq!(
-                state.standing_work[&work].next_due,
+                state.automation[&work].next_due,
                 Some(at("2027-12-30T23:30:00Z"))
             );
             // Throttled skips preserve the earliest unhandled 2027-12-31
@@ -1803,14 +1802,14 @@ mod tests {
         let chat = Id::new();
         let queued_run = Id::new();
         let mut run = run_view(queued_run, RunStatus::Queued, None, false);
-        run.origin = RunOrigin::StandingWork;
-        run.standing_work = Some(Id::new());
-        run.standing_interval = Some(300);
-        run.standing_scheduled_at = Some(scheduled);
+        run.origin = RunOrigin::Automation;
+        run.automation = Some(Id::new());
+        run.automation_interval = Some(300);
+        run.automation_scheduled_at = Some(scheduled);
         state.runs.insert(queued_run, run);
 
         // Feed > MAX_ORPHAN_QUIET_OCCURRENCES (256) orphaned quiet runs for a
-        // deleted Standing Work so reverting the orphan-skip fix deterministically
+        // deleted Automation so reverting the orphan-skip fix deterministically
         // fails with capacity overflow.
         let quiet_runs = (0..300_i64)
             .map(|idx| WakeupQuietRun {
@@ -1825,13 +1824,13 @@ mod tests {
             })
             .collect();
         let hydration = WakeupHydration {
-            standing_firings: HashMap::new(),
+            automation_firings: HashMap::new(),
             quiet_runs,
             pending_expiries: Vec::new(),
             denied_waiting_runs: Vec::new(),
         };
         let wakeup = WakeupState::from_hot_and_projections(&state, &hydration)
-            .expect("orphaned quiet runs for removed Standing Work must not fail hydration");
+            .expect("orphaned quiet runs for removed Automation must not fail hydration");
         assert_eq!(wakeup.orphan_quiet_count(), 0);
         assert_eq!(wakeup.next_wakeup_at(&state, now), None);
         assert_eq!(

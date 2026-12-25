@@ -28,11 +28,11 @@ mod local_computers;
 #[cfg(target_os = "linux")]
 mod local_stop;
 
+mod automation;
 mod processes;
 mod questions;
 mod space_export;
 mod spaces;
-mod standing_work;
 mod subagents;
 
 async fn question_bot() -> (QuestionBot, Script) {

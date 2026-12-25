@@ -367,7 +367,7 @@ pub async fn review_call(
     let Some(context) = review_context(log).await else {
         return Ok(ReviewDecision::Error);
     };
-    // The owner's words are the full request (or Standing Work prompt) plus
+    // The owner's words are the full request (or Automation prompt) plus
     // every verified Steer and Question answer the User added, before the
     // reviewer's bounded copy is clipped. A target the User just confirmed
     // here is theirs, not one outside content chose. Waking-process metadata
@@ -678,7 +678,7 @@ fn outside_read_text(
     }
     // A Watcher's run carries the Space-assembled context it was triggered
     // with; external output in it can name where a later action goes.
-    if let Some(instruction) = run.standing_instruction.as_deref() {
+    if let Some(instruction) = run.automation_instruction.as_deref() {
         push(instruction);
     }
     for action in &run.actions {
@@ -954,7 +954,7 @@ async fn review_context(log: &RunLog<'_>) -> Option<ReviewContext> {
         subagent_parent,
         bot_name,
         bot_role,
-        standing_id,
+        automation_id,
         standing,
         steer_ids,
         answer_ids,
@@ -965,16 +965,16 @@ async fn review_context(log: &RunLog<'_>) -> Option<ReviewContext> {
         let state = log.state().read().ok()?;
         let run = state.runs.get(&run_id)?;
         let bot = state.bots.get(&run.bot)?;
-        // A scheduled Run reads the Standing Work that owns it. A Subagent a
-        // scheduled Run spawned carries that work in `origin_standing_work`,
+        // A scheduled Run reads the Automation that owns it. A Subagent a
+        // scheduled Run spawned carries that work in `origin_automation`,
         // pinned at queue time so an evicted parent cannot erase its source.
-        let standing_id = match run.origin {
-            RunOrigin::StandingWork => run.standing_work.or(run.origin_standing_work),
-            _ => run.origin_standing_work,
+        let automation_id = match run.origin {
+            RunOrigin::Automation => run.automation.or(run.origin_automation),
+            _ => run.origin_automation,
         };
-        let standing = standing_id.and_then(|work| {
+        let standing = automation_id.and_then(|work| {
             state
-                .standing_work
+                .automation
                 .get(&work)
                 .map(|view| (work, view.creator, view.prompt.clone(), view.prompt_author))
         });
@@ -1019,7 +1019,7 @@ async fn review_context(log: &RunLog<'_>) -> Option<ReviewContext> {
             run.subagent_parent,
             bot.name.clone(),
             bot.instructions.clone().unwrap_or_default(),
-            standing_id,
+            automation_id,
             standing,
             steer_ids,
             answer_ids,
@@ -1029,13 +1029,13 @@ async fn review_context(log: &RunLog<'_>) -> Option<ReviewContext> {
         )
     };
     // An Automation Run (or a scheduled Subagent) has a synthetic or delegated
-    // Message; the User-authored prompt lives on the Standing Work. The
+    // Message; the User-authored prompt lives on the Automation. The
     // projection keeps the prompt's author, so the usual answer is a
     // constant-time comparison. A record written before the projection kept
     // the author falls back to one bounded event read; a deleted work has no
     // verifiable creator and fails closed rather than trusting a replay-only
     // instruction.
-    let standing_prompt = if origin == RunOrigin::StandingWork || standing_id.is_some() {
+    let automation_prompt = if origin == RunOrigin::Automation || automation_id.is_some() {
         let (work, creator, prompt, prompt_author) = standing?;
         if creator != acting {
             return None;
@@ -1049,7 +1049,7 @@ async fn review_context(log: &RunLog<'_>) -> Option<ReviewContext> {
             let (prompt, author) = log
                 .store()
                 .reader()
-                .standing_prompt_source(work)
+                .automation_prompt_source(work)
                 .await
                 .ok()
                 .flatten()?;
@@ -1065,7 +1065,7 @@ async fn review_context(log: &RunLog<'_>) -> Option<ReviewContext> {
     let reader = log.store().reader();
     let mut base_message = None;
     let mut base_origin_text = None;
-    if standing_prompt.is_none() {
+    if automation_prompt.is_none() {
         let reader_ref = &reader;
         let check = RunOriginCheck {
             run: run_id,
@@ -1099,7 +1099,7 @@ async fn review_context(log: &RunLog<'_>) -> Option<ReviewContext> {
     };
     // Only a Message this User wrote may authorize the action. A Bot's
     // handoff, another person's Message, or a missing one is not the request.
-    let base = if let Some(prompt) = standing_prompt {
+    let base = if let Some(prompt) = automation_prompt {
         prompt
     } else if let Some(text) = base_origin_text {
         text
@@ -1134,7 +1134,7 @@ async fn review_context(log: &RunLog<'_>) -> Option<ReviewContext> {
     })
 }
 
-/// How the non-Standing-Work base request of one Auto review is resolved.
+/// How the non-Automation base request of one Auto review is resolved.
 #[derive(Debug, PartialEq, Eq)]
 enum BaseRequest {
     /// Load and verify this Message inside the Run's own Conversation.
@@ -1143,7 +1143,7 @@ enum BaseRequest {
     VerifiedText(String),
 }
 
-/// Resolves the authorizing base request for a non-Standing-Work Run.
+/// Resolves the authorizing base request for a non-Automation Run.
 ///
 /// - For a `BoardTask` Run in a solo owner container, delegates binding and
 ///   origin verification to [`BotHost::verify_run_origin_message`]:
@@ -2431,7 +2431,7 @@ mod tests {
         .expect("the parent run view");
         parent.actions[0].finished = true;
         parent.actions[1].finished = true;
-        parent.standing_instruction = Some(
+        parent.automation_instruction = Some(
             "Watcher context names https://watcher.example/pay and w@watcher.example".to_owned(),
         );
         let child_view: RunView = serde_json::from_value(json!({
@@ -3649,15 +3649,15 @@ mod tests {
             allow_silent: true,
             origin: RunOrigin::ProcessEvent,
             origin_attended: external_taint == Some(false),
-            origin_standing_work: None,
-            standing_work: None,
+            origin_automation: None,
+            automation: None,
             quiet: false,
-            standing_command: None,
-            standing_interval: None,
-            standing_generation: None,
-            standing_scheduled_at: None,
-            standing_manual: false,
-            standing_instruction: None,
+            automation_command: None,
+            automation_interval: None,
+            automation_generation: None,
+            automation_scheduled_at: None,
+            automation_manual: false,
+            automation_instruction: None,
             session_time_zone: None,
             locale: None,
             message: Id::new(),

@@ -83,17 +83,17 @@ impl EntityKind for Compactions {
     }
 }
 
-/// A typed key in the Standing Work firing-history collection.
+/// A typed key in the Automation firing-history collection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct StandingFirings;
+pub struct AutomationFirings;
 
-impl EntityKind for StandingFirings {
+impl EntityKind for AutomationFirings {
     type Key = Id;
-    const NAME: &'static str = "StandingFirings";
+    const NAME: &'static str = "AutomationFirings";
     const HISTORY: bool = true;
 
     fn read_key(key: &Self::Key) -> Option<ReadEntity> {
-        Some(ReadEntity::StandingFirings(*key))
+        Some(ReadEntity::AutomationFirings(*key))
     }
 }
 

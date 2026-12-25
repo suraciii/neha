@@ -24,7 +24,7 @@ function feed(
       subscribe: vi.fn(async (value: SubscriptionHandlers) => {
         handlers = value;
       }),
-      supportsStandingWork: () => false,
+      supportsAutomations: () => false,
     } as unknown as Commands,
     updateShell: vi.fn(),
     updateChat: vi.fn(),
@@ -34,7 +34,7 @@ function feed(
     refreshAfterResume: vi.fn(async () => {}),
     loadMutes: vi.fn(async () => {}),
     startPresence: vi.fn(),
-    setStandingSupported: vi.fn(),
+    setAutomationsSupported: vi.fn(),
     markMutesLoaded: vi.fn(),
     orderBots: (bots) => bots,
     seedChats: vi.fn(),

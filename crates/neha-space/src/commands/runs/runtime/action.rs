@@ -564,7 +564,7 @@ impl RedactingRuntime<'_> {
                 .get(&self.run)
                 .and_then(|run| run.budget_deadline)
         });
-        // A Schedule Standing Work Run keeps Watcher demand and queue priority
+        // A Schedule Automation Run keeps Watcher demand and queue priority
         // for every Computer it binds, including a granted one.
         let unattended = self
             .state

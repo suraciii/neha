@@ -399,7 +399,7 @@ impl OpeningSpace {
             .await?,
         );
         self.tasks.track(
-            crate::commands::standing_loop::spawn_with_halt(
+            crate::commands::automation_loop::spawn_with_halt(
                 Arc::clone(&self.server.plane),
                 self.server.run_deps(),
                 self.server.subscribe_stopping(),
@@ -929,7 +929,7 @@ impl Running {
             }
         };
         tasks.track(expiry_task);
-        let standing_task = match crate::commands::standing_loop::spawn(
+        let automation_task = match crate::commands::automation_loop::spawn(
             Arc::clone(&server.plane),
             server.run_deps(),
             server.subscribe_stopping(),
@@ -942,7 +942,7 @@ impl Running {
                 return Err(ServerError::Standing(error));
             }
         };
-        tasks.track(standing_task);
+        tasks.track(automation_task);
         // A Run's end ends the managed process sessions it started, whichever
         // path ended it.
         tasks.track(crate::commands::process_sessions_loop::spawn(

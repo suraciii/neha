@@ -613,7 +613,7 @@ async fn cli_typed_commands_decode_additive_fields_from_a_newer_space() {
                                 "targets": [],
                                 "future_receipt_field": "vNext",
                             }),
-                            Some("standing_work_list") => serde_json::json!([{
+                            Some("automation_list") => serde_json::json!([{
                                 "work": work,
                                 "bot": bot,
                                 "conversation": chat,
@@ -629,7 +629,7 @@ async fn cli_typed_commands_decode_additive_fields_from_a_newer_space() {
                                 "seq": "1",
                                 "future_work_field": "vNext",
                             }]),
-                            Some("standing_work_history") => serde_json::json!([{
+                            Some("automation_history") => serde_json::json!([{
                                 "scheduled_at": "2026-01-01T00:00:00Z",
                                 "fired_at": "2026-01-01T00:00:01Z",
                                 "outcome": {
@@ -752,25 +752,25 @@ async fn cli_typed_commands_decode_additive_fields_from_a_newer_space() {
     assert_eq!(sent.sender, sender);
     assert!(sent.targets.is_empty());
 
-    let works: Vec<neha_record::state::StandingWorkView> = neha_app::client::command_typed(
+    let works: Vec<neha_record::state::AutomationView> = neha_app::client::command_typed(
         &credential,
-        neha::surface::CommandCall::StandingWorkList { bot: Some(bot) },
+        neha::surface::CommandCall::AutomationList { bot: Some(bot) },
     )
     .await
-    .expect("standing_work_list decodes additive fields");
+    .expect("automation_list decodes additive fields");
     assert_eq!(works.len(), 1);
     assert_eq!(works[0].work, work);
 
-    let history: Vec<neha_record::state::StandingWorkFireView> = neha_app::client::command_typed(
+    let history: Vec<neha_record::state::AutomationFireView> = neha_app::client::command_typed(
         &credential,
-        neha::surface::CommandCall::StandingWorkHistory { work, limit: None },
+        neha::surface::CommandCall::AutomationHistory { work, limit: None },
     )
     .await
-    .expect("standing_work_history decodes additive fields on fire view and outcome");
+    .expect("automation_history decodes additive fields on fire view and outcome");
     assert_eq!(history.len(), 1);
     assert_eq!(
         history[0].outcome,
-        neha::record::StandingOutcome::Started { run, check: None }
+        neha::record::AutomationOutcome::Started { run, check: None }
     );
 
     let page: neha_space::commands::responses::MessagePage = neha_app::client::command_typed(

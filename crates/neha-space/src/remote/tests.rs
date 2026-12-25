@@ -3844,7 +3844,7 @@ async fn a_queued_bind_times_out_with_the_busy_message() {
 }
 
 /// Interactive Runs get ten minutes in the queue and quiet Watcher checks two;
-/// unattended Standing Work uses the Watcher budget even for its normal action
+/// unattended Automation uses the Watcher budget even for its normal action
 /// bind.
 #[test]
 fn queue_limits_follow_the_demand_reason() {
@@ -3880,17 +3880,17 @@ fn queue_limits_follow_the_demand_reason() {
     assert_eq!(
         standing.queue_limit(),
         Duration::from_secs(2 * 60),
-        "unattended Standing Work uses the Watcher queue budget"
+        "unattended Automation uses the Watcher queue budget"
     );
 }
 
-/// Only Standing Work is unattended: a User, Board Task, Subagent delivery, or
+/// Only Automation is unattended: a User, Board Task, Subagent delivery, or
 /// Process event keeps interactive demand and its ten-minute queue budget.
 #[test]
-fn only_standing_work_origins_are_unattended() {
+fn only_automation_origins_are_unattended() {
     use neha::record::RunOrigin;
 
-    assert!(super::is_unattended_origin(RunOrigin::StandingWork));
+    assert!(super::is_unattended_origin(RunOrigin::Automation));
     for origin in [
         RunOrigin::User,
         RunOrigin::BoardTask,
@@ -3961,7 +3961,7 @@ async fn an_unattended_bind_uses_watcher_demand_kind() {
     assert!(worker.has_run_demand(computer));
     assert!(
         worker.demanding_interactive_runs(computer).is_empty(),
-        "unattended Standing Work registered interactive demand"
+        "unattended Automation registered interactive demand"
     );
     assert_eq!(worker.demanding_runs(computer), vec![run]);
     drop(runtime);

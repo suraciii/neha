@@ -590,9 +590,7 @@ export default function PreferencesSection(props: PreferencesSectionProps) {
         copyMap={props.labCopy}
         armedDisable={personalArmedDisable()}
         setArmedDisable={props.setArmedDisable}
-        onSetLab={
-          Boolean(props.onSetLab) || companionSupported() ? handleSetPreferenceLab : undefined
-        }
+        onSetLab={props.onSetLab || companionSupported() ? handleSetPreferenceLab : undefined}
         onRetry={props.onRetryFlags}
       />
     );

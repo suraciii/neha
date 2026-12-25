@@ -175,7 +175,7 @@ describe("fine-grained Approval decisions", () => {
     const host = {
       notifications: { applyEvent: () => false },
       desktop: { notify: vi.fn() },
-      standingWork: { applyEvent: () => false },
+      automation: { applyEvent: () => false },
       groupEvents: {},
       chat: state,
       setChatState: (update: (draft: ChatState) => void) => setState(update),

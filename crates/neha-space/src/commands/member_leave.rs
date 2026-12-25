@@ -26,8 +26,8 @@ use super::{
     stop_end_events, store_error,
     vault::vault_remove,
 };
+use crate::commands::automation::remove as automation_remove;
 use crate::commands::bots::bot_delete_inner;
-use crate::commands::standing::remove as standing_remove;
 
 #[cfg(feature = "test-support")]
 type TestPause = (
@@ -269,7 +269,7 @@ async fn remove_account_inner(
 
     let standing = owned_work(&context, account.id)?;
     for work in standing {
-        standing_remove(
+        automation_remove(
             &context,
             account,
             command("standing", account.id, work, generation),
@@ -636,7 +636,7 @@ fn owned_work(context: &CommandContext<'_>, account: Id) -> Result<Vec<Id>, ApiE
         .state
         .read()
         .map_err(|_| ApiError::internal("state lock"))?
-        .standing_work
+        .automation
         .values()
         .filter(|work| work.creator == account)
         .map(|work| work.work)
@@ -920,16 +920,16 @@ async fn departure_pages(
     .await
 }
 
-/// Tells each other Member whose Standing Work ran on a deleted Bot that it
-/// stopped. The notice names no Bot, Page, or Standing Work title.
+/// Tells each other Member whose Automation ran on a deleted Bot that it
+/// stopped. The notice names no Bot, Page, or Automation title.
 pub(crate) async fn notify_affected_creators(
     context: &CommandContext<'_>,
     account: Id,
     generation: i64,
 ) -> Result<(), ApiError> {
     let notices = affected_work_by_others(context, account)?;
-    // A Bot owner may also own a Group that was already deleted. Its Standing
-    // Work is already invisible and no Message may be appended to that dead
+    // A Bot owner may also own a Group that was already deleted. Its Automations
+    // are already invisible and no Message may be appended to that dead
     // Conversation: a committed event that cannot replay corrupts the Space.
     let conversations: Vec<Id> = notices.iter().map(|notice| notice.conversation).collect();
     if conversations.is_empty() {
@@ -972,7 +972,7 @@ pub(crate) fn affected_work_by_others_for_bot(
         .read()
         .map_err(|_| ApiError::internal("state lock"))?;
     let mut work = state
-        .standing_work
+        .automation
         .values()
         .filter(|work| work.creator != account && work.bot == bot)
         .map(|work| AffectedWork {
@@ -1047,7 +1047,7 @@ pub(crate) fn affected_work_drafts(
         .map(|notice| {
             let mut drafts = vec![
                 EventDraft::new(
-                    EventKind::StandingWorkStopped,
+                    EventKind::AutomationStopped,
                     Author::Bot(notice.bot),
                     json!({
                         "work": notice.work,
@@ -1066,7 +1066,7 @@ pub(crate) fn affected_work_drafts(
                         json!({
                             "message": Id::new(),
                             "chat": notice.conversation,
-                            "text": format!("A Standing Work you created stopped because {reason}."),
+                            "text": format!("An Automation you created stopped because {reason}."),
                             "mentions": [],
                             "all_bots": false,
                         }),

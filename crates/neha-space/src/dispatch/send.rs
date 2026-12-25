@@ -1898,7 +1898,7 @@ fn queued_computer_wait(
         .values()
         .filter(|run| {
             // Only a User Chat Run may yield to a foreground Chat message:
-            // Board Tasks, ProcessEvents, StandingWork automations, and
+            // Board Tasks, ProcessEvents, Automation automations, and
             // Subagent/SubagentDelivery Runs carry their own bindings,
             // instructions, or delivery contracts and must never be replaced
             // by a synthetic User wake.
@@ -3730,9 +3730,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn standing_work_and_subagent_delivery_runs_never_yield_to_chat() {
+    async fn automation_and_subagent_delivery_runs_never_yield_to_chat() {
         for origin in [
-            neha::record::RunOrigin::StandingWork,
+            neha::record::RunOrigin::Automation,
             neha::record::RunOrigin::SubagentDelivery,
         ] {
             let space = TestSpace::open().await;

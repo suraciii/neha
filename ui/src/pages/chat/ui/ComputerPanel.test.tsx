@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-li
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
+  AutomationView,
   Bot,
   Chat,
   ChatStatus,
@@ -10,13 +11,12 @@ import type {
   Message,
   RunActivity,
   RunListItem,
-  StandingWorkView,
   ToolAction,
 } from "@/shared/api";
 import { setLocale, t } from "@/shared/i18n";
 import { dateTimeLabel, dayLabel, timeOfDay } from "@/shared/lib/format";
 import { botUsageOf, runListItem } from "@/test/fakeSpace";
-import type { StandingWorkState } from "../model/standing";
+import type { AutomationState } from "../model/automation";
 import ComputerPanel from "./ComputerPanel";
 import { preloadScreenPanel } from "./preloadScreenPanel";
 import type { SidebarScheduleProps } from "./SidebarSchedule";
@@ -234,7 +234,7 @@ function element<T extends Element>(container: HTMLElement, selector: string): T
   return found;
 }
 
-function scheduleProps(standing: Partial<StandingWorkState> = {}): SidebarScheduleProps {
+function scheduleProps(standing: Partial<AutomationState> = {}): SidebarScheduleProps {
   return {
     standing: {
       supported: true,
@@ -1359,7 +1359,7 @@ describe("ComputerPanel activity and details", () => {
   });
 
   it("opens Automations from the schedule preview's manage entry", () => {
-    const work: StandingWorkView = {
+    const work: AutomationView = {
       work: "w1",
       bot: "b1",
       conversation: "h1",
@@ -1542,7 +1542,7 @@ describe("ComputerPanel activity and details", () => {
       },
       // An automatic Run's anchor is not a User request.
       {
-        run: { origin: "standing_work" },
+        run: { origin: "automation" },
         message: requestMessage({ id: "m1", text: "An automatic instruction" }),
       },
       // The Message that matches the id is not authored by a User.
@@ -1587,7 +1587,7 @@ describe("ComputerPanel activity and details", () => {
               run: "r9",
               bot: "b1",
               title: "Nightly check",
-              origin: "standing_work",
+              origin: "automation",
               status: "failed",
               duration_ms: 2_000,
               started_at: "2026-12-20T01:19:00.000Z",
@@ -1669,7 +1669,7 @@ describe("ComputerPanel activity and details", () => {
   });
 
   it("offers Manage memory beside the schedule preview for every schedule read", () => {
-    const work: StandingWorkView = {
+    const work: AutomationView = {
       work: "w1",
       bot: "b1",
       conversation: "h1",

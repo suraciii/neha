@@ -275,7 +275,7 @@ export interface ChatPageSurface {
   };
 
   standing: {
-    preview: ChatRuntime["previewStandingWork"];
+    preview: ChatRuntime["previewAutomation"];
     // The page asks for the live schedule, so the read always forces a refresh.
     load: (bot: string) => void;
     pause: (work: string, paused: boolean) => void;
@@ -431,9 +431,9 @@ export function createChatPageSurface(deps: ChatPageDeps): ChatPageSurface {
       setMuted: runtime.setNotificationMuted,
     },
     standing: {
-      preview: runtime.previewStandingWork,
-      load: (bot) => void runtime.loadStandingWork(bot, true),
-      pause: (work, paused) => void runtime.setStandingPaused(work, paused),
+      preview: runtime.previewAutomation,
+      load: (bot) => void runtime.loadAutomations(bot, true),
+      pause: (work, paused) => void runtime.setAutomationsPaused(work, paused),
     },
     providerConnect: {
       busy: deps.providerBusy,

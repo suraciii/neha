@@ -21,7 +21,7 @@ use crate::local::LocalSandboxRoot;
 use crate::secrets::Secrets;
 use crate::state::SharedRuntime;
 use neha_blob::blobs::Blobs;
-use neha_bot::automation::StandingControl;
+use neha_bot::automation::AutomationControl;
 use neha_bot::expiry::Expiry;
 use neha_bot::run::{RunDeps, RunQueue};
 use neha_model_client::ModelClient;
@@ -114,7 +114,7 @@ impl TestSpaceBuilder {
     }
 
     /// Applies custom [`LimitsConfig`] to both the Space config and
-    /// [`StandingControl`].
+    /// [`AutomationControl`].
     #[cfg(test)]
     pub(crate) fn limits(mut self, limits: LimitsConfig) -> Self {
         self.limits = limits;
@@ -220,7 +220,7 @@ impl TestSpaceBuilder {
                 Arc::new(neha_record::clock::SystemClock),
                 std::time::Duration::from_secs(30 * 60),
             ),
-            standing: Arc::new(StandingControl::new(limits)),
+            standing: Arc::new(AutomationControl::new(limits)),
             events,
             fanout: Arc::new(crate::fanout::FanoutRouter::default()),
             revocations,
@@ -794,15 +794,15 @@ pub(crate) fn run_view(access: Option<AccessView>) -> neha_record::state::RunVie
         settles_command: true,
         origin: neha::record::RunOrigin::User,
         origin_attended: false,
-        origin_standing_work: None,
-        standing_work: None,
+        origin_automation: None,
+        automation: None,
         quiet: false,
-        standing_command: None,
-        standing_interval: None,
-        standing_generation: None,
-        standing_scheduled_at: None,
-        standing_manual: false,
-        standing_instruction: None,
+        automation_command: None,
+        automation_interval: None,
+        automation_generation: None,
+        automation_scheduled_at: None,
+        automation_manual: false,
+        automation_instruction: None,
         session_time_zone: None,
         budget_deadline: None,
         message: Id::new(),

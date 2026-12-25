@@ -1398,8 +1398,7 @@ mod tests {
             state.runs.get_mut(&harness.run).unwrap().subagent = Some(Id::new());
         }));
         assert!(refused(&|state| {
-            state.runs.get_mut(&harness.run).unwrap().origin =
-                neha::record::RunOrigin::StandingWork;
+            state.runs.get_mut(&harness.run).unwrap().origin = neha::record::RunOrigin::Automation;
         }));
         assert!(refused(&|state| {
             state.runs.get_mut(&harness.run).unwrap().origin = neha::record::RunOrigin::BoardTask;

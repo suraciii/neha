@@ -15,7 +15,7 @@ function event(seq: string): RecordEvent {
 
 function feedWith(overrides: { calibrate: () => Promise<void>; apply: () => void }) {
   return createRecordFeed({
-    commands: { subscribe: vi.fn(), supportsStandingWork: () => false } as unknown as Commands,
+    commands: { subscribe: vi.fn(), supportsAutomations: () => false } as unknown as Commands,
     updateShell: vi.fn(),
     updateChat: vi.fn(),
     applyRecordEvent: overrides.apply,
@@ -24,7 +24,7 @@ function feedWith(overrides: { calibrate: () => Promise<void>; apply: () => void
     refreshAfterResume: vi.fn(async () => {}),
     loadMutes: vi.fn(async () => {}),
     startPresence: vi.fn(),
-    setStandingSupported: vi.fn(),
+    setAutomationsSupported: vi.fn(),
     markMutesLoaded: vi.fn(),
     orderBots: (bots) => bots,
     seedChats: vi.fn(),
@@ -91,7 +91,7 @@ function workspaceFeed(options: {
     commands: {
       command: options.command,
       subscribe: vi.fn(),
-      supportsStandingWork: () => false,
+      supportsAutomations: () => false,
       supportsFeatureFlags: options.supportsFeatureFlags ?? (() => false),
       supportsLabs: options.supportsLabs ?? (() => false),
     } as unknown as Commands,
@@ -105,7 +105,7 @@ function workspaceFeed(options: {
     refreshAfterResume: vi.fn(async () => {}),
     loadMutes: vi.fn(async () => {}),
     startPresence: vi.fn(),
-    setStandingSupported: vi.fn(),
+    setAutomationsSupported: vi.fn(),
     markMutesLoaded: vi.fn(),
     orderBots: (bots) => bots,
     seedChats: vi.fn(),

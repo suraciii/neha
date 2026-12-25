@@ -235,7 +235,7 @@ pub mod test_support {
         }
     }
 
-    /// Startup-gate seams used by Standing Work automation tests.
+    /// Startup-gate seams used by Automation automation tests.
     pub mod automation {
         use std::sync::Arc;
 
@@ -243,15 +243,15 @@ pub mod test_support {
         use tokio::sync::Notify;
 
         pub fn force_startup_wake_for_test(space: Id, bot: Id) {
-            super::super::commands::standing_loop::force_startup_wake_for_test(space, bot);
+            super::super::commands::automation_loop::force_startup_wake_for_test(space, bot);
         }
 
         pub fn pause_startup_wake_for_test(space: Id) -> (Arc<Notify>, Arc<Notify>) {
-            super::super::commands::standing_loop::pause_startup_wake_for_test(space)
+            super::super::commands::automation_loop::pause_startup_wake_for_test(space)
         }
 
         pub fn startup_wakes_for_test(space: Id) -> Vec<Id> {
-            super::super::commands::standing_loop::startup_wakes_for_test(space)
+            super::super::commands::automation_loop::startup_wakes_for_test(space)
         }
     }
 

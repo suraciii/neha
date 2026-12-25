@@ -758,7 +758,7 @@ async fn a_bot_owner_shares_it_with_a_member() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_revoked_chat_skips_its_standing_work_with_the_new_reason() {
+async fn a_revoked_chat_skips_its_automation_with_the_new_reason() {
     let (mut fixture, _outsider) = group_fixture(
         &["Scout"],
         vec![
@@ -783,7 +783,7 @@ async fn a_revoked_chat_skips_its_standing_work_with_the_new_reason() {
         &mut member,
         CommandCall::MessageSend(MessageSend {
             chat: private_chat,
-            text: "create private Standing Work".to_owned(),
+            text: "create private Automation".to_owned(),
             file: None,
             files: Vec::new(),
             cwd: None,
@@ -801,7 +801,7 @@ async fn a_revoked_chat_skips_its_standing_work_with_the_new_reason() {
         loop {
             let ready = {
                 let state = fixture.running.test_fields().state.read().unwrap();
-                state.standing_work.values().find_map(|work| {
+                state.automation.values().find_map(|work| {
                     (work.conversation == private_chat
                         && !state.runs.values().any(|run| {
                             run.bot == bot
@@ -822,7 +822,7 @@ async fn a_revoked_chat_skips_its_standing_work_with_the_new_reason() {
         }
     })
     .await
-    .expect("the private Chat Standing Work is created");
+    .expect("the private Chat Automation is created");
 
     command(
         &mut fixture.owner,
@@ -832,12 +832,12 @@ async fn a_revoked_chat_skips_its_standing_work_with_the_new_reason() {
         }),
     )
     .await;
-    let fired = command(&mut member, CommandCall::StandingWorkRun { work }).await;
+    let fired = command(&mut member, CommandCall::AutomationRun { work }).await;
     assert_eq!(fired["outcome"]["kind"], "skipped");
     assert_eq!(fired["outcome"]["reason"], "bot_unavailable");
     let history = command(
         &mut member,
-        CommandCall::StandingWorkHistory { work, limit: None },
+        CommandCall::AutomationHistory { work, limit: None },
     )
     .await;
     assert_eq!(history[0]["outcome"]["kind"], "skipped");
@@ -1735,7 +1735,7 @@ async fn deleting_a_bot_ends_its_work_but_keeps_group_history_and_files_after_re
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn deleting_a_bot_notifies_other_standing_work_creators_and_messages_only_groups() {
+async fn deleting_a_bot_notifies_other_automation_creators_and_messages_only_groups() {
     let (mut fixture, _outsider) = group_fixture(
         &["Scout"],
         vec![
@@ -1764,11 +1764,11 @@ async fn deleting_a_bot_notifies_other_standing_work_creators_and_messages_only_
     let mut member =
         super::open_socket_with_capabilities(&fixture.running, &fixture.member_token, vec![]).await;
 
-    let mut addressed = group_message(fixture.group, "create Group Standing Work");
+    let mut addressed = group_message(fixture.group, "create Group Automation");
     addressed.mentions.push(bot);
     group_send(&mut member, addressed).await;
     // A Group Run reads another member's presence, so it is tainted: its
-    // Standing Work creation asks for an answer even under Standard. Answer
+    // Automation creation asks for an answer even under Standard. Answer
     // the card, then let the Group Run record its reply before the private
     // Chat Run starts, so the shared Provider script stays in order.
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
@@ -1798,7 +1798,7 @@ async fn deleting_a_bot_notifies_other_standing_work_creators_and_messages_only_
             let created = {
                 let state = fixture.running.test_fields().state.read().unwrap();
                 state
-                    .standing_work
+                    .automation
                     .values()
                     .any(|work| work.conversation == fixture.group)
             };
@@ -1809,7 +1809,7 @@ async fn deleting_a_bot_notifies_other_standing_work_creators_and_messages_only_
         }
     })
     .await
-    .expect("the Group Standing Work is created");
+    .expect("the Group Automation is created");
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
             let idle = {
@@ -1838,7 +1838,7 @@ async fn deleting_a_bot_notifies_other_standing_work_creators_and_messages_only_
         &mut member,
         CommandCall::MessageSend(MessageSend {
             chat: private_chat,
-            text: "create private Standing Work".to_owned(),
+            text: "create private Automation".to_owned(),
             file: None,
             files: Vec::new(),
             cwd: None,
@@ -1856,7 +1856,7 @@ async fn deleting_a_bot_notifies_other_standing_work_creators_and_messages_only_
         loop {
             let ready = {
                 let state = fixture.running.test_fields().state.read().unwrap();
-                state.standing_work.len() == 2
+                state.automation.len() == 2
                     && !state.runs.values().any(|run| {
                         run.bot == bot
                             && matches!(
@@ -1874,11 +1874,11 @@ async fn deleting_a_bot_notifies_other_standing_work_creators_and_messages_only_
         }
     })
     .await
-    .expect("both Standing Work creations finish");
+    .expect("both Automation creations finish");
     let work = {
         let state = fixture.running.test_fields().state.read().unwrap();
         state
-            .standing_work
+            .automation
             .values()
             .map(|work| (work.work, work.conversation))
             .collect::<Vec<_>>()
@@ -1886,10 +1886,10 @@ async fn deleting_a_bot_notifies_other_standing_work_creators_and_messages_only_
     let group_work = work
         .iter()
         .find_map(|(id, conversation)| (*conversation == fixture.group).then_some(*id))
-        .expect("the Group has Standing Work");
+        .expect("the Group has Automation");
     command(
         &mut member,
-        CommandCall::StandingWorkUpdate(neha::record::StandingWorkUpdate {
+        CommandCall::AutomationUpdate(neha::record::AutomationUpdate {
             work: group_work,
             name: None,
             trigger: None,
@@ -1919,7 +1919,7 @@ async fn deleting_a_bot_notifies_other_standing_work_creators_and_messages_only_
     for (id, conversation) in work {
         assert!(events.iter().enumerate().any(|(at, event)| {
             at > deleted
-                && event.kind == EventKind::StandingWorkStopped
+                && event.kind == EventKind::AutomationStopped
                 && event.data["work"] == id.to_string()
                 && event.data["creator"] == fixture.member_id.to_string()
                 && event.data["conversation"] == conversation.to_string()
@@ -1936,7 +1936,7 @@ async fn deleting_a_bot_notifies_other_standing_work_creators_and_messages_only_
         .filter(|message| {
             message["text"]
                 .as_str()
-                .is_some_and(|text| text.contains("A Standing Work you created stopped"))
+                .is_some_and(|text| text.contains("An Automation you created stopped"))
         })
         .collect::<Vec<_>>();
     assert_eq!(
@@ -1946,7 +1946,7 @@ async fn deleting_a_bot_notifies_other_standing_work_creators_and_messages_only_
     );
     assert_eq!(
         notices[0]["text"],
-        "A Standing Work you created stopped because its Bot was deleted."
+        "An Automation you created stopped because its Bot was deleted."
     );
     assert!(!history.iter().any(|message| {
         message["text"].as_str().is_some_and(|text| {

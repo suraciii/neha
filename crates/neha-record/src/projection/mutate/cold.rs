@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use neha::id::Id;
 use neha::record::{
-    Author, BotDeleted, BotTemplateLinkPublished, BotTemplateLinkRevoked, Event, PageDeleted,
-    PagePublicLinkEnabled, PagePublicLinkRevoked, PageSaved, StandingOutcome,
+    Author, AutomationOutcome, BotDeleted, BotTemplateLinkPublished, BotTemplateLinkRevoked, Event,
+    PageDeleted, PagePublicLinkEnabled, PagePublicLinkRevoked, PageSaved,
 };
 use neha::seq::Seq;
 use neha::time::Timestamp;
@@ -14,10 +14,10 @@ use neha::usage::Usage;
 
 use crate::entities::dto::{AccessDto, ApprovalCardDto, StepDto};
 use crate::projection::{
-    ActionRow, ApprovalRow, BotTemplateLinkProjectionRow, CompactionRow, FileRow, FileScopeRow,
-    GroupBotActivityRow, MemoryRow, MessageRow, PagePublicLinkProjectionRow, PageRow,
-    PageVersionRow, ProjectionBase, ProjectionMaterializeError, ProjectionMutation, QuestionRow,
-    RunRow, RunScope, StandingFiringRow, TaskRow, ThreadRow, VaultRequestRow, VaultUseRow,
+    ActionRow, ApprovalRow, AutomationFiringRow, BotTemplateLinkProjectionRow, CompactionRow,
+    FileRow, FileScopeRow, GroupBotActivityRow, MemoryRow, MessageRow, PagePublicLinkProjectionRow,
+    PageRow, PageVersionRow, ProjectionBase, ProjectionMaterializeError, ProjectionMutation,
+    QuestionRow, RunRow, RunScope, TaskRow, ThreadRow, VaultRequestRow, VaultUseRow,
     encode_sorted_json, folded,
 };
 use crate::state::{
@@ -496,12 +496,12 @@ fn run_row(run: &RunView) -> Result<RunRow, ProjectionMaterializeError> {
         message_id: run.message.to_string(),
         origin: scalar_text(&run.origin)?,
         quiet: i64::from(run.quiet),
-        standing_work_id: id(run.standing_work),
-        standing_scheduled_at: run.standing_scheduled_at.map(|at| at.as_microseconds()),
-        standing_command: run.standing_command.clone(),
-        standing_interval: run.standing_interval.map(bigint).transpose()?,
-        standing_generation: run.standing_generation.map(bigint).transpose()?,
-        standing_manual: i64::from(run.standing_manual),
+        automation_id: id(run.automation),
+        automation_scheduled_at: run.automation_scheduled_at.map(|at| at.as_microseconds()),
+        automation_command: run.automation_command.clone(),
+        automation_interval: run.automation_interval.map(bigint).transpose()?,
+        automation_generation: run.automation_generation.map(bigint).transpose()?,
+        automation_manual: i64::from(run.automation_manual),
         status: scalar_text(&run.status)?,
         started_at: run.started_at.map(|at| at.as_microseconds()),
         started_seq: run.started.map(|seq| seq.as_i64()),
@@ -1235,10 +1235,10 @@ fn collect_threads(
     Ok(())
 }
 
-fn outcome_run(outcome: &StandingOutcome) -> Option<Id> {
+fn outcome_run(outcome: &AutomationOutcome) -> Option<Id> {
     match outcome {
-        StandingOutcome::Started { run, .. } | StandingOutcome::Checked { run } => Some(*run),
-        StandingOutcome::Skipped { .. } => None,
+        AutomationOutcome::Started { run, .. } | AutomationOutcome::Checked { run } => Some(*run),
+        AutomationOutcome::Skipped { .. } => None,
     }
 }
 
@@ -1247,7 +1247,7 @@ fn collect_standing_firings(
     event_rows: &mut EventRows,
     output: &mut MutationSet,
 ) -> Result<(), ProjectionMaterializeError> {
-    for (work, change) in &cold_delta.standing_firings.changes {
+    for (work, change) in &cold_delta.automation_firings.changes {
         let Change::Upsert(touch) = change else {
             continue;
         };
@@ -1260,7 +1260,7 @@ fn collect_standing_firings(
                 continue;
             }
             output.upsert(
-                &StandingFiringRow {
+                &AutomationFiringRow {
                     work_id: work.to_string(),
                     scheduled_at: scheduled,
                     fired_at: fired

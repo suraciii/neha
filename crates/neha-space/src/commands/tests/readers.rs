@@ -1027,12 +1027,12 @@ impl Fixture {
         }
         assert!(
             self.reader()
-                .standing_history(foreign_work, 20)
+                .automation_history(foreign_work, 20)
                 .await
                 .unwrap()
-                .expect("an RLS-empty Standing Work history is complete")
+                .expect("an RLS-empty Automation history is complete")
                 .is_empty(),
-            "another Space's Standing Work history leaked"
+            "another Space's Automation history leaked"
         );
         assert_ne!(*space, foreign_space);
     }
@@ -1146,7 +1146,7 @@ impl ProjectionFixture {
         }
     }
 
-    async fn standing_firing_seqs(&self, work: Id) -> Vec<(i64, Option<i64>)> {
+    async fn automation_firing_seqs(&self, work: Id) -> Vec<(i64, Option<i64>)> {
         match self {
             Self::Sqlite { home, .. } => {
                 let options = sqlx::sqlite::SqliteConnectOptions::new()
@@ -1309,13 +1309,13 @@ async fn base(fixture: &Fixture) -> Base {
     }
 }
 
-async fn add_standing_work(fixture: &Fixture, base: &Base, conversation: Id) -> Id {
+async fn add_automation(fixture: &Fixture, base: &Base, conversation: Id) -> Id {
     let work = Id::new();
     fixture
         .append(
             vec![
                 draft(
-                    EventKind::StandingWorkAdded,
+                    EventKind::AutomationAdded,
                     Author::Bot(base.bot),
                     json!({
                         "work": work,
@@ -1353,7 +1353,7 @@ async fn projection_base(fixture: &ProjectionFixture) -> ProjectionBase {
         .append(
             AppendRequest::new(
                 Id::new(),
-                "standing-history:setup".to_owned(),
+                "automation-history:setup".to_owned(),
                 vec![
                     draft(
                         EventKind::UserJoined,
@@ -1395,16 +1395,16 @@ async fn projection_base(fixture: &ProjectionFixture) -> ProjectionBase {
     }
 }
 
-async fn add_projected_standing_work(fixture: &ProjectionFixture, base: &ProjectionBase) -> Id {
+async fn add_projected_automation(fixture: &ProjectionFixture, base: &ProjectionBase) -> Id {
     let work = Id::new();
     fixture
         .append(
             AppendRequest::new(
                 Id::new(),
-                "standing-history:add".to_owned(),
+                "automation-history:add".to_owned(),
                 vec![
                     draft(
-                        EventKind::StandingWorkAdded,
+                        EventKind::AutomationAdded,
                         Author::Bot(base.bot),
                         json!({
                             "work": work,
@@ -1439,7 +1439,7 @@ async fn append_projected_standing_occurrence(
         .append(
             AppendRequest::new(
                 Id::new(),
-                "standing-history:fire".to_owned(),
+                "automation-history:fire".to_owned(),
                 vec![
                     draft(
                         EventKind::RunQueued,
@@ -1451,14 +1451,14 @@ async fn append_projected_standing_occurrence(
                             "command": Id::new(),
                             "message": base.message,
                             "settles_command": false,
-                            "origin": "standing_work",
-                            "standing_work": work,
-                            "standing_scheduled_at": scheduled
+                            "origin": "automation",
+                            "automation": work,
+                            "automation_scheduled_at": scheduled
                         }),
                     )
                     .acting(base.owner),
                     draft(
-                        EventKind::StandingWorkFired,
+                        EventKind::AutomationFired,
                         Author::Bot(base.bot),
                         json!({
                             "work": work,
@@ -1485,7 +1485,7 @@ async fn finish_projected_standing_run(
         .append(
             AppendRequest::new(
                 Id::new(),
-                "standing-history:finish".to_owned(),
+                "automation-history:finish".to_owned(),
                 vec![
                     draft(
                         EventKind::RunFinished,
@@ -1501,14 +1501,14 @@ async fn finish_projected_standing_run(
         .await;
 }
 
-async fn standing_history_projection_contract(fixture: &ProjectionFixture) {
+async fn automation_history_projection_contract(fixture: &ProjectionFixture) {
     let base = projection_base(fixture).await;
-    let work = add_projected_standing_work(fixture, &base).await;
-    let empty_work = add_projected_standing_work(fixture, &base).await;
+    let work = add_projected_automation(fixture, &base).await;
+    let empty_work = add_projected_automation(fixture, &base).await;
     assert!(
         fixture
             .reader()
-            .standing_history(empty_work, 20)
+            .automation_history(empty_work, 20)
             .await
             .unwrap()
             .expect("an empty projected history is complete")
@@ -1543,7 +1543,7 @@ async fn standing_history_projection_contract(fixture: &ProjectionFixture) {
     finish_projected_standing_run(fixture, &base, first_run, NOW_MICROS + 1_000_000_000).await;
 
     assert_eq!(
-        fixture.standing_firing_seqs(work).await,
+        fixture.automation_firing_seqs(work).await,
         vec![
             (first_scheduled, Some(first_seq.as_i64())),
             (second_scheduled, Some(second_seq.as_i64()))
@@ -1552,14 +1552,14 @@ async fn standing_history_projection_contract(fixture: &ProjectionFixture) {
     );
     let projected = fixture
         .reader()
-        .standing_history(work, 20)
+        .automation_history(work, 20)
         .await
         .unwrap()
         .expect("new firing rows have record order");
     assert_eq!(projected.len(), 2);
     assert_eq!(
         projected[0].outcome,
-        neha::record::StandingOutcome::Started {
+        neha::record::AutomationOutcome::Started {
             run: second_run,
             check: None
         }
@@ -1568,7 +1568,7 @@ async fn standing_history_projection_contract(fixture: &ProjectionFixture) {
     assert_eq!(projected[0].fired_at.as_microseconds(), second_fired);
     assert_eq!(
         projected[1].outcome,
-        neha::record::StandingOutcome::Started {
+        neha::record::AutomationOutcome::Started {
             run: first_run,
             check: None
         }
@@ -1577,14 +1577,14 @@ async fn standing_history_projection_contract(fixture: &ProjectionFixture) {
     assert_eq!(projected[1].fired_at.as_microseconds(), first_fired);
     let newest = fixture
         .reader()
-        .standing_history(work, 1)
+        .automation_history(work, 1)
         .await
         .unwrap()
         .expect("a limited projected history is complete");
     assert_eq!(newest.len(), 1);
     assert_eq!(
         newest[0].outcome,
-        neha::record::StandingOutcome::Started {
+        neha::record::AutomationOutcome::Started {
             run: second_run,
             check: None
         }
@@ -1596,7 +1596,7 @@ async fn standing_history_projection_contract(fixture: &ProjectionFixture) {
     assert!(
         fixture
             .reader()
-            .standing_history(work, 1)
+            .automation_history(work, 1)
             .await
             .unwrap()
             .is_none(),
@@ -1616,7 +1616,7 @@ async fn append_command_standing_firing(
         .append(
             vec![
                 draft(
-                    EventKind::StandingWorkFired,
+                    EventKind::AutomationFired,
                     Author::Bot(base.bot),
                     json!({
                     "work": work,
@@ -1631,15 +1631,15 @@ async fn append_command_standing_firing(
         .await;
 }
 
-async fn standing_history_command_contract(fixture: &Fixture) {
+async fn automation_history_command_contract(fixture: &Fixture) {
     let base = base(fixture).await;
-    let work = add_standing_work(fixture, &base, base.chat).await;
-    let empty_work = add_standing_work(fixture, &base, base.chat).await;
+    let work = add_automation(fixture, &base, base.chat).await;
+    let empty_work = add_automation(fixture, &base, base.chat).await;
     assert!(
         fixture
             .command_ok(
                 &base.owner,
-                CommandCall::StandingWorkHistory {
+                CommandCall::AutomationHistory {
                     work: empty_work,
                     limit: None
                 },
@@ -1652,26 +1652,26 @@ async fn standing_history_command_contract(fixture: &Fixture) {
     let missing = fixture
         .command(
             &base.owner,
-            CommandCall::StandingWorkHistory {
+            CommandCall::AutomationHistory {
                 work: Id::new(),
                 limit: None,
             },
         )
         .await
         .err()
-        .expect("missing Standing Work is not found");
+        .expect("missing Automation is not found");
     assert_eq!(missing.code(), ErrorCode::NotFound);
     let forbidden = fixture
         .command(
             &base.member,
-            CommandCall::StandingWorkHistory { work, limit: None },
+            CommandCall::AutomationHistory { work, limit: None },
         )
         .await
         .err()
-        .expect("a private Chat reader cannot read Standing Work history");
+        .expect("a private Chat reader cannot read Automation history");
     assert_eq!(forbidden.code(), ErrorCode::NotFound);
 
-    let group_work = add_standing_work(fixture, &base, base.group).await;
+    let group_work = add_automation(fixture, &base, base.group).await;
     let scheduled = NOW_MICROS + 300_000_000;
     append_command_standing_firing(fixture, &base, group_work, scheduled).await;
     fixture
@@ -1680,7 +1680,7 @@ async fn standing_history_command_contract(fixture: &Fixture) {
     let owner_history = fixture
         .command_ok(
             &base.owner,
-            CommandCall::StandingWorkHistory {
+            CommandCall::AutomationHistory {
                 work: group_work,
                 limit: None,
             },
@@ -1691,7 +1691,7 @@ async fn standing_history_command_contract(fixture: &Fixture) {
     let member_history = fixture
         .command_ok(
             &base.member,
-            CommandCall::StandingWorkHistory {
+            CommandCall::AutomationHistory {
                 work: group_work,
                 limit: None,
             },
@@ -1705,7 +1705,7 @@ async fn standing_history_command_contract(fixture: &Fixture) {
     let error = fixture
         .command(
             &base.owner,
-            CommandCall::StandingWorkHistory {
+            CommandCall::AutomationHistory {
                 work: group_work,
                 limit: None,
             },
@@ -5313,7 +5313,7 @@ async fn postgres_projection_usage_and_plugin_contract() {
 #[tokio::test(flavor = "multi_thread")]
 async fn sqlite_projection_standing_history_contract() {
     let fixture = ProjectionFixture::sqlite().await;
-    standing_history_projection_contract(&fixture).await;
+    automation_history_projection_contract(&fixture).await;
     fixture.shutdown().await;
 }
 
@@ -5323,14 +5323,14 @@ async fn postgres_projection_standing_history_contract() {
     let Some(fixture) = ProjectionFixture::postgres().await else {
         return;
     };
-    standing_history_projection_contract(&fixture).await;
+    automation_history_projection_contract(&fixture).await;
     fixture.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn sqlite_standing_history_command_contract() {
     let fixture = Fixture::sqlite().await;
-    standing_history_command_contract(&fixture).await;
+    automation_history_command_contract(&fixture).await;
     fixture.shutdown().await;
 }
 
@@ -5340,7 +5340,7 @@ async fn postgres_standing_history_command_contract() {
     let Some(fixture) = Fixture::postgres().await else {
         return;
     };
-    standing_history_command_contract(&fixture).await;
+    automation_history_command_contract(&fixture).await;
     fixture.shutdown().await;
 }
 

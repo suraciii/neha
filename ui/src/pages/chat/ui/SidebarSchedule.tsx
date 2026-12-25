@@ -13,14 +13,14 @@ import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import IconButton from "@/shared/ui/IconButton";
 import { LoadingState } from "@/shared/ui/Spinner";
-import { type StandingWorkState, standingSummary } from "../model/standing";
+import { type AutomationState, automationSummary } from "../model/automation";
 
 // The settings entries the overview can open. Memory is a section of the Bot's
 // settings, so the row opens it directly rather than the rules tab.
-export type SidebarSettingsEntry = "standing" | "memory";
+export type SidebarSettingsEntry = "automations" | "memory";
 
 export interface SidebarScheduleProps {
-  standing: StandingWorkState;
+  standing: AutomationState;
   // A one-person Local Deployment speaks in the personal voice when its
   // Automations are paused; a shared Space names the admin.
   soloLocal?: boolean;
@@ -63,8 +63,8 @@ export default function SidebarSchedule(props: { schedule: SidebarScheduleProps 
         <Show when={standing().spacePaused}>
           <Banner tone="info">
             {props.schedule.soloLocal
-              ? t("bot.standing.spacePausedPersonal")
-              : t("bot.standing.spacePaused")}
+              ? t("bot.automation.spacePausedPersonal")
+              : t("bot.automation.spacePaused")}
           </Banner>
         </Show>
 
@@ -73,7 +73,7 @@ export default function SidebarSchedule(props: { schedule: SidebarScheduleProps 
         <Show when={standing().error}>
           <Banner
             tone="error"
-            retryLabel={t("bot.standing.retry")}
+            retryLabel={t("bot.automation.retry")}
             onRetry={() => props.schedule.onLoad()}
           >
             {t("bot.sidebar.schedule.error")}
@@ -81,11 +81,11 @@ export default function SidebarSchedule(props: { schedule: SidebarScheduleProps 
         </Show>
 
         <Show when={!standing().loaded && !standing().error}>
-          <LoadingState label={t("bot.standing.loading")} />
+          <LoadingState label={t("bot.automation.loading")} />
         </Show>
 
         <Show when={standing().rows.length > 0}>
-          <p class="computer__schedule-summary">{standingSummary(standing().rows)}</p>
+          <p class="computer__schedule-summary">{automationSummary(standing().rows)}</p>
         </Show>
 
         <div class="computer__schedule-links">
@@ -105,7 +105,7 @@ export default function SidebarSchedule(props: { schedule: SidebarScheduleProps 
             iconEnd="chevron-right"
             onClick={() => props.schedule.onManage()}
           >
-            {t("bot.standing.manage")}
+            {t("bot.automation.manage")}
           </Button>
         </div>
       </section>

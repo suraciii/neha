@@ -45,7 +45,7 @@ where
 /// Removes a User who left a hosted Space, transferring the resources whose
 /// contract survives them. The event is written only after the trusted leave
 /// orchestration has deleted the User's Bots, Vault entries, personal MCP
-/// servers, and Standing Work and revoked or deleted their Computers.
+/// servers, and Automation and revoked or deleted their Computers.
 pub(super) fn apply_removed<S, C>(
     state: &mut S,
     cold: &mut C,
@@ -74,8 +74,8 @@ where
     if state.vault().any(|entry| entry.owner == user) {
         return Err("a removed User still owns a Vault entry".to_owned());
     }
-    if state.standing_work().any(|work| work.creator == user) {
-        return Err("a removed User still owns Standing Work".to_owned());
+    if state.automation().any(|work| work.creator == user) {
+        return Err("a removed User still owns Automation".to_owned());
     }
     if state
         .mcps()
@@ -111,7 +111,7 @@ where
         .map(|(id, _)| *id)
         .collect::<Vec<_>>();
     for group in groups {
-        state.update_standing_work_where(
+        state.update_automation_where(
             |_, work| work.conversation == group && work.creator == user,
             |_, work| {
                 work.paused = true;
@@ -369,9 +369,9 @@ where
     {
         return Err("only the Space Owner or an Admin changes the Space's settings".to_owned());
     }
-    let was_paused = state.standing_work_paused();
+    let was_paused = state.automations_paused();
     state.set_welcome_bot_setting(Some(data.welcome_bot));
-    state.set_standing_work_paused(data.standing_work_paused);
+    state.set_automations_paused(data.automations_paused);
     if let Some(allow) = data.allow_personal_providers {
         state.set_allow_personal_providers_setting(Some(allow));
     }
@@ -381,9 +381,9 @@ where
             .map_err(|reason| format!("invalid web search configuration: {reason}"))?;
         state.set_space_web_search(Some(web_search));
     }
-    if was_paused && !data.standing_work_paused {
+    if was_paused && !data.automations_paused {
         let now = event.at;
-        state.update_standing_work_where(
+        state.update_automation_where(
             |_, work| !work.paused && !work.done,
             |_, work| {
                 work.next_due =

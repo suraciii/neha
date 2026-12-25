@@ -1,4 +1,4 @@
-//! The Automation tools: the six operations a Run works Standing Work
+//! The Automation tools: the six operations a Run works Automation
 //! with, their on-demand schemas, and the calls they parse into.
 
 use neha::id::Id;
@@ -149,35 +149,35 @@ fn automation_when_schema() -> serde_json::Value {
     })
 }
 
-/// What one Standing Work tool call asks for.
+/// What one Automation tool call asks for.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum StandingWorkCall {
-    /// Creates Standing Work for the acting User.
+pub enum AutomationCall {
+    /// Creates Automation for the acting User.
     Create {
         /// Its short display name.
         name: String,
         /// The structured schedule or Watcher.
-        when: neha::record::StandingTrigger,
+        when: neha::record::AutomationTrigger,
         /// The instruction a normal run receives.
         prompt: String,
     },
-    /// Lists the Standing Work this caller may manage.
+    /// Lists the Automation this caller may manage.
     List,
-    /// Changes a Standing Work.
-    Update(neha::record::StandingWorkUpdate),
-    /// Pauses a Standing Work.
+    /// Changes an Automation.
+    Update(neha::record::AutomationUpdate),
+    /// Pauses an Automation.
     Pause {
-        /// The Standing Work.
+        /// The Automation.
         work: Id,
     },
-    /// Removes a Standing Work.
+    /// Removes an Automation.
     Remove {
-        /// The Standing Work.
+        /// The Automation.
         work: Id,
     },
     /// Runs one occurrence now.
     Run {
-        /// The Standing Work.
+        /// The Automation.
         work: Id,
     },
 }
@@ -185,15 +185,15 @@ pub enum StandingWorkCall {
 /// Parses the arguments of an `automation_create` call.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct StandingWorkCreateArguments {
+pub(super) struct AutomationCreateArguments {
     pub(super) name: String,
-    pub(super) when: neha::record::StandingTrigger,
+    pub(super) when: neha::record::AutomationTrigger,
     pub(super) prompt: String,
 }
 
-/// Parses the arguments of a Standing Work call that names one item.
+/// Parses the arguments of an Automation call that names one item.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct StandingWorkArguments {
+pub(super) struct AutomationArguments {
     pub(super) work: Id,
 }

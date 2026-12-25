@@ -24,7 +24,7 @@ use crate::secrets::Secrets;
 use crate::state::SharedRuntime;
 use crate::workers::WorkerRuntime;
 use neha_blob::blobs::Blobs;
-use neha_bot::automation::{StandingControl, StandingOps};
+use neha_bot::automation::{AutomationControl, AutomationOps};
 use neha_bot::expiry::Expiry;
 use neha_bot::run::RunQueue;
 use neha_record_sql::store::ProjectedStore;
@@ -202,7 +202,7 @@ pub struct CommandPlane {
     pub(crate) mcp_tools: McpToolsCache,
     pub(crate) runs: Arc<RunQueue>,
     pub(crate) expiry: Expiry,
-    pub(crate) standing: Arc<StandingControl>,
+    pub(crate) standing: Arc<AutomationControl>,
     pub(crate) events: broadcast::Sender<neha::record::Event>,
     pub(crate) fanout: Arc<FanoutRouter>,
     pub(crate) revocations: broadcast::Sender<Id>,
@@ -240,9 +240,9 @@ pub struct CommandPlane {
 }
 
 impl CommandPlane {
-    /// Builds the shared Standing Work operation seam.
-    pub(crate) fn standing_ops(&self) -> StandingOps<'_> {
-        StandingOps {
+    /// Builds the shared Automation operation seam.
+    pub(crate) fn automation_ops(&self) -> AutomationOps<'_> {
+        AutomationOps {
             store: &self.store,
             state: &self.state,
             events: &self.events,

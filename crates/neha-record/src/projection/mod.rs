@@ -119,7 +119,7 @@ pub enum ProjectionTable {
     Questions,
     Compactions,
     Tasks,
-    StandingFirings,
+    AutomationFirings,
     GroupBotActivity,
     Threads,
     Memories,
@@ -133,7 +133,7 @@ pub enum ProjectionTable {
     GroupMembers,
     Boards,
     BoardGrants,
-    StandingWorks,
+    Automations,
     SpaceSettings,
     SpaceUsers,
     Providers,
@@ -174,7 +174,7 @@ impl ProjectionTable {
         Self::Questions,
         Self::Compactions,
         Self::Tasks,
-        Self::StandingFirings,
+        Self::AutomationFirings,
         Self::GroupBotActivity,
         Self::Threads,
         Self::Memories,
@@ -188,7 +188,7 @@ impl ProjectionTable {
         Self::GroupMembers,
         Self::Boards,
         Self::BoardGrants,
-        Self::StandingWorks,
+        Self::Automations,
         Self::SpaceSettings,
         Self::SpaceUsers,
         Self::Providers,
@@ -230,7 +230,7 @@ impl ProjectionTable {
             Self::BotTemplateLinks => "bot_template_links",
             Self::Compactions => "compactions",
             Self::Tasks => "tasks",
-            Self::StandingFirings => "standing_firings",
+            Self::AutomationFirings => "standing_firings",
             Self::GroupBotActivity => "group_bot_activity",
             Self::Memories => "memories",
             Self::VaultRequests => "vault_requests",
@@ -243,7 +243,7 @@ impl ProjectionTable {
             Self::GroupMembers => "group_members",
             Self::Boards => "boards",
             Self::BoardGrants => "board_grants",
-            Self::StandingWorks => "standing_works",
+            Self::Automations => "standing_works",
             Self::SpaceSettings => "space_settings",
             Self::SpaceUsers => "space_users",
             Self::Providers => "providers",
@@ -316,7 +316,7 @@ impl ProjectionTable {
             Self::BotTemplateLinks => &["bot_id"],
             Self::Compactions => &["chat_id", "thread_key", "bot_id"],
             Self::Tasks => &["task_id"],
-            Self::StandingFirings => &["work_id", "scheduled_at"],
+            Self::AutomationFirings => &["work_id", "scheduled_at"],
             Self::GroupBotActivity => &["group_id", "bot_id"],
             Self::Memories => &["memory_id"],
             Self::VaultRequests => &["request_id"],
@@ -329,7 +329,7 @@ impl ProjectionTable {
             Self::GroupMembers => &["group_id", "member_kind", "member_id"],
             Self::Boards => &["board_id"],
             Self::BoardGrants => &["board_id", "principal_kind", "principal_id"],
-            Self::StandingWorks => &["work_id"],
+            Self::Automations => &["work_id"],
             Self::SpaceSettings => &["singleton"],
             Self::SpaceUsers => &["user_id"],
             Self::Providers => &["provider_id"],
@@ -420,7 +420,7 @@ impl ProjectionTable {
             }
             Self::Compactions => matches!(column, "up_to_seq" | "seq"),
             Self::Tasks => matches!(column, "created" | "changed_seq"),
-            Self::StandingFirings => matches!(column, "scheduled_at" | "fired_at" | "seq"),
+            Self::AutomationFirings => matches!(column, "scheduled_at" | "fired_at" | "seq"),
             Self::GroupBotActivity => matches!(column, "last_seq"),
             Self::Memories => matches!(column, "author_bot" | "at" | "seq" | "superseded"),
             Self::VaultRequests => matches!(
@@ -450,7 +450,7 @@ impl ProjectionTable {
             Self::Groups => matches!(column, "created" | "failed" | "archived"),
             Self::GroupMembers | Self::BoardGrants => matches!(column, "ordinal"),
             Self::Boards => matches!(column, "created" | "standalone" | "archived" | "failed"),
-            Self::StandingWorks => matches!(
+            Self::Automations => matches!(
                 column,
                 "paused" | "done" | "next_due" | "failures" | "seq" | "trigger_generation"
             ),
@@ -720,16 +720,16 @@ mod mutation;
 mod tests;
 
 pub use cold_rows::{
-    ActionRow, ApprovalRow, BotTemplateLinkProjectionRow, CompactionRow, FileRow, FileScopeRow,
-    GroupBotActivityRow, MemoryRow, MessageRow, PagePublicLinkProjectionRow, PageRow,
-    PageVersionRow, QuestionRow, RunRow, StandingFiringRow, TaskRow, ThreadRow, VaultRequestRow,
-    VaultUseRow,
+    ActionRow, ApprovalRow, AutomationFiringRow, BotTemplateLinkProjectionRow, CompactionRow,
+    FileRow, FileScopeRow, GroupBotActivityRow, MemoryRow, MessageRow, PagePublicLinkProjectionRow,
+    PageRow, PageVersionRow, QuestionRow, RunRow, TaskRow, ThreadRow, VaultRequestRow, VaultUseRow,
 };
 pub use hot_rows::{
-    ActiveRunEntryRow, ActiveRunRow, ApprovalExceptionRow, ApprovalRuleRow, BoardGrantRow,
-    BoardRow, BotRow, ChatRow, ComputerGrantRow, ComputerRow, FirstUseConsentRow, GroupMemberRow,
-    GroupRow, LabsOverrideRow, McpRow, ModelRow, NotificationMuteRow, OwnerComputerConsentRow,
-    PluginRow, ProviderRow, ScreenGenerationRow, ScreenMoveRow, ScriptRunConsentRow, SkillRow,
-    SpaceSettingsRow, SpaceUserRow, StandingWorkRow, UserPreferenceRow, VaultEntryRow,
+    ActiveRunEntryRow, ActiveRunRow, ApprovalExceptionRow, ApprovalRuleRow, AutomationRow,
+    BoardGrantRow, BoardRow, BotRow, ChatRow, ComputerGrantRow, ComputerRow, FirstUseConsentRow,
+    GroupMemberRow, GroupRow, LabsOverrideRow, McpRow, ModelRow, NotificationMuteRow,
+    OwnerComputerConsentRow, PluginRow, ProviderRow, ScreenGenerationRow, ScreenMoveRow,
+    ScriptRunConsentRow, SkillRow, SpaceSettingsRow, SpaceUserRow, UserPreferenceRow,
+    VaultEntryRow,
 };
 pub use mutation::ProjectionMutation;

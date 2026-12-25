@@ -11,13 +11,13 @@ use crate::entities::dto::{
     ActiveRunDto, ReplySeqDto, RunAnswerDto, RunAnswerKind, RunReplyDto, RunSteerDto, WaitSkipDto,
 };
 use crate::projection::{
-    ActiveRunEntryRow, ActiveRunRow, ApprovalExceptionRow, ApprovalRuleRow, BoardGrantRow,
-    BoardRow, BotRow, ChatRow, ComputerGrantRow, ComputerRow, FirstUseConsentRow, GroupMemberRow,
-    GroupRow, LabsOverrideRow, McpRow, ModelRow, NotificationMuteRow, OwnerComputerConsentRow,
-    PluginRow, ProjectionBase, ProjectionKey, ProjectionMaterializeError, ProjectionMutation,
-    ProjectionRow, ProjectionRowKey, ProjectionTable, ProviderRow, RunScope, ScreenGenerationRow,
-    ScreenMoveRow, ScriptRunConsentRow, SkillRow, SpaceSettingsRow, SpaceUserRow, StandingWorkRow,
-    UserPreferenceRow, VaultEntryRow, encode_sorted_json,
+    ActiveRunEntryRow, ActiveRunRow, ApprovalExceptionRow, ApprovalRuleRow, AutomationRow,
+    BoardGrantRow, BoardRow, BotRow, ChatRow, ComputerGrantRow, ComputerRow, FirstUseConsentRow,
+    GroupMemberRow, GroupRow, LabsOverrideRow, McpRow, ModelRow, NotificationMuteRow,
+    OwnerComputerConsentRow, PluginRow, ProjectionBase, ProjectionKey, ProjectionMaterializeError,
+    ProjectionMutation, ProjectionRow, ProjectionRowKey, ProjectionTable, ProviderRow, RunScope,
+    ScreenGenerationRow, ScreenMoveRow, ScriptRunConsentRow, SkillRow, SpaceSettingsRow,
+    SpaceUserRow, UserPreferenceRow, VaultEntryRow, encode_sorted_json,
 };
 use crate::state::{
     BoardView, Change, ChatView, ColdDelta, GroupView, OrderDelta, RunView, StateCollections as _,
@@ -72,12 +72,12 @@ fn collect_core_entities(
             });
         }
     }
-    for (id, change) in &delta.standing_work.changes {
+    for (id, change) in &delta.automation.changes {
         match change {
             Change::Upsert(touch) => {
-                output.upsert(&StandingWorkRow::from_view(&touch.value)?, false)?;
+                output.upsert(&AutomationRow::from_view(&touch.value)?, false)?;
             }
-            Change::Delete { .. } => output.delete(ProjectionMutation::StandingWorkDelete(*id)),
+            Change::Delete { .. } => output.delete(ProjectionMutation::AutomationDelete(*id)),
             Change::Evict(_) => {}
         }
     }
@@ -343,7 +343,7 @@ fn collect_config_entities(
         delta.default_thinking.value.as_ref().map(|t| t.seq),
         delta.review_model.value.as_ref().map(|t| t.seq),
         delta.welcome_bot_setting.value.as_ref().map(|t| t.seq),
-        delta.standing_work_paused.value.as_ref().map(|t| t.seq),
+        delta.automations_paused.value.as_ref().map(|t| t.seq),
         delta
             .allow_personal_providers_setting
             .value
@@ -366,7 +366,7 @@ fn collect_config_entities(
             default_thinking: delta.default_thinking.get(&state.default_thinking),
             review_model: delta.review_model.get(&state.review_model),
             welcome_bot_setting: delta.welcome_bot_setting.get(&state.welcome_bot_setting),
-            standing_work_paused: delta.standing_work_paused.get(&state.standing_work_paused),
+            automations_paused: delta.automations_paused.get(&state.automations_paused),
             allow_personal_providers_setting: delta
                 .allow_personal_providers_setting
                 .get(&state.allow_personal_providers_setting),

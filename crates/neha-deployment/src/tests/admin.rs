@@ -429,7 +429,7 @@ async fn disabling_an_account_stops_its_queued_run_before_sessions_return() {
             .expect("the Group id")
             .parse::<Id>()
             .expect("a Group identifier");
-        let work = neha_space::server::test_support::create_standing_work_for_test(
+        let work = neha_space::server::test_support::create_automation_for_test(
             &server,
             Id::new(),
             "freeze-standing".to_owned(),
@@ -437,7 +437,7 @@ async fn disabling_an_account_stops_its_queued_run_before_sessions_return() {
             group,
             owner.id,
             "Frozen schedule".to_owned(),
-            neha::record::StandingTrigger::Schedule(neha::record::StandingSchedule {
+            neha::record::AutomationTrigger::Schedule(neha::record::AutomationSchedule {
                 every_seconds: Some(300),
                 ..Default::default()
             }),
@@ -445,7 +445,7 @@ async fn disabling_an_account_stops_its_queued_run_before_sessions_return() {
             "UTC".to_owned(),
         )
         .await
-        .expect("the Standing Work");
+        .expect("the Automation");
         (local, run, work)
     };
 
@@ -491,7 +491,7 @@ async fn disabling_an_account_stops_its_queued_run_before_sessions_return() {
         );
         assert!(!server.state.read().unwrap().runs.contains_key(&run));
     }
-    let fired = neha_space::server::test_support::fire_standing_work_for_test(
+    let fired = neha_space::server::test_support::fire_automation_for_test(
         &server,
         work,
         neha::time::Timestamp::now(),
@@ -501,8 +501,8 @@ async fn disabling_an_account_stops_its_queued_run_before_sessions_return() {
     .expect("the frozen Firing");
     assert!(matches!(
         fired,
-        Some(neha::record::StandingOutcome::Skipped {
-            reason: neha::record::StandingSkipReason::AccountDisabled,
+        Some(neha::record::AutomationOutcome::Skipped {
+            reason: neha::record::AutomationSkipReason::AccountDisabled,
             ..
         })
     ));

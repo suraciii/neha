@@ -936,7 +936,7 @@ async fn primary_offer_is_unconditional_and_never_marks_manage_bots() {
             vec![EventDraft::new(
                 EventKind::SpaceUpdated,
                 Author::User(account.id),
-                json!({"welcome_bot": false, "standing_work_paused": false}),
+                json!({"welcome_bot": false, "automations_paused": false}),
             )],
             json!({}),
         )
@@ -2273,7 +2273,7 @@ fn deletion_drafts_keep_the_planned_order_and_fields() {
         json!({"run": Id::new()}),
     );
     let notice_draft = EventDraft::new(
-        EventKind::StandingWorkStopped,
+        EventKind::AutomationStopped,
         Author::Bot(bot),
         json!({"work": notice_work}),
     );
@@ -2313,7 +2313,7 @@ fn deletion_drafts_keep_the_planned_order_and_fields() {
             EventKind::ScreenControl,
             EventKind::RunResumed,
             EventKind::BotDeleted,
-            EventKind::StandingWorkStopped,
+            EventKind::AutomationStopped,
         ]
     );
     assert_eq!(drafts[0].data["task"], json!(task));

@@ -15,27 +15,27 @@ use neha::vault::{VaultFieldSpec, VaultKind, VaultSchema, VaultTemplate, VaultVa
 
 use super::{
     APP_NAMES, ASK_USER, AUTOMATION_CREATE, AUTOMATION_DELETE, AUTOMATION_LIST, AUTOMATION_PAUSE,
-    AUTOMATION_RUN, AUTOMATION_UPDATE, BOT_TEMPLATE_INSPECT, BOT_TEMPLATE_STAGE, BROWSER_NAMES,
-    CANVAS_EDIT, CANVAS_READ, CREATE_BOARD, CREATE_GROUP, CREATE_TASK, CREDENTIAL_NAMES, Call,
-    CanvasEditCall, DEFAULT_GROUP_MESSAGES, DEFAULT_GROUP_THREADS, DELETE_CREDENTIAL, GROUP_READ,
-    GROUP_SEARCH, GroupReadCall, GroupSearchCall, HANDOFF_TO_BOT, HistoryAuthor, LIST_COMPUTERS,
-    LIST_CREDENTIALS, LIST_FILES, LIST_MY_GROUPS, LOAD_TOOLS, ListedCredential, LoadToolsCall,
-    MAX_BROWSER_ACTIONS, MAX_GROUP_CANVAS_BYTES, MAX_GROUP_MATCHES, MAX_GROUP_MESSAGES,
-    MAX_GROUP_THREADS, MAX_PROCESS_INPUT_BYTES, MAX_PROCESS_LABEL_CHARS, MAX_PROCESS_WAIT_MS,
-    MAX_PROCESS_WATCH_IDLE_SECS, MAX_WAIT_MS, MIN_PROCESS_WATCH_IDLE_SECS, MemoryCall, NAMES,
-    PROCESS_LIST, PROCESS_NAMES, PROCESS_READ, PROCESS_START, PROCESS_STOP, PROCESS_WRITE,
-    PlanCall, PlanEntry, PlanState, READ_FILE, READ_HISTORY, RECORD_NAMES, REQUEST_CREDENTIAL,
-    REQUEST_TAKEOVER, RUN_SKILL_SCRIPT, ReadHistoryCall, SCREEN_ACT, SCREEN_NAMES, SCREENSHOT,
-    SEARCH_HISTORY, SHELL, SKILL, SKILL_SAVE, ScreenBatch, SearchHistoryCall, SkillSaveCall,
-    SkillSaveScript, SpaceCall, StandingWorkCall, TASK_ATTACH, TASK_CREATE, TASK_FAIL, TASK_LIST,
-    TASK_PLAN, TASK_RELEASE, TASK_SET_STATE, TRANSFER_FILE, VaultCall, WRITE_FILE, action,
-    automation_specs, bot_template_specs, granted_output, is_automation, is_bot_template,
-    is_builtin, is_computer, is_credential, is_load_tools, is_memory, is_plan, is_present_action,
-    is_present_card, is_question, is_screen, is_self_container, is_skill_save, is_space_management,
-    is_takeover, is_web, list_output, load_tools_spec, multi_computer_specs, observes_screen,
-    observes_screen_result, parse, parse_skill_save, plan_output, present_action_spec,
-    request_output, screen_specs, self_container_specs, skill_save_spec, space_management_specs,
-    specs, takeover_spec, vault,
+    AUTOMATION_RUN, AUTOMATION_UPDATE, AutomationCall, BOT_TEMPLATE_INSPECT, BOT_TEMPLATE_STAGE,
+    BROWSER_NAMES, CANVAS_EDIT, CANVAS_READ, CREATE_BOARD, CREATE_GROUP, CREATE_TASK,
+    CREDENTIAL_NAMES, Call, CanvasEditCall, DEFAULT_GROUP_MESSAGES, DEFAULT_GROUP_THREADS,
+    DELETE_CREDENTIAL, GROUP_READ, GROUP_SEARCH, GroupReadCall, GroupSearchCall, HANDOFF_TO_BOT,
+    HistoryAuthor, LIST_COMPUTERS, LIST_CREDENTIALS, LIST_FILES, LIST_MY_GROUPS, LOAD_TOOLS,
+    ListedCredential, LoadToolsCall, MAX_BROWSER_ACTIONS, MAX_GROUP_CANVAS_BYTES,
+    MAX_GROUP_MATCHES, MAX_GROUP_MESSAGES, MAX_GROUP_THREADS, MAX_PROCESS_INPUT_BYTES,
+    MAX_PROCESS_LABEL_CHARS, MAX_PROCESS_WAIT_MS, MAX_PROCESS_WATCH_IDLE_SECS, MAX_WAIT_MS,
+    MIN_PROCESS_WATCH_IDLE_SECS, MemoryCall, NAMES, PROCESS_LIST, PROCESS_NAMES, PROCESS_READ,
+    PROCESS_START, PROCESS_STOP, PROCESS_WRITE, PlanCall, PlanEntry, PlanState, READ_FILE,
+    READ_HISTORY, RECORD_NAMES, REQUEST_CREDENTIAL, REQUEST_TAKEOVER, RUN_SKILL_SCRIPT,
+    ReadHistoryCall, SCREEN_ACT, SCREEN_NAMES, SCREENSHOT, SEARCH_HISTORY, SHELL, SKILL,
+    SKILL_SAVE, ScreenBatch, SearchHistoryCall, SkillSaveCall, SkillSaveScript, SpaceCall,
+    TASK_ATTACH, TASK_CREATE, TASK_FAIL, TASK_LIST, TASK_PLAN, TASK_RELEASE, TASK_SET_STATE,
+    TRANSFER_FILE, VaultCall, WRITE_FILE, action, automation_specs, bot_template_specs,
+    granted_output, is_automation, is_bot_template, is_builtin, is_computer, is_credential,
+    is_load_tools, is_memory, is_plan, is_present_action, is_present_card, is_question, is_screen,
+    is_self_container, is_skill_save, is_space_management, is_takeover, is_web, list_output,
+    load_tools_spec, multi_computer_specs, observes_screen, observes_screen_result, parse,
+    parse_skill_save, plan_output, present_action_spec, request_output, screen_specs,
+    self_container_specs, skill_save_spec, space_management_specs, specs, takeover_spec, vault,
 };
 
 #[test]
@@ -1925,17 +1925,17 @@ fn the_renamed_tools_have_no_old_aliases() {
     let work = Id::new();
     assert_eq!(
         parse(AUTOMATION_LIST, "{}").unwrap(),
-        Call::Space(SpaceCall::StandingWork(StandingWorkCall::List))
+        Call::Space(SpaceCall::Automation(AutomationCall::List))
     );
     let named = serde_json::json!({"work": work}).to_string();
     for (name, call) in [
-        (AUTOMATION_PAUSE, StandingWorkCall::Pause { work }),
-        (AUTOMATION_DELETE, StandingWorkCall::Remove { work }),
-        (AUTOMATION_RUN, StandingWorkCall::Run { work }),
+        (AUTOMATION_PAUSE, AutomationCall::Pause { work }),
+        (AUTOMATION_DELETE, AutomationCall::Remove { work }),
+        (AUTOMATION_RUN, AutomationCall::Run { work }),
     ] {
         assert_eq!(
             parse(name, &named).unwrap(),
-            Call::Space(SpaceCall::StandingWork(call)),
+            Call::Space(SpaceCall::Automation(call)),
             "{name}"
         );
     }
@@ -1947,12 +1947,12 @@ fn the_renamed_tools_have_no_old_aliases() {
     .to_string();
     assert!(matches!(
         parse(AUTOMATION_CREATE, &create).unwrap(),
-        Call::Space(SpaceCall::StandingWork(StandingWorkCall::Create { .. }))
+        Call::Space(SpaceCall::Automation(AutomationCall::Create { .. }))
     ));
     let update = serde_json::json!({"work": work, "name": "renamed"}).to_string();
     assert!(matches!(
         parse(AUTOMATION_UPDATE, &update).unwrap(),
-        Call::Space(SpaceCall::StandingWork(StandingWorkCall::Update(_)))
+        Call::Space(SpaceCall::Automation(AutomationCall::Update(_)))
     ));
     assert_eq!(
         parse(LIST_CREDENTIALS, "{}").unwrap(),

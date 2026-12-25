@@ -792,7 +792,7 @@ async fn a_stop_during_the_automation_startup_scan_wakes_nothing() {
     tokio::time::timeout(Duration::from_secs(5), reached.notified())
         .await
         .expect("the automation startup scan reaches its wake gate");
-    // The shutdown begins before the queued Standing Work is woken: no Run
+    // The shutdown begins before the queued Automation is woken: no Run
     // pump may start on the unpublished runtime.
     hosting.cp.begin_shutdown();
     release.notify_one();
@@ -803,7 +803,7 @@ async fn a_stop_during_the_automation_startup_scan_wakes_nothing() {
     assert_eq!(result.err(), Some(StatusCode::MISDIRECTED_REQUEST));
     assert!(
         neha_space::test_support::automation::startup_wakes_for_test(space.id).is_empty(),
-        "a stopping open wakes no Standing Work"
+        "a stopping open wakes no Automation"
     );
     assert!(!hosting.spaces.read().await.contains_key(&space.id));
     assert!(hosting.opening.lock().await.is_empty());
@@ -1011,15 +1011,15 @@ async fn a_handoff_checkpoints_removes_closes_and_wakes_in_that_order() {
             settles_command: true,
             origin: neha::record::RunOrigin::User,
             origin_attended: false,
-            origin_standing_work: None,
-            standing_work: None,
+            origin_automation: None,
+            automation: None,
             quiet: false,
-            standing_command: None,
-            standing_interval: None,
-            standing_generation: None,
-            standing_scheduled_at: None,
-            standing_manual: false,
-            standing_instruction: None,
+            automation_command: None,
+            automation_interval: None,
+            automation_generation: None,
+            automation_scheduled_at: None,
+            automation_manual: false,
+            automation_instruction: None,
             session_time_zone: None,
             budget_deadline: None,
             message: Id::new(),
@@ -1213,15 +1213,15 @@ async fn a_standalone_restart_drain_never_fires_a_gateway_wake_even_with_gateway
             settles_command: true,
             origin: neha::record::RunOrigin::User,
             origin_attended: false,
-            origin_standing_work: None,
-            standing_work: None,
+            origin_automation: None,
+            automation: None,
             quiet: false,
-            standing_command: None,
-            standing_interval: None,
-            standing_generation: None,
-            standing_scheduled_at: None,
-            standing_manual: false,
-            standing_instruction: None,
+            automation_command: None,
+            automation_interval: None,
+            automation_generation: None,
+            automation_scheduled_at: None,
+            automation_manual: false,
+            automation_instruction: None,
             session_time_zone: None,
             budget_deadline: None,
             message: Id::new(),

@@ -11,8 +11,8 @@ use anyhow::{Context as _, Result, bail};
 use neha::cluster::CLUSTER_LEASE_TTL_SECS;
 use neha::id::Id;
 use neha::record::{
-    Author, ComputerSharing, EventDraft, EventKind, InFlightMode, RunFinished, StandingSchedule,
-    StandingTrigger, StandingWorkAdded, StandingWorkFired,
+    Author, AutomationAdded, AutomationFired, AutomationSchedule, AutomationTrigger,
+    ComputerSharing, EventDraft, EventKind, InFlightMode, RunFinished,
 };
 use neha::seq::Seq;
 use neha::surface::{CommandCall, ComputerUpdate, MessageSend};
@@ -502,7 +502,7 @@ impl Cluster {
             process.stop()?;
         }
         spaces.clear();
-        let standing = seed_standing_work(&admin, space_id, bot_id, chat_id, owner_id).await?;
+        let standing = seed_automation(&admin, space_id, bot_id, chat_id, owner_id).await?;
         for index in 0..3 {
             let home = root.path().join(format!("space-{index}"));
             let mut env = space_env.clone();
@@ -644,7 +644,7 @@ async fn ten_process_kill_rounds_preserve_the_record_and_resume_runs() -> Result
         .and_then(|value| value.trim().parse::<usize>().ok())
         .filter(|rounds| *rounds > 0)
         .unwrap_or(10);
-    println!("round,rto_ms,rpo,resume,standing_due");
+    println!("round,rto_ms,rpo,resume,automation_due");
     println!(
         "first_step,round,phase,since_prev_kill_ms,supervisor_token_ms,replacement_ready_ms,worker_online_ms,computer_online_ms,first_command_ms,first_command_done_ms,model_request_ms,model_response_ms,approval_pending_ms,approval_approved_ms,action_finished_ms,run_reply_ms,step1_log_ms,first_step_ms,status"
     );
@@ -816,7 +816,7 @@ async fn ten_process_kill_rounds_preserve_the_record_and_resume_runs() -> Result
     }
 
     pause_resume_fences_the_old_owner(&mut cluster).await?;
-    verify_standing_work(&cluster).await?;
+    verify_automation(&cluster).await?;
     println!("chaos rounds: {}", rows.len());
     Ok(())
 }
@@ -1422,7 +1422,7 @@ async fn pause_resume_fences_the_old_owner(cluster: &mut Cluster) -> Result<()> 
             command,
             CommandCall::SpaceUpdate {
                 welcome_bot: None,
-                standing_work_paused: Some(true),
+                automations_paused: Some(true),
                 allow_personal_providers: None,
             },
         )
@@ -1446,13 +1446,13 @@ async fn pause_resume_fences_the_old_owner(cluster: &mut Cluster) -> Result<()> 
     Ok(())
 }
 
-async fn verify_standing_work(cluster: &Cluster) -> Result<()> {
+async fn verify_automation(cluster: &Cluster) -> Result<()> {
     for (work, due) in &cluster.standing {
         tokio::time::timeout(Duration::from_secs(30), async {
             loop {
                 let row: Option<(i64, String)> = sqlx::query_as(
                     "SELECT at, data::text FROM events \
-                     WHERE space_id = $1 AND kind = 'neha.standing_work.fired' AND data LIKE $2 \
+                     WHERE space_id = $1 AND kind = 'neha.automation.fired' AND data LIKE $2 \
                      ORDER BY seq ASC LIMIT 1",
                 )
                 .bind(cluster.space_id.as_uuid())
@@ -1460,12 +1460,12 @@ async fn verify_standing_work(cluster: &Cluster) -> Result<()> {
                 .fetch_optional(&cluster.admin)
                 .await?;
                 if let Some((at, data)) = row {
-                    let fired: StandingWorkFired = serde_json::from_str(&data)?;
+                    let fired: AutomationFired = serde_json::from_str(&data)?;
                     assert_eq!(fired.work, *work);
                     let lateness = at - due.as_microseconds();
                     assert!(
                         (-1_000_000..=18_000_000).contains(&lateness),
-                        "Standing Work lateness was {lateness}us"
+                        "Automation lateness was {lateness}us"
                     );
                     println!(
                         "standing,{},due_us={},fired_us={},lateness_us={}",
@@ -1480,7 +1480,7 @@ async fn verify_standing_work(cluster: &Cluster) -> Result<()> {
             }
         })
         .await
-        .context("Standing Work firing deadline")??;
+        .context("Automation firing deadline")??;
     }
     Ok(())
 }
@@ -1668,7 +1668,7 @@ fn parse_prefixed_id(text: &str, prefix: &str) -> Result<Id> {
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn seed_standing_work(
+async fn seed_automation(
     admin: &PgPool,
     space_id: Id,
     bot_id: Id,
@@ -1683,9 +1683,9 @@ async fn seed_standing_work(
     let mut seq: i64 = sqlx::query_scalar("SELECT last_seq FROM space_cursors")
         .fetch_one(&mut *transaction)
         .await
-        .context("read last_seq for Standing Work seed")?;
+        .context("read last_seq for Automation seed")?;
     let now = Timestamp::now();
-    let delay_seconds = std::env::var("NEHA_CHAOS_STANDING_DELAY_SECONDS")
+    let delay_seconds = std::env::var("NEHA_CHAOS_AUTOMATION_DELAY_SECONDS")
         .ok()
         .and_then(|value| value.trim().parse::<i64>().ok())
         .filter(|seconds| *seconds > 0)
@@ -1699,19 +1699,19 @@ async fn seed_standing_work(
         )
         .context("standing due time")?;
         let draft = EventDraft::new(
-            EventKind::StandingWorkAdded,
+            EventKind::AutomationAdded,
             Author::Bot(bot_id),
-            serde_json::to_value(StandingWorkAdded {
+            serde_json::to_value(AutomationAdded {
                 work,
                 bot: bot_id,
                 conversation: chat_id,
                 creator: owner_id,
                 name: format!("chaos standing {index}"),
-                trigger: StandingTrigger::Schedule(StandingSchedule {
+                trigger: AutomationTrigger::Schedule(AutomationSchedule {
                     at: Some(due),
                     ..Default::default()
                 }),
-                prompt: "standing work".to_owned(),
+                prompt: "automation".to_owned(),
                 time_zone: "UTC".to_owned(),
             })?,
         )

@@ -121,7 +121,7 @@ function runtimeWith(
     subscribe: vi.fn(async (value: SubscriptionHandlers) => {
       handlers = value;
     }),
-    supportsStandingWork: () => true,
+    supportsAutomations: () => true,
   } as unknown as Commands;
   const [chatState, setChatState] = createStore(emptyChatState());
   const setBoardContentEvents = options.setBoardContentEvents ?? vi.fn();

@@ -23,7 +23,7 @@ use neha::time::Timestamp;
 use neha::usage::ProviderScope;
 use tokio::sync::broadcast;
 
-use crate::automation::StandingControl;
+use crate::automation::AutomationControl;
 use crate::expiry::Expiry;
 use crate::process_sessions::ProcessSessions;
 use crate::run::Finished;
@@ -33,7 +33,7 @@ use crate::run::ssh_plan::{SshCreatePlan, SshCreateTarget};
 use crate::runtime::SharedRuntime;
 use neha_record::locks::{LockGuard, Locks};
 use neha_record::state::{
-    BotView, ModelView, ProviderView, RunView, SharedState, StandingWorkView, StateRef,
+    AutomationView, BotView, ModelView, ProviderView, RunView, SharedState, StateRef,
 };
 use neha_record::store::{ProjectedStore, RecordBackend};
 
@@ -541,13 +541,13 @@ pub trait BotQuotaPort: Send + Sync {
         now: Timestamp,
         in_group: bool,
     ) -> BoxFuture<'a, Result<(), crate::error::BotError>>;
-    /// Checks one Standing Work firing's Model quota.
+    /// Checks one Automation firing's Model quota.
     ///
     /// Returns `Some(detail)` when the firing must skip as quota-exceeded.
-    fn standing_quota_refusal<'a>(
+    fn automation_quota_refusal<'a>(
         &'a self,
         state: StateRef<'a>,
-        work: &'a StandingWorkView,
+        work: &'a AutomationView,
         in_group: bool,
         now: Timestamp,
     ) -> BoxFuture<'a, Option<String>>;
@@ -767,8 +767,8 @@ pub struct PlaneHolder {
     pub secrets: Arc<dyn BotSecrets>,
     /// The unattended wait clock and limits.
     pub expiry: Expiry,
-    /// Standing Work limits and decision lock.
-    pub standing: Arc<StandingControl>,
+    /// Automation limits and decision lock.
+    pub standing: Arc<AutomationControl>,
     /// Set once the Space begins closing.
     pub closed: Arc<AtomicBool>,
     /// The Space's ephemeral runtime state.

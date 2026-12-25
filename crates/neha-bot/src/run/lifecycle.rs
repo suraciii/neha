@@ -11,7 +11,7 @@ use neha::surface::ThinkingLevel;
 use neha_loop::Resume;
 use serde_json::json;
 
-use crate::automation::StandingControl;
+use crate::automation::AutomationControl;
 use crate::error::BotError;
 use crate::expiry::Expiry;
 use crate::ports::{BotModelPort, BotQuotaPort, RunWebSearchPlan};
@@ -54,7 +54,7 @@ pub struct PendingRun {
     /// Whether this is a quiet Watcher check.
     pub quiet: bool,
     /// The exact Watcher command captured when this quiet check was queued.
-    pub standing_command: Option<String>,
+    pub automation_command: Option<String>,
     /// The directory this run works in, when the User named one for it or a
     /// historical record pinned one.
     ///
@@ -136,8 +136,8 @@ fn run_deadline_at(
     limits: &LimitsConfig,
 ) -> Option<neha::time::Timestamp> {
     let limit = match pending.origin {
-        neha::record::RunOrigin::StandingWork => {
-            limits.standing_work_wall_clock.min(limits.run_wall_clock)
+        neha::record::RunOrigin::Automation => {
+            limits.automation_wall_clock.min(limits.run_wall_clock)
         }
         neha::record::RunOrigin::Subagent => limits.subagent_wall_clock.min(limits.run_wall_clock),
         neha::record::RunOrigin::User
@@ -169,7 +169,7 @@ pub async fn start_run<'a>(
     pending: &PendingRun,
     runs: &'a RunQueue,
     expiry: &Expiry,
-    standing: &StandingControl,
+    standing: &AutomationControl,
 ) -> Result<StartRunOutcome<'a>, BotError> {
     // The start is recorded under the Bot's gate, so it cannot land after the
     // stop that ended the run it selected.
@@ -359,7 +359,7 @@ pub async fn resume_pending_with_billing(
         allow_silent: run.allow_silent,
         origin: run.origin,
         quiet: run.quiet,
-        standing_command: run.standing_command.clone(),
+        automation_command: run.automation_command.clone(),
         cwd,
         cwd_configured,
         access,
@@ -937,7 +937,7 @@ mod tests {
             allow_silent: false,
             origin,
             quiet: false,
-            standing_command: None,
+            automation_command: None,
             cwd: None,
             cwd_configured: false,
             access: AccessView {
@@ -995,15 +995,14 @@ mod tests {
         let started = neha::time::Timestamp::from_microseconds(1_764_112_704_123_456).unwrap();
         let clock: Arc<dyn Clock> = Arc::new(FixedClock(started));
         let expiry = Expiry::with_clock(clock, Duration::from_secs(30 * 60));
-        for (run_limit, standing_limit) in [(2 * 60 * 60, 60 * 60), (60 * 60, 2 * 60 * 60)] {
+        for (run_limit, automation_limit) in [(2 * 60 * 60, 60 * 60), (60 * 60, 2 * 60 * 60)] {
             let limits = LimitsConfig {
                 run_wall_clock: Duration::from_secs(run_limit),
-                standing_work_wall_clock: Duration::from_secs(standing_limit),
+                automation_wall_clock: Duration::from_secs(automation_limit),
                 ..LimitsConfig::default()
             };
             let ordinary = run_deadline(&pending(RunOrigin::User), &expiry, &limits).unwrap();
-            let standing =
-                run_deadline(&pending(RunOrigin::StandingWork), &expiry, &limits).unwrap();
+            let standing = run_deadline(&pending(RunOrigin::Automation), &expiry, &limits).unwrap();
 
             assert_eq!(
                 ordinary.as_microseconds() - started.as_microseconds(),
@@ -1011,7 +1010,7 @@ mod tests {
             );
             assert_eq!(
                 standing.as_microseconds() - started.as_microseconds(),
-                i64::try_from(run_limit.min(standing_limit) * 1_000_000).unwrap()
+                i64::try_from(run_limit.min(automation_limit) * 1_000_000).unwrap()
             );
         }
     }
@@ -1482,7 +1481,7 @@ mod tests {
             vec![home, laptop],
             "a solo Group carries the owner's grant"
         );
-        for origin in [RunOrigin::StandingWork, RunOrigin::Subagent] {
+        for origin in [RunOrigin::Automation, RunOrigin::Subagent] {
             assert_eq!(
                 granted(&state, &run(chat, owner, origin)),
                 vec![home],

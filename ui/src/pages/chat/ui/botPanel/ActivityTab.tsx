@@ -111,7 +111,7 @@ export default function ActivityTab(props: ActivityTabProps) {
   });
 
   function recentOrigin(run: RunListItem): string {
-    if (run.origin === "standing_work" || run.origin === "board_task") {
+    if (run.origin === "automation" || run.origin === "board_task") {
       return t("runDetails.origin.automatic");
     }
     if (run.origin === "user" && props.groupIds.includes(run.chat)) {

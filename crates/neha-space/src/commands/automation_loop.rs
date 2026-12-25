@@ -1,4 +1,4 @@
-//! App entry for Standing Work startup scans and the deadline watcher.
+//! App entry for Automation startup scans and the deadline watcher.
 //!
 //! Scheduling rules, limits, and idempotent firing live in
 //! [`neha_bot::automation`]; this module owns the Space handle that scans at
@@ -16,9 +16,9 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio::task::JoinHandle;
 
 use crate::commands::plane::CommandPlane;
-use neha_bot::automation::{StandingOps, fire_command, latest_due_with};
+use neha_bot::automation::{AutomationOps, fire_command, latest_due_with};
 use neha_bot::run::RunDeps;
-use neha_record::state::{RunStatus, StandingWorkView, State};
+use neha_record::state::{AutomationView, RunStatus, State};
 
 /// A gate the hosting open provides: true once the deployment stopped opening.
 pub(crate) type StartupHalt = Arc<dyn Fn() -> bool + Send + Sync>;
@@ -139,21 +139,21 @@ fn next_backoff(current: Duration) -> Duration {
     }
 }
 
-/// Remembers which Runs the watcher saw queued as Standing Work Runs.
+/// Remembers which Runs the watcher saw queued as Automation Runs.
 ///
 /// A `RunFinished` event is published after the projection applied the end,
 /// which retired the terminal Run out of Hot state. The watcher therefore
-/// recognises a Standing Work Run from the `RunQueued` events it saw (and
+/// recognises an Automation Run from the `RunQueued` events it saw (and
 /// from the active Run IDs each tick reads) instead of reading the record for
 /// every finished Run. A lagged broadcast leaves `reliable` false until the
 /// active set is rebuilt from the record and the retained backlog is drained,
 /// so an unrecognised finish still consults the record while that backlog can
 /// hold a missed queue event.
 #[derive(Default)]
-struct StandingRunTracker {
-    /// Standing Work Run IDs whose `RunFinished` has not arrived yet.
+struct AutomationRunTracker {
+    /// Automation Run IDs whose `RunFinished` has not arrived yet.
     active: HashSet<Id>,
-    /// Whether the watcher has seen every Standing Work `RunQueued` event
+    /// Whether the watcher has seen every Automation `RunQueued` event
     /// since its last active scan.
     reliable: bool,
     /// Whether a successful tick must rebuild the active set from the record
@@ -161,7 +161,7 @@ struct StandingRunTracker {
     needs_resync: bool,
 }
 
-impl StandingRunTracker {
+impl AutomationRunTracker {
     fn new() -> Self {
         Self {
             active: HashSet::new(),
@@ -174,13 +174,13 @@ impl StandingRunTracker {
         self.active.insert(run);
     }
 
-    /// Removes one finished Run and reports whether it was a tracked Standing
-    /// Work Run.
+    /// Removes one finished Run and reports whether it was a tracked Automation
+    /// Run.
     fn finish(&mut self, run: Id) -> bool {
         self.active.remove(&run)
     }
 
-    /// Adds the active Standing Work Run IDs a tick read. While a resync is
+    /// Adds the active Automation Run IDs a tick read. While a resync is
     /// still needed after a lag or unreadable `RunQueued`, the set is rebuilt
     /// from that authoritative read; once `needs_resync` is cleared, any later
     /// tick during backlog drain only extends the set so an in-flight Run
@@ -219,30 +219,30 @@ impl StandingRunTracker {
     }
 }
 
-/// What one broadcast event did to the Standing Work watcher.
+/// What one broadcast event did to the Automation watcher.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum EventAction {
-    /// The event needed no Standing Work pass.
+    /// The event needed no Automation pass.
     Ignored,
-    /// A Standing Work tick ran and succeeded.
+    /// An Automation tick ran and succeeded.
     Ticked,
 }
 
-/// Whether an event kind can change Standing Work, its schedule, or wake a
-/// queued Standing Work Run.
+/// Whether an event kind can change Automation, its schedule, or wake a
+/// queued Automation Run.
 ///
-/// `RunQueued` feeds [`StandingRunTracker`] without a tick, and `RunFinished`
+/// `RunQueued` feeds [`AutomationRunTracker`] without a tick, and `RunFinished`
 /// is classified separately so ordinary Run ends pay no lock or SQL.
 fn event_requests_tick(kind: EventKind) -> bool {
     matches!(
         kind,
-        EventKind::StandingWorkAdded
-            | EventKind::StandingWorkUpdated
-            | EventKind::StandingWorkRemoved
-            | EventKind::StandingWorkFired
-            | EventKind::StandingWorkFingerprint
-            | EventKind::StandingWorkAutoPaused
-            | EventKind::StandingWorkStopped
+        EventKind::AutomationAdded
+            | EventKind::AutomationUpdated
+            | EventKind::AutomationRemoved
+            | EventKind::AutomationFired
+            | EventKind::AutomationFingerprint
+            | EventKind::AutomationAutoPaused
+            | EventKind::AutomationStopped
             | EventKind::SpaceUpdated
             | EventKind::BotDeleted
             | EventKind::UserRemoved
@@ -260,11 +260,11 @@ fn event_bot(event: &Event) -> Option<Id> {
 /// What a finished Run asks of the Standing watcher.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FinishedRunInterest {
-    /// The end cannot change Standing Work or release a queued slot.
+    /// The end cannot change Automation or release a queued slot.
     Ignore,
-    /// An ordinary Run freed a slot for a queued Standing Work Run of its Bot.
+    /// An ordinary Run freed a slot for a queued Automation Run of its Bot.
     ReleaseSlot,
-    /// The finished Run itself belongs to Standing Work.
+    /// The finished Run itself belongs to Automation.
     Standing,
     /// The lagged tracker cannot say; the record must name the Run.
     Lookup,
@@ -297,20 +297,20 @@ fn finished_run_interest(
 
 fn has_queued_standing_run(state: &State, bot: Id) -> bool {
     state.runs.values().any(|run| {
-        run.bot == bot && run.origin == RunOrigin::StandingWork && run.status == RunStatus::Queued
+        run.bot == bot && run.origin == RunOrigin::Automation && run.status == RunStatus::Queued
     })
 }
 
-fn has_standing_work_for_bot(state: &State, bot: Id) -> bool {
-    state.standing_work.values().any(|work| work.bot == bot)
+fn has_automation_for_bot(state: &State, bot: Id) -> bool {
+    state.automation.values().any(|work| work.bot == bot)
 }
 
-fn standing_work_present(plane: &CommandPlane) -> Result<bool, String> {
+fn automation_present(plane: &CommandPlane) -> Result<bool, String> {
     let state = plane.state.read().map_err(|_| "state lock".to_owned())?;
-    Ok(!state.standing_work.is_empty() || state.standing_active_count() > 0)
+    Ok(!state.automation.is_empty() || state.automation_active_count() > 0)
 }
 
-/// Backs off after one failed Standing Work pass and waits for the retry.
+/// Backs off after one failed Automation pass and waits for the retry.
 ///
 /// The caller keeps any Standing lock it holds across this wait, so the
 /// failure path stays serialised with the tick it belongs to. `true` means the
@@ -325,7 +325,7 @@ async fn wait_after_failure(
 ) -> bool {
     *pending_check_recovery = true;
     *backoff = next_backoff(*backoff);
-    tracing::warn!(target: "neha::standing", event = "standing.failed", error_message = %error, "{}", message);
+    tracing::warn!(target: "neha::automation", event = "automation.failed", error_message = %error, "{}", message);
     let retry = Timestamp::from_microseconds(
         plane.expiry.clock().now().as_microseconds()
             + i64::try_from(backoff.as_micros()).unwrap_or(i64::MAX),
@@ -347,7 +347,7 @@ async fn wait_after_failure(
 fn settle_watcher_result(
     result: Result<EventAction, String>,
     drained: bool,
-    standing_runs: &mut StandingRunTracker,
+    automation_runs: &mut AutomationRunTracker,
     backoff: &mut Duration,
     pending_check_recovery: &mut bool,
 ) -> Result<(), String> {
@@ -356,7 +356,7 @@ fn settle_watcher_result(
         *backoff = Duration::ZERO;
         *pending_check_recovery = false;
     }
-    standing_runs.mark_synced_when_drained(drained);
+    automation_runs.mark_synced_when_drained(drained);
     Ok(())
 }
 
@@ -371,7 +371,7 @@ pub(crate) async fn spawn(
 
 /// Runs the startup scan behind a hosting stop gate, then the watcher.
 ///
-/// The scan re-checks the gate before firing or waking Standing Work: an open
+/// The scan re-checks the gate before firing or waking Automation: an open
 /// that a shutdown refuses must not start a Run pump on an unpublished runtime.
 pub(crate) async fn spawn_with_halt(
     plane: Arc<CommandPlane>,
@@ -383,7 +383,7 @@ pub(crate) async fn spawn_with_halt(
         return Ok(tokio::spawn(async {}));
     }
     let mut events = plane.events.subscribe();
-    let mut standing_runs = StandingRunTracker::new();
+    let mut automation_runs = AutomationRunTracker::new();
     {
         // The startup scan runs in the starting task; a spawn does not inherit
         // task-locals, so it enters its own command root here.
@@ -392,10 +392,17 @@ pub(crate) async fn spawn_with_halt(
                 return Ok::<(), String>(());
             }
             let _decision = plane.standing.lock.lock().await;
-            let ops = plane.standing_ops();
-            tick_with_halt(&plane, &deps, &ops, true, halt.as_ref(), &mut standing_runs)
-                .await
-                .map_err(|error| error.to_string())?;
+            let ops = plane.automation_ops();
+            tick_with_halt(
+                &plane,
+                &deps,
+                &ops,
+                true,
+                halt.as_ref(),
+                &mut automation_runs,
+            )
+            .await
+            .map_err(|error| error.to_string())?;
             Ok::<(), String>(())
         })
         .await?;
@@ -432,18 +439,18 @@ pub(crate) async fn spawn_with_halt(
                                 &event,
                                 pending_check_recovery,
                                 halt.as_ref(),
-                                &mut standing_runs,
+                                &mut automation_runs,
                             )
                             .await,
                             events.is_empty(),
-                            &mut standing_runs,
+                            &mut automation_runs,
                             &mut backoff,
                             &mut pending_check_recovery,
                         ) && wait_after_failure(
                             &plane,
                             &mut stopping,
                             &error,
-                            "cannot process Standing Work",
+                            "cannot process Automation",
                             &mut backoff,
                             &mut pending_check_recovery,
                         )
@@ -453,28 +460,28 @@ pub(crate) async fn spawn_with_halt(
                         }
                     }
                     Err(RecvError::Lagged(_)) => {
-                        standing_runs.mark_lagged();
+                        automation_runs.mark_lagged();
                         let _decision = plane.standing.lock.lock().await;
                         if let Err(error) = settle_watcher_result(
                             tick_with_halt(
                                 &plane,
                                 &deps,
-                                &plane.standing_ops(),
+                                &plane.automation_ops(),
                                 true,
                                 halt.as_ref(),
-                                &mut standing_runs,
+                                &mut automation_runs,
                             )
                             .await
                             .map(|()| EventAction::Ticked),
                             events.is_empty(),
-                            &mut standing_runs,
+                            &mut automation_runs,
                             &mut backoff,
                             &mut pending_check_recovery,
                         ) && wait_after_failure(
                             &plane,
                             &mut stopping,
                             &error,
-                            "cannot scan Standing Work",
+                            "cannot scan Automation",
                             &mut backoff,
                             &mut pending_check_recovery,
                         )
@@ -503,22 +510,22 @@ pub(crate) async fn spawn_with_halt(
                         tick_with_halt(
                             &plane,
                             &deps,
-                            &plane.standing_ops(),
+                            &plane.automation_ops(),
                             true,
                             halt.as_ref(),
-                            &mut standing_runs,
+                            &mut automation_runs,
                         )
                         .await
                         .map(|()| EventAction::Ticked),
                         events.is_empty(),
-                        &mut standing_runs,
+                        &mut automation_runs,
                         &mut backoff,
                         &mut pending_check_recovery,
                     ) && wait_after_failure(
                         &plane,
                         &mut stopping,
                         &error,
-                        "cannot fire Standing Work",
+                        "cannot fire Automation",
                         &mut backoff,
                         &mut pending_check_recovery,
                     )
@@ -538,26 +545,26 @@ async fn on_event(
     event: &Event,
     recover_checks: bool,
     halt: Option<&StartupHalt>,
-    standing_runs: &mut StandingRunTracker,
+    automation_runs: &mut AutomationRunTracker,
 ) -> Result<EventAction, String> {
     if event.kind == EventKind::RunQueued {
-        // Remember a Standing Work Run before its end retires it out of Hot
+        // Remember an Automation Run before its end retires it out of Hot
         // state, so a later RunFinished can be classified without a record
-        // read. A queued Standing Work Run also wakes its Bot here because a
+        // read. A queued Automation Run also wakes its Bot here because a
         // RunQueued-only handoff (a Watcher check) runs no tick. No other
         // RunQueued needs a tick or wake.
         match serde_json::from_value::<RunQueued>(event.data.clone()) {
             Ok(queued) => {
-                if queued.origin == RunOrigin::StandingWork {
-                    standing_runs.record_queued(queued.run);
-                    // No Standing lock is held here, and the wake reads Hot
+                if queued.origin == RunOrigin::Automation {
+                    automation_runs.record_queued(queued.run);
+                    // No Automation lock is held here, and the wake reads Hot
                     // state without SQL.
                     plane.runs.enqueue_deps(deps, queued.bot);
                 }
             }
-            // A payload this version cannot read might belong to Standing
-            // Work; fall back to the record for later finishes.
-            Err(_) => standing_runs.mark_lagged(),
+            // A payload this version cannot read might belong to an Automation;
+            // fall back to the record for later finishes.
+            Err(_) => automation_runs.mark_lagged(),
         }
         return Ok(EventAction::Ignored);
     }
@@ -567,22 +574,22 @@ async fn on_event(
     if event.kind == EventKind::RunFinished {
         let payload: RunFinished =
             serde_json::from_value(event.data.clone()).map_err(|error| error.to_string())?;
-        let tracked = standing_runs.finish(payload.run);
+        let tracked = automation_runs.finish(payload.run);
         let bot = event_bot(event);
         let (queued, work_for_bot) = {
             let state = plane.state.read().map_err(|_| "state lock".to_owned())?;
             (
                 bot.is_some_and(|bot| has_queued_standing_run(&state, bot)),
-                bot.is_some_and(|bot| has_standing_work_for_bot(&state, bot)),
+                bot.is_some_and(|bot| has_automation_for_bot(&state, bot)),
             )
         };
-        match finished_run_interest(tracked, standing_runs.reliable, queued, work_for_bot) {
+        match finished_run_interest(tracked, automation_runs.reliable, queued, work_for_bot) {
             FinishedRunInterest::Ignore => return Ok(EventAction::Ignored),
             FinishedRunInterest::ReleaseSlot => {}
             FinishedRunInterest::Standing => handle_finished = true,
             FinishedRunInterest::Lookup => {
                 // A lagged broadcast may have dropped the RunQueued event. A
-                // Bot that still owns Standing Work gets one authoritative
+                // Bot that still owns Automation gets one authoritative
                 // record read before an ordinary finish is ignored.
                 let run = plane
                     .store
@@ -590,7 +597,7 @@ async fn on_event(
                     .run_by_id(payload.run)
                     .await
                     .map_err(|error| error.to_string())?;
-                if run.is_some_and(|run| run.standing_work.is_some()) {
+                if run.is_some_and(|run| run.automation.is_some()) {
                     handle_finished = true;
                 } else if !queued {
                     return Ok(EventAction::Ignored);
@@ -603,8 +610,8 @@ async fn on_event(
     }
 
     // An idle watcher pays one read lock and no SQL: with no Automation and
-    // no Standing Work Run there is nothing to scan, pause, or wake.
-    if !recover_checks && !standing_runs.needs_resync && !standing_work_present(plane)? {
+    // no Automation Run there is nothing to scan, pause, or wake.
+    if !recover_checks && !automation_runs.needs_resync && !automation_present(plane)? {
         return Ok(EventAction::Ignored);
     }
 
@@ -612,7 +619,7 @@ async fn on_event(
     if startup_stopped(plane, halt) {
         return Ok(EventAction::Ignored);
     }
-    let ops = plane.standing_ops();
+    let ops = plane.automation_ops();
     if handle_finished && let Some(finished) = finished.as_ref() {
         handle_run_finished(plane, &ops, finished).await?;
     }
@@ -620,18 +627,18 @@ async fn on_event(
         plane,
         deps,
         &ops,
-        recover_checks || standing_runs.needs_resync,
+        recover_checks || automation_runs.needs_resync,
         halt,
-        standing_runs,
+        automation_runs,
     )
     .await?;
     Ok(EventAction::Ticked)
 }
 
-/// Settles the Standing Work side of a finished Standing Work Run.
+/// Settles the Automation side of a finished Automation Run.
 async fn handle_run_finished(
     plane: &Arc<CommandPlane>,
-    ops: &StandingOps<'_>,
+    ops: &AutomationOps<'_>,
     finished: &RunFinished,
 ) -> Result<(), String> {
     let hot_run = plane
@@ -651,7 +658,7 @@ async fn handle_run_finished(
             .map_err(|error| error.to_string())?,
     };
     if let Some(run) = run
-        && let Some(work) = run.standing_work
+        && let Some(work) = run.automation
     {
         if run.quiet {
             ops.complete_check(run.id)
@@ -669,10 +676,10 @@ async fn handle_run_finished(
 async fn tick_with_halt(
     plane: &Arc<CommandPlane>,
     deps: &RunDeps,
-    ops: &StandingOps<'_>,
+    ops: &AutomationOps<'_>,
     recover_checks: bool,
     halt: Option<&StartupHalt>,
-    standing_runs: &mut StandingRunTracker,
+    automation_runs: &mut AutomationRunTracker,
 ) -> Result<(), String> {
     if startup_stopped(plane, halt) {
         return Ok(());
@@ -682,7 +689,7 @@ async fn tick_with_halt(
         .active_standing_run_ids(None)
         .await
         .map_err(|error| error.to_string())?;
-    standing_runs.remember_active(&active_ids);
+    automation_runs.remember_active(&active_ids);
     ops.scan_stale_with_ids(&active_ids)
         .await
         .map_err(|error| error.to_string())?;
@@ -690,7 +697,7 @@ async fn tick_with_halt(
         .state
         .read()
         .map_err(|_| "state lock".to_owned())?
-        .standing_work
+        .automation
         .keys()
         .copied()
         .collect();
@@ -703,15 +710,15 @@ async fn tick_with_halt(
             .map_err(|error| error.to_string())?;
     }
     let now = plane.expiry.clock().now();
-    let candidate_works: Vec<(StandingWorkView, Timestamp)> = {
+    let candidate_works: Vec<(AutomationView, Timestamp)> = {
         let state = plane.state.read().map_err(|_| "state lock".to_owned())?;
-        if state.standing_work_paused {
+        if state.automations_paused {
             // A global pause writes no skipped firing; resume recalculates
             // every next_due from that instant.
             Vec::new()
         } else {
             state
-                .standing_work
+                .automation
                 .values()
                 .filter(|work| !work.paused && !work.done)
                 .filter_map(|work| {
@@ -725,7 +732,7 @@ async fn tick_with_halt(
     let reader = plane.store.reader();
     for (work, first) in candidate_works {
         let handled = reader
-            .standing_handled_occurrences(work.work, first, Some(now))
+            .automation_handled_occurrences(work.work, first, Some(now))
             .await
             .map_err(|error| error.to_string())?;
         if let Some(at) = latest_due_with(&work, now, |cursor| handled.contains(&cursor)) {
@@ -742,7 +749,7 @@ async fn tick_with_halt(
             .state
             .read()
             .map_err(|_| "state lock".to_owned())?
-            .standing_work_paused
+            .automations_paused
         {
             break;
         }
@@ -755,7 +762,7 @@ async fn tick_with_halt(
     // the outcome from the recorded Action rather than executing the command again.
     if recover_checks {
         let checks = reader
-            .standing_unfired_checks()
+            .automation_unfired_checks()
             .await
             .map_err(|error| error.to_string())?;
         for check in checks {
@@ -770,7 +777,7 @@ async fn tick_with_halt(
     wake_standing_bots(plane, deps, halt).await?;
     // The tick is complete: a later successful settle may mark the tracker
     // reliable once the broadcast backlog is drained.
-    standing_runs.mark_resynced();
+    automation_runs.mark_resynced();
     Ok(())
 }
 
@@ -782,7 +789,7 @@ async fn wake_standing_bots(
     if startup_stopped(plane, halt) {
         return Ok(());
     }
-    // Read queued Standing Work Runs from Hot state after the fire pass, so a
+    // Read queued Automation Runs from Hot state after the fire pass, so a
     // Run queued by this tick wakes its Bot too. The tick already read the
     // active Run IDs once for the stale scan; this keeps the wake pass at zero
     // extra SQL.
@@ -791,7 +798,7 @@ async fn wake_standing_bots(
         let mut bots: Vec<Id> = state
             .runs
             .values()
-            .filter(|run| run.origin == RunOrigin::StandingWork && run.status == RunStatus::Queued)
+            .filter(|run| run.origin == RunOrigin::Automation && run.status == RunStatus::Queued)
             .map(|run| run.bot)
             .collect();
         bots.sort_unstable();
@@ -819,7 +826,7 @@ async fn wake_standing_bots(
 
 fn next_wake(plane: &CommandPlane, now: Timestamp) -> Option<Timestamp> {
     if let Ok(state) = plane.state.read()
-        && state.standing_work_paused
+        && state.automations_paused
     {
         // While every Automation is paused, overdue schedules wait for the
         // resume event instead of waking the watcher repeatedly. A queued Run
@@ -966,7 +973,7 @@ mod tests {
     }
 
     #[test]
-    fn only_standing_work_and_ownership_events_request_a_tick() {
+    fn only_automation_and_ownership_events_request_a_tick() {
         for kind in [
             EventKind::MessageAdded,
             EventKind::RunReply,
@@ -985,13 +992,13 @@ mod tests {
             );
         }
         for kind in [
-            EventKind::StandingWorkAdded,
-            EventKind::StandingWorkUpdated,
-            EventKind::StandingWorkRemoved,
-            EventKind::StandingWorkFired,
-            EventKind::StandingWorkFingerprint,
-            EventKind::StandingWorkAutoPaused,
-            EventKind::StandingWorkStopped,
+            EventKind::AutomationAdded,
+            EventKind::AutomationUpdated,
+            EventKind::AutomationRemoved,
+            EventKind::AutomationFired,
+            EventKind::AutomationFingerprint,
+            EventKind::AutomationAutoPaused,
+            EventKind::AutomationStopped,
             EventKind::SpaceUpdated,
             EventKind::BotDeleted,
             EventKind::UserRemoved,
@@ -1032,7 +1039,7 @@ mod tests {
 
     #[test]
     fn the_tracker_remembers_standing_runs_until_their_finish_and_resyncs_after_lag() {
-        let mut tracker = StandingRunTracker::new();
+        let mut tracker = AutomationRunTracker::new();
         let queued = Id::new();
         assert!(!tracker.finish(queued));
         tracker.record_queued(queued);
@@ -1062,7 +1069,7 @@ mod tests {
     #[test]
     fn a_queued_standing_run_is_looked_up_for_the_finished_runs_bot() {
         let bot = Id::new();
-        let standing = state_with_queued_run(bot, RunOrigin::StandingWork);
+        let standing = state_with_queued_run(bot, RunOrigin::Automation);
         assert!(has_queued_standing_run(&standing, bot));
         assert!(!has_queued_standing_run(&standing, Id::new()));
         let ordinary = state_with_queued_run(bot, RunOrigin::User);
@@ -1130,7 +1137,7 @@ mod tests {
                     run_a,
                     command_a,
                     message_a,
-                    RunOrigin::StandingWork,
+                    RunOrigin::Automation,
                 ),
             )
             .acting(user),
@@ -1181,14 +1188,14 @@ mod tests {
             .store
             .append(AppendRequest::new(
                 Id::new(),
-                "standing-loop-queued-wake".to_owned(),
+                "automation-loop-queued-wake".to_owned(),
                 drafts,
             ))
             .await
             .expect("the queued Runs are recorded");
         assert_eq!(server.runs.bot_lanes_for_test(), 0);
 
-        let mut tracker = StandingRunTracker::new();
+        let mut tracker = AutomationRunTracker::new();
         let standing = event(
             EventKind::RunQueued,
             Author::Bot(bot_a),
@@ -1199,7 +1206,7 @@ mod tests {
                 run_a,
                 command_a,
                 message_a,
-                RunOrigin::StandingWork,
+                RunOrigin::Automation,
             ),
             7,
         );
@@ -1220,7 +1227,7 @@ mod tests {
         assert_eq!(
             server.runs.bot_lanes_for_test(),
             1,
-            "a queued Standing Work Run wakes its Bot without a tick"
+            "a queued Automation Run wakes its Bot without a tick"
         );
 
         let ordinary = event(
@@ -1258,7 +1265,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_malformed_queued_event_keeps_the_tracker_unreliable_until_a_tick_resyncs() {
         let (_directory, server) = open_server().await;
-        let mut tracker = StandingRunTracker::new();
+        let mut tracker = AutomationRunTracker::new();
         let malformed = event(
             EventKind::RunQueued,
             Author::Bot(Id::new()),
@@ -1320,7 +1327,7 @@ mod tests {
 
     #[test]
     fn a_failed_tick_after_lag_does_not_mark_the_tracker_synced() {
-        let mut tracker = StandingRunTracker::new();
+        let mut tracker = AutomationRunTracker::new();
         let mut backoff = Duration::from_secs(8);
         let mut pending_check_recovery = true;
         tracker.mark_lagged();
@@ -1396,7 +1403,7 @@ mod tests {
 
     #[test]
     fn remember_active_during_post_lag_drain_preserves_queued_runs_after_resync() {
-        let mut tracker = StandingRunTracker::new();
+        let mut tracker = AutomationRunTracker::new();
         let in_flight = Id::new();
         tracker.mark_lagged();
         // The resync tick rebuilt the active set and succeeded, clearing
@@ -1420,7 +1427,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn ignored_events_leave_a_pending_check_recovery_set() {
         let (_directory, server) = open_server().await;
-        let mut tracker = StandingRunTracker::new();
+        let mut tracker = AutomationRunTracker::new();
         let mut pending_check_recovery = true;
         let mut backoff = Duration::from_secs(8);
         let bot = Id::new();

@@ -1,16 +1,16 @@
 import { flush } from "solid-js";
 import { describe, expect, it } from "vitest";
-import type { RecordEvent, StandingWorkView } from "@/shared/api";
+import type { AutomationView, RecordEvent } from "@/shared/api";
 import { setTimeZonePreference } from "@/shared/lib/format";
 import {
-  applyStandingWorkEvent,
-  standingNext,
-  standingRelative,
-  standingWhen,
-  standingWorkdayHint,
-} from "./standing";
+  applyAutomationEvent,
+  automationNext,
+  automationRelative,
+  automationWhen,
+  automationWorkdayHint,
+} from "./automation";
 
-function work(overrides: Partial<StandingWorkView> = {}): StandingWorkView {
+function work(overrides: Partial<AutomationView> = {}): AutomationView {
   return {
     work: "sw1",
     bot: "b1",
@@ -41,54 +41,54 @@ function event(kind: RecordEvent["kind"], data: Record<string, unknown>): Record
   } as unknown as RecordEvent;
 }
 
-describe("Standing Work formatting", () => {
+describe("Automation formatting", () => {
   it("words every trigger in the creation time zone", () => {
-    expect(standingWhen({ kind: "schedule", daily: { time: "09:00" } }, "UTC", "en-US")).toBe(
+    expect(automationWhen({ kind: "schedule", daily: { time: "09:00" } }, "UTC", "en-US")).toBe(
       "Every day at 09:00",
     );
     expect(
-      standingWhen(
+      automationWhen(
         { kind: "schedule", weekly: { weekdays: ["mon", "wed", "fri"], time: "08:30" } },
         "UTC",
         "en-US",
       ),
     ).toBe("Every Monday, Wednesday and Friday at 08:30");
     expect(
-      standingWhen({ kind: "schedule", monthly: { day: 31, time: "17:45" } }, "UTC", "en-US"),
+      automationWhen({ kind: "schedule", monthly: { day: 31, time: "17:45" } }, "UTC", "en-US"),
     ).toBe("On day 31 of every month at 17:45");
-    expect(standingWhen({ kind: "schedule", every_seconds: 900 }, "UTC", "en-US")).toBe(
+    expect(automationWhen({ kind: "schedule", every_seconds: 900 }, "UTC", "en-US")).toBe(
       "Every 15 minutes",
     );
-    expect(standingWhen({ kind: "schedule", every_seconds: 5_400 }, "UTC", "en-US")).toBe(
+    expect(automationWhen({ kind: "schedule", every_seconds: 5_400 }, "UTC", "en-US")).toBe(
       "Every 90 minutes",
     );
-    expect(standingWhen({ kind: "schedule", every_seconds: 3_600 }, "UTC", "en-US")).toBe(
+    expect(automationWhen({ kind: "schedule", every_seconds: 3_600 }, "UTC", "en-US")).toBe(
       "Every hour",
     );
-    expect(standingWhen({ kind: "schedule", every_seconds: 10_800 }, "UTC", "en-US")).toBe(
+    expect(automationWhen({ kind: "schedule", every_seconds: 10_800 }, "UTC", "en-US")).toBe(
       "Every 3 hours",
     );
     expect(
-      standingWhen(
+      automationWhen(
         { kind: "schedule", at: "2026-01-05T14:30:00.000Z" },
         "America/New_York",
         "en-US",
       ),
     ).toContain("09:30");
     expect(
-      standingWhen(
+      automationWhen(
         { kind: "watch", command: "git status --short", every_seconds: 900 },
         "UTC",
         "en-US",
       ),
     ).toBe("Every 15 minutes, watching git status --short");
-    expect(standingWhen({ kind: "schedule" }, "UTC", "en-US")).toBe("");
+    expect(automationWhen({ kind: "schedule" }, "UTC", "en-US")).toBe("");
   });
 
   it("shows relative and absolute next-run times deterministically", () => {
     const now = Date.parse("2026-01-08T00:00:00.000Z");
-    expect(standingRelative("2026-01-08T02:00:00.000Z", now, "en-US")).toBe("in 2 hours");
-    const text = standingNext("2026-01-08T02:00:00.000Z", "UTC", "en-US", now);
+    expect(automationRelative("2026-01-08T02:00:00.000Z", now, "en-US")).toBe("in 2 hours");
+    const text = automationNext("2026-01-08T02:00:00.000Z", "UTC", "en-US", now);
     expect(text).toContain("in 2 hours");
     expect(text).toContain("02:00");
   });
@@ -98,28 +98,28 @@ describe("Standing Work formatting", () => {
       kind: "schedule" as const,
       workdays: { calendar: "CN", time: "07:30" },
     };
-    expect(standingWhen(workdays, "Asia/Shanghai", "zh-CN")).toBe("中国工作日 07:30（含调休）");
-    expect(standingWhen(workdays, "Asia/Shanghai", "en-US")).toBe(
+    expect(automationWhen(workdays, "Asia/Shanghai", "zh-CN")).toBe("中国工作日 07:30（含调休）");
+    expect(automationWhen(workdays, "Asia/Shanghai", "en-US")).toBe(
       "China workdays at 07:30 (adjusted days included)",
     );
     expect(
-      standingWorkdayHint(workdays, "2027-12-30T23:30:00.000Z", "Asia/Shanghai", "zh-CN"),
+      automationWorkdayHint(workdays, "2027-12-30T23:30:00.000Z", "Asia/Shanghai", "zh-CN"),
     ).toBeNull();
     expect(
-      standingWorkdayHint(workdays, "2028-01-03T07:30:00.000Z", "Asia/Shanghai", "zh-CN"),
+      automationWorkdayHint(workdays, "2028-01-03T07:30:00.000Z", "Asia/Shanghai", "zh-CN"),
     ).toBe("该年份法定节假日表尚未更新，暂按周一至周五执行");
     expect(
-      standingWorkdayHint(workdays, "2028-01-03T07:30:00.000Z", "Asia/Shanghai", "en-US"),
+      automationWorkdayHint(workdays, "2028-01-03T07:30:00.000Z", "Asia/Shanghai", "en-US"),
     ).toContain("public-holiday table");
     expect(
-      standingWorkdayHint(
+      automationWorkdayHint(
         { kind: "schedule", daily: { time: "07:30" } },
         "2028-01-03T07:30:00.000Z",
         "Asia/Shanghai",
         "zh-CN",
       ),
     ).toBeNull();
-    expect(standingWorkdayHint(workdays, null, "Asia/Shanghai", "zh-CN")).toBeNull();
+    expect(automationWorkdayHint(workdays, null, "Asia/Shanghai", "zh-CN")).toBeNull();
   });
 
   it("trusts the server's workday_calendar_known before the builtin year range", () => {
@@ -132,19 +132,23 @@ describe("Standing Work formatting", () => {
     const nextDue2026 = "2026-01-05T07:30:00.000Z";
     // A Space with a 2028 calendar override answers true; an older Space that
     // omits the field keeps the builtin 2025..2027 range and still warns.
-    expect(standingWorkdayHint(workdays, nextDue2028, "Asia/Shanghai", "zh-CN", true)).toBeNull();
-    expect(standingWorkdayHint(workdays, nextDue2028, "Asia/Shanghai", "zh-CN")).toBe(hint);
-    expect(standingWorkdayHint(workdays, nextDue2028, "Asia/Shanghai", "zh-CN", null)).toBe(hint);
+    expect(automationWorkdayHint(workdays, nextDue2028, "Asia/Shanghai", "zh-CN", true)).toBeNull();
+    expect(automationWorkdayHint(workdays, nextDue2028, "Asia/Shanghai", "zh-CN")).toBe(hint);
+    expect(automationWorkdayHint(workdays, nextDue2028, "Asia/Shanghai", "zh-CN", null)).toBe(hint);
     // A server answer of false is authoritative even inside the builtin range.
-    expect(standingWorkdayHint(workdays, nextDue2028, "Asia/Shanghai", "zh-CN", false)).toBe(hint);
-    expect(standingWorkdayHint(workdays, nextDue2026, "Asia/Shanghai", "zh-CN", false)).toBe(hint);
-    expect(standingWorkdayHint(workdays, nextDue2026, "Asia/Shanghai", "zh-CN", true)).toBeNull();
-    expect(standingWorkdayHint(workdays, nextDue2028, "Asia/Shanghai", "en-US", false)).toContain(
+    expect(automationWorkdayHint(workdays, nextDue2028, "Asia/Shanghai", "zh-CN", false)).toBe(
+      hint,
+    );
+    expect(automationWorkdayHint(workdays, nextDue2026, "Asia/Shanghai", "zh-CN", false)).toBe(
+      hint,
+    );
+    expect(automationWorkdayHint(workdays, nextDue2026, "Asia/Shanghai", "zh-CN", true)).toBeNull();
+    expect(automationWorkdayHint(workdays, nextDue2028, "Asia/Shanghai", "en-US", false)).toContain(
       "public-holiday table",
     );
     // Only a CN workday calendar has a table the server can know.
     expect(
-      standingWorkdayHint(
+      automationWorkdayHint(
         { kind: "schedule", daily: { time: "07:30" } },
         nextDue2028,
         "Asia/Shanghai",
@@ -153,7 +157,7 @@ describe("Standing Work formatting", () => {
       ),
     ).toBeNull();
     expect(
-      standingWorkdayHint(
+      automationWorkdayHint(
         { kind: "schedule", workdays: { calendar: "US", time: "07:30" } },
         nextDue2028,
         "Asia/Shanghai",
@@ -168,7 +172,7 @@ describe("Standing Work formatting", () => {
     try {
       // 2026-01-05T14:30Z is 23:30 in the reader's zone (UTC+9).
       expect(
-        standingWhen({ kind: "schedule", at: "2026-01-05T14:30:00.000Z" }, "Not/A_Zone", "en-US"),
+        automationWhen({ kind: "schedule", at: "2026-01-05T14:30:00.000Z" }, "Not/A_Zone", "en-US"),
       ).toContain("23:30");
     } finally {
       flush(() => setTimeZonePreference("system"));
@@ -176,11 +180,11 @@ describe("Standing Work formatting", () => {
   });
 });
 
-describe("Standing Work events", () => {
+describe("Automation events", () => {
   it("adds, updates, auto-pauses, and removes the matching row", () => {
-    const added = applyStandingWorkEvent(
+    const added = applyAutomationEvent(
       [],
-      event("neha.standing_work.added", {
+      event("neha.automation.added", {
         work: "sw1",
         bot: "b1",
         conversation: "h1",
@@ -194,22 +198,19 @@ describe("Standing Work events", () => {
     expect(added).toHaveLength(1);
     expect(added[0]?.next_due).toBeNull();
 
-    const updated = applyStandingWorkEvent(
+    const updated = applyAutomationEvent(
       added,
-      event("neha.standing_work.updated", { work: "sw1", name: "Daily report", paused: true }),
+      event("neha.automation.updated", { work: "sw1", name: "Daily report", paused: true }),
     );
     expect(updated[0]).toMatchObject({ name: "Daily report", paused: true, next_due: null });
 
-    const paused = applyStandingWorkEvent(
+    const paused = applyAutomationEvent(
       updated,
-      event("neha.standing_work.auto_paused", { work: "sw1", failures: 5 }),
+      event("neha.automation.auto_paused", { work: "sw1", failures: 5 }),
     );
     expect(paused[0]).toMatchObject({ paused: true, failures: 5 });
 
-    const removed = applyStandingWorkEvent(
-      paused,
-      event("neha.standing_work.removed", { work: "sw1" }),
-    );
+    const removed = applyAutomationEvent(paused, event("neha.automation.removed", { work: "sw1" }));
     expect(removed).toEqual([]);
   });
 
@@ -217,9 +218,9 @@ describe("Standing Work events", () => {
     const rows = [
       work({ trigger: { kind: "schedule", at: "2026-01-08T09:00:00.000Z" }, next_due: "later" }),
     ];
-    const next = applyStandingWorkEvent(
+    const next = applyAutomationEvent(
       rows,
-      event("neha.standing_work.fired", {
+      event("neha.automation.fired", {
         work: "sw1",
         scheduled_at: "2026-01-08T09:00:00.000Z",
         outcome: { kind: "started", run: "sr1" },

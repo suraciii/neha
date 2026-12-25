@@ -837,10 +837,10 @@ pub async fn read_projection_snapshot(
         ReadRequest::HandoffCount(request) => Ok(ReadResponse::HandoffCount(
             read_handoff_count(exec, request).await?,
         )),
-        ReadRequest::StandingHistory { work, limit } => Ok(ReadResponse::StandingHistory(
+        ReadRequest::AutomationHistory { work, limit } => Ok(ReadResponse::AutomationHistory(
             read_standing_history(exec, work, limit).await?,
         )),
-        ReadRequest::StandingBaseline(request) => Ok(ReadResponse::StandingBaseline(
+        ReadRequest::AutomationBaseline(request) => Ok(ReadResponse::AutomationBaseline(
             read_standing_baseline(exec, request).await?,
         )),
         ReadRequest::PushNotifications(request) => Ok(ReadResponse::PushNotifications(
@@ -893,27 +893,27 @@ pub async fn read_projection_snapshot(
         ReadRequest::SteerMessages { chat, message_ids } => Ok(ReadResponse::SteerMessages(
             read_steer_messages(exec, chat, message_ids).await?,
         )),
-        ReadRequest::StandingActiveRuns { work } => Ok(ReadResponse::StandingActiveRuns(
+        ReadRequest::AutomationActiveRuns { work } => Ok(ReadResponse::AutomationActiveRuns(
             read_standing_active_runs(exec, work).await?,
         )),
-        ReadRequest::StandingOccurrence { work, scheduled_at } => {
-            Ok(ReadResponse::StandingOccurrence(Box::new(
+        ReadRequest::AutomationOccurrence { work, scheduled_at } => {
+            Ok(ReadResponse::AutomationOccurrence(Box::new(
                 read_standing_occurrence(exec, work, scheduled_at).await?,
             )))
         }
-        ReadRequest::StandingHandledOccurrences { work, from, until } => {
-            Ok(ReadResponse::StandingHandledOccurrences(
+        ReadRequest::AutomationHandledOccurrences { work, from, until } => {
+            Ok(ReadResponse::AutomationHandledOccurrences(
                 read_standing_handled_occurrences(exec, work, from, until).await?,
             ))
         }
-        ReadRequest::StandingUnfiredChecks => Ok(ReadResponse::StandingUnfiredChecks(
+        ReadRequest::AutomationUnfiredChecks => Ok(ReadResponse::AutomationUnfiredChecks(
             read_standing_unfired_checks(exec).await?,
         )),
-        ReadRequest::StandingAdmissionsInWindow {
+        ReadRequest::AutomationAdmissionsInWindow {
             since,
             until,
             excluded,
-        } => Ok(ReadResponse::StandingAdmissions(
+        } => Ok(ReadResponse::AutomationAdmissions(
             read_standing_admissions_in_window(exec, since, until, excluded).await?,
         )),
         ReadRequest::WakeupHydration(request) => Ok(ReadResponse::WakeupHydration(Box::new(

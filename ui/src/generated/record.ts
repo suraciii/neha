@@ -549,6 +549,138 @@ folder: string, } } | { "legacy": string };
 export type Author = { "kind": "user", "id": string } | { "kind": "bot", "id": string };
 
 /**
+ * The data of `neha.automation.added`.
+ */
+export type AutomationAdded = {
+/**
+ * The Automation identifier.
+ */
+work: string,
+/**
+ * The Bot that performs it.
+ */
+bot: string,
+/**
+ * The Chat or Group its results return to.
+ */
+conversation: string,
+/**
+ * The User who created it and receives its results.
+ */
+creator: string,
+/**
+ * Its short display name.
+ */
+name: string,
+/**
+ * Its schedule or Watcher.
+ */
+trigger: AutomationTrigger,
+/**
+ * The instruction a normal run receives.
+ */
+prompt: string,
+/**
+ * The creator's IANA time zone at creation.
+ */
+time_zone: string, };
+
+/**
+ * The data of `neha.automation.auto_paused`.
+ */
+export type AutomationAutoPaused = {
+/**
+ * The Automation.
+ */
+work: string,
+/**
+ * The consecutive failure count that paused it.
+ */
+failures: number, };
+
+/**
+ * A local wall-clock time in the Automation's saved IANA time zone.
+ */
+export type AutomationDaily = {
+/**
+ * The local time, `HH:MM` from `00:00` through `23:59`.
+ */
+time: string, };
+
+/**
+ * The data of `neha.automation.fingerprint`.
+ */
+export type AutomationFingerprint = {
+/**
+ * The Automation.
+ */
+work: string,
+/**
+ * The SHA-256 of the checked stdout and exit code.
+ */
+fingerprint: string, };
+
+/**
+ * The data of `neha.automation.fired`.
+ */
+export type AutomationFired = {
+/**
+ * The Automation.
+ */
+work: string,
+/**
+ * The original scheduled instant, also the idempotency key.
+ */
+scheduled_at: string,
+/**
+ * Whether this was an immediate Run now request rather than a due occurrence.
+ */
+manual?: boolean,
+/**
+ * What became of the occurrence.
+ */
+outcome: AutomationOutcome, };
+
+/**
+ * A monthly local schedule.
+ */
+export type AutomationMonthly = {
+/**
+ * The day of the month, 1 through 31. A short month uses its last day.
+ */
+day: number,
+/**
+ * The local time, `HH:MM`.
+ */
+time: string, };
+
+/**
+ * What became of one due Automation.
+ */
+export type AutomationOutcome = { "kind": "started",
+/**
+ * The normal run.
+ */
+run: string,
+/**
+ * The quiet Watcher check that saw the change; absent for a Schedule.
+ */
+check?: string | null, } | { "kind": "skipped",
+/**
+ * Why it did not start.
+ */
+reason: AutomationSkipReason,
+/**
+ * Optional actionable explanation (such as which spending limit
+ * triggered and when it resets).
+ */
+detail?: string | null, } | { "kind": "checked",
+/**
+ * The quiet check run.
+ */
+run: string, };
+
+/**
  * The Automation that produced a Message.
  *
  * The name is the Automation's name when the Message was written: a later
@@ -564,6 +696,152 @@ id: string,
  * The Automation's name at the time.
  */
 name: string, };
+
+/**
+ * The data of `neha.automation.removed`.
+ */
+export type AutomationRemoved = {
+/**
+ * The Automation that left.
+ */
+work: string, };
+
+/**
+ * The schedule half of an Automation trigger.
+ *
+ * Exactly one of `at`, `every_seconds`, `daily`, `weekly`, `monthly`, or
+ * `workdays` is present. The wire shape stays `{kind:"schedule", ...}`.
+ */
+export type AutomationSchedule = {
+/**
+ * A one-time absolute instant.
+ */
+at?: string | null,
+/**
+ * A fixed interval in seconds, at least 300.
+ */
+every_seconds?: number | null,
+/**
+ * A daily local time.
+ */
+daily?: AutomationDaily | null,
+/**
+ * A weekly local schedule.
+ */
+weekly?: AutomationWeekly | null,
+/**
+ * A monthly local schedule.
+ */
+monthly?: AutomationMonthly | null,
+/**
+ * A workday-calendar local schedule.
+ */
+workdays?: AutomationWorkdays, };
+
+/**
+ * Why a due Automation did not start a normal run.
+ */
+export type AutomationSkipReason = "active" | "paused" | "stale" | "throttled" | "account_disabled" | "bot_unavailable" | "quota_exceeded";
+
+/**
+ * An Automation stopped because the Bot owner left the Space.
+ *
+ * The record keeps this notice even when the Conversation or Bot is removed.
+ */
+export type AutomationStopped = {
+/**
+ * The Automation that will not run again.
+ */
+work: string,
+/**
+ * The Bot whose deletion removed it.
+ */
+bot: string,
+/**
+ * The Member who created the work and receives the notice.
+ */
+creator: string,
+/**
+ * The Conversation the work returned to, when it still exists.
+ */
+conversation: string, };
+
+/**
+ * What makes an Automation due.
+ */
+export type AutomationTrigger = { "kind": "schedule" } & AutomationSchedule | { "kind": "watch" } & AutomationWatch;
+
+/**
+ * The partial update shared by the command and Bot tool.
+ */
+export type AutomationUpdate = {
+/**
+ * The Automation to change.
+ */
+work: string,
+/**
+ * A new display name; absent keeps the recorded name.
+ */
+name?: string | null,
+/**
+ * A new schedule or Watcher; absent keeps the recorded trigger.
+ */
+trigger?: AutomationTrigger | null,
+/**
+ * A new instruction; absent keeps the recorded prompt.
+ */
+prompt?: string | null,
+/**
+ * Whether the work is paused; absent keeps its state.
+ */
+paused?: boolean | null, };
+
+/**
+ * The Watcher half of an Automation trigger.
+ */
+export type AutomationWatch = {
+/**
+ * The shell command the Bot's Computer checks.
+ */
+command: string,
+/**
+ * The interval between checks, at least 300 seconds.
+ */
+every_seconds: number, };
+
+/**
+ * The weekdays a weekly Automation may name.
+ */
+export type AutomationWeekday = "mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "sun";
+
+/**
+ * A weekly local schedule.
+ */
+export type AutomationWeekly = {
+/**
+ * The weekdays, nonempty and without duplicates.
+ */
+weekdays: Array<AutomationWeekday>,
+/**
+ * The local time, `HH:MM`.
+ */
+time: string, };
+
+/**
+ * A local schedule on the statutory workdays of a workday calendar.
+ *
+ * The calendar supplies holidays and adjusted weekend workdays; the saved
+ * Automation time zone resolves the local wall time.
+ */
+export type AutomationWorkdays = {
+/**
+ * The workday calendar; version 1 knows `CN` (China's statutory workdays).
+ */
+calendar: string,
+/**
+ * The local time, `HH:MM`.
+ */
+time: string, };
 
 /**
  * The data of `neha.board.archived`.
@@ -1367,12 +1645,12 @@ data: Record<string, unknown>, };
 /**
  * The data each event kind carries.
  */
-export type EventData = { "kind": "neha.user.joined", "data": UserJoined } | { "kind": "neha.user.removed", "data": UserRemoved } | { "kind": "neha.user.updated", "data": UserUpdated } | { "kind": "neha.user.transferred", "data": UserTransferred } | { "kind": "neha.invitation.changed", "data": InvitationChanged } | { "kind": "neha.space.updated", "data": SpaceUpdated } | { "kind": "neha.space.quotas_updated", "data": SpaceQuotasUpdated } | { "kind": "neha.space.review_model", "data": SpaceReviewModel } | { "kind": "neha.provider.added", "data": ProviderAdded } | { "kind": "neha.provider.models_updated", "data": ProviderModelsUpdated } | { "kind": "neha.provider.updated", "data": ProviderUpdated } | { "kind": "neha.provider.key_replaced", "data": ProviderKeyReplaced } | { "kind": "neha.provider.removed", "data": ProviderRemoved } | { "kind": "neha.bot.created", "data": BotCreated } | { "kind": "neha.bot.moved", "data": BotMoved } | { "kind": "neha.bot.updated", "data": BotUpdated } | { "kind": "neha.bot.renamed", "data": BotRenamed } | { "kind": "neha.bot.access.changed", "data": BotAccessChanged } | { "kind": "neha.bot.deleted", "data": BotDeleted } | { "kind": "neha.bot.template_link_published", "data": BotTemplateLinkPublished } | { "kind": "neha.bot.template_link_revoked", "data": BotTemplateLinkRevoked } | { "kind": "neha.computer.created", "data": ComputerCreated } | { "kind": "neha.computer.updated", "data": ComputerUpdated } | { "kind": "neha.computer.renamed", "data": ComputerRenamed } | { "kind": "neha.computer.deleted", "data": ComputerDeleted } | { "kind": "neha.computer.grant.added", "data": ComputerGrantAdded } | { "kind": "neha.computer.grant.removed", "data": ComputerGrantRemoved } | { "kind": "neha.computer.execution_policy", "data": LocalExecutionPolicySet } | { "kind": "neha.chat.created", "data": ChatCreated } | { "kind": "neha.group.created", "data": GroupCreated } | { "kind": "neha.group.updated", "data": GroupUpdated } | { "kind": "neha.group.member_added", "data": GroupMemberAdded } | { "kind": "neha.group.member_removed", "data": GroupMemberRemoved } | { "kind": "neha.group.archived", "data": GroupArchived } | { "kind": "neha.group.deleted", "data": GroupDeleted } | { "kind": "neha.group.grant_set", "data": GroupGrantSet } | { "kind": "neha.group.grant_revoked", "data": GroupGrantRevoked } | { "kind": "neha.group.bot_subscription_set", "data": GroupBotSubscriptionSet } | { "kind": "neha.group.state_changed", "data": GroupStateChanged } | { "kind": "neha.group.board_set", "data": GroupBoardSet } | { "kind": "neha.group.canvas_saved", "data": GroupCanvasSaved } | { "kind": "neha.task.created", "data": TaskCreated } | { "kind": "neha.task.updated", "data": TaskUpdated } | { "kind": "neha.task.state_changed", "data": TaskStateChanged } | { "kind": "neha.board.created", "data": BoardCreated } | { "kind": "neha.board.updated", "data": BoardUpdated } | { "kind": "neha.board.grant_set", "data": BoardGrantSet } | { "kind": "neha.board.grant_revoked", "data": BoardGrantRevoked } | { "kind": "neha.board.archived", "data": BoardArchived } | { "kind": "neha.board.canvas_saved", "data": BoardCanvasSaved } | { "kind": "neha.board.deleted", "data": BoardDeleted } | { "kind": "neha.message.added", "data": MessageAdded } | { "kind": "neha.file.added", "data": FileAdded } | { "kind": "neha.file.deleted", "data": FileDeleted } | { "kind": "neha.page.created", "data": PageCreated } | { "kind": "neha.page.saved", "data": PageSaved } | { "kind": "neha.page.renamed", "data": PageRenamed } | { "kind": "neha.page.access.changed", "data": PageAccessChanged } | { "kind": "neha.page.deleted", "data": PageDeleted } | { "kind": "neha.page.transferred", "data": PageTransferred } | { "kind": "neha.page.archived", "data": PageArchived } | { "kind": "neha.page.public_link_enabled", "data": PagePublicLinkEnabled } | { "kind": "neha.page.public_link_revoked", "data": PagePublicLinkRevoked } | { "kind": "neha.run.queued", "data": RunQueued } | { "kind": "neha.run.started", "data": RunStarted } | { "kind": "neha.run.context", "data": RunContext } | { "kind": "neha.run.access", "data": RunAccess } | { "kind": "neha.run.finished", "data": RunFinished } | { "kind": "neha.run.step", "data": RunStep } | { "kind": "neha.action.started", "data": ActionStarted } | { "kind": "neha.action.finished", "data": ActionFinished } | { "kind": "neha.run.reply", "data": RunReply } | { "kind": "neha.run.steered", "data": RunSteered } | { "kind": "neha.subagent.answered", "data": SubagentAnswered } | { "kind": "neha.approval.requested", "data": ApprovalRequested } | { "kind": "neha.approval.decided", "data": ApprovalDecided } | { "kind": "neha.approval.expired", "data": ApprovalExpired } | { "kind": "neha.rule.added", "data": RuleAdded } | { "kind": "neha.rule.removed", "data": RuleRemoved } | { "kind": "neha.skill.added", "data": SkillAdded } | { "kind": "neha.skill.updated", "data": SkillUpdated } | { "kind": "neha.skill.removed", "data": SkillRemoved } | { "kind": "neha.bot.skill.enabled", "data": BotSkillEnabled } | { "kind": "neha.bot.skill.disabled", "data": BotSkillDisabled } | { "kind": "neha.mcp.server.added", "data": McpServerAdded } | { "kind": "neha.mcp.server.updated", "data": McpServerUpdated } | { "kind": "neha.mcp.server.removed", "data": McpServerRemoved } | { "kind": "neha.mcp.server.auth_required", "data": McpServerAuthRequired } | { "kind": "neha.mcp.oauth_client.set", "data": McpOAuthClientSet } | { "kind": "neha.mcp.oauth_client.cleared", "data": McpOAuthClientCleared } | { "kind": "neha.bot.mcp.enabled", "data": BotMcpEnabled } | { "kind": "neha.bot.mcp.disabled", "data": BotMcpDisabled } | { "kind": "neha.plugin.installed", "data": PluginInstalled } | { "kind": "neha.plugin.updated", "data": PluginUpdated } | { "kind": "neha.plugin.removed", "data": PluginRemoved } | { "kind": "neha.plugin.enabled", "data": PluginEnabled } | { "kind": "neha.plugin.disabled", "data": PluginDisabled } | { "kind": "neha.plugin.reported", "data": PluginReported } | { "kind": "neha.memory.added", "data": MemoryAdded } | { "kind": "neha.memory.removed", "data": MemoryRemoved } | { "kind": "neha.memory.answered", "data": MemoryAnswered } | { "kind": "neha.chat.compacted", "data": Compacted } | { "kind": "neha.run.planned", "data": RunPlanned } | { "kind": "neha.vault.requested", "data": VaultRequested } | { "kind": "neha.vault.saved", "data": VaultSaved } | { "kind": "neha.vault.answered", "data": VaultAnswered } | { "kind": "neha.vault.declined", "data": VaultDeclined } | { "kind": "neha.credential.expired", "data": CredentialExpired } | { "kind": "neha.vault.removed", "data": VaultRemoved } | { "kind": "neha.vault.used", "data": VaultUsed } | { "kind": "neha.vault.updated", "data": VaultUpdated } | { "kind": "neha.vault.request_granted", "data": VaultRequestGranted } | { "kind": "neha.computer.control", "data": ScreenControl } | { "kind": "neha.run.waiting", "data": RunWaiting } | { "kind": "neha.run.resumed", "data": RunResumed } | { "kind": "neha.question.requested", "data": QuestionRequested } | { "kind": "neha.question.decided", "data": QuestionDecided } | { "kind": "neha.question.expired", "data": QuestionExpired } | { "kind": "neha.standing_work.added", "data": StandingWorkAdded } | { "kind": "neha.standing_work.updated", "data": StandingWorkUpdate } | { "kind": "neha.standing_work.removed", "data": StandingWorkRemoved } | { "kind": "neha.standing_work.fired", "data": StandingWorkFired } | { "kind": "neha.standing_work.fingerprint", "data": StandingWorkFingerprint } | { "kind": "neha.standing_work.auto_paused", "data": StandingWorkAutoPaused } | { "kind": "neha.standing_work.stopped", "data": StandingWorkStopped } | { "kind": "neha.notification.muted", "data": NotificationMuted } | { "kind": "neha.user.in_flight_mode", "data": UserInFlightMode } | { "kind": "neha.user.approval_mode", "data": UserApprovalMode } | { "kind": "neha.user.web_search_set", "data": UserWebSearchSet } | { "kind": "neha.user.primary_bot_set", "data": UserPrimaryBotSet } | { "kind": "neha.approval_exception.added", "data": ApprovalExceptionAdded } | { "kind": "neha.approval_exception.removed", "data": ApprovalExceptionRemoved } | { "kind": "neha.approval_exception.toggled", "data": ApprovalExceptionToggled } | { "kind": "neha.labs.set", "data": LabsFlagSet };
+export type EventData = { "kind": "neha.user.joined", "data": UserJoined } | { "kind": "neha.user.removed", "data": UserRemoved } | { "kind": "neha.user.updated", "data": UserUpdated } | { "kind": "neha.user.transferred", "data": UserTransferred } | { "kind": "neha.invitation.changed", "data": InvitationChanged } | { "kind": "neha.space.updated", "data": SpaceUpdated } | { "kind": "neha.space.quotas_updated", "data": SpaceQuotasUpdated } | { "kind": "neha.space.review_model", "data": SpaceReviewModel } | { "kind": "neha.provider.added", "data": ProviderAdded } | { "kind": "neha.provider.models_updated", "data": ProviderModelsUpdated } | { "kind": "neha.provider.updated", "data": ProviderUpdated } | { "kind": "neha.provider.key_replaced", "data": ProviderKeyReplaced } | { "kind": "neha.provider.removed", "data": ProviderRemoved } | { "kind": "neha.bot.created", "data": BotCreated } | { "kind": "neha.bot.moved", "data": BotMoved } | { "kind": "neha.bot.updated", "data": BotUpdated } | { "kind": "neha.bot.renamed", "data": BotRenamed } | { "kind": "neha.bot.access.changed", "data": BotAccessChanged } | { "kind": "neha.bot.deleted", "data": BotDeleted } | { "kind": "neha.bot.template_link_published", "data": BotTemplateLinkPublished } | { "kind": "neha.bot.template_link_revoked", "data": BotTemplateLinkRevoked } | { "kind": "neha.computer.created", "data": ComputerCreated } | { "kind": "neha.computer.updated", "data": ComputerUpdated } | { "kind": "neha.computer.renamed", "data": ComputerRenamed } | { "kind": "neha.computer.deleted", "data": ComputerDeleted } | { "kind": "neha.computer.grant.added", "data": ComputerGrantAdded } | { "kind": "neha.computer.grant.removed", "data": ComputerGrantRemoved } | { "kind": "neha.computer.execution_policy", "data": LocalExecutionPolicySet } | { "kind": "neha.chat.created", "data": ChatCreated } | { "kind": "neha.group.created", "data": GroupCreated } | { "kind": "neha.group.updated", "data": GroupUpdated } | { "kind": "neha.group.member_added", "data": GroupMemberAdded } | { "kind": "neha.group.member_removed", "data": GroupMemberRemoved } | { "kind": "neha.group.archived", "data": GroupArchived } | { "kind": "neha.group.deleted", "data": GroupDeleted } | { "kind": "neha.group.grant_set", "data": GroupGrantSet } | { "kind": "neha.group.grant_revoked", "data": GroupGrantRevoked } | { "kind": "neha.group.bot_subscription_set", "data": GroupBotSubscriptionSet } | { "kind": "neha.group.state_changed", "data": GroupStateChanged } | { "kind": "neha.group.board_set", "data": GroupBoardSet } | { "kind": "neha.group.canvas_saved", "data": GroupCanvasSaved } | { "kind": "neha.task.created", "data": TaskCreated } | { "kind": "neha.task.updated", "data": TaskUpdated } | { "kind": "neha.task.state_changed", "data": TaskStateChanged } | { "kind": "neha.board.created", "data": BoardCreated } | { "kind": "neha.board.updated", "data": BoardUpdated } | { "kind": "neha.board.grant_set", "data": BoardGrantSet } | { "kind": "neha.board.grant_revoked", "data": BoardGrantRevoked } | { "kind": "neha.board.archived", "data": BoardArchived } | { "kind": "neha.board.canvas_saved", "data": BoardCanvasSaved } | { "kind": "neha.board.deleted", "data": BoardDeleted } | { "kind": "neha.message.added", "data": MessageAdded } | { "kind": "neha.file.added", "data": FileAdded } | { "kind": "neha.file.deleted", "data": FileDeleted } | { "kind": "neha.page.created", "data": PageCreated } | { "kind": "neha.page.saved", "data": PageSaved } | { "kind": "neha.page.renamed", "data": PageRenamed } | { "kind": "neha.page.access.changed", "data": PageAccessChanged } | { "kind": "neha.page.deleted", "data": PageDeleted } | { "kind": "neha.page.transferred", "data": PageTransferred } | { "kind": "neha.page.archived", "data": PageArchived } | { "kind": "neha.page.public_link_enabled", "data": PagePublicLinkEnabled } | { "kind": "neha.page.public_link_revoked", "data": PagePublicLinkRevoked } | { "kind": "neha.run.queued", "data": RunQueued } | { "kind": "neha.run.started", "data": RunStarted } | { "kind": "neha.run.context", "data": RunContext } | { "kind": "neha.run.access", "data": RunAccess } | { "kind": "neha.run.finished", "data": RunFinished } | { "kind": "neha.run.step", "data": RunStep } | { "kind": "neha.action.started", "data": ActionStarted } | { "kind": "neha.action.finished", "data": ActionFinished } | { "kind": "neha.run.reply", "data": RunReply } | { "kind": "neha.run.steered", "data": RunSteered } | { "kind": "neha.subagent.answered", "data": SubagentAnswered } | { "kind": "neha.approval.requested", "data": ApprovalRequested } | { "kind": "neha.approval.decided", "data": ApprovalDecided } | { "kind": "neha.approval.expired", "data": ApprovalExpired } | { "kind": "neha.rule.added", "data": RuleAdded } | { "kind": "neha.rule.removed", "data": RuleRemoved } | { "kind": "neha.skill.added", "data": SkillAdded } | { "kind": "neha.skill.updated", "data": SkillUpdated } | { "kind": "neha.skill.removed", "data": SkillRemoved } | { "kind": "neha.bot.skill.enabled", "data": BotSkillEnabled } | { "kind": "neha.bot.skill.disabled", "data": BotSkillDisabled } | { "kind": "neha.mcp.server.added", "data": McpServerAdded } | { "kind": "neha.mcp.server.updated", "data": McpServerUpdated } | { "kind": "neha.mcp.server.removed", "data": McpServerRemoved } | { "kind": "neha.mcp.server.auth_required", "data": McpServerAuthRequired } | { "kind": "neha.mcp.oauth_client.set", "data": McpOAuthClientSet } | { "kind": "neha.mcp.oauth_client.cleared", "data": McpOAuthClientCleared } | { "kind": "neha.bot.mcp.enabled", "data": BotMcpEnabled } | { "kind": "neha.bot.mcp.disabled", "data": BotMcpDisabled } | { "kind": "neha.plugin.installed", "data": PluginInstalled } | { "kind": "neha.plugin.updated", "data": PluginUpdated } | { "kind": "neha.plugin.removed", "data": PluginRemoved } | { "kind": "neha.plugin.enabled", "data": PluginEnabled } | { "kind": "neha.plugin.disabled", "data": PluginDisabled } | { "kind": "neha.plugin.reported", "data": PluginReported } | { "kind": "neha.memory.added", "data": MemoryAdded } | { "kind": "neha.memory.removed", "data": MemoryRemoved } | { "kind": "neha.memory.answered", "data": MemoryAnswered } | { "kind": "neha.chat.compacted", "data": Compacted } | { "kind": "neha.run.planned", "data": RunPlanned } | { "kind": "neha.vault.requested", "data": VaultRequested } | { "kind": "neha.vault.saved", "data": VaultSaved } | { "kind": "neha.vault.answered", "data": VaultAnswered } | { "kind": "neha.vault.declined", "data": VaultDeclined } | { "kind": "neha.credential.expired", "data": CredentialExpired } | { "kind": "neha.vault.removed", "data": VaultRemoved } | { "kind": "neha.vault.used", "data": VaultUsed } | { "kind": "neha.vault.updated", "data": VaultUpdated } | { "kind": "neha.vault.request_granted", "data": VaultRequestGranted } | { "kind": "neha.computer.control", "data": ScreenControl } | { "kind": "neha.run.waiting", "data": RunWaiting } | { "kind": "neha.run.resumed", "data": RunResumed } | { "kind": "neha.question.requested", "data": QuestionRequested } | { "kind": "neha.question.decided", "data": QuestionDecided } | { "kind": "neha.question.expired", "data": QuestionExpired } | { "kind": "neha.automation.added", "data": AutomationAdded } | { "kind": "neha.automation.updated", "data": AutomationUpdate } | { "kind": "neha.automation.removed", "data": AutomationRemoved } | { "kind": "neha.automation.fired", "data": AutomationFired } | { "kind": "neha.automation.fingerprint", "data": AutomationFingerprint } | { "kind": "neha.automation.auto_paused", "data": AutomationAutoPaused } | { "kind": "neha.automation.stopped", "data": AutomationStopped } | { "kind": "neha.notification.muted", "data": NotificationMuted } | { "kind": "neha.user.in_flight_mode", "data": UserInFlightMode } | { "kind": "neha.user.approval_mode", "data": UserApprovalMode } | { "kind": "neha.user.web_search_set", "data": UserWebSearchSet } | { "kind": "neha.user.primary_bot_set", "data": UserPrimaryBotSet } | { "kind": "neha.approval_exception.added", "data": ApprovalExceptionAdded } | { "kind": "neha.approval_exception.removed", "data": ApprovalExceptionRemoved } | { "kind": "neha.approval_exception.toggled", "data": ApprovalExceptionToggled } | { "kind": "neha.labs.set", "data": LabsFlagSet };
 
 /**
  * The kinds of event the record carries.
  */
-export type EventKind = "neha.user.joined" | "neha.user.removed" | "neha.user.updated" | "neha.user.transferred" | "neha.invitation.changed" | "neha.space.updated" | "neha.space.quotas_updated" | "neha.space.review_model" | "neha.provider.added" | "neha.provider.models_updated" | "neha.provider.updated" | "neha.provider.key_replaced" | "neha.provider.removed" | "neha.bot.created" | "neha.bot.moved" | "neha.bot.updated" | "neha.bot.renamed" | "neha.bot.access.changed" | "neha.bot.deleted" | "neha.bot.template_link_published" | "neha.bot.template_link_revoked" | "neha.computer.created" | "neha.computer.updated" | "neha.computer.renamed" | "neha.computer.deleted" | "neha.computer.grant.added" | "neha.computer.grant.removed" | "neha.computer.execution_policy" | "neha.chat.created" | "neha.group.created" | "neha.group.updated" | "neha.group.member_added" | "neha.group.member_removed" | "neha.group.archived" | "neha.group.deleted" | "neha.group.grant_set" | "neha.group.grant_revoked" | "neha.group.bot_subscription_set" | "neha.group.state_changed" | "neha.group.board_set" | "neha.group.canvas_saved" | "neha.task.created" | "neha.task.updated" | "neha.task.state_changed" | "neha.board.created" | "neha.board.updated" | "neha.board.grant_set" | "neha.board.grant_revoked" | "neha.board.archived" | "neha.board.canvas_saved" | "neha.board.deleted" | "neha.message.added" | "neha.file.added" | "neha.file.deleted" | "neha.page.created" | "neha.page.saved" | "neha.page.renamed" | "neha.page.access.changed" | "neha.page.deleted" | "neha.page.transferred" | "neha.page.archived" | "neha.page.public_link_enabled" | "neha.page.public_link_revoked" | "neha.run.queued" | "neha.run.started" | "neha.run.context" | "neha.run.access" | "neha.run.finished" | "neha.run.step" | "neha.action.started" | "neha.action.finished" | "neha.run.reply" | "neha.run.steered" | "neha.subagent.answered" | "neha.approval.requested" | "neha.approval.decided" | "neha.approval.expired" | "neha.rule.added" | "neha.rule.removed" | "neha.skill.added" | "neha.skill.updated" | "neha.skill.removed" | "neha.bot.skill.enabled" | "neha.bot.skill.disabled" | "neha.mcp.server.added" | "neha.mcp.server.updated" | "neha.mcp.server.removed" | "neha.mcp.server.auth_required" | "neha.mcp.oauth_client.set" | "neha.mcp.oauth_client.cleared" | "neha.bot.mcp.enabled" | "neha.bot.mcp.disabled" | "neha.plugin.installed" | "neha.plugin.updated" | "neha.plugin.removed" | "neha.plugin.enabled" | "neha.plugin.disabled" | "neha.plugin.reported" | "neha.memory.added" | "neha.memory.removed" | "neha.memory.answered" | "neha.chat.compacted" | "neha.run.planned" | "neha.vault.requested" | "neha.vault.saved" | "neha.vault.answered" | "neha.vault.declined" | "neha.credential.expired" | "neha.vault.removed" | "neha.vault.used" | "neha.vault.updated" | "neha.vault.request_granted" | "neha.computer.control" | "neha.run.waiting" | "neha.run.resumed" | "neha.question.requested" | "neha.question.decided" | "neha.question.expired" | "neha.standing_work.added" | "neha.standing_work.updated" | "neha.standing_work.removed" | "neha.standing_work.fired" | "neha.standing_work.fingerprint" | "neha.standing_work.auto_paused" | "neha.standing_work.stopped" | "neha.notification.muted" | "neha.user.in_flight_mode" | "neha.user.approval_mode" | "neha.user.web_search_set" | "neha.user.primary_bot_set" | "neha.approval_exception.added" | "neha.approval_exception.removed" | "neha.approval_exception.toggled" | "neha.labs.set";
+export type EventKind = "neha.user.joined" | "neha.user.removed" | "neha.user.updated" | "neha.user.transferred" | "neha.invitation.changed" | "neha.space.updated" | "neha.space.quotas_updated" | "neha.space.review_model" | "neha.provider.added" | "neha.provider.models_updated" | "neha.provider.updated" | "neha.provider.key_replaced" | "neha.provider.removed" | "neha.bot.created" | "neha.bot.moved" | "neha.bot.updated" | "neha.bot.renamed" | "neha.bot.access.changed" | "neha.bot.deleted" | "neha.bot.template_link_published" | "neha.bot.template_link_revoked" | "neha.computer.created" | "neha.computer.updated" | "neha.computer.renamed" | "neha.computer.deleted" | "neha.computer.grant.added" | "neha.computer.grant.removed" | "neha.computer.execution_policy" | "neha.chat.created" | "neha.group.created" | "neha.group.updated" | "neha.group.member_added" | "neha.group.member_removed" | "neha.group.archived" | "neha.group.deleted" | "neha.group.grant_set" | "neha.group.grant_revoked" | "neha.group.bot_subscription_set" | "neha.group.state_changed" | "neha.group.board_set" | "neha.group.canvas_saved" | "neha.task.created" | "neha.task.updated" | "neha.task.state_changed" | "neha.board.created" | "neha.board.updated" | "neha.board.grant_set" | "neha.board.grant_revoked" | "neha.board.archived" | "neha.board.canvas_saved" | "neha.board.deleted" | "neha.message.added" | "neha.file.added" | "neha.file.deleted" | "neha.page.created" | "neha.page.saved" | "neha.page.renamed" | "neha.page.access.changed" | "neha.page.deleted" | "neha.page.transferred" | "neha.page.archived" | "neha.page.public_link_enabled" | "neha.page.public_link_revoked" | "neha.run.queued" | "neha.run.started" | "neha.run.context" | "neha.run.access" | "neha.run.finished" | "neha.run.step" | "neha.action.started" | "neha.action.finished" | "neha.run.reply" | "neha.run.steered" | "neha.subagent.answered" | "neha.approval.requested" | "neha.approval.decided" | "neha.approval.expired" | "neha.rule.added" | "neha.rule.removed" | "neha.skill.added" | "neha.skill.updated" | "neha.skill.removed" | "neha.bot.skill.enabled" | "neha.bot.skill.disabled" | "neha.mcp.server.added" | "neha.mcp.server.updated" | "neha.mcp.server.removed" | "neha.mcp.server.auth_required" | "neha.mcp.oauth_client.set" | "neha.mcp.oauth_client.cleared" | "neha.bot.mcp.enabled" | "neha.bot.mcp.disabled" | "neha.plugin.installed" | "neha.plugin.updated" | "neha.plugin.removed" | "neha.plugin.enabled" | "neha.plugin.disabled" | "neha.plugin.reported" | "neha.memory.added" | "neha.memory.removed" | "neha.memory.answered" | "neha.chat.compacted" | "neha.run.planned" | "neha.vault.requested" | "neha.vault.saved" | "neha.vault.answered" | "neha.vault.declined" | "neha.credential.expired" | "neha.vault.removed" | "neha.vault.used" | "neha.vault.updated" | "neha.vault.request_granted" | "neha.computer.control" | "neha.run.waiting" | "neha.run.resumed" | "neha.question.requested" | "neha.question.decided" | "neha.question.expired" | "neha.automation.added" | "neha.automation.updated" | "neha.automation.removed" | "neha.automation.fired" | "neha.automation.fingerprint" | "neha.automation.auto_paused" | "neha.automation.stopped" | "neha.notification.muted" | "neha.user.in_flight_mode" | "neha.user.approval_mode" | "neha.user.web_search_set" | "neha.user.primary_bot_set" | "neha.approval_exception.added" | "neha.approval_exception.removed" | "neha.approval_exception.toggled" | "neha.labs.set";
 
 /**
  * The data of `neha.file.added`.
@@ -3379,7 +3657,7 @@ subagents_pending: boolean, };
 /**
  * Where a run came from.
  */
-export type RunOrigin = "user" | "standing_work" | "board_task" | "subagent" | "subagent_delivery" | "process_event";
+export type RunOrigin = "user" | "automation" | "board_task" | "subagent" | "subagent_delivery" | "process_event";
 
 /**
  * The data of `neha.run.planned`.
@@ -3443,18 +3721,18 @@ allow_silent: boolean,
  */
 origin: RunOrigin,
 /**
- * The Standing Work that owns this run, when it has one.
+ * The Automation that owns this run, when it has one.
  */
-standing_work?: string | null,
+automation?: string | null,
 /**
- * The Schedule Standing Work a derived Subagent or Delivery came from,
+ * The Schedule Automation a derived Subagent or Delivery came from,
  * when one did.
  *
  * A Subagent inherits it from its parent at queue time; an ordinary
  * `SubagentDelivery` carries it so the owner's Schedule keeps its trust
  * after the starting Run leaves Hot state. Older records carry none.
  */
-origin_standing_work?: string,
+origin_automation?: string,
 /**
  * Whether this is a quiet Watcher check: no Message, Working state, or push.
  */
@@ -3462,27 +3740,27 @@ quiet?: boolean,
 /**
  * The exact Watcher command captured when a quiet check was queued.
  */
-standing_command?: string | null,
+automation_command?: string | null,
 /**
  * The Watcher interval captured with that command.
  */
-standing_interval?: number | null,
+automation_interval?: number | null,
 /**
- * The Standing Work configuration generation that dispatched the check.
+ * The Automation configuration generation that dispatched the check.
  */
-standing_generation?: number | null,
+automation_generation?: number | null,
 /**
- * The original Standing Work occurrence this run serves.
+ * The original Automation occurrence this run serves.
  */
-standing_scheduled_at?: string | null,
+automation_scheduled_at?: string | null,
 /**
  * Whether this run was requested by Run now rather than a due occurrence.
  */
-standing_manual?: boolean,
+automation_manual?: boolean,
 /**
- * The Space-assembled Standing Work context, kept for replay.
+ * The Space-assembled Automation context, kept for replay.
  */
-standing_instruction?: string | null,
+automation_instruction?: string | null,
 /**
  * The creating session's IANA time zone, when the run came from a User.
  */
@@ -3811,7 +4089,7 @@ export type ScreenGeometry = "standard" | "hd";
  * The structured result of a shell command.
  *
  * The display text remains bounded, while `stdout_sha256` covers every byte
- * the process printed. Standing Work compares the exit code and this digest,
+ * the process printed. Automation compares the exit code and this digest,
  * so stderr and display truncation cannot change its fingerprint.
  */
 export type ShellOutput = {
@@ -4139,9 +4417,9 @@ export type SpaceUpdated = {
  */
 welcome_bot: boolean,
 /**
- * Whether all Standing Work is paused by the Space's administrator.
+ * Whether all Automation is paused by the Space's administrator.
  */
-standing_work_paused: boolean,
+automations_paused: boolean,
 /**
  * Whether Members may connect Personal Providers in this Space.
  *
@@ -4197,284 +4475,6 @@ auth_kind: SshAuthKind,
  * Whether the Space refuses every action that runs or writes there.
  */
 read_only: boolean, };
-
-/**
- * A local wall-clock time in the Standing Work's saved IANA time zone.
- */
-export type StandingDaily = {
-/**
- * The local time, `HH:MM` from `00:00` through `23:59`.
- */
-time: string, };
-
-/**
- * A monthly local schedule.
- */
-export type StandingMonthly = {
-/**
- * The day of the month, 1 through 31. A short month uses its last day.
- */
-day: number,
-/**
- * The local time, `HH:MM`.
- */
-time: string, };
-
-/**
- * What became of one due Standing Work.
- */
-export type StandingOutcome = { "kind": "started",
-/**
- * The normal run.
- */
-run: string,
-/**
- * The quiet Watcher check that saw the change; absent for a Schedule.
- */
-check?: string | null, } | { "kind": "skipped",
-/**
- * Why it did not start.
- */
-reason: StandingSkipReason,
-/**
- * Optional actionable explanation (such as which spending limit
- * triggered and when it resets).
- */
-detail?: string | null, } | { "kind": "checked",
-/**
- * The quiet check run.
- */
-run: string, };
-
-/**
- * The schedule half of a Standing Work trigger.
- *
- * Exactly one of `at`, `every_seconds`, `daily`, `weekly`, `monthly`, or
- * `workdays` is present. The wire shape stays `{kind:"schedule", ...}`.
- */
-export type StandingSchedule = {
-/**
- * A one-time absolute instant.
- */
-at?: string | null,
-/**
- * A fixed interval in seconds, at least 300.
- */
-every_seconds?: number | null,
-/**
- * A daily local time.
- */
-daily?: StandingDaily | null,
-/**
- * A weekly local schedule.
- */
-weekly?: StandingWeekly | null,
-/**
- * A monthly local schedule.
- */
-monthly?: StandingMonthly | null,
-/**
- * A workday-calendar local schedule.
- */
-workdays?: StandingWorkdays, };
-
-/**
- * Why a due Standing Work did not start a normal run.
- */
-export type StandingSkipReason = "active" | "paused" | "stale" | "throttled" | "account_disabled" | "bot_unavailable" | "quota_exceeded";
-
-/**
- * What makes a Standing Work due.
- */
-export type StandingTrigger = { "kind": "schedule" } & StandingSchedule | { "kind": "watch" } & StandingWatch;
-
-/**
- * The Watcher half of a Standing Work trigger.
- */
-export type StandingWatch = {
-/**
- * The shell command the Bot's Computer checks.
- */
-command: string,
-/**
- * The interval between checks, at least 300 seconds.
- */
-every_seconds: number, };
-
-/**
- * The weekdays a weekly Standing Work may name.
- */
-export type StandingWeekday = "mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "sun";
-
-/**
- * A weekly local schedule.
- */
-export type StandingWeekly = {
-/**
- * The weekdays, nonempty and without duplicates.
- */
-weekdays: Array<StandingWeekday>,
-/**
- * The local time, `HH:MM`.
- */
-time: string, };
-
-/**
- * The data of `neha.standing_work.added`.
- */
-export type StandingWorkAdded = {
-/**
- * The Standing Work identifier.
- */
-work: string,
-/**
- * The Bot that performs it.
- */
-bot: string,
-/**
- * The Chat or Group its results return to.
- */
-conversation: string,
-/**
- * The User who created it and receives its results.
- */
-creator: string,
-/**
- * Its short display name.
- */
-name: string,
-/**
- * Its schedule or Watcher.
- */
-trigger: StandingTrigger,
-/**
- * The instruction a normal run receives.
- */
-prompt: string,
-/**
- * The creator's IANA time zone at creation.
- */
-time_zone: string, };
-
-/**
- * The data of `neha.standing_work.auto_paused`.
- */
-export type StandingWorkAutoPaused = {
-/**
- * The Standing Work.
- */
-work: string,
-/**
- * The consecutive failure count that paused it.
- */
-failures: number, };
-
-/**
- * The data of `neha.standing_work.fingerprint`.
- */
-export type StandingWorkFingerprint = {
-/**
- * The Standing Work.
- */
-work: string,
-/**
- * The SHA-256 of the checked stdout and exit code.
- */
-fingerprint: string, };
-
-/**
- * The data of `neha.standing_work.fired`.
- */
-export type StandingWorkFired = {
-/**
- * The Standing Work.
- */
-work: string,
-/**
- * The original scheduled instant, also the idempotency key.
- */
-scheduled_at: string,
-/**
- * Whether this was an immediate Run now request rather than a due occurrence.
- */
-manual?: boolean,
-/**
- * What became of the occurrence.
- */
-outcome: StandingOutcome, };
-
-/**
- * The data of `neha.standing_work.removed`.
- */
-export type StandingWorkRemoved = {
-/**
- * The Standing Work that left.
- */
-work: string, };
-
-/**
- * A Standing Work item stopped because the Bot owner left the Space.
- *
- * The record keeps this notice even when the Conversation or Bot is removed.
- */
-export type StandingWorkStopped = {
-/**
- * The Standing Work that will not run again.
- */
-work: string,
-/**
- * The Bot whose deletion removed it.
- */
-bot: string,
-/**
- * The Member who created the work and receives the notice.
- */
-creator: string,
-/**
- * The Conversation the work returned to, when it still exists.
- */
-conversation: string, };
-
-/**
- * The partial update shared by the command and Bot tool.
- */
-export type StandingWorkUpdate = {
-/**
- * The Standing Work to change.
- */
-work: string,
-/**
- * A new display name; absent keeps the recorded name.
- */
-name?: string | null,
-/**
- * A new schedule or Watcher; absent keeps the recorded trigger.
- */
-trigger?: StandingTrigger | null,
-/**
- * A new instruction; absent keeps the recorded prompt.
- */
-prompt?: string | null,
-/**
- * Whether the work is paused; absent keeps its state.
- */
-paused?: boolean | null, };
-
-/**
- * A local schedule on the statutory workdays of a workday calendar.
- *
- * The calendar supplies holidays and adjusted weekend workdays; the saved
- * Standing Work time zone resolves the local wall time.
- */
-export type StandingWorkdays = {
-/**
- * The workday calendar; version 1 knows `CN` (China's statutory workdays).
- */
-calendar: string,
-/**
- * The local time, `HH:MM`.
- */
-time: string, };
 
 /**
  * The exact answer one Subagent tool call returned.

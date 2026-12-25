@@ -172,15 +172,15 @@ fn state() -> (ReplayState, Id, Id, Id, Id) {
             settles_command: true,
             origin: neha::record::RunOrigin::User,
             origin_attended: false,
-            origin_standing_work: None,
-            standing_work: None,
+            origin_automation: None,
+            automation: None,
             quiet: false,
-            standing_command: None,
-            standing_interval: None,
-            standing_generation: None,
-            standing_scheduled_at: None,
-            standing_manual: false,
-            standing_instruction: None,
+            automation_command: None,
+            automation_interval: None,
+            automation_generation: None,
+            automation_scheduled_at: None,
+            automation_manual: false,
+            automation_instruction: None,
             session_time_zone: None,
             budget_deadline: None,
             message,
@@ -1131,20 +1131,20 @@ async fn a_new_subscription_keeps_another_accounts_live_device() {
     );
 }
 
-fn standing_work_state() -> (ReplayState, Id, Id, Id, Id, Id) {
+fn automation_state() -> (ReplayState, Id, Id, Id, Id, Id) {
     let (mut state, user, bot, chat, run) = state();
     let work = Id::new();
-    state.runs.get_mut(&run).unwrap().origin = neha::record::RunOrigin::StandingWork;
-    state.runs.get_mut(&run).unwrap().standing_work = Some(work);
-    state.standing_work.insert(
+    state.runs.get_mut(&run).unwrap().origin = neha::record::RunOrigin::Automation;
+    state.runs.get_mut(&run).unwrap().automation = Some(work);
+    state.automation.insert(
         work,
-        neha_record::state::StandingWorkView {
+        neha_record::state::AutomationView {
             work,
             bot,
             conversation: chat,
             creator: user,
             name: "daily".to_owned(),
-            trigger: neha::record::StandingTrigger::Schedule(neha::record::StandingSchedule {
+            trigger: neha::record::AutomationTrigger::Schedule(neha::record::AutomationSchedule {
                 every_seconds: Some(300),
                 ..Default::default()
             }),
@@ -1167,8 +1167,8 @@ fn standing_work_state() -> (ReplayState, Id, Id, Id, Id, Id) {
 }
 
 #[tokio::test]
-async fn a_standing_work_result_is_addressed_only_to_its_creator() {
-    let (mut state, user, _bot, _chat, run, _work) = standing_work_state();
+async fn an_automation_result_is_addressed_only_to_its_creator() {
+    let (mut state, user, _bot, _chat, run, _work) = automation_state();
     let (_directory, push) = push().await;
     push.subscribe(
         user,
@@ -1209,8 +1209,8 @@ async fn a_standing_work_result_is_addressed_only_to_its_creator() {
 }
 
 #[test]
-fn a_silent_standing_work_notifies_only_when_it_answers_or_fails() {
-    let (mut state, user, _bot, _chat, run, _work) = standing_work_state();
+fn a_silent_automation_notifies_only_when_it_answers_or_fails() {
+    let (mut state, user, _bot, _chat, run, _work) = automation_state();
     let reply = state.runs[&run].reply.expect("the fixture reply");
     state.runs.get_mut(&run).unwrap().reply = None;
     let silent = event(
@@ -1220,7 +1220,7 @@ fn a_silent_standing_work_notifies_only_when_it_answers_or_fails() {
     );
     assert!(
         super::finished(&silent, &state, &projections_from_state(&state)).is_none(),
-        "a silent Standing Work Run sends no notification"
+        "a silent Automation Run sends no notification"
     );
 
     state.runs.get_mut(&run).unwrap().reply = Some(reply);
@@ -1230,7 +1230,7 @@ fn a_silent_standing_work_notifies_only_when_it_answers_or_fails() {
         serde_json::json!({"run": run, "status": "succeeded", "reply": reply}),
     );
     let notice = super::finished(&answered, &state, &projections_from_state(&state))
-        .expect("an answered Standing Work Run notifies its creator");
+        .expect("an answered Automation Run notifies its creator");
     assert_eq!(notice.kind, "finished");
 
     state.runs.get_mut(&run).unwrap().reply = None;
@@ -1240,7 +1240,7 @@ fn a_silent_standing_work_notifies_only_when_it_answers_or_fails() {
         serde_json::json!({"run": run, "status": "failed", "error": "boom"}),
     );
     let notice = super::finished(&failed, &state, &projections_from_state(&state))
-        .expect("a failed Standing Work Run still notifies");
+        .expect("a failed Automation Run still notifies");
     assert_eq!(notice.kind, "failed");
 
     let busy = event(
@@ -1254,7 +1254,7 @@ fn a_silent_standing_work_notifies_only_when_it_answers_or_fails() {
     );
     assert!(
         super::finished(&busy, &state, &projections_from_state(&state)).is_none(),
-        "a Standing Work Run the Hosted Worker queue refused sends no notification"
+        "an Automation Run the Hosted Worker queue refused sends no notification"
     );
 
     // An ordinary User Run keeps notifying on the same failure.
@@ -1310,7 +1310,7 @@ fn a_silent_standing_work_notifies_only_when_it_answers_or_fails() {
     );
     assert!(
         super::finished(&card_only, &state, &projections_from_state(&state)).is_some(),
-        "a Standing Work Run that presented a card still notifies"
+        "an Automation Run that presented a card still notifies"
     );
 }
 
@@ -1695,11 +1695,11 @@ async fn a_credential_request_names_its_chat_and_card() {
 }
 
 #[tokio::test]
-async fn a_stopped_standing_work_notice_survives_its_conversation() {
+async fn a_stopped_automation_notice_survives_its_conversation() {
     let (state, user, bot, _chat, _run) = state();
     let missing = Id::new();
     let stopped_event = event(
-        EventKind::StandingWorkStopped,
+        EventKind::AutomationStopped,
         user,
         serde_json::json!({
             "work": Id::new(),
@@ -1710,8 +1710,8 @@ async fn a_stopped_standing_work_notice_survives_its_conversation() {
     );
     let notice = super::stopped(&stopped_event, &state).unwrap();
     assert_eq!(notice.account, user);
-    assert_eq!(notice.kind, "standing_stopped");
-    assert_eq!(notice.title, "Standing Work stopped");
+    assert_eq!(notice.kind, "automation_stopped");
+    assert_eq!(notice.title, "Automation stopped");
     assert_eq!(notice.url, "/");
     assert!(notice.actor.is_none());
     assert_eq!(notice.bot, Some(bot));

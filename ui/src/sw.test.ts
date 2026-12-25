@@ -521,20 +521,20 @@ describe("the installed shell worker", () => {
     );
   });
 
-  it("shows a stopped standing work with a localized title", async () => {
+  it("shows a stopped automation with a localized title", async () => {
     const worker = fakeWorker(async () => new Response("ok"));
     await pushed(worker.handlers, {
-      kind: "standing_stopped",
+      kind: "automation_stopped",
       title: "Automation stopped",
       url: "/",
-      tag: "standing-stopped:w1",
+      tag: "automation-stopped:w1",
     });
     expect(worker.showNotification).toHaveBeenCalledWith(
       "Automation stopped",
       expect.objectContaining({
         body: "An Automation you created stopped.",
         data: { url: "/" },
-        tag: "standing-stopped:w1",
+        tag: "automation-stopped:w1",
       }),
     );
   });

@@ -3,6 +3,8 @@
 // the state, helpers, and command modules share the same starting data.
 import type {
   Account,
+  AutomationFireView,
+  AutomationView,
   BoardView,
   Bot,
   Card,
@@ -27,8 +29,6 @@ import type {
   Session,
   Skill,
   SpaceInvitation,
-  StandingWorkFireView,
-  StandingWorkView,
   ThinkingLevel,
   UrlPluginInput,
   UrlPreviewView,
@@ -849,9 +849,9 @@ export function fileOf(overrides: Partial<FileSummary> = {}): FileSummary {
   };
 }
 
-// One Standing Work as the Bot details tab reads it. Tests change only the
+// One Automation as the Bot details tab reads it. Tests change only the
 // fields their case is about; the rest stay fixed and deterministic.
-export function standingWorkOf(overrides: Partial<StandingWorkView> = {}): StandingWorkView {
+export function automationsOf(overrides: Partial<AutomationView> = {}): AutomationView {
   return {
     work: "sw1",
     bot: "b1",
@@ -871,10 +871,10 @@ export function standingWorkOf(overrides: Partial<StandingWorkView> = {}): Stand
   };
 }
 
-// One Firing in a Standing Work's recent history.
-export function standingFireOf(
-  overrides: Partial<StandingWorkFireView> = {},
-): StandingWorkFireView {
+// One Firing in an Automation's recent history.
+export function automationFiringsOf(
+  overrides: Partial<AutomationFireView> = {},
+): AutomationFireView {
   return {
     scheduled_at: "2026-01-08T09:00:00.000Z",
     fired_at: "2026-01-08T09:00:01.000Z",

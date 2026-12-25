@@ -392,7 +392,7 @@ impl Drop for ClusterNode {
     }
 }
 
-/// Writes the earliest Standing Work or Request expiry for one Space.
+/// Writes the earliest Automation or Request expiry for one Space.
 pub async fn write_next_wakeup(
     transaction: &mut PgConnection,
     space_id: Id,

@@ -146,16 +146,11 @@ async fn trigger_briefing(running: &Running, token: &str, bot: Id) -> Id {
     let works = command(
         &mut worker,
         Id::new(),
-        CommandCall::StandingWorkList { bot: Some(bot) },
+        CommandCall::AutomationList { bot: Some(bot) },
     )
     .await;
     let work: Id = serde_json::from_value(works[0]["work"].clone()).expect("the Automation id");
-    let triggered = command(
-        &mut worker,
-        Id::new(),
-        CommandCall::StandingWorkRun { work },
-    )
-    .await;
+    let triggered = command(&mut worker, Id::new(), CommandCall::AutomationRun { work }).await;
     worker.close(None).await.unwrap();
 
     serde_json::from_value(triggered["outcome"]["run"].clone()).expect("the Automation Run id")

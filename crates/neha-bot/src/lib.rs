@@ -2,7 +2,7 @@
 //! session rules.
 //!
 //! The Built-in Bot runs in-process. [`run`] owns the per-Bot Run queue and
-//! the Model loop; [`automation`] owns Standing Work scheduling and expiry;
+//! the Model loop; [`automation`] owns Automation scheduling and expiry;
 //! [`approval`] owns lasting Rules and consent derivation; [`memory`] owns the
 //! Memory rules the loop and the command handlers share; [`expiry`] holds the
 //! expiry policy and deadline rules; [`runtime`] holds process-local runtime

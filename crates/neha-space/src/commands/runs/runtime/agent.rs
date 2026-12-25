@@ -404,13 +404,13 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                         }
                     }
                 }
-                SpaceCall::StandingWork(call) => {
+                SpaceCall::Automation(call) => {
                     let Some(log) = self.log.as_ref() else {
                         return Ok(ActionResult::failed(
-                            "the Standing Work run is gone".to_owned(),
+                            "the Automation run is gone".to_owned(),
                         ));
                     };
-                    match crate::commands::standing::tool(log, action, call).await {
+                    match crate::commands::automation::tool(log, action, call).await {
                         Ok(value) => Ok(ActionResult::succeeded(ToolOutput::full(
                             serde_json::to_string(&value).unwrap_or_else(|_| "{}".to_owned()),
                         ))),

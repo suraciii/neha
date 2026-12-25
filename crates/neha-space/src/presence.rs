@@ -2,7 +2,7 @@
 //!
 //! Neither is recorded: a lease exists only while its session reports activity,
 //! and a restart forgets both. The lease clock is monotonic. Presence suppresses
-//! only Web Push: it changes no conversation state, no Standing Work deadline,
+//! only Web Push: it changes no conversation state, no Automation deadline,
 //! and no decision about whether a run is attended. The Attention Digest
 //! baseline is likewise process-local: a User's own watermark is persisted in
 //! the record store beside the record, and only the startup cursor lives here.

@@ -25,7 +25,7 @@ use crate::ports::BotLinksPort;
 /// Returns whether one Run origin may use a granted Computer in a solo owner
 /// container.
 ///
-/// `StandingWork` stays out: a scheduled Automation Run is not the owner
+/// `Automation` stays out: a scheduled Automation Run is not the owner
 /// watching. `ProcessEvent` is included so a background process the Bot
 /// started can wake it to act on the same granted Local Computer. `Subagent`
 /// is gated separately by [`run_allows_granted_computer`] (solo `OwnerWatched`

@@ -86,7 +86,7 @@ pub use neha::tool::{
 
 pub use automation::{
     AUTOMATION_CREATE, AUTOMATION_DELETE, AUTOMATION_LIST, AUTOMATION_NAMES, AUTOMATION_PAUSE,
-    AUTOMATION_RUN, AUTOMATION_UPDATE, StandingWorkCall, automation_specs,
+    AUTOMATION_RUN, AUTOMATION_UPDATE, AutomationCall, automation_specs,
 };
 pub use browser::{BrowserBatch, BrowserStep};
 pub use memory::{
@@ -151,7 +151,7 @@ pub const TRANSFER_FILE: &str = "transfer_file";
 /// pair of frames rather than a stream the Space has to reassemble.
 pub const MAX_TRANSFER_FILE_BYTES: usize = 16 * 1024 * 1024;
 
-use self::automation::{StandingWorkArguments, StandingWorkCreateArguments};
+use self::automation::{AutomationArguments, AutomationCreateArguments};
 use self::memory::{
     canvas_edit, forget, group_read, group_search, library_search, list, memory_specs, plan,
     read_history, remember, search_history,
@@ -1038,7 +1038,7 @@ pub enum SpaceCall {
         arguments: serde_json::Value,
     },
     /// Operates on an Automation in the record.
-    StandingWork(StandingWorkCall),
+    Automation(AutomationCall),
     /// Manages the acting User's Bots and Groups.
     SpaceManagement(SpaceManagementCall),
     /// Presents a navigation-only action bar in the conversation.
@@ -1427,43 +1427,41 @@ pub fn parse(name: &str, arguments: &str) -> Result<Call, String> {
             })))
         }
         AUTOMATION_CREATE => {
-            let arguments: StandingWorkCreateArguments =
+            let arguments: AutomationCreateArguments =
                 serde_json::from_str(arguments).map_err(|error| error.to_string())?;
-            Ok(Call::Space(SpaceCall::StandingWork(
-                StandingWorkCall::Create {
-                    name: arguments.name,
-                    when: arguments.when,
-                    prompt: arguments.prompt,
-                },
-            )))
+            Ok(Call::Space(SpaceCall::Automation(AutomationCall::Create {
+                name: arguments.name,
+                when: arguments.when,
+                prompt: arguments.prompt,
+            })))
         }
         AUTOMATION_LIST => {
             serde_json::from_str::<EmptyArguments>(arguments).map_err(|error| error.to_string())?;
-            Ok(Call::Space(SpaceCall::StandingWork(StandingWorkCall::List)))
+            Ok(Call::Space(SpaceCall::Automation(AutomationCall::List)))
         }
         AUTOMATION_UPDATE => {
-            let arguments = serde_json::from_str::<neha::record::StandingWorkUpdate>(arguments)
+            let arguments = serde_json::from_str::<neha::record::AutomationUpdate>(arguments)
                 .map_err(|error| error.to_string())?;
             arguments.validate().map_err(|error| error.to_string())?;
-            Ok(Call::Space(SpaceCall::StandingWork(
-                StandingWorkCall::Update(arguments),
-            )))
+            Ok(Call::Space(SpaceCall::Automation(AutomationCall::Update(
+                arguments,
+            ))))
         }
         AUTOMATION_PAUSE | AUTOMATION_DELETE | AUTOMATION_RUN => {
-            let arguments: StandingWorkArguments =
+            let arguments: AutomationArguments =
                 serde_json::from_str(arguments).map_err(|error| error.to_string())?;
             let call = match name {
-                AUTOMATION_PAUSE => StandingWorkCall::Pause {
+                AUTOMATION_PAUSE => AutomationCall::Pause {
                     work: arguments.work,
                 },
-                AUTOMATION_DELETE => StandingWorkCall::Remove {
+                AUTOMATION_DELETE => AutomationCall::Remove {
                     work: arguments.work,
                 },
-                _ => StandingWorkCall::Run {
+                _ => AutomationCall::Run {
                     work: arguments.work,
                 },
             };
-            Ok(Call::Space(SpaceCall::StandingWork(call)))
+            Ok(Call::Space(SpaceCall::Automation(call)))
         }
         _ if name.starts_with("mcp__") => {
             let arguments: serde_json::Value =

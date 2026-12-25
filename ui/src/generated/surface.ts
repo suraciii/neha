@@ -3,7 +3,7 @@ import type { ProcessSessionStatus } from "./ProcessSessionStatus";
 import type { ProcessSessionView } from "./ProcessSessionView";
 import type { ErrorCode } from "./error";
 import type { Role } from "./identity";
-import type { ActionStatus, AppContextEntry, ApprovalMode, Author, BotAccess, ComputerSharing, ComputerUpdatePolicy, Event, GroupBotSubscription, GroupMemberRef, GroupPrincipal, GroupRole, InFlightMode, LocalExecutionPolicy, McpScope, MemoryKind, MemoryScope, NotificationScope, OAuthTokenAuthMethod, OutgoingDraftValues, PageAccess, QuestionFieldAnswer, RuleEffect, RunOrigin, RunStatus, ScreenGeometry, SkillLibrary, StandingTrigger, StandingWorkUpdate, TaskState, VaultBots, VaultKind, VaultSchema, VaultTemplate, WebActivityRecord } from "./record";
+import type { ActionStatus, AppContextEntry, ApprovalMode, Author, AutomationTrigger, AutomationUpdate, BotAccess, ComputerSharing, ComputerUpdatePolicy, Event, GroupBotSubscription, GroupMemberRef, GroupPrincipal, GroupRole, InFlightMode, LocalExecutionPolicy, McpScope, MemoryKind, MemoryScope, NotificationScope, OAuthTokenAuthMethod, OutgoingDraftValues, PageAccess, QuestionFieldAnswer, RuleEffect, RunOrigin, RunStatus, ScreenGeometry, SkillLibrary, TaskState, VaultBots, VaultKind, VaultSchema, VaultTemplate, WebActivityRecord } from "./record";
 import type { ComputerMcpServerConfigInput } from "./state";
 import type { ModelPricing, ProviderScope, SpaceQuotaDefaultSet, SpaceQuotaMemberSet, Usage, UsageSummaryRequest } from "./usage";
 
@@ -47,6 +47,36 @@ omitted_bytes: number,
  * The SHA-256 of the picture the call made, when it made one.
  */
 image?: string, };
+
+/**
+ * The parameters of `automation_create`.
+ */
+export type AutomationCreate = {
+/**
+ * The Bot that performs the Automation.
+ */
+bot: string,
+/**
+ * The Chat or Group its results return to; absent uses or opens the
+ * caller's direct Chat with the Bot.
+ */
+conversation?: string,
+/**
+ * Its short display name.
+ */
+name: string,
+/**
+ * Its schedule or Watcher.
+ */
+trigger: AutomationTrigger,
+/**
+ * The instruction a normal run receives.
+ */
+prompt: string,
+/**
+ * The IANA time zone for schedule evaluation; absent defaults to `UTC`.
+ */
+time_zone?: string, };
 
 /**
  * The parameters of `bot_create`.
@@ -532,22 +562,22 @@ active: boolean,
 /**
  * The Conversation currently in view, when active.
  */
-conversation: string | null, } } | { "name": "standing_work_list", "args": {
+conversation: string | null, } } | { "name": "automation_list", "args": {
 /**
- * The Bot whose Standing Work to list; absent lists every Automation
+ * The Bot whose Automation to list; absent lists every Automation
  * of the Bots the caller may use.
  */
-bot?: string, } } | { "name": "standing_work_create", "args": StandingWorkCreate } | { "name": "standing_work_update", "args": StandingWorkUpdate } | { "name": "standing_work_remove", "args": {
+bot?: string, } } | { "name": "automation_create", "args": AutomationCreate } | { "name": "automation_update", "args": AutomationUpdate } | { "name": "automation_remove", "args": {
 /**
- * The Standing Work to remove.
+ * The Automation to remove.
  */
-work: string, } } | { "name": "standing_work_run", "args": {
+work: string, } } | { "name": "automation_run", "args": {
 /**
- * The Standing Work to run.
+ * The Automation to run.
  */
-work: string, } } | { "name": "standing_work_history", "args": {
+work: string, } } | { "name": "automation_history", "args": {
 /**
- * The Standing Work whose history to read.
+ * The Automation whose history to read.
  */
 work: string,
 /**
@@ -1579,9 +1609,9 @@ secrets?: Record<string, string> | null, } } | { "name": "user_list" } | { "name
  */
 welcome_bot?: boolean | null,
 /**
- * Whether all Standing Work is paused; absent keeps the current value.
+ * Whether all Automation is paused; absent keeps the current value.
  */
-standing_work_paused?: boolean | null,
+automations_paused?: boolean | null,
 /**
  * Whether Members may configure Personal Providers; absent keeps current value.
  */
@@ -4292,36 +4322,6 @@ passphrase?: string | null, } } | { "password": {
  * The password that signs in.
  */
 password: string, } };
-
-/**
- * The parameters of `standing_work_create`.
- */
-export type StandingWorkCreate = {
-/**
- * The Bot that performs the Automation.
- */
-bot: string,
-/**
- * The Chat or Group its results return to; absent uses or opens the
- * caller's direct Chat with the Bot.
- */
-conversation?: string,
-/**
- * Its short display name.
- */
-name: string,
-/**
- * Its schedule or Watcher.
- */
-trigger: StandingTrigger,
-/**
- * The instruction a normal run receives.
- */
-prompt: string,
-/**
- * The IANA time zone for schedule evaluation; absent defaults to `UTC`.
- */
-time_zone?: string, };
 
 /**
  * One step's full reasoning text.

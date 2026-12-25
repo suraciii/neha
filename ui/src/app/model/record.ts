@@ -83,8 +83,8 @@ export interface RecordFeedDeps {
   loadMutes(): Promise<void>;
   /** Starts the presence reporter. */
   startPresence(): void;
-  /** Records whether the Space supports Standing Work. */
-  setStandingSupported(supported: boolean): void;
+  /** Records whether the Space supports Automation. */
+  setAutomationsSupported(supported: boolean): void;
   /** Marks the mutes of this session as read, so a reconnect reloads them. */
   markMutesLoaded(): void;
   orderBots(bots: Bot[]): Bot[];
@@ -119,7 +119,7 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
     refreshAfterResume,
     loadMutes,
     startPresence,
-    setStandingSupported,
+    setAutomationsSupported,
     markMutesLoaded,
     orderBots,
     seedChats,
@@ -312,7 +312,7 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
       startPresence();
       await loadMutes();
       markMutesLoaded();
-      setStandingSupported(commands.supportsStandingWork());
+      setAutomationsSupported(commands.supportsAutomations());
       void loadFeatureFlags();
     } catch (reason) {
       following = false;

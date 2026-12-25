@@ -22,8 +22,8 @@ const departureImpactFields = [
   { key: "owned_bots", label: "console.departure_impact.owned_bots" },
   { key: "shared_bots", label: "console.departure_impact.shared_bots" },
   {
-    key: "affected_other_standing_work",
-    label: "console.departure_impact.affected_other_standing_work",
+    key: "affected_other_automations",
+    label: "console.departure_impact.affected_other_automations",
   },
   {
     key: "shared_pages_to_archive",

@@ -308,10 +308,10 @@ fn a_configured_run_context_requires_event_version_two() {
 }
 
 #[test]
-fn a_standing_work_workdays_trigger_requires_event_version_two() {
-    assert_eq!(EventKind::StandingWorkAdded.supported_version(), 2);
-    assert_eq!(EventKind::StandingWorkUpdated.supported_version(), 2);
-    assert_eq!(EventKind::StandingWorkRemoved.supported_version(), 1);
+fn an_automation_workdays_trigger_requires_event_version_two() {
+    assert_eq!(EventKind::AutomationAdded.supported_version(), 2);
+    assert_eq!(EventKind::AutomationUpdated.supported_version(), 2);
+    assert_eq!(EventKind::AutomationRemoved.supported_version(), 1);
 
     let author = Author::Bot(Id::new());
     let acting = Id::new();
@@ -330,21 +330,21 @@ fn a_standing_work_workdays_trigger_requires_event_version_two() {
         "time_zone": "UTC",
     });
     assert!(matches!(
-        EventKind::StandingWorkAdded.check_version(1, &added),
+        EventKind::AutomationAdded.check_version(1, &added),
         Err(EventDataError::Data(_))
     ));
-    EventKind::StandingWorkAdded
+    EventKind::AutomationAdded
         .check_version(2, &added)
-        .expect("a workdays StandingWorkAdded is valid at version 2");
+        .expect("a workdays AutomationAdded is valid at version 2");
     let updated = serde_json::json!({"work": Id::new(), "trigger": workdays.clone()});
     assert!(matches!(
-        EventDraft::new(EventKind::StandingWorkUpdated, author, updated.clone())
+        EventDraft::new(EventKind::AutomationUpdated, author, updated.clone())
             .acting(acting)
             .validate(),
         Err(EventDataError::Data(_))
     ));
     assert!(
-        EventDraft::new(EventKind::StandingWorkUpdated, author, updated)
+        EventDraft::new(EventKind::AutomationUpdated, author, updated)
             .acting(acting)
             .at_version(2)
             .validate()
@@ -353,7 +353,7 @@ fn a_standing_work_workdays_trigger_requires_event_version_two() {
     // Payloads without a workdays trigger stay valid at the base version.
     assert!(
         EventDraft::new(
-            EventKind::StandingWorkUpdated,
+            EventKind::AutomationUpdated,
             author,
             serde_json::json!({"work": Id::new(), "paused": true}),
         )
@@ -529,7 +529,7 @@ fn wire_names_keep_their_bytes() {
         (EventKind::MessageAdded, "neha.message.added"),
         (EventKind::RunFinished, "neha.run.finished"),
         (EventKind::ApprovalRequested, "neha.approval.requested"),
-        (EventKind::StandingWorkStopped, "neha.standing_work.stopped"),
+        (EventKind::AutomationStopped, "neha.automation.stopped"),
         (EventKind::NotificationMuted, "neha.notification.muted"),
         (EventKind::UserPrimaryBotSet, "neha.user.primary_bot_set"),
         (
@@ -3819,13 +3819,13 @@ fn every_event_kind_enforces_its_author_boundary() {
         | EventKind::PagePublicLinkEnabled
         | EventKind::PagePublicLinkRevoked
         | EventKind::RunSteered => AuthorRule::UserOnly,
-        EventKind::StandingWorkAdded
-        | EventKind::StandingWorkUpdated
-        | EventKind::StandingWorkRemoved
-        | EventKind::StandingWorkFired
-        | EventKind::StandingWorkFingerprint
-        | EventKind::StandingWorkAutoPaused
-        | EventKind::StandingWorkStopped
+        EventKind::AutomationAdded
+        | EventKind::AutomationUpdated
+        | EventKind::AutomationRemoved
+        | EventKind::AutomationFired
+        | EventKind::AutomationFingerprint
+        | EventKind::AutomationAutoPaused
+        | EventKind::AutomationStopped
         | EventKind::PageCreated
         | EventKind::PageSaved
         | EventKind::RunQueued

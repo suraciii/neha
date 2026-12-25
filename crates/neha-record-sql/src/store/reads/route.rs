@@ -1,4 +1,4 @@
-//! The routing lookup, Standing Work prompt lookup, and event page scans.
+//! The routing lookup, Automation prompt lookup, and event page scans.
 
 use super::*;
 
@@ -124,7 +124,7 @@ pub async fn read_routing(exec: &mut DbExec<'_>, ids: &RoutingIds) -> Result<Rou
     Ok(routing)
 }
 
-/// Returns the current prompt and its author for one Standing Work.
+/// Returns the current prompt and its author for one Automation.
 pub async fn read_standing_prompt_source(
     exec: &mut DbExec<'_>,
     work: Id,
@@ -133,9 +133,9 @@ pub async fn read_standing_prompt_source(
     q.push("SELECT data, acting FROM events WHERE ")
         .where_space()
         .push("kind IN (")
-        .bind(EventKind::StandingWorkAdded.as_str())
+        .bind(EventKind::AutomationAdded.as_str())
         .push(", ")
-        .bind(EventKind::StandingWorkUpdated.as_str())
+        .bind(EventKind::AutomationUpdated.as_str())
         .push(") AND ")
         .json_text_field("data", "work")
         .push(" = ")
@@ -155,11 +155,11 @@ pub async fn read_standing_prompt_source(
                 .and_then(serde_json::Value::as_str)
                 .map(str::to_owned)
         })
-        .ok_or_else(|| corrupt("a Standing Work event has no prompt"))?;
+        .ok_or_else(|| corrupt("an Automation event has no prompt"))?;
     let author = acting
-        .ok_or_else(|| corrupt("a Standing Work prompt has no author"))?
+        .ok_or_else(|| corrupt("an Automation prompt has no author"))?
         .parse::<Id>()
-        .map_err(|_| corrupt("a Standing Work prompt author is not an id"))?;
+        .map_err(|_| corrupt("an Automation prompt author is not an id"))?;
     Ok(Some((prompt, author)))
 }
 

@@ -186,7 +186,7 @@ describe("the Bot details panel", () => {
     expect(element(view, '[data-bot-tab="memory"]')).toBeTruthy();
     expect(element(view, "[data-bot-share]").getAttribute("aria-label")).toContain("Share");
     expect(view.queryByText("Usage & runs")).toBeTruthy();
-    expect(element(view, '[data-bot-tab="standing"]')).toBeTruthy();
+    expect(element(view, '[data-bot-tab="automations"]')).toBeTruthy();
     expect(view.container.querySelector(".bot-usage")).toBeNull();
     await openBotTab(view, "activity");
     expect(element(view, ".bot-usage")).toBeTruthy();

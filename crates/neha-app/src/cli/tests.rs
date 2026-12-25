@@ -161,9 +161,7 @@ use super::providers;
 
 use clap::Parser as _;
 
-use super::{
-    Cli, Top, bot::parse_bot_computer, parse_thinking, standing_work::StandingWorkCommand,
-};
+use super::{Cli, Top, automation::AutomationCommand, bot::parse_bot_computer, parse_thinking};
 
 use super::{
     ApprovalCard, Decision, LastingScope, TakeoverChoice, control_release_advice,
@@ -187,11 +185,11 @@ use super::approvals::{
     write_question_details,
 };
 
-use super::standing_work::{
-    parse_workdays, standing_local_time, standing_skip_reason_text, standing_trigger_text,
+use super::automation::{
+    automation_local_time, automation_skip_reason_text, automation_trigger_text, parse_workdays,
 };
 use super::{CleanupStyle, cleanup_notice};
-use neha::record::StandingSkipReason;
+use neha::record::AutomationSkipReason;
 
 use super::bot::confirm_bot_delete;
 
@@ -959,7 +957,7 @@ fn the_question_commands_parse() {
 }
 
 #[test]
-fn standing_work_triggers_read_as_human_sentences() {
+fn automation_triggers_read_as_human_sentences() {
     for (trigger, expected) in [
         (
             json!({"kind": "schedule", "daily": {"time": "09:00"}}),
@@ -988,30 +986,30 @@ fn standing_work_triggers_read_as_human_sentences() {
             "Chinese workdays at 07:30 (with adjusted weekends)",
         ),
     ] {
-        let trigger: neha::record::StandingTrigger =
+        let trigger: neha::record::AutomationTrigger =
             serde_json::from_value(trigger).expect("a trigger fixture");
-        assert_eq!(standing_trigger_text(&trigger, "UTC").unwrap(), expected);
+        assert_eq!(automation_trigger_text(&trigger, "UTC").unwrap(), expected);
     }
-    let once: neha::record::StandingTrigger =
+    let once: neha::record::AutomationTrigger =
         serde_json::from_value(json!({"kind": "schedule", "at": "2026-01-02T01:00:00Z"}))
             .expect("a trigger fixture");
     assert_eq!(
-        standing_trigger_text(&once, "Asia/Taipei").unwrap(),
+        automation_trigger_text(&once, "Asia/Taipei").unwrap(),
         "Once at 2026-01-02 09:00:00 +08:00 (Asia/Taipei)"
     );
     assert_eq!(
-        standing_local_time("2026-01-02T01:00:00Z", "Asia/Taipei").unwrap(),
+        automation_local_time("2026-01-02T01:00:00Z", "Asia/Taipei").unwrap(),
         "2026-01-02 09:00:00 +08:00 (Asia/Taipei)"
     );
 }
 
 #[test]
-fn standing_work_accepts_workdays_flag_and_rejects_bad_values() {
+fn automation_accepts_workdays_flag_and_rejects_bad_values() {
     let work = Id::new();
     let id = work.to_string();
     let Top::Automation {
         command:
-            StandingWorkCommand::Update {
+            AutomationCommand::Update {
                 work: parsed,
                 trigger,
                 ..
@@ -1028,7 +1026,7 @@ fn standing_work_accepts_workdays_flag_and_rejects_bad_values() {
     assert_eq!(trigger.workdays.as_deref(), Some("CN:07:30"));
     // `automation` is the canonical name and reads the same command line.
     let Top::Automation {
-        command: StandingWorkCommand::List { bot, json: false },
+        command: AutomationCommand::List { bot, json: false },
     } = parse(&["automation", "list"])
     else {
         panic!("neha automation list parses");
@@ -1036,7 +1034,7 @@ fn standing_work_accepts_workdays_flag_and_rejects_bad_values() {
     assert_eq!(bot, None);
     assert_eq!(
         parse_workdays("CN:07:30").unwrap(),
-        neha::record::StandingWorkdays {
+        neha::record::AutomationWorkdays {
             calendar: "CN".to_owned(),
             time: "07:30".to_owned(),
         }
@@ -1047,23 +1045,23 @@ fn standing_work_accepts_workdays_flag_and_rejects_bad_values() {
 }
 
 #[test]
-fn standing_work_skip_reasons_are_human_readable() {
+fn automation_skip_reasons_are_human_readable() {
     for (reason, expected) in [
         (
-            StandingSkipReason::Active,
+            AutomationSkipReason::Active,
             "the previous run is still active",
         ),
-        (StandingSkipReason::Paused, "the Automation is paused"),
+        (AutomationSkipReason::Paused, "the Automation is paused"),
         (
-            StandingSkipReason::Stale,
+            AutomationSkipReason::Stale,
             "the missed Firing is more than 24 hours old",
         ),
         (
-            StandingSkipReason::Throttled,
+            AutomationSkipReason::Throttled,
             "the Space's concurrency or hourly limit is reached",
         ),
     ] {
-        assert_eq!(standing_skip_reason_text(reason), expected);
+        assert_eq!(automation_skip_reason_text(reason), expected);
     }
 }
 
@@ -4440,12 +4438,12 @@ fn cli_exposes_every_user_facing_command_call() {
             WebSearchTest { .. },
             SpaceWebSearchSet { .. },
             PersonalWebSearchSet { .. },
-            StandingWorkList { .. },
-            StandingWorkCreate(_),
-            StandingWorkUpdate(_),
-            StandingWorkRemove { .. },
-            StandingWorkRun { .. },
-            StandingWorkHistory { .. },
+            AutomationList { .. },
+            AutomationCreate(_),
+            AutomationUpdate(_),
+            AutomationRemove { .. },
+            AutomationRun { .. },
+            AutomationHistory { .. },
             ProviderAdd(_),
             ProviderConnect(_),
             ProviderRefresh { .. },

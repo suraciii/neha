@@ -49,7 +49,7 @@ public final class PushPayloadTest {
         assertEquals("Has a question for you.", question.notificationBody(false));
         assertEquals("有一个问题要问你。", question.notificationBody(true));
 
-        PushPayload stopped = PushPayload.parse("{\"kind\":\"standing_stopped\",\"title\":\"Ignored\"}");
+        PushPayload stopped = PushPayload.parse("{\"kind\":\"automation_stopped\",\"title\":\"Ignored\"}");
         assertEquals("Automation stopped", stopped.notificationTitle(false));
         assertEquals("自动化已停止", stopped.notificationTitle(true));
         assertEquals("An Automation you created stopped.", stopped.notificationBody(false));

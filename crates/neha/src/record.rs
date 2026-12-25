@@ -19,11 +19,11 @@ use crate::vault;
 
 mod data {
     mod approvals;
+    mod automation;
     mod board;
     mod group;
     mod question;
     mod run;
-    mod standing;
     mod vault;
 
     pub(crate) use approvals::decode_approval_requested;
@@ -33,6 +33,14 @@ mod data {
         MAX_OUTGOING_DRAFT_SUBJECT_BYTES, MAX_OUTGOING_DRAFT_TO_BYTES, OUTGOING_DRAFT_FIELDS,
         OutgoingDraft, OutgoingDraftBinding, OutgoingDraftKind, OutgoingDraftSpec,
         OutgoingDraftValues, PROTECTED_OUTGOING_DRAFT_KEYS, apply_outgoing_draft_override,
+    };
+    pub use automation::{
+        AutomationAdded, AutomationAutoPaused, AutomationDaily, AutomationFingerprint,
+        AutomationFired, AutomationMonthly, AutomationOutcome, AutomationRemoved,
+        AutomationSchedule, AutomationSkipReason, AutomationStopped, AutomationTrigger,
+        AutomationUpdate, AutomationWatch, AutomationWeekday, AutomationWeekly, AutomationWorkdays,
+        MAX_AUTOMATION_NAME_BYTES, MAX_AUTOMATION_PROMPT_BYTES, MIN_AUTOMATION_INTERVAL_SECONDS,
+        parse_automation_time,
     };
     pub use board::{
         BoardArchived, BoardCanvasSaved, BoardCreated, BoardDeleted, BoardGrantRevoked,
@@ -57,13 +65,6 @@ mod data {
         RunWaitReason, RunWaiting, ScreenControl, ScreenControlAction, ShellOutput, SkippedCall,
         SubagentAnswered, TakeoverAnswer,
     };
-    pub use standing::{
-        MAX_STANDING_NAME_BYTES, MAX_STANDING_PROMPT_BYTES, MIN_STANDING_INTERVAL_SECONDS,
-        StandingDaily, StandingMonthly, StandingOutcome, StandingSchedule, StandingSkipReason,
-        StandingTrigger, StandingWatch, StandingWeekday, StandingWeekly, StandingWorkAdded,
-        StandingWorkAutoPaused, StandingWorkFingerprint, StandingWorkFired, StandingWorkRemoved,
-        StandingWorkStopped, StandingWorkUpdate, StandingWorkdays, parse_standing_time,
-    };
     pub use vault::{
         CredentialExpired, VaultAnswered, VaultDeclined, VaultRemoved, VaultRequestGranted,
         VaultRequested, VaultSaved, VaultUpdated, VaultUsed,
@@ -73,29 +74,30 @@ mod data {
 use data::decode_approval_requested;
 pub use data::{
     ActionFinished, ActionStarted, ActionStatus, ApprovalDecided, ApprovalExpired, ApprovalReason,
-    ApprovalRequested, ApprovalScope, BoardArchived, BoardCanvasSaved, BoardCreated, BoardDeleted,
+    ApprovalRequested, ApprovalScope, AutomationAdded, AutomationAutoPaused, AutomationDaily,
+    AutomationFingerprint, AutomationFired, AutomationMonthly, AutomationOutcome,
+    AutomationRemoved, AutomationSchedule, AutomationSkipReason, AutomationStopped,
+    AutomationTrigger, AutomationUpdate, AutomationWatch, AutomationWeekday, AutomationWeekly,
+    AutomationWorkdays, BoardArchived, BoardCanvasSaved, BoardCreated, BoardDeleted,
     BoardGrantRevoked, BoardGrantSet, BoardUpdated, Caution, CredentialExpired, GroupArchived,
     GroupBoardSet, GroupBotSubscription, GroupBotSubscriptionSet, GroupCanvasSaved, GroupCreated,
     GroupDeleted, GroupGrantRevoked, GroupGrantSet, GroupMemberAdded, GroupMemberRef,
     GroupMemberRemoved, GroupPrincipal, GroupRole, GroupStateChanged, GroupUpdated,
-    MAX_BOARD_CANVAS_BYTES, MAX_GROUP_CANVAS_BYTES, MAX_OUTGOING_DRAFT_BODY_BYTES,
-    MAX_OUTGOING_DRAFT_LINK_BYTES, MAX_OUTGOING_DRAFT_SUBJECT_BYTES, MAX_OUTGOING_DRAFT_TO_BYTES,
-    MAX_PLAN_ENTRIES, MAX_PLAN_TITLE_BYTES, MAX_RESUME_INSTRUCTION_BYTES, MAX_STANDING_NAME_BYTES,
-    MAX_STANDING_PROMPT_BYTES, MAX_TAKEOVER_TEXT_BYTES, MAX_TASK_TITLE_CHARS,
-    MIN_STANDING_INTERVAL_SECONDS, OUTGOING_DRAFT_FIELDS, OutgoingDraft, OutgoingDraftBinding,
-    OutgoingDraftKind, OutgoingDraftSpec, OutgoingDraftValues, PROTECTED_OUTGOING_DRAFT_KEYS,
-    PlanEntry, PlanState, QuestionAnswer, QuestionDecided, QuestionDecision, QuestionExpired,
-    QuestionField, QuestionFieldAnswer, QuestionFieldKind, QuestionInput, QuestionRequested,
-    RecordedCall, RunAccess, RunComputerAccess, RunContext, RunFinished, RunOrigin, RunPlanned,
-    RunQueued, RunReply, RunResumeReason, RunResumed, RunStarted, RunStatus, RunSteered, RunStep,
-    RunWaitReason, RunWaiting, ScreenControl, ScreenControlAction, ShellOutput, SkippedCall,
-    StandingDaily, StandingMonthly, StandingOutcome, StandingSchedule, StandingSkipReason,
-    StandingTrigger, StandingWatch, StandingWeekday, StandingWeekly, StandingWorkAdded,
-    StandingWorkAutoPaused, StandingWorkFingerprint, StandingWorkFired, StandingWorkRemoved,
-    StandingWorkStopped, StandingWorkUpdate, StandingWorkdays, SubagentAnswered, TakeoverAnswer,
-    TaskCreated, TaskState, TaskStateChanged, TaskUpdated, VaultAnswered, VaultDeclined,
-    VaultRemoved, VaultRequestGranted, VaultRequested, VaultSaved, VaultUpdated, VaultUsed,
-    apply_outgoing_draft_override, parse_standing_time, validate_task_title,
+    MAX_AUTOMATION_NAME_BYTES, MAX_AUTOMATION_PROMPT_BYTES, MAX_BOARD_CANVAS_BYTES,
+    MAX_GROUP_CANVAS_BYTES, MAX_OUTGOING_DRAFT_BODY_BYTES, MAX_OUTGOING_DRAFT_LINK_BYTES,
+    MAX_OUTGOING_DRAFT_SUBJECT_BYTES, MAX_OUTGOING_DRAFT_TO_BYTES, MAX_PLAN_ENTRIES,
+    MAX_PLAN_TITLE_BYTES, MAX_RESUME_INSTRUCTION_BYTES, MAX_TAKEOVER_TEXT_BYTES,
+    MAX_TASK_TITLE_CHARS, MIN_AUTOMATION_INTERVAL_SECONDS, OUTGOING_DRAFT_FIELDS, OutgoingDraft,
+    OutgoingDraftBinding, OutgoingDraftKind, OutgoingDraftSpec, OutgoingDraftValues,
+    PROTECTED_OUTGOING_DRAFT_KEYS, PlanEntry, PlanState, QuestionAnswer, QuestionDecided,
+    QuestionDecision, QuestionExpired, QuestionField, QuestionFieldAnswer, QuestionFieldKind,
+    QuestionInput, QuestionRequested, RecordedCall, RunAccess, RunComputerAccess, RunContext,
+    RunFinished, RunOrigin, RunPlanned, RunQueued, RunReply, RunResumeReason, RunResumed,
+    RunStarted, RunStatus, RunSteered, RunStep, RunWaitReason, RunWaiting, ScreenControl,
+    ScreenControlAction, ShellOutput, SkippedCall, SubagentAnswered, TakeoverAnswer, TaskCreated,
+    TaskState, TaskStateChanged, TaskUpdated, VaultAnswered, VaultDeclined, VaultRemoved,
+    VaultRequestGranted, VaultRequested, VaultSaved, VaultUpdated, VaultUsed,
+    apply_outgoing_draft_override, parse_automation_time, validate_task_title,
 };
 
 #[path = "record/data/mcp.rs"]
@@ -249,13 +251,13 @@ impl EventKind {
             Self::QuestionRequested | Self::QuestionDecided | Self::QuestionExpired => {
                 EventClass::Presentation
             }
-            Self::StandingWorkAdded
-            | Self::StandingWorkUpdated
-            | Self::StandingWorkRemoved
-            | Self::StandingWorkFired
-            | Self::StandingWorkFingerprint
-            | Self::StandingWorkAutoPaused
-            | Self::StandingWorkStopped => EventClass::Presentation,
+            Self::AutomationAdded
+            | Self::AutomationUpdated
+            | Self::AutomationRemoved
+            | Self::AutomationFired
+            | Self::AutomationFingerprint
+            | Self::AutomationAutoPaused
+            | Self::AutomationStopped => EventClass::Presentation,
             // Steps and actions decide which work may run again and what a
             // budget counted: a reader that does not know them must stop.
             Self::RunContext
@@ -500,10 +502,10 @@ impl EventKind {
             // predates either refuses the event instead of hydrating the
             // standard tier or asking over the setting the Space holds.
             Self::ComputerUpdated => 3,
-            // Version 2 adds a `workdays` trigger to a Standing Work schedule.
+            // Version 2 adds a `workdays` trigger to an Automation schedule.
             // A reader that predates it refuses the event instead of failing
             // to decode its payload.
-            Self::StandingWorkAdded | Self::StandingWorkUpdated => 2,
+            Self::AutomationAdded | Self::AutomationUpdated => 2,
             // Version 2 adds `TaskState::Draft` and readable Task `title` /
             // `clear_title`. Writers stay on version 1 until
             // `UNIFIED_GROUP_TASK_SCHEMA_VERSION` contracts.
@@ -622,7 +624,7 @@ impl EventKind {
                 "a Computer update with an update policy requires version 3".to_owned(),
             ));
         }
-        if matches!(self, Self::StandingWorkAdded | Self::StandingWorkUpdated)
+        if matches!(self, Self::AutomationAdded | Self::AutomationUpdated)
             && version < 2
             && data
                 .as_object()
@@ -631,7 +633,7 @@ impl EventKind {
                 .is_some_and(|trigger| trigger.contains_key("workdays"))
         {
             return Err(EventDataError::Data(
-                "a Standing Work with workdays requires version 2".to_owned(),
+                "an Automation with workdays requires version 2".to_owned(),
             ));
         }
         if self == Self::TaskCreated
@@ -1072,29 +1074,29 @@ impl EventKind {
                 EventData::QuestionDecided(data)
             }
             Self::QuestionExpired => EventData::QuestionExpired(decode(data)?),
-            Self::StandingWorkAdded => {
-                let data: StandingWorkAdded = decode(data)?;
+            Self::AutomationAdded => {
+                let data: AutomationAdded = decode(data)?;
                 data.validate()?;
-                EventData::StandingWorkAdded(data)
+                EventData::AutomationAdded(data)
             }
-            Self::StandingWorkUpdated => {
-                let data: StandingWorkUpdate = decode(data)?;
+            Self::AutomationUpdated => {
+                let data: AutomationUpdate = decode(data)?;
                 data.validate()?;
-                EventData::StandingWorkUpdated(data)
+                EventData::AutomationUpdated(data)
             }
-            Self::StandingWorkRemoved => EventData::StandingWorkRemoved(decode(data)?),
-            Self::StandingWorkFired => {
-                let data: StandingWorkFired = decode(data)?;
+            Self::AutomationRemoved => EventData::AutomationRemoved(decode(data)?),
+            Self::AutomationFired => {
+                let data: AutomationFired = decode(data)?;
                 data.validate()?;
-                EventData::StandingWorkFired(data)
+                EventData::AutomationFired(data)
             }
-            Self::StandingWorkFingerprint => {
-                let data: StandingWorkFingerprint = decode(data)?;
+            Self::AutomationFingerprint => {
+                let data: AutomationFingerprint = decode(data)?;
                 data.validate()?;
-                EventData::StandingWorkFingerprint(data)
+                EventData::AutomationFingerprint(data)
             }
-            Self::StandingWorkAutoPaused => EventData::StandingWorkAutoPaused(decode(data)?),
-            Self::StandingWorkStopped => EventData::StandingWorkStopped(decode(data)?),
+            Self::AutomationAutoPaused => EventData::AutomationAutoPaused(decode(data)?),
+            Self::AutomationStopped => EventData::AutomationStopped(decode(data)?),
             Self::NotificationMuted => EventData::NotificationMuted(decode(data)?),
             Self::UserInFlightMode => EventData::UserInFlightMode(decode(data)?),
             Self::UserApprovalMode => EventData::UserApprovalMode(decode(data)?),
@@ -1248,14 +1250,12 @@ impl EventKind {
                     return Err(EventDataError::Author);
                 }
             }
-            Self::StandingWorkAdded | Self::StandingWorkUpdated | Self::StandingWorkRemoved => {
+            Self::AutomationAdded | Self::AutomationUpdated | Self::AutomationRemoved => {
                 if !matches!(author, Author::Bot(_)) || acting.is_none() {
                     return Err(EventDataError::Author);
                 }
             }
-            Self::StandingWorkFired
-            | Self::StandingWorkFingerprint
-            | Self::StandingWorkAutoPaused => {
+            Self::AutomationFired | Self::AutomationFingerprint | Self::AutomationAutoPaused => {
                 if !matches!(author, Author::Bot(_)) || acting.is_none() {
                     return Err(EventDataError::Author);
                 }
@@ -1377,7 +1377,7 @@ impl EventKind {
                 _ => return Err(EventDataError::Author),
             },
             // The deleting Bot writes the notice while acting for the creator.
-            Self::StandingWorkStopped => {
+            Self::AutomationStopped => {
                 if !matches!(author, Author::Bot(_)) || acting.is_none() {
                     return Err(EventDataError::Author);
                 }
@@ -1643,9 +1643,9 @@ pub struct SpaceUpdated {
     /// records that omitted the field default to on.
     #[serde(default = "default_true")]
     pub welcome_bot: bool,
-    /// Whether all Standing Work is paused by the Space's administrator.
+    /// Whether all Automation is paused by the Space's administrator.
     #[serde(default)]
-    pub standing_work_paused: bool,
+    pub automations_paused: bool,
     /// Whether Members may connect Personal Providers in this Space.
     ///
     /// Absent in records written before Personal Providers existed, which

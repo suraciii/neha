@@ -75,8 +75,8 @@ pub trait ReadBackend: Send + Sync {
     fn routing_for<'a>(&'a self, ids: &'a RoutingIds)
     -> BoxFuture<'a, Result<Routing, StoreError>>;
 
-    /// Returns the current prompt and its author for one Standing Work.
-    fn standing_prompt_source(
+    /// Returns the current prompt and its author for one Automation.
+    fn automation_prompt_source(
         &self,
         _work: Id,
     ) -> BoxFuture<'_, Result<Option<(String, Id)>, StoreError>> {

@@ -1,16 +1,16 @@
 //! Bot tests kept in the Space layer while they need app fixtures or infrastructure.
 
-/// Standing Work scheduling, limits, and idempotent firing need a real Record
+/// Automation scheduling, limits, and idempotent firing need a real Record
 /// store; the pure scheduling rules stay in `neha-bot`.
-mod standing_work {
+mod automation {
     use std::sync::Arc;
     use std::time::Duration;
 
     use futures_util::future::BoxFuture;
     use neha::id::Id;
     use neha::record::{
-        Author, Event, EventDraft, EventKind, RunOrigin, StandingDaily, StandingOutcome,
-        StandingSchedule, StandingSkipReason, StandingTrigger,
+        Author, AutomationDaily, AutomationOutcome, AutomationSchedule, AutomationSkipReason,
+        AutomationTrigger, Event, EventDraft, EventKind, RunOrigin,
     };
     use neha::seq::Seq;
     use neha::time::Timestamp;
@@ -19,13 +19,13 @@ mod standing_work {
     use crate::config::LimitsConfig;
     use crate::home::Home;
     use neha_bot::automation::{
-        Admission, FireResult, StandingAppend, StandingControl, StandingOps,
+        Admission, AutomationAppend, AutomationControl, AutomationOps, FireResult,
     };
     use neha_bot::expiry::Expiry;
     use neha_record::state::{
-        ColdSnapshot, ColdStore, ReadSet, RunStatus, StandingWorkFireView, State,
+        AutomationFireView, ColdSnapshot, ColdStore, ReadSet, RunStatus, State,
     };
-    use neha_record_sql::store::read::StandingBaselineRequest;
+    use neha_record_sql::store::read::AutomationBaselineRequest;
     use neha_record_sql::store::{AppendRequest, AppendResult, Store, StoreError};
 
     /// The record seam exactly as the Space's bare SQLite test store exposed
@@ -41,7 +41,7 @@ mod standing_work {
         }
     }
 
-    impl StandingAppend for TestStandingStore {
+    impl AutomationAppend for TestStandingStore {
         fn append_for_standing(
             &self,
             request: AppendRequest,
@@ -49,11 +49,11 @@ mod standing_work {
             Box::pin(async move { Ok((self.0.append(request).await?, false)) })
         }
 
-        fn standing_baseline(
+        fn automation_baseline(
             &self,
-            request: StandingBaselineRequest,
+            request: AutomationBaselineRequest,
         ) -> BoxFuture<'_, Result<Option<neha::computer::ShellOutput>, StoreError>> {
-            Box::pin(async move { self.0.reader().standing_baseline(request).await })
+            Box::pin(async move { self.0.reader().automation_baseline(request).await })
         }
     }
 
@@ -64,22 +64,22 @@ mod standing_work {
         (directory, TestStandingStore(store))
     }
 
-    async fn fired_outcomes(store: &TestStandingStore) -> Vec<StandingOutcome> {
+    async fn fired_outcomes(store: &TestStandingStore) -> Vec<AutomationOutcome> {
         let page = store.reader().events_from(Seq::ZERO, 10_000).await.unwrap();
         page.events
             .into_iter()
-            .filter(|event| event.kind == EventKind::StandingWorkFired)
+            .filter(|event| event.kind == EventKind::AutomationFired)
             .filter_map(|event| event.data.get("outcome").cloned())
-            .map(|outcome| serde_json::from_value::<StandingOutcome>(outcome).unwrap())
+            .map(|outcome| serde_json::from_value::<AutomationOutcome>(outcome).unwrap())
             .collect()
     }
 
-    fn daily(time: &str) -> StandingTrigger {
-        StandingTrigger::Schedule(StandingSchedule {
-            daily: Some(StandingDaily {
+    fn daily(time: &str) -> AutomationTrigger {
+        AutomationTrigger::Schedule(AutomationSchedule {
+            daily: Some(AutomationDaily {
                 time: time.to_owned(),
             }),
-            ..StandingSchedule::default()
+            ..AutomationSchedule::default()
         })
     }
 
@@ -176,17 +176,17 @@ mod standing_work {
             command: Id::new(),
             settles_command: false,
             allow_silent: false,
-            origin: RunOrigin::StandingWork,
+            origin: RunOrigin::Automation,
             origin_attended: false,
-            origin_standing_work: None,
-            standing_work: Some(work),
+            origin_automation: None,
+            automation: Some(work),
             quiet: false,
-            standing_command: None,
-            standing_interval: None,
-            standing_generation: None,
-            standing_scheduled_at: None,
-            standing_manual: false,
-            standing_instruction: None,
+            automation_command: None,
+            automation_interval: None,
+            automation_generation: None,
+            automation_scheduled_at: None,
+            automation_manual: false,
+            automation_instruction: None,
             session_time_zone: None,
             budget_deadline: None,
             message: Id::new(),
@@ -229,10 +229,10 @@ mod standing_work {
     ) -> neha_record::state::RunView {
         let mut run = run_view(work, bot, chat, user, RunStatus::Succeeded);
         run.quiet = true;
-        run.standing_command = Some("check".to_owned());
-        run.standing_interval = Some(300);
-        run.standing_generation = Some(0);
-        run.standing_scheduled_at = Some(at);
+        run.automation_command = Some("check".to_owned());
+        run.automation_interval = Some(300);
+        run.automation_generation = Some(0);
+        run.automation_scheduled_at = Some(at);
         run.seq = Seq::from_i64(seq).unwrap();
         run.actions.push(neha_record::state::ActionView {
             id: Id::new(),
@@ -265,10 +265,10 @@ mod standing_work {
     fn firing(
         _work: Id,
         at: Timestamp,
-        outcome: StandingOutcome,
+        outcome: AutomationOutcome,
         _seq: i64,
-    ) -> StandingWorkFireView {
-        StandingWorkFireView {
+    ) -> AutomationFireView {
+        AutomationFireView {
             scheduled_at: at,
             fired_at: at,
             outcome,
@@ -315,8 +315,8 @@ mod standing_work {
             Arc::new(neha_record::clock::ManualClock::default()),
             Duration::from_secs(30 * 60),
         );
-        let control = StandingControl::new(LimitsConfig::default());
-        let ops = StandingOps {
+        let control = AutomationControl::new(LimitsConfig::default());
+        let ops = AutomationOps {
             store: &store,
             state: &state,
             events: &events,
@@ -337,9 +337,9 @@ mod standing_work {
                 chat,
                 user,
                 "once".to_owned(),
-                StandingTrigger::Schedule(StandingSchedule {
+                AutomationTrigger::Schedule(AutomationSchedule {
                     at: Some(at),
-                    ..StandingSchedule::default()
+                    ..AutomationSchedule::default()
                 }),
                 "do it".to_owned(),
                 "UTC".to_owned(),
@@ -352,7 +352,7 @@ mod standing_work {
         assert!(!ops.view(work.work).unwrap().done);
         let outcomes = fired_outcomes(&store).await;
         let run = match &outcomes[0] {
-            StandingOutcome::Started { run, .. } => *run,
+            AutomationOutcome::Started { run, .. } => *run,
             _ => panic!("the one-time schedule started a run"),
         };
         let finished = EventDraft::new(
@@ -369,12 +369,12 @@ mod standing_work {
             .await
             .unwrap();
         let mut cold_base = ColdSnapshot::default();
-        cold_base.standing_firings.insert(
+        cold_base.automation_firings.insert(
             work.work,
             vec![firing(
                 work.work,
                 at,
-                StandingOutcome::Started { run, check: None },
+                AutomationOutcome::Started { run, check: None },
                 1,
             )],
         );
@@ -392,7 +392,7 @@ mod standing_work {
                 user,
                 Id::new(),
                 "pause-done".to_owned(),
-                neha::record::StandingWorkUpdate {
+                neha::record::AutomationUpdate {
                     work: work.work,
                     name: None,
                     trigger: None,
@@ -417,8 +417,8 @@ mod standing_work {
             Arc::new(neha_record::clock::ManualClock::default()),
             Duration::from_secs(30 * 60),
         );
-        let control = StandingControl::new(LimitsConfig::default());
-        let ops = StandingOps {
+        let control = AutomationControl::new(LimitsConfig::default());
+        let ops = AutomationOps {
             store: &store,
             state: &state,
             events: &events,
@@ -476,9 +476,9 @@ mod standing_work {
                 chat,
                 user,
                 "once".to_owned(),
-                StandingTrigger::Schedule(StandingSchedule {
+                AutomationTrigger::Schedule(AutomationSchedule {
                     at: Some(at),
-                    ..StandingSchedule::default()
+                    ..AutomationSchedule::default()
                 }),
                 "do it".to_owned(),
                 "UTC".to_owned(),
@@ -490,7 +490,7 @@ mod standing_work {
             .unwrap();
         let outcomes = fired_outcomes(&store).await;
         let run = match &outcomes[0] {
-            StandingOutcome::Started { run, .. } => *run,
+            AutomationOutcome::Started { run, .. } => *run,
             _ => panic!("the one-time schedule started a run"),
         };
         let finished = EventDraft::new(
@@ -508,7 +508,7 @@ mod standing_work {
             .unwrap();
         neha_bot::error::BotError::apply(&state, &appended.events).unwrap();
         let historical = EventDraft::new(
-            EventKind::StandingWorkUpdated,
+            EventKind::AutomationUpdated,
             Author::Bot(bot),
             json!({"work": work.work, "paused": true}),
         )
@@ -523,7 +523,7 @@ mod standing_work {
         neha_bot::error::BotError::apply(&state, &appended.events).unwrap();
         let mut replayed = neha_record::state::ReplayState::default();
         store.replay(&mut replayed).await.unwrap();
-        let replayed = replayed.standing_work.get(&work.work).unwrap();
+        let replayed = replayed.automation.get(&work.work).unwrap();
         assert!(replayed.done);
         assert!(!replayed.paused);
         assert_eq!(replayed.next_due, None);
@@ -540,8 +540,8 @@ mod standing_work {
             Arc::new(neha_record::clock::ManualClock::default()),
             Duration::from_secs(30 * 60),
         );
-        let control = StandingControl::new(LimitsConfig::default());
-        let ops = StandingOps {
+        let control = AutomationControl::new(LimitsConfig::default());
+        let ops = AutomationOps {
             store: &store,
             state: &state,
             events: &events,
@@ -560,9 +560,9 @@ mod standing_work {
                 chat,
                 user,
                 "paused".to_owned(),
-                StandingTrigger::Schedule(StandingSchedule {
+                AutomationTrigger::Schedule(AutomationSchedule {
                     every_seconds: Some(300),
-                    ..StandingSchedule::default()
+                    ..AutomationSchedule::default()
                 }),
                 "do it".to_owned(),
                 "UTC".to_owned(),
@@ -573,7 +573,7 @@ mod standing_work {
             user,
             Id::new(),
             "pause".to_owned(),
-            neha::record::StandingWorkUpdate {
+            neha::record::AutomationUpdate {
                 work: work.work,
                 name: None,
                 trigger: None,
@@ -584,7 +584,7 @@ mod standing_work {
         .await
         .unwrap();
         let id = Id::new();
-        let arguments = neha::record::StandingWorkUpdate {
+        let arguments = neha::record::AutomationUpdate {
             work: work.work,
             name: None,
             trigger: Some(daily("09:00")),
@@ -618,8 +618,8 @@ mod standing_work {
             Arc::new(neha_record::clock::ManualClock::default()),
             Duration::from_secs(30 * 60),
         );
-        let control = StandingControl::new(LimitsConfig::default());
-        let ops = StandingOps {
+        let control = AutomationControl::new(LimitsConfig::default());
+        let ops = AutomationOps {
             store: &store,
             state: &state,
             events: &events,
@@ -638,9 +638,9 @@ mod standing_work {
                 chat,
                 user,
                 "admission".to_owned(),
-                StandingTrigger::Schedule(StandingSchedule {
+                AutomationTrigger::Schedule(AutomationSchedule {
                     every_seconds: Some(300),
-                    ..StandingSchedule::default()
+                    ..AutomationSchedule::default()
                 }),
                 "do it".to_owned(),
                 "UTC".to_owned(),
@@ -654,27 +654,27 @@ mod standing_work {
         state
             .write()
             .unwrap()
-            .standing_work
+            .automation
             .get_mut(&work.work)
             .unwrap()
             .paused = true;
         assert!(matches!(
             ops.admission(&work, true, None, true).await.unwrap(),
-            Admission::Skip(StandingSkipReason::Paused, _)
+            Admission::Skip(AutomationSkipReason::Paused, _)
         ));
         state
             .write()
             .unwrap()
-            .standing_work
+            .automation
             .get_mut(&work.work)
             .unwrap()
             .paused = false;
-        state.write().unwrap().standing_work_paused = true;
+        state.write().unwrap().automations_paused = true;
         assert!(matches!(
             ops.admission(&work, true, None, true).await.unwrap(),
-            Admission::Skip(StandingSkipReason::Paused, _)
+            Admission::Skip(AutomationSkipReason::Paused, _)
         ));
-        state.write().unwrap().standing_work_paused = false;
+        state.write().unwrap().automations_paused = false;
         state.write().unwrap().chats.remove(&chat);
         assert!(matches!(
             ops.admission(&work, true, None, true).await.unwrap(),
@@ -685,7 +685,7 @@ mod standing_work {
         state.write().unwrap().runs.insert(active.id, active);
         assert!(matches!(
             ops.admission(&work, true, None, true).await.unwrap(),
-            Admission::Skip(StandingSkipReason::Active, _)
+            Admission::Skip(AutomationSkipReason::Active, _)
         ));
         state.write().unwrap().runs.clear();
         let now = expiry.clock().now();
@@ -693,7 +693,7 @@ mod standing_work {
         seed_standing_admissions(&mut state.write().unwrap(), admitted, 60);
         assert!(matches!(
             ops.admission(&work, true, None, true).await.unwrap(),
-            Admission::Skip(StandingSkipReason::Throttled, _)
+            Admission::Skip(AutomationSkipReason::Throttled, _)
         ));
     }
 
@@ -757,12 +757,12 @@ mod standing_work {
                 Arc::new(neha_record::clock::ManualClock::default()),
                 Duration::from_secs(30 * 60),
             );
-            let control = StandingControl::new(LimitsConfig {
-                standing_work_concurrent: concurrent,
+            let control = AutomationControl::new(LimitsConfig {
+                automations_concurrent: concurrent,
                 ..LimitsConfig::default()
             });
             let initial_state = state.read().unwrap().clone();
-            let ops = StandingOps {
+            let ops = AutomationOps {
                 store: &store,
                 state: &state,
                 events: &events,
@@ -781,9 +781,9 @@ mod standing_work {
                     chat,
                     user,
                     "offline".to_owned(),
-                    StandingTrigger::Schedule(StandingSchedule {
+                    AutomationTrigger::Schedule(AutomationSchedule {
                         every_seconds: Some(300),
-                        ..StandingSchedule::default()
+                        ..AutomationSchedule::default()
                     }),
                     "do it".to_owned(),
                     "UTC".to_owned(),
@@ -814,7 +814,7 @@ mod standing_work {
             }
             let active: Vec<_> = replayed
                 .all_runs()
-                .filter(|run| run.standing_work == Some(work.work))
+                .filter(|run| run.automation == Some(work.work))
                 .collect();
             assert_eq!(active.len(), 3);
             assert_eq!(
@@ -829,7 +829,7 @@ mod standing_work {
                 .find(|run| run.status == RunStatus::Queued)
                 .unwrap();
             assert_eq!(
-                latest.standing_scheduled_at,
+                latest.automation_scheduled_at,
                 Some(Timestamp::from_microseconds(first.as_microseconds() + 600_000_000).unwrap())
             );
         }
@@ -846,8 +846,8 @@ mod standing_work {
             Arc::new(neha_record::clock::ManualClock::default()),
             Duration::from_secs(30 * 60),
         );
-        let control = StandingControl::new(LimitsConfig::default());
-        let ops = StandingOps {
+        let control = AutomationControl::new(LimitsConfig::default());
+        let ops = AutomationOps {
             store: &store,
             state: &state,
             events: &events,
@@ -866,9 +866,9 @@ mod standing_work {
                 chat,
                 user,
                 format!("work {index}"),
-                StandingTrigger::Schedule(StandingSchedule {
+                AutomationTrigger::Schedule(AutomationSchedule {
                     every_seconds: Some(300),
-                    ..StandingSchedule::default()
+                    ..AutomationSchedule::default()
                 }),
                 "do it".to_owned(),
                 "UTC".to_owned(),
@@ -879,7 +879,7 @@ mod standing_work {
         let completed = state
             .read()
             .unwrap()
-            .standing_work
+            .automation
             .values()
             .next()
             .unwrap()
@@ -888,7 +888,7 @@ mod standing_work {
             user,
             Id::new(),
             "pause".to_owned(),
-            neha::record::StandingWorkUpdate {
+            neha::record::AutomationUpdate {
                 work: completed,
                 name: None,
                 trigger: None,
@@ -906,9 +906,9 @@ mod standing_work {
                 chat,
                 user,
                 "paused still counts".to_owned(),
-                StandingTrigger::Schedule(StandingSchedule {
+                AutomationTrigger::Schedule(AutomationSchedule {
                     every_seconds: Some(300),
-                    ..StandingSchedule::default()
+                    ..AutomationSchedule::default()
                 }),
                 "do it".to_owned(),
                 "UTC".to_owned(),
@@ -917,7 +917,7 @@ mod standing_work {
         assert!(paused_refusal.is_err());
         {
             let mut state = state.write().unwrap();
-            let work = state.standing_work.get_mut(&completed).unwrap();
+            let work = state.automation.get_mut(&completed).unwrap();
             work.paused = false;
             work.done = true;
         }
@@ -929,9 +929,9 @@ mod standing_work {
                 chat,
                 user,
                 "replaces a completed item".to_owned(),
-                StandingTrigger::Schedule(StandingSchedule {
+                AutomationTrigger::Schedule(AutomationSchedule {
                     every_seconds: Some(300),
-                    ..StandingSchedule::default()
+                    ..AutomationSchedule::default()
                 }),
                 "do it".to_owned(),
                 "UTC".to_owned(),
@@ -946,9 +946,9 @@ mod standing_work {
                 chat,
                 user,
                 "one too many".to_owned(),
-                StandingTrigger::Schedule(StandingSchedule {
+                AutomationTrigger::Schedule(AutomationSchedule {
                     every_seconds: Some(300),
-                    ..StandingSchedule::default()
+                    ..AutomationSchedule::default()
                 }),
                 "do it".to_owned(),
                 "UTC".to_owned(),
@@ -968,8 +968,8 @@ mod standing_work {
             Arc::new(neha_record::clock::ManualClock::default()),
             Duration::from_secs(30 * 60),
         );
-        let control = StandingControl::new(LimitsConfig::default());
-        let ops = StandingOps {
+        let control = AutomationControl::new(LimitsConfig::default());
+        let ops = AutomationOps {
             store: &store,
             state: &state,
             events: &events,
@@ -981,9 +981,9 @@ mod standing_work {
             quota: None,
         };
         let every_five_minutes = || {
-            StandingTrigger::Schedule(StandingSchedule {
+            AutomationTrigger::Schedule(AutomationSchedule {
                 every_seconds: Some(300),
-                ..StandingSchedule::default()
+                ..AutomationSchedule::default()
             })
         };
 
@@ -1017,7 +1017,7 @@ mod standing_work {
             "an unpaused Space keeps the existing result shape: {result}"
         );
 
-        state.write().unwrap().standing_work_paused = true;
+        state.write().unwrap().automations_paused = true;
         let command = Id::new();
         let paused = ops
             .create(
@@ -1063,8 +1063,8 @@ mod standing_work {
             Arc::new(neha_record::clock::ManualClock::default()),
             Duration::from_secs(30 * 60),
         );
-        let control = StandingControl::new(LimitsConfig::default());
-        let ops = StandingOps {
+        let control = AutomationControl::new(LimitsConfig::default());
+        let ops = AutomationOps {
             store: &store,
             state: &state,
             events: &events,
@@ -1084,9 +1084,9 @@ mod standing_work {
                 chat,
                 user,
                 "lesson reminder".to_owned(),
-                StandingTrigger::Schedule(StandingSchedule {
+                AutomationTrigger::Schedule(AutomationSchedule {
                     at: Some("2026-12-21T23:30:00Z".parse::<Timestamp>().unwrap()),
-                    ..StandingSchedule::default()
+                    ..AutomationSchedule::default()
                 }),
                 "Prepare the lesson.".to_owned(),
                 "Asia/Shanghai".to_owned(),
@@ -1112,12 +1112,12 @@ mod standing_work {
             user,
             updated_command,
             "update:local-weekday".to_owned(),
-            neha::record::StandingWorkUpdate {
+            neha::record::AutomationUpdate {
                 work: created.work,
                 name: None,
-                trigger: Some(StandingTrigger::Schedule(StandingSchedule {
+                trigger: Some(AutomationTrigger::Schedule(AutomationSchedule {
                     at: Some("2026-12-23T23:30:00Z".parse::<Timestamp>().unwrap()),
-                    ..StandingSchedule::default()
+                    ..AutomationSchedule::default()
                 })),
                 prompt: None,
                 paused: None,
@@ -1144,7 +1144,7 @@ mod standing_work {
             user,
             paused_command,
             "pause:local-weekday".to_owned(),
-            neha::record::StandingWorkUpdate {
+            neha::record::AutomationUpdate {
                 work: created.work,
                 name: None,
                 trigger: None,
@@ -1175,8 +1175,8 @@ mod standing_work {
             Arc::new(neha_record::clock::ManualClock::default()),
             Duration::from_secs(30 * 60),
         );
-        let control = StandingControl::new(LimitsConfig::default());
-        let ops = StandingOps {
+        let control = AutomationControl::new(LimitsConfig::default());
+        let ops = AutomationOps {
             store: &store,
             state: &state,
             events: &events,
@@ -1195,9 +1195,9 @@ mod standing_work {
                 chat,
                 user,
                 "target".to_owned(),
-                StandingTrigger::Schedule(StandingSchedule {
+                AutomationTrigger::Schedule(AutomationSchedule {
                     every_seconds: Some(300),
-                    ..StandingSchedule::default()
+                    ..AutomationSchedule::default()
                 }),
                 "do it".to_owned(),
                 "UTC".to_owned(),
@@ -1214,9 +1214,9 @@ mod standing_work {
                     chat,
                     user,
                     format!("other {index}"),
-                    StandingTrigger::Schedule(StandingSchedule {
+                    AutomationTrigger::Schedule(AutomationSchedule {
                         every_seconds: Some(300),
-                        ..StandingSchedule::default()
+                        ..AutomationSchedule::default()
                     }),
                     "do it".to_owned(),
                     "UTC".to_owned(),
@@ -1234,8 +1234,8 @@ mod standing_work {
             .unwrap();
         assert!(matches!(
             result,
-            FireResult::Fired(StandingOutcome::Skipped {
-                reason: StandingSkipReason::Throttled,
+            FireResult::Fired(AutomationOutcome::Skipped {
+                reason: AutomationSkipReason::Throttled,
                 ..
             })
         ));
@@ -1251,8 +1251,8 @@ mod standing_work {
             .unwrap();
         assert!(matches!(
             result,
-            FireResult::Fired(StandingOutcome::Skipped {
-                reason: StandingSkipReason::Throttled,
+            FireResult::Fired(AutomationOutcome::Skipped {
+                reason: AutomationSkipReason::Throttled,
                 ..
             })
         ));
@@ -1270,8 +1270,8 @@ mod standing_work {
             Arc::new(neha_record::clock::ManualClock::default()),
             Duration::from_secs(30 * 60),
         );
-        let control = StandingControl::new(LimitsConfig::default());
-        let ops = StandingOps {
+        let control = AutomationControl::new(LimitsConfig::default());
+        let ops = AutomationOps {
             store: &store,
             state: &state,
             events: &events,
@@ -1292,7 +1292,7 @@ mod standing_work {
                     chat,
                     user,
                     format!("watch {index}"),
-                    StandingTrigger::Watch(neha::record::StandingWatch {
+                    AutomationTrigger::Watch(neha::record::AutomationWatch {
                         command: "true".to_owned(),
                         every_seconds: 300,
                     }),
@@ -1332,8 +1332,8 @@ mod standing_work {
             .unwrap();
         assert!(matches!(
             second,
-            FireResult::Fired(StandingOutcome::Skipped {
-                reason: StandingSkipReason::Throttled,
+            FireResult::Fired(AutomationOutcome::Skipped {
+                reason: AutomationSkipReason::Throttled,
                 ..
             })
         ));
@@ -1343,7 +1343,7 @@ mod standing_work {
                 .unwrap()
                 .runs
                 .values()
-                .filter(|run| run.quiet && run.standing_work == Some(work[0].work))
+                .filter(|run| run.quiet && run.automation == Some(work[0].work))
                 .count(),
             1
         );
@@ -1360,8 +1360,8 @@ mod standing_work {
             Arc::new(neha_record::clock::ManualClock::default()),
             Duration::from_secs(30 * 60),
         );
-        let control = StandingControl::new(LimitsConfig::default());
-        let ops = StandingOps {
+        let control = AutomationControl::new(LimitsConfig::default());
+        let ops = AutomationOps {
             store: &store,
             state: &state,
             events: &events,
@@ -1380,7 +1380,7 @@ mod standing_work {
                 chat,
                 user,
                 "watch".to_owned(),
-                StandingTrigger::Watch(neha::record::StandingWatch {
+                AutomationTrigger::Watch(neha::record::AutomationWatch {
                     command: "check".to_owned(),
                     every_seconds: 300,
                 }),
@@ -1406,7 +1406,7 @@ mod standing_work {
         let outcomes = fired_outcomes(&store).await;
         assert!(outcomes.iter().any(|firing| matches!(
             firing,
-            StandingOutcome::Started { check: Some(check), .. } if *check == current.id
+            AutomationOutcome::Started { check: Some(check), .. } if *check == current.id
         )));
         let baseline = ops.view(work.work).unwrap().fingerprint;
 
@@ -1422,8 +1422,8 @@ mod standing_work {
         let outcomes = fired_outcomes(&store).await;
         assert!(outcomes.iter().any(|firing| matches!(
             firing,
-            StandingOutcome::Skipped {
-                reason: StandingSkipReason::Throttled,
+            AutomationOutcome::Skipped {
+                reason: AutomationSkipReason::Throttled,
                 ..
             }
         )));
@@ -1438,7 +1438,7 @@ mod standing_work {
             let synthetic_runs = state
                 .runs
                 .values()
-                .filter(|run| run.standing_work == Some(synthetic_work))
+                .filter(|run| run.automation == Some(synthetic_work))
                 .map(|run| run.id)
                 .take(2)
                 .collect::<Vec<_>>();
@@ -1450,7 +1450,7 @@ mod standing_work {
         let outcomes = fired_outcomes(&store).await;
         assert!(outcomes.iter().any(|firing| matches!(
             firing,
-            StandingOutcome::Started { check: Some(check), .. } if *check == retry.id
+            AutomationOutcome::Started { check: Some(check), .. } if *check == retry.id
         )));
     }
 
@@ -1475,7 +1475,7 @@ mod standing_work {
              standing_work_id, standing_scheduled_at, status, seq, usage_seq, cwd_writable, \
              usage_uncached_input, usage_cache_read, usage_cache_write, usage_output, \
              usage_reasoning, steps_json, plan_json\
-             ) VALUES (?, ?, ?, ?, ?, ?, 'standing_work', 1, ?, ?, 'succeeded', ?, 0, 0, \
+             ) VALUES (?, ?, ?, ?, ?, ?, 'automation', 1, ?, ?, 'succeeded', ?, 0, 0, \
              0, 0, 0, 0, 0, '[]', '[]')",
             )
             .bind(previous.id.to_string())
@@ -1485,7 +1485,7 @@ mod standing_work {
             .bind(previous.command.to_string())
             .bind(previous.message.to_string())
             .bind(work.to_string())
-            .bind(previous.standing_scheduled_at.unwrap().as_microseconds())
+            .bind(previous.automation_scheduled_at.unwrap().as_microseconds())
             .bind(previous.seq.as_i64())
             .execute(pool)
             .await
@@ -1498,7 +1498,7 @@ mod standing_work {
              standing_generation, standing_manual, status, seq, usage_seq, cwd_writable, \
              usage_uncached_input, usage_cache_read, usage_cache_write, usage_output, \
              usage_reasoning, steps_json, plan_json\
-             ) VALUES (?, ?, ?, ?, ?, ?, 'standing_work', 1, ?, ?, ?, ?, ?, 0, 'succeeded', \
+             ) VALUES (?, ?, ?, ?, ?, ?, 'automation', 1, ?, ?, ?, ?, ?, 0, 'succeeded', \
              ?, 0, 0, 0, 0, 0, 0, 0, '[]', '[]')",
             )
             .bind(previous.id.to_string())
@@ -1508,10 +1508,10 @@ mod standing_work {
             .bind(previous.command.to_string())
             .bind(previous.message.to_string())
             .bind(work.to_string())
-            .bind(previous.standing_scheduled_at.unwrap().as_microseconds())
-            .bind(previous.standing_command.as_deref())
-            .bind(previous.standing_interval.map(|value| value as i64))
-            .bind(previous.standing_generation.map(|value| value as i64))
+            .bind(previous.automation_scheduled_at.unwrap().as_microseconds())
+            .bind(previous.automation_command.as_deref())
+            .bind(previous.automation_interval.map(|value| value as i64))
+            .bind(previous.automation_generation.map(|value| value as i64))
             .bind(previous.seq.as_i64())
             .execute(pool)
             .await
@@ -1547,8 +1547,8 @@ mod standing_work {
          (work_id, scheduled_at, fired_at, outcome_json, run_id) VALUES (?, ?, 0, ?, ?)",
         )
         .bind(work.to_string())
-        .bind(previous.standing_scheduled_at.unwrap().as_microseconds())
-        .bind(serde_json::to_string(&StandingOutcome::Checked { run: previous.id }).unwrap())
+        .bind(previous.automation_scheduled_at.unwrap().as_microseconds())
+        .bind(serde_json::to_string(&AutomationOutcome::Checked { run: previous.id }).unwrap())
         .bind(previous.id.to_string())
         .execute(pool)
         .await
@@ -1560,7 +1560,7 @@ mod standing_work {
                  WHERE work_id = ? AND scheduled_at = ?",
                 )
                 .bind(work.to_string())
-                .bind(previous.standing_scheduled_at.unwrap().as_microseconds())
+                .bind(previous.automation_scheduled_at.unwrap().as_microseconds())
                 .execute(pool)
                 .await
                 .unwrap();
@@ -1594,8 +1594,8 @@ mod standing_work {
                 Arc::new(neha_record::clock::ManualClock::default()),
                 Duration::from_secs(30 * 60),
             );
-            let control = StandingControl::new(LimitsConfig::default());
-            let ops = StandingOps {
+            let control = AutomationControl::new(LimitsConfig::default());
+            let ops = AutomationOps {
                 store: &store,
                 state: &state,
                 events: &events,
@@ -1614,7 +1614,7 @@ mod standing_work {
                     chat,
                     user,
                     "watch".to_owned(),
-                    StandingTrigger::Watch(neha::record::StandingWatch {
+                    AutomationTrigger::Watch(neha::record::AutomationWatch {
                         command: "check".to_owned(),
                         every_seconds: 300,
                     }),
@@ -1649,7 +1649,7 @@ mod standing_work {
             assert!(
                 outcomes.iter().any(|firing| matches!(
                     firing,
-                    StandingOutcome::Started { check: Some(check), .. } if *check == current.id
+                    AutomationOutcome::Started { check: Some(check), .. } if *check == current.id
                 )),
                 "mode={mode:?} must compare against the previous shell"
             );
@@ -1668,8 +1668,8 @@ mod standing_work {
             Arc::new(neha_record::clock::ManualClock::default()),
             Duration::from_secs(30 * 60),
         );
-        let control = StandingControl::new(LimitsConfig::default());
-        let ops = StandingOps {
+        let control = AutomationControl::new(LimitsConfig::default());
+        let ops = AutomationOps {
             store: &store,
             state: &state,
             events: &events,
@@ -1688,7 +1688,7 @@ mod standing_work {
                 chat,
                 user,
                 "watch".to_owned(),
-                StandingTrigger::Watch(neha::record::StandingWatch {
+                AutomationTrigger::Watch(neha::record::AutomationWatch {
                     command: "check".to_owned(),
                     every_seconds: 300,
                 }),
@@ -1723,14 +1723,14 @@ mod standing_work {
         assert!(
             history.iter().any(|firing| matches!(
                 firing,
-                StandingOutcome::Checked { run } if *run == current.id
+                AutomationOutcome::Checked { run } if *run == current.id
             )),
             "Hot must compare against the newer legacy baseline B"
         );
         assert!(
             !history.iter().any(|firing| matches!(
                 firing,
-                StandingOutcome::Started { check: Some(check), .. } if *check == current.id
+                AutomationOutcome::Started { check: Some(check), .. } if *check == current.id
             )),
             "the older complete projection A must not hide baseline B"
         );
@@ -1748,8 +1748,8 @@ mod standing_work {
             Arc::new(neha_record::clock::ManualClock::default()),
             Duration::from_secs(30 * 60),
         );
-        let control = StandingControl::new(LimitsConfig::default());
-        let ops = StandingOps {
+        let control = AutomationControl::new(LimitsConfig::default());
+        let ops = AutomationOps {
             store: &store,
             state: &state,
             events: &events,
@@ -1768,9 +1768,9 @@ mod standing_work {
                 chat,
                 user,
                 "failures".to_owned(),
-                StandingTrigger::Schedule(StandingSchedule {
+                AutomationTrigger::Schedule(AutomationSchedule {
                     every_seconds: Some(300),
-                    ..StandingSchedule::default()
+                    ..AutomationSchedule::default()
                 }),
                 "do it".to_owned(),
                 "UTC".to_owned(),
@@ -1785,7 +1785,7 @@ mod standing_work {
             history.push(firing(
                 work.work,
                 Timestamp::from_microseconds(index).unwrap(),
-                StandingOutcome::Started {
+                AutomationOutcome::Started {
                     run: run.id,
                     check: None,
                 },
@@ -1794,7 +1794,7 @@ mod standing_work {
             runs.push(run);
         }
         let mut cold_base = ColdSnapshot::default();
-        cold_base.standing_firings.insert(work.work, history);
+        cold_base.automation_firings.insert(work.work, history);
         let mut cold = ColdStore::from_snapshot(cold_base, ReadSet::all());
         for run in runs {
             let event = Event {
@@ -1829,7 +1829,7 @@ mod standing_work {
             user,
             Id::new(),
             "resume".to_owned(),
-            neha::record::StandingWorkUpdate {
+            neha::record::AutomationUpdate {
                 work: work.work,
                 name: None,
                 trigger: None,
@@ -1840,7 +1840,7 @@ mod standing_work {
         .await
         .unwrap();
         let mut second_history = cold
-            .standing_firing_history(&work.work)
+            .automation_firing_history(&work.work)
             .cloned()
             .unwrap_or_default();
         second_history.reverse();
@@ -1851,7 +1851,7 @@ mod standing_work {
             second_history.push(firing(
                 work.work,
                 Timestamp::from_microseconds(100 + index).unwrap(),
-                StandingOutcome::Started {
+                AutomationOutcome::Started {
                     run: run.id,
                     check: None,
                 },
@@ -1861,7 +1861,7 @@ mod standing_work {
         }
         let mut second_base = ColdSnapshot::default();
         second_base
-            .standing_firings
+            .automation_firings
             .insert(work.work, second_history);
         let mut cold = ColdStore::from_snapshot(second_base, ReadSet::all());
         for run in second_runs {
@@ -1884,7 +1884,7 @@ mod standing_work {
         assert_eq!(
             events
                 .iter()
-                .filter(|event| event.kind == EventKind::StandingWorkAutoPaused)
+                .filter(|event| event.kind == EventKind::AutomationAutoPaused)
                 .count(),
             2
         );

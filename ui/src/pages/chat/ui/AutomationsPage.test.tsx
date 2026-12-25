@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Account, Bot, Commands, StandingWorkView } from "@/shared/api";
+import type { Account, AutomationView, Bot, Commands } from "@/shared/api";
 import { setLocale, t } from "@/shared/i18n";
 import AutomationsPage from "./AutomationsPage";
 
@@ -14,7 +14,7 @@ const bot = {
 const admin = { id: "u1", display_name: "Ada", is_admin: true, role: "owner" } as Account;
 const member = { id: "u2", display_name: "Lin", is_admin: false, role: "member" } as Account;
 
-function work(overrides: Partial<StandingWorkView> = {}): StandingWorkView {
+function work(overrides: Partial<AutomationView> = {}): AutomationView {
   return {
     work: "w1",
     bot: "b1",
@@ -49,8 +49,8 @@ afterEach(cleanup);
 describe("AutomationsPage", () => {
   it("lists an Automation under its Bot and pauses it in place", async () => {
     const { commands: transport, calls } = commands((name) => {
-      if (name === "standing_work_list") return [work()];
-      if (name === "space_settings") return { standing_work_paused: false };
+      if (name === "automation_list") return [work()];
+      if (name === "space_settings") return { automations_paused: false };
       return {};
     });
     const onOpenBot = vi.fn();
@@ -72,7 +72,7 @@ describe("AutomationsPage", () => {
     fireEvent.click(view.getByRole("switch", { name: "Pause every morning" }));
     await waitFor(() =>
       expect(calls).toContainEqual({
-        name: "standing_work_update",
+        name: "automation_update",
         args: { work: "w1", paused: true },
       }),
     );
@@ -83,13 +83,13 @@ describe("AutomationsPage", () => {
 
   it("orders Automations under a Bot by their record cursor, not their text", async () => {
     const { commands: transport } = commands((name) => {
-      if (name === "standing_work_list") {
+      if (name === "automation_list") {
         return [
           work({ work: "w10", name: "later", seq: "10" }),
           work({ work: "w9", name: "earlier", seq: "9" }),
         ];
       }
-      if (name === "space_settings") return { standing_work_paused: false };
+      if (name === "space_settings") return { automations_paused: false };
       return {};
     });
     const view = render(() => (
@@ -110,9 +110,9 @@ describe("AutomationsPage", () => {
 
   it("shows a Group reader the row without the controls it cannot use", async () => {
     const { commands: transport } = commands((name) =>
-      name === "standing_work_list"
+      name === "automation_list"
         ? [work({ can_manage: undefined })]
-        : { standing_work_paused: false },
+        : { automations_paused: false },
     );
     const view = render(() => (
       <AutomationsPage
@@ -133,7 +133,7 @@ describe("AutomationsPage", () => {
 
   it("says when the Space pauses Automations and when there are none", async () => {
     const { commands: transport } = commands((name) =>
-      name === "standing_work_list" ? [] : { standing_work_paused: true },
+      name === "automation_list" ? [] : { automations_paused: true },
     );
     const view = render(() => (
       <AutomationsPage
@@ -165,9 +165,9 @@ describe("AutomationsPage", () => {
         ...(workday_calendar_known === undefined ? {} : { workday_calendar_known }),
       });
     const { commands: transport } = commands((name) =>
-      name === "standing_work_list"
+      name === "automation_list"
         ? [row("known", true), row("unknown", false)]
-        : { standing_work_paused: false },
+        : { automations_paused: false },
     );
     const view = render(() => (
       <AutomationsPage
@@ -189,14 +189,14 @@ describe("AutomationsPage", () => {
   it("lets an admin pause and resume all Automations from the status area", async () => {
     let paused = false;
     const { commands: transport, calls } = commands((name, args) => {
-      if (name === "standing_work_list") return [work()];
+      if (name === "automation_list") return [work()];
       if (name === "space_settings") {
-        return { standing_work_paused: paused, allow_personal_providers: true };
+        return { automations_paused: paused, allow_personal_providers: true };
       }
       if (name === "space_update") {
         paused =
-          (args as { standing_work_paused?: boolean } | undefined)?.standing_work_paused === true;
-        return { standing_work_paused: paused };
+          (args as { automations_paused?: boolean } | undefined)?.automations_paused === true;
+        return { automations_paused: paused };
       }
       return {};
     });
@@ -222,7 +222,7 @@ describe("AutomationsPage", () => {
     await waitFor(() =>
       expect(calls).toContainEqual({
         name: "space_update",
-        args: { standing_work_paused: true },
+        args: { automations_paused: true },
       }),
     );
     await waitFor(() =>
@@ -246,13 +246,13 @@ describe("AutomationsPage", () => {
       vi.useRealTimers();
     }
     fireEvent.click(runNow());
-    expect(calls.some((call) => call.name === "standing_work_run")).toBe(false);
+    expect(calls.some((call) => call.name === "automation_run")).toBe(false);
 
     fireEvent.click(view.getByRole("button", { name: "Resume all Automations" }));
     await waitFor(() =>
       expect(calls).toContainEqual({
         name: "space_update",
-        args: { standing_work_paused: false },
+        args: { automations_paused: false },
       }),
     );
     await waitFor(() => expect(view.container.textContent).toContain("Automations are running"));
@@ -261,7 +261,7 @@ describe("AutomationsPage", () => {
 
   it("shows a member paused status read-only", async () => {
     const { commands: transport } = commands((name) =>
-      name === "standing_work_list" ? [work()] : { standing_work_paused: true },
+      name === "automation_list" ? [work()] : { automations_paused: true },
     );
     const view = render(() => (
       <AutomationsPage
@@ -289,7 +289,7 @@ describe("AutomationsPage", () => {
 
   it("uses the personal voice for a solo Local Space", async () => {
     const { commands: transport } = commands((name) =>
-      name === "standing_work_list" ? [work()] : { standing_work_paused: true },
+      name === "automation_list" ? [work()] : { automations_paused: true },
     );
     const view = render(() => (
       <AutomationsPage
@@ -317,7 +317,7 @@ describe("AutomationsPage", () => {
   it("follows a live pause policy without re-reading the page", async () => {
     const [livePaused, setLivePaused] = createSignal<boolean | null>(null);
     const { commands: transport, calls } = commands((name) =>
-      name === "standing_work_list" ? [work()] : { standing_work_paused: false },
+      name === "automation_list" ? [work()] : { automations_paused: false },
     );
     const view = render(() => (
       <AutomationsPage
@@ -365,10 +365,10 @@ describe("AutomationsPage management", () => {
 
   it("filters the list by Bot from the filter chips", async () => {
     const { commands: transport } = commands((name) => {
-      if (name === "standing_work_list") {
+      if (name === "automation_list") {
         return [work(), work({ work: "w2", bot: "b2", name: "weekly review", seq: "2" })];
       }
-      if (name === "space_settings") return { standing_work_paused: false };
+      if (name === "space_settings") return { automations_paused: false };
       return {};
     });
     const view = render(() => (
@@ -404,9 +404,9 @@ describe("AutomationsPage management", () => {
   it("expands a row's recent history and retries a failed read", async () => {
     let fail = true;
     const { commands: transport } = commands((name) => {
-      if (name === "standing_work_list") return [work()];
-      if (name === "space_settings") return { standing_work_paused: false };
-      if (name === "standing_work_history") {
+      if (name === "automation_list") return [work()];
+      if (name === "space_settings") return { automations_paused: false };
+      if (name === "automation_history") {
         if (fail) {
           fail = false;
           throw new Error("history read failed");
@@ -439,7 +439,7 @@ describe("AutomationsPage management", () => {
       ),
     );
     await waitFor(() => expect(document.querySelector('[role="menuitem"]')).toBeTruthy());
-    flush(() => fireEvent.click(menuItem(t("bot.standing.action.history"))));
+    flush(() => fireEvent.click(menuItem(t("bot.automation.action.history"))));
     const history = () =>
       view.container.querySelector<HTMLElement>('[data-automations-history="w1"]');
     await waitFor(() =>
@@ -452,8 +452,8 @@ describe("AutomationsPage management", () => {
 
   it("deletes an Automation only after an inline confirmation", async () => {
     const { commands: transport, calls } = commands((name) => {
-      if (name === "standing_work_list") return [work()];
-      if (name === "space_settings") return { standing_work_paused: false };
+      if (name === "automation_list") return [work()];
+      if (name === "space_settings") return { automations_paused: false };
       return {};
     });
     const view = render(() => (
@@ -473,19 +473,19 @@ describe("AutomationsPage management", () => {
       ),
     );
     await waitFor(() => expect(document.querySelector('[role="menuitem"]')).toBeTruthy());
-    flush(() => fireEvent.click(menuItem(t("bot.standing.action.delete"))));
+    flush(() => fireEvent.click(menuItem(t("bot.automation.action.delete"))));
     await waitFor(() =>
       expect(
-        view.getByRole("button", { name: t("bot.standing.action.confirmDelete") }),
+        view.getByRole("button", { name: t("bot.automation.action.confirmDelete") }),
       ).toBeTruthy(),
     );
-    expect(calls.some((call) => call.name === "standing_work_remove")).toBe(false);
+    expect(calls.some((call) => call.name === "automation_remove")).toBe(false);
     flush(() =>
-      fireEvent.click(view.getByRole("button", { name: t("bot.standing.action.confirmDelete") })),
+      fireEvent.click(view.getByRole("button", { name: t("bot.automation.action.confirmDelete") })),
     );
     await waitFor(() =>
       expect(calls).toContainEqual({
-        name: "standing_work_remove",
+        name: "automation_remove",
         args: { work: "w1" },
       }),
     );
@@ -493,10 +493,10 @@ describe("AutomationsPage management", () => {
 
   it("opens the Bot's Chat with a ready prompt for new and changed Automations", async () => {
     const { commands: transport } = commands((name) => {
-      if (name === "standing_work_list") {
+      if (name === "automation_list") {
         return [work(), work({ work: "w2", bot: "b2", name: "weekly review", seq: "2" })];
       }
-      return { standing_work_paused: false };
+      return { automations_paused: false };
     });
     const onCompose = vi.fn();
     const view = render(() => (

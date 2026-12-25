@@ -61,7 +61,7 @@ function runtime(
     subscribe: vi.fn(async (value: SubscriptionHandlers) => {
       handlers = value;
     }),
-    supportsStandingWork: () => true,
+    supportsAutomations: () => true,
   } as unknown as Commands;
   const readComputers = vi.fn(async () => []);
   const setBoardEvents = vi.fn();
@@ -229,26 +229,26 @@ describe("the runtime's live Space policy", () => {
       event("neha.space.updated", {
         welcome_bot: true,
         allow_personal_providers: false,
-        standing_work_paused: true,
+        automations_paused: true,
       }),
     );
     await Promise.resolve();
     flush();
     expect(chatState.spacePolicy).toEqual({
       allowPersonalProviders: false,
-      standingWorkPaused: true,
+      automationsPaused: true,
     });
     expect(chatState.standing.spacePaused).toBe(true);
 
     // A later pause-only update keeps the policy the Space did not change.
     handlers().onEvent?.(
-      event("neha.space.updated", { welcome_bot: true, standing_work_paused: false }),
+      event("neha.space.updated", { welcome_bot: true, automations_paused: false }),
     );
     await Promise.resolve();
     flush();
     expect(chatState.spacePolicy).toEqual({
       allowPersonalProviders: false,
-      standingWorkPaused: false,
+      automationsPaused: false,
     });
     expect(chatState.standing.spacePaused).toBe(false);
     expect(command.mock.calls.filter(([name]) => name === "space_settings")).toHaveLength(0);

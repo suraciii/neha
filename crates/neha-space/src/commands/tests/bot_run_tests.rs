@@ -1954,18 +1954,18 @@ mod approval {
         let schedule_work = Id::new();
         {
             let mut state = panel.space.state.write().expect("the Space state");
-            state.standing_work.insert(
+            state.automation.insert(
                 schedule_work,
-                neha_record::state::StandingWorkView {
+                neha_record::state::AutomationView {
                     work: schedule_work,
                     bot: panel.bot.id,
                     conversation: panel.bot.chat,
                     creator: panel.bot.owner,
                     name: "nightly".to_owned(),
-                    trigger: neha::record::StandingTrigger::Schedule(
-                        neha::record::StandingSchedule {
+                    trigger: neha::record::AutomationTrigger::Schedule(
+                        neha::record::AutomationSchedule {
                             every_seconds: Some(300),
-                            ..neha::record::StandingSchedule::default()
+                            ..neha::record::AutomationSchedule::default()
                         },
                     ),
                     prompt: "check build".to_owned(),
@@ -1988,7 +1988,7 @@ mod approval {
                 .get_mut(&panel.run.id)
                 .expect("the run is projected");
             run.origin_attended = false;
-            run.origin_standing_work = Some(schedule_work);
+            run.origin_automation = Some(schedule_work);
         }
         panel.set_policy(neha::record::LocalExecutionPolicy::Allow);
         set_mode(&panel, neha::record::ApprovalMode::Standard);
@@ -2601,7 +2601,7 @@ mod approval {
                 .runs
                 .get_mut(&panel.run.id)
                 .expect("the run is projected")
-                .origin = RunOrigin::StandingWork;
+                .origin = RunOrigin::Automation;
         }
 
         let card = wait_card(panel.plan(
@@ -2728,7 +2728,7 @@ mod approval {
         {
             let mut state = panel.space.state.write().expect("the Space state");
             state.runs.get_mut(&panel.run.id).expect("the Run").origin =
-                neha::record::RunOrigin::StandingWork;
+                neha::record::RunOrigin::Automation;
         }
         let card = wait_card(panel.plan("shell", json!({"command": "cargo test"})));
         assert_eq!(card.reason, ApprovalReason::Review);
@@ -3396,18 +3396,18 @@ mod approval {
         let work = Id::new();
         {
             let mut state = panel.space.state.write().expect("the Space state");
-            state.standing_work.insert(
+            state.automation.insert(
                 work,
-                neha_record::state::StandingWorkView {
+                neha_record::state::AutomationView {
                     work,
                     bot: panel.bot.id,
                     conversation: panel.bot.chat,
                     creator: panel.bot.owner,
                     name: "nightly".to_owned(),
-                    trigger: neha::record::StandingTrigger::Schedule(
-                        neha::record::StandingSchedule {
+                    trigger: neha::record::AutomationTrigger::Schedule(
+                        neha::record::AutomationSchedule {
                             every_seconds: Some(300),
-                            ..neha::record::StandingSchedule::default()
+                            ..neha::record::AutomationSchedule::default()
                         },
                     ),
                     prompt: "check the mailbox".to_owned(),
@@ -3426,10 +3426,10 @@ mod approval {
                 },
             );
             let run = state.runs.get_mut(&panel.run.id).expect("the Run");
-            run.origin = neha::record::RunOrigin::StandingWork;
+            run.origin = neha::record::RunOrigin::Automation;
             run.origin_attended = false;
-            run.origin_standing_work = Some(work);
-            run.standing_work = Some(work);
+            run.origin_automation = Some(work);
+            run.automation = Some(work);
         }
     }
 
@@ -3672,7 +3672,7 @@ mod approval {
         {
             let mut state = panel.space.state.write().expect("the Space state");
             state.runs.get_mut(&panel.run.id).expect("the Run").origin =
-                neha::record::RunOrigin::StandingWork;
+                neha::record::RunOrigin::Automation;
         }
         let card = wait_card(panel.plan("run_skill_script", mail_read_arguments()));
         assert_eq!(card.reason, ApprovalReason::FirstScriptRun);
@@ -3723,7 +3723,7 @@ mod approval {
         {
             let mut state = panel.space.state.write().expect("the Space state");
             state.runs.get_mut(&panel.run.id).expect("the Run").origin =
-                neha::record::RunOrigin::StandingWork;
+                neha::record::RunOrigin::Automation;
         }
         let card = wait_card(panel.plan("run_skill_script", mail_read_arguments()));
         assert_eq!(card.reason, ApprovalReason::Review);
@@ -3976,7 +3976,7 @@ mod approval {
         {
             let mut state = asked.space.state.write().expect("the Space state");
             state.runs.get_mut(&asked.run.id).expect("the Run").origin =
-                neha::record::RunOrigin::StandingWork;
+                neha::record::RunOrigin::Automation;
         }
         assert!(
             matches!(
@@ -4076,7 +4076,7 @@ mod approval {
                 .runs
                 .get_mut(&unattended.run.id)
                 .expect("the Run")
-                .origin = RunOrigin::StandingWork;
+                .origin = RunOrigin::Automation;
         }
         let card = wait_card(unattended.plan("run_skill_script", mail_read_arguments()));
         assert_eq!(card.reason, ApprovalReason::FirstScriptRun);
@@ -4112,7 +4112,7 @@ mod approval {
         set_mode(&panel, ApprovalMode::Auto);
         {
             let mut state = panel.space.state.write().expect("the Space state");
-            state.runs.get_mut(&panel.run.id).expect("the Run").origin = RunOrigin::StandingWork;
+            state.runs.get_mut(&panel.run.id).expect("the Run").origin = RunOrigin::Automation;
         }
 
         // The manifest's read-only declaration does not stand in for the
@@ -4198,7 +4198,7 @@ mod approval {
         // observation card-free.
         {
             let mut state = panel.space.state.write().expect("the Space state");
-            state.runs.get_mut(&panel.run.id).expect("the Run").origin = RunOrigin::StandingWork;
+            state.runs.get_mut(&panel.run.id).expect("the Run").origin = RunOrigin::Automation;
         }
         assert!(
             matches!(
@@ -6650,7 +6650,7 @@ mod lifecycle {
             allow_silent: false,
             origin,
             quiet: false,
-            standing_command: None,
+            automation_command: None,
             cwd: None,
             cwd_configured: false,
             access: AccessView {

@@ -19,7 +19,7 @@ use crate::model::ToolSpec;
 use super::EmptyArguments;
 #[cfg(test)]
 use super::{
-    AUTOMATION_CREATE, AUTOMATION_UPDATE, Call, NAMES, RECORD_NAMES, SpaceCall, StandingWorkCall,
+    AUTOMATION_CREATE, AUTOMATION_UPDATE, AutomationCall, Call, NAMES, RECORD_NAMES, SpaceCall,
     automation_specs, is_memory, parse, specs,
 };
 
@@ -1038,9 +1038,9 @@ mod library_tests {
     use serde_json::json;
 
     use super::{
-        AUTOMATION_CREATE, AUTOMATION_UPDATE, Call, DEFAULT_LIBRARY_RESULTS, LIBRARY_SEARCH,
-        LibraryKind, LibrarySearchCall, MAX_HISTORY_QUERY_BYTES, MAX_LIBRARY_RESULTS, MemoryCall,
-        NAMES, RECORD_NAMES, SpaceCall, StandingWorkCall, is_memory, parse, specs,
+        AUTOMATION_CREATE, AUTOMATION_UPDATE, AutomationCall, Call, DEFAULT_LIBRARY_RESULTS,
+        LIBRARY_SEARCH, LibraryKind, LibrarySearchCall, MAX_HISTORY_QUERY_BYTES,
+        MAX_LIBRARY_RESULTS, MemoryCall, NAMES, RECORD_NAMES, SpaceCall, is_memory, parse, specs,
     };
 
     /// Parses a library search that must be accepted, and keeps its call.
@@ -1190,8 +1190,8 @@ mod library_tests {
             "prompt": "Plan the lessons.",
         })
         .to_string();
-        let Call::Space(SpaceCall::StandingWork(StandingWorkCall::Create {
-            when: neha::record::StandingTrigger::Schedule(schedule),
+        let Call::Space(SpaceCall::Automation(AutomationCall::Create {
+            when: neha::record::AutomationTrigger::Schedule(schedule),
             ..
         })) = parse(AUTOMATION_CREATE, &create).unwrap()
         else {
@@ -1199,7 +1199,7 @@ mod library_tests {
         };
         assert_eq!(
             schedule.workdays,
-            Some(neha::record::StandingWorkdays {
+            Some(neha::record::AutomationWorkdays {
                 calendar: "CN".to_owned(),
                 time: "07:30".to_owned(),
             })
@@ -1207,20 +1207,20 @@ mod library_tests {
 
         let work = Id::new();
         let update = serde_json::json!({"work": work, "trigger": when}).to_string();
-        let Call::Space(SpaceCall::StandingWork(StandingWorkCall::Update(change))) =
+        let Call::Space(SpaceCall::Automation(AutomationCall::Update(change))) =
             parse(AUTOMATION_UPDATE, &update).unwrap()
         else {
             panic!("an Automation update call");
         };
         assert_eq!(
             change.trigger,
-            Some(neha::record::StandingTrigger::Schedule(
-                neha::record::StandingSchedule {
-                    workdays: Some(neha::record::StandingWorkdays {
+            Some(neha::record::AutomationTrigger::Schedule(
+                neha::record::AutomationSchedule {
+                    workdays: Some(neha::record::AutomationWorkdays {
                         calendar: "CN".to_owned(),
                         time: "07:30".to_owned(),
                     }),
-                    ..neha::record::StandingSchedule::default()
+                    ..neha::record::AutomationSchedule::default()
                 }
             ))
         );

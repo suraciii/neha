@@ -30,11 +30,11 @@ import { indexFiles } from "@/shared/api";
 import { byApproval, isAudienceApproval } from "@/shared/lib/chat";
 import { compareSeq, sameJson } from "@/shared/lib/primitives";
 import type { QuestionDraft } from "@/widgets/answer-cards";
+import { type AutomationState, emptyAutomations } from "./automation";
 import type { ChatQuote } from "./chatQuote";
 import { byRequest, isRequestAnswered, mergeCredentials } from "./credentials";
 import { emptyMemories } from "./panels";
 import type { ChatRuns, RunStep } from "./runs";
-import { emptyStandingWork, type StandingWorkState } from "./standing";
 
 // The chat slice's store setter, so the helpers below write the page's own state
 // without reaching into the shell.
@@ -45,11 +45,11 @@ export type ChatSetter = StoreSetter<ChatState>;
 // event that omits `allow_personal_providers` keeps the value already held.
 export interface SpacePolicyState {
   allowPersonalProviders: boolean | null;
-  standingWorkPaused: boolean | null;
+  automationsPaused: boolean | null;
 }
 
 export function emptySpacePolicy(): SpacePolicyState {
-  return { allowPersonalProviders: null, standingWorkPaused: null };
+  return { allowPersonalProviders: null, automationsPaused: null };
 }
 
 // The identities the Space's attention_list last named for this session, by
@@ -224,8 +224,8 @@ export interface ChatState {
   pageMcps: McpServer[];
   pagePackages: InstalledPackage[];
   pageComputeSupported: boolean;
-  // The Standing work tab's rows and the recent Firings it has read.
-  standing: StandingWorkState;
+  // The Automations tab's rows and the recent Firings it has read.
+  standing: AutomationState;
   // The Space policies that change while a Chat is open: Personal Providers
   // and the Space-wide Automation pause.
   spacePolicy: SpacePolicyState;
@@ -307,7 +307,7 @@ export function emptyChatState(): ChatState {
     pageMcps: [],
     pagePackages: [],
     pageComputeSupported: false,
-    standing: emptyStandingWork(),
+    standing: emptyAutomations(),
     spacePolicy: emptySpacePolicy(),
   };
 }
