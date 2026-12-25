@@ -802,3 +802,32 @@ describe("the roster's account menu", () => {
     expect(onSignOut).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("passive update notice", () => {
+  it("renders a quiet update row, reloads on click, and reports offline failure inline", async () => {
+    const reload = vi.fn(async () => false);
+    const view = render(() => roster({ updateAvailable: true, onReloadApp: reload }));
+
+    const notice = view.container.querySelector("[data-roster-update]");
+    expect(notice?.textContent).toContain("Update available");
+    const button = notice?.querySelector<HTMLButtonElement>("button");
+    expect(button?.textContent).toBe("Update");
+
+    fireEvent.click(button!);
+    await vi.waitFor(() => {
+      expect(reload).toHaveBeenCalledTimes(1);
+      expect(notice?.textContent).toContain("The reload did not finish. Try again.");
+    });
+  });
+
+  it("collapses the update control to an accessible icon button on the folded rail", async () => {
+    const reload = vi.fn(async () => true);
+    const view = render(() =>
+      roster({ updateAvailable: true, collapsed: true, onReloadApp: reload }),
+    );
+
+    const iconButton = view.getByRole("button", { name: "Update available — reload" });
+    fireEvent.click(iconButton);
+    await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+  });
+});

@@ -867,4 +867,20 @@ describe("PreferencesSection", () => {
       else window.nehaDesktop = previousDesktop;
     }
   });
+
+  it("offers a lossless reload action and reports offline failure inline", async () => {
+    const reload = vi.fn<() => Promise<boolean>>().mockResolvedValueOnce(false);
+    const view = renderSection({ onReloadApp: reload });
+
+    const group = view.container.querySelector<HTMLElement>('[data-preferences-anchor="reload"]');
+    expect(group?.textContent).toContain("Reload app");
+    expect(group?.textContent).toContain("Clears local cache and resyncs data.");
+
+    const button = within(group!).getByRole("button", { name: "Reload" });
+    fireEvent.click(button);
+    await waitFor(() => {
+      expect(reload).toHaveBeenCalledTimes(1);
+      expect(group?.textContent).toContain("The reload did not finish. Try again.");
+    });
+  });
 });

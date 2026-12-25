@@ -4517,3 +4517,104 @@ fn task_v2_fields_and_task_ref_card_enforce_version_and_title_invariants() {
         );
     }
 }
+
+#[test]
+fn legacy_standing_work_event_kinds_and_payloads_decode_as_automation() {
+    use super::{RunOrigin, RunQueued, SpaceUpdated};
+    use crate::time::Timestamp;
+
+    for (legacy, expected) in [
+        ("neha.standing_work.added", EventKind::AutomationAdded),
+        ("neha.standing_work.updated", EventKind::AutomationUpdated),
+        ("neha.standing_work.removed", EventKind::AutomationRemoved),
+        ("neha.standing_work.fired", EventKind::AutomationFired),
+        (
+            "neha.standing_work.fingerprint",
+            EventKind::AutomationFingerprint,
+        ),
+        (
+            "neha.standing_work.auto_paused",
+            EventKind::AutomationAutoPaused,
+        ),
+        ("neha.standing_work.stopped", EventKind::AutomationStopped),
+    ] {
+        assert_eq!(legacy.parse::<EventKind>().unwrap(), expected);
+        assert_eq!(
+            serde_json::from_value::<EventKind>(json!(legacy)).unwrap(),
+            expected
+        );
+        assert_eq!(serde_json::to_value(expected).unwrap(), expected.as_str());
+    }
+
+    let run = Id::new();
+    let chat = Id::new();
+    let bot = Id::new();
+    let command = Id::new();
+    let message = Id::new();
+    let work = Id::new();
+    let origin_work = Id::new();
+    let scheduled_at = Timestamp::from_microseconds(1_735_000_000_000_000).unwrap();
+    let legacy_queued = json!({
+        "run": run,
+        "chat": chat,
+        "bot": bot,
+        "command": command,
+        "message": message,
+        "origin": "standing_work",
+        "standing_work": work,
+        "origin_standing_work": origin_work,
+        "quiet": true,
+        "standing_command": "echo ok",
+        "standing_interval": 300,
+        "standing_generation": 2,
+        "standing_scheduled_at": scheduled_at,
+        "standing_manual": true,
+        "standing_instruction": "Check status",
+    });
+    let EventData::RunQueued(decoded) = EventKind::RunQueued
+        .decode(&legacy_queued)
+        .expect("legacy standing_work RunQueued decodes cleanly")
+    else {
+        panic!("expected RunQueued");
+    };
+    assert_eq!(decoded.origin, RunOrigin::Automation);
+    assert_eq!(decoded.automation, Some(work));
+    assert_eq!(decoded.origin_automation, Some(origin_work));
+    assert_eq!(decoded.automation_command.as_deref(), Some("echo ok"));
+    assert_eq!(decoded.automation_interval, Some(300));
+    assert_eq!(decoded.automation_generation, Some(2));
+    assert_eq!(decoded.automation_scheduled_at, Some(scheduled_at));
+    assert!(decoded.automation_manual);
+    assert_eq!(
+        decoded.automation_instruction.as_deref(),
+        Some("Check status")
+    );
+    let reencoded = serde_json::to_value(&decoded).unwrap();
+    assert_eq!(reencoded["origin"], "automation");
+    assert_eq!(reencoded["automation"], json!(work));
+    assert!(reencoded.get("standing_work").is_none());
+    assert_eq!(
+        serde_json::from_value::<RunQueued>(reencoded).unwrap(),
+        decoded
+    );
+
+    let legacy_space = json!({
+        "welcome_bot": true,
+        "standing_work_paused": true,
+    });
+    let EventData::SpaceUpdated(space) = EventKind::SpaceUpdated
+        .decode(&legacy_space)
+        .expect("legacy standing_work_paused SpaceUpdated decodes cleanly")
+    else {
+        panic!("expected SpaceUpdated");
+    };
+    assert_eq!(
+        space,
+        SpaceUpdated {
+            welcome_bot: true,
+            automations_paused: true,
+            allow_personal_providers: None,
+            web_search: None,
+        }
+    );
+}

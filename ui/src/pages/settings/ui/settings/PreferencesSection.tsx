@@ -31,6 +31,7 @@ import {
   systemLocale,
   t,
 } from "@/shared/i18n";
+import { resetAndReloadApp } from "@/shared/lib/browser";
 import { knownLabs, LAB_COPY, type LabCopyEntry } from "@/shared/lib/flags";
 import { setTheme, type ThemePreference, themePreference } from "@/shared/lib/interaction";
 import Banner from "@/shared/ui/Banner";
@@ -123,11 +124,15 @@ export interface PreferencesSectionProps {
   onNotificationMute?: (scope: NotificationScope, muted: boolean) => Promise<boolean>;
   /** The folded group a deep link inside Preferences lands on. */
   focusAnchor?: PreferencesFocusAnchor | null;
+  /** Optional reload callback override for tests; defaults to resetAndReloadApp. */
+  onReloadApp?: () => Promise<boolean>;
 }
 
 export default function PreferencesSection(props: PreferencesSectionProps) {
   const [error, setError] = createSignal<MessageKey | null>(null);
   const [sendingOpen, setSendingOpen] = createSignal(false);
+  const [reloadingApp, setReloadingApp] = createSignal(false);
+  const [reloadFailed, setReloadFailed] = createSignal(false);
   const [polish, setPolish] = createSignal(dictationPolishEnabled());
   const [voiceMode, setVoiceMode] = createSignal<VoiceSessionMode>(voiceSessionMode());
   const [companion, setCompanion] = createSignal<CompanionSettings | null>(null);
@@ -144,6 +149,7 @@ export default function PreferencesSection(props: PreferencesSectionProps) {
   createEffect(
     () => props.shown,
     (shown) => {
+      setReloadFailed(false);
       if (!shown) {
         setSendingOpen(false);
         setRecordingShortcut(false);
@@ -664,6 +670,45 @@ export default function PreferencesSection(props: PreferencesSectionProps) {
     );
   }
 
+  async function handleReloadApp(): Promise<void> {
+    if (reloadingApp()) return;
+    setReloadingApp(true);
+    setReloadFailed(false);
+    const started = await (props.onReloadApp ?? resetAndReloadApp)();
+    if (!started) {
+      setReloadingApp(false);
+      if (props.shown) setReloadFailed(true);
+    }
+  }
+
+  function reloadGroup() {
+    return (
+      <div class="settings-group" data-preferences-anchor="reload">
+        <div class="rows">
+          <DetailRow
+            label={t("settings.preferences.reload.title")}
+            note={t("settings.preferences.reload.note")}
+            class="detail-row--inline"
+          >
+            <Button
+              variant="quiet"
+              size="sm"
+              disabled={reloadingApp()}
+              onClick={() => void handleReloadApp()}
+            >
+              {reloadingApp() ? t("outdated.reloading") : t("settings.preferences.reload.action")}
+            </Button>
+          </DetailRow>
+        </div>
+        <Show when={reloadFailed()}>
+          <p class="field__error" role="alert">
+            {t("outdated.failed")}
+          </p>
+        </Show>
+      </div>
+    );
+  }
+
   function browserGroups() {
     return (
       <>
@@ -680,6 +725,7 @@ export default function PreferencesSection(props: PreferencesSectionProps) {
         {voiceGroup()}
         {labsGroup()}
         {spaceLabsGroup()}
+        {reloadGroup()}
       </>
     );
   }
@@ -789,6 +835,7 @@ export default function PreferencesSection(props: PreferencesSectionProps) {
         {voiceGroup()}
         {labsGroup()}
         {spaceLabsGroup()}
+        {reloadGroup()}
       </>
     );
   }

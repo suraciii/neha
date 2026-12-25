@@ -761,7 +761,7 @@ const BASELINE_V69_STATEMENTS: &[&str] = &[
     "CREATE INDEX runs_active_bot ON runs(bot_id, seq) WHERE subagent IS NULL AND status IN ('queued', 'running')",
     "CREATE INDEX runs_pending_delivery ON runs(bot_id, seq) WHERE subagent IS NOT NULL AND delivered = 0 AND status IN ('succeeded', 'failed', 'cancelled')",
     "CREATE INDEX runs_active_subagent ON runs(bot_id, subagent, seq) WHERE subagent IS NOT NULL AND status IN ('queued', 'running', 'waiting')",
-    "CREATE INDEX runs_standing_active ON runs(standing_work_id, seq) WHERE origin = 'automation' AND status IN ('queued', 'running', 'waiting')",
+    "CREATE INDEX runs_standing_active ON runs(standing_work_id, seq) WHERE origin IN ('automation', 'standing_work') AND status IN ('queued', 'running', 'waiting')",
     "CREATE INDEX runs_standing_quiet ON runs(standing_work_id, standing_scheduled_at, seq) WHERE quiet = 1",
     "CREATE INDEX runs_chat_thread_seq ON runs(chat_id, thread_id, seq DESC) WHERE subagent IS NULL",
     "CREATE INDEX runs_subagent_parent ON runs(subagent_parent) WHERE subagent IS NOT NULL",
@@ -1572,6 +1572,34 @@ async fn record_current_reader(
     Ok(())
 }
 
+const SQLITE_RUNS_STANDING_ACTIVE_INDEX: &str = "CREATE INDEX runs_standing_active ON runs(standing_work_id, seq) WHERE origin IN ('automation', 'standing_work') AND status IN ('queued', 'running', 'waiting')";
+
+async fn runs_standing_active_needs_recreate(
+    connection: &mut SqliteConnection,
+) -> Result<bool, SchemaError> {
+    let sql: Option<String> = sqlx::query_scalar(
+        "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'runs_standing_active'",
+    )
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(crate::schema::schema_database)?;
+    Ok(sql.is_none_or(|ddl| !ddl.contains("'automation'") || !ddl.contains("'standing_work'")))
+}
+
+async fn recreate_runs_standing_active(
+    connection: &mut SqliteConnection,
+) -> Result<(), SchemaError> {
+    sqlx::query("DROP INDEX IF EXISTS runs_standing_active")
+        .execute(&mut *connection)
+        .await
+        .map_err(crate::schema::schema_database)?;
+    sqlx::query(SQLITE_RUNS_STANDING_ACTIVE_INDEX)
+        .execute(&mut *connection)
+        .await
+        .map_err(crate::schema::schema_database)?;
+    Ok(())
+}
+
 /// Creates or upgrades the Space database.
 ///
 /// A current database that already records its reader gate opens without a
@@ -1583,14 +1611,20 @@ pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaErro
     let (version, stored_min_reader_version) = read_version_and_gate(connection).await?;
     if version == SCHEMA_VERSION {
         verify_current_sqlite_catalog(connection).await?;
-        if stored_min_reader_version.is_some() {
+        let needs_standing_index = runs_standing_active_needs_recreate(connection).await?;
+        if stored_min_reader_version.is_some() && !needs_standing_index {
             return Ok(());
         }
         let mut transaction = connection
             .begin()
             .await
             .map_err(crate::schema::schema_database)?;
-        record_current_reader(&mut transaction, false).await?;
+        if needs_standing_index {
+            recreate_runs_standing_active(&mut transaction).await?;
+        }
+        if stored_min_reader_version.is_none() {
+            record_current_reader(&mut transaction, false).await?;
+        }
         transaction
             .commit()
             .await
@@ -1628,6 +1662,9 @@ pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaErro
                 .await
                 .map_err(crate::schema::schema_database)?;
         }
+    }
+    if version > 0 && runs_standing_active_needs_recreate(&mut transaction).await? {
+        recreate_runs_standing_active(&mut transaction).await?;
     }
     if version < BOT_WORKSPACE_DIR_RESERVATIONS_SCHEMA_VERSION {
         // A schema 69 checkpoint may have been written by an N-1 writer whose

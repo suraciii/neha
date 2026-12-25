@@ -4359,7 +4359,7 @@ mod runtime_read_tests {
              INDEXED BY runs_seq_desc \
              JOIN events AS e ON e.seq = r.seq \
              WHERE r.seq >= 1 AND r.seq <= 10 \
-               AND r.quiet = 1 AND r.origin = 'automation' \
+               AND r.quiet = 1 AND r.origin IN ('automation', 'standing_work') \
                AND r.standing_work_id IS NOT NULL AND r.standing_scheduled_at IS NOT NULL \
                AND e.at > 10 AND e.at <= 20 \
                AND NOT EXISTS (SELECT 1 FROM standing_firings AS f \
@@ -4392,7 +4392,7 @@ mod runtime_read_tests {
             &mut connection,
             "EXPLAIN QUERY PLAN SELECT run_id FROM runs \
              INDEXED BY runs_standing_active \
-             WHERE origin = 'automation' AND status IN ('queued', 'running', 'waiting') \
+             WHERE origin IN ('automation', 'standing_work') AND status IN ('queued', 'running', 'waiting') \
                AND standing_work_id = 'work' ORDER BY seq ASC",
         )
         .await;
@@ -5214,5 +5214,137 @@ mod sqlite_template_tests {
         assert_eq!(temp_store, 2, "temporary tables stay in memory");
         drop(reader);
         pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn sqlite_reopen_converges_legacy_standing_work_index_and_reads_legacy_rows() {
+        use neha::id::Id;
+        use neha::record::{Author, EventKind};
+        use neha::seq::Seq;
+        use neha_record::store::ReadBackend as _;
+        use tempfile::tempdir;
+
+        let directory = tempdir().unwrap();
+        let path = directory.path().join("legacy-standing.sqlite3");
+        let store = SqliteStore::open(&path).await.unwrap();
+        drop(store);
+
+        let user = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let work = Id::new();
+        let run = Id::new();
+        let command = Id::new();
+        let message = Id::new();
+
+        // Simulate a pre-#1437 database: old single-value partial index,
+        // legacy `neha.standing_work.added` & `neha.run.queued` events, and a
+        // projected `runs` row with `origin = 'standing_work'`.
+        let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", path.display()))
+            .await
+            .unwrap();
+        sqlx::query("DROP INDEX runs_standing_active")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE INDEX runs_standing_active ON runs(standing_work_id, seq) \
+             WHERE origin = 'standing_work' AND status IN ('queued', 'running', 'waiting')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let added_data = serde_json::json!({
+            "work": work,
+            "bot": bot,
+            "conversation": chat,
+            "creator": user,
+            "name": "Daily brief",
+            "trigger": {"kind": "schedule", "daily": {"time": "09:00"}},
+            "prompt": "Summarize overnight activity.",
+            "time_zone": "UTC",
+        })
+        .to_string();
+        let queued_data = serde_json::json!({
+            "run": run,
+            "chat": chat,
+            "bot": bot,
+            "command": command,
+            "message": message,
+            "origin": "standing_work",
+            "standing_work": work,
+            "standing_instruction": "Summarize overnight activity.",
+        })
+        .to_string();
+        let bot_author = serde_json::to_string(&Author::Bot(bot)).unwrap();
+        sqlx::query(
+            "INSERT INTO events (seq, kind, class, version, at, author, acting, command, data) \
+             VALUES (1, 'neha.standing_work.added', 'presentation', 1, 1000, ?, ?, ?, ?), \
+                    (2, 'neha.run.queued', 'presentation', 1, 2000, ?, ?, ?, ?)",
+        )
+        .bind(&bot_author)
+        .bind(user.to_string())
+        .bind(command.to_string())
+        .bind(&added_data)
+        .bind(&bot_author)
+        .bind(user.to_string())
+        .bind(command.to_string())
+        .bind(&queued_data)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO runs \
+             (run_id, chat_id, bot_id, acting_id, command_id, message_id, origin, quiet, \
+              standing_work_id, status, seq, usage_seq, cwd_writable, \
+              usage_uncached_input, usage_cache_read, usage_cache_write, \
+              usage_output, usage_reasoning, steps_json, plan_json) \
+             VALUES (?, ?, ?, ?, ?, ?, 'standing_work', 0, ?, 'running', 2, 0, 0, \
+                     0, 0, 0, 0, 0, '[]', '[]')",
+        )
+        .bind(run.to_string())
+        .bind(chat.to_string())
+        .bind(bot.to_string())
+        .bind(user.to_string())
+        .bind(command.to_string())
+        .bind(message.to_string())
+        .bind(work.to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+        pool.close().await;
+
+        // Reopening must converge `runs_standing_active` and serve all reads.
+        let reopened = SqliteStore::open(&path).await.unwrap();
+        let page = reopened
+            .events_from(Seq::ZERO, 10)
+            .await
+            .expect("legacy standing_work events decode cleanly");
+        assert_eq!(page.events.len(), 2);
+        assert_eq!(page.events[0].kind, EventKind::AutomationAdded);
+        assert_eq!(page.events[1].kind, EventKind::RunQueued);
+
+        let reader = reopened.reader();
+        let active = reader
+            .automation_active_runs(Some(work))
+            .await
+            .expect("INDEXED BY runs_standing_active succeeds after reopen");
+        assert_eq!(active, vec![run]);
+
+        let prompt_source = reader
+            .automation_prompt_source(work)
+            .await
+            .expect("legacy neha.standing_work.added prompt source is found");
+        assert_eq!(
+            prompt_source,
+            Some(("Summarize overnight activity.".to_owned(), user))
+        );
+
+        let plugin_events = reader
+            .plugin_events(&[EventKind::AutomationAdded], Seq::ZERO, Some(10))
+            .await
+            .expect("plugin_events finds legacy standing_work kind");
+        assert_eq!(plugin_events.len(), 1);
+        assert_eq!(plugin_events[0].kind, EventKind::AutomationAdded);
     }
 }

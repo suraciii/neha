@@ -3238,7 +3238,7 @@ mod tests {
             ("runs_active_bot", "subagent IS NULL"),
             ("runs_pending_delivery", "delivered = 0"),
             ("runs_active_subagent", "subagent IS NOT NULL"),
-            ("runs_standing_active", "origin = 'automation'"),
+            ("runs_standing_active", "standing_work"),
             ("runs_standing_quiet", "quiet = 1"),
         ] {
             let definition: String = sqlx::query_scalar(
@@ -7192,7 +7192,7 @@ mod runtime_read_tests {
         for (sql, expected_index) in [
             (
                 "EXPLAIN (FORMAT TEXT) SELECT run_id FROM runs \
-                 WHERE space_id = $1 AND origin = 'automation' \
+                 WHERE space_id = $1 AND origin IN ('automation', 'standing_work') \
                    AND status IN ('queued', 'running', 'waiting') \
                    AND standing_work_id = $2 ORDER BY seq ASC",
                 "runs_standing_active",

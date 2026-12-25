@@ -12,7 +12,7 @@ pub(super) async fn read_automation_active_runs(
         .indexed_by("runs_standing_active")
         .push(" WHERE ")
         .where_space()
-        .push("origin = 'automation' AND status IN ('queued', 'running', 'waiting')");
+        .push("origin IN ('automation', 'standing_work') AND status IN ('queued', 'running', 'waiting')");
     if let Some(work) = work {
         q.push(" AND standing_work_id = ").bind(work);
     }
@@ -356,7 +356,7 @@ pub(super) async fn read_automation_admissions_in_window(
         .push(" AND r.seq <= ")
         .bind(max_seq)
         .push(
-            " AND r.quiet = 1 AND r.origin = 'automation' \
+            " AND r.quiet = 1 AND r.origin IN ('automation', 'standing_work') \
               AND r.standing_work_id IS NOT NULL AND r.standing_scheduled_at IS NOT NULL",
         );
     if let Some(excluded) = excluded {

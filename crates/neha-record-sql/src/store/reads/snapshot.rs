@@ -796,7 +796,10 @@ pub async fn read_projection_snapshot_with_batch(
             if sql_limit == Some(0) {
                 return Ok(ReadResponse::PluginEvents(Vec::new()));
             }
-            let mut unique_kinds: Vec<&str> = kinds.iter().map(|kind| kind.as_str()).collect();
+            let mut unique_kinds: Vec<&str> = kinds
+                .iter()
+                .flat_map(|kind| kind.wire_names().iter().copied())
+                .collect();
             unique_kinds.sort_unstable();
             unique_kinds.dedup();
             // Query each kind individually in ascending `seq` order so both

@@ -22,6 +22,8 @@ export interface ShellState {
   workspace: WorkspaceRead;
   /** Whether the last workspace read failed, even after an earlier success. */
   readFailed: boolean;
+  /** Whether the live record subscription reported an error. */
+  syncError: boolean;
 }
 
 export function emptyShellState(): ShellState {
@@ -36,5 +38,6 @@ export function emptyShellState(): ShellState {
     error: null,
     workspace: "opening",
     readFailed: false,
+    syncError: false,
   };
 }

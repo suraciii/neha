@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { CURSOR_KEY } from "../session/cursor";
 import {
   holdSpeculativePreload,
   installPreloadReload,
   reloadToCurrentShell,
+  resetAndReloadApp,
   restoreShellRoute,
   tryAutoReloadOutdatedShell,
 } from "./shellReload";
@@ -489,5 +491,56 @@ describe("automatic protocol-mismatch shell reload", () => {
     } finally {
       setPageBuild(null);
     }
+  });
+});
+
+describe("resetting local cache and reloading", () => {
+  afterEach(() => {
+    localStorage.clear();
+  });
+
+  it("clears neha-shell-* caches and record cursor while preserving unrelated preferences", async () => {
+    localStorage.setItem(CURSOR_KEY, "14144");
+    localStorage.setItem("neha.theme", "dark");
+    const deletedBuckets: string[] = [];
+    vi.stubGlobal("caches", {
+      keys: vi.fn(async () => ["neha-shell-v11", "neha-shell-v12", "other-cache"]),
+      delete: vi.fn(async (name: string) => {
+        deletedBuckets.push(name);
+        return true;
+      }),
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => shell()),
+    );
+    const navigate = vi.fn();
+
+    await expect(resetAndReloadApp(navigate)).resolves.toBe(true);
+
+    expect(deletedBuckets).toEqual(["neha-shell-v11", "neha-shell-v12"]);
+    expect(localStorage.getItem(CURSOR_KEY)).toBeNull();
+    expect(localStorage.getItem("neha.theme")).toBe("dark");
+    expect(navigate).toHaveBeenCalledWith(`/api/shell?to=${encodeURIComponent("/")}`);
+  });
+
+  it("keeps shell caches and cursor intact when /api/shell is unreachable", async () => {
+    localStorage.setItem(CURSOR_KEY, "14144");
+    const deleteBucket = vi.fn(async () => true);
+    vi.stubGlobal("caches", {
+      keys: vi.fn(async () => ["neha-shell-v12"]),
+      delete: deleteBucket,
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("offline", { status: 503 })),
+    );
+    const navigate = vi.fn();
+
+    await expect(resetAndReloadApp(navigate)).resolves.toBe(false);
+
+    expect(deleteBucket).not.toHaveBeenCalled();
+    expect(localStorage.getItem(CURSOR_KEY)).toBe("14144");
+    expect(navigate).not.toHaveBeenCalled();
   });
 });

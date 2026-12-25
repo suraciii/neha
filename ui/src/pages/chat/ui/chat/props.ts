@@ -247,7 +247,12 @@ export interface ChatViewProps {
   // The shell's last workspace read failed but kept its lists; the error the
   // banner shows can retry that read.
   readFailed?: boolean;
+  // The live record subscription reported an error; offers a cache-clearing
+  // reload action on the error banner when recovery requires a fresh sync.
+  syncError?: boolean;
   onRetryWorkspace?: () => void;
+  // Optional reload callback override for tests; defaults to resetAndReloadApp.
+  onReloadApp?: () => Promise<boolean>;
   // Re-reads the Space's Models and Providers in place, for the in-chat
   // onboarding card's Check again. It never leaves the open Conversation.
   onRecheckWorkspace?: () => Promise<void>;

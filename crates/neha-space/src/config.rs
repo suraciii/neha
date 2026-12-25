@@ -2199,11 +2199,17 @@ struct LimitsSettings {
     unattended_expiry: Option<String>,
     run_wall_clock: Option<String>,
     run_max_actions: Option<u32>,
+    #[serde(alias = "standing_work_per_bot")]
     automations_per_bot: Option<u32>,
+    #[serde(alias = "standing_work_concurrent")]
     automations_concurrent: Option<u32>,
+    #[serde(alias = "standing_work_per_hour")]
     automations_per_hour: Option<u32>,
+    #[serde(alias = "standing_work_wall_clock")]
     automation_wall_clock: Option<String>,
+    #[serde(alias = "standing_work_max_actions")]
     automation_max_actions: Option<u32>,
+    #[serde(alias = "standing_work_auto_pause_failures")]
     automation_auto_pause_failures: Option<u32>,
     max_thread_handoffs: Option<u32>,
     max_concurrent_runs_per_bot: Option<u32>,

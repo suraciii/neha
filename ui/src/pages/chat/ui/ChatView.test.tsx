@@ -332,7 +332,9 @@ interface Overrides {
   onAllowAll?: ChatViewProps["onAllowAll"];
   error?: string | null;
   readFailed?: boolean;
+  syncError?: boolean;
   onRetryWorkspace?: () => void;
+  onReloadApp?: () => Promise<boolean>;
   onRecheckWorkspace?: ChatViewProps["onRecheckWorkspace"];
   onRefreshComputers?: () => Promise<void> | void;
   commands?: Commands;
@@ -427,6 +429,8 @@ function view(overrides: Overrides = {}) {
     error: overrides.error ?? null,
     readFailed: overrides.readFailed ?? false,
     onRetryWorkspace: overrides.onRetryWorkspace,
+    syncError: overrides.syncError,
+    onReloadApp: overrides.onReloadApp,
     onRecheckWorkspace: overrides.onRecheckWorkspace,
     onRefreshComputers: overrides.onRefreshComputers,
     onDecide: overrides.onDecide ?? (() => undefined),
@@ -7386,5 +7390,52 @@ describe("ChatView coding conversations", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("offers a Reload action on the error banner for sync or unloaded errors and reports offline failure", async () => {
+    const reload = vi.fn<() => Promise<boolean>>().mockResolvedValueOnce(false);
+    const stuck = view({
+      conversationLoaded: false,
+      syncError: true,
+      error: "The Space could not complete this request.",
+      onReloadApp: reload,
+    });
+
+    const banner = stuck.getByRole("alert");
+    expect(banner.textContent).toContain("The Space could not complete this request.");
+    const retry = stuck.getByRole("button", { name: "Reload" });
+
+    fireEvent.click(retry);
+    await waitFor(() => {
+      expect(reload).toHaveBeenCalledTimes(1);
+      expect(banner.textContent).toContain("The reload did not finish. Try again.");
+    });
+    stuck.unmount();
+
+    // A loaded conversation without syncError keeps a plain error banner with no page-reload button.
+    const transient = view({
+      conversationLoaded: true,
+      syncError: false,
+      error: "That action was refused.",
+      onReloadApp: reload,
+    });
+    expect(transient.getByRole("alert").textContent).toContain("That action was refused.");
+    expect(transient.queryByRole("button", { name: "Reload" })).toBeNull();
+    transient.unmount();
+
+    // A workspace read failure keeps its dedicated Retry action rather than switching to Reload.
+    const retryWorkspace = vi.fn();
+    const readFailed = view({
+      conversationLoaded: false,
+      readFailed: true,
+      syncError: true,
+      error: "This refresh did not finish.",
+      onRetryWorkspace: retryWorkspace,
+      onReloadApp: reload,
+    });
+    const retryBtn = readFailed.getByRole("button", { name: "Try again" });
+    fireEvent.click(retryBtn);
+    expect(retryWorkspace).toHaveBeenCalledTimes(1);
+    expect(readFailed.queryByRole("button", { name: "Reload" })).toBeNull();
   });
 });

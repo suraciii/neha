@@ -20,7 +20,7 @@ macro_rules! event_kinds {
         {
             $(
                 $(#[$variant_doc:meta])*
-                $variant:ident($payload:ty) => $wire:literal,
+                $variant:ident($payload:ty) => $wire:literal $(| $alias:literal)*,
             )*
         }
     ) => {
@@ -30,7 +30,7 @@ macro_rules! event_kinds {
         pub enum EventKind {
             $(
                 $(#[$variant_doc])*
-                #[serde(rename = $wire)]
+                #[serde(rename = $wire $(, alias = $alias)*)]
                 $variant,
             )*
         }
@@ -43,7 +43,7 @@ macro_rules! event_kinds {
         pub enum EventData {
             $(
                 $(#[$variant_doc])*
-                #[serde(rename = $wire)]
+                #[serde(rename = $wire $(, alias = $alias)*)]
                 $variant($payload),
             )*
         }
@@ -57,6 +57,15 @@ macro_rules! event_kinds {
                 }
             }
 
+            /// Every wire name this kind accepts: its canonical name first,
+            /// followed by any legacy aliases kept for historical record reads.
+            #[must_use]
+            pub const fn wire_names(self) -> &'static [&'static str] {
+                match self {
+                    $(Self::$variant => &[$wire $(, $alias)*],)*
+                }
+            }
+
             /// Every kind this version knows, in declaration order.
             pub const ALL: &'static [Self] = &[$(Self::$variant,)*];
         }
@@ -66,7 +75,7 @@ macro_rules! event_kinds {
 
             fn from_str(text: &str) -> Result<Self, Self::Err> {
                 match text {
-                    $($wire => Ok(Self::$variant),)*
+                    $($wire $(| $alias)* => Ok(Self::$variant),)*
                     _ => Err(UnknownEventKind(text.to_owned())),
                 }
             }
@@ -319,19 +328,19 @@ event_kinds! {
         /// An unattended run's Question expired without an answer.
         QuestionExpired(super::QuestionExpired) => "neha.question.expired",
         /// A User created Automation.
-        AutomationAdded(super::AutomationAdded) => "neha.automation.added",
+        AutomationAdded(super::AutomationAdded) => "neha.automation.added" | "neha.standing_work.added",
         /// A User changed Automation.
-        AutomationUpdated(super::AutomationUpdate) => "neha.automation.updated",
+        AutomationUpdated(super::AutomationUpdate) => "neha.automation.updated" | "neha.standing_work.updated",
         /// A User removed Automation.
-        AutomationRemoved(super::AutomationRemoved) => "neha.automation.removed",
+        AutomationRemoved(super::AutomationRemoved) => "neha.automation.removed" | "neha.standing_work.removed",
         /// An Automation reached one of its scheduled times.
-        AutomationFired(super::AutomationFired) => "neha.automation.fired",
+        AutomationFired(super::AutomationFired) => "neha.automation.fired" | "neha.standing_work.fired",
         /// A Watcher recorded the output fingerprint it checked.
-        AutomationFingerprint(super::AutomationFingerprint) => "neha.automation.fingerprint",
+        AutomationFingerprint(super::AutomationFingerprint) => "neha.automation.fingerprint" | "neha.standing_work.fingerprint",
         /// Automation paused itself after consecutive failed runs.
-        AutomationAutoPaused(super::AutomationAutoPaused) => "neha.automation.auto_paused",
+        AutomationAutoPaused(super::AutomationAutoPaused) => "neha.automation.auto_paused" | "neha.standing_work.auto_paused",
         /// A Member's Automation stopped because its Bot owner left.
-        AutomationStopped(super::AutomationStopped) => "neha.automation.stopped",
+        AutomationStopped(super::AutomationStopped) => "neha.automation.stopped" | "neha.standing_work.stopped",
         /// A User changed a notification mute.
         NotificationMuted(super::NotificationMuted) => "neha.notification.muted",
         /// A User changed how a Message behaves while its Bot's Run works.

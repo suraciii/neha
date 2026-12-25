@@ -24,6 +24,7 @@ import { computerComputeSupported } from "@/shared/api";
 import type { VoiceSessionWaitKind } from "@/shared/audio";
 import { localSpacePage, spacePageBridge } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
+import { resetAndReloadApp } from "@/shared/lib/browser";
 import { createFoldController, viewCardSummary } from "@/shared/lib/chat";
 import {
   type CodingEntry,
@@ -1502,6 +1503,30 @@ export default function ChatView(props: ChatViewProps) {
   // Only the composer-owned error is kept out of the Banner. A failed workspace
   // read still shows its own retry Banner.
   const bannerError = () => (composerOwnsError() ? null : shownError());
+  // When the Space reports a sync/subscription error or the conversation has
+  // not loaded, offer a lossless cache-clearing reload directly on the banner.
+  const [reloadingApp, setReloadingApp] = createSignal(false);
+  const [reloadAppFailed, setReloadAppFailed] = createSignal(false);
+  const canReloadFromBanner = () =>
+    !props.readFailed &&
+    bannerError() !== null &&
+    (!props.conversationLoaded || props.syncError === true);
+  createEffect(
+    () => [props.conversationId, props.error, canReloadFromBanner()] as const,
+    () => {
+      setReloadAppFailed(false);
+    },
+  );
+  async function reloadFromBanner(): Promise<void> {
+    if (reloadingApp()) return;
+    setReloadingApp(true);
+    setReloadAppFailed(false);
+    const started = await (props.onReloadApp ?? resetAndReloadApp)();
+    if (!started) {
+      setReloadingApp(false);
+      setReloadAppFailed(true);
+    }
+  }
   const [exportBusy, setExportBusy] = createSignal(false);
   const [exportStatus, setExportStatus] = createSignal<string | null>(null);
   const [exportError, setExportError] = createSignal<string | null>(null);
@@ -2461,14 +2486,31 @@ export default function ChatView(props: ChatViewProps) {
           <Banner
             tone="error"
             class="banner--inchat"
-            onRetry={props.readFailed ? props.onRetryWorkspace : undefined}
-            retryLabel={props.readFailed ? t("boot.retry") : undefined}
+            onRetry={
+              props.readFailed
+                ? props.onRetryWorkspace
+                : canReloadFromBanner()
+                  ? () => void reloadFromBanner()
+                  : undefined
+            }
+            retryLabel={
+              props.readFailed
+                ? t("boot.retry")
+                : canReloadFromBanner()
+                  ? reloadingApp()
+                    ? t("outdated.reloading")
+                    : t("outdated.reload")
+                  : undefined
+            }
+            retryDisabled={canReloadFromBanner() && reloadingApp()}
           >
-            {bannerError() ??
-              (props.readFailed ? t("roster.readFailed") : null) ??
-              groupNotifications.errorText() ??
-              exportError() ??
-              tasksError()}
+            {canReloadFromBanner() && reloadAppFailed()
+              ? t("outdated.failed")
+              : (bannerError() ??
+                (props.readFailed ? t("roster.readFailed") : null) ??
+                groupNotifications.errorText() ??
+                exportError() ??
+                tasksError())}
           </Banner>
         </Show>
 
