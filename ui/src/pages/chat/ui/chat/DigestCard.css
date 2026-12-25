@@ -17,6 +17,7 @@
     --line-strong: var(--control-line);
     --sunken: var(--card-surface-subtle);
     --raised: var(--card-surface-subtle);
+    --accent-wash: var(--card-surface-subtle);
     --accent-soft: var(--card-pill-active);
     --attention-soft: var(--card-pill-active);
     --accent-line: var(--card-line);
@@ -107,9 +108,14 @@
   }
 
   .digest-card__group-row:focus-visible {
-    outline: none;
     border-radius: var(--r-sm);
     box-shadow: var(--focus-ring);
+  }
+
+  @media (forced-colors: none) {
+    .digest-card__group-row:focus-visible {
+      outline: none;
+    }
   }
 
   .digest-card__group-row > .icon {
@@ -208,5 +214,11 @@
     margin: 0;
     color: var(--ink-3);
     font-size: var(--text-sm);
+  }
+
+  @media (forced-colors: active) {
+    .digest-card {
+      outline: 1px solid CanvasText;
+    }
   }
 }

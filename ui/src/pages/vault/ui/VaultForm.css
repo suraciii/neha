@@ -190,27 +190,6 @@
     padding-top: var(--sp-3);
   }
 
-  /* Calm local-only security note under payment card forms: neutral sunken
-     surface without border or elevation shadow. */
-  .vault-card-note {
-    display: flex;
-    align-items: flex-start;
-    gap: var(--sp-2);
-    margin: 0;
-    padding: var(--sp-3);
-    border-radius: var(--r-md);
-    background: var(--sunken);
-    color: var(--ink-3);
-    font-size: var(--text-sm);
-    line-height: 1.5;
-  }
-
-  .vault-card-note > .icon {
-    flex: none;
-    margin-top: 2px;
-    color: var(--ink-3);
-  }
-
   .vault-form [aria-invalid="true"] {
     scroll-margin-block: var(--sp-8);
   }

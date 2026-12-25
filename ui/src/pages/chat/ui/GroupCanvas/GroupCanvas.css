@@ -66,7 +66,7 @@
     flex-direction: column;
     overflow-y: auto;
     overscroll-behavior: contain;
-    padding: var(--sp-4) var(--sp-6) var(--sp-5);
+    padding: var(--sp-4) var(--inset-dialog-inline) var(--sp-5);
   }
 
   .group-canvas__read {
@@ -154,7 +154,7 @@
     padding: var(--sp-3);
     justify-items: start;
     border: 1px solid var(--danger-line);
-    border-radius: var(--r-sm);
+    border-radius: var(--r-md);
     background: var(--danger-soft);
     color: var(--danger);
     font-size: var(--text-sm);
@@ -173,7 +173,7 @@
     align-items: center;
     justify-content: space-between;
     gap: var(--sp-2);
-    padding: var(--sp-3) var(--sp-6) calc(var(--sp-4) + var(--safe-bottom));
+    padding: var(--sp-3) var(--inset-dialog-inline) calc(var(--sp-4) + var(--safe-bottom));
     border-top: 1px solid var(--line);
     background: var(--raised);
   }
@@ -251,7 +251,7 @@
     }
 
     .group-canvas__textarea {
-      font-size: 16px;
+      font-size: var(--text-lg);
     }
   }
 }

@@ -73,6 +73,13 @@
     background: var(--raised);
   }
 
+  @media (max-width: 900px) {
+    .computer__head--identity > .icon-btn {
+      width: var(--h-ctl-lg);
+      height: var(--h-ctl-lg);
+    }
+  }
+
   .computer__head--identity > .icon-btn:hover:not(:disabled) {
     border-color: var(--line-strong);
   }

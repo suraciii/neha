@@ -844,6 +844,7 @@ export default function BoardLibrary(props: BoardLibraryProps) {
             <Show when={writable()}>
               <Button
                 variant="primary"
+                size="sm"
                 class="board-library__upload"
                 disabled={uploading()}
                 onClick={() => fileInput?.click()}

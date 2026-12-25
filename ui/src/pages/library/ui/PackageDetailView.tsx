@@ -721,7 +721,7 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
                         <Button
                           variant="quiet"
                           size="sm"
-                          aria-label={t("plugins.tools.signInNamed", { name: server.name })}
+                          ariaLabel={t("plugins.tools.signInNamed", { name: server.name })}
                           onClick={signIn}
                         >
                           {t("integrations.signIn")}

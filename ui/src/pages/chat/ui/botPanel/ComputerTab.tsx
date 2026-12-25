@@ -381,9 +381,7 @@ export default function ComputerTab(props: ComputerTabProps) {
           </Row>
           <Show when={workspacePath() !== ""}>
             <Row label={workspaceLabel()}>
-              <span class="mono detail-row__path" title={workspacePath()}>
-                {workspacePath()}
-              </span>
+              <span class="mono detail-row__path">{workspacePath()}</span>
               <Show when={canOpenFolder()}>
                 <Button
                   variant="quiet"
@@ -622,7 +620,11 @@ export default function ComputerTab(props: ComputerTabProps) {
                       )}
                     </For>
                   </Select>
-                  <Button type="submit" disabled={grantBusy() || grantChoice() === ""}>
+                  <Button
+                    variant="primary"
+                    type="submit"
+                    disabled={grantBusy() || grantChoice() === ""}
+                  >
                     {t("botGrants.add.action")}
                   </Button>
                 </div>
@@ -766,7 +768,11 @@ export default function ComputerTab(props: ComputerTabProps) {
                       value={props.grant()}
                       onInput={(event) => props.patch({ grant: event.currentTarget.value })}
                     />
-                    <Button type="submit" disabled={props.busy() || props.grant().trim() === ""}>
+                    <Button
+                      variant="primary"
+                      type="submit"
+                      disabled={props.busy() || props.grant().trim() === ""}
+                    >
                       {props.busy() ? t("bot.folders.adding") : t("common.add")}
                     </Button>
                   </div>
@@ -818,6 +824,7 @@ export default function ComputerTab(props: ComputerTabProps) {
                       onInput={(event) => props.patch({ readGrant: event.currentTarget.value })}
                     />
                     <Button
+                      variant="primary"
                       type="submit"
                       disabled={props.busy() || props.readGrant().trim() === ""}
                     >

@@ -18,7 +18,7 @@ Neha is a Rust workspace. Human-ratified product context (vision, user stories, 
 - Keep plans, research, probes, logs, build artifacts, session state, and every other transient artifact outside the repository, ignored or not; durable non-contract conclusions go in the relevant Issue or pull request.
 - Before adding or changing a test, read [eng/testing.md](eng/testing.md).
 - When proposing a new feature, splitting unfinished work across pull requests, or changing a feature flag, read [eng/feature-lifecycle.md](eng/feature-lifecycle.md).
-- For Web UI or user-facing copy work, read [design-system.md](specs/client/design-system.md), [client](specs/client/README.md), and [tokens.css](ui/src/shared/styles/tokens.css); for Electron or Android shell work, read [desktop.md](specs/client/desktop.md) or [android.md](specs/client/android.md) instead.
+- For Web UI or user-facing copy work, read [design-system.md](specs/client/design-system.md), [client](specs/client/README.md), and [tokens.css](ui/src/shared/styles/tokens.css); for Electron or Android shell work, read [desktop.md](specs/client/desktop.md) or [android.md](specs/client/android.md) in addition to [design-system.md](specs/client/design-system.md) and [tokens.css](ui/src/shared/styles/tokens.css).
 
 ## Rule to enforcer
 
@@ -28,7 +28,7 @@ Push every repeatable check as high up the deterministic pyramid as it will go (
 | --- | --- |
 | Workspace 3-layer metadata/matrix/naming, transitive heavy-I/O purity, `control_plane`/`board`/`vault`/`neha_bot` isolation, `neha-space` 3-tier layering | `just check-arch`, `just check-arch-metadata` (`scripts/check_arch.py`) |
 | Rust <-> TypeScript wire type parity | `just wire-types` (`crates/neha-wire`) |
-| UI FSD boundaries, visual/mobile floors, WCAG contrast, icon/font integrity | `just ui-check` (`steiger`, `styleInvariants.test.ts`, `styleAudit.test.ts`, `theme.test.ts`, `font.test.ts`, `Icon.test.ts`) |
+| UI FSD boundaries, visual/mobile floors, WCAG contrast, icon/font integrity, dynamic `--card-surface`/focus/`forced-colors` guards, zero native `title=` tooltips, explicit submit `variant` | `just ui-check` (`steiger`, `styleInvariants.test.ts`, `styleAudit.test.ts`, `theme.test.ts`, `font.test.ts`, `Icon.test.ts`) |
 | Desktop preload bridge allowlist per page kind | `just desktop-check` (`apps/desktop/test/preload.test.js`) |
 | No leaked temporary paths from Rust or desktop test suites | `just test`, `just desktop-check` (per-run `TMPDIR` zero-leak gate) |
 | Windows-reserved names and case-insensitive module collisions | `just check-windows-paths` (`scripts/check_windows_paths.py`) |

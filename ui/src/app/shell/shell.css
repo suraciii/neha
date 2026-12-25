@@ -37,6 +37,12 @@
     box-shadow: var(--elev-popover);
   }
 
+  @media (forced-colors: active) {
+    .main--detail-overlay > #bot-overview {
+      outline: 1px solid CanvasText;
+    }
+  }
+
   /* Keep the drawer and its scrim inside the main column's stacking context so
      the roster separator remains above the scrim and stays draggable. */
   .main--detail-overlay {

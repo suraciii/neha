@@ -25,3 +25,13 @@ A review is complete only when it names the authoritative owner, the affected wi
 - A public type must express a domain concept. A wrapper that only forwards calls is a shallow layer; remove it or deepen it.
 - Keep error messages stable when a specification or caller contract depends on their text; a message change on a contracted error is a behavior change. When only a test matches incidental wording, update the test to assert the typed error or error code instead.
 - Before adding or renaming a built-in Bot tool, check the fixed-Kernel boundary in [Bot](specs/bot/README.md) and the naming/prefix-stability tests in `crates/neha-loop/src/tools.rs`. Prefer Skills + CLI or MCP unless a capability needs a built-in Run or Record boundary.
+
+## UI review
+
+Machine-checkable token, focus-ring, contrast, `forced-colors`, and `title=` rules are enforced by `just ui-check`. Review UI and shell changes for the five judgment calls static checks cannot cover:
+
+- **Primary action and order**: Each surface has one clear primary action; dialogs, forms, and inline confirmations put **Cancel** on the left and primary submit on the right, while in-chat action cards put their primary decision first.
+- **Dark and high-contrast parity**: New cards, menus, dialogs, and controls keep equivalent hierarchy and surface separation in both light and dark themes rather than checking light mode alone.
+- **Narrow-phone usability (`320px`/`390px`)**: Forms, toolbars, multi-column rows, and card-embedded inputs wrap or stack without clipping digits, crushing titles into vertical strips, or overflowing horizontally.
+- **Cross-shell parity**: Desktop companion/launcher/error surfaces and Android shell views stay aligned with `tokens.css` and reflect live OS and explicit theme preferences.
+- **Gestalt grouping and alignment**: Intra-group spacing stays tighter than inter-group separation, sibling controls share one height/radius step, and list/form rows share one left alignment rail.

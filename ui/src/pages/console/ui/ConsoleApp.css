@@ -46,9 +46,14 @@
   }
 
   .host__brand:focus-visible {
-    outline: none;
     border-radius: var(--r-sm);
     box-shadow: var(--focus-ring);
+  }
+
+  @media (forced-colors: none) {
+    .host__brand:focus-visible {
+      outline: none;
+    }
   }
 
   .host__bar-actions {
@@ -1642,7 +1647,7 @@
     }
 
     .host .input {
-      font-size: 16px;
+      font-size: var(--text-lg);
     }
   }
 
@@ -1734,8 +1739,13 @@
   }
 
   .console__nav-item:focus-visible {
-    outline: none;
     box-shadow: var(--focus-ring);
+  }
+
+  @media (forced-colors: none) {
+    .console__nav-item:focus-visible {
+      outline: none;
+    }
   }
 
   .console__nav-count {

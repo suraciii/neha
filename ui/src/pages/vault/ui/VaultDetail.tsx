@@ -130,10 +130,9 @@ export default function VaultDetail(props: {
         </dl>
 
         <Show when={props.expiryUpdatedNote}>
-          <p class="vault-card-note" role="status">
-            <Icon name="info" size="sm" />
-            <span>{t("vault.card.expirySavedNote")}</span>
-          </p>
+          <Banner tone="info" role="status">
+            {t("vault.card.expirySavedNote")}
+          </Banner>
         </Show>
 
         <Show when={props.error}>

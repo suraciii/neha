@@ -21,7 +21,6 @@ import Button from "@/shared/ui/Button";
 import Checkbox from "@/shared/ui/Checkbox";
 import Disclosure from "@/shared/ui/Disclosure";
 import { Field, Input, Select } from "@/shared/ui/Field";
-import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
 import PageHeader from "@/shared/ui/PageHeader";
 import SubpageFormFoot from "@/shared/ui/SubpageFormFoot";
@@ -800,10 +799,7 @@ export default function CreateCredentialPage(props: {
             </div>
 
             <Show when={isCard()}>
-              <p class="vault-card-note" role="note">
-                <Icon name="info" size="sm" />
-                <span>{t("vault.card.securityNote")}</span>
-              </p>
+              <Banner tone="info">{t("vault.card.securityNote")}</Banner>
             </Show>
           </Show>
 

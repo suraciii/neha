@@ -1097,12 +1097,7 @@ export default function ChatHeader(props: ChatHeaderProps) {
           </Show>
         </div>
         <Show when={available() && status.failed()}>
-          <span
-            class="chat__state-wrap"
-            role="status"
-            aria-label={t("chat.failed")}
-            title={t("chat.failed")}
-          >
+          <span class="chat__state-wrap" role="status" aria-label={t("chat.failed")}>
             <StatePill
               class="chat__state chat__state--failed"
               state="failed"

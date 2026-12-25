@@ -995,6 +995,7 @@ export default function BoardView(props: BoardViewProps) {
                 <Show when={tab() === "tasks"}>
                   <IconButton
                     icon="filter"
+                    size="md"
                     variant="quiet"
                     label={filterLabel()}
                     class={`board-lanes__filter-toggle${

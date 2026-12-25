@@ -197,7 +197,7 @@
   .settings-account__session-locked {
     flex-basis: 100%;
     padding: var(--sp-3);
-    border: 1px solid var(--line-soft);
+    border: 1px solid var(--line-strong);
     border-radius: var(--r-sm);
     background: var(--sunken);
   }

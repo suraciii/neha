@@ -360,6 +360,12 @@
     pointer-events: none;
   }
 
+  @media (forced-colors: active) {
+    .md-visual__tooltip {
+      outline: 1px solid CanvasText;
+    }
+  }
+
   .md-visual__tooltip-row {
     display: flex;
     align-items: baseline;
@@ -389,7 +395,7 @@
   .md-table table {
     min-width: 100%;
     border-collapse: collapse;
-    font-size: 13px;
+    font-size: var(--text-sm);
     line-height: 1.45;
   }
 

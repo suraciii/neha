@@ -351,7 +351,7 @@
 
     .space-usage__editor .space-usage__input {
       width: 100%;
-      font-size: 16px;
+      font-size: var(--text-lg);
     }
 
     .space-usage__member-actions {
@@ -363,7 +363,7 @@
     }
 
     .space-usage__input {
-      font-size: 16px;
+      font-size: var(--text-lg);
     }
   }
 

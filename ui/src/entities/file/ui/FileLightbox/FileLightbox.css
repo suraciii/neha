@@ -93,4 +93,10 @@
       padding-bottom: calc(var(--sp-4) + var(--safe-bottom));
     }
   }
+
+  @media (forced-colors: active) {
+    .file-lightbox__nav {
+      outline: 1px solid CanvasText;
+    }
+  }
 }

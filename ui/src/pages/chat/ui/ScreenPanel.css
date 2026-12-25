@@ -180,7 +180,7 @@
     /* noVNC sets `outline: none` inline; the panel clears that inline style
        when it attaches or replaces the canvas, and the tab-order attribute
        scopes the ring to the watched canvas. */
-    outline: 2px solid var(--screen-ink);
+    outline: 2px solid var(--focus);
     outline-offset: -2px;
   }
 
@@ -203,7 +203,7 @@
     background: transparent;
     color: transparent;
     caret-color: transparent;
-    font-size: 16px;
+    font-size: var(--text-lg);
     opacity: 0;
     overflow: hidden;
     pointer-events: none;
@@ -279,7 +279,7 @@
   }
 
   .screen__retry:focus-visible {
-    outline: 2px solid var(--screen-ink);
+    outline: 2px solid var(--focus);
     outline-offset: 2px;
     box-shadow: none;
   }
@@ -547,7 +547,7 @@
   }
 
   .screen__edge-scroll:focus-visible {
-    outline: 2px solid var(--screen-ink);
+    outline: 2px solid var(--focus);
     outline-offset: -2px;
     box-shadow: none;
   }
@@ -975,7 +975,7 @@
   }
 
   .screen--expanded .screen__tools--touch {
-    min-height: 32px;
+    min-height: var(--h-ctl-sm);
   }
 
   .screen--expanded .screen__mode {
@@ -983,7 +983,7 @@
   }
 
   .screen--expanded .screen__mode-btn {
-    width: 30px;
+    width: var(--h-ctl-sm);
   }
 
   /* A short landscape phone gives the picture the whole room: the head and
@@ -1295,6 +1295,12 @@
     to {
       opacity: 0;
       transform: scale(1.2);
+    }
+  }
+
+  @media (forced-colors: active) {
+    .screen {
+      outline: 1px solid CanvasText;
     }
   }
 }

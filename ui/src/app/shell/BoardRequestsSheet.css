@@ -95,6 +95,7 @@
     --line-strong: var(--control-line);
     --sunken: var(--card-surface-subtle);
     --raised: var(--card-surface-subtle);
+    --accent-wash: var(--card-surface-subtle);
     --accent-soft: var(--card-pill-active);
     --attention-soft: var(--card-pill-active);
     --accent-line: var(--card-line);
@@ -119,8 +120,13 @@
   }
 
   .board-requests-sheet__item:focus-visible {
-    outline: none;
     box-shadow: var(--focus-ring);
+  }
+
+  @media (forced-colors: none) {
+    .board-requests-sheet__item:focus-visible {
+      outline: none;
+    }
   }
 
   .board-requests-sheet__item-head {

@@ -823,9 +823,9 @@ export default function ComputerMcpSection(props: ComputerMcpSectionProps) {
         <Show when={!missingMcp()}>
           <Show when={shownError()}>
             {(error) => (
-              <p class="computer-mcp__error" role="alert">
+              <Banner tone="error" role="alert" class="computer-mcp__error">
                 {error()}
-              </p>
+              </Banner>
             )}
           </Show>
           <Show when={status()}>
@@ -936,7 +936,7 @@ export default function ComputerMcpSection(props: ComputerMcpSectionProps) {
                                 name: server.name,
                               })}
                               hint={t("settings.computers.mcp.remove.hint")}
-                              actionVariant="ghost-danger"
+                              actionVariant="quiet"
                               actionSize="sm"
                               disabled={working() || !computer().online}
                               fallback={() => addButton ?? null}

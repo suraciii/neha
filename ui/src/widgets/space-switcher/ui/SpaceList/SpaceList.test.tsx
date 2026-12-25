@@ -1,8 +1,8 @@
 // The Space rows both trusted pages draw: the quiet marker that names the
 // Spaces this computer serves, and the offline hint beside it.
-import { cleanup, render } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render } from "@solidjs/testing-library";
 import { flush } from "solid-js";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SpaceEntry } from "@/shared/desktop";
 import { setLocale, t } from "@/shared/i18n";
 import SpaceList from "./SpaceList";
@@ -72,7 +72,20 @@ describe("the Space list", () => {
     expect(localMarker?.querySelector(".sr-only")?.textContent).toBe(
       t("settings.computers.thisComputer"),
     );
-    expect(localMarker?.getAttribute("title")).toBe(t("settings.computers.thisComputer"));
+    expect(localMarker?.getAttribute("title")).toBeNull();
+    vi.useFakeTimers();
+    try {
+      fireEvent.mouseEnter(localMarker as HTMLElement);
+      vi.advanceTimersByTime(400);
+      flush();
+      expect(document.querySelector('[role="tooltip"]')?.textContent).toBe(
+        t("settings.computers.thisComputer"),
+      );
+      fireEvent.mouseLeave(localMarker as HTMLElement);
+      flush();
+    } finally {
+      vi.useRealTimers();
+    }
     expect(localMarker?.classList.contains("is-offline")).toBe(false);
 
     // A remote Space this machine was added to says so beside its host.
@@ -88,9 +101,20 @@ describe("the Space list", () => {
       `${t("settings.computers.thisComputer")} · ${t("spaces.offline")}`,
     );
     expect(studioMarker?.classList.contains("is-offline")).toBe(true);
-    expect(studioMarker?.getAttribute("title")).toBe(
-      `${t("settings.computers.thisComputer")} · ${t("spaces.offline")}`,
-    );
+    expect(studioMarker?.getAttribute("title")).toBeNull();
+    vi.useFakeTimers();
+    try {
+      fireEvent.mouseEnter(studioMarker as HTMLElement);
+      vi.advanceTimersByTime(400);
+      flush();
+      expect(document.querySelector('[role="tooltip"]')?.textContent).toBe(
+        `${t("settings.computers.thisComputer")} · ${t("spaces.offline")}`,
+      );
+      fireEvent.mouseLeave(studioMarker as HTMLElement);
+      flush();
+    } finally {
+      vi.useRealTimers();
+    }
 
     // A Space that lives elsewhere, or an older shell that sends no computer
     // fields, carries no marker.
@@ -110,9 +134,20 @@ describe("the Space list", () => {
     expect(localMarker?.querySelector(".spacelist__computer-offline")?.textContent).toBe(
       t("spaces.offline"),
     );
-    expect(localMarker?.getAttribute("title")).toBe(
-      `${t("settings.computers.thisComputer")} · ${t("spaces.offline")}`,
-    );
+    expect(localMarker?.getAttribute("title")).toBeNull();
+    vi.useFakeTimers();
+    try {
+      fireEvent.mouseEnter(localMarker as HTMLElement);
+      vi.advanceTimersByTime(400);
+      flush();
+      expect(document.querySelector('[role="tooltip"]')?.textContent).toBe(
+        `${t("settings.computers.thisComputer")} · ${t("spaces.offline")}`,
+      );
+      fireEvent.mouseLeave(localMarker as HTMLElement);
+      flush();
+    } finally {
+      vi.useRealTimers();
+    }
 
     // The row's own Offline already names the Space's state; the marker keeps
     // its quiet dot and the relationship without a second Offline word.

@@ -25,7 +25,6 @@ import {
   processDetail,
   processTitle,
   resolveCodingAgent,
-  shortSession,
 } from "@/shared/lib/computers";
 import Badge from "@/shared/ui/Badge";
 import Button from "@/shared/ui/Button";
@@ -306,7 +305,7 @@ export function ProcessSessionRef(props: { agent: CodingAgentMeta | null }) {
   return (
     <Show when={props.agent?.sessionId && props.agent.copyValue}>
       <div class="process-ref-row">
-        <span class="process-ref mono" title={props.agent?.sessionId ?? undefined}>
+        <span class="process-ref mono">
           {t("chat.processes.sessionLabel", { id: props.agent?.sessionId ?? "" })}
         </span>
         <ProcessCopyButton
@@ -330,9 +329,7 @@ export function ProcessCwd(props: { item: ProcessSessionItem }) {
     <Show when={path()}>
       {(cwd) => (
         <div class="process-cwd-row">
-          <span class="process-cwd mono" title={props.item.cwd}>
-            {cwd()}
-          </span>
+          <span class="process-cwd mono">{cwd()}</span>
           <ProcessCopyButton value={props.item.cwd ?? ""} label={t("chat.processes.copyPath")} />
         </div>
       )}
@@ -399,16 +396,7 @@ function ProcessRow(props: {
         <Show when={props.item.can_inspect && props.item.pty === true}>
           <Icon name="terminal" size="sm" class="process-icon" />
         </Show>
-        <span
-          class="process-name"
-          title={
-            props.item.can_inspect
-              ? (props.item.label ?? props.item.command ?? shortSession(props.item.session_id))
-              : undefined
-          }
-        >
-          {title()}
-        </span>
+        <span class="process-name">{title()}</span>
         <Show when={props.item.can_inspect && agent()}>
           {(known) => <Badge tone="subtle">{known().tool}</Badge>}
         </Show>

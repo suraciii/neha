@@ -18,6 +18,7 @@ import {
 } from "@/shared/lib/vault";
 import Button from "@/shared/ui/Button";
 import Checkbox from "@/shared/ui/Checkbox";
+import Disclosure from "@/shared/ui/Disclosure";
 import { Input, Select, Textarea } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
 import PasswordInput from "@/shared/ui/PasswordInput";
@@ -145,7 +146,7 @@ function VaultField(props: VaultFieldProps) {
         <label class="field__label" for={props.id}>
           <span class="vault-field__title">{props.spec.title}</span>
           <Show when={secret()}>
-            <span class="vault-field__seal" title={t("vault.field.secretTitle")}>
+            <span class="vault-field__seal">
               <Icon name="lock" size="sm" />
               <span class="sr-only">{t("vault.field.secretTitle")}</span>
             </span>
@@ -473,6 +474,9 @@ function CardVaultForm(props: {
                 *
               </span>
             </Show>
+            <Show when={detectedBrand()}>
+              {(brand) => <span class="vault-card-number__brand">{brand()}</span>}
+            </Show>
           </label>
           <div class="vault-card-number">
             <Input
@@ -497,9 +501,6 @@ function CardVaultForm(props: {
                 setSecret("card_number", digits);
               }}
             />
-            <Show when={detectedBrand()}>
-              {(brand) => <span class="vault-card-number__brand">{brand()}</span>}
-            </Show>
           </div>
           <Show when={errorFor("card_number")}>
             {(message) => (
@@ -635,20 +636,17 @@ function CardVaultForm(props: {
 
       <Show when={hasBilling()}>
         <div class="vault-card-billing">
-          <Button
-            type="button"
-            variant="ghost"
-            size="md"
-            icon={billingOpen() ? "minus" : "plus"}
-            class="vault-card-billing__toggle"
-            ariaExpanded={billingOpen()}
-            disabled={props.disabled}
-            onClick={() => setBillingOpen(!billingOpen())}
+          <Disclosure
+            class="vault-card-billing__disclosure"
+            open={billingOpen()}
+            onToggle={setBillingOpen}
+            summary={
+              <span class="vault-card-billing__summary">
+                {billingOpen() ? t("vault.card.billingHide") : t("vault.card.billingAdd")}{" "}
+                <span class="vault-field__optional">{t("vault.field.optional")}</span>
+              </span>
+            }
           >
-            {billingOpen() ? t("vault.card.billingHide") : t("vault.card.billingAdd")}{" "}
-            <span class="vault-field__optional">{t("vault.field.optional")}</span>
-          </Button>
-          <Show when={billingOpen()}>
             <div class="vault-card-billing__fields">
               <Show when={hasField("billing_street")}>
                 <div class="field vault-field">
@@ -717,7 +715,7 @@ function CardVaultForm(props: {
                 </div>
               </Show>
             </div>
-          </Show>
+          </Disclosure>
         </div>
       </Show>
     </div>

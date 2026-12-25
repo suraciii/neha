@@ -45,6 +45,7 @@ A Hosted Deployment needs PostgreSQL. Pass `--hosted single|multi` with an expli
    node .agents/skills/verify-neha/control-neha.mjs cli --state "$STATE" -- --version
    ```
 4. For browser flows, drive controls by ARIA role/name or stable form field `name` attributes, never screen coordinates. For the full release-gate browser walkthrough (onboarding, `/v1` probe, first Chat, restart, backup/restore), run `just smoke-browser` or `node scripts/e2e/smoke.mjs`.
+5. For PRs that add or redesign UI views, forms, or toolbars, verify the changed surface in a real browser across desktop (`1440px`) and phone (`390px`, plus `320px` for dense forms/rows) in both light and dark themes — checking for horizontal overflow, clipped inputs, cramped titles, and mobile touch-target floors — and record the evidence in the PR's `Verification` artifact.
 
 ## Evidence
 

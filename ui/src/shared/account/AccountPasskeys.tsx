@@ -347,6 +347,7 @@ export default function AccountPasskeys(props: {
                           label={t("settings.account.passkeys.remove")}
                           confirmLabel={t("settings.account.passkeys.remove.confirm")}
                           hint={removeHint(key)}
+                          actionSize="sm"
                           disabled={busy()}
                           onArm={() => {
                             cancelRename(false);

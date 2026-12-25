@@ -419,7 +419,7 @@ export function CredentialDialog(props: CredentialDialogProps) {
               <div class="field vault-field">
                 <label class="field__label" for={legacyInputId()}>
                   <span class="vault-field__title">{t("chat.credential.value")}</span>
-                  <span class="vault-field__seal" title={t("vault.field.secretTitle")}>
+                  <span class="vault-field__seal">
                     <Icon name="lock" size="sm" />
                     <span class="sr-only">{t("vault.field.secretTitle")}</span>
                   </span>

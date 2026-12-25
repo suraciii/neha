@@ -63,11 +63,6 @@
     overflow-wrap: anywhere;
   }
 
-  .coding-conv__more {
-    width: var(--h-composer);
-    height: var(--h-composer);
-  }
-
   /* The confirmation unfolds under the head in one quiet line instead of
      stacking a second dialog. Its height animates only for readers who did not
      ask motion to stay still. */

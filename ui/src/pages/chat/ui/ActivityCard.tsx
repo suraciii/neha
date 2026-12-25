@@ -51,6 +51,7 @@ import Disclosure from "@/shared/ui/Disclosure";
 import Icon from "@/shared/ui/Icon";
 import QueueHint from "@/shared/ui/QueueHint";
 import Spinner from "@/shared/ui/Spinner";
+import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
 import WebSources from "@/shared/ui/WebSources";
 import {
   isFreeIntentSummary,
@@ -754,9 +755,7 @@ export default function ActivityCard(props: ActivityCardProps) {
       <Show when={props.failed && !props.jobline}>
         <Icon name="alert" size="sm" />
       </Show>
-      <span class="activity__title" title={title()}>
-        {summaryTitle()}
-      </span>
+      <ActivityTitle summary={summaryTitle()} full={title()} />
       {/* The quiet pace is visual only: aria-hidden keeps the step count and
           each second out of the polite live region while the phrase still
           announces. */}
@@ -1176,5 +1175,35 @@ export default function ActivityCard(props: ActivityCardProps) {
         </div>
       </Show>
     </article>
+  );
+}
+
+function ActivityTitle(props: { summary: string; full: string }) {
+  const [anchor, setAnchor] = createSignal<HTMLSpanElement>();
+  const tip = useTooltip({
+    content: () => props.full,
+    anchor,
+    describe: () => false,
+  });
+  return (
+    <>
+      {/* biome-ignore lint/a11y/noStaticElementInteractions: hover-only tooltip revealing the full activity title when shortened. */}
+      <span
+        ref={setAnchor}
+        class="activity__title"
+        onMouseEnter={tip.onMouseEnter}
+        onMouseLeave={tip.onMouseLeave}
+        onPointerDown={tip.onPointerDown}
+      >
+        {props.summary}
+      </span>
+      <TooltipPopover
+        anchor={anchor()}
+        open={tip.open()}
+        tooltipId={tip.tooltipId}
+        content={props.full}
+        onClose={tip.hide}
+      />
+    </>
   );
 }

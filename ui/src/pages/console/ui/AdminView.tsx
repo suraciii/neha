@@ -14,6 +14,7 @@ import PageHeader from "@/shared/ui/PageHeader";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 import StatePill from "@/shared/ui/StatePill";
 import TabBar, { Tab, TabPanel } from "@/shared/ui/TabBar";
+import Tooltip from "@/shared/ui/Tooltip";
 import type { AdminBillingController } from "../model/adminBillingActions";
 import { activeAdminTab, adminTabs } from "../model/adminTabs";
 import { invitationTime, statusLabel } from "../model/hostFormat";
@@ -338,9 +339,9 @@ export default function AdminView(props: AdminViewProps) {
                         return (
                           <tr>
                             <td data-label={t("console.admin.accounts.id")}>
-                              <code class="host__id host__account-id" title={entry.id}>
-                                {entry.id}
-                              </code>
+                              <Tooltip content={entry.id} describe={false}>
+                                <code class="host__id host__account-id">{entry.id}</code>
+                              </Tooltip>
                             </td>
                             <td data-label={t("console.admin.accounts.email")}>
                               <span class="host__email">{identifier}</span>

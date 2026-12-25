@@ -7,6 +7,7 @@ import { documentTypeLabel } from "@/shared/lib/chat";
 import { isContextMenuKey, shouldYieldToNativeContextMenu } from "@/shared/lib/interaction";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
+import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
 import { fileReaderKind, isSafeRasterImage } from "../../model/fileMedia";
 import {
   contextMenuAnchor,
@@ -317,6 +318,13 @@ export default function FileCard(props: FileCardProps) {
     </span>
   );
 
+  const [docNameEl, setDocNameEl] = createSignal<HTMLSpanElement>();
+  const docNameTip = useTooltip({
+    content: () => name(),
+    anchor: docNameEl,
+    describe: () => false,
+  });
+
   const documentRow = () => (
     // biome-ignore lint/a11y/noStaticElementInteractions: the row's own buttons hold focus and keyboard access; the container only catches the right-click and menu key as an accelerator.
     <div class="file-card-doc" onContextMenu={cardContextMenu} onKeyDown={cardKeyDown}>
@@ -328,7 +336,14 @@ export default function FileCard(props: FileCardProps) {
               <Icon name="file" size="sm" />
             </span>
             <span class="file-card-doc__text">
-              <span class="file-card-doc__name" title={name()}>
+              {/* biome-ignore lint/a11y/noStaticElementInteractions: hover-only tooltip revealing the full filename when truncated or shortened. */}
+              <span
+                ref={setDocNameEl}
+                class="file-card-doc__name"
+                onMouseEnter={docNameTip.onMouseEnter}
+                onMouseLeave={docNameTip.onMouseLeave}
+                onPointerDown={docNameTip.onPointerDown}
+              >
                 {visibleName()}
               </span>
               {documentMeta()}
@@ -353,7 +368,14 @@ export default function FileCard(props: FileCardProps) {
             <Icon name="file" size="sm" />
           </span>
           <span class="file-card-doc__text">
-            <span class="file-card-doc__name" title={name()}>
+            {/* biome-ignore lint/a11y/noStaticElementInteractions: hover-only tooltip revealing the full filename when truncated or shortened. */}
+            <span
+              ref={setDocNameEl}
+              class="file-card-doc__name"
+              onMouseEnter={docNameTip.onMouseEnter}
+              onMouseLeave={docNameTip.onMouseLeave}
+              onPointerDown={docNameTip.onPointerDown}
+            >
               {visibleName()}
             </span>
             {documentMeta()}
@@ -361,6 +383,13 @@ export default function FileCard(props: FileCardProps) {
           <Icon name="eye" size="sm" class="file-card-doc__hint" />
         </button>
       </Show>
+      <TooltipPopover
+        anchor={docNameEl()}
+        open={docNameTip.open()}
+        tooltipId={docNameTip.tooltipId}
+        content={name()}
+        onClose={docNameTip.hide}
+      />
       <Show when={desktopFiles()} fallback={downloadAction()}>
         {openSaveActions()}
       </Show>
@@ -371,9 +400,7 @@ export default function FileCard(props: FileCardProps) {
 
   const rowText = () => (
     <>
-      <span class="file-card-row__name" title={name()}>
-        {name()}
-      </span>
+      <span class="file-card-row__name">{name()}</span>
       <Show when={props.file}>
         {(file) => <span class="file-card-row__size">{formatBytes(file().size)}</span>}
       </Show>

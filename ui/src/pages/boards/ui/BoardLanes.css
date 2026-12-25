@@ -837,7 +837,7 @@
 
   @media (max-width: 900px) {
     .board-lanes__assignee .input {
-      font-size: 16px;
+      font-size: var(--text-lg);
     }
   }
 

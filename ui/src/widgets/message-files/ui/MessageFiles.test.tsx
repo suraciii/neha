@@ -226,7 +226,18 @@ describe("the single-Chat document list", () => {
     // title, accessible name, and download name; type and size stay readable.
     const firstName = rows[0]?.querySelector<HTMLElement>(".file-card-doc__name");
     expect(firstName?.textContent).toBe("学生版");
-    expect(firstName?.getAttribute("title")).toBe("西湖晨读 · 学生版.pdf");
+    expect(firstName?.getAttribute("title")).toBeNull();
+    vi.useFakeTimers();
+    try {
+      fireEvent.mouseEnter(firstName as HTMLElement);
+      vi.advanceTimersByTime(400);
+      flush();
+      expect(document.querySelector('[role="tooltip"]')?.textContent).toBe("西湖晨读 · 学生版.pdf");
+      fireEvent.mouseLeave(firstName as HTMLElement);
+      flush();
+    } finally {
+      vi.useRealTimers();
+    }
     const firstDownload = rows[0]?.querySelector<HTMLAnchorElement>(".file-card__download");
     expect(firstDownload?.getAttribute("href")).toBe("/api/files/d1");
     expect(firstDownload?.download).toBe("西湖晨读 · 学生版.pdf");

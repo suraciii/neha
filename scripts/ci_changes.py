@@ -273,6 +273,7 @@ def classify_paths(paths: list[str]) -> dict[str, bool]:
             # smoke. Its script and dependency manifest must select that job.
             if path in {
                 "scripts/e2e/board-lanes.mjs",
+                "scripts/e2e/ui-geometry.mjs",
                 "scripts/e2e/package.json",
                 "scripts/e2e/pnpm-lock.yaml",
             }:

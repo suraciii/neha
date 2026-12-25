@@ -26,6 +26,7 @@
 
   .vault-toolbar {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: var(--sp-2);
     padding: var(--sp-4) 0;
@@ -440,6 +441,19 @@
   @media (max-width: 560px) {
     .vault-toolbar {
       padding-inline: 0;
+    }
+
+    .vault-detail__row {
+      flex-direction: column;
+      gap: var(--gap-detail);
+    }
+
+    .vault-detail__row dd {
+      text-align: start;
+    }
+
+    .vault-detail__value {
+      justify-content: flex-start;
     }
 
     .vault-search {

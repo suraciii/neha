@@ -155,14 +155,7 @@ function rowContent(props: {
       <span class="added__status">{props.status()}</span>
       <span class="added__use">
         <Show when={props.bots().length > 0}>
-          <span
-            class="added__stack"
-            aria-hidden="true"
-            title={props
-              .bots()
-              .map((bot) => bot.name)
-              .join(", ")}
-          >
+          <span class="added__stack" aria-hidden="true">
             <For each={props.bots().slice(0, 4)}>
               {(bot) => <BotAvatar name={bot.name} picture={bot.picture} />}
             </For>

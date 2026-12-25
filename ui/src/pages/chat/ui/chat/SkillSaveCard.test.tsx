@@ -353,7 +353,7 @@ describe("SkillSaveCard", () => {
     expect(text(view.container)).toContain(
       "This task read content from outside. Check the steps before saving.",
     );
-    expect(buttons(view.container)).toEqual(["Cancel", "Save"]);
+    expect(buttons(view.container)).toEqual(["Save", "Cancel"]);
     expect(view.container.querySelector("[data-skill-save-full] summary")?.textContent).toContain(
       "View full content",
     );
@@ -371,7 +371,7 @@ describe("SkillSaveCard", () => {
     expect(text(view.container)).toContain("Update this Skill");
     expect(text(view.container)).toContain("Will be saved to this Space");
     expect(text(view.container)).not.toContain("Remember this Skill");
-    expect(buttons(view.container)).toEqual(["Cancel", "Update"]);
+    expect(buttons(view.container)).toEqual(["Update", "Cancel"]);
     expect(view.container.querySelector("[data-skill-save-scripts]")).toBeNull();
     expect(view.container.querySelector("[data-skill-save-external]")).toBeNull();
   });
@@ -469,7 +469,7 @@ describe("SkillSaveCard", () => {
       view.container.querySelector("[data-skill-save-card]")?.getAttribute("data-skill-save-card"),
     ).toBe("pending");
     expect((view.getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled).toBe(false);
-    expect(buttons(view.container)).toEqual(["Cancel", "Save"]);
+    expect(buttons(view.container)).toEqual(["Save", "Cancel"]);
   });
 
   it("turns a confirm conflict into a stale banner and re-reads the conversation", async () => {
@@ -513,7 +513,7 @@ describe("SkillSaveCard", () => {
       ));
       fireEvent.click(view.getByRole("button", { name: "Save" }));
       await waitFor(() => expect(text(view.container)).toContain(copy));
-      expect(buttons(view.container), code).toEqual(["Cancel", "Save"]);
+      expect(buttons(view.container), code).toEqual(["Save", "Cancel"]);
       view.unmount();
     }
   });
@@ -529,7 +529,7 @@ describe("SkillSaveCard", () => {
     ));
     fireEvent.click(view.getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(text(view.container)).toContain("Not cancelled. Try again."));
-    expect(buttons(view.container)).toEqual(["Cancel", "Save"]);
+    expect(buttons(view.container)).toEqual(["Save", "Cancel"]);
   });
 
   it("asks for a name and a use before sending a save", async () => {
@@ -644,7 +644,7 @@ describe("SkillSaveCard", () => {
     ));
     expect(text(pending.container)).toContain("更新已有流程");
     expect(text(pending.container)).toContain("将保存到当前 Space");
-    expect(buttons(pending.container)).toEqual(["取消", "更新"]);
+    expect(buttons(pending.container)).toEqual(["更新", "取消"]);
     const shown = `${text(view.container)} ${text(pending.container)}`;
     expect(shown).not.toMatch(/SKILL\.md|YAML|frontmatter|slug|正则|!|！/i);
   });
