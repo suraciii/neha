@@ -4,10 +4,11 @@
 Errors reject broken links or anchors, malformed headings (including missing
 blank lines), modal case (specs uppercase, other durable docs lowercase),
 non-monotonic `## Laws` numbering, non-bullet `## Gaps` entries, and non-English
-prose in `specs/`, `docs/`, and `README.md`. Presentation warnings report
-violations of the length, file-budget, and code-cache limits in `specs/AGENTS.md`
-as well as developer paths, internal version numbers, internal storage tables,
-and transient release-delta phrasing in `README.md` and `docs/` (`docs/AGENTS.md`);
+prose in `specs/`, English `docs/`, and `README.en.md` (`README.md` is Simplified
+Chinese). Presentation warnings report violations of the length, file-budget,
+and code-cache limits in `specs/AGENTS.md` as well as developer paths, internal
+version numbers, internal storage tables, and transient release-delta phrasing in
+`README.md`, `README.en.md`, and `docs/` (`docs/AGENTS.md`);
 `--strict` turns both presentation and term warnings into errors. Transient
 warnings report release-relative language in `specs/` and `CONTEXT.md`;
 single-line bullets under `## Gaps` are exempt.
@@ -93,10 +94,10 @@ PROSE_EXEMPT_NAMES = {"AGENTS.md", "VISION.md", "USER-STORIES.md"}
 GOVERNED_ROOTS = {"specs", "docs", "eng"}
 GOVERNED_FILES = {
     "AGENTS.md", "CONTEXT.md", "CODING_STANDARDS.md",
-    "CONTRIBUTING.md", "README.md", "README.zh-CN.md", "SECURITY.md", "llms.txt",
+    "CONTRIBUTING.md", "README.md", "README.en.md", "SECURITY.md", "llms.txt",
 }
 LOCALE_SWITCH_LINK = re.compile(
-    r"\[简体中文\]\((?:\./)?(?:\.\./)*(?:README\.zh-CN\.md|docs/zh-CN/[^)\s]+|zh-CN/[^)\s]+)\)"
+    r"\[简体中文\]\((?:\./)?(?:\.\./)*(?:README\.md|docs/zh-CN/[^)\s]+|zh-CN/[^)\s]+)\)"
 )
 
 TRANSIENT = (
@@ -460,7 +461,7 @@ def check_gaps(root: Path, files: list[Path]) -> list[str]:
 
 
 def is_localized_product_doc(relative: Path) -> bool:
-    return relative == Path("README.zh-CN.md") or (
+    return relative == Path("README.md") or (
         len(relative.parts) >= 2 and relative.parts[0] == "docs" and relative.parts[1] == "zh-CN"
     )
 
@@ -468,13 +469,13 @@ def is_localized_product_doc(relative: Path) -> bool:
 def is_product_doc(relative: Path) -> bool:
     return relative.parts[0] == "docs" or relative in {
         Path("README.md"),
-        Path("README.zh-CN.md"),
+        Path("README.en.md"),
         Path("llms.txt"),
     }
 
 
 def check_non_english(root: Path, files: list[Path]) -> list[str]:
-    """Reject non-English (CJK) prose outside code spans in English `specs/`, `docs/`, and `README.md`."""
+    """Reject non-English (CJK) prose outside code spans in English `specs/`, `docs/`, and `README.en.md`."""
     problems = []
     for path in files:
         relative = path.relative_to(root)
