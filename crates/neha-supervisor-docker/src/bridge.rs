@@ -295,6 +295,13 @@ fn classify(method: &Method, path: &str) -> Result<Access, ()> {
                 Err(())
             }
         }
+        ["api", "bot", "audio", "transcribe"] => {
+            if method == Method::POST {
+                Ok(Access::Http)
+            } else {
+                Err(())
+            }
+        }
         _ => Err(()),
     }
 }
@@ -653,6 +660,7 @@ mod tests {
             ),
             (Method::POST, "/api/bot/messages"),
             (Method::POST, "/api/bot/files"),
+            (Method::POST, "/api/bot/audio/transcribe"),
             (
                 Method::GET,
                 "/api/bot/files/01a22339-d491-72c4-96c4-aa076e308e2e",

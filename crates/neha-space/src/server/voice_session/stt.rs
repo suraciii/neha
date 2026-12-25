@@ -547,6 +547,8 @@ impl Conversation {
                 protocol: target.protocol,
                 media_type: "audio/wav",
                 audio: &recording,
+                timestamps: false,
+                language: None,
             };
             let result = server.model.transcribe(&request).await;
             let _ = events.send(LoopEvent::Transcribed {

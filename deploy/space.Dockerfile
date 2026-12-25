@@ -109,6 +109,7 @@ RUN apt-get update \
         ca-certificates \
         coreutils \
         curl \
+        ffmpeg \
         file \
         fontconfig \
         git \

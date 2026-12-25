@@ -18,6 +18,7 @@ use neha_computer::daemon::diag;
 mod account;
 mod approvals;
 mod attention;
+mod audio;
 mod board;
 mod bot;
 mod bridge;
@@ -335,6 +336,11 @@ enum Top {
         #[command(subcommand)]
         command: chats::FileCommand,
     },
+    /// Transcribe audio files through the Space's speech-to-text Model.
+    Audio {
+        #[command(subcommand)]
+        command: audio::AudioCommand,
+    },
     /// Read, share, or save a Page.
     Page {
         #[command(subcommand)]
@@ -546,6 +552,7 @@ async fn run_command_inner(cli: Cli) -> Result<()> {
         Top::Board { command } => board::board(command).await,
         Top::Library { command } => pages::library(command).await,
         Top::File { command } => chats::file(command).await,
+        Top::Audio { command } => audio::run(command).await,
         Top::Page { command } => pages::run(command).await,
         Top::Search(command) => search::run(command).await,
         Top::Run { command } => run::run(command).await,

@@ -91,6 +91,14 @@ enum Command {
     FileGet { file: Id, out: Option<PathBuf> },
     /// `neha file put [--json] <path>`.
     FilePut { path: PathBuf, json: bool },
+    /// `neha audio transcribe <file> [--timestamps] [--language <code>] [--model <name>] [--json]`.
+    AudioTranscribe {
+        file: PathBuf,
+        timestamps: bool,
+        language: Option<String>,
+        model: Option<String>,
+        json: bool,
+    },
     /// `neha chat send --file <path> [--chat <id>] [text]`.
     ChatSend {
         file: PathBuf,
@@ -148,6 +156,26 @@ fn run(command: Command) -> Result<ExitCode> {
         Command::FilePut { path, json } => {
             diag::init(Mode::Cli)?;
             block_on(async { BotSession::from_env()?.file_put(&path, json).await })?;
+        }
+        Command::AudioTranscribe {
+            file,
+            timestamps,
+            language,
+            model,
+            json,
+        } => {
+            diag::init(Mode::Cli)?;
+            block_on(async {
+                BotSession::from_env()?
+                    .audio_transcribe(
+                        &file,
+                        timestamps,
+                        language.as_deref(),
+                        model.as_deref(),
+                        json,
+                    )
+                    .await
+            })?;
         }
         Command::ChatSend { file, chat, text } => {
             diag::init(Mode::Cli)?;
@@ -368,6 +396,17 @@ fn parse(program: &str, args: &[String]) -> Result<Command> {
                 "`file` needs a command; a Bot's shell runs `file get <id>` or `file put <path>`"
             ),
         },
+        "audio" => match args.get(1).map(String::as_str) {
+            Some("transcribe") => audio_transcribe(&args[2..]),
+            Some(word) if is_help_word(word) => {
+                print_audio_help();
+                Ok(Command::Help)
+            }
+            Some(other) => bail!(
+                "unknown audio command {other:?}; a Bot's shell runs `audio transcribe <file>`"
+            ),
+            None => bail!("`audio` needs a command; a Bot's shell runs `audio transcribe <file>`"),
+        },
         "chat" => match args.get(1).map(String::as_str) {
             Some("send") => chat_send(&args[2..]),
             Some(word) if is_help_word(word) => {
@@ -438,7 +477,7 @@ fn parse(program: &str, args: &[String]) -> Result<Command> {
             Ok(Command::Help)
         }
         other => bail!(
-            "unknown command {other:?}; neha-worker runs the Worker daemon or a Bot's `guide`, `library list`, `file get`, `file put`, `chat send --file`, `page get`, `page save`, `board read`, `task list`, `task get`, and `thread read`"
+            "unknown command {other:?}; neha-worker runs the Worker daemon or a Bot's `guide`, `library list`, `file get`, `file put`, `audio transcribe`, `chat send --file`, `page get`, `page save`, `board read`, `task list`, `task get`, and `thread read`"
         ),
     }
 }
@@ -782,6 +821,66 @@ fn thread_read(args: &[String]) -> Result<Command> {
     })
 }
 
+/// Parses `audio transcribe <file> [--timestamps] [--language <code>] [--model <name>] [--json]`.
+fn audio_transcribe(args: &[String]) -> Result<Command> {
+    if wants_help(args) {
+        print_audio_help();
+        return Ok(Command::Help);
+    }
+    let mut file = None;
+    let mut timestamps = false;
+    let mut language = None;
+    let mut model = None;
+    let mut json = false;
+    let mut options = true;
+    let mut index = 0;
+    while let Some(arg) = args.get(index) {
+        if options && arg == "--" {
+            options = false;
+        } else if options && arg.starts_with("--") {
+            let Some((name, inline)) = long_flag(arg) else {
+                bail!("unknown option {arg:?} for `audio transcribe`");
+            };
+            match name {
+                "timestamps" => {
+                    if inline.is_some() {
+                        bail!("--timestamps takes no value");
+                    }
+                    timestamps = true;
+                }
+                "json" => {
+                    if inline.is_some() {
+                        bail!("--json takes no value");
+                    }
+                    json = true;
+                }
+                "language" => {
+                    language = Some(take_value(args, &mut index, inline, "language")?);
+                }
+                "model" => {
+                    model = Some(take_value(args, &mut index, inline, "model")?);
+                }
+                other => bail!("unknown option --{other} for `audio transcribe`"),
+            }
+        } else if options && arg.starts_with('-') {
+            bail!("unknown option {arg:?} for `audio transcribe`");
+        } else if file.is_none() {
+            file = Some(PathBuf::from(arg));
+        } else {
+            bail!("unexpected argument {arg:?} for `audio transcribe`");
+        }
+        index += 1;
+    }
+    let file = file.context("`audio transcribe` needs a file path")?;
+    Ok(Command::AudioTranscribe {
+        file,
+        timestamps,
+        language,
+        model,
+        json,
+    })
+}
+
 /// Parses the `<id> [--tail <n>] [--json]` shape `task get` and `thread read`
 /// share; a Thread read also takes the `--before-seq <seq>` cursor.
 fn read_by_id(
@@ -933,6 +1032,19 @@ fn print_guide_help() {
     println!("  The guide is compiled into this build, so reading it contacts no Space.");
 }
 
+/// Prints the `audio` command's syntax.
+fn print_audio_help() {
+    println!(
+        "neha audio transcribe <file> [--timestamps] [--language <code>] [--model <name>] [--json]"
+    );
+    println!();
+    println!("  <file>             local audio file to transcribe (at most 25 MiB)");
+    println!("  --timestamps       request segment-level start/end timestamps when supported");
+    println!("  --language CODE    optional ISO-639 language hint (e.g. en, zh)");
+    println!("  --model NAME       optional speech-to-text Model name override");
+    println!("  --json             print the structured transcription response as JSON");
+}
+
 /// Prints the `file` command's syntax.
 fn print_file_help() {
     println!("neha file get <id> [--out <path>]");
@@ -1005,6 +1117,9 @@ fn print_help() {
     println!("  neha library list [--json]");
     println!("  neha file get <id> [--out <path>]");
     println!("  neha file put [--json] <path>");
+    println!(
+        "  neha audio transcribe <file> [--timestamps] [--language <code>] [--model <name>] [--json]"
+    );
     println!("  neha chat send --file <path> [--chat <id>] [text]");
     println!("  neha page get <id> [--out <path>]");
     println!("  neha page save --file <path> --title <title> [--page <id>]");

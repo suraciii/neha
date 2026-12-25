@@ -43,6 +43,21 @@ pub struct TranscribeRequest<'a> {
     pub media_type: &'a str,
     /// The recording's original bytes; never transcoded here.
     pub audio: &'a [u8],
+    /// Whether to request `verbose_json` segment timestamps.
+    pub timestamps: bool,
+    /// Optional ISO-639-1 language hint passed to the Provider.
+    pub language: Option<&'a str>,
+}
+
+/// One timed segment reported by a transcription Provider (`verbose_json`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct TranscriptSegment {
+    /// Start offset from the beginning of the recording, in milliseconds.
+    pub start_ms: u64,
+    /// End offset from the beginning of the recording, in milliseconds.
+    pub end_ms: u64,
+    /// The text spoken during this segment.
+    pub text: String,
 }
 
 /// A transcription reply normalized into the shared usage vocabulary.
@@ -52,8 +67,12 @@ pub struct TranscribeReply {
     pub text: String,
     /// Token usage the Provider reported, when it reported any.
     pub usage: Usage,
-    /// Audio duration the Provider reported in its `usage`, when present.
+    /// Audio duration the Provider reported in its `usage` or `duration`, when present.
     pub audio_milliseconds: Option<u64>,
+    /// Detected or reported language code, when present.
+    pub language: Option<String>,
+    /// Timed segments reported by `verbose_json`, when present.
+    pub segments: Vec<TranscriptSegment>,
 }
 
 impl ModelClient {
@@ -84,9 +103,17 @@ impl ModelClient {
             .file_name(file_name)
             .mime_str(content_type)
             .map_err(|_| protocol_error())?;
-        let form = reqwest::multipart::Form::new()
+        let mut form = reqwest::multipart::Form::new()
             .text("model", request.model.to_owned())
             .part("file", file);
+        if request.timestamps {
+            form = form
+                .text("response_format", "verbose_json")
+                .text("timestamp_granularities[]", "segment");
+        }
+        if let Some(language) = request.language.map(str::trim).filter(|s| !s.is_empty()) {
+            form = form.text("language", language.to_owned());
+        }
         let url = format!(
             "{}/audio/transcriptions",
             request.base_url.trim_end_matches('/')
@@ -425,11 +452,56 @@ fn parse_reply(value: &Value) -> Result<TranscribeReply, ModelError> {
             audio_milliseconds = Some(round_milliseconds(seconds));
         }
     }
+    if audio_milliseconds.is_none()
+        && let Some(seconds) = value.get("duration").and_then(Value::as_f64)
+        && seconds.is_finite()
+        && seconds >= 0.0
+    {
+        audio_milliseconds = Some(round_milliseconds(seconds));
+    }
+    let language = value
+        .get("language")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(ToOwned::to_owned);
+    let segments = parse_segments(value.get("segments"));
     Ok(TranscribeReply {
         text,
         usage,
         audio_milliseconds,
+        language,
+        segments,
     })
+}
+
+/// Parses timed segments from a `verbose_json` transcription reply.
+fn parse_segments(raw: Option<&Value>) -> Vec<TranscriptSegment> {
+    let Some(items) = raw.and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|item| {
+            let object = item.as_object()?;
+            let start = object.get("start").and_then(Value::as_f64)?;
+            let end = object.get("end").and_then(Value::as_f64)?;
+            if !start.is_finite() || !end.is_finite() || start < 0.0 || end < 0.0 {
+                return None;
+            }
+            let text = object.get("text").and_then(Value::as_str)?.trim();
+            if text.is_empty() {
+                return None;
+            }
+            let start_ms = round_milliseconds(start);
+            let end_ms = round_milliseconds(end).max(start_ms);
+            Some(TranscriptSegment {
+                start_ms,
+                end_ms,
+                text: text.to_owned(),
+            })
+        })
+        .collect()
 }
 
 /// Rounds a reported duration in seconds to whole milliseconds.
@@ -597,6 +669,8 @@ mod tests {
             protocol: ProviderProtocol::ChatCompletions,
             media_type,
             audio,
+            timestamps: false,
+            language: None,
         }
     }
 
@@ -659,6 +733,87 @@ mod tests {
             "the original audio bytes must be sent unchanged"
         );
         task.abort();
+    }
+
+    #[tokio::test]
+    async fn transcription_requests_verbose_json_segments_and_language() {
+        let seen: Arc<Mutex<Vec<Captured>>> = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&seen);
+        let (base, task) = fake_provider(move |captured| {
+            let recorded = Arc::clone(&recorded);
+            async move {
+                recorded.lock().unwrap().push(captured);
+                json_response(
+                    r#"{
+                        "text": "Good morning. Please open your books.",
+                        "language": "english",
+                        "duration": 4.25,
+                        "segments": [
+                            {"id": 0, "start": 0.0, "end": 1.5, "text": " Good morning. "},
+                            {"id": 1, "start": 1.5, "end": 4.25, "text": "Please open your books."}
+                        ]
+                    }"#,
+                )
+            }
+        })
+        .await;
+        let audio = [0xff_u8, 0xfb, 0x90, 0x00];
+        let mut req = request(&base, "sk-test", "audio/mpeg", &audio);
+        req.timestamps = true;
+        req.language = Some("en");
+
+        let reply = client().transcribe(&req).await.unwrap();
+        assert_eq!(reply.text, "Good morning. Please open your books.");
+        assert_eq!(reply.language.as_deref(), Some("english"));
+        assert_eq!(reply.audio_milliseconds, Some(4250));
+        assert_eq!(
+            reply.segments,
+            vec![
+                super::TranscriptSegment {
+                    start_ms: 0,
+                    end_ms: 1500,
+                    text: "Good morning.".to_owned(),
+                },
+                super::TranscriptSegment {
+                    start_ms: 1500,
+                    end_ms: 4250,
+                    text: "Please open your books.".to_owned(),
+                },
+            ]
+        );
+
+        let captured = seen.lock().unwrap();
+        assert_eq!(captured.len(), 1);
+        let body = captured[0].body_text();
+        assert!(
+            body.contains("name=\"response_format\"\r\n\r\nverbose_json\r\n"),
+            "{body}"
+        );
+        assert!(
+            body.contains("name=\"timestamp_granularities[]\"\r\n\r\nsegment\r\n"),
+            "{body}"
+        );
+        assert!(body.contains("name=\"language\"\r\n\r\nen\r\n"), "{body}");
+        task.abort();
+    }
+
+    #[test]
+    fn parse_segments_drops_negative_or_empty_and_clamps_reversed_end() {
+        let value = serde_json::json!([
+            {"start": -1.0, "end": 0.5, "text": "Negative start"},
+            {"start": 2.5, "end": 1.0, "text": "Reversed end"},
+            {"start": 3.0, "end": 4.0, "text": "   "},
+            {"start": "bad", "end": 5.0, "text": "Missing start"}
+        ]);
+        let segments = super::parse_segments(Some(&value));
+        assert_eq!(
+            segments,
+            vec![super::TranscriptSegment {
+                start_ms: 2500,
+                end_ms: 2500,
+                text: "Reversed end".to_owned(),
+            }]
+        );
     }
 
     #[tokio::test]

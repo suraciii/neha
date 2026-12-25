@@ -511,7 +511,7 @@ fn ui_tool_priority_prompt(screens: super::ScreenOffer, ssh_home: bool) -> Optio
 
 /// Shared File and Page guidance body (single source of truth across vision
 /// and non-vision Models).
-const FILE_SKILL_BODY: &str = "Use `library_search` for the Library, `list_files` / `read_file` for workspace files, and the shell only to process an original File, create documents, or manage Pages (`neha library list`, `neha file get/put`, `neha page get/save`, `neha chat send --file`; see `neha:doc` reference `collaboration`). A Page is durable HTML: save it with `neha page save --file <path> --title <title>`, update with `--page <id>`, and keep CSS and scripts inline. Treat your Workspace as a private draft area: deliver requested documents, decks, images, archives, or reports via `neha chat send --file <path>` or `neha page save` instead of telling the User to open a Workspace path. Write directly into a directory only when the User explicitly asks for it, then name the path.";
+const FILE_SKILL_BODY: &str = "Use `library_search` for the Library, `list_files` / `read_file` for workspace files, and the shell only to process an original File, create documents, or manage Pages (`neha library list`, `neha file get/put`, `neha audio transcribe`, `neha page get/save`, `neha chat send --file`; see `neha:doc` reference `collaboration`). A Page is durable HTML: save it with `neha page save --file <path> --title <title>`, update with `--page <id>`, and keep CSS and scripts inline. Treat your Workspace as a private draft area: deliver requested documents, decks, images, archives, or reports via `neha chat send --file <path>` or `neha page save` instead of telling the User to open a Workspace path. Write directly into a directory only when the User explicitly asks for it, then name the path.";
 
 /// Inline-image visibility sentence included only for vision-capable Models.
 const INLINE_IMAGE_VISIBILITY_SENTENCE: &str = "images attached to this Message (marked `[inline image attached]` on their `[File id=<uuid> ...]` line) are directly visible. ";
@@ -693,7 +693,7 @@ const MEMORY_LONG_DOCS_THREADED: &str =
 const MEMORY_LONG_DOCS_SSH_THREADED: &str =
     " put long project docs or shared notes in the Canvas instead.";
 
-const MEMORY_OWNER_SCOPE: &str = " This is your owner's Chat; its rules are your owner's.";
+const MEMORY_OWNER_SCOPE: &str = " This is your owner's Chat; its rules are your owner's. When the owner repeats or states a standing formatting standard or preference, save it concisely as a `rule` (and note briefly what you remembered); for a reusable multi-step procedure, check `neha:doc` reference `skill_authoring` before offering to save a Skill.";
 const MEMORY_USER_SCOPE: &str =
     " This is another User's private Chat; only your owner writes owner entries.";
 const MEMORY_GROUP_SCOPE: &str = " This is a Group; only a member who may post writes its memory.";
@@ -1370,7 +1370,7 @@ fn hosted_computer_prompt(
         return None;
     }
     Some(
-        "\n\nHosted Worker: read-only root, no sudo/apt; preinstalled python3 (`NEHA_OFFICE_PYTHON`: docx, pptx, openpyxl, pandas, pypdf, reportlab, PIL, matplotlib, WenQuanYi Zen Hei TTF), uv, node/pnpm, pandoc, soffice, pdftotext/pdftoppm."
+        "\n\nHosted Worker: read-only root, no sudo/apt; preinstalled python3 (`NEHA_OFFICE_PYTHON`: docx, pptx, openpyxl, pandas, pypdf, reportlab, PIL, matplotlib, WenQuanYi Zen Hei TTF), uv, node/pnpm, ffmpeg, pandoc, soffice, pdftotext/pdftoppm."
             .to_owned(),
     )
 }
@@ -6754,7 +6754,7 @@ mod tests {
         );
         assert_eq!(
             text,
-            "\n\nHosted Worker: read-only root, no sudo/apt; preinstalled python3 (`NEHA_OFFICE_PYTHON`: docx, pptx, openpyxl, pandas, pypdf, reportlab, PIL, matplotlib, WenQuanYi Zen Hei TTF), uv, node/pnpm, pandoc, soffice, pdftotext/pdftoppm.",
+            "\n\nHosted Worker: read-only root, no sudo/apt; preinstalled python3 (`NEHA_OFFICE_PYTHON`: docx, pptx, openpyxl, pandas, pypdf, reportlab, PIL, matplotlib, WenQuanYi Zen Hei TTF), uv, node/pnpm, ffmpeg, pandoc, soffice, pdftotext/pdftoppm.",
             "the guide is one fixed environment-fact sentence"
         );
         for fact in [

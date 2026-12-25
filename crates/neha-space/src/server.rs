@@ -245,6 +245,10 @@ pub struct SpaceServer {
     uploads: Mutex<WeakLocks<Id>>,
     /// One in-flight speech-to-text request per Account.
     voice_locks: Mutex<WeakLocks<Id>>,
+    /// Bounded concurrent Bot audio transcriptions per Account so parallel
+    /// Subagents do not block each other or User dictation while RAM stays capped.
+    bot_transcribe_permits:
+        Mutex<std::collections::HashMap<Id, std::sync::Weak<tokio::sync::Semaphore>>>,
     /// One in-flight read-aloud request per Account, independent of the
     /// transcription lock so dictating and reading aloud never block each other.
     speech_locks: Mutex<WeakLocks<Id>>,

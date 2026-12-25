@@ -301,6 +301,14 @@ impl RunUsageMeter {
         self
     }
 
+    /// Attributes this meter's ledger rows to one Run, such as a Bot shell
+    /// transcription invoked during an active Run.
+    #[must_use]
+    pub fn with_run(mut self, run_id: Id) -> Self {
+        self.run_id = Some(run_id);
+        self
+    }
+
     /// Records one transcription attempt, always writing a ledger row.
     ///
     /// Unlike chat calls, a transcription can bill nothing (an unpriced Model,

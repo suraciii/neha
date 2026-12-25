@@ -58,7 +58,7 @@ pub use loop_model::SpaceModel;
 pub use speech::{
     CosyVoiceRequest, CosyVoiceSession, RealtimeSttRequest, RealtimeSttSession, SpeechAudioFormat,
     SttDialect, SttEvent, SynthesizeRequest, SynthesizeStream, TranscribeReply, TranscribeRequest,
-    TtsEvent,
+    TranscriptSegment, TtsEvent,
 };
 pub use web::{
     NativeSearchCapability, NativeSearchCost, NativeSearchStrategy, SearchBackend,
