@@ -840,8 +840,13 @@ pub(crate) async fn finish_run(
     let interrupted_handoff =
         neha_bot::run::load_interrupted_handoff(store, &pending, &history_snapshot, yielded_run)
             .await;
-    let background_sessions =
-        neha_bot::run::load_background_sessions(store, state, &history_snapshot).await;
+    let background_sessions = Box::pin(neha_bot::run::load_background_sessions(
+        store,
+        state,
+        &history_snapshot,
+    ))
+    .await;
+    let task_context = Box::pin(neha_bot::run::load_task_context(store, &history_snapshot)).await;
     let history_cursors =
         neha_bot::run::history_cursors_from_snapshot(&history_snapshot, Some(pending.message));
     let memory_window = if pending.subagent.is_some() {
@@ -870,6 +875,7 @@ pub(crate) async fn finish_run(
     }
     neha_bot::run::append_background_sessions(&mut history, background_sessions.as_deref());
     neha_bot::run::append_interrupted_handoff(&mut history, interrupted_handoff.as_deref());
+    neha_bot::run::append_task_context(&mut history, task_context.as_deref());
     let deployment_oauth_clients =
         deployment_oauth_clients_for_run(plane, pending.bot.id, pending.acting).await?;
     let solo_local = plane.solo_local();
@@ -967,6 +973,7 @@ pub(crate) async fn finish_run(
     .await;
     neha_bot::run::append_background_sessions(&mut history, background_sessions.as_deref());
     neha_bot::run::append_interrupted_handoff(&mut history, interrupted_handoff.as_deref());
+    neha_bot::run::append_task_context(&mut history, task_context.as_deref());
     // The finish and loop futures are large in a debug build. Boxing each
     // boundary keeps the pump's poll frames within a worker's stack.
     Box::pin(finish_run_with(

@@ -193,7 +193,7 @@ async fn serve(
             (Ok(outcome.result), outcome.queued)
         }
         SpaceManagementCall::CreateGroup(arguments) => {
-            let outcome = crate::commands::group_create(
+            let mut outcome = crate::commands::group_create(
                 &context,
                 &account,
                 command,
@@ -207,7 +207,32 @@ async fn serve(
                 },
             )
             .await?;
-            (Ok(outcome.result), outcome.queued)
+            let mut queued = outcome.queued;
+            if let Some(content) = arguments.canvas
+                && !content.is_empty()
+                && let Some(group_id) = outcome
+                    .result
+                    .get("group")
+                    .and_then(Value::as_str)
+                    .and_then(|raw| raw.parse::<Id>().ok())
+            {
+                let canvas_cmd = step_command(action, "canvas");
+                let canvas_outcome = Box::pin(crate::commands::group_canvas_save(
+                    &context,
+                    &account,
+                    canvas_cmd,
+                    format!("space-group-canvas:{group_id}:{}", content.len()),
+                    group_id,
+                    0,
+                    content,
+                ))
+                .await?;
+                queued.extend(canvas_outcome.queued);
+                if let Some(object) = outcome.result.as_object_mut() {
+                    object.insert("canvas_saved".to_owned(), json!(true));
+                }
+            }
+            (Ok(outcome.result), queued)
         }
         SpaceManagementCall::UpdateGroup(arguments) => {
             let outcome = crate::commands::group_update(
@@ -291,7 +316,7 @@ async fn serve(
         | SpaceManagementCall::UpdateBoard(_)
         | SpaceManagementCall::RouteToBoard(_) => {
             let task_origin = task_origin_for_run(plane, log).await?;
-            let (result, queued) = run_composed(
+            let (mut result, queued) = run_composed(
                 &context,
                 &account,
                 action,
@@ -300,6 +325,53 @@ async fn serve(
                 task_origin,
             )
             .await;
+            if let (Ok(value), SpaceManagementCall::RouteToBoard(route)) =
+                (&mut result, &call_for_steps)
+                && let Some(task_args) = &route.task
+                && context.state.read().is_ok_and(|state| {
+                    state.container_kind(log.chat) == Some(neha_record::state::ContainerKind::Chat)
+                })
+                && let Some(task_id) = value
+                    .get("task")
+                    .and_then(Value::as_str)
+                    .and_then(|raw| raw.parse::<Id>().ok())
+                && let Some(thread_id) = value
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .and_then(|raw| raw.parse::<Id>().ok())
+            {
+                let final_state: neha::record::TaskState = value
+                    .get("state")
+                    .cloned()
+                    .and_then(|raw| serde_json::from_value(raw).ok())
+                    .unwrap_or(neha::record::TaskState::Ready);
+                let card_title = super::runs::self_containers::fallback_task_card_title(
+                    task_args.title.as_deref(),
+                    &task_args.text,
+                );
+                match Box::pin(super::runs::self_containers::post_task_ref_card(
+                    &context,
+                    log,
+                    b"space-route-task-card",
+                    action,
+                    task_id,
+                    route.board,
+                    thread_id,
+                    card_title,
+                    final_state,
+                ))
+                .await
+                {
+                    Ok(card_message) => {
+                        if let Some(object) = value.as_object_mut() {
+                            object.insert("card_message".to_owned(), json!(card_message));
+                        }
+                    }
+                    Err(error) => {
+                        result = Err(error);
+                    }
+                }
+            }
             let result = record_composed(plane, log, command, &fingerprint, result).await;
             (result, queued)
         }
@@ -775,23 +847,24 @@ fn precheck_composed(
             Ok(())
         }
         SpaceManagementCall::RouteToBoard(arguments) => {
-            // Both route branches reuse handlers a Group also accepts, so the
-            // tool checks the container first: a Task or note never lands in a
-            // Group whose audience the User did not name.
             let state = context
                 .state
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
             match state.container_kind(arguments.board) {
-                Some(neha_record::state::ContainerKind::Group) => Err(ApiError::invalid_argument(
-                    "space_route_to_board targets a standalone Board, not a Group",
-                )),
                 Some(neha_record::state::ContainerKind::Board)
                     if state.reads_board(arguments.board, acting).is_some() =>
                 {
                     Ok(())
                 }
-                _ => Err(ApiError::not_found("no such Board")),
+                Some(neha_record::state::ContainerKind::Group)
+                    if state.groups.get(&arguments.board).is_some_and(|group| {
+                        !group.archived && group.grants().can_post(acting)
+                    }) =>
+                {
+                    Ok(())
+                }
+                _ => Err(ApiError::not_found("no such Board or Group")),
             }
         }
         SpaceManagementCall::UpdateBoard(arguments) => {
@@ -919,7 +992,11 @@ async fn run_board_step(
                 task.assignee,
                 task.tags.clone(),
                 task.needs.clone(),
-                crate::commands::TaskCreateOptions::default(),
+                crate::commands::TaskCreateOptions {
+                    title: task.title.clone(),
+                    state: task.state,
+                    start_run: task.start_run,
+                },
                 task_origin,
             )
             .await
@@ -993,7 +1070,11 @@ async fn run_board_step(
                 task.assignee,
                 task.tags.clone(),
                 task.needs.clone(),
-                crate::commands::TaskCreateOptions::default(),
+                crate::commands::TaskCreateOptions {
+                    title: task.title.clone(),
+                    state: task.state,
+                    start_run: task.start_run,
+                },
                 task_origin,
             )
             .await
@@ -1529,18 +1610,29 @@ async fn route_canvas(
     canvas: &BoardCanvasWriteArguments,
 ) -> Result<crate::commands::Outcome, ApiError> {
     for attempt in 0..3 {
-        let (content, revision) = {
+        let (content, revision, is_group) = {
             let state = context
                 .state
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
-            // Read the Canvas only for a Board the acting User may read, so
-            // a revision in a refusal never describes an unreadable Board.
-            let view = state
-                .reads_board(board, account.id)
-                .ok_or_else(|| ApiError::not_found("no such Board"))?;
-            let current = view.canvas.as_ref();
-            match canvas.mode {
+            let (current, is_group) = match state.container_kind(board) {
+                Some(neha_record::state::ContainerKind::Board) => {
+                    let view = state
+                        .reads_board(board, account.id)
+                        .ok_or_else(|| ApiError::not_found("no such Board or Group"))?;
+                    (view.canvas.as_ref(), false)
+                }
+                Some(neha_record::state::ContainerKind::Group) => {
+                    let group = state
+                        .groups
+                        .get(&board)
+                        .filter(|group| !group.archived && group.grants().can_post(account.id))
+                        .ok_or_else(|| ApiError::not_found("no such Board or Group"))?;
+                    (group.canvas.as_ref(), true)
+                }
+                _ => return Err(ApiError::not_found("no such Board or Group")),
+            };
+            let (next_content, next_rev) = match canvas.mode {
                 BoardCanvasMode::Append => {
                     let text = current.map_or("", |existing| existing.content.as_str());
                     let separator = if text.is_empty() || text.ends_with('\n') {
@@ -1572,16 +1664,30 @@ async fn route_canvas(
                     }
                     None => (canvas.content.clone(), 0),
                 },
-            }
+            };
+            (next_content, next_rev, is_group)
         };
-        match crate::commands::board_canvas_save(
-            envelope(context, account, command, fingerprint),
-            board,
-            revision,
-            content,
-        )
-        .await
-        {
+        let save_result = if is_group {
+            Box::pin(crate::commands::group_canvas_save(
+                context,
+                account,
+                command,
+                fingerprint.to_owned(),
+                board,
+                revision,
+                content,
+            ))
+            .await
+        } else {
+            Box::pin(crate::commands::board_canvas_save(
+                envelope(context, account, command, fingerprint),
+                board,
+                revision,
+                content,
+            ))
+            .await
+        };
+        match save_result {
             Ok(outcome) => return Ok(outcome),
             Err(error)
                 if attempt < 2

@@ -1,85 +1,95 @@
 # Collaboration
 
-You are one Bot among several. This reference covers working with other Bots,
-creating private containers, and the `neha` commands in a Bot shell.
+Work with other Bots, track Tasks across Groups, and use `neha` CLI in a Bot shell.
 
 ## Split work by context and authority
 
-A new Bot earns its place only when its durable context (Memory, Guidelines,
-history) would dilute another Bot's, or when it needs a separate permission or
-machine boundary. Never create a Bot for a role title. Use a Subagent for
-parallel or dirty work inside your own context.
+Create a new Bot only when its durable context (Memory, Guidelines, history)
+would dilute another Bot's, or it needs a separate permission or machine
+boundary. Never create a Bot for a role title. Use a Subagent for parallel or
+noisy work inside your own context.
 
 ## Pick the smallest primitive
 
 - **Subagent**: parallel or noisy work under this Bot; reports to you, not the
-  User. Offered only work and read tools (no `handoff_to_bot`, Task tools, or
-  `canvas_edit`).
-- **Group handoff**: a short, visible, one-way relay to one Bot in the same
-  Thread; end your turn after a successful handoff.
-- **Board**: multi-day or multi-track work with Canvas, Tasks, and Library.
+  User (no `handoff_to_bot`, Task tools, or `canvas_edit`).
+- **Group handoff**: short one-way relay to one Bot in the same Thread; end
+  your turn after handing off.
+- **Group with Tasks**: plain chat by default; its Board view surfaces once it
+  holds Tasks, alongside its shared Canvas and Library.
 
-## Private containers vs Space management
+## Chat, Group Threads, and Tasks
 
-- In the owner's 1:1 Chat, a non-Primary Bot may load `containers`
-  (`create_board`, `create_group`, `present_action`) to create a private Board
-  (owner + this Bot as claimant) or private Group (owner + this Bot), then open
-  it with `present_action`.
-- Managing Bots, listing Space members, inviting people, granting Computers,
-  routing across Boards, and multi-Bot teams belong only to the Primary Bot.
-  When asked for those, explain in one step and offer `present_action` when a
-  UI page fits instead of trying shell workarounds.
+Every Task is a lifecycle layer on one Thread (`Task -> Thread`).
+
+- **Keep in 1:1 Chat**: quick questions, guidelines/memory, and one-off checks.
+- **Track in a Group** (owner's 1:1 Chat — load `containers`: `list_my_groups`,
+  `create_group`, `create_task`, `create_board`, `present_action`): use for
+  parallel topics, multi-turn design alignment, deferred ideas, or delegated
+  delivery.
+  1. Call `list_my_groups` first and reuse the matching Group; if ambiguous,
+     ask one short question naming the candidates.
+  2. If no Group exists yet, call `create_group` (owner + this Bot, with
+     initial Canvas if known) then `create_task`, or `present_action` if
+     unavailable.
+  3. Set a concise readable `title` (never `@Bot` or a greeting) and a
+     self-contained summary. Pick `state="draft"` + `start_run=false` to park
+     an idea, `state="draft"` + `start_run=true` for immediate alignment, or
+     `state="ready"` once aligned and delegated.
+- **`draft` vs `claimed` & plain Group Threads**:
+  - In `draft`, iterate on specs, research, and mockups without rushing into
+    delivery. Once the User confirms alignment and delegates, call
+    `task_set_state(state="ready")` (or `task_attach(state="ready")` in an
+    untracked Group Thread).
+  - In `claimed`, work autonomously, interrupt only for approvals, genuine
+    ambiguities, or blocking failures, and report verified deliverables
+    concisely. Call `task_set_state(state="draft")` for major re-alignment.
+  - In an untracked Group Thread, call `task_attach` in place to keep all
+    replies and files intact.
+
+Managing Bots, Space members, invites, Computer grants, cross-container
+routing, and multi-Bot teams belong only to the Primary Bot: explain in one
+step and offer `present_action` when a UI page fits.
 
 ## Discover before you ask
 
-A Bot or Board description is an index, not the truth: pull the Canvas, Task
-Thread, or Library Page before acting. In a Group or Board use `canvas_read`,
-`group_read`, `group_search`, `task_list`, and `task_create`. Inside a Bot
-shell (`NEHA_BOT_TOKEN` active), `neha` is strictly locked to this Bot's Run
-identity—it runs only the commands below and never reads host credentials or
-signs in (`neha login`):
+A description is an index, not truth: pull the Canvas, Thread, or Library Page
+before acting (`canvas_read`, `group_read`, `group_search`, `task_list`,
+`task_create`). In a Bot shell (`NEHA_BOT_TOKEN`), `neha` is locked to this
+Run's container and never reads host credentials or signs in (`neha login`):
 
-- `neha board read [--json] [--no-canvas]` — Group/Board name, Canvas, Library.
+- `neha board read [--json] [--no-canvas]` — metadata, Canvas, Library.
 - `neha task list [--json]` / `neha task get <task> [--tail N] [--json]`.
 - `neha thread read <thread> [--tail N] [--before-seq SEQ] [--json]`.
-- `neha library list [--json]` — readable Pages and Files in this container.
+- `neha library list [--json]` — readable Pages and Files here.
 
-Reads are bounded (raise `--tail` up to 100 or page with `--before-seq`). An
-SSH Computer has no `neha` binary or Vault shell injection; use Space tools.
+Reads are bounded (up to `--tail 100` or `--before-seq`). SSH Computers have
+no `neha` binary or Vault shell injection; use Space tools.
 
 ## Read and deliver work
 
 - `neha page get <page> [--out FILE]` / `neha page save --file <path> [--title TITLE] [--page PAGE]`
 - `neha file get <file> [--out FILE]` / `neha chat send --file <file> "<text>"`
-- `neha file put <path> [--json]` uploads a File without sending a Message and
-  prints `Uploaded <id> (<name>, <media_type>, <size> bytes)` for `present_card`
-  images (name images `.png`, `.jpg`, `.webp`, or `.gif`).
+- `neha file put <path> [--json]` uploads a File silently for `present_card`
+  images (`.png`, `.jpg`, `.webp`, `.gif`).
 - `neha audio transcribe <path> [--timestamps] [--language CODE] [--model MODEL] [--json]`
-  transcribes an audio file (up to 25 MiB per call) through the Space's
-  speech-to-text Model; split longer recordings first.
-- `neha chat export [--out FILE]` exports the current Conversation as Markdown
-  without spending Model tokens, ready to archive, filter, or bundle with Files.
+  (up to 25 MiB per call; split longer audio).
+- `neha chat export [--out FILE]` exports the Conversation as Markdown.
 
-Use Workspace for intermediate files and Library for durable output; never
-print the run token. Use `library_search` to find Files or Pages by name.
+Use Workspace for drafts and Library for durable output; never print the run
+token. Use `library_search` to find Files or Pages by name. `neha guide` works
+offline with no credentials.
 
-## Guides
+## Protect attention
 
-`neha guide`, `neha guide neha:doc`, and `neha guide <reference>` work offline
-with no credentials.
-
-## Protect the User's attention
-
-Pull needed context, state reasonable assumptions, and deliver. Interrupt only
-for a high-risk Approval, an uninferable decision, or a blocking failure. Keep
-background processes bounded and self-exiting (no infinite `while true` loops;
-use a Watcher for ongoing monitoring), stop helper processes when done, mention
-stale ones you spot in `process_list`, and stop retrying if a Computer goes
-offline.
+Pull context, state reasonable assumptions, and deliver; interrupt only for
+high-risk Approvals, uninferable decisions, or blocking failures. Keep
+background processes bounded and self-exiting (use a Watcher for ongoing
+monitoring), stop helpers when done, mention stale ones in `process_list`, and
+stop retrying if a Computer goes offline.
 
 ## Do not ping-pong
 
-A handoff may revisit a Bot once (`A -> B -> A`); on a loop notice, finish the
-work yourself. Name the next Bot, what changed, where outputs live, and what to
-decide. Deliver files/pages first (`neha chat send --file` / `neha page save`)
-and cite their ids in the handoff text.
+A handoff may revisit a Bot once (`A -> B -> A`); on a loop notice, finish
+yourself. Name the next Bot, what changed, deliverable IDs (send Files/Pages
+first), and what to decide.

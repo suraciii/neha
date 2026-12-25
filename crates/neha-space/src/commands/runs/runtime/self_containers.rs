@@ -65,6 +65,97 @@ pub(crate) fn self_containers_tools_open(
     self_containers_gate_refusal(&state, bot, acting, chat, Some(run)).is_none()
 }
 
+/// Derives a safe display title for a `task_ref` Card when no explicit Task
+/// title was supplied (never returning control chars or bare `@mention` text).
+pub(crate) fn fallback_task_card_title(title: Option<&str>, text: &str) -> String {
+    if let Some(explicit) = title.map(str::trim).filter(|value| !value.is_empty()) {
+        return explicit.to_owned();
+    }
+    text.lines()
+        .filter_map(|line| {
+            let cleaned: String = line
+                .trim()
+                .chars()
+                .filter(|ch| !ch.is_control())
+                .take(neha::record::MAX_TASK_TITLE_CHARS)
+                .collect();
+            let cleaned = cleaned.trim();
+            (!cleaned.is_empty() && neha::record::validate_task_title(Some(cleaned), false).is_ok())
+                .then(|| cleaned.to_owned())
+        })
+        .next()
+        .unwrap_or_else(|| "Task".to_owned())
+}
+
+/// Posts an idempotent clickable `task_ref` Card into a 1:1 Chat pointing to
+/// a newly created Task and its Thread.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn post_task_ref_card(
+    context: &crate::commands::CommandContext<'_>,
+    log: &RunLog<'_>,
+    domain_tag: &[u8],
+    action: Id,
+    task_id: Id,
+    group_id: Id,
+    thread_id: Id,
+    card_title: String,
+    final_state: TaskState,
+) -> Result<Id, ApiError> {
+    let card_cmd = Id::from_deterministic(0, &[domain_tag, action.as_uuid().as_bytes()]);
+    let card_message = Id::new();
+    let card_input = serde_json::to_value(TaskCardReference {
+        task: task_id,
+        group: group_id,
+        thread: thread_id,
+        title: card_title,
+        state: final_state,
+    })
+    .map_err(json_error)?;
+    let card_draft = EventDraft::new(
+        EventKind::MessageAdded,
+        Author::Bot(log.bot),
+        json!({
+            "message": card_message,
+            "chat": log.chat,
+            "text": "",
+            "mentions": [],
+            "all_bots": false,
+            "card": {
+                "kind": TASK_CARD_KIND,
+                "input": card_input,
+            },
+        }),
+    )
+    .acting(log.acting);
+    let card_appended = append(
+        context.store,
+        card_cmd,
+        format!("task-ref-card:{task_id}"),
+        vec![card_draft],
+        Some(json!({"message": card_message, "task": task_id})),
+        None,
+    )
+    .await?;
+    let card_message = if card_appended.existing {
+        context
+            .store
+            .command(card_cmd)
+            .await
+            .map_err(store_error)?
+            .and_then(|record| record.result)
+            .and_then(|value| {
+                value
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .and_then(|raw| raw.parse::<Id>().ok())
+            })
+            .unwrap_or(card_message)
+    } else {
+        card_message
+    };
+    Ok(card_message)
+}
+
 /// Executes one self-container call for an eligible non-Primary Bot after
 /// rechecking its gate under the management lock.
 pub(crate) async fn execute(
@@ -299,25 +390,7 @@ pub(crate) async fn execute(
             }
             let assignee = arguments.assignee.or(Some(log.bot));
             let title = arguments.title.clone();
-            let card_title = title.clone().unwrap_or_else(|| {
-                arguments
-                    .text
-                    .lines()
-                    .filter_map(|line| {
-                        let cleaned: String = line
-                            .trim()
-                            .chars()
-                            .filter(|ch| !ch.is_control())
-                            .take(neha::record::MAX_TASK_TITLE_CHARS)
-                            .collect();
-                        let cleaned = cleaned.trim();
-                        (!cleaned.is_empty()
-                            && neha::record::validate_task_title(Some(cleaned), false).is_ok())
-                        .then(|| cleaned.to_owned())
-                    })
-                    .next()
-                    .unwrap_or_else(|| "Task".to_owned())
-            });
+            let card_title = fallback_task_card_title(title.as_deref(), &arguments.text);
             let create_cmd =
                 Id::from_deterministic(0, &[b"self-container-task", action.as_uuid().as_bytes()]);
             let fingerprint = format!(
@@ -373,61 +446,18 @@ pub(crate) async fn execute(
 
             // Post a live clickable Task Reference Card into the 1:1 Chat so
             // the User can jump straight into the Task's Thread.
-            let card_cmd = Id::from_deterministic(
-                0,
-                &[b"self-container-task-card", action.as_uuid().as_bytes()],
-            );
-            let card_message = Id::new();
-            let card_input = serde_json::to_value(TaskCardReference {
-                task: task_id,
-                group: arguments.group,
-                thread: thread_id,
-                title: card_title,
-                state: final_state,
-            })
-            .map_err(json_error)?;
-            let card_draft = EventDraft::new(
-                EventKind::MessageAdded,
-                Author::Bot(log.bot),
-                json!({
-                    "message": card_message,
-                    "chat": log.chat,
-                    "text": "",
-                    "mentions": [],
-                    "all_bots": false,
-                    "card": {
-                        "kind": TASK_CARD_KIND,
-                        "input": card_input,
-                    },
-                }),
-            )
-            .acting(log.acting);
-            let card_appended = append(
-                context.store,
-                card_cmd,
-                format!("self-task-card:{task_id}"),
-                vec![card_draft],
-                Some(json!({"message": card_message, "task": task_id})),
-                None,
+            let card_message = post_task_ref_card(
+                &context,
+                log,
+                b"self-container-task-card",
+                action,
+                task_id,
+                arguments.group,
+                thread_id,
+                card_title,
+                final_state,
             )
             .await?;
-            let card_message = if card_appended.existing {
-                context
-                    .store
-                    .command(card_cmd)
-                    .await
-                    .map_err(store_error)?
-                    .and_then(|record| record.result)
-                    .and_then(|value| {
-                        value
-                            .get("message")
-                            .and_then(Value::as_str)
-                            .and_then(|raw| raw.parse::<Id>().ok())
-                    })
-                    .unwrap_or(card_message)
-            } else {
-                card_message
-            };
 
             let mut result = json!({
                 "task": task_id,

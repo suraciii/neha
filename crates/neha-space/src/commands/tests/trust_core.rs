@@ -642,7 +642,10 @@ async fn route_to_board_records_the_bot_origin_and_passes_taint_to_the_claiming_
             board,
             canvas: None,
             task: Some(BoardTaskArguments {
+                title: None,
                 text: "verify the page".to_owned(),
+                state: None,
+                start_run: false,
                 assignee: None,
                 tags: Vec::new(),
                 needs: Vec::new(),
@@ -751,7 +754,10 @@ async fn create_board_tasks_records_bot_author_and_does_not_taint_a_clean_run() 
             public: false,
             canvas: None,
             tasks: vec![BoardTaskArguments {
+                title: None,
                 text: "draft the outline".to_owned(),
+                state: None,
+                start_run: false,
                 assignee: Some(bot),
                 tags: Vec::new(),
                 needs: Vec::new(),

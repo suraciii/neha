@@ -3,13 +3,16 @@
 use neha::id::Id;
 use neha::record::{
     ApprovalScope, ComputerSharing, GroupBotSubscription, GroupMemberRef, GroupPrincipal,
-    GroupRole, MAX_BOARD_CANVAS_BYTES, MAX_DESCRIPTION_CHARS,
+    GroupRole, MAX_BOARD_CANVAS_BYTES, MAX_DESCRIPTION_CHARS, MAX_GROUP_CANVAS_BYTES, TaskState,
 };
 use neha::surface::{BotComputer, ThinkingLevel};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::ToolSpec;
+use super::task::{
+    check_draft_or_ready, normalize_task_title, task_backlog_state_schema, task_title_schema,
+};
 
 pub use neha::tool::{SPACE_ADD_GROUP_MEMBER, SPACE_READ_CONTEXT};
 
@@ -887,6 +890,9 @@ pub struct CreateGroupArguments {
     /// Whether every User may read it.
     #[serde(default)]
     pub public: bool,
+    /// Optional initial Markdown Canvas content for the Group.
+    #[serde(default)]
+    pub canvas: Option<String>,
 }
 
 /// The arguments of `space_update_group`.
@@ -1056,13 +1062,22 @@ pub struct CreateBoardArguments {
     pub tasks: Vec<BoardTaskArguments>,
 }
 
-/// One Task for a Board.
+/// One Task for a Board or Group.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct BoardTaskArguments {
+    /// Optional concise readable Task title.
+    #[serde(default)]
+    pub title: Option<String>,
     /// The Task's first Message.
     pub text: String,
-    /// A Board Bot that works it; absent leaves it to the claimants.
+    /// Initial backlog state (`draft` or `ready`), defaulting to `ready`.
+    #[serde(default)]
+    pub state: Option<TaskState>,
+    /// When `state == draft`, queue an immediate alignment Run on the new Thread.
+    #[serde(default)]
+    pub start_run: bool,
+    /// A Board or Group Bot that works it; absent leaves it to Board claimants.
     #[serde(default)]
     pub assignee: Option<Id>,
     /// The labels the Board matches.
@@ -1290,7 +1305,7 @@ pub fn space_management_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: SPACE_CREATE_GROUP.to_owned(),
-            description: "Create a Group with initial User and Bot members, and give it a one-line description of what it is for. Every User may read it when public is true."
+            description: "Create a Group with initial User/Bot members, optional description, and optional initial Canvas. Every User may read it when public is true."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
@@ -1299,7 +1314,8 @@ pub fn space_management_specs() -> Vec<ToolSpec> {
                     "description": description(),
                     "users": {"type": "array", "items": {"type": "string", "format": "uuid"}},
                     "bots": {"type": "array", "items": bot()},
-                    "public": {"type": "boolean"}
+                    "public": {"type": "boolean"},
+                    "canvas": {"type": "string", "maxLength": MAX_GROUP_CANVAS_BYTES}
                 },
                 "required": ["name"],
                 "additionalProperties": false
@@ -1352,7 +1368,10 @@ pub fn space_management_specs() -> Vec<ToolSpec> {
                         "items": {
                             "type": "object",
                             "properties": {
+                                "title": task_title_schema(),
                                 "text": {"type": "string", "minLength": 1},
+                                "state": task_backlog_state_schema(),
+                                "start_run": {"type": "boolean"},
                                 "assignee": bot(),
                                 "tags": {"type": "array", "items": {"type": "string"}}
                             },
@@ -1402,12 +1421,16 @@ pub fn space_management_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: SPACE_ROUTE_TO_BOARD.to_owned(),
-            description: "Add to a Board: append to or replace the Board's Canvas, or create a Task. Use it to file a note or a piece of work from another conversation."
+            description: "Add to a Board or Group: append/replace its Canvas, or create a Task (optional title, state=\"draft\"/\"ready\", start_run). Creating a Task from Chat posts a clickable Task Card back."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "board": board(),
+                    "board": {
+                        "type": "string",
+                        "format": "uuid",
+                        "description": "The target Board or Group identifier."
+                    },
                     "canvas": {
                         "type": "object",
                         "properties": {
@@ -1421,7 +1444,13 @@ pub fn space_management_specs() -> Vec<ToolSpec> {
                     "task": {
                         "type": "object",
                         "properties": {
+                            "title": task_title_schema(),
                             "text": {"type": "string", "minLength": 1},
+                            "state": task_backlog_state_schema(),
+                            "start_run": {
+                                "type": "boolean",
+                                "description": "When state=\"draft\", queue an immediate alignment Run on the new Thread without claiming."
+                            },
                             "assignee": bot(),
                             "tags": {"type": "array", "items": {"type": "string"}},
                             "needs": {"type": "array", "items": {"type": "string", "format": "uuid"}}
@@ -1747,6 +1776,28 @@ fn normalize_management_call(call: &mut SpaceManagementCall) -> Result<(), Strin
             arguments.disable_skills =
                 normalize_capability_names(&arguments.disable_skills, "disable_skills")?;
         }
+        SpaceManagementCall::CreateBoard(arguments) => {
+            for task in &mut arguments.tasks {
+                task.title = normalize_task_title(task.title.take())?;
+                if let Some(state) = task.state {
+                    check_draft_or_ready(state)?;
+                }
+                if task.start_run && task.state != Some(TaskState::Draft) {
+                    return Err("start_run is only valid when state is \"draft\"".to_owned());
+                }
+            }
+        }
+        SpaceManagementCall::RouteToBoard(arguments) => {
+            if let Some(task) = &mut arguments.task {
+                task.title = normalize_task_title(task.title.take())?;
+                if let Some(state) = task.state {
+                    check_draft_or_ready(state)?;
+                }
+                if task.start_run && task.state != Some(TaskState::Draft) {
+                    return Err("start_run is only valid when state is \"draft\"".to_owned());
+                }
+            }
+        }
         _ => {}
     }
     Ok(())
@@ -1879,6 +1930,13 @@ fn validate_management_call(call: &SpaceManagementCall) -> Result<(), String> {
             if arguments.instructions.is_some() && arguments.clear_instructions =>
         {
             return Err("a Bot update sets or clears its instructions, not both".to_owned());
+        }
+        SpaceManagementCall::CreateGroup(arguments)
+            if arguments.canvas.as_ref().is_some_and(|content| {
+                content.len() > MAX_GROUP_CANVAS_BYTES || content.contains('\0')
+            }) =>
+        {
+            return Err("a Group Canvas holds at most 64 KiB of Markdown without NUL".to_owned());
         }
         SpaceManagementCall::CreateBoard(arguments) if arguments.name.trim().is_empty() => {
             return Err("a Board needs a name".to_owned());

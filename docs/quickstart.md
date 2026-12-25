@@ -84,7 +84,7 @@ neha model default <model-id>
 
 ## Chat with Neha and create a Bot
 
-Every Member has a built-in Primary Bot (**Neha**) at the top of the sidebar. Your Primary Bot can chat, use tools, and help manage your Bots, Groups, and Boards (with Approvals for destructive or sensitive changes).
+Every Member has a built-in Primary Bot (**Neha**) at the top of the sidebar. Your Primary Bot can chat, use tools, and help manage your Bots, Groups, and Tasks (with Approvals for destructive or sensitive changes). Quick questions stay right in your Chat; when work grows into an ongoing project or multi-turn design, your Bot can set up a Group and track each topic as a Task—posting a clickable Task Card in Chat and surfacing the Group's **Board** view automatically.
 
 Send your first message in the browser. On a phone, a short draft stays beside Send. When you insert a line break or the text wraps, the draft expands above the controls. Delete back to one line to bring them alongside it again.
 

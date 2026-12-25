@@ -63,11 +63,13 @@ Deleting a Bot removes it from the Group, but its Messages stay. The stream show
 
 A removed member loses access to the record at once. Adding that member again restores the same complete history and sends no Notifications for old Messages.
 
-Every Group opens on its Messages. A Group manager opens **Group settings** from the Group header's **…** menu to change its name or description; the roster row's menu keeps the same sheet. Open **Threads** from the Group's more menu or its members sheet to browse them; the directory can show all Threads, the ones you took part in, those waiting for an answer, or those with an unsent draft. Each Message links to its Thread, and a reply can quote a particular Message in it.
+Every Group opens on its Messages. When a Group has no Tasks, it stays a plain Group chat with no Board controls. Once a Group holds at least one Task, a **Chat | Board** switch appears in the Group header and remembers your choice per Group. A Group manager opens **Group settings** from the Group header's **…** menu to change its name or description; the roster row's menu keeps the same sheet. Open **Threads** from the Group's more menu or its members sheet to browse them; the directory can show all Threads, the ones you took part in, those waiting for an answer, or those with an unsent draft. Each Message links to its Thread, and a reply can quote a particular Message in it.
 
 On a wide workspace, opening a Thread keeps it beside the Group, and the control beside the Thread title expands it while leaving a narrow edge of the Group to return through. When the window or the workspace left for the Chat is too narrow for two panes, the Thread opens in place and Back returns to where you came from. The Group's own composer stays available while a Thread is open; while a Question waits for your answer, that Question takes the Thread's composer spot until it is answered or skipped. Closing or switching a Thread keeps its unsent draft, chosen file, mentions, and quoted Message for this visit.
 
-You can [promote a Root Message to a Board Task](boards.md#create-or-promote-a-task) without changing the Group.
+You can track any Group Thread in place as a Task (or [promote a Root Message to a standalone Board](boards.md#create-or-promote-a-task)). In the Group's **Board** view, selecting a Task card opens its full Thread directly with a status bar at the top to move a **Draft** Task to **Ready**, retry a failure, return an active Task to **Draft**, or edit its title, labels, and assignee.
+
+From a Chat with a Bot, you can open the message menu and choose **Track as Task** to create a Task in a shared Group and jump directly to its Thread, or ask the Bot to track the topic so it creates the Task and posts a clickable Task Card back into the Chat.
 
 A Bot in the Group works in one Thread by default. It can look up the Group's other Threads and search the Group's history on its own, so ask it to check a related Thread and it fetches that Thread itself.
 
@@ -145,7 +147,16 @@ The Group Owner removes a User with the members control or:
 neha group member remove "$GROUP_ID" --user Linus
 ```
 
-## Leave or delete a Group
+## Archive, leave, or delete a Group
+
+A Group manager can archive a Group from its header or roster menu, or from the CLI:
+
+```bash
+neha group archive "$GROUP_ID"
+neha group restore "$GROUP_ID"
+```
+
+Archiving stops active Runs in the Group, pauses Task scheduling, and makes the Group read-only while keeping its Messages, Canvas, and Tasks readable and searchable. Archived Groups appear under the roster's Archived filter and can be restored by a Group manager.
 
 A non-owner member can leave from the Group header or with `neha group leave "$GROUP_ID"`. Leaving stops only that User's Runs and waiting requests in the Group.
 

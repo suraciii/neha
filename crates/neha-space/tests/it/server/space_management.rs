@@ -3451,7 +3451,7 @@ async fn list_boards_hides_an_unusable_claimants_description() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn routing_a_task_to_a_group_is_refused_without_a_message() {
+async fn routing_to_a_group_writes_canvas_and_tasks_and_refuses_unassigned_ready_or_archived() {
     let mut fixture = Fixture::new(vec![text("unused")]).await;
     let created = command(
         &mut fixture.socket,
@@ -3468,13 +3468,27 @@ async fn routing_a_task_to_a_group_is_refused_without_a_message() {
     let group: Id = serde_json::from_value(created["group"].clone()).unwrap();
     fixture
         .reprovide(vec![
+            // An unassigned ready Task in a plain Group is refused with no stray Message.
             tool(
                 SPACE_ROUTE_TO_BOARD,
-                json!({"board": group, "task": {"text": "wrong audience"}}),
+                json!({"board": group, "task": {"text": "missing assignee"}}),
+            ),
+            // A Draft Task (or assigned Task) and Canvas append succeed on an active Group.
+            tool(
+                SPACE_ROUTE_TO_BOARD,
+                json!({
+                    "board": group,
+                    "task": {
+                        "title": "Design launch checklist",
+                        "text": "Align on launch checklist items.",
+                        "state": "draft",
+                        "assignee": fixture.bot,
+                    }
+                }),
             ),
             tool(
                 SPACE_ROUTE_TO_BOARD,
-                json!({"board": group, "canvas": {"content": "wrong audience", "mode": "append"}}),
+                json!({"board": group, "canvas": {"content": "# Team goals", "mode": "append"}}),
             ),
             text("done"),
         ])
@@ -3493,16 +3507,19 @@ async fn routing_a_task_to_a_group_is_refused_without_a_message() {
         "succeeded"
     );
     let events = fixture.events().await;
-    let output = action_output(&events, run, SPACE_ROUTE_TO_BOARD);
-    assert!(
-        output.contains("standalone Board"),
-        "a Group is not a Board target: {output}"
-    );
     assert!(
         !events.iter().any(|event| {
-            event.kind == EventKind::MessageAdded && event.data["text"] == json!("wrong audience")
+            event.kind == EventKind::MessageAdded && event.data["text"] == json!("missing assignee")
         }),
-        "the routed text never reaches the Group"
+        "the refused unassigned ready Task never writes a Group Message"
+    );
+    assert!(
+        events.iter().any(|event| {
+            event.kind == EventKind::MessageAdded
+                && event.data["chat"] == json!(fixture.chat)
+                && event.data["card"]["kind"] == json!(neha::record::TASK_CARD_KIND)
+        }),
+        "routing a Group Task from Chat posts a clickable task_ref Card into Chat"
     );
     let tasks = command(
         &mut fixture.socket,
@@ -3515,7 +3532,55 @@ async fn routing_a_task_to_a_group_is_refused_without_a_message() {
         },
     )
     .await;
-    assert!(tasks.as_array().unwrap().is_empty());
+    let list = tasks.as_array().unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0]["state"], json!("draft"));
+    assert_eq!(list[0]["title"], json!("Design launch checklist"));
+
+    // Archiving the Group refuses further routes without writing any Message.
+    let _ = command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::GroupArchive {
+            group,
+            archived: true,
+        },
+    )
+    .await;
+    fixture
+        .reprovide(vec![
+            tool(
+                SPACE_ROUTE_TO_BOARD,
+                json!({"board": group, "task": {"text": "after archive", "state": "draft"}}),
+            ),
+            text("done"),
+        ])
+        .await;
+    let archived_run = run_of(
+        &submit(
+            &mut fixture.socket,
+            fixture.chat,
+            "route to archived group",
+            None,
+        )
+        .await,
+    );
+    assert_eq!(
+        wait_run(&mut fixture.socket, archived_run).await["status"],
+        "succeeded"
+    );
+    let events_after = fixture.events().await;
+    let output = action_output(&events_after, archived_run, SPACE_ROUTE_TO_BOARD);
+    assert!(
+        output.contains("no such Board or Group"),
+        "an archived Group refuses routing: {output}"
+    );
+    assert!(
+        !events_after.iter().any(|event| {
+            event.kind == EventKind::MessageAdded && event.data["text"] == json!("after archive")
+        }),
+        "an archived Group never receives a routed Message"
+    );
     fixture.shutdown().await;
 }
 

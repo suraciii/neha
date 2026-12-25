@@ -104,7 +104,19 @@ pub fn summary_names(
         ),
         SpaceManagementCall::DeleteBoard { board } => board_summary(state, acting, *board, None),
         SpaceManagementCall::RouteToBoard(arguments) => {
-            board_summary(state, acting, arguments.board, None)
+            let (name, target) = board_summary(state, acting, arguments.board, None);
+            if name.is_some() {
+                (name, target)
+            } else {
+                (
+                    state
+                        .groups
+                        .get(&arguments.board)
+                        .filter(|group| group.grants().can_read(acting))
+                        .map(|group| group.name.clone()),
+                    None,
+                )
+            }
         }
         SpaceManagementCall::GrantComputer(arguments)
         | SpaceManagementCall::UngrantComputer(arguments) => (

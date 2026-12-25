@@ -287,7 +287,7 @@ mod tests {
         for (name, cap) in [
             ("computers", 6144usize),
             ("collaboration", 5120),
-            ("primary-bot", 6144),
+            ("primary-bot", 8192),
             ("computer-use", 4096),
             ("hosted-browser", 4096),
             ("template", 6144),
