@@ -342,16 +342,24 @@ impl McpClient {
     /// server's answer does not fit the protocol, and the transport failures
     /// [`McpClient::open`] reports.
     pub async fn tools(&mut self) -> Result<Vec<McpTool>, McpError> {
-        self.tools_inner().await
+        self.tools_with_truncation().await.map(|(tools, _)| tools)
     }
 
-    async fn tools_inner(&mut self) -> Result<Vec<McpTool>, McpError> {
+    /// Lists the server's public tools alongside whether pagination stopped
+    /// early at the client's tool or page cap.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`McpError::Protocol`] when the client is not open or the
+    /// server's answer does not fit the protocol, and the transport failures
+    /// [`McpClient::open`] reports.
+    pub async fn tools_with_truncation(&mut self) -> Result<(Vec<McpTool>, bool), McpError> {
         self.require_open()?;
         let mut pages = ToolPages::new();
         loop {
             let answer = self.rpc("tools/list", Some(pages.params())).await?;
             if !pages.accept(&answer.result)? {
-                return Ok(pages.into_tools());
+                return Ok(pages.into_parts());
             }
         }
     }

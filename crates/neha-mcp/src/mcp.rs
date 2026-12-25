@@ -160,10 +160,14 @@ pub const MAX_ANSWER_BYTES: usize = 8 * 1024 * 1024;
 ///
 /// A server that keeps naming fresh cursors would otherwise spend the run's
 /// whole budget before the Model sees a single tool.
-pub(crate) const MAX_TOOL_PAGES: usize = 16;
+pub(crate) const MAX_TOOL_PAGES: usize = 32;
 
 /// The most tools this client accepts from one server.
-pub(crate) const MAX_TOOLS: usize = 256;
+///
+/// Large enterprise MCP gateways may expose hundreds of tools; exceeding this
+/// cap keeps the first `MAX_TOOLS` tools cleanly with a truncation marker
+/// instead of failing the whole server.
+pub(crate) const MAX_TOOLS: usize = 512;
 
 /// A tool one server offers.
 ///
@@ -212,6 +216,7 @@ pub(crate) struct ToolPages {
     cursor: Option<String>,
     seen: HashSet<String>,
     pages: usize,
+    truncated: bool,
 }
 
 impl ToolPages {
@@ -230,10 +235,14 @@ impl ToolPages {
 
     /// Accepts one page and returns whether another page follows.
     ///
+    /// When a server lists more than [`MAX_TOOLS`] tools or more than
+    /// [`MAX_TOOL_PAGES`] pages, the listing stops cleanly with the tools read
+    /// so far and sets [`Self::truncated`] instead of failing the server.
+    ///
     /// # Errors
     ///
-    /// Returns [`McpError::Protocol`] when the page does not fit the
-    /// protocol, exceeds a listing limit, or repeats a cursor.
+    /// Returns [`McpError::Protocol`] when the page does not fit the protocol
+    /// or repeats a cursor.
     pub(crate) fn accept(&mut self, result: &Value) -> Result<bool, McpError> {
         self.pages = self.pages.saturating_add(1);
         let page = result.as_object().ok_or_else(malformed)?;
@@ -243,7 +252,8 @@ impl ToolPages {
             .ok_or_else(malformed)?;
         for tool in listed {
             if self.declared >= MAX_TOOLS {
-                return Err(protocol_error("the MCP server lists too many tools"));
+                self.truncated = true;
+                return Ok(false);
             }
             self.declared = self.declared.saturating_add(1);
             if let Some(tool) = tool_from_json(tool)? {
@@ -258,20 +268,23 @@ impl ToolPages {
         let Some(next) = next else {
             return Ok(false);
         };
-        if self.pages >= MAX_TOOL_PAGES {
-            return Err(protocol_error("the MCP server lists too many pages"));
-        }
-        // A server that repeats a cursor would page forever.
+        // A server that repeats a cursor would page forever — always report as a
+        // protocol error, even on the final allowed page.
         if !self.seen.insert(next.clone()) {
             return Err(protocol_error("the MCP server repeated a page cursor"));
+        }
+        if self.pages >= MAX_TOOL_PAGES {
+            self.truncated = true;
+            return Ok(false);
         }
         self.cursor = Some(next);
         Ok(true)
     }
 
-    /// The tools every accepted page made public.
-    pub(crate) fn into_tools(self) -> Vec<McpTool> {
-        self.tools
+    /// The tools every accepted page made public, plus whether listing stopped
+    /// early at [`MAX_TOOLS`] or [`MAX_TOOL_PAGES`].
+    pub(crate) fn into_parts(self) -> (Vec<McpTool>, bool) {
+        (self.tools, self.truncated)
     }
 }
 
@@ -1989,5 +2002,59 @@ mod tests {
             read(json!({"ui": {"permissions": {"clipboardWrite": true}}})),
             expected
         );
+    }
+
+    #[test]
+    fn tool_pages_truncates_cleanly_at_max_tools_and_max_pages_without_failing_the_server() {
+        // A large gateway exposing more than MAX_TOOLS keeps the first MAX_TOOLS
+        // tools and flags truncation rather than erroring out with 0 tools.
+        let mut pages = super::ToolPages::new();
+        let batch: Vec<Value> = (0..(super::MAX_TOOLS + 10))
+            .map(|i| {
+                json!({
+                    "name": format!("tool_{i}"),
+                    "description": "ok",
+                    "inputSchema": {"type": "object"},
+                })
+            })
+            .collect();
+        let more = pages
+            .accept(&json!({ "tools": batch, "nextCursor": "p2" }))
+            .expect("exceeding MAX_TOOLS truncates cleanly");
+        assert!(!more);
+        let (tools, truncated) = pages.into_parts();
+        assert_eq!(tools.len(), super::MAX_TOOLS);
+        assert!(truncated);
+
+        // Exceeding MAX_TOOL_PAGES also stops cleanly with truncated = true.
+        let mut paged = super::ToolPages::new();
+        for p in 1..=super::MAX_TOOL_PAGES {
+            let cont = paged
+                .accept(&json!({
+                    "tools": [{
+                        "name": format!("page_tool_{p}"),
+                        "description": "ok",
+                        "inputSchema": {"type": "object"},
+                    }],
+                    "nextCursor": format!("cursor-{p}"),
+                }))
+                .expect("valid page");
+            assert_eq!(cont, p < super::MAX_TOOL_PAGES);
+        }
+        let (tools, truncated) = paged.into_parts();
+        assert_eq!(tools.len(), super::MAX_TOOL_PAGES);
+        assert!(truncated);
+
+        // Repeated cursors are still rejected as a protocol loop.
+        let mut looped = super::ToolPages::new();
+        assert!(
+            looped
+                .accept(&json!({ "tools": [], "nextCursor": "same" }))
+                .unwrap()
+        );
+        let err = looped
+            .accept(&json!({ "tools": [], "nextCursor": "same" }))
+            .expect_err("repeated cursor must fail");
+        assert!(err.to_string().contains("repeated a page cursor"), "{err}");
     }
 }

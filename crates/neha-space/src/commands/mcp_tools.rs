@@ -320,7 +320,7 @@ pub(super) async fn mcp_tools(
         }
     };
     let mut tools = Vec::new();
-    let mut truncated = false;
+    let mut truncated = discovered.truncated;
     let secrets = server_secret_set(&discovered.credential, &view);
     // The entry keeps every declaration the discovery found, before either
     // reader's filter: the app relay calls a tool the Model never sees.

@@ -208,6 +208,8 @@ pub struct McpCatalog {
     groups: Vec<BuiltinGroup>,
     /// Configured Computer MCP servers not loaded yet, loadable on demand.
     pending_computer: Vec<PendingComputerMcp>,
+    /// Server names whose tool listing stopped early at the per-server cap.
+    truncated_servers: std::collections::HashSet<String>,
 }
 
 /// One built-in tool group a Run loads on demand through `load_tools`.
@@ -387,7 +389,15 @@ impl McpCatalog {
             catalog_of,
             groups: Vec::new(),
             pending_computer: Vec::new(),
+            truncated_servers: std::collections::HashSet::new(),
         }
+    }
+
+    /// Marks MCP servers whose listing was truncated at the client cap so the
+    /// prompt catalog informs the Model without failing the server.
+    pub fn with_truncated_servers(mut self, servers: impl IntoIterator<Item = String>) -> Self {
+        self.truncated_servers.extend(servers);
+        self
     }
 
     /// Records the Computer-local MCP servers whose tools were not loaded when
@@ -821,52 +831,25 @@ impl McpCatalog {
         description_summary(&tool.description)
     }
 
-    /// Returns the MCP tools matching every query term, ranked and sorted.
-    ///
-    /// A name match ranks before a match split across names and descriptions,
-    /// which ranks before a description-only match, and equal ranks sort by
-    /// catalog name, so the same query always answers the same list.
-    fn ranked_hits(&self, terms: &[String]) -> Vec<(u8, String, &ExposedMcpTool)> {
-        if terms.is_empty() {
-            return Vec::new();
-        }
-        let mut hits: Vec<(u8, String, &ExposedMcpTool)> = Vec::new();
-        for tool in self.by_name.values() {
-            let catalog_name = self.catalog_name(tool);
-            let names = format!(
-                "{} {} {}",
-                tool.server_name.to_lowercase(),
-                tool.tool.to_lowercase(),
-                catalog_name.to_lowercase()
-            );
-            let description = tool.description.to_lowercase();
-            // A term may match a name or a description, so `github issues`
-            // finds a server named github whose tool describes issues.
-            let Some(rank) = match_rank(terms, &names, &description) else {
-                continue;
-            };
-            hits.push((rank, catalog_name, tool));
-        }
-        hits.sort_by(|left, right| (left.0, &left.1).cmp(&(right.0, &right.1)));
-        hits
-    }
-
-    /// Returns at most [`SEARCH_MAX_HITS`] MCP tools matching every query term.
+    /// Returns at most [`SEARCH_MAX_HITS`] MCP tools matching the query through
+    /// the same production [`Self::search_hits`] implementation `load_tools` uses.
     #[cfg(test)]
     pub fn search(&self, query: &str) -> Vec<&ExposedMcpTool> {
-        let terms = query_terms(query);
-        self.ranked_hits(&terms)
+        self.search_hits(query)
+            .hits
             .into_iter()
-            .take(SEARCH_MAX_HITS)
-            .map(|(_, _, tool)| tool)
+            .filter_map(|(name, _)| match self.resolve(&name)? {
+                CatalogTool::Mcp(tool) => Some(tool),
+                CatalogTool::Builtin(_) => None,
+            })
             .collect()
     }
 
     /// Returns the search hits across every group, and how many matched.
     ///
-    /// A built-in tool matches its group name, its canonical tool name, and
-    /// its description, with the same ranking and tie order an MCP tool's
-    /// search uses.
+    /// A built-in tool matches its group name, its canonical tool name, its
+    /// parameter names, and its description, with the same ranking and partial
+    /// fallback an MCP tool's search uses.
     fn search_hits(&self, query: &str) -> SearchHits {
         let terms = query_terms(query);
         if terms.is_empty() {
@@ -875,33 +858,68 @@ impl McpCatalog {
                 total: 0,
             };
         }
-        let mut hits: Vec<(u8, String, String)> = Vec::new();
-        for (rank, name, tool) in self.ranked_hits(&terms) {
-            hits.push((rank, name, self.summary(tool)));
+        let mut exact: Vec<(u8, String, String)> = Vec::new();
+        let mut partial: Vec<(usize, u8, String, String)> = Vec::new();
+        for tool in self.by_name.values() {
+            let catalog_name = self.catalog_name(tool);
+            let names = searchable_names(&tool.server_name, &tool.tool, &catalog_name);
+            let params = schema_property_names(&tool.input_schema);
+            let description = searchable_text(&tool.description);
+            if let Some(rank) = match_rank(&terms, &names, &params, &description) {
+                exact.push((rank, catalog_name, self.summary(tool)));
+            } else if terms.len() > 1
+                && let Some((matched, best_field)) =
+                    partial_match_score(&terms, &names, &params, &description)
+            {
+                partial.push((matched, best_field, catalog_name, self.summary(tool)));
+            }
         }
         for group in &self.groups {
             for spec in &group.specs {
-                let names = format!("{} {}", group.name, spec.name).to_lowercase();
-                let description = spec.description.to_lowercase();
-                if let Some(rank) = match_rank(&terms, &names, &description) {
-                    hits.push((
+                let names = searchable_names(group.name, &spec.name, &spec.name);
+                let params = schema_property_names(&spec.parameters);
+                let description = searchable_text(&spec.description);
+                if let Some(rank) = match_rank(&terms, &names, &params, &description) {
+                    exact.push((
                         rank,
+                        spec.name.clone(),
+                        description_summary(&spec.description),
+                    ));
+                } else if terms.len() > 1
+                    && let Some((matched, best_field)) =
+                        partial_match_score(&terms, &names, &params, &description)
+                {
+                    partial.push((
+                        matched,
+                        best_field,
                         spec.name.clone(),
                         description_summary(&spec.description),
                     ));
                 }
             }
         }
-        hits.sort_by(|left, right| (left.0, &left.1).cmp(&(right.0, &right.1)));
-        let total = hits.len();
-        hits.truncate(SEARCH_MAX_HITS);
-        SearchHits {
-            hits: hits
+        let mut hits: Vec<(String, String)> = if !exact.is_empty() {
+            exact.sort_by(|left, right| (left.0, &left.1).cmp(&(right.0, &right.1)));
+            exact
                 .into_iter()
                 .map(|(_, name, summary)| (name, summary))
-                .collect(),
-            total,
-        }
+                .collect()
+        } else {
+            partial.sort_by(|left, right| {
+                (std::cmp::Reverse(left.0), left.1, &left.2).cmp(&(
+                    std::cmp::Reverse(right.0),
+                    right.1,
+                    &right.2,
+                ))
+            });
+            partial
+                .into_iter()
+                .map(|(_, _, name, summary)| (name, summary))
+                .collect()
+        };
+        let total = hits.len();
+        hits.truncate(SEARCH_MAX_HITS);
+        SearchHits { hits, total }
     }
 
     /// Returns the compact catalog paragraph for the system prompt.
@@ -1042,6 +1060,9 @@ impl McpCatalog {
                 server = Some(tool.server_name.as_str());
                 text.push_str("\n\n[");
                 text.push_str(&tool.server_name);
+                if self.truncated_servers.contains(tool.server_name.as_str()) {
+                    text.push_str(" (truncated)");
+                }
                 text.push(']');
             }
             let summary = self.summary(tool);
@@ -1078,7 +1099,11 @@ impl McpCatalog {
             ),
         };
         for (name, count) in servers {
-            text.push_str(&format!("\n- {name} ({count} tools)"));
+            if self.truncated_servers.contains(name) {
+                text.push_str(&format!("\n- {name} ({count} tools, truncated)"));
+            } else {
+                text.push_str(&format!("\n- {name} ({count} tools)"));
+            }
         }
 
         text
@@ -1349,36 +1374,146 @@ fn description_summary(description: &str) -> String {
     summary
 }
 
-/// Splits one search query into the lowercase terms every hit must contain.
-fn query_terms(query: &str) -> Vec<String> {
-    query
-        .split_whitespace()
-        .map(|term| term.to_lowercase())
-        .collect()
+/// Splits an identifier or prose string on whitespace, identifier punctuation
+/// (`_`, `-`, `/`, `:`, `.`), and camelCase boundaries into lowercase words.
+fn split_identifier_words(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut last_space = true;
+    for (index, &ch) in chars.iter().enumerate() {
+        let sep = ch.is_whitespace() || matches!(ch, '_' | '-' | '/' | ':' | '.');
+        if sep {
+            if !last_space {
+                out.push(' ');
+                last_space = true;
+            }
+            continue;
+        }
+        if index > 0 && ch.is_uppercase() {
+            let prev = chars[index - 1];
+            let next_lower = chars.get(index + 1).is_some_and(|next| next.is_lowercase());
+            if !last_space
+                && (prev.is_lowercase()
+                    || prev.is_ascii_digit()
+                    || (prev.is_uppercase() && next_lower))
+            {
+                out.push(' ');
+            }
+        }
+        for lower in ch.to_lowercase() {
+            out.push(lower);
+        }
+        last_space = false;
+    }
+    out.trim().to_owned()
 }
 
-/// Ranks one tool against the query terms, or returns `None` when a term hits.
+/// Builds a searchable name string holding both raw lowercase identifiers (for
+/// exact path/name queries like `LINEAR/LISTISSUES`) and split identifier words.
+fn searchable_names(server_name: &str, tool_name: &str, catalog_name: &str) -> String {
+    let raw = format!("{server_name} {tool_name} {catalog_name}").to_lowercase();
+    let split = split_identifier_words(&format!("{server_name} {tool_name} {catalog_name}"));
+    format!("{raw} {split}")
+}
+
+/// Builds a searchable description string holding both raw lowercase text and
+/// identifier-split words.
+fn searchable_text(text: &str) -> String {
+    let raw = text.to_lowercase();
+    let split = split_identifier_words(text);
+    if split == raw {
+        raw
+    } else {
+        format!("{raw} {split}")
+    }
+}
+
+/// Extracts up to 32 top-level `properties` key names from a tool's input schema.
+fn schema_property_names(schema: &Value) -> String {
+    let Some(props) = schema.get("properties").and_then(Value::as_object) else {
+        return String::new();
+    };
+    let mut raw_parts = Vec::with_capacity(props.len().min(32));
+    for key in props.keys().take(32) {
+        raw_parts.push(key.as_str());
+    }
+    if raw_parts.is_empty() {
+        return String::new();
+    }
+    let joined = raw_parts.join(" ");
+    format!(
+        "{} {}",
+        joined.to_lowercase(),
+        split_identifier_words(&joined)
+    )
+}
+
+/// Splits one search query into unique lowercase terms, breaking on whitespace
+/// and identifier punctuation (`_`, `-`, `/`, `:`, `.`) as well as camelCase.
+fn query_terms(query: &str) -> Vec<String> {
+    let mut terms = Vec::new();
+    for term in split_identifier_words(query).split_whitespace() {
+        let owned = term.to_owned();
+        if !terms.contains(&owned) {
+            terms.push(owned);
+        }
+    }
+    terms
+}
+
+/// Ranks one tool against the query terms when every term matches, or returns
+/// `None` otherwise.
 ///
-/// A name match ranks before a match split across names and descriptions,
-/// which ranks before a description-only match.
-fn match_rank(terms: &[String], names: &str, description: &str) -> Option<u8> {
+/// A name match ranks before a match split across names, parameter keys, and
+/// descriptions, which ranks before a description-only match.
+fn match_rank(terms: &[String], names: &str, params: &str, description: &str) -> Option<u8> {
     if !terms
         .iter()
-        .all(|term| names.contains(term) || description.contains(term))
+        .all(|term| names.contains(term) || params.contains(term) || description.contains(term))
     {
         return None;
     }
     let name_hit = terms.iter().all(|term| names.contains(term));
-    let description_hit = terms.iter().all(|term| description.contains(term));
+    let description_only = terms.iter().all(|term| description.contains(term))
+        && !terms
+            .iter()
+            .any(|term| names.contains(term) || params.contains(term));
     Some(if name_hit {
         0
-    } else if description_hit {
+    } else if description_only {
         2
     } else {
-        // Every term matched some name or description, but not all of them a
-        // name: a joint match outranks a description-only one.
         1
     })
+}
+
+/// Scores a multi-term fallback match when strict all-term `AND` found nothing.
+///
+/// Counts how many terms of length `>= 2` hit any searchable field and notes
+/// the strongest field touched (`0` = name, `1` = param, `2` = description).
+fn partial_match_score(
+    terms: &[String],
+    names: &str,
+    params: &str,
+    description: &str,
+) -> Option<(usize, u8)> {
+    let mut matched = 0_usize;
+    let mut best_field = 2_u8;
+    for term in terms {
+        if term.chars().count() < 2 {
+            continue;
+        }
+        if names.contains(term) {
+            matched += 1;
+            best_field = 0;
+        } else if params.contains(term) {
+            matched += 1;
+            best_field = best_field.min(1);
+        } else if description.contains(term) {
+            matched += 1;
+        }
+    }
+    (matched > 0).then_some((matched, best_field))
 }
 
 impl McpCatalog {
@@ -1608,6 +1743,109 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["list", "guide"],
             "a name and description match ranks before a description-only match"
+        );
+    }
+
+    #[test]
+    fn a_search_splits_identifiers_indexes_schema_properties_and_falls_back_cleanly() {
+        let server = Id::new();
+        let mut pr_tool = tool(
+            server,
+            "github",
+            "create_pull_request",
+            "Open a merge request.",
+        );
+        pr_tool.input_schema = json!({
+            "type": "object",
+            "properties": {
+                "assignee": {"type": "string"},
+                "headBranch": {"type": "string"},
+            }
+        });
+        let camel_tool = tool(server, "linear", "createIssueComment", "Add a note.");
+        let unrelated_tool = tool(server, "slack", "post_message", "Send a chat reply.");
+        let catalog = McpCatalog::build(vec![pr_tool, camel_tool, unrelated_tool]);
+
+        // Identifier splitting across snake_case and camelCase.
+        assert_eq!(
+            catalog
+                .search("pull request")
+                .iter()
+                .map(|t| t.tool.as_str())
+                .collect::<Vec<_>>(),
+            vec!["create_pull_request"]
+        );
+        assert_eq!(
+            catalog
+                .search("issue comment")
+                .iter()
+                .map(|t| t.tool.as_str())
+                .collect::<Vec<_>>(),
+            vec!["createIssueComment"]
+        );
+
+        // Top-level inputSchema.properties keys are indexed (raw + camelCase-split).
+        assert_eq!(
+            catalog
+                .search("assignee")
+                .iter()
+                .map(|t| t.tool.as_str())
+                .collect::<Vec<_>>(),
+            vec!["create_pull_request"]
+        );
+        assert_eq!(
+            catalog
+                .search("head branch")
+                .iter()
+                .map(|t| t.tool.as_str())
+                .collect::<Vec<_>>(),
+            vec!["create_pull_request"]
+        );
+
+        // Partial fallback ranks higher-coverage candidates first and excludes
+        // zero-hit tools, while a single unknown term or 1-char noise term still
+        // returns zero hits. Exercise through production `load_tools` query path.
+        let partial = catalog.load(&LoadToolsCall {
+            tools: Vec::new(),
+            query: Some("github create pr".to_owned()),
+        });
+        let parsed: serde_json::Value = serde_json::from_str(&partial.text).unwrap();
+        assert_eq!(
+            parsed["matches"],
+            json!([
+                {"name": "github/create_pull_request", "summary": "Open a merge request."},
+                {"name": "linear/createIssueComment", "summary": "Add a note."},
+            ])
+        );
+        assert!(catalog.search("nonexistent").is_empty());
+        assert!(catalog.search("a nonexistent").is_empty());
+
+        // Top-level inputSchema.properties indexing caps at 32 sorted properties.
+        let mut many_props = serde_json::Map::new();
+        for i in 0..35 {
+            many_props.insert(format!("arg{i:02}"), json!({"type": "string"}));
+        }
+        let mut wide = tool(server, "wide", "wide_tool", "Many args.");
+        wide.input_schema = json!({"type": "object", "properties": many_props});
+        let wide_catalog = McpCatalog::build(vec![wide]);
+        assert_eq!(wide_catalog.search("arg31").len(), 1);
+        assert!(wide_catalog.search("arg34").is_empty());
+    }
+
+    #[test]
+    fn a_grouped_and_detailed_catalog_mark_truncated_servers_clearly() {
+        let grouped = catalog("gateway", 130).with_truncated_servers(["gateway".to_owned()]);
+        let grouped_prompt = grouped.prompt_catalog();
+        assert!(
+            grouped_prompt.contains("- gateway (130 tools, truncated)"),
+            "{grouped_prompt}"
+        );
+
+        let detailed = catalog("gateway", 25).with_truncated_servers(["gateway".to_owned()]);
+        let detailed_prompt = detailed.prompt_catalog();
+        assert!(
+            detailed_prompt.contains("[gateway (truncated)]"),
+            "{detailed_prompt}"
         );
     }
 
